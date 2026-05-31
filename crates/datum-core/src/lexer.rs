@@ -1,0 +1,265 @@
+//! The lexer: source text -> `Vec<Spanned<Token>>` plus lex-error diagnostics.
+//!
+//! Built on `logos`. Whitespace and `//` line comments are skipped by the
+//! `Token` derive. Any byte that matches no rule produces a localized lex-error
+//! [`Diagnostic`]; the lexer NEVER panics on bad input.
+//!
+//! The lexer also performs one tiny post-processing step: it normalizes the
+//! `Number`/`Int` distinction. `logos` longest-match means `17` matches the
+//! `Number` regex (with an empty unit), so we re-classify a unit-less,
+//! dot-less numeric slice as [`Token::Int`] to keep `Count` literals distinct.
+
+use crate::diag::Diagnostic;
+use crate::span::{Span, Spanned};
+use crate::token::Token;
+use logos::Logos;
+
+/// The result of lexing: the token stream and any lex errors encountered.
+///
+/// Even when there are errors, `tokens` holds everything that *did* lex, so the
+/// parser can attempt recovery and report further (or fewer) errors.
+pub struct LexResult {
+    pub tokens: Vec<Spanned<Token>>,
+    pub errors: Vec<Diagnostic>,
+}
+
+/// Re-classify a raw `Number(text)` token. If `text` has no decimal point and
+/// no unit suffix, it is a bare integer (`Count`) and becomes [`Token::Int`].
+/// Otherwise it stays a [`Token::Number`] carrying the original text.
+fn classify_number(text: String) -> Token {
+    let (num, unit) = crate::units::split_unit(&text);
+    if unit.is_empty() && !num.contains('.') {
+        Token::Int(text)
+    } else {
+        Token::Number(text)
+    }
+}
+
+/// Check a classified numeric token for an out-of-range magnitude. Returns
+/// `Some(message)` if the literal cannot be represented (a `Number` whose
+/// magnitude overflows `f64`, or an `Int` that overflows `i64`), else `None`.
+///
+/// This is what upholds the untrusted-input contract for numeric literals:
+/// a 300-digit magnitude is rejected with a localized error rather than being
+/// silently coerced to `f64::INFINITY` / `0`.
+fn range_error(token: &Token) -> Option<String> {
+    match token {
+        Token::Number(text) => {
+            let (num, _unit) = crate::units::split_unit(text);
+            match num.parse::<f64>() {
+                Ok(v) if v.is_finite() => None,
+                _ => Some(format!("numeric literal `{}` is out of range", text)),
+            }
+        }
+        Token::Int(text) => match text.parse::<i64>() {
+            Ok(_) => None,
+            Err(_) => Some(format!("integer literal `{}` is out of range", text)),
+        },
+        _ => None,
+    }
+}
+
+/// Lex `source` into tokens. Bad input yields error diagnostics, not panics.
+pub fn lex(source: &str) -> LexResult {
+    let mut tokens = Vec::new();
+    let mut errors = Vec::new();
+
+    let mut lexer = Token::lexer(source);
+    while let Some(result) = lexer.next() {
+        let range = lexer.span();
+        let span = Span::new(range.start, range.end);
+        match result {
+            Ok(token) => {
+                // Normalize the Number/Int boundary so `17` is an Int even
+                // though it also matches the Number regex.
+                let token = match token {
+                    Token::Number(text) => classify_number(text),
+                    other => other,
+                };
+                // Reject out-of-range numeric literals with a localized
+                // diagnostic rather than letting a non-finite f64 (or a
+                // saturated/zero i64) silently poison the IR. We still push the
+                // token so the parser can structure the rest of the program; the
+                // recorded error makes the program rejected.
+                if let Some(message) = range_error(&token) {
+                    errors.push(Diagnostic::error(message, span).with_code("E0004"));
+                }
+                tokens.push(Spanned::new(token, span));
+            }
+            Err(()) => {
+                // An unrecognized byte / lex failure. Localize it.
+                let snippet = source.get(range.clone()).unwrap_or("");
+                let message = if snippet.is_empty() {
+                    "unexpected character".to_string()
+                } else {
+                    format!("unexpected character `{}`", snippet)
+                };
+                errors.push(Diagnostic::error(message, span).with_code("E0001"));
+            }
+        }
+    }
+
+    LexResult { tokens, errors }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Helper: lex and assert there were no lex errors, returning just the
+    /// token payloads (dropping spans) for compact assertions.
+    fn lex_kinds(src: &str) -> Vec<Token> {
+        let res = lex(src);
+        assert!(
+            res.errors.is_empty(),
+            "unexpected lex errors: {:?}",
+            res.errors
+        );
+        res.tokens.into_iter().map(|t| t.node).collect()
+    }
+
+    #[test]
+    fn keywords_and_punctuation() {
+        let toks = lex_kinds("param fn struct let return target { } ( ) : ; , . ->");
+        assert_eq!(
+            toks,
+            vec![
+                Token::Param,
+                Token::Fn,
+                Token::Struct,
+                Token::Let,
+                Token::Return,
+                Token::Target,
+                Token::LBrace,
+                Token::RBrace,
+                Token::LParen,
+                Token::RParen,
+                Token::Colon,
+                Token::Semi,
+                Token::Comma,
+                Token::Dot,
+                Token::Arrow,
+            ]
+        );
+    }
+
+    #[test]
+    fn operators_longest_match() {
+        // >= must beat >, <= must beat <, == must beat =.
+        let toks = lex_kinds(">= > <= < == = + - * /");
+        assert_eq!(
+            toks,
+            vec![
+                Token::Ge,
+                Token::Gt,
+                Token::Le,
+                Token::Lt,
+                Token::EqEq,
+                Token::Eq,
+                Token::Plus,
+                Token::Minus,
+                Token::Star,
+                Token::Slash,
+            ]
+        );
+    }
+
+    #[test]
+    fn numbers_units_and_counts() {
+        // 2.0mm and 20deg are unit-suffixed Numbers; 17 is a bare Int; 2.0 is a
+        // unit-less Number (has a dot).
+        let toks = lex_kinds("2.0mm 20deg 6.0mm 17 2.0 0.2mm");
+        assert_eq!(
+            toks,
+            vec![
+                Token::Number("2.0mm".into()),
+                Token::Number("20deg".into()),
+                Token::Number("6.0mm".into()),
+                Token::Int("17".into()),
+                Token::Number("2.0".into()),
+                Token::Number("0.2mm".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn identifiers_and_reserved_callees() {
+        // Fit classes (H7, g6), targets (fdm), and reserved callees all lex as
+        // plain identifiers; the checker special-cases them later.
+        let toks = lex_kinds("H7 g6 fdm require ensure obligation provide connect gear");
+        assert_eq!(
+            toks,
+            vec![
+                Token::Ident("H7".into()),
+                Token::Ident("g6".into()),
+                Token::Ident("fdm".into()),
+                Token::Ident("require".into()),
+                Token::Ident("ensure".into()),
+                Token::Ident("obligation".into()),
+                Token::Ident("provide".into()),
+                Token::Ident("connect".into()),
+                Token::Ident("gear".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn comments_and_whitespace_skipped() {
+        let toks = lex_kinds("param // this is a comment\n  module");
+        assert_eq!(toks, vec![Token::Param, Token::Ident("module".into())]);
+    }
+
+    #[test]
+    fn reference_snippet_param_line() {
+        // The first line of the reference program: `param module: Length = 2.0mm;`
+        let res = lex("param module: Length = 2.0mm;");
+        assert!(res.errors.is_empty());
+        let kinds: Vec<Token> = res.tokens.iter().map(|t| t.node.clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                Token::Param,
+                Token::Ident("module".into()),
+                Token::Colon,
+                Token::Ident("Length".into()),
+                Token::Eq,
+                Token::Number("2.0mm".into()),
+                Token::Semi,
+            ]
+        );
+        // And spans must point at the right bytes.
+        assert_eq!(res.tokens[0].span, Span::new(0, 5)); // `param`
+        assert_eq!(res.tokens[5].span, Span::new(23, 28)); // `2.0mm`
+    }
+
+    #[test]
+    fn out_of_range_numeric_literal_is_a_localized_lex_error() {
+        // A ~300-digit magnitude overflows f64; the lexer must localize it as an
+        // out-of-range error rather than letting it become f64::INFINITY.
+        let big = "9".repeat(320);
+        let res = lex(&format!("param x: Length = {big}.0mm;"));
+        assert_eq!(res.errors.len(), 1, "exactly one out-of-range error");
+        assert!(res.errors[0].message.contains("out of range"));
+        assert_eq!(res.errors[0].code.as_deref(), Some("E0004"));
+    }
+
+    #[test]
+    fn out_of_range_integer_literal_is_a_localized_lex_error() {
+        // A 31-digit integer overflows i64; reject rather than saturate to 0.
+        let res = lex("param n: Count = 9999999999999999999999999999999;");
+        assert_eq!(res.errors.len(), 1, "exactly one out-of-range error");
+        assert!(res.errors[0].message.contains("out of range"));
+    }
+
+    #[test]
+    fn lex_error_is_localized_not_panic() {
+        // `@` matches no rule -> one localized lex error, no panic, other tokens
+        // still lexed.
+        let res = lex("param @ module");
+        assert_eq!(res.errors.len(), 1);
+        assert_eq!(res.errors[0].span, Span::new(6, 7));
+        // The valid tokens around the error still come through.
+        let kinds: Vec<Token> = res.tokens.iter().map(|t| t.node.clone()).collect();
+        assert_eq!(kinds, vec![Token::Param, Token::Ident("module".into())]);
+    }
+}

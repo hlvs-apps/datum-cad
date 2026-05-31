@@ -1,0 +1,41 @@
+// gear_pair.datum — the datum cad reference program (Milestone 0).
+//
+// A parametric gear pair. Change `module` and the whole assembly re-derives:
+// every dependent dimension, every interface, every obligation re-evaluates.
+// Static checks accept this program; the clearance obligation is deferred to
+// post-build.
+
+param module: Length = 2.0mm;
+param z1: Count = 17;
+param z2: Count = 31;
+param pa: Angle = 20deg;
+
+target fdm = FDM { min_wall: 1.2mm, max_overhang: 45deg };
+
+struct Bore     { d: Length, fit: FitClass }          // typed interface signatures
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {
+    require(teeth >= 8);                                // static
+    let pitch_d: Length = module * teeth;              // units checked
+    require(bore < pitch_d - 4.0*module);              // static hub-wall sanity
+
+    let axis: Axis = datum_z();                         // named reference, survives changes
+    let blank = cylinder(pitch_d, 6.0mm, axis);
+    let body  = bore_hole(blank, bore, axis);
+
+    provide(body.inner, Bore { d: bore, fit: H7 });
+    provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });
+    return body;
+}
+
+fn gear_pair() -> Solid {
+    let g1 = gear(module, z1, pa, 8.0mm);
+    let g2 = gear(module, z2, pa, 8.0mm);
+
+    connect(mesh(g1), mesh(g2));                        // type-checks iff module & pa unify
+    ensure(center_distance(g1, g2) == module*(z1+z2)/2);   // approx_eq, not exact float
+
+    obligation(clearance(g1, g2) >= 0.2mm, fdm);        // discharged post-build
+    return union(g1, g2);
+}

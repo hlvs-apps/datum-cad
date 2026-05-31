@@ -1,0 +1,15 @@
+[package]
+name = "datum-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "datum cad command-line compiler driver"
+
+[[bin]]
+name = "datum"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+datum-core = { path = "../datum-core" }

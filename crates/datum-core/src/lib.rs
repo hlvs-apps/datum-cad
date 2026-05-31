@@ -1,0 +1,63 @@
+//! # datum-core
+//!
+//! The compiler core for **datum cad** — a compiler-style CAD DSL. This crate is
+//! the Milestone-0 (M0) "zero-OCCT kill-test": a real compiler front-end that
+//! statically REJECTS malformed composition with localized errors, with all
+//! geometry STUBBED (no OpenCascade).
+//!
+//! ## Pipeline
+//!
+//! ```text
+//!   source ──▶ lexer ──▶ parser ──▶ typeck ──▶ eval (→ IR) ──▶ check
+//! ```
+//!
+//! - [`lexer`] (logos): source → `Vec<Spanned<Token>>` + lex diagnostics.
+//! - [`parser`] (chumsky): tokens → [`ast::Program`] + parse diagnostics.
+//! - [`typeck`]: dimensioned type checking (units first).
+//! - [`eval`]: fuel-limited total evaluation into the [`ir::Design`] graph.
+//! - [`check`]: static composition checks — signature unification ([mechanism 1])
+//!   and fit-class arithmetic ([mechanism 2] via [`fit`]), plus obligation
+//!   generation.
+//!
+//! Every error is a [`diag::Diagnostic`] carrying a [`span::Span`], rendered with
+//! `ariadne`. Malformed input yields Diagnostics, never panics.
+//!
+//! Every phase is fully implemented: the shared types ([`span`], [`token`],
+//! [`ast`], [`diag`], [`units`], [`types`], [`ir`]) plus the live [`lexer`],
+//! [`parser`], [`typeck`], [`eval`], and [`check`] phases. There is no stubbed
+//! body or `todo!()` — this crate is the complete M0 kill-test.
+//!
+//! [mechanism 1]: crate::check
+//! [mechanism 2]: crate::fit
+
+// Foundational shared types (frozen).
+pub mod diag;
+pub mod span;
+pub mod token;
+
+// Front end.
+pub mod lexer;
+pub mod parser;
+
+// AST and semantic types.
+pub mod ast;
+pub mod types;
+pub mod units;
+
+// IR.
+pub mod ir;
+
+// Later phases (typeck, eval, static composition checks).
+pub mod check;
+pub mod eval;
+pub mod fit;
+pub mod geom_stub;
+pub mod typeck;
+
+// Orchestration.
+pub mod pipeline;
+
+// ---- convenient top-level re-exports ----
+pub use diag::{Diagnostic, Severity};
+pub use pipeline::{compile, compile_up_to, CompileResult, Phase};
+pub use span::{Span, Spanned};

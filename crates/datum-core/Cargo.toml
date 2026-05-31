@@ -1,0 +1,12 @@
+[package]
+name = "datum-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "datum cad — compiler front-end, type checker, evaluator and obligation engine (zero OCCT)"
+
+[dependencies]
+logos.workspace = true
+chumsky.workspace = true
+ariadne.workspace = true
