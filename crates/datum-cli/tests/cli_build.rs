@@ -184,3 +184,64 @@ fn build_with_no_check_obligations_skips_discharge_and_exits_zero() {
     );
     let _ = std::fs::remove_file(&out);
 }
+
+// ---- Milestone 4: the `datum assembly` subcommand ------------------------
+
+#[test]
+fn assembly_bolted_example_prints_instructions_and_no_loose_parts_exits_zero() {
+    // The fully-constrained two-bolt assembly: instructions are printed, no loose
+    // parts, no collision => exit 0.
+    let (ok, stdout) = run(&["assembly", &example("bolted_assembly.datum")]);
+    assert!(ok, "a fully-constrained assembly must exit 0, got:\n{stdout}");
+    assert!(
+        stdout.contains("Assembly instructions:"),
+        "expected instructions, got:\n{stdout}"
+    );
+    assert!(stdout.contains("(ground)"), "step 1 must place the ground");
+    assert!(
+        stdout.contains("Fasten with ISO 4762 M8x40"),
+        "a bolted step must name the ISO fastener, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("no loose parts"),
+        "a fully-constrained assembly reports no loose parts, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn assembly_loose_example_is_flagged_and_exits_nonzero() {
+    // The loose example has a floating part with no path to ground => flagged LOOSE,
+    // exit nonzero.
+    let (ok, stdout) = run(&["assembly", &example("loose_bracket.datum")]);
+    assert!(!ok, "a loose assembly must exit nonzero");
+    assert!(
+        stdout.contains("NOT constrained"),
+        "the loose part must appear in the instructions, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn assembly_colliding_example_is_caught_and_exits_nonzero() {
+    // The colliding example overlaps in the solved positions => collision FAIL,
+    // exit nonzero.
+    let (ok, stdout) = run(&["assembly", &example("colliding_gears.datum")]);
+    assert!(!ok, "a colliding assembly must exit nonzero");
+    assert!(
+        stdout.contains("FAIL: parts"),
+        "a collision must be reported, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("collide"),
+        "the collision detail must say the parts collide, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn assembly_gear_pair_is_constrained_with_intentional_spin() {
+    // gear_pair: a correctly-meshed gear's spin is intentional => NOT loose; the
+    // tangent blanks touch but do not overlap => no collision => exit 0.
+    let (ok, stdout) = run(&["assembly", &example("gear_pair.datum")]);
+    assert!(ok, "a meshed gear pair must not be loose, got:\n{stdout}");
+    assert!(stdout.contains("no loose parts"), "got:\n{stdout}");
+    assert!(stdout.contains("gear-mesh"), "the mate kind is named, got:\n{stdout}");
+}

@@ -34,8 +34,8 @@ use crate::ast::{BinOp, Block, Expr, FieldInit, FnDecl, Item, Program, Stmt, UnO
 use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
-    CompareOp, Connection, Design, FaceRef, FitSymbol, Interface, Metric, Obligation,
-    ObligationPredicate, ShapeId, Signature, TargetInfo,
+    CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface, Metric,
+    Obligation, ObligationPredicate, ShapeId, Signature, TargetInfo,
 };
 use crate::span::Span;
 use crate::units::Quantity;
@@ -675,6 +675,7 @@ impl<'a> Evaluator<'a> {
             "obligation" => return self.eval_obligation(args, span, scope),
             "provide" => return self.eval_provide(args, span, scope),
             "connect" => return self.eval_connect(args, span, scope),
+            "bolt" => return self.eval_bolt(args, span, scope),
             // Standard-part builders take a norm DESIGNATION expressed as bare
             // tokens (an identifier `M8`, an integer `608`, a length `20`) that are
             // NOT bound names, so — like the contract forms — they receive their
@@ -1147,7 +1148,10 @@ impl<'a> Evaluator<'a> {
 
     /// `connect(a, b)`: pair two provided interfaces. Resolves each operand to an
     /// interface index and records the [`Connection`]; the checker validates the
-    /// pairing (unification + fit arithmetic).
+    /// pairing (unification + fit arithmetic). It ALSO records the POSITIONING
+    /// counterpart — a [`Connector`] classified by the two interface signatures
+    /// (Milestone 4) — so the existing `connect(...)` doubles as the positioning
+    /// operator with no new syntax (gear-mesh / coaxial / face-mate).
     fn eval_connect(&mut self, args: &[Expr], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         if args.len() != 2 {
             self.fatal(
@@ -1160,6 +1164,57 @@ impl<'a> Evaluator<'a> {
         let lhs = self.resolve_connect_operand(&args[0], scope)?;
         let rhs = self.resolve_connect_operand(&args[1], scope)?;
         self.design.connections.push(Connection { lhs, rhs, span });
+        // Record the positioning connector, classified by the joined signatures.
+        // The interface indices were just resolved, so they are in range; stay
+        // defensive (no panic) if a future change makes them not be.
+        if let (Some(a_if), Some(b_if)) = (
+            self.design.interfaces.get(lhs),
+            self.design.interfaces.get(rhs),
+        ) {
+            let kind = Connector::classify(&a_if.signature, &b_if.signature);
+            self.design
+                .add_connector(Connector::new(kind, lhs, rhs, span));
+        }
+        Ok(Value::Unit)
+    }
+
+    /// `bolt(a, b, screw)`: a fastener CONNECTOR (Milestone 4). It joins two
+    /// mounting interfaces (the made parts' clearance holes, resolved like
+    /// `connect` operands) and consumes a norm screw (a [`crate::ir::StandardPart`]
+    /// — e.g. `cap_screw(M8, 40)`), recording a [`ConnectorKind::Bolted`] connector.
+    /// A bolted connector imposes coaxial clearance holes + flush faces (removes 5
+    /// DOF; leaves spin about the bolt axis). This is the minimal fastener surface
+    /// — the v2 redesign reshapes it later.
+    fn eval_bolt(&mut self, args: &[Expr], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        if args.len() != 3 {
+            self.fatal(
+                format!("`bolt` takes 3 arguments, found {}", args.len()),
+                span,
+                "E0350",
+            );
+            return Err(Abort);
+        }
+        let a = self.resolve_connect_operand(&args[0], scope)?;
+        let b = self.resolve_connect_operand(&args[1], scope)?;
+        // The third operand is the norm fastener: it must evaluate to a standard
+        // part (e.g. a `cap_screw(...)` call, or a name bound to one).
+        let fastener_v = self.eval_expr(&args[2], scope)?;
+        let fastener = match fastener_v {
+            Value::StandardPart(idx) => idx,
+            other => {
+                self.fatal(
+                    format!(
+                        "third argument of `bolt` must be a norm fastener (a standard part), found {}",
+                        other.kind_name()
+                    ),
+                    args[2].span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            }
+        };
+        self.design
+            .add_connector(Connector::new(ConnectorKind::Bolted { fastener }, a, b, span));
         Ok(Value::Unit)
     }
 
@@ -1710,5 +1765,180 @@ mod tests {
             r.design.interfaces[c.lhs].signature,
             Signature::Bore { .. }
         ));
+    }
+
+    // -- Milestone 4: connectors derived from connect()/bolt() -------------
+
+    #[test]
+    fn connect_records_a_positioning_connector_classified_by_signature() {
+        // The generalized `connect(...)` doubles as the positioning operator: a
+        // gear-mesh pairing yields a GearMesh connector, a bore/shaft press-fit
+        // yields a Coaxial one — with no new syntax.
+        let r = eval(REFERENCE);
+        assert!(!r.has_errors(), "reference evaluates: {:?}", r.diagnostics);
+        // One connect => one positioning connector.
+        assert_eq!(r.design.connections.len(), 1);
+        assert_eq!(r.design.connectors.len(), 1);
+        let conn = &r.design.connectors[0];
+        assert_eq!(conn.kind, crate::ir::ConnectorKind::GearMesh);
+        // It joins the two GearMesh interfaces the connect paired.
+        assert!(matches!(
+            r.design.interfaces[conn.a].signature,
+            Signature::GearMesh { .. }
+        ));
+        // A meshed gear is meant to spin: the connector declares Rz intentional.
+        assert!(conn.intended_free.contains(crate::ir::Dof::Rz));
+        // GearMesh removes 5 DOF.
+        assert_eq!(conn.removed_dof().count(), 5);
+    }
+
+    #[test]
+    fn press_fit_connect_yields_a_coaxial_connector() {
+        let src = r#"
+            struct Bore  { d: Length, fit: FitClass }
+            struct Shaft { d: Length, fit: FitClass }
+
+            fn seat() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(20.0mm, 6.0mm, axis);
+                let body  = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H7 });
+                return body;
+            }
+
+            fn pin() -> Solid {
+                let axis: Axis = datum_z();
+                let body = cylinder(8.0mm, 12.0mm, axis);
+                provide(body.axis, Shaft { d: 8.0mm, fit: g6 });
+                return body;
+            }
+
+            fn pressed() -> Solid {
+                let a = seat();
+                let b = pin();
+                connect(a.inner, b.axis);
+                return union(a, b);
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "press-fit evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.design.connectors.len(), 1);
+        // A shaft-in-bore press fit is a coaxial mate (4 DOF removed, no default
+        // intentional freedom).
+        let conn = &r.design.connectors[0];
+        assert_eq!(conn.kind, crate::ir::ConnectorKind::Coaxial);
+        assert_eq!(conn.removed_dof().count(), 4);
+        assert!(conn.intended_free.is_empty());
+    }
+
+    #[test]
+    fn bolt_creates_a_bolted_connector_linking_two_parts() {
+        // `bolt(a, b, screw)` joins two clearance-hole interfaces with a norm screw,
+        // recording a Bolted connector that names its two interfaces + its fastener.
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(24.0mm, 6.0mm, axis);
+                let body  = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+
+            fn bolted() -> Solid {
+                let a = plate();
+                let b = plate();
+                let screw = cap_screw(M8, 40);
+                bolt(a.inner, b.inner, screw);
+                return union(a, b);
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "bolted assembly evaluates: {:?}", r.diagnostics);
+        // The screw was recorded as a standard part.
+        assert_eq!(r.design.standard_parts.len(), 1);
+        assert_eq!(r.design.standard_parts[0].designation, "M8x40");
+        // One Bolted connector, joining the two clearance holes, using the screw.
+        assert_eq!(r.design.connectors.len(), 1);
+        let conn = &r.design.connectors[0];
+        assert!(matches!(conn.kind, crate::ir::ConnectorKind::Bolted { .. }));
+        assert_eq!(conn.fastener(), Some(0), "uses standard part #0 (the screw)");
+        // A bolted joint removes 5 DOF, leaving spin about the bolt axis.
+        assert_eq!(conn.removed_dof().count(), 5);
+        assert!(!conn.removed_dof().contains(crate::ir::Dof::Rz));
+        // Both joined interfaces are the plates' clearance-hole bores.
+        assert!(matches!(
+            r.design.interfaces[conn.a].signature,
+            Signature::Bore { .. }
+        ));
+        assert!(matches!(
+            r.design.interfaces[conn.b].signature,
+            Signature::Bore { .. }
+        ));
+        // `bolt` does NOT record a Connection (it is purely a positioning
+        // connector, not a signature-unification pairing).
+        assert!(r.design.connections.is_empty());
+    }
+
+    #[test]
+    fn bolt_rejects_a_non_fastener_third_argument() {
+        // The third operand of `bolt` must be a norm fastener; a face is rejected
+        // with a localized error (never a panic).
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(24.0mm, 6.0mm, axis);
+                let body  = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+
+            fn bad() -> Solid {
+                let a = plate();
+                let b = plate();
+                bolt(a.inner, b.inner, a.inner);
+                return union(a, b);
+            }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors(), "a non-fastener third arg must be rejected");
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("must be a norm fastener")),
+            "expected a fastener-type error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn bolt_arity_is_checked() {
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(24.0mm, 6.0mm, axis);
+                let body  = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+
+            fn bad() -> Solid {
+                let a = plate();
+                let screw = cap_screw(M8, 40);
+                bolt(a.inner, screw);
+                return a;
+            }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors());
+        assert!(r
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("`bolt` takes 3 arguments")));
     }
 }

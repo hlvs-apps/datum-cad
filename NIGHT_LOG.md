@@ -88,3 +88,22 @@ Built via a workflow (scaffold → 3 implement layers → verify → 4-lens adve
 **Forward-compat (deliberate):** the durable norm DATA + standard-part MODEL live in Rust (survive the coming v2 surface rewrite); the full datum-source std-lib is DEFERRED to post-v2 (current language lacks loops/arrays and the syntax changes). Standard parts model as connectors → feed M4.
 
 **Review: 6 findings, 0 critical/high (all low).** Norm-data lens found NO wrong dimensions. Fixed: nut thread-engagement re-modeled as `ThreadEngagement`. Known-minor (logged, deferred): a *standalone* purchased part can't be exported via `datum build -o` yet (its envelope is lowerable but the CLI export only walks the made-part shape graph; M4 will consume envelopes for collision anyway — or add an envelope-export fallback later); some ir.rs test fixtures hand-roll instead of calling the factories. ~202 tests; build/test/clippy -D warnings clean; datum-core builds with no OCCT.
+
+---
+
+## M4 — assembly: connector-derived positioning + no-loose-parts + collision + instructions ✅
+
+**Status:** DONE, green, committed. The M4 *workflow* under-delivered (free-text impl stages "succeeded" without doing the heavy work; the parallel reviewers all schema-flaked → no review). Per the user's "go on with subagents like last time the infra stopped," I finished it with **direct subagents**: a completion subagent built the core, then 3 parallel review subagents did the adversarial pass the workflow missed, then a fix subagent applied the findings. Black-box verified + committed.
+
+**What it adds (the user's assembly requirements):**
+- `crates/datum-core/src/assembly.rs` (kernel-agnostic): `Transform` (rigid 3×3 rot + translation), `build_graph`, and **`solve`** — the **connector-derived positioning solver**: ground = identity, every other part DERIVED by BFS propagation, closed-form per connector kind (gear-mesh center distance; bolted/face-mate flush +Z stack; coaxial seat). **Replaces the M1 `+X` placeholder** in `geom::lower_union` (which now applies solved transforms). `loose_parts` = the **no-loose-parts DOF check** (per-connector removed-DOF union minus declared intentional freedoms; no-ground-path ⇒ loose). `instructions` = deterministic topological assembly steps naming connector kinds + ISO fasteners.
+- `crates/datum-core/src/assembly_collision.rs`: pairwise `common_volume` in solved positions, Pass/Fail/Indeterminate (reuses M2 discipline).
+- CLI: `datum assembly <FILE>` (prints instructions + loose/collision verdicts; nonzero on a loose part or collision).
+- examples: `bolted_assembly` (constrained, exit 0), `loose_bracket` (loose, exit 1), `colliding_gears` (901 mm³ collision, exit 1).
+
+**Adversarial review (3 direct subagents): robustness PASSED clean** (no crash/panic/FFI fault producible; NaN/Inf defended at 3 layers; deterministic; kernel-agnostic; no M0–M3 regression). Two real findings, **both fixed + tested:**
+- **CRITICAL — loose-part FALSE-PASS:** the anti-spin (Rz) credit fired on a raw `edge_count >= 2` without checking the mates were at distinct locations → two collinear bolts on the same interface reported a still-spinning part as constrained. Fixed: credit Rz only with ≥2 **spatially-distinct interface sites** (conservative — over-flags rather than ever false-passes). `bolted_assembly` (distinct `.inner`/`.left`) still passes; collinear bolts now flagged loose.
+- **HIGH — gear-chain mis-placement:** gear-mesh placement encoded only distance along +X, so 3+ gear trains stacked collinearly/wrong. Fixed: a part with ≥2 incident gear-mesh edges is now **rejected with a localized E0420** ("needs an explicit mesh bearing angle, not yet modeled") instead of silently mis-placed. Single pairs unaffected.
+- MEDIUM (fixed): face-mate now offsets by from-part height (faces flush, not coincident); coaxial seat overlap excluded from false collision while a real gear overlap still FAILs. LOW: stale `+X` docs synced.
+
+**243 tests (datum-core 186); build/test/clippy -D warnings clean; datum-core builds with no OCCT.** Positioning is connector-derived and re-derives on parameter change (the "assembly that can't break" thesis). Known scope limit (documented): closed-form placements are exact for single-pair / origin-authored parts; 3+ gear trains and general coaxial seat depth need IR-carried angles/datums (rejected-not-faked for now).

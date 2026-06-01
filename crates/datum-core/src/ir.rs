@@ -434,6 +434,396 @@ pub struct Connection {
     pub span: Span,
 }
 
+// ---------------------------------------------------------------------------
+// Milestone 4: the Part hierarchy + the Connector model (positioning)
+// ---------------------------------------------------------------------------
+//
+// The durable assembly model. A design is a tree of PARTs joined by CONNECTORs.
+// Positions are NEVER stated as absolute coordinates — they are DERIVED FROM
+// CONNECTORS by propagation from a ground/root part (the positioning solver, a
+// later M4 stage). These IR types are what that solver, the no-loose-parts (DOF)
+// check, the assembly-collision check, and the assembly-instruction generator all
+// read; the lowering applies the SOLVED transforms (replacing the +X placeholder
+// in [`crate::geom`]). They are kernel-agnostic: nothing here needs OCCT.
+//
+// ## Degree-of-freedom (DOF) bookkeeping — an engineering APPROXIMATION
+//
+// We track the six rigid-body DOF of one part relative to another: three
+// translations and three rotations, expressed in the CONNECTOR'S LOCAL FRAME,
+// whose `+Z` is the connector's principal axis (a coaxial/bolt axis, a face
+// normal, a gear axis). A [`Connector`] REMOVES a [`DofSet`] of those six. This is
+// the standard per-mate DOF tally used by assembly CAD — NOT rigorous screw
+// theory (it does not compose twist/wrench systems, and two connectors removing
+// overlapping DOF are summed by set-union, not by rank). It is deliberately a
+// localized, explainable approximation, and the no-loose-parts check says so.
+
+/// One rigid-body degree of freedom, named in the connector's LOCAL frame
+/// (`+Z` = the connector's principal axis). Three translations + three rotations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Dof {
+    /// Translation along local `X` (perpendicular to a coaxial/bolt/gear axis).
+    Tx,
+    /// Translation along local `Y` (perpendicular to the axis).
+    Ty,
+    /// Translation along local `Z` (the axis itself: axial slide / normal offset).
+    Tz,
+    /// Rotation about local `X` (a tilt that knocks the axis off-parallel).
+    Rx,
+    /// Rotation about local `Y` (a tilt that knocks the axis off-parallel).
+    Ry,
+    /// Rotation about local `Z` (SPIN about the axis — a gear's intentional
+    /// freedom, a bearing inner race's intentional freedom).
+    Rz,
+}
+
+impl Dof {
+    /// All six rigid-body DOF, in a fixed, deterministic order.
+    pub const ALL: [Dof; 6] = [Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry, Dof::Rz];
+
+    /// A short, stable name for diagnostics / reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Dof::Tx => "Tx",
+            Dof::Ty => "Ty",
+            Dof::Tz => "Tz",
+            Dof::Rx => "Rx",
+            Dof::Ry => "Ry",
+            Dof::Rz => "Rz",
+        }
+    }
+}
+
+/// A set of rigid-body [`Dof`]s, stored as a 6-bit mask (one bit per DOF, in
+/// [`Dof::ALL`] order). Small, `Copy`, deterministic — a `Vec`/`HashSet` would be
+/// overkill and non-`Copy`. Used for the DOF a connector REMOVES, the DOF declared
+/// INTENTIONALLY free, and (in the no-loose-parts check) the DOF still free on a
+/// part after aggregating its connectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct DofSet {
+    /// Bit `i` (for `Dof::ALL[i]`) set ⇔ that DOF is in the set.
+    bits: u8,
+}
+
+impl DofSet {
+    /// The empty set (no DOF) — the default.
+    pub const EMPTY: DofSet = DofSet { bits: 0 };
+
+    /// All six DOF — a fully-constrained removal (or a fully-free residual).
+    pub const ALL: DofSet = DofSet { bits: 0b0011_1111 };
+
+    /// The bit position of a [`Dof`] in the mask (its index in [`Dof::ALL`]).
+    fn bit(dof: Dof) -> u8 {
+        match dof {
+            Dof::Tx => 0,
+            Dof::Ty => 1,
+            Dof::Tz => 2,
+            Dof::Rx => 3,
+            Dof::Ry => 4,
+            Dof::Rz => 5,
+        }
+    }
+
+    /// Build a [`DofSet`] from a slice of DOF. Deterministic; duplicates collapse.
+    pub fn from_slice(dofs: &[Dof]) -> DofSet {
+        let mut s = DofSet::EMPTY;
+        for &d in dofs {
+            s.bits |= 1 << DofSet::bit(d);
+        }
+        s
+    }
+
+    /// Whether `dof` is in the set.
+    pub fn contains(self, dof: Dof) -> bool {
+        self.bits & (1 << DofSet::bit(dof)) != 0
+    }
+
+    /// Add `dof` to the set (builder style).
+    pub fn with(mut self, dof: Dof) -> DofSet {
+        self.bits |= 1 << DofSet::bit(dof);
+        self
+    }
+
+    /// The set union (DOF in `self` OR in `other`) — how the per-connector removed
+    /// sets aggregate onto a part (the approximation: set-union, not rank).
+    pub fn union(self, other: DofSet) -> DofSet {
+        DofSet {
+            bits: self.bits | other.bits,
+        }
+    }
+
+    /// The set difference `self − other` (DOF in `self` but not `other`). The
+    /// no-loose-parts check computes a part's residual free DOF as
+    /// `ALL − removed − intended_free`.
+    pub fn difference(self, other: DofSet) -> DofSet {
+        DofSet {
+            bits: self.bits & !other.bits,
+        }
+    }
+
+    /// The number of DOF in the set (its cardinality, `0..=6`).
+    pub fn count(self) -> u32 {
+        self.bits.count_ones()
+    }
+
+    /// Whether the set is empty.
+    pub fn is_empty(self) -> bool {
+        self.bits == 0
+    }
+
+    /// The DOF in this set, in [`Dof::ALL`] order (deterministic). For reports.
+    pub fn iter(self) -> impl Iterator<Item = Dof> {
+        Dof::ALL.into_iter().filter(move |&d| self.contains(d))
+    }
+
+    /// A short, deterministic human rendering, e.g. `{Tx, Ty, Rx, Ry}` or `{}`.
+    pub fn describe(self) -> String {
+        let names: Vec<&str> = self.iter().map(Dof::name).collect();
+        format!("{{{}}}", names.join(", "))
+    }
+}
+
+/// Which kind of CONNECTOR joins two parts, and (with [`ConnectorKind::removed_dof`])
+/// how many rigid-body DOF it removes. Each kind imposes a closed-form geometric
+/// constraint the positioning solver applies (no general numeric solver):
+///
+///  - [`ConnectorKind::Coaxial`] — align the two axes (shaft-in-bore / pin).
+///  - [`ConnectorKind::FaceMate`] — make the two planar faces coincident.
+///  - [`ConnectorKind::Bolted`] — coaxial clearance holes + flush faces, fastened
+///    by a norm screw (a [`StandardPart`] index).
+///  - [`ConnectorKind::GearMesh`] — fixed center distance + parallel axes (the
+///    existing `connect(mesh, mesh)`); the meshed gear is MEANT to spin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectorKind {
+    /// A shaft-in-bore / pin: align `b`'s axis onto `a`'s axis. Removes 4 DOF
+    /// (2 perpendicular translation + 2 tilt); leaves axial slide + spin.
+    Coaxial,
+    /// A planar face-to-face contact: make the two faces coincident. Removes 3 DOF
+    /// (normal translation + 2 tilt); leaves 2 in-plane translation + spin.
+    FaceMate,
+    /// Coaxial clearance holes + flush faces, fastened by a norm screw (a
+    /// [`StandardPart`] index into [`Design::standard_parts`]). Removes 5 DOF
+    /// (coaxial 2T + flush 1T + 2 tilt); leaves spin about the bolt axis (a 2nd
+    /// bolt / anti-rotation feature removes that residual spin).
+    Bolted { fastener: usize },
+    /// A gear mesh: fixed center distance `module*(z1+z2)/2`, parallel axes. The
+    /// relative placement is fully pinned EXCEPT the gear's intentional spin, so
+    /// it removes 5 DOF and declares the remaining spin (`Rz`) as an intentional
+    /// freedom (see [`Connector::default_intended_free`]).
+    GearMesh,
+}
+
+impl ConnectorKind {
+    /// A short, stable name for diagnostics / assembly instructions.
+    pub fn name(self) -> &'static str {
+        match self {
+            ConnectorKind::Coaxial => "coaxial",
+            ConnectorKind::FaceMate => "face-mate",
+            ConnectorKind::Bolted { .. } => "bolted",
+            ConnectorKind::GearMesh => "gear-mesh",
+        }
+    }
+
+    /// The set of rigid-body DOF this kind REMOVES, in the connector's local frame
+    /// (`+Z` = the connector's principal axis). This is the per-mate DOF tally the
+    /// no-loose-parts check aggregates — an engineering approximation, not screw
+    /// theory (see the module DOF note).
+    ///
+    /// | kind      | removes                 | leaves                       |
+    /// |-----------|-------------------------|------------------------------|
+    /// | coaxial   | Tx Ty Rx Ry             | Tz (slide), Rz (spin)        |
+    /// | face-mate | Tz Rx Ry                | Tx Ty (in-plane), Rz (spin)  |
+    /// | bolted    | Tx Ty Tz Rx Ry          | Rz (spin about the bolt)     |
+    /// | gear-mesh | Tx Ty Tz Rx Ry          | Rz (spin — INTENTIONAL)      |
+    pub fn removed_dof(self) -> DofSet {
+        match self {
+            ConnectorKind::Coaxial => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
+            }
+            ConnectorKind::FaceMate => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
+            ConnectorKind::Bolted { .. } | ConnectorKind::GearMesh => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
+            }
+        }
+    }
+}
+
+/// A CONNECTOR joins two parts by relating their MOUNTING INTERFACES / datums and
+/// imposes a geometric constraint that removes degrees of freedom. It is the
+/// positioning primitive: the solver derives one part's frame from the other's
+/// through the connector, and the no-loose-parts check tallies the DOF it removes.
+///
+/// The two joined interfaces are named by their index into [`Design::interfaces`]
+/// — the SAME interface arena `provide(...)`/`connect(...)` already populate — so a
+/// connector reuses the existing mounting-interface machinery rather than inventing
+/// a parallel one. (A [`Connection`] still records the same pairing for the static
+/// signature/fit checks of M0/M2; a [`Connector`] is its POSITIONING counterpart,
+/// classified by kind.)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Connector {
+    /// The kind of connector (and the closed-form constraint it imposes).
+    pub kind: ConnectorKind,
+    /// The first joined interface, by index into [`Design::interfaces`].
+    pub a: usize,
+    /// The second joined interface, by index into [`Design::interfaces`].
+    pub b: usize,
+    /// The DOF (in the connector's local frame) that the user has declared
+    /// INTENTIONALLY free — DOF the part is MEANT to retain (e.g. a meshed gear's
+    /// spin, a bearing inner race's spin). The no-loose-parts check subtracts these
+    /// from a part's residual free DOF so an intentional freedom is never flagged
+    /// "loose". Defaults per kind (see [`Connector::default_intended_free`]).
+    pub intended_free: DofSet,
+    /// The source span of the call that created this connector (`connect`/`bolt`).
+    pub span: Span,
+}
+
+impl Connector {
+    /// The DOF a connector kind leaves INTENTIONALLY free BY DEFAULT. Only a gear
+    /// mesh defaults to an intentional freedom (its spin `Rz`): a meshed gear is
+    /// MEANT to rotate, so a correctly-meshed gear is never flagged loose for its
+    /// spin. Every other kind defaults to no intentional freedom (its residual,
+    /// if any, IS a looseness to flag) — a rotating shaft/bearing seat declares its
+    /// spin explicitly.
+    pub fn default_intended_free(kind: ConnectorKind) -> DofSet {
+        match kind {
+            ConnectorKind::GearMesh => DofSet::from_slice(&[Dof::Rz]),
+            ConnectorKind::Coaxial | ConnectorKind::FaceMate | ConnectorKind::Bolted { .. } => {
+                DofSet::EMPTY
+            }
+        }
+    }
+
+    /// Construct a connector of `kind` joining interfaces `a` and `b`, with the
+    /// per-kind default intentional freedom.
+    pub fn new(kind: ConnectorKind, a: usize, b: usize, span: Span) -> Connector {
+        Connector {
+            kind,
+            a,
+            b,
+            intended_free: Connector::default_intended_free(kind),
+            span,
+        }
+    }
+
+    /// Classify the POSITIONING connector kind implied by the two joined interface
+    /// SIGNATURES — so the generalized `connect(...)` (M0's signature-pairing
+    /// operator) ALSO yields a positioning connector with no new syntax:
+    ///
+    ///  - two `GearMesh` signatures        → [`ConnectorKind::GearMesh`];
+    ///  - a `Bore`/`Shaft` press-fit pair  → [`ConnectorKind::Coaxial`] (a shaft in
+    ///    a bore is coaxial — the canonical shaft-in-bore mate);
+    ///  - anything else (two generic faces) → [`ConnectorKind::FaceMate`] (a planar
+    ///    contact is the conservative default for an un-typed face pairing).
+    ///
+    /// A [`ConnectorKind::Bolted`] connector is NOT derivable from signatures alone
+    /// — it consumes a norm screw — so it is created by the dedicated `bolt(...)`
+    /// hook, never by this classifier.
+    pub fn classify(a_sig: &Signature, b_sig: &Signature) -> ConnectorKind {
+        match (a_sig, b_sig) {
+            (Signature::GearMesh { .. }, Signature::GearMesh { .. }) => ConnectorKind::GearMesh,
+            // A press-fit (Bore↔Shaft, or two seats carrying a fit symbol) is a
+            // coaxial shaft-in-bore mate.
+            (l, r) if l.fit_symbol().is_some() && r.fit_symbol().is_some() => {
+                ConnectorKind::Coaxial
+            }
+            // A bare bore/shaft (one side carries a fit) is still coaxial.
+            (l, r) if l.fit_symbol().is_some() || r.fit_symbol().is_some() => {
+                ConnectorKind::Coaxial
+            }
+            // Otherwise a planar face contact.
+            _ => ConnectorKind::FaceMate,
+        }
+    }
+
+    /// The DOF this connector removes (delegates to its [`ConnectorKind`]).
+    pub fn removed_dof(&self) -> DofSet {
+        self.kind.removed_dof()
+    }
+
+    /// The fastener (standard-part index) this connector uses, if it is a
+    /// [`ConnectorKind::Bolted`]; `None` otherwise.
+    pub fn fastener(&self) -> Option<usize> {
+        match self.kind {
+            ConnectorKind::Bolted { fastener } => Some(fastener),
+            _ => None,
+        }
+    }
+}
+
+/// A stable index into [`Design::parts`]. Newtyped so it cannot be confused with a
+/// [`ShapeId`] (a geometry node) or any other index. Assigned in deterministic
+/// evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PartId(pub usize);
+
+/// What a [`Part`] is made of. A part is EITHER a single solid (a `Solid` cast to a
+/// part), a purchased norm part, OR a hierarchy of sub-parts joined by connectors.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartKind {
+    /// A leaf MADE part: a single solid b-rep, by its [`ShapeId`]. (A `Solid` is
+    /// castable to a `Part` — this is that cast.)
+    Solid(ShapeId),
+    /// A leaf PURCHASED part: a norm-referenced [`StandardPart`], by its index into
+    /// [`Design::standard_parts`]. It carries an envelope (collision) + mounting
+    /// interfaces, not a fabrication model — so a fastener/bearing is a first-class
+    /// part in the connector graph.
+    Standard(usize),
+    /// An ASSEMBLY: sub-parts (by [`PartId`]) joined by connectors (by index into
+    /// [`Design::connectors`]). The positioning solver propagates frames from the
+    /// ground sub-part outward through these connectors.
+    Assembly {
+        /// The sub-parts of this assembly, in deterministic (insertion) order.
+        children: Vec<PartId>,
+        /// The connectors joining the sub-parts, by index into
+        /// [`Design::connectors`].
+        connectors: Vec<usize>,
+    },
+}
+
+/// A PART: either a single solid (castable from `Solid`), a purchased norm part, or
+/// a hierarchy of sub-parts joined by [`Connector`]s. Positions are DERIVED from
+/// the connector graph (never stated absolutely); one part is the ground/root and
+/// every other is placed relative through connectors (the positioning solver, a
+/// later M4 stage). A part may carry an optional fabrication [`Process`] override;
+/// `None` means the default process (full main()-default wiring is a v2 concern).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// This part's stable id (its index into [`Design::parts`]).
+    pub id: PartId,
+    /// What the part is made of (a leaf solid / norm part, or an assembly).
+    pub kind: PartKind,
+    /// The fabrication process override for this part, or `None` for the default.
+    /// A [`PartKind::Standard`] part is inherently purchased; for a made part this
+    /// is an optional per-part override (`null = default process`).
+    pub process: Option<Process>,
+    /// The source span of the construct that produced this part (for diagnostics).
+    pub span: Span,
+}
+
+impl Part {
+    /// Whether this part is a leaf (a single solid or a purchased norm part) rather
+    /// than an assembly of sub-parts.
+    pub fn is_leaf(&self) -> bool {
+        !matches!(self.kind, PartKind::Assembly { .. })
+    }
+
+    /// The sub-parts of this part, if it is an assembly (else empty).
+    pub fn children(&self) -> &[PartId] {
+        match &self.kind {
+            PartKind::Assembly { children, .. } => children,
+            _ => &[],
+        }
+    }
+
+    /// The connectors joining this part's sub-parts, if it is an assembly (else
+    /// empty). Indices into [`Design::connectors`].
+    pub fn connectors(&self) -> &[usize] {
+        match &self.kind {
+            PartKind::Assembly { connectors, .. } => connectors,
+            _ => &[],
+        }
+    }
+}
+
 /// A statically-evaluated `require(pred)` recorded by the evaluator. The
 /// predicate is a compile-time constant; the checker rejects the design (with a
 /// localized error) if `holds` is `false`.
@@ -581,8 +971,17 @@ pub struct Design {
     pub shapes: Vec<Shape>,
     /// All provided interfaces, in `provide(...)` order.
     pub interfaces: Vec<Interface>,
-    /// All recorded `connect(...)` pairings, in source order.
+    /// All recorded `connect(...)` pairings, in source order. These drive the
+    /// static signature/fit checks (M0/M2).
     pub connections: Vec<Connection>,
+    /// All POSITIONING connectors, in source order (Milestone 4). Each is the
+    /// positioning counterpart of a `connect(...)`/`bolt(...)`, classified by kind;
+    /// the positioning solver, the no-loose-parts (DOF) check, the assembly
+    /// collision check, and the assembly-instruction generator all read these.
+    pub connectors: Vec<Connector>,
+    /// All PARTs in the design, in source order (Milestone 4). A leaf solid / norm
+    /// part, or an assembly of sub-parts joined by [`Design::connectors`].
+    pub parts: Vec<Part>,
     /// All statically-evaluated `require(...)` predicates, in source order. The
     /// checker rejects the design if any does not hold.
     pub requirements: Vec<Requirement>,
@@ -620,6 +1019,28 @@ impl Design {
         let idx = self.standard_parts.len();
         self.standard_parts.push(part);
         idx
+    }
+
+    /// Record a POSITIONING connector, returning its index into
+    /// [`Design::connectors`]. Deterministic: indices are assigned in source order.
+    pub fn add_connector(&mut self, connector: Connector) -> usize {
+        let idx = self.connectors.len();
+        self.connectors.push(connector);
+        idx
+    }
+
+    /// Allocate a new [`Part`] of `kind` (with an optional `process` override),
+    /// returning its [`PartId`]. Deterministic: ids are assigned in evaluation
+    /// order. The `id` field of the stored part equals the returned id.
+    pub fn add_part(&mut self, kind: PartKind, process: Option<Process>, span: Span) -> PartId {
+        let id = PartId(self.parts.len());
+        self.parts.push(Part {
+            id,
+            kind,
+            process,
+            span,
+        });
+        id
     }
 }
 
@@ -792,5 +1213,225 @@ mod tests {
         assert_eq!(d.standard_parts[1].kind, StandardPartKind::BallBearing);
         // A default design has no standard parts (back-compat with M0/M1/M2 IR).
         assert!(Design::default().standard_parts.is_empty());
+    }
+
+    // -- Milestone 4: DofSet algebra ---------------------------------------
+
+    #[test]
+    fn dofset_is_a_set_with_union_difference_and_count() {
+        let a = DofSet::from_slice(&[Dof::Tx, Dof::Ty]);
+        let b = DofSet::from_slice(&[Dof::Ty, Dof::Rz]);
+        // Membership.
+        assert!(a.contains(Dof::Tx));
+        assert!(!a.contains(Dof::Rz));
+        // Count + emptiness.
+        assert_eq!(a.count(), 2);
+        assert!(DofSet::EMPTY.is_empty());
+        assert_eq!(DofSet::ALL.count(), 6, "all six rigid-body DOF");
+        // Union (set OR) and difference (set minus) — the operations the
+        // no-loose-parts check uses to aggregate/subtract DOF.
+        assert_eq!(a.union(b), DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rz]));
+        assert_eq!(a.difference(b), DofSet::from_slice(&[Dof::Tx]));
+        // Duplicates collapse; order does not matter.
+        assert_eq!(
+            DofSet::from_slice(&[Dof::Tx, Dof::Tx]),
+            DofSet::from_slice(&[Dof::Tx])
+        );
+    }
+
+    #[test]
+    fn dofset_iterates_and_describes_in_canonical_order() {
+        // iter() yields DOF in Dof::ALL order regardless of insertion order, so a
+        // report is deterministic.
+        let s = DofSet::from_slice(&[Dof::Rz, Dof::Tx, Dof::Ry]);
+        let order: Vec<Dof> = s.iter().collect();
+        assert_eq!(order, vec![Dof::Tx, Dof::Ry, Dof::Rz]);
+        assert_eq!(s.describe(), "{Tx, Ry, Rz}");
+        assert_eq!(DofSet::EMPTY.describe(), "{}");
+    }
+
+    // -- Milestone 4: connector kinds + removed DOF ------------------------
+
+    #[test]
+    fn each_connector_kind_removes_its_documented_dof_set() {
+        // The per-mate DOF tally (engineering approximation): coaxial removes 4,
+        // face-mate 3, bolted/gear-mesh 5.
+        assert_eq!(
+            ConnectorKind::Coaxial.removed_dof(),
+            DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
+        );
+        assert_eq!(ConnectorKind::Coaxial.removed_dof().count(), 4);
+
+        assert_eq!(
+            ConnectorKind::FaceMate.removed_dof(),
+            DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry])
+        );
+        assert_eq!(ConnectorKind::FaceMate.removed_dof().count(), 3);
+
+        let bolted = ConnectorKind::Bolted { fastener: 0 };
+        assert_eq!(
+            bolted.removed_dof(),
+            DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
+        );
+        assert_eq!(bolted.removed_dof().count(), 5);
+        // Bolted leaves exactly spin (Rz) about the bolt axis.
+        assert!(!bolted.removed_dof().contains(Dof::Rz));
+
+        assert_eq!(ConnectorKind::GearMesh.removed_dof().count(), 5);
+    }
+
+    #[test]
+    fn connector_reports_its_removed_dof_and_fastener() {
+        // A connector reports its removed-DOF set (the model invariant the
+        // no-loose-parts check relies on) and, for bolted, its fastener index.
+        let coax = Connector::new(ConnectorKind::Coaxial, 0, 1, span());
+        assert_eq!(coax.removed_dof().count(), 4);
+        assert_eq!(coax.fastener(), None);
+
+        let bolted = Connector::new(ConnectorKind::Bolted { fastener: 7 }, 2, 3, span());
+        assert_eq!(bolted.removed_dof().count(), 5);
+        assert_eq!(bolted.fastener(), Some(7));
+        assert_eq!(bolted.a, 2);
+        assert_eq!(bolted.b, 3);
+    }
+
+    #[test]
+    fn gear_mesh_declares_intentional_spin_others_do_not() {
+        // A meshed gear is MEANT to spin: GearMesh defaults to an intentional Rz.
+        let mesh = Connector::new(ConnectorKind::GearMesh, 0, 1, span());
+        assert!(mesh.intended_free.contains(Dof::Rz));
+        assert_eq!(mesh.intended_free.count(), 1);
+        // The residual free DOF after a single gear mesh is exactly the intentional
+        // spin — so a correctly-meshed gear is NOT loose.
+        let residual = DofSet::ALL
+            .difference(mesh.removed_dof())
+            .difference(mesh.intended_free);
+        assert!(
+            residual.is_empty(),
+            "a meshed gear has no UN-declared free DOF, got {}",
+            residual.describe()
+        );
+
+        // The other kinds default to no intentional freedom.
+        for k in [
+            ConnectorKind::Coaxial,
+            ConnectorKind::FaceMate,
+            ConnectorKind::Bolted { fastener: 0 },
+        ] {
+            assert!(
+                Connector::default_intended_free(k).is_empty(),
+                "{} should default to no intentional freedom",
+                k.name()
+            );
+        }
+    }
+
+    #[test]
+    fn classify_maps_signatures_to_positioning_connector_kinds() {
+        let gear = Signature::GearMesh {
+            module: Quantity::mm(2.0),
+            pa: Quantity::new(20.0_f64.to_radians(), Dimension::Angle),
+            teeth: Quantity::count(17.0),
+        };
+        let bore = Signature::Bore {
+            d: Quantity::mm(8.0),
+            fit: FitSymbol::new("H7"),
+        };
+        let shaft = Signature::Shaft {
+            d: Quantity::mm(8.0),
+            fit: FitSymbol::new("g6"),
+        };
+        let generic = Signature::Generic {
+            struct_name: "Face".to_string(),
+            fields: BTreeMap::new(),
+        };
+        // Two gear meshes => GearMesh.
+        assert_eq!(Connector::classify(&gear, &gear), ConnectorKind::GearMesh);
+        // A press-fit bore/shaft (each carries a fit) => Coaxial.
+        assert_eq!(Connector::classify(&bore, &shaft), ConnectorKind::Coaxial);
+        assert_eq!(Connector::classify(&bore, &bore), ConnectorKind::Coaxial);
+        // A bare un-typed face pair => FaceMate (the conservative default).
+        assert_eq!(
+            Connector::classify(&generic, &generic),
+            ConnectorKind::FaceMate
+        );
+        // classify never yields Bolted (that needs a fastener, via bolt()).
+        assert!(!matches!(
+            Connector::classify(&gear, &gear),
+            ConnectorKind::Bolted { .. }
+        ));
+    }
+
+    // -- Milestone 4: Part hierarchy ---------------------------------------
+
+    #[test]
+    fn parts_record_into_the_design_with_ids_and_kinds() {
+        let mut d = Design::default();
+        // A leaf solid part (a Solid cast to a Part).
+        let shape = d.add_shape(ShapeKind::Union, span(), vec![]);
+        let leaf = d.add_part(PartKind::Solid(shape), None, span());
+        // A purchased norm part.
+        let sp = d.add_standard_part(m8x20_cap_screw());
+        let norm = d.add_part(PartKind::Standard(sp), None, span());
+        // An assembly of the two, joined by one connector.
+        let conn = d.add_connector(Connector::new(
+            ConnectorKind::Bolted { fastener: sp },
+            0,
+            0,
+            span(),
+        ));
+        let asm = d.add_part(
+            PartKind::Assembly {
+                children: vec![leaf, norm],
+                connectors: vec![conn],
+            },
+            None,
+            span(),
+        );
+
+        assert_eq!(leaf, PartId(0));
+        assert_eq!(norm, PartId(1));
+        assert_eq!(asm, PartId(2));
+        assert_eq!(d.parts.len(), 3);
+        // The stored part's id field equals the returned id (the invariant
+        // add_part upholds).
+        assert_eq!(d.parts[asm.0].id, asm);
+
+        // Leaf vs assembly helpers.
+        assert!(d.parts[leaf.0].is_leaf());
+        assert!(d.parts[norm.0].is_leaf());
+        assert!(!d.parts[asm.0].is_leaf());
+        assert_eq!(d.parts[asm.0].children(), &[leaf, norm]);
+        assert_eq!(d.parts[asm.0].connectors(), &[conn]);
+        // A leaf has no children / connectors.
+        assert!(d.parts[leaf.0].children().is_empty());
+
+        // A default design has no parts / connectors (back-compat with the
+        // M0/M1/M2/M3 IR).
+        let def = Design::default();
+        assert!(def.parts.is_empty());
+        assert!(def.connectors.is_empty());
+    }
+
+    #[test]
+    fn a_part_may_carry_a_process_override_null_is_default() {
+        let mut d = Design::default();
+        let shape = d.add_shape(ShapeKind::Union, span(), vec![]);
+        // null process => the default process.
+        let default_proc = d.add_part(PartKind::Solid(shape), None, span());
+        assert!(d.parts[default_proc.0].process.is_none());
+        // An explicit per-part fabrication override.
+        let s2 = d.add_shape(ShapeKind::Union, span(), vec![]);
+        let overridden = d.add_part(
+            PartKind::Solid(s2),
+            Some(Process::Fabricated {
+                target: "cnc".to_string(),
+            }),
+            span(),
+        );
+        assert!(matches!(
+            d.parts[overridden.0].process,
+            Some(Process::Fabricated { .. })
+        ));
     }
 }

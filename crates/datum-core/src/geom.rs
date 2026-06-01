@@ -32,8 +32,15 @@
 //!    assembly exports validly even when the solids are merely tangent — the two
 //!    gear blanks at their mesh center distance touch but do not overlap, so a
 //!    boolean `fuse` there is fragile; a compound is correct and robust).
-//!  - For the gear-mesh `connect`, the second part is translated along `+X` by
-//!    the derived `center_distance = module*(z1+z2)/2` read back from the IR.
+//!  - Each union member's PLACEMENT is the connector-derived solve, not a local
+//!    heuristic: [`crate::assembly::build_graph`] + [`crate::assembly::solve`] are
+//!    the AUTHORITATIVE positioner. Every member's frame is DERIVED from the
+//!    connector graph by propagation from the ground member, with a closed form per
+//!    connector kind (the assembly solver's `relative_transform`): a gear mesh
+//!    places the mated gear at the center distance `module*(z1+z2)/2`, a bolted/face mate
+//!    stacks the part flush along the shared axis, a coaxial seat is identity. The
+//!    union lowering simply applies those solved transforms (the OLD per-member `+X`
+//!    running-offset heuristic is gone).
 //!
 //! Determinism caveat (design doc): the DSL/IR are deterministic, but the kernel
 //! geometry/meshing is not guaranteed bit-reproducible across platforms. Tests
@@ -43,7 +50,6 @@
 use crate::diag::Diagnostic;
 use crate::ir::{Design, Envelope, ShapeId, ShapeKind, StandardPart};
 use crate::span::Span;
-use crate::units::Dimension;
 
 /// An opaque handle to a shape owned by a [`GeometryBackend`]. It is an index
 /// into a backend-private arena; it is only meaningful to the backend that
@@ -412,6 +418,24 @@ fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
     }
 }
 
+/// Whether a 3×3 rotation matrix is (within a tight tolerance) the identity. The
+/// connector-derived solver only ever produces pure-translation placements in the
+/// current surface, so this should always hold; lowering rejects a non-identity
+/// rotation explicitly rather than silently dropping it (the backend trait has no
+/// `rotate`). Tolerance, never exact float `==`.
+fn rotation_is_identity(rot: &[[f64; 3]; 3]) -> bool {
+    const EPS: f64 = 1e-9;
+    for (r, row) in rot.iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            let expected = if r == c { 1.0 } else { 0.0 };
+            if (v - expected).abs() > EPS {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Lower an evaluated [`Design`] into a single backend [`Handle`], issuing the
 /// geometry calls that build the part / assembly.
 ///
@@ -424,10 +448,13 @@ fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
 ///    cylinder out of the blank (a tube). The cutter is as tall as the blank
 ///    plus a small margin so it punches cleanly through both faces.
 ///  - [`ShapeKind::Union`] -> [`GeometryBackend::compound`] of its placed inputs.
-///    The second member of a *gear-mesh* union is translated along `+X` by the
-///    derived `center_distance = module*(z1+z2)/2` (read from the IR) so the two
-///    blanks sit at their meshing center distance. A compound (not a boolean
-///    fuse) is used because tangent solids fuse fragilely but compound cleanly.
+///    Each member is placed by the CONNECTOR-DERIVED solve
+///    ([`crate::assembly::build_graph`] + [`crate::assembly::solve`]) — the
+///    authoritative positioner — not a local heuristic: a gear-mesh union sits its
+///    mated gear at the derived `center_distance = module*(z1+z2)/2`, a bolted/face
+///    mate stacks the part flush along the shared axis, all read from the IR. A
+///    compound (not a boolean fuse) is used because tangent solids fuse fragilely
+///    but compound cleanly.
 ///  - [`ShapeKind::Axis`] is a construction datum, not geometry — it lowers to
 ///    nothing (an axis handle is never produced).
 ///
@@ -444,12 +471,13 @@ pub fn lower(
 /// The placed backend handle of each top-level assembly member, by the IR
 /// [`ShapeId`] the member was built from.
 ///
-/// When the assembly root is a `union`, lowering offsets each member to its
-/// assembly position (e.g. the second meshed gear is translated by the center
-/// distance along `+X`). [`Placements`] records the *placed* handle for each such
-/// member so a post-build measurement (the M2 discharge engine) can measure parts
-/// in their assembled positions, not at the origin. Insertion-ordered for
-/// determinism (never a `HashMap`).
+/// When the assembly root is a `union`, lowering places each member at the
+/// connector-derived solved transform (the meshed gear at its center distance, a
+/// bolted/face mate stacked flush along the shared axis), via
+/// [`crate::assembly::solve`] — not a local `+X` heuristic. [`Placements`] records
+/// the *placed* handle for each such member so a post-build measurement (the M2
+/// discharge engine) can measure parts in their assembled positions, not at the
+/// origin. Insertion-ordered for determinism (never a `HashMap`).
 pub type Placements = Vec<(ShapeId, Handle)>;
 
 /// Look up the placed handle recorded for `id` in a [`Placements`] list. Linear
@@ -805,9 +833,27 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     }
 
     /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
-    /// members. If the union is a gear-mesh pair (the two members carry connected
-    /// `GearMesh` interfaces), the second member is translated along `+X` by the
-    /// derived center distance so the blanks sit at their meshing distance.
+    /// members, applying the CONNECTOR-DERIVED SOLVED transforms (Milestone 4).
+    ///
+    /// This REPLACES the old `+X` placement heuristic: instead of guessing a
+    /// running offset, we build the kernel-agnostic assembly graph
+    /// ([`crate::assembly::build_graph`]) and SOLVE it
+    /// ([`crate::assembly::solve`]) — every member's frame is DERIVED from the
+    /// connector graph by propagation from the ground member (identity frame). The
+    /// gear-mesh center distance, the bolted plate stack, etc. all come out of the
+    /// solver, so a gear pair still exports its two gears at the derived center
+    /// distance (`module*(z1+z2)/2`), now THROUGH the solver rather than a special
+    /// case here.
+    ///
+    /// The union's members are exactly the solver's sub-parts in the same order
+    /// (member `i` ⇔ `shape.inputs[i]`), so the solved transform for member `i`
+    /// places `shape.inputs[i]`. Every closed-form transform the solver produces is
+    /// a pure translation in the current surface (parts share the `+Z` axis / `Z=0`
+    /// plane), so we apply it with [`GeometryBackend::translate`]; a non-identity
+    /// rotation is asserted absent at this boundary (the trait has no `rotate`, and
+    /// no surface construct yields one yet). A member the solver could not position
+    /// (disconnected) is placed at identity here so the export still produces a
+    /// solid — the loose-part check is what flags it.
     fn lower_union(
         &mut self,
         shape: &crate::ir::Shape,
@@ -818,10 +864,21 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 Diagnostic::error("union has no members to combine", span).with_code("E0406"),
             );
         }
-        // Build each member, computing its placement offset along +X.
+
+        // Build + solve the assembly graph ONCE. The graph's members are the union
+        // inputs in order, so member index == position in `shape.inputs`.
+        let graph = crate::assembly::build_graph(self.design);
+        // A gear train the closed-form solver cannot place (3+ meshing gears — the
+        // IR carries no mesh bearing angle) is REJECTED here rather than built with
+        // wrong, collinearly-stacked geometry. A single gear pair is never flagged.
+        let train_diags = crate::assembly::gear_train_diagnostics(self.design, &graph);
+        if let Some(first) = train_diags.into_iter().next() {
+            return Err(first);
+        }
+        let solved = crate::assembly::solve(self.design, &graph);
+
         let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
-        let mut offset = 0.0_f64;
-        for (i, &input) in shape.inputs.iter().enumerate() {
+        for &input in &shape.inputs {
             let member = self.lower_shape(input)?.ok_or_else(|| {
                 Diagnostic::error(
                     "union member is a construction datum, not a solid",
@@ -829,28 +886,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 )
                 .with_code("E0407")
             })?;
-            // The first member is at identity; each subsequent member is offset by
-            // the running center distance from the previous member.
-            let placed_member = if offset.abs() <= f64::EPSILON {
-                member
-            } else {
-                finite_param(offset, "assembly placement offset", span)?;
-                self.backend
-                    .translate(member, offset, 0.0, 0.0)
-                    .map_err(|e| e.into_diagnostic(span))?
-            };
+            // The solved transform for this member (identity if unsolved).
+            let tf = self
+                .member_transform(&graph, &solved, input)
+                .unwrap_or(crate::assembly::Transform::IDENTITY);
+            let placed_member = self.apply_transform(member, &tf, span)?;
             placed.push(placed_member);
             // Record the member's PLACED handle against the IR shape it was built
-            // from, so the discharge engine can measure it in assembly position.
+            // from, so the discharge engine / collision check can measure it in
+            // assembly position.
             self.placements.push((input, placed_member));
-
-            // Advance the offset by the center distance to the NEXT member, if the
-            // consecutive members form a mesh connection.
-            if let Some(next) = shape.inputs.get(i + 1) {
-                if let Some(cd) = self.mesh_center_distance(input, *next) {
-                    offset += cd;
-                }
-            }
         }
         if placed.len() == 1 {
             // A single-member union is just that member.
@@ -861,9 +906,66 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .map_err(|e| e.into_diagnostic(span))
     }
 
+    /// The solved transform for the union member built from `input`, by matching
+    /// it to its sub-part in the assembly graph. `None` if the member has no
+    /// sub-part / no solved position.
+    fn member_transform(
+        &self,
+        graph: &crate::assembly::AssemblyGraph,
+        solved: &crate::assembly::SolveResult,
+        input: ShapeId,
+    ) -> Option<crate::assembly::Transform> {
+        let member = graph.parts.iter().find(|p| p.shape == input)?;
+        solved.placement(member.index)
+    }
+
+    /// Apply a SOLVED [`crate::assembly::Transform`] to a placed handle. Every
+    /// transform the solver produces in the current surface is a pure translation,
+    /// applied with [`GeometryBackend::translate`]; an identity transform is a
+    /// no-op (so a ground member stays its own un-translated handle, matching the
+    /// single-part / first-member expectations). A non-finite coordinate is
+    /// rejected at this boundary BEFORE it reaches the kernel (a NaN/Inf can FAULT
+    /// OCCT). A non-identity rotation is not representable through the current
+    /// backend trait; the solver never emits one, but if one ever appears we reject
+    /// it as an explicit unsupported-placement diagnostic rather than silently
+    /// dropping the rotation.
+    fn apply_transform(
+        &mut self,
+        handle: Handle,
+        tf: &crate::assembly::Transform,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        if !tf.is_finite() {
+            return Err(Diagnostic::error(
+                "non-finite assembly placement transform; cannot build geometry",
+                span,
+            )
+            .with_code("E0409"));
+        }
+        if !rotation_is_identity(&tf.rot) {
+            return Err(Diagnostic::error(
+                "assembly placement requires a rotation, which the geometry backend cannot \
+                 yet apply (only translations are supported)",
+                span,
+            )
+            .with_code("E0410"));
+        }
+        let [dx, dy, dz] = tf.trans;
+        if dx == 0.0 && dy == 0.0 && dz == 0.0 {
+            return Ok(handle);
+        }
+        finite_param(dx, "assembly placement offset", span)?;
+        finite_param(dy, "assembly placement offset", span)?;
+        finite_param(dz, "assembly placement offset", span)?;
+        self.backend
+            .translate(handle, dx, dy, dz)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
     /// The blank height of a shape, read from the IR. A cylinder reports its own
     /// height; a bore_hole reports the height of the blank it was drilled into.
-    /// Returns `None` for a shape with no readable height.
+    /// Returns `None` for a shape with no readable height. Used by `lower_bore_hole`
+    /// to size the through-cutter.
     fn blank_height(&self, id: ShapeId) -> Option<f64> {
         let shape = self.design.shapes.get(id.0)?;
         match &shape.kind {
@@ -874,77 +976,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             _ => None,
         }
-    }
-
-    /// If shapes `a` and `b` are connected by a `GearMesh` (i.e. each provides a
-    /// `GearMesh` interface and those interfaces are paired by a `connect`),
-    /// return the derived center distance (mm) to place `b` from `a`. Otherwise
-    /// `None` (the members are not a mesh pair; they sit coincident).
-    ///
-    /// The center distance is the meshing center distance of the two gears,
-    /// `module*(z_a + z_b)/2`, read from the connected `GearMesh` signatures — the
-    /// same value `center_distance(...)` reports and `ensure(...)` checks, so
-    /// geometry placement and the static `ensure` agree by construction. Deriving
-    /// it from the gear PARAMETERS (module/teeth) rather than the drawn blank
-    /// diameter lets a blank be smaller than its pitch circle and still mesh at the
-    /// true center distance — so a correctly-designed pair has a real, positive
-    /// surface clearance the discharge engine can measure. (For the canonical pair
-    /// where the blank IS the pitch cylinder, this equals the sum of radii — the
-    /// blanks are tangent — exactly as before.) Falls back to the pitch-diameter
-    /// derivation when the signatures lack usable module/teeth values.
-    fn mesh_center_distance(&self, a: ShapeId, b: ShapeId) -> Option<f64> {
-        // Both members must carry a GearMesh interface...
-        let mesh_a = self.gearmesh_interface(a)?;
-        let mesh_b = self.gearmesh_interface(b)?;
-        // ...and those two interfaces must be connected by a `connect`.
-        let connected = self.design.connections.iter().any(|c| {
-            (c.lhs == mesh_a && c.rhs == mesh_b) || (c.lhs == mesh_b && c.rhs == mesh_a)
-        });
-        if !connected {
-            return None;
-        }
-        // Prefer the parametric meshing center distance from the gear signatures.
-        if let Some(cd) = self.signature_center_distance(mesh_a, mesh_b) {
-            return Some(cd);
-        }
-        // Fallback: the sum of pitch radii read from the drawn blank diameters.
-        let cd = crate::geom_stub::center_distance(self.design, a, b)?;
-        if cd.dim == Dimension::Length {
-            Some(cd.value)
-        } else {
-            None
-        }
-    }
-
-    /// The meshing center distance `module*(z_a + z_b)/2` derived from two
-    /// connected `GearMesh` signatures (by interface index), in mm. `None` if
-    /// either interface is not a `GearMesh` or carries non-length module values.
-    fn signature_center_distance(&self, mesh_a: usize, mesh_b: usize) -> Option<f64> {
-        let sig_a = self.design.interfaces.get(mesh_a)?;
-        let sig_b = self.design.interfaces.get(mesh_b)?;
-        let (ma, za) = match &sig_a.signature {
-            crate::ir::Signature::GearMesh { module, teeth, .. } => (*module, *teeth),
-            _ => return None,
-        };
-        let (mb, zb) = match &sig_b.signature {
-            crate::ir::Signature::GearMesh { module, teeth, .. } => (*module, *teeth),
-            _ => return None,
-        };
-        if ma.dim != Dimension::Length || mb.dim != Dimension::Length {
-            return None;
-        }
-        // pitch radius of each gear = module * teeth / 2; center distance is the
-        // sum of pitch radii.
-        let ra = ma.value * za.value / 2.0;
-        let rb = mb.value * zb.value / 2.0;
-        Some(ra + rb)
-    }
-
-    /// The index of the first `GearMesh` interface provided on `shape`, if any.
-    fn gearmesh_interface(&self, shape: ShapeId) -> Option<usize> {
-        self.design.interfaces.iter().position(|i| {
-            i.face.shape == shape && matches!(i.signature, crate::ir::Signature::GearMesh { .. })
-        })
     }
 }
 

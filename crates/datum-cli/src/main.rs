@@ -98,6 +98,18 @@ enum Command {
         target: Option<String>,
     },
 
+    /// Solve the assembly and report its instructions + loose/collision verdicts.
+    ///
+    /// Compiles the source (same checks as `check`), then derives every sub-part's
+    /// position from the connector graph (propagated from the ground part), runs the
+    /// no-loose-parts (DOF) check and the pairwise assembly-collision check (in the
+    /// solved positions), and prints a deterministic, ordered assembly instruction
+    /// sequence. Exits nonzero if any part is LOOSE or any pair COLLIDES.
+    Assembly {
+        /// The .datum source file to analyze.
+        file: PathBuf,
+    },
+
     /// Print the token stream for a source file (front-end debugging).
     Lex {
         /// The .datum source file to tokenize.
@@ -117,6 +129,7 @@ fn main() -> ExitCode {
             no_check_obligations,
         } => run_build(&file, output.as_deref(), deflection, !no_check_obligations),
         Command::Verify { file, target: _ } => run_verify(&file),
+        Command::Assembly { file } => run_assembly(&file),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -280,6 +293,165 @@ fn run_verify(file: &PathBuf) -> ExitCode {
         return ExitCode::from(2);
     };
     discharge_obligations(design, &filename, &source)
+}
+
+/// Compile, derive the connector-based assembly, and report it (Milestone 4):
+/// print the deterministic assembly instructions, then the no-loose-parts (DOF)
+/// verdict and the pairwise assembly-collision verdict. Exits:
+///   - `1` if the program is rejected, OR any part is LOOSE, OR any pair COLLIDES;
+///   - `0` otherwise (an indeterminate collision is a soft fail — reported loudly,
+///     but does not on its own flip the exit code, mirroring `verify`).
+fn run_assembly(file: &PathBuf) -> ExitCode {
+    use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
+
+    let source = match read_source(file) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let filename = file.display().to_string();
+    let result = compile(&source);
+
+    if !result.accepted() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        return ExitCode::FAILURE;
+    }
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+    }
+
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to assemble");
+        return ExitCode::from(2);
+    };
+
+    // Derive the part graph and SOLVE positions from the connector graph.
+    let graph = build_graph(design);
+
+    // Reject a gear train the closed-form solver cannot place (3+ meshing gears —
+    // the IR carries no mesh bearing angle). Producing collinearly-stacked geometry
+    // would be silently wrong (false collisions / hidden ones), so we surface the
+    // localized diagnostic and exit nonzero instead. A single gear pair is fine.
+    let train_diags = datum_core::assembly::gear_train_diagnostics(design, &graph);
+    if !train_diags.is_empty() {
+        eprint!("{}", render_all(&train_diags, &filename, &source));
+        eprintln!(
+            "error: the assembly has a gear train that cannot be placed (needs an explicit \
+             mesh bearing angle, not yet modeled)"
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let solved = solve(design, &graph);
+
+    // (4) Deterministic, ordered assembly instructions.
+    let steps = instructions(design, &graph);
+    println!("Assembly instructions:");
+    print!("{}", steps.render());
+
+    if graph.is_empty() {
+        println!("note: no assembly members (a single-solid design has nothing to assemble)");
+        return ExitCode::SUCCESS;
+    }
+
+    // Report redundant positioning edges (a part reachable by more than one
+    // connector path). These do not re-position anything — the first derivation is
+    // kept — but they still contribute to the DOF tally (a second bolt pins spin),
+    // so this is an informational note, never an error or a loop.
+    if !solved.redundant_connectors.is_empty() {
+        let n = solved.redundant_connectors.len();
+        let plural = if n == 1 { "" } else { "s" };
+        println!(
+            "note: {n} redundant positioning connector{plural} (a part reached by more than one \
+             connector path); the first derivation is kept for placement"
+        );
+    }
+
+    // (2) No-loose-parts (DOF) check.
+    let loose = loose_parts(design, &graph, &solved);
+    if loose.has_loose() {
+        for l in &loose.loose {
+            eprintln!(
+                "LOOSE: part #{} ({}){}",
+                l.member,
+                l.reason.label(),
+                if l.residual.is_empty() {
+                    String::new()
+                } else {
+                    format!(": residual free DOF {}", l.residual.describe())
+                }
+            );
+        }
+    } else {
+        println!("no loose parts: every sub-part is constrained to ground");
+    }
+
+    // (3) Assembly collision in the solved positions.
+    let collision = collision_report(design, &graph);
+    for p in &collision.pairs {
+        println!(
+            "{}: parts #{} / #{} — {}",
+            p.status.tag(),
+            p.a,
+            p.b,
+            p.detail
+        );
+    }
+    println!(
+        "collision: {} pair(s) clear, {} colliding, {} indeterminate",
+        collision.passed(),
+        collision.failed(),
+        collision.indeterminate()
+    );
+
+    // Exit nonzero on a loose part OR a confident collision.
+    if loose.has_loose() {
+        eprintln!("error: the assembly has loose (under-constrained) part(s)");
+        ExitCode::FAILURE
+    } else if collision.has_collision() {
+        eprintln!("error: the assembly has colliding part(s)");
+        ExitCode::FAILURE
+    } else {
+        if collision.indeterminate() > 0 {
+            eprintln!(
+                "warning: {} collision pair(s) could not be confidently measured (indeterminate)",
+                collision.indeterminate()
+            );
+        }
+        println!("OK: assembly is fully constrained with no collisions");
+        ExitCode::SUCCESS
+    }
+}
+
+/// Run the pairwise assembly-collision check against the best available backend:
+/// the real OCCT kernel under the `occt` feature, else the dependency-free stub
+/// (every pair indeterminate — never a silent pass).
+#[cfg(feature = "occt")]
+fn collision_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+) -> datum_core::assembly_collision::CollisionReport {
+    use datum_occt::OcctBackend;
+    let mut backend = OcctBackend::new();
+    datum_core::assembly_collision::check_collisions(design, graph, &mut backend)
+}
+
+/// Without OCCT there is no kernel to measure overlap, so every pair is
+/// indeterminate (a soft fail), reported distinctly — never a silent pass.
+#[cfg(not(feature = "occt"))]
+fn collision_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+) -> datum_core::assembly_collision::CollisionReport {
+    use datum_core::geom::StubBackend;
+    let mut backend = StubBackend::new();
+    datum_core::assembly_collision::check_collisions(design, graph, &mut backend)
 }
 
 /// Lower `design` and write it to `output`, choosing the format by extension.

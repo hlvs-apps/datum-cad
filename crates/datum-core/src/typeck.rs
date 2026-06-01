@@ -872,6 +872,35 @@ impl Checker {
                     }
                 }
             }
+            "bolt" => {
+                // `bolt(a, b, screw)`: two interface operands (a Face each) + a norm
+                // fastener (a StandardPart). It creates a Bolted positioning
+                // connector; the kind classification / connector recording happens
+                // in the evaluator.
+                self.expect_arity(name, 3, &arg_types, span);
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Face | Type::Error) {
+                        self.error(
+                            format!(
+                                "`bolt` operands must be provided interfaces, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+                if let Some((t, s)) = arg_types.get(2) {
+                    if !matches!(t, Type::StandardPart | Type::Error) {
+                        self.error(
+                            format!(
+                                "third argument of `bolt` must be a norm fastener (a standard part), found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+            }
             _ => unreachable!("is_reserved_callee gate is exhaustive"),
         }
         Type::Unit
@@ -992,7 +1021,7 @@ impl Scope {
 fn is_reserved_callee(name: &str) -> bool {
     matches!(
         name,
-        "require" | "ensure" | "obligation" | "provide" | "connect"
+        "require" | "ensure" | "obligation" | "provide" | "connect" | "bolt"
     )
 }
 

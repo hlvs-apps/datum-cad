@@ -72,6 +72,14 @@ pub mod typeck;
 // — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.
 pub mod discharge;
 
+// Milestone 4: the connector-derived ASSEMBLY layer. `assembly` is kernel-agnostic
+// (the positioning solver, the no-loose-parts DOF check, and the deterministic
+// assembly-instruction generator need no OCCT). `assembly_collision` reuses the
+// `geom::GeometryBackend` trait to measure pairwise common volume in the solved
+// positions, so it too builds and tests with no OCCT (the stub yields Indeterminate).
+pub mod assembly;
+pub mod assembly_collision;
+
 // Orchestration.
 pub mod pipeline;
 
