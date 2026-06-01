@@ -36,6 +36,15 @@ const TK_LIBS: &[&str] = &[
     "TKDESTL",
 ];
 
+/// Toolkits to link ONLY IF the OCCT packaging actually ships them as distinct
+/// dylibs. On OCCT 7.9.3 (the reference build) `BRepGProp`/`GProp` — used by
+/// `common_volume` (volume properties) — resolve through already-linked toolkits
+/// (e.g. TKBRep/TKMath) and there is NO separate `libTKGProp`, so requesting it
+/// unconditionally fails the link. Other OCCT packagings DO split GProp into its
+/// own toolkit. We link it iff it is present, so the dependency is satisfied on
+/// both kinds of packaging without breaking the reference environment.
+const OPTIONAL_TK_LIBS: &[&str] = &["TKGProp"];
+
 fn occt_prefix() -> String {
     if let Ok(p) = env::var("DATUM_OCCT_PREFIX") {
         return p;
@@ -52,6 +61,18 @@ fn occt_prefix() -> String {
         }
     }
     "/usr/local/opt/opencascade".to_string()
+}
+
+/// Whether the OCCT lib directory ships a dylib/archive for toolkit `tk` (e.g.
+/// `libTKGProp.dylib`/`.so`/`.a`). Used to link an optional toolkit only when it
+/// actually exists, so a packaging that folds its symbols into another toolkit
+/// (no separate file) does not trip a "library not found" link error.
+fn toolkit_present(libdir: &str, tk: &str) -> bool {
+    ["dylib", "so", "a"].iter().any(|ext| {
+        std::path::Path::new(libdir)
+            .join(format!("lib{tk}.{ext}"))
+            .exists()
+    })
 }
 
 fn main() {
@@ -71,6 +92,14 @@ fn main() {
     println!("cargo:rustc-link-search=native={libdir}");
     for tk in TK_LIBS {
         println!("cargo:rustc-link-lib=dylib={tk}");
+    }
+    // Link optional toolkits only when the packaging ships them (see the
+    // OPTIONAL_TK_LIBS doc): requesting a non-existent dylib is a hard link error,
+    // so we probe the libdir first.
+    for tk in OPTIONAL_TK_LIBS {
+        if toolkit_present(&libdir, tk) {
+            println!("cargo:rustc-link-lib=dylib={tk}");
+        }
     }
     // So the binary finds the OCCT dylibs at runtime without DYLD_LIBRARY_PATH.
     println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");

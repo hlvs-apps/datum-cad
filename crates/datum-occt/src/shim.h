@@ -35,6 +35,12 @@ struct OcctCtx {
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
 
+  // Measurement (M2 detail checkers).
+  // Minimal distance between two solids (0 when touching/overlapping).
+  double distance(std::size_t a, std::size_t b);
+  // Volume of the boolean intersection (common part) of two solids.
+  double common_volume(std::size_t a, std::size_t b);
+
   // Export.
   void write_step(std::size_t h, rust::Str path);
   std::size_t write_stl(std::size_t h, rust::Str path, double deflection);

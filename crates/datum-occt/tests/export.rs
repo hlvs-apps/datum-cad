@@ -62,3 +62,23 @@ fn bushing_example_exports_valid_stl_and_step() {
 fn gear_pair_example_exports_valid_stl_and_step() {
     build_and_validate(include_str!("../../../examples/gear_pair.datum"), "gear_pair");
 }
+
+#[test]
+fn spaced_gears_example_exports_valid_stl_and_step() {
+    // The PASS-clearance example: separated blanks still export as a valid
+    // compound assembly.
+    build_and_validate(
+        include_str!("../../../examples/spaced_gears.datum"),
+        "spaced_gears",
+    );
+}
+
+#[test]
+fn interference_demo_example_exports_valid_stl_and_step() {
+    // The interfering example: overlapping blanks still export validly as a
+    // compound (a boolean fuse would be fragile; a compound is robust).
+    build_and_validate(
+        include_str!("../../../examples/interference_demo.datum"),
+        "interference_demo",
+    );
+}

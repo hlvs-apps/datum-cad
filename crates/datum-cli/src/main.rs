@@ -8,13 +8,20 @@
 //! - `datum check <FILE>` — compile and report. On success prints
 //!   `OK: <part> compiled; N obligation(s) deferred to post-build` and exits `0`;
 //!   on failure renders all diagnostics and exits `1`.
-//! - `datum build <FILE>` — in M0, identical to `check` (no geometry export yet;
-//!   Milestone 1 wires OCCT and produces a real solid file).
+//! - `datum build <FILE>` — compile, lower to a real OCCT b-rep, and export by the
+//!   `-o` extension (`.stl`/`.step`). After a successful build it ALSO discharges
+//!   the deferred obligations against the built geometry (Milestone 2): each is
+//!   reported PASS / FAIL / INDETERMINATE with a measured-vs-required caret, and a
+//!   hard FAIL makes the command exit nonzero. The exported file is still written.
+//! - `datum verify <FILE>` — compile and discharge obligations only (no export):
+//!   build the geometry, MEASURE it, report per-obligation, exit nonzero on a hard
+//!   FAIL.
 //! - `datum lex <FILE>` — print the token stream (front-end debugging).
 //!
-//! Exit codes: `0` if the program is accepted, `1` if it is rejected with hard
-//! errors, `2` for usage / I/O problems (e.g. file not found). Malformed *input*
-//! never panics — it is always reported as diagnostics.
+//! Exit codes: `0` if the program is accepted (and, where obligations are
+//! discharged, none hard-fails), `1` if it is rejected with hard errors OR an
+//! obligation hard-fails, `2` for usage / I/O problems (e.g. file not found).
+//! Malformed *input* never panics — it is always reported as diagnostics.
 
 use clap::{Parser, Subcommand};
 use datum_core::diag::render_all;
@@ -51,7 +58,9 @@ enum Command {
     ///
     /// Compiles the source (same checks as `check`), then lowers the IR to an
     /// OpenCascade b-rep and exports by the `-o` extension: `.stl` (mesh) or
-    /// `.step`/`.stp` (b-rep). With no `-o`, behaves like `check`.
+    /// `.step`/`.stp` (b-rep). After exporting, it discharges the deferred
+    /// obligations against the built geometry (Milestone 2) and exits nonzero if
+    /// any hard-FAILs. With no `-o`, behaves like `check`.
     Build {
         /// The .datum source file to compile.
         file: PathBuf,
@@ -65,6 +74,26 @@ enum Command {
         deflection: f64,
 
         /// Process target to compile against (e.g. `fdm`).
+        #[arg(long)]
+        target: Option<String>,
+
+        /// Skip post-build obligation discharge (export only). By default `build`
+        /// discharges obligations against the built geometry.
+        #[arg(long)]
+        no_check_obligations: bool,
+    },
+
+    /// Compile and discharge obligations against built geometry (no export).
+    ///
+    /// Runs the full front end, lowers the IR to a real OpenCascade b-rep, MEASURES
+    /// it, and discharges each deferred obligation: reports PASS / FAIL /
+    /// INDETERMINATE with measured-vs-required and a source caret. Exits nonzero if
+    /// any obligation hard-FAILs.
+    Verify {
+        /// The .datum source file to verify.
+        file: PathBuf,
+
+        /// Process target to verify against (e.g. `fdm`).
         #[arg(long)]
         target: Option<String>,
     },
@@ -85,7 +114,9 @@ fn main() -> ExitCode {
             output,
             deflection,
             target: _,
-        } => run_build(&file, output.as_deref(), deflection),
+            no_check_obligations,
+        } => run_build(&file, output.as_deref(), deflection, !no_check_obligations),
+        Command::Verify { file, target: _ } => run_verify(&file),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -150,8 +181,16 @@ fn run_compile(file: &PathBuf) -> ExitCode {
 }
 
 /// Compile, then (when `-o` is given) lower the IR to geometry and export it.
-/// With no `-o`, this is exactly `check`.
-fn run_build(file: &PathBuf, output: Option<&Path>, deflection: f64) -> ExitCode {
+/// With no `-o`, this is exactly `check`. When `check_obligations` is set (the
+/// default), it ALSO discharges the deferred obligations against the built
+/// geometry after exporting, exiting nonzero if any hard-FAILs (the export still
+/// happens — a failed obligation reports a real, built solid that violates it).
+fn run_build(
+    file: &PathBuf,
+    output: Option<&Path>,
+    deflection: f64,
+    check_obligations: bool,
+) -> ExitCode {
     let Some(output) = output else {
         return run_compile(file);
     };
@@ -186,14 +225,20 @@ fn run_build(file: &PathBuf, output: Option<&Path>, deflection: f64) -> ExitCode
 
     match export(design, output, deflection) {
         Ok(message) => {
-            let n = result.deferred_obligations;
-            let plural = if n == 1 { "" } else { "s" };
             println!("{message}");
-            println!(
-                "note: {} obligation{} deferred to post-build (discharge is Milestone 2)",
-                n, plural
-            );
-            ExitCode::SUCCESS
+            // Discharge obligations against the built geometry (Milestone 2). The
+            // file is already written; a hard FAIL still flips the exit code.
+            if check_obligations {
+                discharge_obligations(design, &filename, &source)
+            } else {
+                let n = result.deferred_obligations;
+                let plural = if n == 1 { "" } else { "s" };
+                println!(
+                    "note: {} obligation{} not discharged (--no-check-obligations)",
+                    n, plural
+                );
+                ExitCode::SUCCESS
+            }
         }
         Err(diags) => {
             if !diags.is_empty() {
@@ -203,6 +248,38 @@ fn run_build(file: &PathBuf, output: Option<&Path>, deflection: f64) -> ExitCode
             ExitCode::FAILURE
         }
     }
+}
+
+/// Compile, build geometry, and discharge obligations only (no export). Exits
+/// nonzero on a rejected program or a hard-FAILing obligation.
+fn run_verify(file: &PathBuf) -> ExitCode {
+    let source = match read_source(file) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let filename = file.display().to_string();
+    let result = compile(&source);
+
+    if !result.accepted() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        return ExitCode::FAILURE;
+    }
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+    }
+
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to verify");
+        return ExitCode::from(2);
+    };
+    discharge_obligations(design, &filename, &source)
 }
 
 /// Lower `design` and write it to `output`, choosing the format by extension.
@@ -266,6 +343,111 @@ fn export(
          `build -o` needs the `occt` feature"
     );
     Err(vec![])
+}
+
+/// Discharge the design's deferred obligations against built OCCT geometry and
+/// report each PASS / FAIL / INDETERMINATE with a measured-vs-required caret.
+/// Returns [`ExitCode::FAILURE`] iff any obligation HARD-fails; an indeterminate
+/// result is a soft fail (reported distinctly, but does not on its own flip the
+/// exit code). STL/STEP export already happened; this only reports + sets status.
+#[cfg(feature = "occt")]
+fn discharge_obligations(
+    design: &datum_core::ir::Design,
+    filename: &str,
+    source: &str,
+) -> ExitCode {
+    use datum_occt::OcctBackend;
+
+    if design.obligations.is_empty() {
+        println!("OK: no obligations to discharge");
+        return ExitCode::SUCCESS;
+    }
+
+    let mut backend = OcctBackend::new();
+    let report = datum_core::discharge::discharge(design, &mut backend);
+
+    // Render each obligation result as a localized diagnostic (caret at the
+    // predicate). A hard FAIL is an error, indeterminate a warning, pass a note.
+    let diags = obligation_diagnostics(&report);
+    if !diags.is_empty() {
+        eprint!("{}", render_all(&diags, filename, source));
+    }
+
+    // A deterministic, machine-readable per-obligation summary on stdout.
+    for r in &report.results {
+        println!(
+            "{}: {} [{}] — {}",
+            r.status.tag(),
+            r.description,
+            r.target,
+            r.detail
+        );
+    }
+    println!(
+        "obligations: {} passed, {} failed, {} indeterminate",
+        report.passed(),
+        report.failed(),
+        report.indeterminate()
+    );
+
+    if report.has_hard_failure() {
+        eprintln!("error: one or more obligations FAILED against the built geometry");
+        ExitCode::FAILURE
+    } else if report.indeterminate() > 0 {
+        // Indeterminate is a soft fail: exit 0 (export succeeded, nothing
+        // confidently violated) but make the unresolved coverage loud.
+        eprintln!(
+            "warning: {} obligation(s) could not be confidently discharged (indeterminate)",
+            report.indeterminate()
+        );
+        ExitCode::SUCCESS
+    } else {
+        println!("OK: all obligations discharged against the built geometry");
+        ExitCode::SUCCESS
+    }
+}
+
+/// Map a discharge report's per-obligation results to localized diagnostics so
+/// the predicate gets an ariadne caret: FAIL -> error, INDETERMINATE -> warning,
+/// PASS -> note. Deterministic (results are already in IR order).
+#[cfg(feature = "occt")]
+fn obligation_diagnostics(
+    report: &datum_core::discharge::DischargeReport,
+) -> Vec<datum_core::Diagnostic> {
+    use datum_core::discharge::Status;
+    use datum_core::Diagnostic;
+
+    report
+        .results
+        .iter()
+        .map(|r| {
+            let msg = r.detail.clone();
+            match r.status {
+                Status::Fail => Diagnostic::error(msg, r.span).with_code("D0001"),
+                Status::Indeterminate => Diagnostic::warning(msg, r.span).with_code("D0002"),
+                Status::Pass => Diagnostic::note(msg, r.span).with_code("D0003"),
+            }
+        })
+        .collect()
+}
+
+/// Without the `occt` feature there is no kernel to measure geometry, so the
+/// obligations cannot be discharged: report that clearly and treat the unresolved
+/// coverage as a soft (indeterminate) outcome rather than a silent pass.
+#[cfg(not(feature = "occt"))]
+fn discharge_obligations(
+    design: &datum_core::ir::Design,
+    _filename: &str,
+    _source: &str,
+) -> ExitCode {
+    let n = design.obligations.len();
+    let (plural, verb) = if n == 1 { ("", "is") } else { ("s", "are") };
+    eprintln!(
+        "warning: this `datum` was built without OCCT (--no-default-features); \
+         cannot measure geometry, so {} obligation{} {} left INDETERMINATE (not discharged)",
+        n, plural, verb
+    );
+    ExitCode::SUCCESS
 }
 
 /// A human-readable byte size for `path`, or a fallback string.

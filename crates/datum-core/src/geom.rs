@@ -154,6 +154,25 @@ pub trait GeometryBackend {
     /// against.
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle>;
 
+    /// The minimal distance (mm) between solids `a` and `b`. `0.0` when the two
+    /// solids touch or overlap. This is the measurement that discharges a
+    /// `clearance(a, b) >= threshold` obligation.
+    ///
+    /// A backend that cannot measure (e.g. the dependency-free stub) returns an
+    /// `Err`, which the M2 discharge engine maps to an *indeterminate* result —
+    /// never a silent pass.
+    fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
+
+    /// The volume (mm³) of the boolean intersection (common part) of solids `a`
+    /// and `b`. `0.0` (or a value within a small epsilon of it) when the two
+    /// solids do not interpenetrate. A positive value means they interfere. This
+    /// is the measurement that discharges a `no_interference` /
+    /// `interference(a, b) <= 0` obligation.
+    ///
+    /// A backend that cannot measure returns an `Err`, which the discharge engine
+    /// maps to an *indeterminate* result — never a silent pass.
+    fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
+
     /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
 
@@ -292,6 +311,27 @@ impl GeometryBackend for StubBackend {
         }))
     }
 
+    fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        // Validate the handles so a bad reference is still a clean error, but the
+        // stub has no real geometry to measure: report it as unmeasurable so the
+        // discharge engine yields Indeterminate (never a silent pass/fail).
+        self.require(a)?;
+        self.require(b)?;
+        Err(GeometryError::new(
+            "stub backend: distance() is unmeasurable without a real kernel (built without OCCT)",
+        )
+        .with_code("E0410"))
+    }
+
+    fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        self.require(a)?;
+        self.require(b)?;
+        Err(GeometryError::new(
+            "stub backend: common_volume() is unmeasurable without a real kernel (built without OCCT)",
+        )
+        .with_code("E0411"))
+    }
+
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
         self.require(h)?;
         // The stub cannot produce real geometry, but it still writes a tiny,
@@ -349,6 +389,29 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> GeometryResult<()> {
 // Generic IR lowering
 // ---------------------------------------------------------------------------
 
+/// Defense-in-depth: reject a non-finite (`inf`/`NaN`) geometry parameter at the
+/// lowering boundary, BEFORE it reaches a backend.
+///
+/// The [`units`](crate::units) arithmetic already keeps every dimensioned value
+/// finite, so this should be unreachable in practice; it exists because a
+/// non-finite value handed to a real kernel can FAULT (an OS signal that bypasses
+/// the FFI's exception handling) — by the time it reaches the backend it is too
+/// late to recover into an `Err`. Catching it here turns it into a clean,
+/// localized lowering diagnostic (and hence an *indeterminate* discharge) instead
+/// of a process crash. The shim's own `isfinite` guards remain the authoritative
+/// defense for any other trait caller.
+fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(Diagnostic::error(
+            format!("non-finite {what} ({value}); cannot build geometry"),
+            span,
+        )
+        .with_code("E0408"))
+    }
+}
+
 /// Lower an evaluated [`Design`] into a single backend [`Handle`], issuing the
 /// geometry calls that build the part / assembly.
 ///
@@ -375,6 +438,38 @@ pub fn lower(
     design: &Design,
     backend: &mut impl GeometryBackend,
 ) -> Result<Handle, Vec<Diagnostic>> {
+    lower_with_placements(design, backend).map(|(root, _)| root)
+}
+
+/// The placed backend handle of each top-level assembly member, by the IR
+/// [`ShapeId`] the member was built from.
+///
+/// When the assembly root is a `union`, lowering offsets each member to its
+/// assembly position (e.g. the second meshed gear is translated by the center
+/// distance along `+X`). [`Placements`] records the *placed* handle for each such
+/// member so a post-build measurement (the M2 discharge engine) can measure parts
+/// in their assembled positions, not at the origin. Insertion-ordered for
+/// determinism (never a `HashMap`).
+pub type Placements = Vec<(ShapeId, Handle)>;
+
+/// Look up the placed handle recorded for `id` in a [`Placements`] list. Linear
+/// scan over the (small) member list; returns the FIRST match in insertion order
+/// (deterministic).
+pub fn placement_of(placements: &Placements, id: ShapeId) -> Option<Handle> {
+    placements
+        .iter()
+        .find(|(sid, _)| *sid == id)
+        .map(|(_, h)| *h)
+}
+
+/// Lower the design and ALSO return the [`Placements`] of its top-level assembly
+/// members (their placed handles). Used by the discharge engine, which needs each
+/// referenced part's geometry in its assembled position; ordinary export uses
+/// [`lower`], which discards the placement map.
+pub fn lower_with_placements(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+) -> Result<(Handle, Placements), Vec<Diagnostic>> {
     let root = match assembly_root(design) {
         Some(r) => r,
         None => {
@@ -390,9 +485,20 @@ pub fn lower(
         backend,
         // `cache[i]` is the lowered handle for shape `ShapeId(i)`, once built.
         cache: vec![None; design.shapes.len()],
+        placements: Vec::new(),
     };
     match lowerer.lower_shape(root) {
-        Ok(Some(h)) => Ok(h),
+        Ok(Some(h)) => {
+            // The root itself is a placed member (covers a single-part design,
+            // where the root is the deliverable part rather than a union). Record
+            // it last so an explicit union-member placement (recorded first) wins
+            // a lookup, but a single-part root is still resolvable.
+            let mut placements = lowerer.placements;
+            if placement_of(&placements, root).is_none() {
+                placements.push((root, h));
+            }
+            Ok((h, placements))
+        }
         Ok(None) => Err(vec![Diagnostic::error(
             "the design's root shape is a construction datum, not a solid",
             design
@@ -444,6 +550,9 @@ struct Lowerer<'a, B: GeometryBackend> {
     design: &'a Design,
     backend: &'a mut B,
     cache: Vec<Option<Handle>>,
+    /// The placed handle of each top-level union member, recorded as the union is
+    /// lowered (see [`Placements`]). Empty for a design with no union root.
+    placements: Placements,
 }
 
 impl<B: GeometryBackend> Lowerer<'_, B> {
@@ -468,10 +577,13 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 // A datum, not geometry: nothing to build.
                 return Ok(None);
             }
-            ShapeKind::Cylinder { diameter, height } => self
-                .backend
-                .cylinder(diameter.value, height.value)
-                .map_err(|e| e.into_diagnostic(span))?,
+            ShapeKind::Cylinder { diameter, height } => {
+                finite_param(diameter.value, "cylinder diameter", span)?;
+                finite_param(height.value, "cylinder height", span)?;
+                self.backend
+                    .cylinder(diameter.value, height.value)
+                    .map_err(|e| e.into_diagnostic(span))?
+            }
             ShapeKind::BoreHole { bore } => self.lower_bore_hole(shape, bore.value, span)?,
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::Opaque => {
@@ -516,6 +628,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let blank_height = self.blank_height(blank_id).unwrap_or(0.0);
         let margin = 1.0_f64.max(blank_height * 0.1);
         let cutter_height = blank_height + 2.0 * margin;
+        finite_param(bore, "bore diameter", span)?;
+        finite_param(cutter_height, "bore cutter height", span)?;
         let cutter = self
             .backend
             .cylinder(bore, cutter_height)
@@ -560,11 +674,15 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             let placed_member = if offset.abs() <= f64::EPSILON {
                 member
             } else {
+                finite_param(offset, "assembly placement offset", span)?;
                 self.backend
                     .translate(member, offset, 0.0, 0.0)
                     .map_err(|e| e.into_diagnostic(span))?
             };
             placed.push(placed_member);
+            // Record the member's PLACED handle against the IR shape it was built
+            // from, so the discharge engine can measure it in assembly position.
+            self.placements.push((input, placed_member));
 
             // Advance the offset by the center distance to the NEXT member, if the
             // consecutive members form a mesh connection.
@@ -603,10 +721,17 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// return the derived center distance (mm) to place `b` from `a`. Otherwise
     /// `None` (the members are not a mesh pair; they sit coincident).
     ///
-    /// The center distance is read straight from the IR via the symbolic pitch
-    /// diameters: `(d_a + d_b) / 2` — exactly the value `center_distance(...)`
-    /// computes and `ensure(...)` checks, so geometry placement and the static
-    /// `ensure` agree by construction.
+    /// The center distance is the meshing center distance of the two gears,
+    /// `module*(z_a + z_b)/2`, read from the connected `GearMesh` signatures — the
+    /// same value `center_distance(...)` reports and `ensure(...)` checks, so
+    /// geometry placement and the static `ensure` agree by construction. Deriving
+    /// it from the gear PARAMETERS (module/teeth) rather than the drawn blank
+    /// diameter lets a blank be smaller than its pitch circle and still mesh at the
+    /// true center distance — so a correctly-designed pair has a real, positive
+    /// surface clearance the discharge engine can measure. (For the canonical pair
+    /// where the blank IS the pitch cylinder, this equals the sum of radii — the
+    /// blanks are tangent — exactly as before.) Falls back to the pitch-diameter
+    /// derivation when the signatures lack usable module/teeth values.
     fn mesh_center_distance(&self, a: ShapeId, b: ShapeId) -> Option<f64> {
         // Both members must carry a GearMesh interface...
         let mesh_a = self.gearmesh_interface(a)?;
@@ -618,12 +743,41 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         if !connected {
             return None;
         }
+        // Prefer the parametric meshing center distance from the gear signatures.
+        if let Some(cd) = self.signature_center_distance(mesh_a, mesh_b) {
+            return Some(cd);
+        }
+        // Fallback: the sum of pitch radii read from the drawn blank diameters.
         let cd = crate::geom_stub::center_distance(self.design, a, b)?;
         if cd.dim == Dimension::Length {
             Some(cd.value)
         } else {
             None
         }
+    }
+
+    /// The meshing center distance `module*(z_a + z_b)/2` derived from two
+    /// connected `GearMesh` signatures (by interface index), in mm. `None` if
+    /// either interface is not a `GearMesh` or carries non-length module values.
+    fn signature_center_distance(&self, mesh_a: usize, mesh_b: usize) -> Option<f64> {
+        let sig_a = self.design.interfaces.get(mesh_a)?;
+        let sig_b = self.design.interfaces.get(mesh_b)?;
+        let (ma, za) = match &sig_a.signature {
+            crate::ir::Signature::GearMesh { module, teeth, .. } => (*module, *teeth),
+            _ => return None,
+        };
+        let (mb, zb) = match &sig_b.signature {
+            crate::ir::Signature::GearMesh { module, teeth, .. } => (*module, *teeth),
+            _ => return None,
+        };
+        if ma.dim != Dimension::Length || mb.dim != Dimension::Length {
+            return None;
+        }
+        // pitch radius of each gear = module * teeth / 2; center distance is the
+        // sum of pitch radii.
+        let ra = ma.value * za.value / 2.0;
+        let rb = mb.value * zb.value / 2.0;
+        Some(ra + rb)
     }
 
     /// The index of the first `GearMesh` interface provided on `shape`, if any.
@@ -706,6 +860,21 @@ mod tests {
                 if *diameter == 10.0 && *height == 5.0
         ));
         assert!(matches!(b.node(cut), Some(StubNode::Cut { .. })));
+    }
+
+    #[test]
+    fn stub_measurements_are_unmeasurable_not_silent_values() {
+        // The stub cannot measure real geometry: distance/common_volume must be
+        // Err (so the discharge engine yields Indeterminate), never a fabricated
+        // pass/fail number.
+        let mut b = StubBackend::new();
+        let c = b.cylinder(10.0, 5.0).unwrap();
+        let d = b.cylinder(10.0, 5.0).unwrap();
+        assert!(b.distance(c, d).is_err());
+        assert!(b.common_volume(c, d).is_err());
+        // Bad handles are still errors, not panics.
+        assert!(b.distance(c, Handle(99)).is_err());
+        assert!(b.common_volume(Handle(99), c).is_err());
     }
 
     #[test]

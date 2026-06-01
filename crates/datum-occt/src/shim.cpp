@@ -8,21 +8,28 @@
 
 #include "src/shim.h"
 
+#include <cmath>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <Message_PrinterOStream.hxx>
+#include <OSD.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_StepModelType.hxx>
 #include <STEPControl_Writer.hxx>
@@ -53,7 +60,11 @@ const TopoDS_Shape& OcctCtx::at(std::size_t h) const {
 
 std::size_t OcctCtx::cylinder(double diameter, double height) {
   try {
-    if (!(diameter > 0.0) || !(height > 0.0)) {
+    // `!(x > 0.0)` rejects NaN and non-positive values, but +Infinity passes it
+    // (Infinity > 0 is true) and would make OCCT build a radius-Infinity solid
+    // that hangs later booleans/measurements. Require explicit finiteness.
+    if (!std::isfinite(diameter) || !std::isfinite(height) || diameter <= 0.0 ||
+        height <= 0.0) {
       throw std::runtime_error(
           "cylinder: diameter and height must be positive and finite");
     }
@@ -65,12 +76,17 @@ std::size_t OcctCtx::cylinder(double diameter, double height) {
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT cylinder: ") +
                              e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT cylinder: unknown C++ exception");
   }
 }
 
 std::size_t OcctCtx::box3(double dx, double dy, double dz) {
   try {
-    if (!(dx > 0.0) || !(dy > 0.0) || !(dz > 0.0)) {
+    // As in cylinder(): require finiteness so +Infinity cannot slip past a bare
+    // `> 0` guard and build a degenerate, kernel-hanging solid.
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz) ||
+        dx <= 0.0 || dy <= 0.0 || dz <= 0.0) {
       throw std::runtime_error("box: all extents must be positive and finite");
     }
     TopoDS_Shape s = BRepPrimAPI_MakeBox(dx, dy, dz).Shape();
@@ -78,6 +94,8 @@ std::size_t OcctCtx::box3(double dx, double dy, double dz) {
     return shapes.size() - 1;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT box: ") + e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT box: unknown C++ exception");
   }
 }
 
@@ -88,6 +106,8 @@ std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
     return shapes.size() - 1;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT cut: ") + e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT cut: unknown C++ exception");
   }
 }
 
@@ -98,11 +118,21 @@ std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
     return shapes.size() - 1;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT fuse: unknown C++ exception");
   }
 }
 
 std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
   try {
+    // A non-finite offset would position the shape at a NaN/Infinity coordinate;
+    // OCCT builds it without complaint, but a later BRepExtrema/boolean on that
+    // shape FAULTS (SIGSEGV) deep inside the kernel — an OS signal that bypasses
+    // every C++ catch. Reject it here, before it reaches OCCT, so it surfaces as
+    // a clean Err instead of killing the process.
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+      throw std::runtime_error("translate: offset must be finite");
+    }
     gp_Trsf t;
     t.SetTranslation(gp_Vec(dx, dy, dz));
     // copy = true so the original shape in the arena is untouched.
@@ -112,6 +142,8 @@ std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT translate: ") +
                              e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT translate: unknown C++ exception");
   }
 }
 
@@ -131,6 +163,52 @@ std::size_t OcctCtx::compound(rust::Slice<const std::size_t> parts) {
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT compound: ") +
                              e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT compound: unknown C++ exception");
+  }
+}
+
+double OcctCtx::distance(std::size_t a, std::size_t b) {
+  try {
+    // BRepExtrema_DistShapeShape computes the minimal distance between two
+    // shapes; Value() is 0 when they touch or overlap.
+    BRepExtrema_DistShapeShape dss(at(a), at(b));
+    if (!dss.IsDone()) {
+      throw std::runtime_error("distance computation did not converge");
+    }
+    return dss.Value();
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT distance: ") +
+                             e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT distance: unknown C++ exception");
+  }
+}
+
+double OcctCtx::common_volume(std::size_t a, std::size_t b) {
+  try {
+    // Boolean intersection (common part), then measure its volume. A failed or
+    // empty intersection has zero volume (no interference).
+    BRepAlgoAPI_Common common(at(a), at(b));
+    common.Build();
+    if (!common.IsDone()) {
+      throw std::runtime_error("common (intersection) boolean failed");
+    }
+    const TopoDS_Shape& result = common.Shape();
+    if (result.IsNull()) {
+      return 0.0;
+    }
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(result, props);
+    double vol = props.Mass();
+    // Volume can come back marginally negative on a degenerate/empty result due
+    // to orientation; clamp to zero so callers see a clean non-negative measure.
+    return vol > 0.0 ? vol : 0.0;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT common_volume: ") +
+                             e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT common_volume: unknown C++ exception");
   }
 }
 
@@ -146,13 +224,17 @@ void OcctCtx::write_step(std::size_t h, rust::Str path) {
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT STEP export: ") +
                              e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT STEP export: unknown C++ exception");
   }
 }
 
 std::size_t OcctCtx::write_stl(std::size_t h, rust::Str path, double deflection) {
   try {
-    if (!(deflection > 0.0)) {
-      throw std::runtime_error("STL: linear deflection must be positive");
+    // Require finiteness (a bare `> 0` lets +Infinity through, which makes the
+    // mesher misbehave) as well as positivity.
+    if (!std::isfinite(deflection) || deflection <= 0.0) {
+      throw std::runtime_error("STL: linear deflection must be positive and finite");
     }
     const TopoDS_Shape& shape = at(h);
     // Mesh the shape in place (adds triangulations to its faces).
@@ -176,14 +258,41 @@ std::size_t OcctCtx::write_stl(std::size_t h, rust::Str path, double deflection)
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT STL export: ") +
                              e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT STL export: unknown C++ exception");
   }
 }
 
 std::unique_ptr<OcctCtx> new_ctx() {
-  // Silence OCCT's console chatter (e.g. STEP transfer statistics) so the CLI's
-  // stdout stays clean and machine-parseable.
-  Message::DefaultMessenger()->RemovePrinters(
-      STANDARD_TYPE(Message_PrinterOStream));
+  // OCCT keeps PROCESS-GLOBAL singletons that are not thread-safe to touch
+  // concurrently: chiefly `Message::DefaultMessenger()` (mutated below) but also
+  // internal allocator/registry state warmed on first use. Rust's test harness
+  // runs `#[test]`s on parallel threads, each building its own `OcctBackend` and
+  // hence calling `new_ctx()` at once — a data race that intermittently corrupted
+  // the messenger's printer list and crashed/failed a run. We serialize context
+  // creation under a process-wide mutex so these global touches are never
+  // concurrent, and silence OCCT's console chatter exactly ONCE (a thread-safe
+  // local static) rather than on every construction.
+  static std::mutex ctx_init_mutex;
+  std::lock_guard<std::mutex> guard(ctx_init_mutex);
+
+  static const bool messenger_silenced = [] {
+    // Silence OCCT's console chatter (e.g. STEP transfer statistics) so the
+    // CLI's stdout stays clean and machine-parseable. Done once per process.
+    Message::DefaultMessenger()->RemovePrinters(
+        STANDARD_TYPE(Message_PrinterOStream));
+    // Secondary defense: ask OCCT to route recoverable low-level CPU faults
+    // (e.g. SIGFPE on a degenerate arithmetic path inside a boolean/extrema
+    // algorithm) through Standard_Failure so the per-method `catch` turns them
+    // into a Rust Err instead of an uncatchable signal. Platform-dependent and
+    // does NOT cover hangs or hard SIGSEGVs, so input validation (finiteness /
+    // positivity, above) remains the authoritative defense. `Standard_False` =
+    // do not also set the floating-point exception mask.
+    OSD::SetSignal(Standard_False);
+    return true;
+  }();
+  (void)messenger_silenced;
+
   return std::make_unique<OcctCtx>();
 }
 

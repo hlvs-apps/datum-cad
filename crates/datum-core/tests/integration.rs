@@ -86,6 +86,68 @@ fn gear_pair_compiles_and_defers_the_clearance_obligation() {
 }
 
 #[test]
+fn gear_pair_obligation_normalizes_into_a_dischargeable_predicate() {
+    // M2: the deferred clearance obligation is captured not just textually but as
+    // a STRUCTURED predicate (metric + two parts + op + threshold) the discharge
+    // engine can measure post-build.
+    use datum_core::ir::{CompareOp, Metric};
+    let src = example("gear_pair.datum");
+    let design = compile(&src).design.expect("gear_pair compiles to IR");
+    let o = &design.obligations[0];
+    let p = o
+        .predicate
+        .as_ref()
+        .expect("the clearance obligation must carry a structured predicate");
+    assert_eq!(p.metric, Metric::Clearance);
+    assert_eq!(p.op, CompareOp::Ge);
+    assert!((p.threshold.value - 0.2).abs() < 1e-9, "threshold 0.2mm");
+    assert_ne!(p.a, p.b, "the two referenced gears are distinct shapes");
+}
+
+#[test]
+fn discharge_without_a_kernel_is_indeterminate_never_a_silent_pass() {
+    // The discharge engine is kernel-agnostic: run over the shipped gear_pair with
+    // the dependency-free StubBackend (no OCCT). Every measurable obligation must
+    // come back INDETERMINATE (a soft fail) — NEVER a silent pass — because the
+    // stub cannot measure. This is the no-OCCT path datum-core must support.
+    use datum_core::discharge::{discharge, Status};
+    use datum_core::geom::StubBackend;
+    let src = example("gear_pair.datum");
+    let design = compile(&src).design.expect("gear_pair compiles to IR");
+    let mut backend = StubBackend::new();
+    let report = discharge(&design, &mut backend);
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].status, Status::Indeterminate);
+    assert_ne!(report.results[0].status, Status::Pass);
+    assert!(
+        !report.has_hard_failure(),
+        "indeterminate is a soft, not hard, fail"
+    );
+    assert!(report.results[0].measured.is_none(), "no kernel, no measurement");
+}
+
+#[test]
+fn shipped_pass_and_interference_examples_compile_and_carry_predicates() {
+    // Both new M2 demonstration examples compile and expose a structured,
+    // dischargeable obligation predicate.
+    use datum_core::ir::Metric;
+    for (file, metric) in [
+        ("spaced_gears.datum", Metric::Clearance),
+        ("interference_demo.datum", Metric::Interference),
+    ] {
+        let src = example(file);
+        let r = compile(&src);
+        assert!(r.accepted(), "{file} must compile: {:?}", error_messages(&r));
+        let design = r.design.expect("IR");
+        let p = design.obligations[0]
+            .predicate
+            .as_ref()
+            .unwrap_or_else(|| panic!("{file} obligation must be structured"));
+        assert_eq!(p.metric, metric, "{file} metric");
+    }
+}
+
+#[test]
 fn deferred_obligation_is_reported_as_a_note_not_an_error() {
     let src = example("gear_pair.datum");
     let r = compile(&src);

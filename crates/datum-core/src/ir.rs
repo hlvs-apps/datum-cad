@@ -225,8 +225,9 @@ pub struct Ensure {
 }
 
 /// A deferred obligation recorded by `obligation(pred, target)`. In M0 these are
-/// GENERATED but NOT discharged (no geometry). The compiler reports how many are
-/// deferred to post-build.
+/// GENERATED but NOT discharged (no geometry). Milestone 2 (the discharge engine,
+/// [`crate::discharge`]) builds the geometry, MEASURES it, and reports pass/fail.
+/// The compiler reports how many are deferred to post-build.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Obligation {
     /// A human-readable description of the predicate
@@ -234,8 +235,104 @@ pub struct Obligation {
     pub description: String,
     /// The named target this obligation is checked against (e.g. "fdm").
     pub target: String,
+    /// A structured, machine-dischargeable form of the predicate, when the
+    /// evaluator could recognize it (a `clearance`/`interference` comparison over
+    /// two parts). `None` for a predicate the evaluator could not normalize — the
+    /// M2 discharge engine then reports it as *indeterminate* (an unsupported
+    /// predicate kind), never a silent pass.
+    pub predicate: Option<ObligationPredicate>,
     /// The source span of the `obligation(...)` call.
     pub span: Span,
+}
+
+/// A normalized, machine-dischargeable obligation predicate.
+///
+/// The evaluator recognizes obligation predicates of the shape
+/// `metric(a, b) <op> threshold` where `metric` is a geometric measurement
+/// (`clearance` or `interference`) over two parts, `<op>` is a comparison, and
+/// `threshold` is a compile-time-known dimensioned value. Anything else is left
+/// `None` on the [`Obligation`] (an unsupported predicate => indeterminate).
+///
+/// The two parts are named by their [`ShapeId`]s, resolved at `obligation(...)`
+/// time, so the discharge engine can build and measure exactly the referenced
+/// geometry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObligationPredicate {
+    /// Which measurement discharges this predicate.
+    pub metric: Metric,
+    /// The first referenced part.
+    pub a: ShapeId,
+    /// The second referenced part.
+    pub b: ShapeId,
+    /// The comparison operator relating the measured value to the threshold.
+    pub op: CompareOp,
+    /// The threshold the measurement is compared against (a compile-time-known
+    /// dimensioned value, e.g. `0.2mm`).
+    pub threshold: Quantity,
+    /// The source span of the predicate expression (for a localized caret).
+    pub span: Span,
+}
+
+/// A geometric measurement an obligation can be discharged by. Each maps to one
+/// [`crate::geom::GeometryBackend`] measurement primitive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metric {
+    /// `clearance(a, b)` — the minimal surface-to-surface distance (mm) between
+    /// two solids; `0` when they touch or overlap. Measured by
+    /// [`crate::geom::GeometryBackend::distance`].
+    Clearance,
+    /// `interference(a, b)` — the volume (mm³) of the boolean intersection of two
+    /// solids; `0` when they do not interpenetrate. Measured by
+    /// [`crate::geom::GeometryBackend::common_volume`].
+    Interference,
+}
+
+impl Metric {
+    /// The source name of this metric, for diagnostics.
+    pub fn name(self) -> &'static str {
+        match self {
+            Metric::Clearance => "clearance",
+            Metric::Interference => "interference",
+        }
+    }
+
+    /// The canonical unit of this metric's measured value (mm for a distance,
+    /// mm³ for a volume), for human-readable reports.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Metric::Clearance => "mm",
+            Metric::Interference => "mm³",
+        }
+    }
+}
+
+/// A comparison operator in a dischargeable obligation predicate. A subset of the
+/// AST's binary operators (only the relational ones an obligation can use).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompareOp {
+    /// `>=`
+    Ge,
+    /// `>`
+    Gt,
+    /// `<=`
+    Le,
+    /// `<`
+    Lt,
+    /// `==` (compared with a tolerance band, never exact float).
+    Eq,
+}
+
+impl CompareOp {
+    /// The source symbol for this operator.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            CompareOp::Ge => ">=",
+            CompareOp::Gt => ">",
+            CompareOp::Le => "<=",
+            CompareOp::Lt => "<",
+            CompareOp::Eq => "==",
+        }
+    }
 }
 
 /// The fully-normalized design graph for one compilation. Produced by the
@@ -298,6 +395,13 @@ pub fn format_quantity(q: &Quantity) -> String {
         // A bare count and a pure ratio both render as a unit-less number.
         Dimension::Count | Dimension::Dimensionless => trim_float(q.value),
     }
+}
+
+/// Render a bare f64 without a trailing ".0" when it is integral, deterministically.
+/// Public wrapper over [`trim_float`] for callers (e.g. the discharge engine) that
+/// format raw measured magnitudes which carry their unit separately.
+pub fn format_value(v: f64) -> String {
+    trim_float(v)
 }
 
 /// Render an f64 without a trailing ".0" when it is integral, deterministically.

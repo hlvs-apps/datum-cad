@@ -34,7 +34,8 @@ use crate::ast::{BinOp, Block, Expr, FieldInit, FnDecl, Item, Program, Stmt, UnO
 use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
-    Connection, Design, FaceRef, FitSymbol, Interface, Obligation, ShapeId, Signature, TargetInfo,
+    CompareOp, Connection, Design, FaceRef, FitSymbol, Interface, Metric, Obligation,
+    ObligationPredicate, ShapeId, Signature, TargetInfo,
 };
 use crate::span::Span;
 use crate::units::Quantity;
@@ -716,13 +717,21 @@ impl<'a> Evaluator<'a> {
                     }
                 }
             }
-            // `clearance(...)` needs real geometry: it is only valid inside an
-            // `obligation(...)`, which captures the predicate textually before
-            // evaluating its operands. Reaching it here (outside an obligation)
-            // is a hard error rather than a fabricated value.
+            // `clearance(...)` / `interference(...)` need real geometry: they are
+            // only valid inside an `obligation(...)`, which captures the predicate
+            // textually before evaluating its operands. Reaching one here (outside
+            // an obligation) is a hard error rather than a fabricated value.
             "clearance" => {
                 self.fatal(
                     "clearance(...) cannot be evaluated without geometry; it may only appear inside obligation(...)",
+                    span,
+                    "E0313",
+                );
+                Err(Abort)
+            }
+            "interference" => {
+                self.fatal(
+                    "interference(...) cannot be evaluated without geometry; it may only appear inside obligation(...)",
                     span,
                     "E0313",
                 );
@@ -848,8 +857,14 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        // The predicate is described textually, NOT evaluated (no geometry).
+        // The predicate is described textually, NOT evaluated as geometry. But we
+        // ALSO try to normalize it into a structured, machine-dischargeable form
+        // (a `clearance`/`interference` comparison over two parts) so Milestone 2
+        // can MEASURE it post-build. A predicate we cannot normalize is recorded
+        // with `predicate: None`; the discharge engine then reports it as
+        // indeterminate (an unsupported predicate), never a silent pass.
         let description = describe_expr(&args[0]);
+        let predicate = self.normalize_obligation_predicate(&args[0], scope);
         // Resolve the target (must name a declared target).
         let target_v = self.eval_expr(&args[1], scope)?;
         let target = match target_v {
@@ -869,9 +884,157 @@ impl<'a> Evaluator<'a> {
         self.design.obligations.push(Obligation {
             description,
             target,
+            predicate,
             span,
         });
         Ok(Value::Unit)
+    }
+
+    /// Try to normalize an obligation predicate into a structured, dischargeable
+    /// [`ObligationPredicate`]: `metric(a, b) <op> threshold`, where `metric` is
+    /// `clearance` or `interference`, `<op>` is a comparison, and `threshold` is a
+    /// compile-time-known dimensioned value.
+    ///
+    /// Returns `None` (so the obligation is recorded as unstructured) whenever the
+    /// predicate does not fit this shape — never an error and never a panic.
+    /// Resolving the part operands and the threshold MUST NOT mutate the design
+    /// (no shapes/diagnostics added): this is a side-effect-free normalization
+    /// pass run alongside the textual capture. Resolution failures are silently
+    /// treated as "not normalizable" (the discharge engine handles the resulting
+    /// indeterminacy), so we resolve part identifiers directly from scope rather
+    /// than via the diagnostic-emitting `eval_expr`.
+    fn normalize_obligation_predicate(
+        &self,
+        pred: &Expr,
+        scope: &Scope,
+    ) -> Option<ObligationPredicate> {
+        // The predicate must be a relational comparison.
+        let Expr::Binary { op, lhs, rhs, span } = pred else {
+            return None;
+        };
+        let cmp = match op {
+            BinOp::Ge => CompareOp::Ge,
+            BinOp::Gt => CompareOp::Gt,
+            BinOp::Le => CompareOp::Le,
+            BinOp::Lt => CompareOp::Lt,
+            BinOp::Eq => CompareOp::Eq,
+            // An arithmetic operator is not a predicate.
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => return None,
+        };
+        // One side is the metric call, the other is the threshold. Accept either
+        // ordering (`clearance(a,b) >= 0.2mm` or `0.2mm <= clearance(a,b)`), but
+        // canonicalize so the metric is always on the left of the recorded op.
+        if let Some((metric, a, b)) = self.match_metric_call(lhs, scope) {
+            let threshold = self.const_quantity(rhs, scope)?;
+            return Some(ObligationPredicate {
+                metric,
+                a,
+                b,
+                op: cmp,
+                threshold,
+                span: *span,
+            });
+        }
+        if let Some((metric, a, b)) = self.match_metric_call(rhs, scope) {
+            let threshold = self.const_quantity(lhs, scope)?;
+            // Flip the operator so it still reads metric-on-the-left.
+            let flipped = match cmp {
+                CompareOp::Ge => CompareOp::Le,
+                CompareOp::Le => CompareOp::Ge,
+                CompareOp::Gt => CompareOp::Lt,
+                CompareOp::Lt => CompareOp::Gt,
+                CompareOp::Eq => CompareOp::Eq,
+            };
+            return Some(ObligationPredicate {
+                metric,
+                a,
+                b,
+                op: flipped,
+                threshold,
+                span: *span,
+            });
+        }
+        None
+    }
+
+    /// Recognize a `clearance(a, b)` / `interference(a, b)` call and resolve its
+    /// two part operands to [`ShapeId`]s (read directly from scope; no design
+    /// mutation, no diagnostics). Returns `None` if `expr` is not such a call or
+    /// its operands are not two shapes.
+    fn match_metric_call(&self, expr: &Expr, scope: &Scope) -> Option<(Metric, ShapeId, ShapeId)> {
+        let Expr::Call { callee, args, .. } = expr else {
+            return None;
+        };
+        let Expr::Ident { name, .. } = callee.as_ref() else {
+            return None;
+        };
+        let metric = match name.as_str() {
+            "clearance" => Metric::Clearance,
+            "interference" => Metric::Interference,
+            _ => return None,
+        };
+        if args.len() != 2 {
+            return None;
+        }
+        let a = self.const_shape(&args[0], scope)?;
+        let b = self.const_shape(&args[1], scope)?;
+        Some((metric, a, b))
+    }
+
+    /// Resolve an expression to a [`ShapeId`] purely from scope/params, WITHOUT
+    /// mutating the design or emitting diagnostics. Handles a bare identifier
+    /// bound to a shape (`g1`) and field access that keeps the base shape
+    /// (`body.axis`). Returns `None` for anything else.
+    fn const_shape(&self, expr: &Expr, scope: &Scope) -> Option<ShapeId> {
+        match expr {
+            Expr::Ident { name, .. } => match scope.lookup(name).or_else(|| self.params.get(name)) {
+                Some(Value::Shape(id)) => Some(*id),
+                Some(Value::Face(fr)) => Some(fr.shape),
+                _ => None,
+            },
+            Expr::Field { base, .. } => self.const_shape(base, scope),
+            _ => None,
+        }
+    }
+
+    /// Evaluate an expression to a constant [`Quantity`] WITHOUT mutating the
+    /// design or emitting diagnostics (used for an obligation threshold). Supports
+    /// the constant arithmetic the reference programs use for thresholds; anything
+    /// non-constant yields `None`.
+    fn const_quantity(&self, expr: &Expr, scope: &Scope) -> Option<Quantity> {
+        match expr {
+            Expr::Number { value, unit, .. } => {
+                crate::units::quantity_from_literal(*value, unit).ok()
+            }
+            Expr::Int { value, .. } => Some(Quantity::count(*value as f64)),
+            Expr::Ident { name, .. } => {
+                match scope.lookup(name).or_else(|| self.params.get(name)) {
+                    Some(Value::Number(q)) => Some(*q),
+                    _ => None,
+                }
+            }
+            Expr::Unary {
+                op: UnOp::Neg,
+                operand,
+                ..
+            } => {
+                let q = self.const_quantity(operand, scope)?;
+                Some(Quantity::new(-q.value, q.dim))
+            }
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let l = self.const_quantity(lhs, scope)?;
+                let r = self.const_quantity(rhs, scope)?;
+                match op {
+                    BinOp::Add => l.checked_add(r).ok(),
+                    BinOp::Sub => l.checked_sub(r).ok(),
+                    BinOp::Mul => l.checked_mul(r).ok(),
+                    BinOp::Div => l.checked_div(r).ok(),
+                    // A comparison is not a quantity.
+                    BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// `provide(face, Signature)`: register a typed interface on a named face.

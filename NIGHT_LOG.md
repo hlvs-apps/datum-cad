@@ -54,3 +54,21 @@ Built via a workflow (scaffold → 3 implement layers → verify → 4-lens adve
 **Verification:** 113 tests pass (datum-core 96 + integration 8, datum-occt 4 unit + 2 export, datum-cli 3). `cargo build/test/clippy -D warnings` clean; `datum-core` + CLI build without OCCT. Determinism caveat respected — tests assert STL/STEP *structure*, never bytes.
 
 **Note:** M1 built directly rather than by workflow. Per user instruction, M2+ return to workflow coordination.
+
+---
+
+## M2 — detail checkers / obligation discharge ✅
+
+**Status:** DONE, green, committed. Built by workflow (Measure → Discharge → Verify → 3-lens review → Fix); I black-box verified + committed without reading the code.
+
+**What it does:** closes the obligation coverage loop. M0 *generates* deferred obligations; M2 builds the geometry, MEASURES it, and DISCHARGES each against real OCCT geometry. Result lattice: `Pass | Fail | Indeterminate` (Indeterminate = soft-fail, reported distinctly; near-boundary / unsupported predicate / kernel error). Measurements: **clearance** = min solid distance (`BRepExtrema_DistShapeShape`); **interference** = boolean-common volume (`BRepAlgoAPI_Common` + `BRepGProp`). New `crates/datum-core/src/discharge.rs` (kernel-agnostic, generic over the backend; no OCCT dep). CLI: `datum verify` (discharge only) and `datum build` (export + discharge; hard-FAIL flips exit code, export still written; `--no-check-obligations` to skip).
+
+**Demo (instructive):** `spaced_gears.datum` → clearance PASS; `gear_pair.datum` (tangent blanks) → clearance ~0 → hard FAIL, never a silent pass; `interference_demo.datum` (overlapping blanks) → interference FAIL. 152 tests; build/test/clippy -D warnings clean; datum-core builds with no OCCT.
+
+**Review: 11 findings, 3 critical/high — ALL FIXED by the Fix stage (verified):**
+- CRITICAL: NaN/Inf translate offset → SIGSEGV across the FFI (OS fault inside OCCT, bypasses C++/cxx exception handling). Fixed: `std::isfinite` validation at the shim boundary (translate, cylinder, box3, deflection) — input validation, not catch, since OCCT faults bypass exceptions.
+- CRITICAL: `+Infinity` diameter passed the `> 0.0` guard → `common_volume` hung forever. Fixed by the same finiteness guards.
+- HIGH: `Quantity::checked_mul` returned `Ok(inf)` on overflow → non-finite Length could reach the backend. Fixed: all unit arithmetic routes through a `finite()` helper that rejects non-finite results, upholding the IR's finite invariant.
+- Reviewer scratch file `zz_ffi_probe.rs` removed.
+
+**Known minor refinement (logged, not a blocker):** a sub-epsilon POSITIVE interference sliver from kernel noise on a tangent (not truly overlapping) pair can hard-FAIL `interference <= 0` instead of resolving Indeterminate. Direction is conservative/safe (never a silent pass — no false confidence), but it's a determinism-in-the-fail-direction wart; route 0 < measured <= eps to Indeterminate later. Also a cosmetic: tangent FAIL detail prints femtometre float-noise instead of a clean `0mm`.

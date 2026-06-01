@@ -180,7 +180,7 @@ impl Quantity {
     /// uses it so runtime arithmetic stays as dimension-safe as the type check.
     pub fn checked_add(self, other: Quantity) -> Result<Quantity, UnitError> {
         match self.dim.add_sub(other.dim) {
-            Some(dim) => Ok(Quantity::new(self.value + other.value, dim)),
+            Some(dim) => finite(self.value + other.value, dim),
             None => Err(UnitError::mismatch("add", self.dim, other.dim)),
         }
     }
@@ -188,7 +188,7 @@ impl Quantity {
     /// Checked subtraction (same rules as [`Quantity::checked_add`]).
     pub fn checked_sub(self, other: Quantity) -> Result<Quantity, UnitError> {
         match self.dim.add_sub(other.dim) {
-            Some(dim) => Ok(Quantity::new(self.value - other.value, dim)),
+            Some(dim) => finite(self.value - other.value, dim),
             None => Err(UnitError::mismatch("subtract", self.dim, other.dim)),
         }
     }
@@ -196,9 +196,15 @@ impl Quantity {
     /// Checked multiplication: combines dimensions per [`Dimension::combine_mul`]
     /// (`Length * Count -> Length`). Two genuinely dimensioned operands have no
     /// product dimension in M0 and yield `Err`.
+    ///
+    /// An overflowing product (two large finite magnitudes whose product is no
+    /// longer representable) is rejected as a non-finite result rather than
+    /// returned as `Ok(inf)`, mirroring how [`Quantity::checked_div`] rejects a
+    /// zero divisor — so the IR's invariant that every dimensioned value is finite
+    /// holds, and a non-finite magnitude can never flow into the geometry backend.
     pub fn checked_mul(self, other: Quantity) -> Result<Quantity, UnitError> {
         match self.dim.combine_mul(other.dim) {
-            Some(dim) => Ok(Quantity::new(self.value * other.value, dim)),
+            Some(dim) => finite(self.value * other.value, dim),
             None => Err(UnitError::mismatch("multiply", self.dim, other.dim)),
         }
     }
@@ -217,7 +223,23 @@ impl Quantity {
                 message: "division by zero".to_string(),
             });
         }
-        Ok(Quantity::new(self.value / other.value, dim))
+        finite(self.value / other.value, dim)
+    }
+}
+
+/// Wrap a freshly-computed magnitude into a [`Quantity`], rejecting a non-finite
+/// result (`inf`/`NaN`, e.g. from arithmetic overflow) as a [`UnitError`] so the
+/// evaluator never silently yields a non-finite dimensioned value. A non-finite
+/// magnitude reaching the geometry backend can crash or hang the kernel, so this
+/// is the front-line guard that keeps the IR's "all dimensioned values are finite"
+/// invariant.
+fn finite(value: f64, dim: Dimension) -> Result<Quantity, UnitError> {
+    if value.is_finite() {
+        Ok(Quantity::new(value, dim))
+    } else {
+        Err(UnitError {
+            message: "arithmetic overflow: non-finite result".to_string(),
+        })
     }
 }
 
@@ -390,6 +412,22 @@ mod tests {
         let a = Quantity::mm(2.0);
         let b = Quantity::mm(3.0);
         assert!(a.checked_mul(b).is_err());
+    }
+
+    #[test]
+    fn multiply_overflow_is_error_not_inf() {
+        // Two large finite magnitudes whose product overflows f64 must yield a
+        // UnitError, NOT Ok(inf): a non-finite Length flowing into the geometry
+        // backend can crash/hang the kernel, so the IR must never produce one.
+        let big = Quantity::new(1e308, Dimension::Length);
+        let mult = Quantity::new(1e308, Dimension::Dimensionless);
+        let err = big
+            .checked_mul(mult)
+            .expect_err("an overflowing product must be rejected");
+        assert!(err.message.contains("non-finite"));
+        // The symmetric add/sub overflow path is guarded too.
+        let huge = Quantity::new(f64::MAX, Dimension::Length);
+        assert!(huge.checked_add(huge).is_err());
     }
 
     #[test]

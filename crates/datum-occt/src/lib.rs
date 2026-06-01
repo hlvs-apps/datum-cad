@@ -34,6 +34,8 @@ mod ffi {
             dz: f64,
         ) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
+        fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
         fn write_stl(
             self: Pin<&mut OcctCtx>,
@@ -110,6 +112,14 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().compound(&idx).map(Handle).map_err(err)
     }
 
+    fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        self.ctx.pin_mut().distance(a.0, b.0).map_err(err)
+    }
+
+    fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
+    }
+
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
         let p = path_str(path)?;
         self.ctx.pin_mut().write_step(h.0, p).map_err(err)
@@ -177,11 +187,89 @@ mod tests {
     }
 
     #[test]
+    fn separated_cylinders_have_positive_distance_and_zero_common_volume() {
+        // Two unit-diameter cylinders, centers 10mm apart on +X. Radius 0.5 each,
+        // so the gap between surfaces is 10 - 0.5 - 0.5 = 9.0mm.
+        let mut b = OcctBackend::new();
+        let a = b.cylinder(1.0, 5.0).expect("a");
+        let c = b.cylinder(1.0, 5.0).expect("c");
+        let c = b.translate(c, 10.0, 0.0, 0.0).expect("translate");
+
+        let dist = b.distance(a, c).expect("distance");
+        // Determinism caveat: assert a tolerance band, never bit-exact equality.
+        assert!(
+            (dist - 9.0).abs() < 1e-6,
+            "expected ~9.0mm clearance, got {dist}"
+        );
+
+        let vol = b.common_volume(a, c).expect("common_volume");
+        assert!(
+            vol < 1e-9,
+            "separated solids must have ~zero common volume, got {vol}"
+        );
+    }
+
+    #[test]
+    fn overlapping_cylinders_have_zero_distance_and_positive_common_volume() {
+        // Two diameter-10 cylinders, centers 4mm apart on +X: they interpenetrate.
+        let mut b = OcctBackend::new();
+        let a = b.cylinder(10.0, 5.0).expect("a");
+        let c = b.cylinder(10.0, 5.0).expect("c");
+        let c = b.translate(c, 4.0, 0.0, 0.0).expect("translate");
+
+        let dist = b.distance(a, c).expect("distance");
+        assert!(
+            dist < 1e-9,
+            "overlapping solids touch, distance must be ~0, got {dist}"
+        );
+
+        let vol = b.common_volume(a, c).expect("common_volume");
+        assert!(
+            vol > 1.0,
+            "overlapping solids must have positive common volume, got {vol}"
+        );
+    }
+
+    #[test]
     fn negative_dimensions_are_rejected_not_crashing() {
         let mut b = OcctBackend::new();
         assert!(b.cylinder(-1.0, 5.0).is_err());
         assert!(b.cylinder(5.0, 0.0).is_err());
         assert!(b.box3(1.0, -2.0, 3.0).is_err());
+    }
+
+    #[test]
+    fn non_finite_dimensions_are_rejected_not_crashing() {
+        // A bare `> 0` guard lets +Infinity through; an infinite diameter would
+        // build a radius-Infinity solid that HANGS a later boolean/measurement.
+        // NaN was always rejected (NaN > 0 is false); assert both, for cylinder,
+        // box, and the STL deflection.
+        let mut b = OcctBackend::new();
+        assert!(b.cylinder(f64::INFINITY, 5.0).is_err());
+        assert!(b.cylinder(5.0, f64::INFINITY).is_err());
+        assert!(b.cylinder(f64::NAN, 5.0).is_err());
+        assert!(b.box3(f64::INFINITY, 2.0, 3.0).is_err());
+        assert!(b.box3(1.0, f64::NAN, 3.0).is_err());
+    }
+
+    #[test]
+    fn non_finite_translate_offset_is_rejected_not_a_segfault() {
+        // A NaN/Infinity translate offset positions a shape at a non-finite
+        // coordinate; feeding that into distance()/common_volume() FAULTS (SIGSEGV)
+        // deep inside OCCT — an OS signal that bypasses every C++ catch. The shim
+        // must reject the offset at the boundary so it surfaces as a clean Err and
+        // the process survives. (If this regresses, the test process dies with
+        // SIGSEGV rather than failing an assert — which is itself the signal.)
+        let mut b = OcctBackend::new();
+        let a = b.cylinder(2.0, 2.0).expect("a");
+        let c = b.cylinder(2.0, 2.0).expect("c");
+        assert!(b.translate(c, f64::NAN, 0.0, 0.0).is_err());
+        assert!(b.translate(c, f64::INFINITY, 0.0, 0.0).is_err());
+        assert!(b.translate(c, 0.0, f64::NEG_INFINITY, 0.0).is_err());
+        // A finite offset still works, and measuring the placed shape is fine.
+        let placed = b.translate(c, 10.0, 0.0, 0.0).expect("finite translate");
+        assert!(b.distance(a, placed).is_ok());
+        assert!(b.common_volume(a, placed).is_ok());
     }
 
     #[test]

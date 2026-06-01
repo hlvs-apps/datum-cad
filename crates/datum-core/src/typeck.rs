@@ -961,7 +961,14 @@ fn builtin(name: &str) -> Option<Builtin> {
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
+        // `clearance` is a distance (Length); `interference` is an intersection
+        // volume. M0 has no volume dimension, so `interference` is typed as a bare
+        // scalar `Count` magnitude — enough to type-check `interference(a,b) <= 0`
+        // against a bare-number threshold. Both are only meaningful inside an
+        // `obligation(...)`, which captures the predicate textually; the discharge
+        // engine (Milestone 2) measures them post-build.
         "clearance" => b(vec![Type::Solid, Type::Solid], Type::length()),
+        "interference" => b(vec![Type::Solid, Type::Solid], Type::count()),
         _ => return None,
     })
 }

@@ -55,6 +55,10 @@ pub mod geom;
 pub mod geom_stub;
 pub mod typeck;
 
+// Milestone 2: the obligation discharge engine (detail checkers). Kernel-agnostic
+// — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.
+pub mod discharge;
+
 // Orchestration.
 pub mod pipeline;
 
