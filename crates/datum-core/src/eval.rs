@@ -129,6 +129,10 @@ enum Value {
     Signature(Signature),
     /// A process-target reference (e.g. `fdm`).
     Target(String),
+    /// A norm-referenced, PURCHASED standard part, by index into
+    /// [`Design::standard_parts`] (the result of `cap_screw`/`hex_nut`/
+    /// `ball_bearing`).
+    StandardPart(usize),
     /// The unit value (a statement, or a contract-form call).
     Unit,
 }
@@ -145,6 +149,7 @@ impl Value {
             Value::FitClass(_) => "fit class",
             Value::Signature(_) => "interface signature",
             Value::Target(_) => "target",
+            Value::StandardPart(_) => "standard part",
             Value::Unit => "()",
         }
     }
@@ -476,6 +481,13 @@ impl<'a> Evaluator<'a> {
             Value::Shape(id) => id,
             // `face.name` on an existing face keeps the same base shape.
             Value::Face(fr) => fr.shape,
+            // `part.<dimension>` reads a named nominal dimension off a standard
+            // part (e.g. `screw.head_diameter`) as a `Length`. This consumes the
+            // recorded part index and lets a design read a purchased part's
+            // dimensions for placement without re-deriving them.
+            Value::StandardPart(idx) => {
+                return self.eval_standard_part_field(idx, field, span);
+            }
             other => {
                 self.fatal(
                     format!("cannot take a face of a {}", other.kind_name()),
@@ -495,6 +507,45 @@ impl<'a> Evaluator<'a> {
             return Ok(Value::Interface(idx));
         }
         Ok(Value::Face(face))
+    }
+
+    /// Read a named nominal dimension (e.g. `head_diameter`, `bore`, `length`)
+    /// off the recorded standard part at `idx`, as a `Length` [`Value::Number`].
+    /// An unknown dimension name is a localized error listing the available keys
+    /// (never a panic). The available keys are the part's cited norm dimensions.
+    fn eval_standard_part_field(
+        &mut self,
+        idx: usize,
+        field: &str,
+        span: Span,
+    ) -> EvalOut<Value> {
+        let part = match self.design.standard_parts.get(idx) {
+            Some(p) => p,
+            None => {
+                // Unreachable in practice (the index came from add_standard_part),
+                // but stay total rather than indexing.
+                self.fatal("internal: dangling standard-part index", span, "E0346");
+                return Err(Abort);
+            }
+        };
+        match part.dimensions.get(field) {
+            Some(q) => Ok(Value::Number(*q)),
+            None => {
+                let available: Vec<&str> =
+                    part.dimensions.keys().map(String::as_str).collect();
+                self.fatal(
+                    format!(
+                        "standard part `{}` has no dimension `{}` (available: {})",
+                        part.designation,
+                        field,
+                        available.join(", ")
+                    ),
+                    span,
+                    "E0347",
+                );
+                Err(Abort)
+            }
+        }
     }
 
     fn eval_struct_lit(
@@ -624,6 +675,13 @@ impl<'a> Evaluator<'a> {
             "obligation" => return self.eval_obligation(args, span, scope),
             "provide" => return self.eval_provide(args, span, scope),
             "connect" => return self.eval_connect(args, span, scope),
+            // Standard-part builders take a norm DESIGNATION expressed as bare
+            // tokens (an identifier `M8`, an integer `608`, a length `20`) that are
+            // NOT bound names, so — like the contract forms — they receive their
+            // arguments UN-evaluated and read the designation literally.
+            "cap_screw" | "hex_nut" | "ball_bearing" => {
+                return self.eval_standard_builder(&name, args, span)
+            }
             _ => {}
         }
 
@@ -1132,6 +1190,119 @@ impl<'a> Evaluator<'a> {
                     ),
                     arg.span(),
                     "E0327",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    // -- standard-part builders --------------------------------------------
+
+    /// Instantiate a norm-referenced standard (purchased) part from a builder call
+    /// (`cap_screw(M8, 20)` / `hex_nut(M8)` / `ball_bearing(608)`).
+    ///
+    /// The arguments are DESIGNATION tokens, read literally (an identifier `M8`, an
+    /// integer `608`, a length `20`), NOT evaluated as expressions — so a bare `M8`
+    /// is a designation, not an unbound name. The reconstructed designation string
+    /// is looked up in the cited norm tables via [`crate::standard`]; the resulting
+    /// [`crate::ir::StandardPart`] is recorded into the design and returned as a
+    /// [`Value::StandardPart`]. An unknown designation / non-standard length is a
+    /// localized compile error (never a panic).
+    fn eval_standard_builder(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> EvalOut<Value> {
+        let part = match name {
+            "cap_screw" => {
+                // cap_screw(size, length): an identifier size + an integer length,
+                // assembled into an `M<size>x<length>` designation.
+                if args.len() != 2 {
+                    self.fatal(
+                        format!("`cap_screw` takes 2 arguments, found {}", args.len()),
+                        span,
+                        "E0340",
+                    );
+                    return Err(Abort);
+                }
+                let size = self.designation_token(&args[0])?;
+                let length = self.designation_token(&args[1])?;
+                let designation = format!("{}x{}", size, length);
+                crate::standard::cap_screw(&designation, span)
+            }
+            "hex_nut" => {
+                if args.len() != 1 {
+                    self.fatal(
+                        format!("`hex_nut` takes 1 argument, found {}", args.len()),
+                        span,
+                        "E0341",
+                    );
+                    return Err(Abort);
+                }
+                let size = self.designation_token(&args[0])?;
+                crate::standard::hex_nut(&size, span)
+            }
+            "ball_bearing" => {
+                if args.len() != 1 {
+                    self.fatal(
+                        format!("`ball_bearing` takes 1 argument, found {}", args.len()),
+                        span,
+                        "E0342",
+                    );
+                    return Err(Abort);
+                }
+                let designation = self.designation_token(&args[0])?;
+                crate::standard::ball_bearing(&designation, span)
+            }
+            _ => unreachable!("eval_standard_builder gate is exhaustive"),
+        };
+        match part {
+            Ok(p) => {
+                let idx = self.design.add_standard_part(p);
+                Ok(Value::StandardPart(idx))
+            }
+            Err(e) => {
+                // The factory's "unknown designation" / "non-standard length"
+                // message, localized to the builder call.
+                self.fatal(e.message, span, "E0343");
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Read a norm-designation token from an argument expression WITHOUT evaluating
+    /// it as an ordinary expression: an identifier (`M8`), an integer (`608`), or a
+    /// unit-less number (a length `20`). Anything else is a localized error.
+    ///
+    /// Returns the token's source text as a `String`, to be assembled into a
+    /// designation. (No string literals exist in the surface yet, so designations
+    /// are expressed with these bare tokens — see [`crate::standard`]'s scope note.)
+    fn designation_token(&mut self, expr: &Expr) -> EvalOut<String> {
+        match expr {
+            Expr::Ident { name, .. } => Ok(name.clone()),
+            Expr::Int { value, .. } => Ok(value.to_string()),
+            // A unit-less real (e.g. a length `20`) is accepted; render it without
+            // a spurious trailing `.0` so `M8x20` (not `M8x20.0`) is formed.
+            Expr::Number { value, unit, span } if unit.is_empty() => {
+                if value.fract() != 0.0 || *value < 0.0 || !value.is_finite() {
+                    self.fatal(
+                        "a standard-part designation length must be a non-negative whole number",
+                        *span,
+                        "E0344",
+                    );
+                    return Err(Abort);
+                }
+                Ok(crate::ir::format_value(*value))
+            }
+            other => {
+                self.fatal(
+                    format!(
+                        "expected a norm designation token (an identifier like `M8` or an integer like `608`), found {}",
+                        describe_expr(other)
+                    ),
+                    other.span(),
+                    "E0345",
                 );
                 Err(Abort)
             }

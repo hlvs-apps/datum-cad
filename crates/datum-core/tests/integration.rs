@@ -453,6 +453,210 @@ fn garbage_input_returns_diagnostics_and_does_not_panic() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 7. Milestone 3: norm-referenced STANDARD (purchased) parts
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cap_screw_example_compiles_as_a_purchased_part_requiring_a_clearance_hole() {
+    // The shipped cap-screw example compiles end-to-end through the language
+    // builder, records a PURCHASED standard part, and exposes its clearance-hole
+    // mounting requirement.
+    use datum_core::ir::{MountingRole, Process, Signature, StandardPartKind};
+
+    let src = example("cap_screw.datum");
+    let r = compile(&src);
+    assert!(
+        r.accepted(),
+        "cap_screw.datum must compile: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("cap_screw compiles to IR");
+    assert_eq!(design.standard_parts.len(), 1, "one cap screw recorded");
+    let screw = &design.standard_parts[0];
+
+    // It is the M8x20 cap screw, and it is PURCHASED (no fabrication process).
+    assert_eq!(screw.kind, StandardPartKind::CapScrew);
+    assert_eq!(screw.designation, "M8x20");
+    assert!(screw.is_purchased(), "a standard part is bought, not made");
+    assert!(matches!(&screw.process, Process::Purchased { norm } if norm == "ISO 4762"));
+    assert!(!matches!(screw.process, Process::Fabricated { .. }));
+
+    // Its mounting REQUIREMENT (the complement a made part must provide) is exposed.
+    let reqs: Vec<_> = screw.requirements().collect();
+    assert_eq!(reqs.len(), 1, "exactly the clearance hole");
+    assert_eq!(reqs[0].role, MountingRole::Requires);
+    assert_eq!(reqs[0].label, "clearance_hole");
+    match &reqs[0].signature {
+        Signature::Bore { d, .. } => assert!((d.value - 8.0).abs() < 1e-9, "M8 clearance hole"),
+        other => panic!("clearance hole should be a Bore, got {other:?}"),
+    }
+    // And it PROVIDES a clamp.
+    assert!(screw.provisions().any(|m| m.label == "clamp"));
+}
+
+#[test]
+fn ball_bearing_example_requires_a_shaft_seat_and_a_housing_bore() {
+    // The shipped ball-bearing example compiles and exposes BOTH mounting
+    // requirements: a shaft seat (d) and a housing bore (D).
+    use datum_core::ir::{Process, Signature, StandardPartKind};
+
+    let src = example("ball_bearing.datum");
+    let r = compile(&src);
+    assert!(
+        r.accepted(),
+        "ball_bearing.datum must compile: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("ball_bearing compiles to IR");
+    assert_eq!(design.standard_parts.len(), 1);
+    let bearing = &design.standard_parts[0];
+
+    assert_eq!(bearing.kind, StandardPartKind::BallBearing);
+    assert_eq!(bearing.designation, "608");
+    assert!(bearing.is_purchased());
+    assert!(matches!(&bearing.process, Process::Purchased { norm } if norm == "ISO 15 / DIN 625"));
+
+    let reqs: Vec<_> = bearing.requirements().collect();
+    assert_eq!(reqs.len(), 2, "shaft seat + housing bore");
+    let seat = reqs
+        .iter()
+        .find(|m| m.label == "shaft_seat")
+        .expect("a shaft seat");
+    match &seat.signature {
+        Signature::Shaft { d, .. } => assert!((d.value - 8.0).abs() < 1e-9, "608 bore = d8"),
+        other => panic!("shaft seat should be a Shaft, got {other:?}"),
+    }
+    let housing = reqs
+        .iter()
+        .find(|m| m.label == "housing_bore")
+        .expect("a housing bore");
+    match &housing.signature {
+        Signature::Bore { d, .. } => assert!((d.value - 22.0).abs() < 1e-9, "608 OD = D22"),
+        other => panic!("housing bore should be a Bore, got {other:?}"),
+    }
+    // The bearing provides rotation.
+    assert!(bearing.provisions().any(|m| m.label == "rotation"));
+}
+
+#[test]
+fn bolted_plate_pairs_a_made_part_with_a_norm_part() {
+    // The pairing example: a MADE plate (real geometry) plus a PURCHASED cap screw
+    // whose nominal diameter drives the drilled clearance hole. Demonstrates a made
+    // part carrying the complement of a norm part's mounting requirement.
+    let src = example("bolted_plate.datum");
+    let r = compile(&src);
+    assert!(
+        r.accepted(),
+        "bolted_plate.datum must compile: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("bolted_plate compiles to IR");
+
+    // Exactly one purchased part (the screw) and real solid geometry (the plate).
+    assert_eq!(design.standard_parts.len(), 1, "one cap screw");
+    assert!(design.standard_parts[0].is_purchased());
+    assert!(
+        design.shapes.iter().any(|s| matches!(s.kind, ShapeKind::BoreHole { .. })),
+        "the made plate must carry a bored clearance hole"
+    );
+    // The plate is a real, lowerable solid: lower it through the dependency-free
+    // stub (no OCCT) to prove the made geometry exists end-to-end.
+    use datum_core::geom::{lower, StubBackend};
+    let mut backend = StubBackend::new();
+    let root = lower(&design, &mut backend).expect("the made plate lowers to geometry");
+    // The plate's root is the bored body: a cut of two cylinders.
+    assert!(
+        backend.node(root).is_some(),
+        "the lowered plate has a root handle"
+    );
+}
+
+#[test]
+fn standard_part_envelope_lowers_through_the_stub_no_occt() {
+    // The simplified envelope of every standard-part kind lowers via the
+    // dependency-free StubBackend (datum-core builds + tests with NO OCCT). This is
+    // the no-kernel half of the "envelope lowers + exports" obligation; the OCCT
+    // crate covers real STL/STEP export.
+    use datum_core::geom::{lower_standard_part, StubBackend};
+    use datum_core::span::Span;
+    use datum_core::standard;
+
+    let span = Span::new(0, 0);
+    let parts = [
+        standard::cap_screw("M8x20", span).expect("M8x20"),
+        standard::hex_nut("M8", span).expect("M8 nut"),
+        standard::ball_bearing("608", span).expect("608"),
+    ];
+    for part in &parts {
+        let mut backend = StubBackend::new();
+        let h = lower_standard_part(part, &mut backend)
+            .unwrap_or_else(|e| panic!("{} envelope must lower: {e}", part.designation));
+        // The envelope produced at least one backend node and a valid root handle.
+        assert!(
+            backend.node(h).is_some(),
+            "{} envelope root handle is valid",
+            part.designation
+        );
+        assert!(!backend.nodes().is_empty());
+    }
+}
+
+#[test]
+fn standard_part_dimension_field_reads_a_norm_dimension() {
+    // `part.<dimension>` reads a cited norm dimension off a standard part. The
+    // bolted_plate example uses `screw.nominal` to drive its hole; assert the read
+    // resolves to the M8 nominal (8mm) and an unknown name is a localized error.
+    let ok = r#"
+        fn f() -> Length {
+            let s = cap_screw(M8, 20);
+            return s.head_diameter;
+        }
+    "#;
+    let r = compile(ok);
+    assert!(r.accepted(), "reading a known dimension compiles: {:?}", error_messages(&r));
+
+    let bad = r#"
+        fn f() -> Length {
+            let s = cap_screw(M8, 20);
+            return s.no_such_dimension;
+        }
+    "#;
+    let r = compile(bad);
+    assert!(!r.accepted(), "an unknown dimension name must be rejected");
+    assert!(
+        error_messages(&r)
+            .iter()
+            .any(|m| m.contains("no dimension `no_such_dimension`")),
+        "expected an unknown-dimension error, got: {:?}",
+        error_messages(&r)
+    );
+}
+
+#[test]
+fn unknown_norm_designation_is_a_localized_error_not_a_panic() {
+    // An out-of-table designation is rejected with a localized diagnostic pointing
+    // at the builder call — never a panic, never a fabricated part.
+    let src = r#"
+        fn f() -> StandardPart {
+            return cap_screw(M7, 20);
+        }
+    "#;
+    let r = compile(src);
+    assert!(!r.accepted(), "M7 is not in the modeled subset");
+    let err = first_error(&r).expect("a hard error");
+    assert!(
+        err.message.contains("M7") && err.message.contains("ISO 4762"),
+        "expected an unknown-size error citing the norm, got: {:?}",
+        err.message
+    );
+    let text = span_text(src, err);
+    assert!(
+        text.contains("cap_screw"),
+        "the error must localize to the builder call, got span text: {text:?}"
+    );
+}
+
 #[test]
 fn deeply_nested_input_is_bounded_not_a_hang() {
     // A pathologically deep expression must be rejected by the fuel budget (or

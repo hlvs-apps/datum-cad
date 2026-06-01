@@ -41,7 +41,7 @@
 //! > 0), never byte-identity.
 
 use crate::diag::Diagnostic;
-use crate::ir::{Design, ShapeId, ShapeKind};
+use crate::ir::{Design, Envelope, ShapeId, ShapeKind, StandardPart};
 use crate::span::Span;
 use crate::units::Dimension;
 
@@ -473,6 +473,21 @@ pub fn lower_with_placements(
     let root = match assembly_root(design) {
         Some(r) => r,
         None => {
+            // No made-part b-rep graph to build. If the design is a PURE purchased
+            // part (a standalone `cap_screw(...)` / `ball_bearing(...)` with no made
+            // solid), its simplified ENVELOPE is a real, lowerable, exportable solid
+            // — the collision geometry the envelope exists to provide. Fall back to
+            // lowering the LAST recorded standard part's envelope so `build -o` on a
+            // pure norm part exports that envelope rather than failing with a
+            // confusing "no geometry" error on a part the system can in fact lower.
+            // (A purchased part carries no shape-referencing obligations, so the
+            // empty placement map is correct: there is no made-part member to
+            // measure.)
+            if let Some(part) = design.standard_parts.last() {
+                return lower_standard_part(part, backend)
+                    .map(|h| (h, Vec::new()))
+                    .map_err(|e| vec![e.into_diagnostic(part.span)]);
+            }
             return Err(vec![Diagnostic::error(
                 "no geometry to build: the design produced no solid shape",
                 Span::new(0, 0),
@@ -543,6 +558,151 @@ fn assembly_root(design: &Design) -> Option<ShapeId> {
         }
     }
     last_unconsumed
+}
+
+// ---------------------------------------------------------------------------
+// Standard-part ENVELOPE lowering
+// ---------------------------------------------------------------------------
+//
+// A norm-referenced [`StandardPart`] carries a simplified collision/accessibility
+// [`Envelope`] — NOT a fabrication model. Lowering it produces a coarse outer
+// solid the same [`GeometryBackend`] builds the made parts with, so a later
+// assembly / collision check (M4) can reason about a purchased part's space claim
+// without ever modeling a thread or a rolling element:
+//
+//  - [`Envelope::Cylinder`]        -> one [`GeometryBackend::cylinder`] (a hex
+//                                     nut's conservative across-corners cylinder).
+//  - [`Envelope::StackedCylinders`]-> the segments stacked along `+Z` and fused
+//                                     into one stepped solid (a cap screw's shank
+//                                     + head).
+//  - [`Envelope::AnnularRing`]     -> `cut(outer cylinder, bore cylinder)` over
+//                                     the width (a ball bearing's ring).
+//
+// Every parameter is finiteness-checked at this boundary (a non-finite value can
+// FAULT a real kernel), and every primitive is a diameter (not a radius) in mm,
+// matching the rest of the IR. Errors are returned as [`GeometryError`]; the
+// caller attaches a span. Explicitly NOT manufacturable geometry.
+
+/// Lower a standard part's simplified [`Envelope`] to a single backend
+/// [`Handle`] — a coarse collision solid, NOT a fabrication model. Convenience
+/// wrapper over [`lower_envelope`] that reads the part's envelope.
+pub fn lower_standard_part(
+    part: &StandardPart,
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<Handle> {
+    lower_envelope(&part.envelope, backend)
+}
+
+/// Lower a simplified [`Envelope`] to a single backend [`Handle`].
+///
+/// Returns a [`GeometryError`] (never a panic) on a non-finite dimension, an
+/// empty stack, or a kernel failure. All dimensions are mm; diameters are
+/// diameters.
+pub fn lower_envelope(
+    envelope: &Envelope,
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<Handle> {
+    match envelope {
+        Envelope::Cylinder { diameter, height } => {
+            positive_geom(diameter.value, "envelope cylinder diameter")?;
+            positive_geom(height.value, "envelope cylinder height")?;
+            backend.cylinder(diameter.value, height.value)
+        }
+        Envelope::StackedCylinders { segments } => lower_stacked(segments, backend),
+        Envelope::AnnularRing {
+            outer_diameter,
+            bore,
+            width,
+        } => {
+            positive_geom(outer_diameter.value, "envelope ring outer diameter")?;
+            positive_geom(bore.value, "envelope ring bore")?;
+            positive_geom(width.value, "envelope ring width")?;
+            if bore.value >= outer_diameter.value {
+                return Err(GeometryError::new(format!(
+                    "annular-ring envelope: bore ({}) must be smaller than outer diameter ({})",
+                    crate::ir::format_value(bore.value),
+                    crate::ir::format_value(outer_diameter.value)
+                )));
+            }
+            // Outer cylinder over the width, with the coaxial bore removed. The
+            // bore cutter is the full width (the ring is a through-tube); the
+            // backend's cut handles the coincident end faces.
+            let outer = backend.cylinder(outer_diameter.value, width.value)?;
+            let inner = backend.cylinder(bore.value, width.value)?;
+            backend.cut(outer, inner)
+        }
+    }
+}
+
+/// Lower a stack of coaxial cylinders (a stepped solid) along `+Z`, fusing the
+/// segments in order from the base up. Each segment is a cylinder translated to
+/// sit on top of the running stack height. Used by a cap screw's shank + head
+/// envelope. An empty stack is a [`GeometryError`] (never a panic).
+fn lower_stacked(
+    segments: &[(crate::ir::Quantity, crate::ir::Quantity)],
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<Handle> {
+    let mut iter = segments.iter();
+    let first = iter.next().ok_or_else(|| {
+        GeometryError::new("stacked-cylinder envelope has no segments to build")
+    })?;
+    positive_geom(first.0.value, "envelope stack segment diameter")?;
+    positive_geom(first.1.value, "envelope stack segment height")?;
+    let mut acc = backend.cylinder(first.0.value, first.1.value)?;
+    // The base of the next segment sits at the top of all prior segments.
+    let mut z = first.1.value;
+    for (diameter, height) in iter {
+        positive_geom(diameter.value, "envelope stack segment diameter")?;
+        positive_geom(height.value, "envelope stack segment height")?;
+        // `z` is a running sum of positive heights; it is finite and >= 0. Only a
+        // non-finite slip needs catching here (a zero offset for the first stacked
+        // segment is legitimate), so keep the lighter finiteness guard.
+        finite_geom(z, "envelope stack segment offset")?;
+        let seg = backend.cylinder(diameter.value, height.value)?;
+        let placed = backend.translate(seg, 0.0, 0.0, z)?;
+        acc = backend.fuse(acc, placed)?;
+        z += height.value;
+    }
+    Ok(acc)
+}
+
+/// Reject a non-finite envelope dimension at the lowering boundary, mirroring
+/// [`finite_param`] but returning a [`GeometryError`] (the envelope path does not
+/// own a source span — the caller attaches one).
+fn finite_geom(value: f64, what: &str) -> GeometryResult<()> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(GeometryError::new(format!(
+            "non-finite {what} ({value}); cannot build envelope geometry"
+        )))
+    }
+}
+
+/// Reject a non-finite OR non-positive (`<= 0`) envelope DIMENSION at the lowering
+/// boundary. Every envelope extent — a diameter, a height, a width — must be a
+/// strictly positive length for a real solid; a zero or negative value is a
+/// degenerate solid the OCCT shim independently rejects (`shim.cpp`: "positive and
+/// finite"). Enforcing it here makes the dependency-free [`StubBackend`] agree with
+/// the OCCT backend at the kernel-agnostic boundary, so a degenerate
+/// [`Envelope`]/[`StandardPart`] handed to the PUBLIC [`lower_envelope`] /
+/// [`lower_standard_part`] API is a clean `Err` on EITHER backend rather than a
+/// "successful" degenerate node on the stub (the asymmetry flagged in review).
+///
+/// This is unreachable from a `.datum` program (every [`StandardPart`] dimension
+/// comes from a positive value in the cited [`crate::norms`] tables), but
+/// `lower_envelope`/`lower_standard_part` are public, so the guard is the
+/// boundary's contract for a direct Rust caller, not just defense-in-depth.
+fn positive_geom(value: f64, what: &str) -> GeometryResult<()> {
+    finite_geom(value, what)?;
+    if value > 0.0 {
+        Ok(())
+    } else {
+        Err(GeometryError::new(format!(
+            "non-positive {what} ({}); an envelope dimension must be > 0",
+            crate::ir::format_value(value)
+        )))
+    }
 }
 
 /// The walker that lowers one shape (and, recursively, its inputs).
@@ -1019,5 +1179,192 @@ mod tests {
         assert!(meta.len() > 0, "exported file is non-empty");
         assert!(tris > 0, "triangle count is positive");
         let _ = std::fs::remove_file(&stl);
+    }
+
+    // ---- Standard-part ENVELOPE lowering ---------------------------------
+
+    use crate::ir::{Envelope, Quantity};
+
+    #[test]
+    fn cylinder_envelope_lowers_to_one_cylinder() {
+        // A hex nut's conservative across-corners cylinder envelope.
+        let env = Envelope::Cylinder {
+            diameter: Quantity::mm(15.011),
+            height: Quantity::mm(6.8),
+        };
+        let mut b = StubBackend::new();
+        let h = lower_envelope(&env, &mut b).expect("cylinder envelope lowers");
+        assert!(matches!(
+            b.node(h),
+            Some(StubNode::Cylinder { diameter, height })
+                if (*diameter - 15.011).abs() < 1e-9 && (*height - 6.8).abs() < 1e-9
+        ));
+        // Exactly one backend call: a single cylinder.
+        assert_eq!(b.nodes().len(), 1);
+    }
+
+    #[test]
+    fn stacked_envelope_lowers_to_fused_translated_cylinders() {
+        // A cap screw envelope: shank (8 x 20) then head (13 x 8) stacked on top.
+        let env = Envelope::StackedCylinders {
+            segments: vec![
+                (Quantity::mm(8.0), Quantity::mm(20.0)),
+                (Quantity::mm(13.0), Quantity::mm(8.0)),
+            ],
+        };
+        let mut b = StubBackend::new();
+        let root = lower_envelope(&env, &mut b).expect("stacked envelope lowers");
+        // The root is a fuse of the shank and the placed head.
+        let Some(StubNode::Fuse { a, b: head }) = b.node(root) else {
+            panic!("stacked envelope root should be a fuse, got {:?}", b.node(root));
+        };
+        // The first segment (shank) is at identity: a cylinder, diameter 8.
+        assert!(matches!(
+            b.node(*a),
+            Some(StubNode::Cylinder { diameter, height }) if *diameter == 8.0 && *height == 20.0
+        ));
+        // The head is translated up by the shank length (20mm) along +Z.
+        let Some(StubNode::Translate { inner, dx, dy, dz }) = b.node(*head) else {
+            panic!("head should be translated, got {:?}", b.node(*head));
+        };
+        assert_eq!((*dx, *dy, *dz), (0.0, 0.0, 20.0), "head sits on top of the shank");
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Cylinder { diameter, height }) if *diameter == 13.0 && *height == 8.0
+        ));
+    }
+
+    #[test]
+    fn annular_ring_envelope_lowers_to_a_cut_of_two_cylinders() {
+        // A 608 bearing envelope: OD 22, bore 8, width 7.
+        let env = Envelope::AnnularRing {
+            outer_diameter: Quantity::mm(22.0),
+            bore: Quantity::mm(8.0),
+            width: Quantity::mm(7.0),
+        };
+        let mut b = StubBackend::new();
+        let root = lower_envelope(&env, &mut b).expect("annular ring lowers");
+        let Some(StubNode::Cut { a: outer, b: inner }) = b.node(root) else {
+            panic!("ring envelope root should be a cut, got {:?}", b.node(root));
+        };
+        assert!(matches!(
+            b.node(*outer),
+            Some(StubNode::Cylinder { diameter, height }) if *diameter == 22.0 && *height == 7.0
+        ));
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Cylinder { diameter, height }) if *diameter == 8.0 && *height == 7.0
+        ));
+    }
+
+    #[test]
+    fn lower_standard_part_envelope_exports_through_the_stub() {
+        // End-to-end: build a cap screw envelope and export it via the stub. The
+        // file exists, is non-empty, and the triangle count is reported.
+        let screw = crate::standard::cap_screw("M8x20", Span::new(0, 0)).expect("M8x20 builds");
+        let mut b = StubBackend::new();
+        let h = lower_standard_part(&screw, &mut b).expect("envelope lowers");
+        let dir = std::env::temp_dir();
+        let stl = dir.join("datum_envelope_cap_screw.stl");
+        let tris = b.write_stl(h, &stl, 0.1).expect("stub exports");
+        assert!(std::fs::metadata(&stl).expect("file exists").len() > 0);
+        assert!(tris > 0);
+        let _ = std::fs::remove_file(&stl);
+    }
+
+    #[test]
+    fn pure_standard_part_design_lowers_its_envelope_through_lower() {
+        // A design with NO made-part shapes but a recorded standard part exports
+        // that part's ENVELOPE via the normal `lower` path (the reachability fix):
+        // a standalone `cap_screw(...)` is no longer a CLI export dead-end.
+        let screw = crate::standard::cap_screw("M8x20", Span::new(0, 0)).expect("M8x20 builds");
+        let mut design = Design::default();
+        design.add_standard_part(screw);
+        assert!(design.shapes.is_empty(), "no made-part b-rep graph");
+
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("pure purchased part lowers its envelope");
+        // The cap-screw envelope is a stacked solid (shank + head) -> a fuse root.
+        assert!(
+            matches!(b.node(root), Some(StubNode::Fuse { .. })),
+            "cap-screw envelope root should be a fuse, got {:?}",
+            b.node(root)
+        );
+        // And it exports through the stub.
+        let dir = std::env::temp_dir();
+        let stl = dir.join("datum_pure_norm_part.stl");
+        let tris = b.write_stl(root, &stl, 0.1).expect("stub exports the envelope");
+        assert!(std::fs::metadata(&stl).expect("file exists").len() > 0);
+        assert!(tris > 0);
+        let _ = std::fs::remove_file(&stl);
+    }
+
+    #[test]
+    fn empty_design_with_no_shapes_and_no_parts_is_a_clean_error() {
+        // The fallback only triggers when a standard part exists; a truly empty
+        // design is still the localized "no geometry to build" error (E0400), not a
+        // panic.
+        let design = Design::default();
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("empty design has no geometry");
+        assert!(err.iter().any(|d| d.code.as_deref() == Some("E0400")));
+    }
+
+    #[test]
+    fn degenerate_envelopes_are_errors_not_panics() {
+        let mut b = StubBackend::new();
+        // An empty stack has nothing to build.
+        assert!(lower_envelope(
+            &Envelope::StackedCylinders { segments: vec![] },
+            &mut b
+        )
+        .is_err());
+        // A ring whose bore is not smaller than its OD is rejected.
+        assert!(lower_envelope(
+            &Envelope::AnnularRing {
+                outer_diameter: Quantity::mm(10.0),
+                bore: Quantity::mm(10.0),
+                width: Quantity::mm(5.0),
+            },
+            &mut b
+        )
+        .is_err());
+        // A non-finite dimension is rejected at the boundary.
+        assert!(lower_envelope(
+            &Envelope::Cylinder {
+                diameter: Quantity::mm(f64::INFINITY),
+                height: Quantity::mm(5.0),
+            },
+            &mut b
+        )
+        .is_err());
+        // A zero or negative-but-finite dimension is ALSO rejected at the boundary,
+        // so the StubBackend agrees with the OCCT shim's "positive and finite"
+        // contract (a degenerate solid is an Err on either backend, not a
+        // "successful" degenerate stub node).
+        assert!(lower_envelope(
+            &Envelope::Cylinder {
+                diameter: Quantity::mm(0.0),
+                height: Quantity::mm(5.0),
+            },
+            &mut b
+        )
+        .is_err());
+        assert!(lower_envelope(
+            &Envelope::AnnularRing {
+                outer_diameter: Quantity::mm(22.0),
+                bore: Quantity::mm(8.0),
+                width: Quantity::mm(-7.0),
+            },
+            &mut b
+        )
+        .is_err());
+        assert!(lower_envelope(
+            &Envelope::StackedCylinders {
+                segments: vec![(Quantity::mm(8.0), Quantity::mm(0.0))],
+            },
+            &mut b
+        )
+        .is_err());
     }
 }

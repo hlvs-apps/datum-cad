@@ -31,6 +31,11 @@ pub enum Type {
     Struct(String),
     /// A process target (e.g. `fdm`).
     Target,
+    /// A norm-referenced, PURCHASED standard part (the result of a standard-part
+    /// builder: `cap_screw`, `hex_nut`, `ball_bearing`). Distinct from `Solid`: a
+    /// standard part is bought (it carries mounting interfaces + an envelope, not
+    /// a fabrication model), so it is NOT interchangeable with a made solid.
+    StandardPart,
     /// The unit/void type: a statement or a fn with no return value.
     Unit,
     /// A type-error placeholder, used to suppress cascading errors after a
@@ -75,6 +80,9 @@ impl Type {
             "Solid" => Some(Type::Solid),
             "Axis" => Some(Type::Axis),
             "FitClass" => Some(Type::FitClass),
+            // A norm-referenced purchased part (the result of a standard-part
+            // builder). Usable as a `let`/return annotation.
+            "StandardPart" => Some(Type::StandardPart),
             _ => None,
         }
     }
@@ -115,6 +123,7 @@ impl Type {
             Type::FitClass => "FitClass".to_string(),
             Type::Struct(name) => name.clone(),
             Type::Target => "Target".to_string(),
+            Type::StandardPart => "StandardPart".to_string(),
             Type::Unit => "()".to_string(),
             Type::Error => "<error>".to_string(),
         }

@@ -129,6 +129,39 @@ fn build_failing_obligation_exits_nonzero_but_still_exports() {
     let _ = std::fs::remove_file(&out);
 }
 
+// ---- Milestone 3: norm-referenced standard (purchased) parts ----------
+
+#[test]
+fn check_cap_screw_example_exits_zero() {
+    // A standalone norm part compiles (no made geometry, no obligations).
+    let (ok, stdout) = run(&["check", &example("cap_screw.datum")]);
+    assert!(ok, "the cap_screw example must check OK, got:\n{stdout}");
+    assert!(stdout.contains("OK: bolt compiled"), "got:\n{stdout}");
+}
+
+#[test]
+fn check_ball_bearing_example_exits_zero() {
+    let (ok, stdout) = run(&["check", &example("ball_bearing.datum")]);
+    assert!(ok, "the ball_bearing example must check OK, got:\n{stdout}");
+    assert!(stdout.contains("OK: bearing compiled"), "got:\n{stdout}");
+}
+
+#[test]
+fn build_bolted_plate_to_stl_exits_zero_and_writes_solid() {
+    // The made-part-paired-with-a-norm-part example builds: the made plate has real
+    // geometry the kernel exports, while the cap screw is a purchased part.
+    let out = std::env::temp_dir().join("datum_cli_bolted_plate.stl");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["build", &example("bolted_plate.datum"), "-o", out.to_str().unwrap()])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "bolted_plate build should exit 0");
+    let bytes = std::fs::read(&out).expect("stl written");
+    assert!(bytes.starts_with(b"solid"), "STL should start with `solid`");
+    let _ = std::fs::remove_file(&out);
+}
+
 #[test]
 fn build_with_no_check_obligations_skips_discharge_and_exits_zero() {
     // --no-check-obligations exports without discharging, so even gear_pair (which

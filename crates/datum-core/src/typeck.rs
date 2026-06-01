@@ -587,6 +587,10 @@ impl Checker {
             // These are construction-history names resolved pre-kernel; any name
             // is accepted here and typed as an opaque Face reference.
             Type::Solid | Type::Face => Type::Face,
+            // `part.<dimension>` reads a named nominal dimension off a standard
+            // part as a `Length` (all norm dimensions are mm lengths). The
+            // specific name is validated against the cited tables in the evaluator.
+            Type::StandardPart => Type::length(),
             // Accessing a struct field yields the declared field's type.
             Type::Struct(name) => {
                 if let Some(def) = self.structs.get(name) {
@@ -695,6 +699,14 @@ impl Checker {
         // Reserved contract forms get bespoke handling.
         if is_reserved_callee(&name) {
             return self.check_reserved(&name, args, span, scope);
+        }
+
+        // Standard-part builders (`cap_screw`/`hex_nut`/`ball_bearing`) take a
+        // norm DESIGNATION as a bare identifier (`M8`) or integer (`608`) — tokens
+        // that are not otherwise bound names. They are handled specially so the
+        // designation is read as a literal rather than type-checked as a variable.
+        if is_standard_builder(&name) {
+            return self.check_standard_builder(&name, args, span);
         }
 
         // User function?
@@ -865,6 +877,54 @@ impl Checker {
         Type::Unit
     }
 
+    /// Type-check a standard-part builder call (`cap_screw` / `hex_nut` /
+    /// `ball_bearing`). These take a norm DESIGNATION expressed with the existing
+    /// token surface (no string literals exist yet):
+    ///
+    ///  - `cap_screw(M8, 20)` — an identifier size + an integer length,
+    ///  - `hex_nut(M8)` — an identifier size,
+    ///  - `ball_bearing(608)` — an integer (or identifier) catalog designation.
+    ///
+    /// The designation arguments are NOT ordinary expressions (a bare `M8` is not
+    /// a bound name), so we validate their SHAPE here — an identifier or an integer
+    /// literal — and check arity, then return [`Type::StandardPart`]. The actual
+    /// table lookup (and any "unknown designation" / "non-standard length" error)
+    /// happens in the evaluator, which owns the span and the cited tables.
+    ///
+    /// (Scope note: this minimal surface is deliberate — the full `.datum`
+    /// standard-part catalog is deferred to post-v2; see [`crate::standard`].)
+    fn check_standard_builder(&mut self, name: &str, args: &[Expr], span: Span) -> Type {
+        // Validate each argument is a designation token (identifier or integer).
+        // A length on a cap screw may also be written as a bare `Number` with no
+        // unit (e.g. `20`), which we accept too.
+        for a in args {
+            if !is_designation_arg(a) {
+                self.error(
+                    format!(
+                        "argument of `{}` must be a norm designation token (an identifier like `M8` or an integer like `608`), not `{}`",
+                        name,
+                        describe_arg_shape(a)
+                    ),
+                    a.span(),
+                );
+            }
+        }
+        let want = match name {
+            // size + length
+            "cap_screw" => 2usize,
+            // size  /  designation
+            "hex_nut" | "ball_bearing" => 1usize,
+            _ => unreachable!("is_standard_builder gate is exhaustive"),
+        };
+        if args.len() != want {
+            self.error(
+                format!("`{}` takes {} argument(s), found {}", name, want, args.len()),
+                span,
+            );
+        }
+        Type::StandardPart
+    }
+
     fn expect_arity(&mut self, name: &str, want: usize, args: &[(Type, Span)], span: Span) {
         if args.len() != want {
             self.error(
@@ -934,6 +994,43 @@ fn is_reserved_callee(name: &str) -> bool {
         name,
         "require" | "ensure" | "obligation" | "provide" | "connect"
     )
+}
+
+/// Whether `name` is a standard-part builder handled by
+/// [`Checker::check_standard_builder`]. These instantiate a norm-referenced
+/// purchased part from a designation; the evaluator does the table lookup.
+fn is_standard_builder(name: &str) -> bool {
+    matches!(name, "cap_screw" | "hex_nut" | "ball_bearing")
+}
+
+/// Whether an argument expression is a valid norm-DESIGNATION token: a bare
+/// identifier (a size like `M8`, or a designation like `608` written
+/// alphanumerically) or an integer / unit-less number literal (a length `20`, or
+/// a numeric designation `608`). This is the only place the compiler accepts a
+/// bare identifier in argument position without it being a bound name.
+fn is_designation_arg(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident { .. } => true,
+        Expr::Int { .. } => true,
+        // A unit-less real (e.g. `20`) is accepted as a length token; a
+        // unit-suffixed number (`20mm`) is not a designation token.
+        Expr::Number { unit, .. } => unit.is_empty(),
+        _ => false,
+    }
+}
+
+/// A short description of an argument's shape, for the designation-token error.
+fn describe_arg_shape(expr: &Expr) -> &'static str {
+    match expr {
+        Expr::Number { .. } => "a dimensioned number",
+        Expr::Binary { .. } => "an expression",
+        Expr::Unary { .. } => "an expression",
+        Expr::Call { .. } => "a call",
+        Expr::Field { .. } => "a field access",
+        Expr::StructLit { .. } => "a struct literal",
+        // Ident/Int are valid designation tokens, so they never reach here.
+        Expr::Ident { .. } | Expr::Int { .. } => "a designation token",
+    }
 }
 
 /// The fixed signature of a built-in library function (geometry builder or

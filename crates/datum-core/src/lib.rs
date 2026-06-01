@@ -47,6 +47,19 @@ pub mod units;
 // IR.
 pub mod ir;
 
+// Milestone 3: norm (ISO/DIN) data tables for standard, purchasable parts. Pure
+// data + parsing — no kernel, no global state. The durable semantic layer behind
+// the IR's `StandardPart` model, kept in Rust so it survives the planned
+// language-surface "v2" rewrite.
+pub mod norms;
+
+// Milestone 3: the factory bridge from norm DATA (`norms`) to the standard-part
+// MODEL (`ir::StandardPart`). Builds a purchased part — mounting interfaces +
+// simplified envelope, no fabrication — from a parsed designation. Kept in Rust
+// (not `.datum` source) so the durable model survives the planned "v2" rewrite;
+// only minimal language builders (`cap_screw`/`hex_nut`/`ball_bearing`) call it.
+pub mod standard;
+
 // Later phases (typeck, eval, static composition checks).
 pub mod check;
 pub mod eval;

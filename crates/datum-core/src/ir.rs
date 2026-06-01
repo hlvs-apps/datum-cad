@@ -171,6 +171,243 @@ impl Signature {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Standard (norm-referenced, purchased) parts
+// ---------------------------------------------------------------------------
+//
+// A BUYABLE norm part (an ISO 4762 cap screw, an ISO 4032 hex nut, a deep-groove
+// ball bearing) is fundamentally different from a MADE part: it carries no
+// fabrication process — you buy it by its norm designation. So it needs only
+//
+//   (a) a set of MOUNTING INTERFACES describing what it PROVIDES and what it
+//       REQUIRES of the mating (made) part — the complement/negative geometry,
+//       e.g. a clearance hole, a shaft seat, a housing bore; and
+//   (b) a SIMPLIFIED ENVELOPE — enough geometry for later collision and
+//       tool-accessibility checks, NOT a manufacturable model (no real thread,
+//       no rolling elements).
+//
+// This is the DURABLE semantic model. The data behind it (norm dimension tables,
+// parsed designations) lives in [`crate::norms`]; the simplified-envelope lowering
+// to a [`crate::geom::GeometryBackend`] is built on top of [`Envelope`]. The model
+// is shaped to fit the emerging Part/connector picture: a standard fastener is a
+// CONNECTOR between parts, so its mounting interfaces are first-class, while its
+// own solid is only an envelope. (Scope note: we deliberately keep this in Rust,
+// not in `.datum` source, so it survives the planned language-surface "v2".)
+
+/// Which standard part this is — the norm KIND. The designation string and the
+/// parsed dimensions live on the [`StandardPart`]; this names the family so the
+/// envelope lowering and the mounting-interface synthesis know what to build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandardPartKind {
+    /// An ISO 4762 hexagon socket head cap screw.
+    CapScrew,
+    /// An ISO 4032 hexagon (regular) nut.
+    HexNut,
+    /// A deep-groove ball bearing (ISO 15 / DIN 625).
+    BallBearing,
+}
+
+impl StandardPartKind {
+    /// A short, stable, human-readable name for diagnostics / reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            StandardPartKind::CapScrew => "cap screw",
+            StandardPartKind::HexNut => "hex nut",
+            StandardPartKind::BallBearing => "ball bearing",
+        }
+    }
+
+    /// The citable norm family this kind belongs to, for the part's provenance.
+    pub fn norm_reference(self) -> &'static str {
+        match self {
+            StandardPartKind::CapScrew => "ISO 4762",
+            StandardPartKind::HexNut => "ISO 4032",
+            StandardPartKind::BallBearing => "ISO 15 / DIN 625",
+        }
+    }
+}
+
+/// How a part is produced. The marker that distinguishes a PURCHASED norm part
+/// (no fabrication) from a MADE part (which has a fabrication process). A
+/// standard part is always [`Process::Purchased`]; the rest of the system reads
+/// this to know it has no fabrication obligations — only mounting ones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Process {
+    /// The part is BOUGHT by its norm designation — it has no fabrication
+    /// process. (The norm family, e.g. `"ISO 4762"`, is carried for provenance.)
+    Purchased { norm: String },
+    /// The part is MADE by a named fabrication process (e.g. `"fdm"`, `"cnc"`).
+    /// Reserved for made parts; standard parts never use this. (Made parts in M0
+    /// are not yet represented as a `Process`, but the variant exists so the
+    /// purchased/made distinction is total and forward-compatible.)
+    Fabricated { target: String },
+}
+
+impl Process {
+    /// Whether this is a purchased (no-fabrication) process. The headline
+    /// property of a standard part.
+    pub fn is_purchased(&self) -> bool {
+        matches!(self, Process::Purchased { .. })
+    }
+}
+
+/// The role a mounting interface plays: does the standard part PROVIDE this
+/// feature, or does it REQUIRE the mate to provide it?
+///
+/// A cap screw PROVIDES a clamp/threaded-shank and REQUIRES the made part to
+/// provide a clearance hole (+ counterbore for the head). A ball bearing PROVIDES
+/// rotation and REQUIRES a shaft seat of diameter `d` and a housing bore of
+/// diameter `D` over its width `B`. Pairing a `Requires` with a mating `Provides`
+/// is what a later assembly check (M4) verifies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MountingRole {
+    /// The standard part PROVIDES this feature to the assembly.
+    Provides,
+    /// The standard part REQUIRES the mating part to provide this feature (the
+    /// complement / negative geometry the made part must carry).
+    Requires,
+}
+
+impl MountingRole {
+    /// A short, stable name for diagnostics / reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            MountingRole::Provides => "provides",
+            MountingRole::Requires => "requires",
+        }
+    }
+}
+
+/// One mounting interface on a standard part: a [`MountingRole`] plus the typed
+/// [`Signature`] describing the mating feature, plus a short human label.
+///
+/// We REUSE the existing [`Signature`] machinery deliberately: a bearing's
+/// required shaft seat is a `Shaft`/`Bore`-style diameter+fit, and a screw's
+/// required clearance hole is naturally a `Bore`; richer feature shapes fall back
+/// to [`Signature::Generic`]. This keeps mounting interfaces unifiable by the
+/// same `connect`/check machinery a later milestone will extend, rather than
+/// inventing a parallel type system.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MountingInterface {
+    /// Whether the part provides or requires this feature.
+    pub role: MountingRole,
+    /// A short, stable label naming the feature (e.g. `"clearance_hole"`,
+    /// `"shaft_seat"`, `"housing_bore"`, `"clamp"`). Stable strings so reports
+    /// and a future `.datum` surface can name them.
+    pub label: String,
+    /// The typed signature of the mating feature, reusing the [`Signature`]
+    /// vocabulary (`Bore`/`Shaft`/`Generic`).
+    pub signature: Signature,
+}
+
+impl MountingInterface {
+    /// A mounting interface the part PROVIDES.
+    pub fn provides(label: impl Into<String>, signature: Signature) -> Self {
+        MountingInterface {
+            role: MountingRole::Provides,
+            label: label.into(),
+            signature,
+        }
+    }
+
+    /// A mounting interface the part REQUIRES of the mate.
+    pub fn requires(label: impl Into<String>, signature: Signature) -> Self {
+        MountingInterface {
+            role: MountingRole::Requires,
+            label: label.into(),
+            signature,
+        }
+    }
+}
+
+/// A simplified collision/accessibility ENVELOPE for a standard part — NOT a
+/// fabrication model.
+///
+/// Explicitly a coarse outer solid: a cap screw is a head cylinder + a shank
+/// cylinder; a hex nut is a short cylinder of the across-corners diameter (a
+/// conservative envelope around the true hex prism); a ball bearing is an annular
+/// ring (outer cylinder minus bore cylinder) over its width. The
+/// [`crate::geom::GeometryBackend`] lowering turns these primitives into handles;
+/// this IR type is the kernel-agnostic description it lowers from.
+///
+/// All dimensions are [`Quantity`] lengths (mm), matching the rest of the IR.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Envelope {
+    /// A right circular cylinder (`diameter` × `height`).
+    Cylinder { diameter: Quantity, height: Quantity },
+    /// A stack of coaxial cylinders along `+Z`, in order from the base up. Each
+    /// `(diameter, height)` is one segment; the segments are fused into one
+    /// stepped solid. A cap screw is `[(shank_d, length), (head_d, head_h)]`.
+    StackedCylinders { segments: Vec<(Quantity, Quantity)> },
+    /// An annular ring: an outer cylinder (`outer_diameter` × `width`) with a
+    /// coaxial `bore` cylinder removed. A ball bearing's simplified envelope.
+    AnnularRing {
+        outer_diameter: Quantity,
+        bore: Quantity,
+        width: Quantity,
+    },
+}
+
+/// A norm-referenced, PURCHASED standard part.
+///
+/// It is referenced by its norm `designation` (a parseable string, e.g. `"M8x20"`
+/// or `"608"`), carries the `kind` (which norm family), a [`Process::Purchased`]
+/// marker (no fabrication), the parsed nominal `dimensions` (key → mm
+/// [`Quantity`], so reports and a future surface can read them deterministically),
+/// its `mounting` interfaces (provides/requires), and a simplified [`Envelope`].
+///
+/// This is the frozen durable model. A standard-part BUILDER (a later stage)
+/// constructs one of these from [`crate::norms`] data; the static checker / a
+/// future assembly pass reads its `mounting` interfaces; the geometry backend
+/// lowers its `envelope`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StandardPart {
+    /// The norm designation as referenced (e.g. `"M8x20"`, `"608"`).
+    pub designation: String,
+    /// Which norm family / part kind this is.
+    pub kind: StandardPartKind,
+    /// How the part is produced: always [`Process::Purchased`] for a standard
+    /// part (no fabrication — the marker that it is bought, not made).
+    pub process: Process,
+    /// The parsed nominal dimensions, keyed by a stable field name (e.g.
+    /// `"nominal"`, `"length"`, `"bore"`, `"outer_diameter"`, `"width"`),
+    /// key-ordered for determinism. These come from the cited norm tables.
+    pub dimensions: BTreeMap<String, Quantity>,
+    /// The mounting interfaces: what the part PROVIDES and what it REQUIRES of the
+    /// mate, in a stable order.
+    pub mounting: Vec<MountingInterface>,
+    /// The simplified collision/accessibility envelope (NOT a fabrication model).
+    pub envelope: Envelope,
+    /// The source span of the builder call that instantiated this part (for
+    /// diagnostics), when one is available.
+    pub span: Span,
+}
+
+impl StandardPart {
+    /// Whether this part is purchased (has no fabrication process). Always `true`
+    /// for a standard part; provided as the explicit, readable predicate the
+    /// rest of the system checks.
+    pub fn is_purchased(&self) -> bool {
+        self.process.is_purchased()
+    }
+
+    /// The mounting interfaces the part REQUIRES of its mate (the complement
+    /// features a made part must provide), in declared order.
+    pub fn requirements(&self) -> impl Iterator<Item = &MountingInterface> {
+        self.mounting
+            .iter()
+            .filter(|m| m.role == MountingRole::Requires)
+    }
+
+    /// The mounting interfaces the part PROVIDES to the assembly, in declared
+    /// order.
+    pub fn provisions(&self) -> impl Iterator<Item = &MountingInterface> {
+        self.mounting
+            .iter()
+            .filter(|m| m.role == MountingRole::Provides)
+    }
+}
+
 /// A fit-class symbol (`H7`, `g6`, `p6`, `s6`, ...). The hole/shaft letter case
 /// is significant in ISO notation (uppercase = hole, lowercase = shaft).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -354,6 +591,10 @@ pub struct Design {
     pub ensures: Vec<Ensure>,
     /// All deferred obligations, in source order.
     pub obligations: Vec<Obligation>,
+    /// All instantiated norm-referenced STANDARD (purchased) parts, in source
+    /// order. These carry mounting interfaces + a simplified envelope, NOT
+    /// fabrication geometry (see [`StandardPart`]).
+    pub standard_parts: Vec<StandardPart>,
     /// Declared process targets, by name (e.g. "fdm" -> its parameters).
     pub targets: BTreeMap<String, TargetInfo>,
 }
@@ -370,6 +611,15 @@ impl Design {
             inputs,
         });
         id
+    }
+
+    /// Record an instantiated standard (purchased) part, returning its index into
+    /// [`Design::standard_parts`]. Deterministic: indices are assigned in source
+    /// order.
+    pub fn add_standard_part(&mut self, part: StandardPart) -> usize {
+        let idx = self.standard_parts.len();
+        self.standard_parts.push(part);
+        idx
     }
 }
 
@@ -412,5 +662,135 @@ pub(crate) fn trim_float(v: f64) -> String {
         format!("{}", v as i64)
     } else {
         format!("{}", v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn span() -> Span {
+        Span::new(0, 0)
+    }
+
+    /// Build an M8x20 ISO 4762 cap screw [`StandardPart`] via the REAL factory
+    /// ([`crate::standard::cap_screw`]). The durable-model conformance assertions
+    /// below run against actual builder output (the "one model, one builder"
+    /// invariant), not a hand-rolled twin — so a divergence between the factory and
+    /// the model's intended population is caught here, not only in `standard.rs`.
+    fn m8x20_cap_screw() -> StandardPart {
+        crate::standard::cap_screw("M8x20", span()).expect("M8x20 builds")
+    }
+
+    /// Build a 608 deep-groove ball bearing [`StandardPart`] via the REAL factory
+    /// ([`crate::standard::ball_bearing`]), for the same reason as
+    /// [`m8x20_cap_screw`].
+    fn bearing_608() -> StandardPart {
+        crate::standard::ball_bearing("608", span()).expect("608 builds")
+    }
+
+    #[test]
+    fn standard_part_is_purchased_with_no_fabrication_process() {
+        // The headline distinction: a standard part is BOUGHT — it has no
+        // fabrication process, only a purchased marker citing its norm.
+        let screw = m8x20_cap_screw();
+        assert!(screw.is_purchased());
+        assert!(screw.process.is_purchased());
+        assert!(
+            matches!(&screw.process, Process::Purchased { norm } if norm == "ISO 4762"),
+            "cap screw should be purchased per ISO 4762, got {:?}",
+            screw.process
+        );
+        // It is explicitly NOT fabricated.
+        assert!(!matches!(screw.process, Process::Fabricated { .. }));
+    }
+
+    #[test]
+    fn cap_screw_requires_a_clearance_hole() {
+        // The mounting requirements must be exposed: the made part has to provide
+        // a clearance hole at the nominal diameter.
+        let screw = m8x20_cap_screw();
+        let reqs: Vec<&MountingInterface> = screw.requirements().collect();
+        assert_eq!(reqs.len(), 1, "a cap screw requires exactly the clearance hole");
+        let hole = reqs[0];
+        assert_eq!(hole.role, MountingRole::Requires);
+        assert_eq!(hole.label, "clearance_hole");
+        match &hole.signature {
+            Signature::Bore { d, .. } => assert_eq!(d.value, 8.0, "M8 clearance hole at d8"),
+            other => panic!("clearance hole should be a Bore, got {:?}", other),
+        }
+        // And it PROVIDES a clamp.
+        let provs: Vec<&MountingInterface> = screw.provisions().collect();
+        assert_eq!(provs.len(), 1);
+        assert_eq!(provs[0].label, "clamp");
+    }
+
+    #[test]
+    fn cap_screw_envelope_is_a_two_segment_stack_not_a_thread() {
+        // The envelope is a coarse shank+head stack — explicitly NOT a thread.
+        let screw = m8x20_cap_screw();
+        let Envelope::StackedCylinders { segments } = &screw.envelope else {
+            panic!("cap screw envelope should be stacked cylinders, got {:?}", screw.envelope);
+        };
+        assert_eq!(segments.len(), 2, "shank + head");
+        // Shank: nominal diameter 8mm, length 20mm.
+        assert_eq!(segments[0].0.value, 8.0);
+        assert_eq!(segments[0].1.value, 20.0);
+        // Head: head diameter 13mm, head height 8mm.
+        assert_eq!(segments[1].0.value, 13.0);
+        assert_eq!(segments[1].1.value, 8.0);
+    }
+
+    #[test]
+    fn ball_bearing_requires_shaft_seat_and_housing_bore() {
+        // A bearing's two mounting requirements: a shaft seat (d) and a housing
+        // bore (D).
+        let bearing = bearing_608();
+        assert!(bearing.is_purchased());
+        let reqs: Vec<&MountingInterface> = bearing.requirements().collect();
+        assert_eq!(reqs.len(), 2, "shaft seat + housing bore");
+
+        let seat = reqs.iter().find(|m| m.label == "shaft_seat").expect("a shaft seat");
+        match &seat.signature {
+            Signature::Shaft { d, .. } => assert_eq!(d.value, 8.0, "608 bore = 8mm shaft seat"),
+            other => panic!("shaft seat should be a Shaft, got {:?}", other),
+        }
+        let housing = reqs.iter().find(|m| m.label == "housing_bore").expect("a housing bore");
+        match &housing.signature {
+            Signature::Bore { d, .. } => assert_eq!(d.value, 22.0, "608 OD = 22mm housing bore"),
+            other => panic!("housing bore should be a Bore, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn ball_bearing_envelope_is_an_annular_ring() {
+        // 608 = 8 x 22 x 7: an annular ring, NOT rolling elements.
+        let bearing = bearing_608();
+        let Envelope::AnnularRing {
+            outer_diameter,
+            bore,
+            width,
+        } = &bearing.envelope
+        else {
+            panic!("bearing envelope should be an annular ring, got {:?}", bearing.envelope);
+        };
+        assert_eq!(outer_diameter.value, 22.0);
+        assert_eq!(bore.value, 8.0);
+        assert_eq!(width.value, 7.0);
+    }
+
+    #[test]
+    fn standard_parts_record_into_the_design_in_order() {
+        // The Design accumulates standard parts deterministically.
+        let mut d = Design::default();
+        let i0 = d.add_standard_part(m8x20_cap_screw());
+        let i1 = d.add_standard_part(bearing_608());
+        assert_eq!(i0, 0);
+        assert_eq!(i1, 1);
+        assert_eq!(d.standard_parts.len(), 2);
+        assert_eq!(d.standard_parts[0].kind, StandardPartKind::CapScrew);
+        assert_eq!(d.standard_parts[1].kind, StandardPartKind::BallBearing);
+        // A default design has no standard parts (back-compat with M0/M1/M2 IR).
+        assert!(Design::default().standard_parts.is_empty());
     }
 }

@@ -72,3 +72,19 @@ Built via a workflow (scaffold → 3 implement layers → verify → 4-lens adve
 - Reviewer scratch file `zz_ffi_probe.rs` removed.
 
 **Known minor refinement (logged, not a blocker):** a sub-epsilon POSITIVE interference sliver from kernel noise on a tangent (not truly overlapping) pair can hard-FAIL `interference <= 0` instead of resolving Indeterminate. Direction is conservative/safe (never a silent pass — no false confidence), but it's a determinism-in-the-fail-direction wart; route 0 < measured <= eps to Indeterminate later. Also a cosmetic: tangent FAIL detail prints femtometre float-noise instead of a clean `0mm`.
+
+---
+
+## M3 — standard library seed: ISO/DIN norm parts ✅
+
+**Status:** DONE, green, committed. Built by workflow; black-box verified (incl. norm-value spot checks) + committed.
+
+**What it adds:** norm-referenced PURCHASED parts. A standard part carries a norm designation, **mounting interfaces (PROVIDES + REQUIRES the mate's complement geometry)**, and only a **simplified envelope** (for collision/accessibility), and is marked **purchased / no fabrication process** — exactly the user's "a buyable part needs only mounting instructions + mounting possibility, no fabrication."
+- `crates/datum-core/src/norms.rs`: source-cited data tables — ISO 262/261 coarse thread pitch (M3–M12), ISO 4762 socket-head cap screws (head dia/height/key + Renard preferred lengths), ISO 4032 hex nuts (across-flats + thickness), deep-groove ball bearings (623/625/608/6000/6200/6201, d×D×B).
+- `crates/datum-core/src/standard.rs`: standard-part factories (`cap_screw`, `hex_nut`, `ball_bearing`) producing the model with mounting interfaces. Cap-screw clearance hole = `Bore H12`; bearing seats = press fits; **nut thread engagement = a `ThreadEngagement` signature** (NOT a press-fit FitSymbol — fixed in review so a future M4 fit pass can't mis-apply ISO 286 to an ISO 965 thread class).
+- Envelope lowering via the existing `GeometryBackend` (screw = head+shank cylinders; nut = hex/conservative; bearing = outer−bore over width). Minimal language builders wired into eval/typeck.
+- examples: `cap_screw.datum`, `ball_bearing.datum`, `bolted_plate.datum`.
+
+**Forward-compat (deliberate):** the durable norm DATA + standard-part MODEL live in Rust (survive the coming v2 surface rewrite); the full datum-source std-lib is DEFERRED to post-v2 (current language lacks loops/arrays and the syntax changes). Standard parts model as connectors → feed M4.
+
+**Review: 6 findings, 0 critical/high (all low).** Norm-data lens found NO wrong dimensions. Fixed: nut thread-engagement re-modeled as `ThreadEngagement`. Known-minor (logged, deferred): a *standalone* purchased part can't be exported via `datum build -o` yet (its envelope is lowerable but the CLI export only walks the made-part shape graph; M4 will consume envelopes for collision anyway — or add an envelope-export fallback later); some ir.rs test fixtures hand-roll instead of calling the factories. ~202 tests; build/test/clippy -D warnings clean; datum-core builds with no OCCT.
