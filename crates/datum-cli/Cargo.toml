@@ -13,3 +13,12 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 datum-core = { path = "../datum-core" }
+datum-occt = { path = "../datum-occt", optional = true }
+
+[features]
+# The `occt` feature pulls in the OpenCascade backend so `datum build -o` can
+# export real STL/STEP. It is on by default. Build with --no-default-features to
+# get a CLI that still compiles and `check`s on a machine without OCCT (the
+# `build` subcommand then exits with a clear "built without OCCT" message).
+default = ["occt"]
+occt = ["dep:datum-occt"]

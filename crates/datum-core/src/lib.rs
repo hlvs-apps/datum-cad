@@ -51,6 +51,7 @@ pub mod ir;
 pub mod check;
 pub mod eval;
 pub mod fit;
+pub mod geom;
 pub mod geom_stub;
 pub mod typeck;
 

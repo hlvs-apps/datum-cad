@@ -1,0 +1,48 @@
+// C++ shim exposing a minimal, exception-safe OpenCascade surface to Rust via cxx.
+//
+// An `OcctCtx` owns an arena of `TopoDS_Shape`s; Rust names results by their
+// `size_t` index, so no kernel pointer crosses the FFI. Every method validates
+// its inputs and translates OCCT's `Standard_Failure` into a `std::runtime_error`
+// (which cxx converts into a Rust `Err`), so an OCCT failure can never abort the
+// process or cross the boundary as undefined behavior.
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <vector>
+
+#include "rust/cxx.h"
+
+#include <TopoDS_Shape.hxx>
+
+namespace datum_occt {
+
+struct OcctCtx {
+  // The shape arena. A handle is an index into this vector.
+  std::vector<TopoDS_Shape> shapes;
+
+  // Primitives.
+  std::size_t cylinder(double diameter, double height);
+  std::size_t box3(double dx, double dy, double dz);
+
+  // Booleans.
+  std::size_t cut(std::size_t a, std::size_t b);
+  std::size_t fuse(std::size_t a, std::size_t b);
+
+  // Placement.
+  std::size_t translate(std::size_t h, double dx, double dy, double dz);
+
+  // Assembly.
+  std::size_t compound(rust::Slice<const std::size_t> parts);
+
+  // Export.
+  void write_step(std::size_t h, rust::Str path);
+  std::size_t write_stl(std::size_t h, rust::Str path, double deflection);
+
+  // Bounds-checked arena access (throws std::runtime_error if out of range).
+  const TopoDS_Shape& at(std::size_t h) const;
+};
+
+std::unique_ptr<OcctCtx> new_ctx();
+
+} // namespace datum_occt

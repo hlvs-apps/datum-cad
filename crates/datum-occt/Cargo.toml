@@ -1,0 +1,14 @@
+[package]
+name = "datum-occt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "OpenCascade (OCCT) geometry backend for datum cad — a thin cxx wrapper implementing datum_core::geom::GeometryBackend."
+
+[dependencies]
+cxx = "1"
+datum-core = { path = "../datum-core" }
+
+[build-dependencies]
+cxx-build = "1"

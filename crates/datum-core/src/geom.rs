@@ -1,0 +1,854 @@
+//! The kernel-agnostic geometry backend interface and generic IR lowering.
+//!
+//! Milestone 1 replaces the symbolic geometry stub ([`crate::geom_stub`]) with a
+//! *real* b-rep kernel — but the kernel stays behind this trait so `datum-core`
+//! never depends on OpenCascade. Two implementations exist:
+//!
+//!  - [`StubBackend`] (this module): a dependency-free backend that records the
+//!    construction graph as a tree of [`StubNode`]s. It needs NO OCCT, so
+//!    `datum-core` builds and tests on any machine. Its exporters write a tiny,
+//!    valid placeholder file (so the `-o` path still produces *something*), but
+//!    it cannot produce real geometry.
+//!  - `OcctBackend` (the `datum-occt` crate, behind the optional `occt` CLI
+//!    feature): lowers the same calls to a real OpenCascade b-rep and exports
+//!    valid STL / STEP.
+//!
+//! ## The arena-`Handle` pattern
+//!
+//! A [`Handle`] is an opaque index into a `Vec` the *backend* owns. The backend
+//! never hands a kernel pointer across the API; the caller only ever names a
+//! prior result by its `Handle`. This sidesteps all the cxx ownership/lifetime
+//! pain (no `&TopoDS_Shape` escaping the FFI) and keeps the trait object-safe and
+//! `dyn`-compatible.
+//!
+//! ## What lowering does
+//!
+//! [`lower`] walks the evaluated [`Design`] IR and issues backend calls,
+//! computing PART PLACEMENTS:
+//!  - `cylinder` -> [`GeometryBackend::cylinder`],
+//!  - `bore_hole(blank, d)` -> a coaxial [`GeometryBackend::cut`] of a smaller
+//!    cylinder out of the blank (`blank − bore`),
+//!  - `union` -> [`GeometryBackend::compound`] of its placed inputs (a compound
+//!    assembly exports validly even when the solids are merely tangent — the two
+//!    gear blanks at their mesh center distance touch but do not overlap, so a
+//!    boolean `fuse` there is fragile; a compound is correct and robust).
+//!  - For the gear-mesh `connect`, the second part is translated along `+X` by
+//!    the derived `center_distance = module*(z1+z2)/2` read back from the IR.
+//!
+//! Determinism caveat (design doc): the DSL/IR are deterministic, but the kernel
+//! geometry/meshing is not guaranteed bit-reproducible across platforms. Tests
+//! assert *structural* properties (file exists, non-empty, valid header, counts
+//! > 0), never byte-identity.
+
+use crate::diag::Diagnostic;
+use crate::ir::{Design, ShapeId, ShapeKind};
+use crate::span::Span;
+use crate::units::Dimension;
+
+/// An opaque handle to a shape owned by a [`GeometryBackend`]. It is an index
+/// into a backend-private arena; it is only meaningful to the backend that
+/// produced it. Newtyped so it cannot be confused with a [`ShapeId`] (an IR
+/// node) or any other index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Handle(pub usize);
+
+/// A failure from a geometry backend (a kernel error, an unsupported operation,
+/// or an export I/O failure).
+///
+/// The backend cannot always construct a fully-localized [`Diagnostic`] (it does
+/// not own the source spans), so it returns this lightweight carrier. [`lower`]
+/// attaches the relevant IR span and turns it into a `Diagnostic`. A backend may
+/// also supply a span itself when it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeometryError {
+    /// A human-readable description of what failed (e.g. an OCCT
+    /// `Standard_Failure` message, or "built without OCCT").
+    pub message: String,
+    /// An optional source span, if the backend knows where the failure
+    /// originates. Lowering supplies one when the backend does not.
+    pub span: Option<Span>,
+    /// An optional stable error code.
+    pub code: Option<String>,
+}
+
+impl GeometryError {
+    /// A bare error with just a message (no span/code yet).
+    pub fn new(message: impl Into<String>) -> Self {
+        GeometryError {
+            message: message.into(),
+            span: None,
+            code: None,
+        }
+    }
+
+    /// Attach (or replace) the source span (builder style).
+    pub fn with_span(mut self, span: Span) -> Self {
+        self.span = Some(span);
+        self
+    }
+
+    /// Attach a stable error code (builder style).
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
+
+    /// Turn this error into a localized [`Diagnostic`]. If no span is attached,
+    /// `fallback` is used so the diagnostic still points *somewhere* in source.
+    pub fn into_diagnostic(self, fallback: Span) -> Diagnostic {
+        let span = self.span.unwrap_or(fallback);
+        let mut d = Diagnostic::error(self.message, span);
+        if let Some(code) = self.code {
+            d = d.with_code(code);
+        }
+        d
+    }
+}
+
+impl std::fmt::Display for GeometryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for GeometryError {}
+
+/// The result type every [`GeometryBackend`] operation returns.
+pub type GeometryResult<T> = Result<T, GeometryError>;
+
+/// A kernel-agnostic geometry backend.
+///
+/// Every method returns a [`Handle`] (an index into the backend's own arena) or
+/// a [`GeometryError`] — no kernel pointer crosses the API. All operations are
+/// fallible: a backend MUST surface a kernel failure (e.g. an OCCT
+/// `Standard_Failure`) as `Err`, never a panic and never UB across the FFI.
+///
+/// Lengths are in millimetres (the canonical [`Dimension::Length`] unit), matching
+/// the IR. Diameters are diameters (not radii); the backend converts as needed.
+///
+/// This trait is FROZEN: the `datum-occt` `OcctBackend` and the in-tree
+/// [`StubBackend`] both implement exactly this surface, and [`lower`] is written
+/// against it generically.
+pub trait GeometryBackend {
+    /// A solid right circular cylinder of the given `diameter` and `height`
+    /// (both in mm), its axis along `+Z`, its base on the `Z = 0` plane.
+    fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle>;
+
+    /// A solid axis-aligned box of the given extents (mm) with one corner at the
+    /// origin. (Not used by the M1 examples, but part of the frozen surface so
+    /// later builders have a primitive to lower to.)
+    fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle>;
+
+    /// Boolean difference `a − b`: the solid `a` with the solid `b` removed.
+    fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle>;
+
+    /// Boolean union `a ∪ b`: the solids fused into one.
+    fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle>;
+
+    /// A copy of `h` translated by `(dx, dy, dz)` mm.
+    fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle>;
+
+    /// A compound assembly of `parts` — a single shape grouping several solids
+    /// without a boolean merge. Exports validly even when the parts are merely
+    /// tangent (touching, not overlapping), which a boolean `fuse` is not robust
+    /// against.
+    fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle>;
+
+    /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
+    fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
+
+    /// Export shape `h` to an STL file at `path`, meshing with the given linear
+    /// deflection (mm) — smaller is finer. Returns the number of triangles
+    /// written when the backend can cheaply report it, else `0`.
+    fn write_stl(
+        &mut self,
+        h: Handle,
+        path: &std::path::Path,
+        linear_deflection: f64,
+    ) -> GeometryResult<usize>;
+}
+
+// ---------------------------------------------------------------------------
+// The dependency-free stub backend
+// ---------------------------------------------------------------------------
+
+/// One node in the [`StubBackend`]'s recorded construction tree. Mirrors the
+/// backend API so tests can assert exactly which calls lowering made, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StubNode {
+    /// `cylinder(diameter, height)`.
+    Cylinder { diameter: f64, height: f64 },
+    /// `box3(dx, dy, dz)`.
+    Box { dx: f64, dy: f64, dz: f64 },
+    /// `cut(a, b)`.
+    Cut { a: Handle, b: Handle },
+    /// `fuse(a, b)`.
+    Fuse { a: Handle, b: Handle },
+    /// `translate(h, dx, dy, dz)`.
+    Translate {
+        inner: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+    },
+    /// `compound(parts)`.
+    Compound { parts: Vec<Handle> },
+}
+
+/// A dependency-free [`GeometryBackend`] that records the construction graph
+/// instead of building real geometry. It is the M0 stub promoted to the M1 trait:
+/// `datum-core` builds and tests with NO OCCT.
+///
+/// Every operation simply pushes a [`StubNode`] and returns its arena index as a
+/// [`Handle`], so unit tests can replay the exact backend call sequence lowering
+/// produced. The exporters write a tiny, valid placeholder file so the `-o` path
+/// still yields *a* file, but the stub cannot produce real geometry.
+#[derive(Debug, Default)]
+pub struct StubBackend {
+    /// The recorded construction nodes, indexed by `Handle.0`. Insertion-ordered
+    /// (deterministic), never a `HashMap`.
+    nodes: Vec<StubNode>,
+}
+
+impl StubBackend {
+    /// A fresh, empty stub backend.
+    pub fn new() -> Self {
+        StubBackend { nodes: Vec::new() }
+    }
+
+    /// The recorded construction nodes, in creation order. For tests/inspection.
+    pub fn nodes(&self) -> &[StubNode] {
+        &self.nodes
+    }
+
+    /// The node a handle refers to, if it is in range.
+    pub fn node(&self, h: Handle) -> Option<&StubNode> {
+        self.nodes.get(h.0)
+    }
+
+    /// Push a node and return its handle.
+    fn push(&mut self, node: StubNode) -> Handle {
+        let h = Handle(self.nodes.len());
+        self.nodes.push(node);
+        h
+    }
+
+    /// Validate that a handle is in range, or return a backend error (never a
+    /// panic / out-of-bounds).
+    fn require(&self, h: Handle) -> GeometryResult<()> {
+        if h.0 < self.nodes.len() {
+            Ok(())
+        } else {
+            Err(GeometryError::new(format!(
+                "stub backend: handle {} is out of range",
+                h.0
+            )))
+        }
+    }
+}
+
+impl GeometryBackend for StubBackend {
+    fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
+        Ok(self.push(StubNode::Cylinder { diameter, height }))
+    }
+
+    fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+        Ok(self.push(StubNode::Box { dx, dy, dz }))
+    }
+
+    fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.require(a)?;
+        self.require(b)?;
+        Ok(self.push(StubNode::Cut { a, b }))
+    }
+
+    fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.require(a)?;
+        self.require(b)?;
+        Ok(self.push(StubNode::Fuse { a, b }))
+    }
+
+    fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Translate {
+            inner: h,
+            dx,
+            dy,
+            dz,
+        }))
+    }
+
+    fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+        if parts.is_empty() {
+            return Err(GeometryError::new(
+                "stub backend: compound() needs at least one part",
+            ));
+        }
+        for &p in parts {
+            self.require(p)?;
+        }
+        Ok(self.push(StubNode::Compound {
+            parts: parts.to_vec(),
+        }))
+    }
+
+    fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
+        self.require(h)?;
+        // The stub cannot produce real geometry, but it still writes a tiny,
+        // syntactically-valid STEP placeholder so the `-o` path yields a file and
+        // structural assertions (the `ISO-10303-21` header) hold. Real geometry
+        // requires the OCCT backend.
+        let body = format!(
+            "ISO-10303-21;\n\
+             HEADER;\n\
+             FILE_DESCRIPTION(('datum cad stub placeholder — no OCCT'),'2;1');\n\
+             FILE_NAME('{}','',(''),(''),'datum-cad-stub','datum-cad','');\n\
+             FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n\
+             ENDSEC;\n\
+             DATA;\n\
+             ENDSEC;\n\
+             END-ISO-10303-21;\n",
+            path.display()
+        );
+        write_file(path, body.as_bytes())
+    }
+
+    fn write_stl(
+        &mut self,
+        h: Handle,
+        path: &std::path::Path,
+        _linear_deflection: f64,
+    ) -> GeometryResult<usize> {
+        self.require(h)?;
+        // A minimal but VALID ASCII STL: one zero-area placeholder triangle so
+        // the file begins with `solid`, parses, and has a triangle count of 1.
+        // The stub cannot mesh real geometry; the OCCT backend does that.
+        let body = "solid datum_stub\n\
+             facet normal 0 0 0\n\
+             \x20outer loop\n\
+             \x20\x20vertex 0 0 0\n\
+             \x20\x20vertex 0 0 0\n\
+             \x20\x20vertex 0 0 0\n\
+             \x20endloop\n\
+             endfacet\n\
+             endsolid datum_stub\n";
+        write_file(path, body.as_bytes())?;
+        Ok(1)
+    }
+}
+
+/// Write bytes to `path`, mapping any I/O error to a [`GeometryError`] (never a
+/// panic). Shared by the stub exporters.
+fn write_file(path: &std::path::Path, bytes: &[u8]) -> GeometryResult<()> {
+    std::fs::write(path, bytes).map_err(|e| {
+        GeometryError::new(format!("cannot write `{}`: {}", path.display(), e))
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Generic IR lowering
+// ---------------------------------------------------------------------------
+
+/// Lower an evaluated [`Design`] into a single backend [`Handle`], issuing the
+/// geometry calls that build the part / assembly.
+///
+/// Walks the IR shape graph from the assembly *root* (the last shape that no
+/// other shape consumes as an input — the entry-point's return value) and maps
+/// each [`ShapeKind`] to backend calls, computing part placements:
+///
+///  - [`ShapeKind::Cylinder`] -> [`GeometryBackend::cylinder`].
+///  - [`ShapeKind::BoreHole`] -> [`GeometryBackend::cut`] of a smaller coaxial
+///    cylinder out of the blank (a tube). The cutter is as tall as the blank
+///    plus a small margin so it punches cleanly through both faces.
+///  - [`ShapeKind::Union`] -> [`GeometryBackend::compound`] of its placed inputs.
+///    The second member of a *gear-mesh* union is translated along `+X` by the
+///    derived `center_distance = module*(z1+z2)/2` (read from the IR) so the two
+///    blanks sit at their meshing center distance. A compound (not a boolean
+///    fuse) is used because tangent solids fuse fragilely but compound cleanly.
+///  - [`ShapeKind::Axis`] is a construction datum, not geometry — it lowers to
+///    nothing (an axis handle is never produced).
+///
+/// Returns the root [`Handle`], or one or more [`Diagnostic`]s on failure. Every
+/// failure path (an unsupported shape, an axis used as a solid, a kernel error)
+/// is a localized diagnostic — never a panic.
+pub fn lower(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+) -> Result<Handle, Vec<Diagnostic>> {
+    let root = match assembly_root(design) {
+        Some(r) => r,
+        None => {
+            return Err(vec![Diagnostic::error(
+                "no geometry to build: the design produced no solid shape",
+                Span::new(0, 0),
+            )
+            .with_code("E0400")]);
+        }
+    };
+    let mut lowerer = Lowerer {
+        design,
+        backend,
+        // `cache[i]` is the lowered handle for shape `ShapeId(i)`, once built.
+        cache: vec![None; design.shapes.len()],
+    };
+    match lowerer.lower_shape(root) {
+        Ok(Some(h)) => Ok(h),
+        Ok(None) => Err(vec![Diagnostic::error(
+            "the design's root shape is a construction datum, not a solid",
+            design
+                .shapes
+                .get(root.0)
+                .map(|s| s.span)
+                .unwrap_or(Span::new(0, 0)),
+        )
+        .with_code("E0401")]),
+        Err(d) => Err(vec![d]),
+    }
+}
+
+/// Find the assembly root: the LAST shape that is not consumed as an input by any
+/// other shape. The evaluator builds shapes in dependency order and appends the
+/// assembly entry-point's result last, so the final un-consumed shape is the
+/// deliverable. Returns `None` if the design has no shapes.
+fn assembly_root(design: &Design) -> Option<ShapeId> {
+    if design.shapes.is_empty() {
+        return None;
+    }
+    // Mark every shape that appears as someone's input.
+    let mut consumed = vec![false; design.shapes.len()];
+    for s in &design.shapes {
+        for input in &s.inputs {
+            if let Some(slot) = consumed.get_mut(input.0) {
+                *slot = true;
+            }
+        }
+    }
+    // The last un-consumed *solid* shape (skip bare axes, which are datums). If
+    // every un-consumed shape is an axis, fall back to the last un-consumed shape
+    // so the caller can report a precise "root is a datum" error.
+    let mut last_unconsumed: Option<ShapeId> = None;
+    for (i, s) in design.shapes.iter().enumerate() {
+        if consumed[i] {
+            continue;
+        }
+        last_unconsumed = Some(s.id);
+        if !matches!(s.kind, ShapeKind::Axis) {
+            // Keep scanning; we want the LAST un-consumed solid.
+        }
+    }
+    last_unconsumed
+}
+
+/// The walker that lowers one shape (and, recursively, its inputs).
+struct Lowerer<'a, B: GeometryBackend> {
+    design: &'a Design,
+    backend: &'a mut B,
+    cache: Vec<Option<Handle>>,
+}
+
+impl<B: GeometryBackend> Lowerer<'_, B> {
+    /// Lower one IR shape to a backend handle. Returns `Ok(None)` for a pure
+    /// construction datum (an axis), which has no geometry. Memoized: a shape
+    /// referenced by several parents is built once.
+    fn lower_shape(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
+        if let Some(Some(h)) = self.cache.get(id.0) {
+            return Ok(Some(*h));
+        }
+        let shape = self.design.shapes.get(id.0).ok_or_else(|| {
+            Diagnostic::error(
+                format!("internal error: dangling shape id {}", id.0),
+                Span::new(0, 0),
+            )
+            .with_code("E0402")
+        })?;
+        let span = shape.span;
+
+        let handle = match &shape.kind {
+            ShapeKind::Axis => {
+                // A datum, not geometry: nothing to build.
+                return Ok(None);
+            }
+            ShapeKind::Cylinder { diameter, height } => self
+                .backend
+                .cylinder(diameter.value, height.value)
+                .map_err(|e| e.into_diagnostic(span))?,
+            ShapeKind::BoreHole { bore } => self.lower_bore_hole(shape, bore.value, span)?,
+            ShapeKind::Union => self.lower_union(shape, span)?,
+            ShapeKind::Opaque => {
+                return Err(Diagnostic::error(
+                    "cannot build geometry for an opaque shape (no kernel lowering defined)",
+                    span,
+                )
+                .with_code("E0403"));
+            }
+        };
+
+        if let Some(slot) = self.cache.get_mut(id.0) {
+            *slot = Some(handle);
+        }
+        Ok(Some(handle))
+    }
+
+    /// Lower a `bore_hole(blank, bore, axis)` to `cut(blank, cutter)`, where the
+    /// cutter is a coaxial cylinder of the bore diameter, slightly taller than the
+    /// blank so it punches cleanly through both end faces (a through-bore => a
+    /// tube). The blank is `inputs[0]`; the axis (`inputs[1]`) is a datum and is
+    /// not built.
+    fn lower_bore_hole(
+        &mut self,
+        shape: &crate::ir::Shape,
+        bore: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let blank_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("bore_hole has no blank to drill into", span).with_code("E0404")
+        })?;
+        let blank = self.lower_shape(blank_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "bore_hole's blank is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0405")
+        })?;
+        // The cutter must be at least as tall as the blank to punch through. Read
+        // the blank's height from the IR; add a margin on each end so the boolean
+        // produces clean through-faces rather than a coincident-face sliver.
+        let blank_height = self.blank_height(blank_id).unwrap_or(0.0);
+        let margin = 1.0_f64.max(blank_height * 0.1);
+        let cutter_height = blank_height + 2.0 * margin;
+        let cutter = self
+            .backend
+            .cylinder(bore, cutter_height)
+            .map_err(|e| e.into_diagnostic(span))?;
+        // Lower the cutter so it overlaps the blank below `Z = 0` too.
+        let cutter = self
+            .backend
+            .translate(cutter, 0.0, 0.0, -margin)
+            .map_err(|e| e.into_diagnostic(span))?;
+        self.backend
+            .cut(blank, cutter)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
+    /// members. If the union is a gear-mesh pair (the two members carry connected
+    /// `GearMesh` interfaces), the second member is translated along `+X` by the
+    /// derived center distance so the blanks sit at their meshing distance.
+    fn lower_union(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        if shape.inputs.is_empty() {
+            return Err(
+                Diagnostic::error("union has no members to combine", span).with_code("E0406"),
+            );
+        }
+        // Build each member, computing its placement offset along +X.
+        let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
+        let mut offset = 0.0_f64;
+        for (i, &input) in shape.inputs.iter().enumerate() {
+            let member = self.lower_shape(input)?.ok_or_else(|| {
+                Diagnostic::error(
+                    "union member is a construction datum, not a solid",
+                    span,
+                )
+                .with_code("E0407")
+            })?;
+            // The first member is at identity; each subsequent member is offset by
+            // the running center distance from the previous member.
+            let placed_member = if offset.abs() <= f64::EPSILON {
+                member
+            } else {
+                self.backend
+                    .translate(member, offset, 0.0, 0.0)
+                    .map_err(|e| e.into_diagnostic(span))?
+            };
+            placed.push(placed_member);
+
+            // Advance the offset by the center distance to the NEXT member, if the
+            // consecutive members form a mesh connection.
+            if let Some(next) = shape.inputs.get(i + 1) {
+                if let Some(cd) = self.mesh_center_distance(input, *next) {
+                    offset += cd;
+                }
+            }
+        }
+        if placed.len() == 1 {
+            // A single-member union is just that member.
+            return Ok(placed[0]);
+        }
+        self.backend
+            .compound(&placed)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// The blank height of a shape, read from the IR. A cylinder reports its own
+    /// height; a bore_hole reports the height of the blank it was drilled into.
+    /// Returns `None` for a shape with no readable height.
+    fn blank_height(&self, id: ShapeId) -> Option<f64> {
+        let shape = self.design.shapes.get(id.0)?;
+        match &shape.kind {
+            ShapeKind::Cylinder { height, .. } => Some(height.value),
+            ShapeKind::BoreHole { .. } => {
+                let blank = shape.inputs.first()?;
+                self.blank_height(*blank)
+            }
+            _ => None,
+        }
+    }
+
+    /// If shapes `a` and `b` are connected by a `GearMesh` (i.e. each provides a
+    /// `GearMesh` interface and those interfaces are paired by a `connect`),
+    /// return the derived center distance (mm) to place `b` from `a`. Otherwise
+    /// `None` (the members are not a mesh pair; they sit coincident).
+    ///
+    /// The center distance is read straight from the IR via the symbolic pitch
+    /// diameters: `(d_a + d_b) / 2` — exactly the value `center_distance(...)`
+    /// computes and `ensure(...)` checks, so geometry placement and the static
+    /// `ensure` agree by construction.
+    fn mesh_center_distance(&self, a: ShapeId, b: ShapeId) -> Option<f64> {
+        // Both members must carry a GearMesh interface...
+        let mesh_a = self.gearmesh_interface(a)?;
+        let mesh_b = self.gearmesh_interface(b)?;
+        // ...and those two interfaces must be connected by a `connect`.
+        let connected = self.design.connections.iter().any(|c| {
+            (c.lhs == mesh_a && c.rhs == mesh_b) || (c.lhs == mesh_b && c.rhs == mesh_a)
+        });
+        if !connected {
+            return None;
+        }
+        let cd = crate::geom_stub::center_distance(self.design, a, b)?;
+        if cd.dim == Dimension::Length {
+            Some(cd.value)
+        } else {
+            None
+        }
+    }
+
+    /// The index of the first `GearMesh` interface provided on `shape`, if any.
+    fn gearmesh_interface(&self, shape: ShapeId) -> Option<usize> {
+        self.design.interfaces.iter().position(|i| {
+            i.face.shape == shape && matches!(i.signature, crate::ir::Signature::GearMesh { .. })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::evaluate;
+    use crate::lexer::lex;
+    use crate::parser::parse;
+
+    /// Parse + evaluate `src`, asserting a clean front end, and return the IR.
+    fn design_of(src: &str) -> Design {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        let result = evaluate(&parsed.program);
+        assert!(
+            !result.has_errors(),
+            "eval errors: {:?}",
+            result.diagnostics
+        );
+        result.design
+    }
+
+    const GEAR_PAIR: &str = r#"
+        param module: Length = 2.0mm;
+        param z1: Count = 17;
+        param z2: Count = 31;
+        param pa: Angle = 20deg;
+
+        struct Bore     { d: Length, fit: FitClass }
+        struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+        fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {
+            let pitch_d: Length = module * teeth;
+            let axis: Axis = datum_z();
+            let blank = cylinder(pitch_d, 6.0mm, axis);
+            let body  = bore_hole(blank, bore, axis);
+            provide(body.inner, Bore { d: bore, fit: H7 });
+            provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });
+            return body;
+        }
+
+        fn gear_pair() -> Solid {
+            let g1 = gear(module, z1, pa, 8.0mm);
+            let g2 = gear(module, z2, pa, 8.0mm);
+            connect(mesh(g1), mesh(g2));
+            return union(g1, g2);
+        }
+    "#;
+
+    const BUSHING: &str = r#"
+        fn bushing() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(12.0mm, 10.0mm, axis);
+            let body  = bore_hole(blank, 6.0mm, axis);
+            return body;
+        }
+    "#;
+
+    // ---- StubBackend smoke tests -----------------------------------------
+
+    #[test]
+    fn stub_records_calls_in_order() {
+        let mut b = StubBackend::new();
+        let c = b.cylinder(10.0, 5.0).unwrap();
+        let cut = b.cut(c, c).unwrap();
+        assert_eq!(b.nodes().len(), 2);
+        assert!(matches!(
+            b.node(c),
+            Some(StubNode::Cylinder { diameter, height })
+                if *diameter == 10.0 && *height == 5.0
+        ));
+        assert!(matches!(b.node(cut), Some(StubNode::Cut { .. })));
+    }
+
+    #[test]
+    fn stub_rejects_out_of_range_handle() {
+        let mut b = StubBackend::new();
+        // No nodes yet: any handle is out of range.
+        assert!(b.cut(Handle(0), Handle(1)).is_err());
+        assert!(b.compound(&[]).is_err());
+    }
+
+    #[test]
+    fn stub_exporters_write_valid_placeholder_files() {
+        let mut b = StubBackend::new();
+        let c = b.cylinder(10.0, 5.0).unwrap();
+        let dir = std::env::temp_dir();
+        let step = dir.join("datum_stub_test.step");
+        let stl = dir.join("datum_stub_test.stl");
+        b.write_step(c, &step).unwrap();
+        let tris = b.write_stl(c, &stl, 0.1).unwrap();
+        let step_text = std::fs::read_to_string(&step).unwrap();
+        let stl_text = std::fs::read_to_string(&stl).unwrap();
+        assert!(step_text.contains("ISO-10303-21"));
+        assert!(stl_text.starts_with("solid"));
+        assert_eq!(tris, 1);
+        let _ = std::fs::remove_file(&step);
+        let _ = std::fs::remove_file(&stl);
+    }
+
+    // ---- Lowering: bushing (cut of two cylinders) ------------------------
+
+    #[test]
+    fn lowering_bushing_is_a_cut_of_two_cylinders() {
+        let design = design_of(BUSHING);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("bushing lowers");
+
+        // The root must be a cut.
+        let Some(StubNode::Cut { a, b: cutter }) = b.node(root) else {
+            panic!("bushing root should be a cut, got {:?}", b.node(root));
+        };
+        // The blank (minuend) is the outer cylinder, diameter 12mm.
+        assert!(matches!(
+            b.node(*a),
+            Some(StubNode::Cylinder { diameter, .. }) if *diameter == 12.0
+        ));
+        // The cutter is a translated bore cylinder of diameter 6mm.
+        let Some(StubNode::Translate { inner, .. }) = b.node(*cutter) else {
+            panic!("cutter should be translated, got {:?}", b.node(*cutter));
+        };
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Cylinder { diameter, .. }) if *diameter == 6.0
+        ));
+    }
+
+    // ---- Lowering: gear_pair (placement at center distance) --------------
+
+    #[test]
+    fn lowering_gear_pair_is_a_compound_of_two_placed_gears() {
+        let design = design_of(GEAR_PAIR);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("gear_pair lowers");
+
+        // The assembly root is a compound of two members.
+        let Some(StubNode::Compound { parts }) = b.node(root) else {
+            panic!("gear_pair root should be a compound, got {:?}", b.node(root));
+        };
+        assert_eq!(parts.len(), 2, "two gear blanks");
+
+        // First member at identity: a cut (the bored blank), not translated.
+        assert!(
+            matches!(b.node(parts[0]), Some(StubNode::Cut { .. })),
+            "first gear at identity should be a cut, got {:?}",
+            b.node(parts[0])
+        );
+
+        // Second member translated along +X by the center distance.
+        let Some(StubNode::Translate { inner, dx, dy, dz }) = b.node(parts[1]) else {
+            panic!(
+                "second gear should be translated, got {:?}",
+                b.node(parts[1])
+            );
+        };
+        // module 2mm, z1 17 -> d1 34mm; z2 31 -> d2 62mm => center distance 48mm.
+        assert!(
+            (*dx - 48.0).abs() < 1e-9,
+            "center distance should be 48mm, got {dx}"
+        );
+        assert_eq!(*dy, 0.0);
+        assert_eq!(*dz, 0.0);
+        // The translated member is itself a cut (the second bored blank).
+        assert!(matches!(b.node(*inner), Some(StubNode::Cut { .. })));
+    }
+
+    #[test]
+    fn lowering_gear_pair_calls_backend_ops_in_expected_order() {
+        // The full call sequence lowering issues, in order. Each gear:
+        //   cylinder(blank), cylinder(cutter), translate(cutter), cut.
+        // Then the pair: translate(gear2), compound.
+        let design = design_of(GEAR_PAIR);
+        let mut b = StubBackend::new();
+        lower(&design, &mut b).expect("gear_pair lowers");
+
+        let kinds: Vec<&str> = b
+            .nodes()
+            .iter()
+            .map(|n| match n {
+                StubNode::Cylinder { .. } => "cylinder",
+                StubNode::Box { .. } => "box",
+                StubNode::Cut { .. } => "cut",
+                StubNode::Fuse { .. } => "fuse",
+                StubNode::Translate { .. } => "translate",
+                StubNode::Compound { .. } => "compound",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                // gear 1
+                "cylinder", "cylinder", "translate", "cut",
+                // gear 2
+                "cylinder", "cylinder", "translate", "cut",
+                // place gear 2, then assemble
+                "translate", "compound",
+            ],
+            "unexpected backend op order"
+        );
+    }
+
+    #[test]
+    fn lowering_through_stub_exports_a_file() {
+        // End-to-end: lower gear_pair, then export via the stub. The file must
+        // exist and be non-empty (structural, not byte-identity — per the
+        // determinism caveat).
+        let design = design_of(GEAR_PAIR);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("gear_pair lowers");
+        let dir = std::env::temp_dir();
+        let stl = dir.join("datum_gear_pair_lower.stl");
+        let tris = b.write_stl(root, &stl, 0.1).expect("stub exports");
+        let meta = std::fs::metadata(&stl).expect("file exists");
+        assert!(meta.len() > 0, "exported file is non-empty");
+        assert!(tris > 0, "triangle count is positive");
+        let _ = std::fs::remove_file(&stl);
+    }
+}

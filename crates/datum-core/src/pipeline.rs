@@ -48,6 +48,9 @@ pub struct CompileResult {
     pub deferred_obligations: usize,
     /// The last phase that actually ran to completion.
     pub reached: Option<Phase>,
+    /// The evaluated IR design, present once the eval phase completes with no
+    /// hard errors. Geometry lowering ([`crate::geom::lower`]) consumes this.
+    pub design: Option<crate::ir::Design>,
 }
 
 impl CompileResult {
@@ -133,6 +136,9 @@ pub fn compile_up_to(source: &str, up_to: Phase) -> CompileResult {
     result.deferred_obligations = check.deferred_obligations;
     result.diagnostics.extend(check.diagnostics);
     result.reached = Some(Phase::Check);
+    // Hand the evaluated IR to the caller (geometry lowering needs it). The
+    // borrow above is finished, so we can move it out of `eval`.
+    result.design = Some(eval.design);
 
     result
 }

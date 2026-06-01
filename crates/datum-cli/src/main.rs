@@ -19,7 +19,7 @@
 use clap::{Parser, Subcommand};
 use datum_core::diag::render_all;
 use datum_core::pipeline::compile;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// datum cad — a compiler-style CAD DSL (Milestone 0: zero-OCCT front end).
@@ -47,12 +47,22 @@ enum Command {
         target: Option<String>,
     },
 
-    /// Build a .datum source file. In M0 this is identical to `check`:
-    /// geometry is stubbed and no file is exported (Milestone 1 wires OCCT and
-    /// produces a real solid).
+    /// Build a .datum source file into a real solid and export it.
+    ///
+    /// Compiles the source (same checks as `check`), then lowers the IR to an
+    /// OpenCascade b-rep and exports by the `-o` extension: `.stl` (mesh) or
+    /// `.step`/`.stp` (b-rep). With no `-o`, behaves like `check`.
     Build {
         /// The .datum source file to compile.
         file: PathBuf,
+
+        /// Output file. Extension selects the format: `.stl`, `.step`, `.stp`.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// STL meshing linear deflection in mm (smaller = finer). Ignored for STEP.
+        #[arg(long, default_value_t = 0.1)]
+        deflection: f64,
 
         /// Process target to compile against (e.g. `fdm`).
         #[arg(long)]
@@ -69,9 +79,13 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        // `build` and `check` are the same in M0 (no export until Milestone 1).
         Command::Check { file, target: _ } => run_compile(&file),
-        Command::Build { file, target: _ } => run_compile(&file),
+        Command::Build {
+            file,
+            output,
+            deflection,
+            target: _,
+        } => run_build(&file, output.as_deref(), deflection),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -132,6 +146,134 @@ fn run_compile(file: &PathBuf) -> ExitCode {
             filename, errors, plural
         );
         ExitCode::FAILURE
+    }
+}
+
+/// Compile, then (when `-o` is given) lower the IR to geometry and export it.
+/// With no `-o`, this is exactly `check`.
+fn run_build(file: &PathBuf, output: Option<&Path>, deflection: f64) -> ExitCode {
+    let Some(output) = output else {
+        return run_compile(file);
+    };
+
+    let source = match read_source(file) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let filename = file.display().to_string();
+    let result = compile(&source);
+
+    if !result.accepted() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        return ExitCode::FAILURE;
+    }
+    // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+    }
+
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to build");
+        return ExitCode::from(2);
+    };
+
+    match export(design, output, deflection) {
+        Ok(message) => {
+            let n = result.deferred_obligations;
+            let plural = if n == 1 { "" } else { "s" };
+            println!("{message}");
+            println!(
+                "note: {} obligation{} deferred to post-build (discharge is Milestone 2)",
+                n, plural
+            );
+            ExitCode::SUCCESS
+        }
+        Err(diags) => {
+            if !diags.is_empty() {
+                eprint!("{}", render_all(&diags, &filename, &source));
+            }
+            eprintln!("error: geometry build failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Lower `design` and write it to `output`, choosing the format by extension.
+/// Returns a human-readable success line, or diagnostics on failure.
+#[cfg(feature = "occt")]
+fn export(
+    design: &datum_core::ir::Design,
+    output: &Path,
+    deflection: f64,
+) -> Result<String, Vec<datum_core::Diagnostic>> {
+    use datum_core::geom::{lower, GeometryBackend, GeometryError};
+    use datum_occt::OcctBackend;
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend)?;
+
+    let to_diag =
+        |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    match ext.as_str() {
+        "stl" => {
+            let tris = backend.write_stl(handle, output, deflection).map_err(to_diag)?;
+            Ok(format!(
+                "OK: wrote {} ({} triangles, {})",
+                output.display(),
+                tris,
+                file_size(output)
+            ))
+        }
+        "step" | "stp" => {
+            backend.write_step(handle, output).map_err(to_diag)?;
+            Ok(format!(
+                "OK: wrote {} (STEP, {})",
+                output.display(),
+                file_size(output)
+            ))
+        }
+        other => {
+            eprintln!(
+                "error: unsupported output extension `.{other}` (use .stl, .step, or .stp)"
+            );
+            Err(vec![])
+        }
+    }
+}
+
+/// Without the `occt` feature there is no kernel to build with.
+#[cfg(not(feature = "occt"))]
+fn export(
+    _design: &datum_core::ir::Design,
+    _output: &Path,
+    _deflection: f64,
+) -> Result<String, Vec<datum_core::Diagnostic>> {
+    eprintln!(
+        "error: this `datum` was built without OCCT (--no-default-features); \
+         `build -o` needs the `occt` feature"
+    );
+    Err(vec![])
+}
+
+/// A human-readable byte size for `path`, or a fallback string.
+#[cfg(feature = "occt")]
+fn file_size(path: &Path) -> String {
+    match std::fs::metadata(path) {
+        Ok(m) => format!("{} bytes", m.len()),
+        Err(_) => "size unknown".to_string(),
     }
 }
 
