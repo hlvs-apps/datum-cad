@@ -1,0 +1,63 @@
+// blocked_screw.datum — a fastener whose tool ACCESS is OBSTRUCTED by another part (M4).
+//
+// A three-plate stack, fastened with cap screws (M3 ISO 4762 M8x40):
+//
+//   a  (GROUND, z = 0..6)      base plate
+//   b  (z = 6..12)             middle plate, bolted DOWN onto a (heads at z = 12)
+//   c  (z = 12..18)            top   plate, bolted DOWN onto b (heads at z = 18)
+//
+// Every plate is fully located by TWO separated bolts (no loose parts), and the
+// plates sit flush along the bolt axis (+Z), so nothing interpenetrates (no
+// collision). The assembly is geometrically sound — but it cannot be FASTENED.
+//
+// The two screws joining `a` and `b` have their heads on the TOP face of `b`
+// (z = 12). The top plate `c` sits directly on that face (z = 12..18), squarely in
+// the path a hex key / socket must travel DOWN the screw axis to reach those heads.
+// The fastener/tool ACCESSIBILITY check sweeps a conservative tool-clearance
+// cylinder from each head face outward (+Z) and finds part `c` (#2) sitting in it:
+// the a–b screws are OBSTRUCTED. (The b–c screws' heads are on top of `c`, with
+// nothing above them, so those two ARE reachable.)
+//
+// This is the real engineering lesson the check encodes: an assembly can be fully
+// constrained and collision-free yet still IMPOSSIBLE to build, because once the
+// outer part is on you can no longer reach the inner fasteners. `datum assembly`
+// reports the OBSTRUCTED screws (naming the blocking part) and exits NONZERO.
+//
+//   datum assembly examples/blocked_screw.datum
+//     # "OBSTRUCTED: ... blocked by part #2", exit 1
+
+param plate_d:      Length = 40.0mm;   // plate diameter
+param plate_height: Length = 6.0mm;    // plate thickness
+
+struct Bore { d: Length, fit: FitClass }
+
+fn plate() -> Solid {
+    // A plate with a clearance hole and two distinct bolt interfaces (`.inner`,
+    // `.left`) so two separated bolts fully locate each mate.
+    let axis:  Axis = datum_z();
+    let blank = cylinder(plate_d, plate_height, axis);
+    let body  = bore_hole(blank, 8.0mm, axis);
+    provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+    provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+    return body;
+}
+
+fn blocked_screw() -> Solid {
+    let a = plate();                       // GROUND  (z = 0..6)
+    let b = plate();                       // middle  (z = 6..12), bolted onto a
+    let c = plate();                       // top     (z = 12..18), bolted onto b
+
+    let s1 = cap_screw(M8, 40);
+    let s2 = cap_screw(M8, 40);
+    let s3 = cap_screw(M8, 40);
+    let s4 = cap_screw(M8, 40);
+
+    // a <-> b: two separated bolts. Their heads end up UNDER the top plate `c`.
+    bolt(a.inner, b.inner, s1);
+    bolt(a.left,  b.left,  s2);
+    // b <-> c: two separated bolts. Their heads are on TOP — reachable.
+    bolt(b.inner, c.inner, s3);
+    bolt(b.left,  c.left,  s4);
+
+    return union(a, b, c);
+}

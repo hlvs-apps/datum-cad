@@ -10,9 +10,11 @@
 //! Per the design doc's determinism caveat, every measured-value assertion uses a
 //! TOLERANCE BAND, never bit-exact equality.
 
+use datum_core::accessibility::{check_accessibility, Reach};
 use datum_core::assembly::{build_graph, solve, Transform};
 use datum_core::assembly_collision::check_collisions;
 use datum_core::discharge::Status;
+use datum_core::insertion::{solve_order, OrderOutcome};
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
 
@@ -30,6 +32,7 @@ fn design_of(src: &str) -> datum_core::ir::Design {
 const GEAR_PAIR: &str = include_str!("../../../examples/gear_pair.datum");
 const COLLIDING_GEARS: &str = include_str!("../../../examples/colliding_gears.datum");
 const BOLTED_ASSEMBLY: &str = include_str!("../../../examples/bolted_assembly.datum");
+const BLOCKED_SCREW: &str = include_str!("../../../examples/blocked_screw.datum");
 
 #[test]
 fn gear_pair_center_distance_is_preserved_through_the_solver() {
@@ -117,4 +120,137 @@ fn bolted_assembly_solved_positions_do_not_collide() {
         "flush-stacked plates must not collide: {:?}",
         report.pairs
     );
+}
+
+// ---------------------------------------------------------------------------
+// M4-CHECKS — fastener / tool ACCESSIBILITY against the REAL OCCT kernel
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bolted_assembly_fasteners_are_reachable_against_built_geometry() {
+    // Two flush-stacked plates, two separated bolts, NOTHING above the heads: a tool
+    // can reach each fastener head along its axis. The conservative tool-clearance
+    // cylinder, swept from the head face outward, finds NO other part in its path =>
+    // every fastener is REACHABLE against real OCCT geometry.
+    let design = design_of(BOLTED_ASSEMBLY);
+    let graph = build_graph(&design);
+    let solved = solve(&design, &graph);
+    let mut backend = OcctBackend::new();
+    let report = check_accessibility(&design, &graph, &solved, &mut backend);
+    assert_eq!(report.fasteners.len(), 2, "two bolted fasteners");
+    for f in &report.fasteners {
+        assert_eq!(
+            f.status,
+            Status::Pass,
+            "a clear fastener is reachable against real geometry: {}",
+            f.detail
+        );
+        assert_eq!(f.reach, Reach::Reachable);
+    }
+    assert!(!report.has_obstruction());
+    assert_eq!(report.reachable(), 2);
+}
+
+#[test]
+fn a_part_over_the_head_obstructs_the_fastener_against_built_geometry() {
+    // The three-plate stack of `blocked_screw.datum`: the a–b screws' heads (on the
+    // middle plate's top face) are covered by the top plate, which sits squarely in
+    // the tool's straight-axis path. Against real OCCT geometry the tool-clearance
+    // cylinder overlaps the top plate (#2) with a POSITIVE common volume => those two
+    // fasteners are OBSTRUCTED, naming the blocker; the b–c screws (nothing above)
+    // stay REACHABLE.
+    let design = design_of(BLOCKED_SCREW);
+    let graph = build_graph(&design);
+    let solved = solve(&design, &graph);
+    let mut backend = OcctBackend::new();
+    let report = check_accessibility(&design, &graph, &solved, &mut backend);
+    assert_eq!(report.fasteners.len(), 4, "four bolted fasteners (two joints x two)");
+    assert!(
+        report.has_obstruction(),
+        "the top plate must block the inner screws against real geometry"
+    );
+    // Exactly two fasteners (the a–b joint) are OBSTRUCTED, blocked by member #2 (the
+    // top plate); the other two (the b–c joint) are REACHABLE.
+    assert_eq!(report.obstructed(), 2, "the two a-b screws are blocked");
+    assert_eq!(report.reachable(), 2, "the two b-c screws are reachable");
+    for f in &report.fasteners {
+        match f.reach {
+            Reach::Obstructed { blocker } => {
+                assert_eq!(blocker, 2, "the top plate (member #2) is the blocker");
+                assert_ne!(blocker, f.joined.0);
+                assert_ne!(blocker, f.joined.1);
+            }
+            Reach::Reachable => {
+                assert_eq!(f.status, Status::Pass, "a reachable fastener passes: {}", f.detail);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M4-CHECKS — collision-free INSERTION ORDER against the REAL OCCT kernel
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bolted_assembly_has_a_collision_free_insertion_order_against_built_geometry() {
+    // The two plates stack flush along +Z; plate `b` slides straight down onto the
+    // ground plate `a` without crossing it (every insertion sample is clear against
+    // real OCCT geometry). A full order exists: ground first, then plate `b`.
+    let design = design_of(BOLTED_ASSEMBLY);
+    let graph = build_graph(&design);
+    let solved = solve(&design, &graph);
+    let mut backend = OcctBackend::new();
+    let report = solve_order(&design, &graph, &solved, &mut backend);
+    assert_eq!(
+        report.outcome,
+        OrderOutcome::Ordered,
+        "a flush stack has a collision-free order: {}",
+        report.detail
+    );
+    assert_eq!(report.order, vec![0, 1], "ground first, then the stacked plate");
+    assert!(report.blocked.is_empty());
+}
+
+#[test]
+fn a_clear_three_plate_stack_orders_every_plate_against_built_geometry() {
+    // The three-plate stack of `blocked_screw.datum` is geometrically sound (each
+    // plate seats flush above the previous): inserting them ground-up, each straight
+    // down +Z onto the one below without crossing it, is collision-free against real
+    // OCCT geometry. (The stack is UNFASTENABLE — see the accessibility test — but it
+    // is INSERTABLE: the two checks are independent.)
+    let design = design_of(BLOCKED_SCREW);
+    let graph = build_graph(&design);
+    let solved = solve(&design, &graph);
+    let mut backend = OcctBackend::new();
+    let report = solve_order(&design, &graph, &solved, &mut backend);
+    assert_eq!(
+        report.outcome,
+        OrderOutcome::Ordered,
+        "the stack inserts cleanly bottom-up: {}",
+        report.detail
+    );
+    assert_eq!(report.order, vec![0, 1, 2], "ground, then middle, then top");
+    assert!(report.blocked.is_empty());
+}
+
+#[test]
+fn colliding_gears_have_no_collision_free_insertion_order_against_built_geometry() {
+    // The oversized gear blanks interpenetrate at the derived mesh center distance
+    // (a real static collision). The greedy insertion search cannot slide the second
+    // gear into a position it already overlaps the first in => NO collision-free
+    // order exists, naming the blocked part — confirmed against real OCCT geometry.
+    let design = design_of(COLLIDING_GEARS);
+    let graph = build_graph(&design);
+    let solved = solve(&design, &graph);
+    let mut backend = OcctBackend::new();
+    let report = solve_order(&design, &graph, &solved, &mut backend);
+    assert_eq!(
+        report.outcome,
+        OrderOutcome::Blocked,
+        "interpenetrating gears cannot be inserted in any order: {}",
+        report.detail
+    );
+    assert!(report.has_no_order());
+    assert_eq!(report.order, vec![0], "only the ground gear is placeable");
+    assert_eq!(report.blocked, vec![1], "the overlapping second gear is blocked");
 }

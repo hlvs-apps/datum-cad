@@ -107,3 +107,17 @@ Built via a workflow (scaffold → 3 implement layers → verify → 4-lens adve
 - MEDIUM (fixed): face-mate now offsets by from-part height (faces flush, not coincident); coaxial seat overlap excluded from false collision while a real gear overlap still FAILs. LOW: stale `+X` docs synced.
 
 **243 tests (datum-core 186); build/test/clippy -D warnings clean; datum-core builds with no OCCT.** Positioning is connector-derived and re-derives on parameter change (the "assembly that can't break" thesis). Known scope limit (documented): closed-form placements are exact for single-pair / origin-authored parts; 3+ gear trains and general coaxial seat depth need IR-carried angles/datums (rejected-not-faked for now).
+
+---
+
+## M4-checks — human assemblability (tool accessibility + insertion order) ✅
+
+**Status:** DONE, green, committed. Built by a **free-text workflow** (no schema anywhere → the reviewer-flake/abort failure mode that killed the M4 workflow is gone; all 3 free-text reviewers returned). Black-box verified + committed.
+
+**What it adds (the user's "verify human assemblability" requirement):**
+- `crates/datum-core/src/accessibility.rs` (kernel-agnostic): for each fastener, build a conservative tool-clearance cylinder (≥ screw head diameter) swept along the fastener axis outward, and measure `common_volume` vs every other part in its SOLVED position. Positive ⇒ **OBSTRUCTED** (names the blocking part); else **REACHABLE**. Pass/Fail/Indeterminate (stub ⇒ Indeterminate, no false pass).
+- `crates/datum-core/src/insertion.rs`: greedy **collision-free insertion-order** check — sample each part's envelope along its insertion axis from retracted to seated, check `common_volume` vs already-placed; place a clear one, repeat; report the order or the blocked parts. Deterministic. Engineering approximation (straight-axis, sampled), documented.
+- `datum assembly` now also prints per-fastener REACHABLE/OBSTRUCTED and the insertion order; exits nonzero on an obstruction or no-order (alongside loose/collision).
+- example `blocked_screw.datum`: a part blocks two screw heads ⇒ OBSTRUCTED (758 mm³ in the tool clearance) ⇒ exit 1, while the other two screws are REACHABLE and an insertion order still exists.
+
+**Verified:** `bolted_assembly` ⇒ 2 reachable + order exists, exit 0; `blocked_screw` ⇒ 2 obstructed, exit 1 (the dangerous "false-reachable" direction does NOT occur). **279 tests; build/test/clippy -D warnings clean; datum-core builds with no OCCT.** M0–M4 unbroken.

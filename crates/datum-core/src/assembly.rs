@@ -130,6 +130,28 @@ impl Transform {
         self.trans.iter().all(|v| v.is_finite())
             && self.rot.iter().flatten().all(|v| v.is_finite())
     }
+
+    /// Whether this transform's rotation is (within a tight tolerance) the
+    /// identity — i.e. the placement is a PURE TRANSLATION. The connector solver
+    /// only ever emits pure-translation placements in the current surface, and
+    /// the downstream geometry lowering rejects a non-identity rotation outright
+    /// (the backend has no `rotate`). The M4 ACCESSIBILITY and INSERTION-ORDER
+    /// checks reason about a single straight `+Z` axis, which is only sound for a
+    /// pure translation; they use this to degrade to `Indeterminate` (never a
+    /// silent pass) if a future solver ever emits a rotated placement. Tolerance,
+    /// never exact float `==`.
+    pub fn rotation_is_identity(&self) -> bool {
+        const EPS: f64 = 1e-9;
+        for (r, row) in self.rot.iter().enumerate() {
+            for (c, &v) in row.iter().enumerate() {
+                let expected = if r == c { 1.0 } else { 0.0 };
+                if (v - expected).abs() > EPS {
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
 
 /// A synthesized sub-part of the top-level assembly: one member of the deliverable

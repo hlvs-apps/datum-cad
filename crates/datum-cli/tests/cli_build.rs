@@ -245,3 +245,71 @@ fn assembly_gear_pair_is_constrained_with_intentional_spin() {
     assert!(stdout.contains("no loose parts"), "got:\n{stdout}");
     assert!(stdout.contains("gear-mesh"), "the mate kind is named, got:\n{stdout}");
 }
+
+// ---- M4-CHECKS: fastener ACCESSIBILITY + INSERTION ORDER through the CLI ----
+
+#[test]
+fn assembly_bolted_example_reports_reachable_fasteners_and_an_order_exits_zero() {
+    // The accessible+orderable case: the two bolted fasteners are REACHABLE (nothing
+    // sits above their heads) and a collision-free insertion order exists (the plate
+    // slides straight down onto the ground), so the assembly passes (exit 0).
+    let (ok, stdout) = run(&["assembly", &example("bolted_assembly.datum")]);
+    assert!(ok, "an accessible, orderable assembly must exit 0, got:\n{stdout}");
+    assert!(
+        stdout.contains("REACHABLE: fastener"),
+        "each fastener must be reported REACHABLE, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("fastener(s) reachable"),
+        "the accessibility summary must appear, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("ORDERED:") && stdout.contains("insertion order:"),
+        "a collision-free insertion order must be reported, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("part #0 (ground) -> part #1"),
+        "the found insertion order must be printed, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn assembly_blocked_screw_example_reports_obstruction_and_exits_nonzero() {
+    // The accessibility-fail case: the top plate covers the inner (a-b) screw heads,
+    // so a tool cannot reach them along the screw axis. The fasteners are reported
+    // OBSTRUCTED (naming the blocking part) and the command exits nonzero — even
+    // though there are NO loose parts and NO collisions (the obstruction alone fails
+    // the build).
+    let (ok, stdout) = run(&["assembly", &example("blocked_screw.datum")]);
+    assert!(!ok, "an obstructed fastener must exit nonzero, got:\n{stdout}");
+    assert!(
+        stdout.contains("no loose parts"),
+        "the blocked-screw assembly is fully constrained, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("OBSTRUCTED: fastener"),
+        "the obstructed fastener must be reported, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("blocked by part #2"),
+        "the obstruction must name the blocking part, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("fastener(s) reachable") && stdout.contains("obstructed"),
+        "the accessibility summary must appear, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn assembly_colliding_example_also_reports_no_insertion_order() {
+    // The interpenetrating gears not only collide (already asserted above) but also
+    // have NO collision-free insertion order: the second gear cannot be slid into a
+    // position it already overlaps the first. The CLI reports both; the collision
+    // alone already makes it exit nonzero.
+    let (ok, stdout) = run(&["assembly", &example("colliding_gears.datum")]);
+    assert!(!ok, "a colliding assembly must exit nonzero, got:\n{stdout}");
+    assert!(
+        stdout.contains("NO-ORDER:"),
+        "an interpenetrating assembly has no insertion order, got:\n{stdout}"
+    );
+}

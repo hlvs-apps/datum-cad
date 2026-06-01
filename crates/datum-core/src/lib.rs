@@ -79,6 +79,21 @@ pub mod discharge;
 // positions, so it too builds and tests with no OCCT (the stub yields Indeterminate).
 pub mod assembly;
 pub mod assembly_collision;
+// `accessibility` is the M4-CHECKS fastener/tool ACCESSIBILITY check: for each
+// bolted fastener it sweeps a conservative tool-clearance cylinder along the
+// fastener axis and measures `common_volume` against every other part in its solved
+// position (REACHABLE / OBSTRUCTED). Like `assembly_collision`, it is generic over
+// the `geom::GeometryBackend` trait, so it builds and tests with no OCCT (the stub
+// yields Indeterminate — never a silent pass).
+pub mod accessibility;
+// `insertion` is the M4-CHECKS collision-free INSERTION ORDER check: it greedily
+// searches for an order in which the sub-parts can be added one by one, each slid
+// into its seated position along its insertion axis (`+Z`) without colliding with the
+// already-placed parts (sampling the part's envelope along the approach and measuring
+// `common_volume` at each sample). Like `assembly_collision` / `accessibility` it is
+// generic over the `geom::GeometryBackend` trait, so it builds and tests with no OCCT
+// (the stub yields Indeterminate — never a silent "assemblable").
+pub mod insertion;
 
 // Orchestration.
 pub mod pipeline;

@@ -98,13 +98,18 @@ enum Command {
         target: Option<String>,
     },
 
-    /// Solve the assembly and report its instructions + loose/collision verdicts.
+    /// Solve the assembly and report its instructions, loose/collision verdicts,
+    /// fastener ACCESSIBILITY, and collision-free INSERTION ORDER.
     ///
     /// Compiles the source (same checks as `check`), then derives every sub-part's
     /// position from the connector graph (propagated from the ground part), runs the
-    /// no-loose-parts (DOF) check and the pairwise assembly-collision check (in the
-    /// solved positions), and prints a deterministic, ordered assembly instruction
-    /// sequence. Exits nonzero if any part is LOOSE or any pair COLLIDES.
+    /// no-loose-parts (DOF) check, the pairwise assembly-collision check, the
+    /// fastener/tool ACCESSIBILITY check (per bolted fastener: REACHABLE /
+    /// OBSTRUCTED-by-part), and the collision-free INSERTION-ORDER search (the
+    /// ordered part list, or the blocked parts), all in the solved positions, and
+    /// prints a deterministic, ordered assembly instruction sequence. Exits nonzero
+    /// if any part is LOOSE, any pair COLLIDES, any fastener is OBSTRUCTED, or no
+    /// insertion order exists.
     Assembly {
         /// The .datum source file to analyze.
         file: PathBuf,
@@ -297,10 +302,15 @@ fn run_verify(file: &PathBuf) -> ExitCode {
 
 /// Compile, derive the connector-based assembly, and report it (Milestone 4):
 /// print the deterministic assembly instructions, then the no-loose-parts (DOF)
-/// verdict and the pairwise assembly-collision verdict. Exits:
-///   - `1` if the program is rejected, OR any part is LOOSE, OR any pair COLLIDES;
-///   - `0` otherwise (an indeterminate collision is a soft fail — reported loudly,
-///     but does not on its own flip the exit code, mirroring `verify`).
+/// verdict, the pairwise assembly-collision verdict, the fastener/tool
+/// ACCESSIBILITY verdict (per bolted fastener: REACHABLE / OBSTRUCTED-by-part), and
+/// the collision-free INSERTION ORDER (the ordered part list, or the blocked
+/// parts). Exits:
+///   - `1` if the program is rejected, OR any part is LOOSE, OR any pair COLLIDES,
+///     OR any fastener is OBSTRUCTED, OR no insertion order exists;
+///   - `0` otherwise (an indeterminate collision / accessibility / order result is a
+///     soft fail — reported loudly, but does not on its own flip the exit code,
+///     mirroring `verify`).
 fn run_assembly(file: &PathBuf) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
 
@@ -410,23 +420,110 @@ fn run_assembly(file: &PathBuf) -> ExitCode {
         collision.indeterminate()
     );
 
-    // Exit nonzero on a loose part OR a confident collision.
+    // (BUILD 1) Fastener / tool ACCESSIBILITY in the solved positions: per bolted
+    // fastener, can a tool reach the head along the fastener axis from outside
+    // without hitting another part? REACHABLE / OBSTRUCTED-by-part / indeterminate.
+    let access = accessibility_report(design, &graph, &solved);
+    if access.fasteners.is_empty() {
+        println!("accessibility: no bolted fasteners to check");
+    } else {
+        for f in &access.fasteners {
+            // Headline by the lattice STATUS (`tag()`), not by `reach.label()`:
+            // an Indeterminate fastener must read INDETERMINATE, never a
+            // self-contradictory "REACHABLE: … left indeterminate".
+            println!(
+                "{}: fastener at connector #{} — {}",
+                f.tag(),
+                f.connector,
+                f.detail
+            );
+        }
+        println!(
+            "accessibility: {} fastener(s) reachable, {} obstructed, {} indeterminate",
+            access.reachable(),
+            access.obstructed(),
+            access.indeterminate()
+        );
+    }
+
+    // (BUILD 2) Collision-free INSERTION ORDER: does an order exist to add the parts
+    // one by one, each slid into its seat along its insertion axis (+Z) without
+    // colliding with the already-placed parts? Report the found order, or the
+    // blocked parts.
+    let order = insertion_order(design, &graph, &solved);
+    println!("{}: {}", order.outcome.label(), order.detail);
+    if order.is_ordered() {
+        println!(
+            "insertion order: {}",
+            render_insertion_order(&order.order)
+        );
+    }
+
+    // Exit nonzero on a loose part, a confident collision, an OBSTRUCTED fastener,
+    // or no insertion order found. An indeterminate result of any check is a soft
+    // fail (reported loudly, but does not on its own flip the exit code).
     if loose.has_loose() {
         eprintln!("error: the assembly has loose (under-constrained) part(s)");
         ExitCode::FAILURE
     } else if collision.has_collision() {
         eprintln!("error: the assembly has colliding part(s)");
         ExitCode::FAILURE
+    } else if access.has_obstruction() {
+        eprintln!("error: the assembly has OBSTRUCTED fastener(s) (a tool cannot reach the head)");
+        ExitCode::FAILURE
+    } else if order.has_no_order() {
+        eprintln!("error: the assembly has no collision-free insertion order");
+        ExitCode::FAILURE
     } else {
-        if collision.indeterminate() > 0 {
-            eprintln!(
-                "warning: {} collision pair(s) could not be confidently measured (indeterminate)",
-                collision.indeterminate()
-            );
+        let soft = collision.indeterminate() > 0
+            || access.indeterminate() > 0
+            || order.is_indeterminate();
+        if soft {
+            if collision.indeterminate() > 0 {
+                eprintln!(
+                    "warning: {} collision pair(s) could not be confidently measured (indeterminate)",
+                    collision.indeterminate()
+                );
+            }
+            if access.indeterminate() > 0 {
+                eprintln!(
+                    "warning: {} fastener(s) could not be confidently checked for accessibility \
+                     (indeterminate)",
+                    access.indeterminate()
+                );
+            }
+            if order.is_indeterminate() {
+                eprintln!(
+                    "warning: the insertion order could not be confidently decided (indeterminate)"
+                );
+            }
         }
-        println!("OK: assembly is fully constrained with no collisions");
+        println!(
+            "OK: assembly is fully constrained, with no collisions, all fasteners reachable, \
+             and a collision-free insertion order"
+        );
         ExitCode::SUCCESS
     }
+}
+
+/// Render an insertion order (member indices, in placement order) as a readable
+/// arrow chain, e.g. `part #0 (ground) -> part #1 -> part #2`.
+fn render_insertion_order(order: &[usize]) -> String {
+    if order.is_empty() {
+        return "(no members)".to_string();
+    }
+    order
+        .iter()
+        .enumerate()
+        .map(|(pos, &m)| {
+            if pos == 0 {
+                format!("part #{m} (ground)")
+            } else {
+                format!("part #{m}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" -> ")
 }
 
 /// Run the pairwise assembly-collision check against the best available backend:
@@ -452,6 +549,63 @@ fn collision_report(
     use datum_core::geom::StubBackend;
     let mut backend = StubBackend::new();
     datum_core::assembly_collision::check_collisions(design, graph, &mut backend)
+}
+
+/// Run the fastener/tool ACCESSIBILITY check against the best available backend:
+/// the real OCCT kernel under the `occt` feature, else the dependency-free stub
+/// (every scanned fastener indeterminate — never a silent pass).
+#[cfg(feature = "occt")]
+fn accessibility_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+) -> datum_core::accessibility::AccessibilityReport {
+    use datum_occt::OcctBackend;
+    let mut backend = OcctBackend::new();
+    datum_core::accessibility::check_accessibility(design, graph, solved, &mut backend)
+}
+
+/// Without OCCT there is no kernel to measure the tool-clearance overlap, so a
+/// fastener with another part to scan is indeterminate (a soft fail), never a
+/// silent REACHABLE. A fastener with nothing else to scan is genuinely reachable.
+#[cfg(not(feature = "occt"))]
+fn accessibility_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+) -> datum_core::accessibility::AccessibilityReport {
+    use datum_core::geom::StubBackend;
+    let mut backend = StubBackend::new();
+    datum_core::accessibility::check_accessibility(design, graph, solved, &mut backend)
+}
+
+/// Search for a collision-free INSERTION ORDER against the best available backend:
+/// the real OCCT kernel under the `occt` feature, else the dependency-free stub
+/// (the order indeterminate once a second part must be cleared — never a silent
+/// "assemblable").
+#[cfg(feature = "occt")]
+fn insertion_order(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+) -> datum_core::insertion::InsertionOrder {
+    use datum_occt::OcctBackend;
+    let mut backend = OcctBackend::new();
+    datum_core::insertion::solve_order(design, graph, solved, &mut backend)
+}
+
+/// Without OCCT there is no kernel to clear the insertion samples, so an order
+/// involving a second part is indeterminate (a soft fail), never a silent
+/// "assemblable". A single-part design is trivially ordered.
+#[cfg(not(feature = "occt"))]
+fn insertion_order(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+) -> datum_core::insertion::InsertionOrder {
+    use datum_core::geom::StubBackend;
+    let mut backend = StubBackend::new();
+    datum_core::insertion::solve_order(design, graph, solved, &mut backend)
 }
 
 /// Lower `design` and write it to `output`, choosing the format by extension.
