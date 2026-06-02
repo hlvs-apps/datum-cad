@@ -230,6 +230,42 @@ fn compile_input(file: &Path) -> CompileResult {
     compile_path(file)
 }
 
+/// Render the success headline listing EVERY emitted deliverable with its name and
+/// EFFECTIVE fabrication process (the part's `process` if set, else `main`'s default
+/// — exactly what [`datum_core::eval::EmittedDeliverable::process`] resolves to).
+/// This makes the M6 per-part `process` feature observable: a build with two emits
+/// of different processes prints both, not just the first.
+///
+/// - one deliverable:   `OK: <name> [<process>] compiled`
+/// - many deliverables: `OK: compiled N deliverables: a [p1], b [p2]`
+/// - none (a process default but no emit cannot reach here — the entry check rejects
+///   it — so we keep a defensive fallback to the filename).
+fn describe_deliverables(result: &CompileResult, filename: &str) -> String {
+    let proc_of = |p: &Option<String>| p.as_deref().unwrap_or("(default)").to_string();
+    match result.emits.as_slice() {
+        [] => format!("OK: {} compiled", filename),
+        [one] => format!("OK: {} [{}] compiled", one.name, proc_of(&one.process)),
+        many => {
+            let list = many
+                .iter()
+                .map(|e| format!("{} [{}]", e.name, proc_of(&e.process)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("OK: compiled {} deliverables: {}", many.len(), list)
+        }
+    }
+}
+
+/// The trailing `; default process <p>` note, when `fn main` set a build default
+/// process. Empty when none was set (every emit then carries its own resolved
+/// process already shown by [`describe_deliverables`]).
+fn describe_default_process(result: &CompileResult) -> String {
+    match &result.default_process {
+        Some(p) => format!("; default process {p}"),
+        None => String::new(),
+    }
+}
+
 /// Compile a source file through the full M0 pipeline and report the outcome.
 ///
 /// On success: print `OK: <part> compiled; N obligation(s) deferred to
@@ -248,12 +284,17 @@ fn run_compile(file: &Path) -> ExitCode {
         if !result.diagnostics.is_empty() {
             eprint!("{}", render_all(&result.diagnostics, &filename, &source));
         }
-        let part = result.part_name().unwrap_or(&filename);
+        // Report EVERY emitted deliverable with its name and EFFECTIVE process (the
+        // per-part `process` if set, else `main`'s default), so the M6 per-part
+        // process is observable, not just the first emit.
         let n = result.deferred_obligations;
         let plural = if n == 1 { "" } else { "s" };
         println!(
-            "OK: {} compiled; {} obligation{} deferred to post-build",
-            part, n, plural
+            "{}; {} obligation{} deferred to post-build{}",
+            describe_deliverables(&result, &filename),
+            n,
+            plural,
+            describe_default_process(&result),
         );
         ExitCode::SUCCESS
     } else {
@@ -314,6 +355,14 @@ fn run_build(
         return ExitCode::from(2);
     };
 
+    // Surface every deliverable + its effective process (the M6 per-part process)
+    // alongside the export.
+    println!(
+        "{}{}",
+        describe_deliverables(&result, &filename),
+        describe_default_process(&result)
+    );
+
     match export(design, output, deflection) {
         Ok(message) => {
             println!("{message}");
@@ -362,6 +411,13 @@ fn run_verify(file: &Path) -> ExitCode {
     if !result.diagnostics.is_empty() {
         eprint!("{}", render_all(&result.diagnostics, &filename, &source));
     }
+    // Surface every deliverable + its effective process before discharging, so the
+    // M6 per-part process is visible in `verify` too.
+    println!(
+        "{}{}",
+        describe_deliverables(&result, &filename),
+        describe_default_process(&result)
+    );
 
     let Some(design) = result.design.as_ref() else {
         eprintln!("error: internal: compile succeeded but produced no IR to verify");
@@ -402,6 +458,13 @@ fn run_assembly(file: &Path) -> ExitCode {
     if !result.diagnostics.is_empty() {
         eprint!("{}", render_all(&result.diagnostics, &filename, &source));
     }
+
+    // Surface every deliverable + its effective process (the M6 per-part process).
+    println!(
+        "{}{}",
+        describe_deliverables(&result, &filename),
+        describe_default_process(&result)
+    );
 
     let Some(design) = result.design.as_ref() else {
         eprintln!("error: internal: compile succeeded but produced no IR to assemble");

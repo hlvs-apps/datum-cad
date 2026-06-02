@@ -136,14 +136,21 @@ fn check_cap_screw_example_exits_zero() {
     // A standalone norm part compiles (no made geometry, no obligations).
     let (ok, stdout) = run(&["check", &example("cap_screw.datum")]);
     assert!(ok, "the cap_screw example must check OK, got:\n{stdout}");
-    assert!(stdout.contains("OK: purchased_bolt compiled"), "got:\n{stdout}");
+    // A purchased part is emitted with the synthetic `purchased` process.
+    assert!(
+        stdout.contains("OK: purchased_bolt [purchased] compiled"),
+        "got:\n{stdout}"
+    );
 }
 
 #[test]
 fn check_ball_bearing_example_exits_zero() {
     let (ok, stdout) = run(&["check", &example("ball_bearing.datum")]);
     assert!(ok, "the ball_bearing example must check OK, got:\n{stdout}");
-    assert!(stdout.contains("OK: bearing compiled"), "got:\n{stdout}");
+    assert!(
+        stdout.contains("OK: bearing [purchased] compiled"),
+        "got:\n{stdout}"
+    );
 }
 
 #[test]
@@ -183,6 +190,55 @@ fn build_with_no_check_obligations_skips_discharge_and_exits_zero() {
         "skipping discharge must not fail the build"
     );
     let _ = std::fs::remove_file(&out);
+}
+
+// ---- Milestone 6: per-part process + multiple emits surfaced by the CLI ----
+
+#[test]
+fn check_reports_every_emit_with_its_effective_process() {
+    // A `main` with TWO emits whose parts carry DIFFERENT processes: the default is
+    // `fdm`, but `cover.process = cnc_mill;` overrides one part. `datum check` must
+    // report BOTH deliverables with their correct EFFECTIVE process (the per-part
+    // override where set, else the default), not just the first emit.
+    let src = r#"
+        fn gearbox() -> Solid {
+            let axis: Axis = datum_z();
+            return cylinder(40.0mm, 20.0mm, axis);
+        }
+        fn cover() -> Solid {
+            let axis: Axis = datum_z();
+            return cylinder(40.0mm, 4.0mm, axis);
+        }
+        fn main() {
+            process fdm;
+            let body = cover();
+            body.process = cnc_mill;
+            emit gearbox();
+            emit body;
+        }
+    "#;
+    let path = std::env::temp_dir().join("datum_cli_two_emits.datum");
+    std::fs::write(&path, src).expect("write fixture");
+    let (ok, stdout) = run(&["check", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+    assert!(ok, "a two-emit program must check OK, got:\n{stdout}");
+    assert!(
+        stdout.contains("compiled 2 deliverables"),
+        "both deliverables must be reported, got:\n{stdout}"
+    );
+    // gearbox keeps the default process; the `body` (emitted as `body`) is CNC.
+    assert!(
+        stdout.contains("gearbox [fdm]"),
+        "gearbox must report the default process fdm, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("body [cnc_mill]"),
+        "the overridden part must report cnc_mill, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("default process fdm"),
+        "the build default process must be reported, got:\n{stdout}"
+    );
 }
 
 // ---- Milestone 4: the `datum assembly` subcommand ------------------------

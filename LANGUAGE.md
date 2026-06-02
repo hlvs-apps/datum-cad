@@ -46,18 +46,22 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0m
 - **Arguments may have default values** (replacing v1 `param` defaults); omitted at the call site.
 - **Calls accept positional and/or named arguments**: `gear(module: 2.0mm, teeth: 17)` or
   `gear(2.0mm, 17)`. Named args may be reordered; defaults fill omitted args.
-- Return types: `Solid`, `Part`, a tuple `(Solid, Solid)`, a `Map<K, V>` of solids/parts, or a
-  scalar (`Length`, `Count`, `Real`, ...). A `Solid` **auto-casts to `Part`** when a `Part` is
-  expected (e.g. `-> Part { return some_solid; }`).
+- Return types (implemented): `Solid`, `Part`, `StandardPart`, or a scalar (`Length`, `Count`,
+  `Angle`, `Real`, ...). A `Solid` **auto-casts to `Part`** when a `Part` is expected (e.g.
+  `-> Part { return some_solid; }`). The grammar parses only `type := ident`, so a return type is
+  always a single named type.
+- **PLANNED / not yet implemented** (a future milestone): a tuple return `(Solid, Solid)`, a
+  `Map<K, V>` of solids/parts, and a function returning a *list* of parts. The grammar does not yet
+  parse tuple or generic (`Map<…>`) types, so these forms are not available today.
 
 ## Parts and the per-part process
 
 - `Solid` is one atomic b-rep. `Part` is a single `Solid` or a hierarchy of sub-parts joined by
   connectors (the M4 model).
 - Every `Part` has a **`process` field**, `null` by default → resolves to `main`'s default.
-- Override per part by assigning the field: `part.process = cnc_mill;`. Because a fn may return
-  a list of parts, and a part may contain sub-parts with different processes, the process lives
-  on each `Part` value, not on the function.
+- Override per part by assigning the field: `part.process = cnc_mill;`. Because a part may
+  contain sub-parts with different processes (and, in a PLANNED extension, a function may return
+  several parts), the process lives on each `Part` value, not on the function.
 - Built-in process idents: `fdm`, `sla`, `cnc_mill`, `turning`, `casting` (their parameters —
   min wall, draft, tool radius — live in the Rust process table, replacing v1's `target ... {}`).
 

@@ -627,20 +627,22 @@ fn standard_part_dimension_field_reads_a_norm_dimension() {
     // bolted_plate example uses `screw.nominal` to drive its hole; assert the read
     // resolves to the M8 nominal (8mm) and an unknown name is a localized error.
     let ok = r#"
-        fn main() { let _d = f(); }
-        fn f() -> Length {
+        fn main() { emit f(); }
+        fn f() -> StandardPart {
             let s = cap_screw(M8, 20);
-            return s.head_diameter;
+            let _d: Length = s.head_diameter;
+            return s;
         }
     "#;
     let r = compile(ok);
     assert!(r.accepted(), "reading a known dimension compiles: {:?}", error_messages(&r));
 
     let bad = r#"
-        fn main() { let _d = f(); }
-        fn f() -> Length {
+        fn main() { emit f(); }
+        fn f() -> StandardPart {
             let s = cap_screw(M8, 20);
-            return s.no_such_dimension;
+            let _d: Length = s.no_such_dimension;
+            return s;
         }
     "#;
     let r = compile(bad);

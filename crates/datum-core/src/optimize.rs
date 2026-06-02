@@ -398,6 +398,39 @@ where
     }
 }
 
+/// If `config.variable` does NOT name an overridable argument of `main`'s emitted
+/// call, return a clear CONFIG-error reason; otherwise `None`.
+///
+/// We probe ONCE with the variable overridden (at `lo`) and inspect the compile
+/// diagnostics: the evaluator reports an override that matches no `main` argument
+/// with code `E0360` ("does not name any argument"). That is a distinct signal from
+/// a genuine static rejection (a `require` that fails for this value) — a value-
+/// dependent rejection still binds the argument, so it never carries `E0360`. This
+/// keeps a typo'd `--var` reported as an invalid config, not as "no feasible value".
+fn unknown_variable_reason(config: &OptimizeConfig) -> Option<String> {
+    /// The eval diagnostic code for "override does not name any argument".
+    const UNMATCHED_OVERRIDE: &str = "E0360";
+    let mut overrides: BTreeMap<String, Quantity> = BTreeMap::new();
+    overrides.insert(
+        config.variable.clone(),
+        Quantity::new(config.lo, config.dimension),
+    );
+    let result = config.input.compile_with_overrides(&overrides);
+    let names_no_arg = result
+        .diagnostics
+        .iter()
+        .any(|d| d.code.as_deref() == Some(UNMATCHED_OVERRIDE));
+    if names_no_arg {
+        Some(format!(
+            "--var `{}` names no argument of `main`'s emitted call (check the spelling, and \
+             that `main` passes `{}` to the builder it emits)",
+            config.variable, config.variable
+        ))
+    } else {
+        None
+    }
+}
+
 /// Measure the OBJECTIVE at a feasible param `value`: the param value itself, or
 /// the design mass (`volume * density`). Returns `None` when the objective is a
 /// mass the backend cannot measure (the stub backend, or a build failure) — the
@@ -473,6 +506,16 @@ where
             crate::ir::format_value(config.lo),
             crate::ir::format_value(config.hi)
         )));
+    }
+
+    // -- (0b) Validate that `--var` names a real overridable argument ------
+    // A typo'd variable (one that names NO argument of `main`'s emitted call) is a
+    // CONFIG error, distinct from "no feasible value in range". Without this, a typo
+    // makes every probe a non-compiling override => every point INFEASIBLE => the
+    // misleading "every candidate FAILED an obligation". We probe once at `lo` and
+    // look for the eval's unmatched-override diagnostic (E0360).
+    if let Some(reason) = unknown_variable_reason(config) {
+        return OptimizeOutcome::NoFeasible(NoFeasibleReason::InvalidConfig(reason));
     }
 
     // -- (1) Coarse sample of the range -----------------------------------
@@ -1376,6 +1419,25 @@ mod tests {
         let outcome = optimize(&config, &mut make);
         let p = outcome.point().expect("a feasible optimum");
         assert!((p.value - 12.0).abs() < 1e-9, "largest feasible should be hi=12, got {}", p.value);
+    }
+
+    #[test]
+    fn a_typoed_var_is_an_invalid_config_not_no_feasible_in_range() {
+        // `--var outer_dd` (a typo for `outer_d`) names NO argument of `main`'s
+        // emitted call. The optimizer must report a CONFIG error naming the bad
+        // variable — NOT the misleading "every candidate FAILED an obligation".
+        let src = wall_fixture(1.0);
+        let config = OptimizeConfig::new(&src, "outer_dd", 4.0, 12.0, Objective::minimize_param());
+        let mut make = WallBackend::new;
+        match optimize(&config, &mut make) {
+            OptimizeOutcome::NoFeasible(NoFeasibleReason::InvalidConfig(msg)) => {
+                assert!(
+                    msg.contains("outer_dd") && msg.contains("names no argument"),
+                    "expected a typo'd-var config error, got: {msg}"
+                );
+            }
+            other => panic!("expected an InvalidConfig for a typo'd var, got {other:?}"),
+        }
     }
 
     #[test]

@@ -177,8 +177,11 @@ fn run_semantic_phases(
     // --- Phase: Eval ---
     // The ONLY phase that consumes the overrides: the eval phase binds them over
     // the params' source defaults, validating each (declared name, matching
-    // dimension, finite). An empty map is exactly the ordinary compile.
-    let eval = crate::eval::evaluate_with_overrides(&result.program, overrides);
+    // dimension, finite). An empty map is exactly the ordinary compile. This is an
+    // ENTRY compilation (the CLI / pipeline always build a deliverable), so a
+    // missing `fn main` — or a `main` that emits nothing — is a HARD ERROR here, not
+    // a silent "OK; 0 obligations".
+    let eval = crate::eval::evaluate_entry_with_overrides(&result.program, overrides);
     result.diagnostics.extend(eval.diagnostics);
     result.emits = eval.emits;
     result.default_process = eval.default_process;

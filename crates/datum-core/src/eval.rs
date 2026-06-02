@@ -104,6 +104,29 @@ pub fn evaluate_with_overrides(
     evaluate_with(program, DEFAULT_FUEL, overrides)
 }
 
+/// Evaluate a program as the COMPILATION ENTRY (LANGUAGE v2): a program with no
+/// `fn main`, or a `fn main` that emits nothing, is a HARD ERROR here. Used by the
+/// pipeline's entry compiles ([`crate::pipeline::compile`] / `compile_path`), which
+/// always build a real deliverable. (Imported library modules legitimately have no
+/// `main`, but by the time the loader flattens the graph the program seen here is
+/// the ENTRY's program, so requiring `main` is correct.) The plain [`evaluate`] /
+/// [`evaluate_with_overrides`] forms stay ENTRY-OPTIONAL for library/unit-test use.
+pub fn evaluate_entry_with_overrides(
+    program: &Program,
+    overrides: &BTreeMap<String, Quantity>,
+) -> EvalResult {
+    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+    ev.overrides = overrides.clone();
+    ev.require_entry_main = true;
+    ev.run();
+    EvalResult {
+        design: ev.design,
+        diagnostics: ev.diagnostics,
+        emits: ev.emits,
+        default_process: ev.default_process,
+    }
+}
+
 /// The shared evaluation driver: explicit fuel + an override map (possibly empty).
 ///
 /// ## Overrides (the optimizer's recompile hook, Milestone 5)
@@ -236,6 +259,10 @@ struct Evaluator<'a> {
     /// Whether we are currently evaluating inside `fn main` (so `process`/`emit`
     /// statements are only honored there).
     in_main: bool,
+    /// Whether this is an ENTRY compilation (LANGUAGE v2): a missing `fn main`, or a
+    /// `main` that emits nothing, is then a hard error. `false` for the library /
+    /// unit-test forms (which may omit `main`).
+    require_entry_main: bool,
     /// Set once a fatal evaluation error is hit.
     aborted: bool,
 }
@@ -272,6 +299,7 @@ impl<'a> Evaluator<'a> {
             depth: 0,
             expr_depth: 0,
             in_main: false,
+            require_entry_main: false,
             aborted: false,
         }
     }
@@ -279,10 +307,20 @@ impl<'a> Evaluator<'a> {
     /// The driver: find and evaluate `fn main` (the v2 entry point).
     fn run(&mut self) {
         let Some(main) = self.fns.get("main").copied() else {
-            // No entry point: a program with no `fn main` builds nothing. This is
-            // not itself an error here — single-fn library files used by tests may
-            // omit `main`; the CLI/pipeline decide whether a deliverable is
-            // required. We still report an UNMATCHED override (below).
+            // No entry point: a program with no `fn main` builds nothing. For an
+            // ENTRY compilation (the CLI / pipeline) this is a HARD ERROR — an entry
+            // must declare a deliverable. For the library / unit-test forms it is
+            // not an error (single-fn library files may omit `main`). We still report
+            // an UNMATCHED override (below).
+            if self.require_entry_main {
+                self.fatal(
+                    "entry module declares no `fn main`: a `.datum` entry (a file or a \
+                     module directory given to the CLI) must declare `fn main` and `emit` \
+                     at least one deliverable",
+                    Span::new(0, 0),
+                    "E0390",
+                );
+            }
             self.report_unmatched_overrides();
             return;
         };
@@ -292,6 +330,16 @@ impl<'a> Evaluator<'a> {
         self.in_main = false;
         if self.aborted {
             return;
+        }
+        // An ENTRY `fn main` that emits NOTHING builds no deliverable: a hard error
+        // for an entry compilation (never a silent "OK; 0 obligations").
+        if self.require_entry_main && self.emits.is_empty() {
+            self.fatal(
+                "`fn main` emits no deliverable: add at least one `emit <expr>;` so the \
+                 entry builds something",
+                main.body.span,
+                "E0391",
+            );
         }
         self.report_unmatched_overrides();
     }
@@ -2087,6 +2135,78 @@ mod tests {
             r.design.interfaces[c.rhs].signature,
             Signature::GearMesh { .. }
         ));
+    }
+
+    /// Parse `src` (asserting clean lex/parse) and evaluate it as a COMPILATION
+    /// ENTRY (a missing/empty `fn main` is then a hard error).
+    fn eval_entry(src: &str) -> EvalResult {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        evaluate_entry_with_overrides(&parsed.program, &BTreeMap::new())
+    }
+
+    #[test]
+    fn an_entry_with_no_main_is_rejected() {
+        // An ENTRY (file/module given to the CLI) MUST declare `fn main`. A library
+        // file with only a helper fn is fine as a LIBRARY (see the next test) but is
+        // not a valid entry.
+        let src = r#"
+            fn helper() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+        "#;
+        let r = eval_entry(src);
+        assert!(r.has_errors(), "an entry with no `fn main` must be rejected");
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("declares no `fn main`")),
+            "expected a missing-main error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn an_entry_whose_main_emits_nothing_is_rejected() {
+        // A `fn main` that builds no deliverable is a hard error for an entry — never
+        // a silent "OK; 0 obligations".
+        let src = r#"
+            fn helper() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn main() {
+                process fdm;
+                let _x = helper();
+            }
+        "#;
+        let r = eval_entry(src);
+        assert!(r.has_errors(), "a main with no emit must be rejected");
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("emits no deliverable")),
+            "expected an emits-nothing error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_library_module_with_no_main_is_fine() {
+        // The library / unit-test eval form (NOT an entry) tolerates a module with no
+        // `fn main`: an imported library legitimately has none.
+        let src = r#"
+            pub fn helper() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "a library module with no main is not an error: {:?}", r.diagnostics);
+        assert!(r.emits.is_empty(), "a library builds no deliverable");
     }
 
     #[test]

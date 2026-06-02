@@ -149,11 +149,11 @@ impl FnDecl {
 
 /// A single formal parameter `name: Type [= default]` in a function signature.
 ///
-/// v2 parameters may carry a DEFAULT value (replacing v1's `param` defaults):
-/// a parameter with `Some(default)` may be omitted at the call site. The static
-/// checker enforces that every parameter after the first defaulted one is itself
-/// defaulted is NOT required — named arguments make any ordering callable — but
-/// the lowering binds omitted args from their defaults.
+/// v2 parameters may carry a DEFAULT value (replacing v1's `param` defaults): a
+/// parameter with `Some(default)` may be omitted at the call site. There is NO
+/// "defaults must come last" rule — because calls accept NAMED arguments, any
+/// parameter ordering remains callable, so a defaulted parameter may precede a
+/// required one. The lowering binds each omitted argument from its default.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FnParam {
     pub name: Spanned<String>,

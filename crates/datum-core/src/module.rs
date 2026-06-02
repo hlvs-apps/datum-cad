@@ -128,6 +128,11 @@ struct Loader {
     /// A monotonic counter giving each imported module a unique mangling prefix
     /// even when two imports share a last path segment.
     next_prefix: usize,
+    /// Every resolved IMPORT EDGE `(from-module-index, to-canonical-key, span)`,
+    /// recorded as modules are discovered. Used AFTER discovery to detect a cyclic
+    /// import graph (a directed cycle) — the `seen` set only dedupes a diamond, it
+    /// does not distinguish a cycle, so the edges are tracked separately.
+    import_edges: Vec<(usize, PathBuf, Span)>,
 }
 
 impl Loader {
@@ -137,6 +142,7 @@ impl Loader {
             seen: BTreeSet::new(),
             diagnostics: Vec::new(),
             next_prefix: 0,
+            import_edges: Vec::new(),
         }
     }
 
@@ -163,9 +169,13 @@ impl Loader {
             for (import_path, span) in imports {
                 let dir = self.modules[midx].dir.clone();
                 let resolved = dir.join(&import_path);
-                // A module already discovered (a diamond import) is reused, not
-                // reloaded — that is correct sharing, not a cycle.
                 let canonical = canonicalize(&resolved);
+                // Record the directed import EDGE for cycle detection (a back-edge to
+                // an already-seen module must still be recorded — that IS the cycle).
+                self.import_edges.push((midx, canonical.clone(), span));
+                // A module already discovered (a diamond import OR a cycle's other
+                // leg) is reused, not reloaded — `seen` dedupes the WORK; whether it
+                // forms a cycle is decided after discovery from `import_edges`.
                 if self.seen.contains(&canonical) {
                     continue;
                 }
@@ -184,6 +194,95 @@ impl Loader {
                 }
             }
         }
+
+        // After discovery, REJECT a cyclic import graph (a localized error at the
+        // back-edge's `import`), never a silent dedupe.
+        self.detect_import_cycles();
+    }
+
+    /// Detect a CYCLIC import graph and report it as a localized error.
+    ///
+    /// The `seen` set only prevents reloading a module twice (it deduplicates a
+    /// diamond import); it does NOT distinguish a diamond from a cycle. So we build
+    /// the directed import graph from the recorded [`Loader::import_edges`] and run a
+    /// deterministic DFS three-color cycle search. On finding a back-edge (an edge
+    /// into a node currently on the DFS stack) we report `E0387` at that `import`'s
+    /// span — the user's mutual/self import is rejected, not silently permitted.
+    fn detect_import_cycles(&mut self) {
+        // Map each discovered module's canonical key to its index, so an edge's
+        // target key resolves to a node. An edge whose target never loaded (an I/O
+        // error) was already reported; it simply has no node here.
+        let key_to_idx: BTreeMap<PathBuf, usize> = self
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.key.clone(), i))
+            .collect();
+
+        // Adjacency: module index -> its imported module indices, each with the
+        // import span (for a localized back-edge error). Deterministic order: edges
+        // are recorded in discovery (sorted-file, source) order.
+        let n = self.modules.len();
+        let mut adj: Vec<Vec<(usize, Span)>> = vec![Vec::new(); n];
+        for (from, target_key, span) in &self.import_edges {
+            if let Some(&to) = key_to_idx.get(target_key) {
+                adj[*from].push((to, *span));
+            }
+        }
+
+        // Three-color DFS: 0 = unvisited, 1 = on the current stack (gray), 2 = done
+        // (black). A gray target is a back-edge — a cycle. We report the FIRST cycle
+        // found (deterministic) and stop; the program is already rejected.
+        let mut color = vec![0u8; n];
+        for start in 0..n {
+            if color[start] == 0 && self.dfs_find_cycle(start, &adj, &mut color) {
+                return;
+            }
+        }
+    }
+
+    /// Iterative DFS from `start` over the import adjacency, reporting the first
+    /// back-edge (a node revisited while still on the stack) as a localized cycle
+    /// error. Returns `true` once a cycle has been reported. Iterative (an explicit
+    /// stack) so a deep import chain never overflows the call stack.
+    fn dfs_find_cycle(
+        &mut self,
+        start: usize,
+        adj: &[Vec<(usize, Span)>],
+        color: &mut [u8],
+    ) -> bool {
+        // Each stack frame: the node, and the index of the next neighbour to visit.
+        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+        color[start] = 1; // gray (on the stack)
+        while let Some(&(node, next)) = stack.last() {
+            if next < adj[node].len() {
+                // Advance this frame's neighbour cursor, then visit the neighbour.
+                stack.last_mut().unwrap().1 += 1;
+                let (to, span) = adj[node][next];
+                match color[to] {
+                    1 => {
+                        // A back-edge into a node still on the stack: a cycle.
+                        self.error(
+                            "cyclic `import` graph: this import closes a module cycle (a module \
+                             cannot transitively import itself)",
+                            span,
+                            "E0387",
+                        );
+                        return true;
+                    }
+                    0 => {
+                        color[to] = 1;
+                        stack.push((to, 0));
+                    }
+                    _ => {} // black: already fully explored, no cycle through it.
+                }
+            } else {
+                // All neighbours visited: this node is done (black), pop it.
+                color[node] = 2;
+                stack.pop();
+            }
+        }
+        false
     }
 
     /// A fresh, unique mangling prefix for an imported module. We base it on the
@@ -365,7 +464,17 @@ impl Loader {
                 diagnostics: self.diagnostics,
             };
         }
-        let aliases = self.collect_aliases();
+        let aliases = self.collect_aliases(&bases);
+        if self.has_errors() {
+            // An ambiguous import alias (or a cyclic import recorded during
+            // discovery) is fatal: stop before rewriting, so the user sees the root
+            // cause and not a cascade of misresolved `alias::name` errors.
+            return LoadedModule {
+                program: Vec::new(),
+                source,
+                diagnostics: self.diagnostics,
+            };
+        }
 
         // Flatten: parse each file, rebase its spans, mangle its module's names,
         // rewrite its paths, and collect the items.
@@ -479,7 +588,17 @@ impl Loader {
     /// For each module, map each `import` alias to the imported module's index. An
     /// alias is the import path's last segment; the matching discovered module is
     /// the one whose directory the import resolves to.
-    fn collect_aliases(&mut self) -> Vec<BTreeMap<String, usize>> {
+    ///
+    /// Two imports with the SAME last segment but DIFFERENT targets (e.g.
+    /// `import "../a/util"` and `import "../b/util"`) would both key the alias
+    /// `util`; binding the second silently shadows the first, so `util::thing`
+    /// misresolves. We DETECT that here — an alias already bound to a DIFFERENT
+    /// module is an `E0388` "ambiguous import alias" error, localized to the second
+    /// `import` — rather than letting the later import silently win.
+    fn collect_aliases(
+        &mut self,
+        bases: &BTreeMap<(usize, usize), usize>,
+    ) -> Vec<BTreeMap<String, usize>> {
         // Map a canonical module key to its index for resolution.
         let key_to_idx: BTreeMap<PathBuf, usize> = self
             .modules
@@ -488,17 +607,62 @@ impl Loader {
             .map(|(i, m)| (m.key.clone(), i))
             .collect();
 
+        // Snapshot the per-module file lists so we can parse without holding a borrow
+        // of `self.modules` while pushing diagnostics.
+        let module_files: Vec<(PathBuf, Vec<(usize, String)>)> = self
+            .modules
+            .iter()
+            .map(|m| {
+                let files = m
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(fi, (_p, t))| (fi, t.clone()))
+                    .collect();
+                (m.dir.clone(), files)
+            })
+            .collect();
+
         let mut all = Vec::with_capacity(self.modules.len());
-        for m in &self.modules {
+        for (mi, (dir, files)) in module_files.iter().enumerate() {
             let mut aliases: BTreeMap<String, usize> = BTreeMap::new();
-            for (_path, text) in &m.files {
+            for (fi, text) in files {
                 let parsed = crate::parser::parse_source(text);
                 for item in &parsed.program {
                     if let Item::Import(d) = item {
-                        let resolved = m.dir.join(&d.path.node);
+                        let resolved = dir.join(&d.path.node);
                         let canonical = canonicalize(&resolved);
-                        if let Some(&idx) = key_to_idx.get(&canonical) {
-                            aliases.insert(d.module.clone(), idx);
+                        let Some(&idx) = key_to_idx.get(&canonical) else {
+                            continue;
+                        };
+                        match aliases.get(&d.module) {
+                            Some(&prev) if prev != idx => {
+                                // Same alias, different target module: ambiguous.
+                                let base = bases.get(&(mi, *fi)).copied().unwrap_or(0);
+                                let span = shift_span(d.span, base);
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        format!(
+                                            "ambiguous import alias `{}`: two imports resolve to \
+                                             this same alias but DIFFERENT modules; rename one \
+                                             import path's last segment so the `{}::` prefix is \
+                                             unambiguous",
+                                            d.module, d.module
+                                        ),
+                                        span,
+                                    )
+                                    .with_code("E0388"),
+                                );
+                                // Keep the FIRST binding (deterministic); the program
+                                // is already rejected.
+                            }
+                            Some(_) => {
+                                // Same alias, SAME target (a duplicate import of the
+                                // one module): harmless, keep the binding.
+                            }
+                            None => {
+                                aliases.insert(d.module.clone(), idx);
+                            }
                         }
                     }
                 }
@@ -869,5 +1033,203 @@ impl Rewriter<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A throwaway, self-cleaning directory tree under the OS temp dir for the
+    /// module-loader tests (no `tempfile` dependency). Removed on drop.
+    struct TempTree {
+        root: PathBuf,
+    }
+
+    impl TempTree {
+        /// Create a unique empty temp directory.
+        fn new() -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "datum_module_test_{}_{}",
+                std::process::id(),
+                n
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("create temp root");
+            TempTree { root }
+        }
+
+        /// Write `contents` to `rel` (a relative path like `a/main.datum`),
+        /// creating parent directories. Returns the absolute path written.
+        fn write(&self, rel: &str, contents: &str) -> PathBuf {
+            let path = self.root.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create parent dir");
+            }
+            std::fs::write(&path, contents).expect("write file");
+            path
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            self.root.join(rel)
+        }
+    }
+
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn error_codes(m: &LoadedModule) -> Vec<String> {
+        m.diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .filter_map(|d| d.code.clone())
+            .collect()
+    }
+
+    fn error_messages(m: &LoadedModule) -> Vec<String> {
+        m.diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
+    #[test]
+    fn mutual_import_is_a_localized_cycle_error() {
+        // a/ imports ../b, b/ imports ../a — a 2-cycle. The loader must REJECT it with
+        // a localized cycle error (E0387), never silently dedupe it.
+        let t = TempTree::new();
+        t.write(
+            "a/main.datum",
+            "import \"../b\";\nfn main() { emit b::widget(); }\n",
+        );
+        t.write("b/lib.datum", "import \"../a\";\npub fn widget() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n");
+
+        let loaded = load(&t.path("a"));
+        assert!(loaded.has_errors(), "a mutual import must be rejected");
+        assert!(
+            error_codes(&loaded).iter().any(|c| c == "E0387"),
+            "expected a cycle error E0387, got: {:?}",
+            error_messages(&loaded)
+        );
+        assert!(
+            error_messages(&loaded)
+                .iter()
+                .any(|m| m.contains("cyclic `import` graph")),
+            "expected a cyclic-import message, got: {:?}",
+            error_messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn a_self_import_is_a_cycle_error() {
+        // A module importing itself is the degenerate 1-cycle.
+        let t = TempTree::new();
+        t.write(
+            "m/main.datum",
+            "import \"../m\";\nfn main() { emit thing(); }\npub fn thing() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        let loaded = load(&t.path("m"));
+        assert!(loaded.has_errors(), "a self import must be rejected");
+        assert!(
+            error_codes(&loaded).iter().any(|c| c == "E0387"),
+            "expected a cycle error E0387, got: {:?}",
+            error_messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn an_acyclic_diamond_import_is_not_a_cycle() {
+        // entry imports a and b; both import shared. A DIAMOND (shared common
+        // dependency) is acyclic and must load cleanly — NOT flagged as a cycle.
+        let t = TempTree::new();
+        t.write(
+            "entry/main.datum",
+            "import \"../a\";\nimport \"../b\";\nfn main() { emit a::one(); }\n",
+        );
+        t.write(
+            "a/a.datum",
+            "import \"../shared\";\npub fn one() -> Solid { return shared::base(); }\n",
+        );
+        t.write(
+            "b/b.datum",
+            "import \"../shared\";\npub fn two() -> Solid { return shared::base(); }\n",
+        );
+        t.write(
+            "shared/s.datum",
+            "pub fn base() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        let loaded = load(&t.path("entry"));
+        assert!(
+            !loaded.has_errors(),
+            "an acyclic diamond must load cleanly, got: {:?}",
+            error_messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn ambiguous_import_alias_is_a_localized_error() {
+        // Two imports whose last segment is the SAME (`util`) but resolve to
+        // DIFFERENT modules: `a/util` and `b/util`. Both would key the alias `util`;
+        // the second must NOT silently shadow the first — it is an E0388 ambiguous
+        // alias error.
+        let t = TempTree::new();
+        t.write(
+            "entry/main.datum",
+            "import \"../a/util\";\nimport \"../b/util\";\nfn main() { emit util::thing(); }\n",
+        );
+        t.write(
+            "a/util/u.datum",
+            "pub fn thing() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        t.write(
+            "b/util/u.datum",
+            "pub fn other() -> Solid { let axis: Axis = datum_z(); return cylinder(8.0mm, 6.0mm, axis); }\n",
+        );
+        let loaded = load(&t.path("entry"));
+        assert!(loaded.has_errors(), "a colliding alias must be rejected");
+        assert!(
+            error_codes(&loaded).iter().any(|c| c == "E0388"),
+            "expected an ambiguous-alias error E0388, got: {:?}",
+            error_messages(&loaded)
+        );
+        assert!(
+            error_messages(&loaded)
+                .iter()
+                .any(|m| m.contains("ambiguous import alias `util`")),
+            "expected the ambiguous-alias message, got: {:?}",
+            error_messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn distinct_aliases_load_cleanly() {
+        // The same two modules under DISTINCT last segments load with no ambiguity —
+        // proving the collision check fires only on a genuine clash.
+        let t = TempTree::new();
+        t.write(
+            "entry/main.datum",
+            "import \"../a/util_a\";\nimport \"../b/util_b\";\nfn main() { emit util_a::thing(); }\n",
+        );
+        t.write(
+            "a/util_a/u.datum",
+            "pub fn thing() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        t.write(
+            "b/util_b/u.datum",
+            "pub fn other() -> Solid { let axis: Axis = datum_z(); return cylinder(8.0mm, 6.0mm, axis); }\n",
+        );
+        let loaded = load(&t.path("entry"));
+        assert!(
+            !loaded.has_errors(),
+            "distinct aliases must load cleanly, got: {:?}",
+            error_messages(&loaded)
+        );
     }
 }
