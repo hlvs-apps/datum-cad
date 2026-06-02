@@ -115,6 +115,61 @@ enum Command {
         file: PathBuf,
     },
 
+    /// Choose a design PARAM or a MATERIAL from declared constraints (Milestone 5).
+    ///
+    /// Two modes, selected by the flags:
+    ///
+    ///  - PARAM SEARCH (`--var <param> --range <lo>..<hi> --minimize|--maximize
+    ///    <param|mass>`): vary the named param over the range and find the OPTIMAL
+    ///    value that is FEASIBLE — i.e. the override compiles AND every obligation
+    ///    discharges to PASS. A deterministic coarse-sample + bisection on the
+    ///    feasible-interval boundary; an INDETERMINATE obligation is treated
+    ///    conservatively as infeasible (we never ship an uncertain-thin wall) but
+    ///    reported distinctly. Exits nonzero if no feasible value exists.
+    ///
+    ///  - MATERIAL SELECTION (`--material <mass-budget-grams>`): for the FIXED
+    ///    geometry, pick the tabulated material that meets the mass budget while
+    ///    minimizing relative cost. Exits nonzero if no material meets the budget.
+    ///
+    /// In-language `optimize` declarations are a v2 concern; the config lives here.
+    Optimize {
+        /// The .datum source file to optimize.
+        file: PathBuf,
+
+        /// PARAM SEARCH: the name of the top-level `param` to vary.
+        #[arg(long, value_name = "PARAM", requires = "range")]
+        var: Option<String>,
+
+        /// PARAM SEARCH: the inclusive range `<lo>..<hi>` (param canonical unit, mm
+        /// for a Length). E.g. `--range 4.0..12.0`.
+        #[arg(long, value_name = "LO..HI", requires = "var")]
+        range: Option<String>,
+
+        /// PARAM SEARCH: minimize the objective — `param` (the param value itself,
+        /// e.g. the thinnest wall) or `mass` (volume * density of `--material-name`).
+        #[arg(long, value_name = "param|mass", conflicts_with = "maximize")]
+        minimize: Option<String>,
+
+        /// PARAM SEARCH: maximize the objective — `param` or `mass`.
+        #[arg(long, value_name = "param|mass", conflicts_with = "minimize")]
+        maximize: Option<String>,
+
+        /// The material name for a `mass` objective or for material selection
+        /// (e.g. `PLA`, `ABS`, `Aluminium 6061`, `Steel (mild)`). Defaults to PLA.
+        #[arg(long, value_name = "NAME", default_value = "PLA")]
+        material_name: String,
+
+        /// MATERIAL SELECTION: a mass budget in GRAMS. Picks the cheapest tabulated
+        /// material whose mass (volume * density) at the fixed geometry is within
+        /// the budget. Mutually exclusive with the param-search flags.
+        #[arg(
+            long,
+            value_name = "GRAMS",
+            conflicts_with_all = ["var", "range", "minimize", "maximize"]
+        )]
+        material: Option<f64>,
+    },
+
     /// Print the token stream for a source file (front-end debugging).
     Lex {
         /// The .datum source file to tokenize.
@@ -135,6 +190,23 @@ fn main() -> ExitCode {
         } => run_build(&file, output.as_deref(), deflection, !no_check_obligations),
         Command::Verify { file, target: _ } => run_verify(&file),
         Command::Assembly { file } => run_assembly(&file),
+        Command::Optimize {
+            file,
+            var,
+            range,
+            minimize,
+            maximize,
+            material_name,
+            material,
+        } => run_optimize(
+            &file,
+            var.as_deref(),
+            range.as_deref(),
+            minimize.as_deref(),
+            maximize.as_deref(),
+            &material_name,
+            material,
+        ),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -504,6 +576,254 @@ fn run_assembly(file: &PathBuf) -> ExitCode {
         );
         ExitCode::SUCCESS
     }
+}
+
+/// Run the Milestone-5 OPTIMIZER: either a PARAM search (`--var/--range/--minimize|
+/// --maximize`) or a MATERIAL selection (`--material <budget>`). Reports the chosen
+/// value/material, the objective, and the feasibility; exits nonzero if no feasible
+/// solution exists.
+///
+/// The optimizer uses the param-override compile + the obligation-discharge engine
+/// as the feasibility oracle, building geometry with a FRESH backend per probe (the
+/// real OCCT kernel under the `occt` feature, else the dependency-free stub — which
+/// makes every feasibility INDETERMINATE / every mass UNAVAILABLE, never a fabricated
+/// answer).
+fn run_optimize(
+    file: &PathBuf,
+    var: Option<&str>,
+    range: Option<&str>,
+    minimize: Option<&str>,
+    maximize: Option<&str>,
+    material_name: &str,
+    material_budget: Option<f64>,
+) -> ExitCode {
+    let source = match read_source(file) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+
+    // MATERIAL SELECTION mode: `--material <budget grams>`.
+    if let Some(budget) = material_budget {
+        return run_material_selection(&source, budget);
+    }
+
+    // PARAM SEARCH mode: requires --var, --range, and a direction.
+    let (Some(var), Some(range)) = (var, range) else {
+        eprintln!(
+            "error: `optimize` needs either `--var <param> --range <lo>..<hi> \
+             --minimize|--maximize <param|mass>` (param search) or `--material <grams>` \
+             (material selection)"
+        );
+        return ExitCode::from(2);
+    };
+    let (lo, hi) = match parse_range(range) {
+        Ok(r) => r,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+
+    // Resolve the objective direction + kind.
+    let (direction, obj_text) = match (minimize, maximize) {
+        (Some(t), None) => (datum_core::optimize::Direction::Minimize, t),
+        (None, Some(t)) => (datum_core::optimize::Direction::Maximize, t),
+        _ => {
+            eprintln!(
+                "error: `optimize --var` needs exactly one of `--minimize <param|mass>` or \
+                 `--maximize <param|mass>`"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let objective = match obj_text {
+        "param" => datum_core::optimize::Objective {
+            direction,
+            kind: datum_core::optimize::ObjectiveKind::ParamValue,
+        },
+        "mass" => {
+            let Some(material) = datum_core::material::material_by_name(material_name) else {
+                eprintln!(
+                    "error: unknown material `{}` (try PLA, ABS, `Aluminium 6061`, `Steel (mild)`)",
+                    material_name
+                );
+                return ExitCode::from(2);
+            };
+            datum_core::optimize::Objective {
+                direction,
+                kind: datum_core::optimize::ObjectiveKind::Mass(*material),
+            }
+        }
+        other => {
+            eprintln!("error: the objective must be `param` or `mass`, found `{other}`");
+            return ExitCode::from(2);
+        }
+    };
+
+    let config = datum_core::optimize::OptimizeConfig::new(&source, var, lo, hi, objective);
+    let outcome = run_param_search(&config);
+    report_optimize_outcome(&config, &outcome)
+}
+
+/// Parse a `<lo>..<hi>` range string into `(lo, hi)`. A missing `..`, an
+/// unparseable bound, or a non-finite bound is a clean error message (never a
+/// panic).
+fn parse_range(s: &str) -> Result<(f64, f64), String> {
+    let (lo_s, hi_s) = s
+        .split_once("..")
+        .ok_or_else(|| format!("range `{s}` must be written `<lo>..<hi>` (e.g. 4.0..12.0)"))?;
+    let lo: f64 = lo_s
+        .trim()
+        .parse()
+        .map_err(|_| format!("range lower bound `{lo_s}` is not a number"))?;
+    let hi: f64 = hi_s
+        .trim()
+        .parse()
+        .map_err(|_| format!("range upper bound `{hi_s}` is not a number"))?;
+    if !lo.is_finite() || !hi.is_finite() {
+        return Err(format!("range bounds must be finite (got {lo}..{hi})"));
+    }
+    Ok((lo, hi))
+}
+
+/// Run the param search with the best available backend factory (a fresh OCCT
+/// backend per probe under the `occt` feature, else a fresh stub).
+#[cfg(feature = "occt")]
+fn run_param_search(
+    config: &datum_core::optimize::OptimizeConfig,
+) -> datum_core::optimize::OptimizeOutcome {
+    use datum_occt::OcctBackend;
+    datum_core::optimize::optimize(config, &mut OcctBackend::new)
+}
+
+/// Without OCCT every probe measures with the stub (feasibility INDETERMINATE,
+/// mass UNAVAILABLE), so the search reports no confident feasible value — never a
+/// fabricated answer.
+#[cfg(not(feature = "occt"))]
+fn run_param_search(
+    config: &datum_core::optimize::OptimizeConfig,
+) -> datum_core::optimize::OptimizeOutcome {
+    use datum_core::geom::StubBackend;
+    datum_core::optimize::optimize(config, &mut StubBackend::new)
+}
+
+/// Report a param-search outcome and choose the exit code: success with the optimum
+/// printed, or nonzero with the reason when no feasible value exists.
+fn report_optimize_outcome(
+    config: &datum_core::optimize::OptimizeConfig,
+    outcome: &datum_core::optimize::OptimizeOutcome,
+) -> ExitCode {
+    use datum_core::optimize::{ObjectiveKind, OptimizeOutcome};
+
+    let unit = match config.dimension {
+        datum_core::units::Dimension::Length => "mm",
+        datum_core::units::Dimension::Angle => "rad",
+        _ => "",
+    };
+    match outcome {
+        OptimizeOutcome::Found(p) => {
+            println!(
+                "OK: optimal {} = {}{} [{}] ({} {})",
+                config.variable,
+                fmt(p.value),
+                unit,
+                p.feasibility.tag(),
+                config.objective.direction.name(),
+                objective_label(&config.objective.kind),
+            );
+            match (&config.objective.kind, p.objective) {
+                (ObjectiveKind::ParamValue, Some(v)) => {
+                    println!("objective: param value = {}{}", fmt(v), unit);
+                }
+                (ObjectiveKind::Mass(m), Some(v)) => {
+                    println!("objective: mass = {} g ({})", fmt(v), m.name);
+                }
+                (_, None) => {
+                    println!("objective: (not measured)");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        OptimizeOutcome::NoFeasible(reason) => {
+            eprintln!("error: no feasible value for `{}` — {}", config.variable, reason.describe());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// A short label for an objective kind, for reports.
+fn objective_label(kind: &datum_core::optimize::ObjectiveKind) -> String {
+    match kind {
+        datum_core::optimize::ObjectiveKind::ParamValue => "param value".to_string(),
+        datum_core::optimize::ObjectiveKind::Mass(m) => format!("mass of {}", m.name),
+    }
+}
+
+/// Run MATERIAL SELECTION (minimize relative cost under a mass budget) for the fixed
+/// geometry, with the best available backend.
+fn run_material_selection(source: &str, budget_grams: f64) -> ExitCode {
+    use datum_core::optimize::{MaterialConstraint, MaterialObjective, MaterialOutcome};
+
+    let outcome = run_select_material(
+        source,
+        MaterialConstraint::MassBudgetGrams(budget_grams),
+        MaterialObjective::MinCost,
+    );
+    match outcome {
+        MaterialOutcome::Chosen(choice) => {
+            println!(
+                "OK: material = {} (density {} g/cm³; {})",
+                choice.material.name,
+                fmt(choice.material.density_g_cm3),
+                choice.material.source,
+            );
+            if let Some(mass) = choice.mass_grams {
+                println!(
+                    "mass = {} g (<= {} g budget)",
+                    fmt(mass),
+                    fmt(budget_grams)
+                );
+            }
+            if let Some(cost) = choice.relative_cost {
+                println!("relative cost = {} (minimized)", fmt(cost));
+            }
+            ExitCode::SUCCESS
+        }
+        MaterialOutcome::None(reason) => {
+            eprintln!("error: no material selected — {}", reason.describe());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Material selection with the best available backend (OCCT measures the design's
+/// volume; the stub cannot, so the result is VOLUME UNAVAILABLE — never a fabricated
+/// choice).
+#[cfg(feature = "occt")]
+fn run_select_material(
+    source: &str,
+    constraint: datum_core::optimize::MaterialConstraint,
+    objective: datum_core::optimize::MaterialObjective,
+) -> datum_core::optimize::MaterialOutcome {
+    use datum_occt::OcctBackend;
+    let mut backend = OcctBackend::new();
+    datum_core::optimize::select_material(source, constraint, objective, &mut backend)
+}
+
+#[cfg(not(feature = "occt"))]
+fn run_select_material(
+    source: &str,
+    constraint: datum_core::optimize::MaterialConstraint,
+    objective: datum_core::optimize::MaterialObjective,
+) -> datum_core::optimize::MaterialOutcome {
+    use datum_core::geom::StubBackend;
+    let mut backend = StubBackend::new();
+    datum_core::optimize::select_material(source, constraint, objective, &mut backend)
+}
+
+/// Render an f64 without a trailing `.0` when integral, for the optimizer reports.
+fn fmt(v: f64) -> String {
+    datum_core::ir::format_value(v)
 }
 
 /// Render an insertion order (member indices, in placement order) as a readable

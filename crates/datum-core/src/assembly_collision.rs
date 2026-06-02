@@ -379,6 +379,9 @@ mod tests {
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
             Ok(self.common_volume)
         }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
         fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
             self.inner.write_step(h, p)
         }

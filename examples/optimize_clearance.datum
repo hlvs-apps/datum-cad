@@ -1,0 +1,58 @@
+// optimize_clearance.datum — a parametric clearance the M5 optimizer searches.
+//
+// A gear pair (the spaced_gears pattern) whose blanks are drawn UNDER their pitch
+// circles by `blank_under`. The mesh places the two gears at the true meshing
+// center distance module*(z1+z2)/2 = 48mm — derived from the gear parameters, not
+// the drawn blank — so the surface clearance between the two blanks is:
+//
+//   clearance = center_distance - (r1 + r2)
+//             = 48 - ((pitch_r1 - blank_under) + (pitch_r2 - blank_under))
+//             = 48 - (17 + 31) + 2*blank_under
+//             = 2*blank_under                       (pitch radii sum to 48)
+//
+// So a SMALLER `blank_under` draws BIGGER blanks (more material) and a SMALLER
+// clearance; the obligation `clearance(g1, g2) >= 1.0mm` holds iff
+// 2*blank_under >= 1.0, i.e. blank_under >= 0.5mm.
+//
+// The Milestone-5 optimizer MINIMIZES `blank_under` over a range to find the
+// SMALLEST feasible value (the biggest feasible blanks that still clear):
+//
+//   datum optimize examples/optimize_clearance.datum \
+//       --var blank_under --range 0.1..3.0 --minimize param
+//
+// It returns blank_under ~= 0.5mm: re-running `verify` with that value PASSES,
+// while a smaller value (e.g. 0.3mm => 0.6mm clearance < 1.0mm) FAILS. The boundary
+// is found against REAL measured geometry, never fabricated.
+
+param blank_under: Length = 1.0mm;   // how far UNDER pitch each blank is drawn
+param module: Length = 2.0mm;
+param z1: Count = 17;
+param z2: Count = 31;
+param pa: Angle = 20deg;
+
+target fdm = FDM { min_wall: 1.2mm, max_overhang: 45deg };
+
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+fn gear(module: Length, teeth: Count, pa: Angle, under: Length) -> Solid {
+    require(teeth >= 8);
+    let pitch_d: Length = module * teeth;
+    let axis: Axis = datum_z();
+    // The blank is drawn `2*under` under the pitch DIAMETER (= `under` under the
+    // pitch RADIUS): a clearance-leaving hub whose size the optimizer chooses.
+    let blank = cylinder(pitch_d - 2.0*under, 6.0mm, axis);
+    provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+    return blank;
+}
+
+fn spaced_gears() -> Solid {
+    let g1 = gear(module, z1, pa, blank_under);
+    let g2 = gear(module, z2, pa, blank_under);
+
+    connect(mesh(g1), mesh(g2));
+
+    // Discharged post-build: clearance = 2*blank_under, so this holds iff
+    // blank_under >= 0.5mm. The optimizer finds that boundary.
+    obligation(clearance(g1, g2) >= 1.0mm, fdm);
+    return union(g1, g2);
+}

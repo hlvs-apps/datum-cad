@@ -212,6 +212,34 @@ double OcctCtx::common_volume(std::size_t a, std::size_t b) {
   }
 }
 
+double OcctCtx::volume(std::size_t h) {
+  try {
+    // Volume of a single solid via the same GProp machinery common_volume uses
+    // (BRepGProp::VolumeProperties + GProp_GProps::Mass). A null shape has no
+    // volume.
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      return 0.0;
+    }
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(shape, props);
+    double vol = props.Mass();
+    // Orientation/degeneracy can make the measure come back marginally negative;
+    // clamp to a clean non-negative measure (callers expect >= 0). Guard NaN/Inf
+    // BEFORE it crosses the FFI as a "successful" non-finite number: a non-finite
+    // volume would corrupt the optimizer's mass objective. A non-finite measure is
+    // a measurement failure, surfaced as a Rust Err.
+    if (!std::isfinite(vol)) {
+      throw std::runtime_error("volume: measured a non-finite value");
+    }
+    return vol > 0.0 ? vol : 0.0;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT volume: ") + e.GetMessageString());
+  } catch (...) {
+    throw std::runtime_error("OCCT volume: unknown C++ exception");
+  }
+}
+
 void OcctCtx::write_step(std::size_t h, rust::Str path) {
   try {
     STEPControl_Writer writer;

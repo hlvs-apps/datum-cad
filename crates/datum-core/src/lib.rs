@@ -95,10 +95,25 @@ pub mod accessibility;
 // (the stub yields Indeterminate — never a silent "assemblable").
 pub mod insertion;
 
+// Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure
+// data, no kernel). `optimize` is the constraint-driven optimizer engine: it uses
+// the param-OVERRIDE compile (`pipeline::compile_with_overrides`) + the obligation
+// discharge engine (`discharge`) as the feasibility oracle, and the `volume`
+// backend measurement for a mass objective. Both are kernel-agnostic — `optimize`
+// is generic over a `geom::GeometryBackend`, so it builds and tests with no OCCT
+// (the stub yields an UNAVAILABLE mass / INDETERMINATE feasibility — never a
+// fabricated feasible point). In-language `optimize` declarations are a v2 concern;
+// the optimizer config lives in Rust / the CLI for now.
+pub mod material;
+pub mod optimize;
+
 // Orchestration.
 pub mod pipeline;
 
 // ---- convenient top-level re-exports ----
 pub use diag::{Diagnostic, Severity};
-pub use pipeline::{compile, compile_up_to, CompileResult, Phase};
+pub use pipeline::{
+    compile, compile_up_to, compile_up_to_with_overrides, compile_with_overrides, CompileResult,
+    Phase,
+};
 pub use span::{Span, Spanned};

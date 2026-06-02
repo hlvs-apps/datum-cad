@@ -17,6 +17,8 @@
 
 use crate::ast::Program;
 use crate::diag::Diagnostic;
+use crate::units::Quantity;
+use std::collections::BTreeMap;
 
 /// How far to run the pipeline. Lets a caller stop early at a chosen phase
 /// (e.g. `datum lex` stops at [`Phase::Lex`]); the full pipeline runs through
@@ -93,6 +95,28 @@ impl CompileResult {
 /// at that point. The CLI's [`compile`] requests [`Phase::Check`] (the full
 /// M0 pipeline).
 pub fn compile_up_to(source: &str, up_to: Phase) -> CompileResult {
+    let empty = BTreeMap::new();
+    compile_up_to_with_overrides(source, up_to, &empty)
+}
+
+/// Run the pipeline over `source` up to `up_to`, with one or more top-level
+/// `param` values OVERRIDDEN at runtime (Milestone 5).
+///
+/// Identical to [`compile_up_to`] except the eval phase binds the supplied
+/// overrides over the params' source defaults (see
+/// [`crate::eval::evaluate_with_overrides`]). This is the optimizer's recompile
+/// primitive: it varies a design param and re-runs the full front end (so a
+/// statically-rejected override — a wrong dimension, a non-existent param, or a
+/// composition that now fails — is reported as a hard error and treated as
+/// infeasible, never a panic).
+///
+/// Deterministic: the override map is a key-ordered [`BTreeMap`], so a given
+/// (source, overrides) pair always produces the same [`CompileResult`].
+pub fn compile_up_to_with_overrides(
+    source: &str,
+    up_to: Phase,
+    overrides: &BTreeMap<String, Quantity>,
+) -> CompileResult {
     let mut result = CompileResult::default();
 
     // --- Phase: Lex ---
@@ -124,7 +148,10 @@ pub fn compile_up_to(source: &str, up_to: Phase) -> CompileResult {
     }
 
     // --- Phase: Eval ---
-    let eval = crate::eval::evaluate(&result.program);
+    // The ONLY phase that consumes the overrides: the eval phase binds them over
+    // the params' source defaults, validating each (declared name, matching
+    // dimension, finite). An empty map is exactly the ordinary compile.
+    let eval = crate::eval::evaluate_with_overrides(&result.program, overrides);
     result.diagnostics.extend(eval.diagnostics);
     result.reached = Some(Phase::Eval);
     if up_to == Phase::Eval || result.has_errors() {
@@ -146,4 +173,14 @@ pub fn compile_up_to(source: &str, up_to: Phase) -> CompileResult {
 /// Run the full M0 pipeline (lex → check). Convenience wrapper.
 pub fn compile(source: &str) -> CompileResult {
     compile_up_to(source, Phase::Check)
+}
+
+/// Run the full pipeline (lex → check) with top-level `param` OVERRIDES applied.
+/// The optimizer's recompile entry point (Milestone 5); see
+/// [`compile_up_to_with_overrides`].
+pub fn compile_with_overrides(
+    source: &str,
+    overrides: &BTreeMap<String, Quantity>,
+) -> CompileResult {
+    compile_up_to_with_overrides(source, Phase::Check, overrides)
 }

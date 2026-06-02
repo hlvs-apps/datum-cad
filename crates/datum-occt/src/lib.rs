@@ -36,6 +36,7 @@ mod ffi {
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        fn volume(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
         fn write_stl(
             self: Pin<&mut OcctCtx>,
@@ -118,6 +119,10 @@ impl GeometryBackend for OcctBackend {
 
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
+    }
+
+    fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+        self.ctx.pin_mut().volume(h.0).map_err(err)
     }
 
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
@@ -228,6 +233,46 @@ mod tests {
             vol > 1.0,
             "overlapping solids must have positive common volume, got {vol}"
         );
+    }
+
+    #[test]
+    fn single_solid_volume_matches_the_analytic_value() {
+        // A diameter-10, height-5 cylinder has volume pi*r^2*h = pi*25*5 ~= 392.7.
+        // The new `volume` shim measures it (BRepGProp::VolumeProperties + Mass).
+        // Determinism caveat: a tolerance band, never bit-exact equality.
+        let mut b = OcctBackend::new();
+        let c = b.cylinder(10.0, 5.0).expect("cylinder");
+        let vol = b.volume(c).expect("volume");
+        let expected = std::f64::consts::PI * 25.0 * 5.0;
+        assert!(
+            (vol - expected).abs() < 1e-3,
+            "cylinder volume should be ~{expected}, got {vol}"
+        );
+        assert!(vol > 0.0, "volume must be positive");
+    }
+
+    #[test]
+    fn volume_of_a_tube_is_the_bored_difference() {
+        // An outer cylinder (d=20, h=10) with a coaxial d=8 through-bore: the volume
+        // is the annulus pi/4 * (20^2 - 8^2) * 10. A real measurement of the boolean
+        // result (not a fabricated figure).
+        let mut b = OcctBackend::new();
+        let blank = b.cylinder(20.0, 10.0).expect("blank");
+        let cutter = b.cylinder(8.0, 12.0).expect("cutter");
+        let cutter = b.translate(cutter, 0.0, 0.0, -1.0).expect("translate");
+        let tube = b.cut(blank, cutter).expect("cut");
+        let vol = b.volume(tube).expect("volume");
+        let expected = std::f64::consts::PI / 4.0 * (400.0 - 64.0) * 10.0;
+        assert!(
+            (vol - expected).abs() < 1e-2,
+            "tube volume should be ~{expected}, got {vol}"
+        );
+    }
+
+    #[test]
+    fn volume_of_an_out_of_range_handle_is_an_error_not_a_panic() {
+        let mut b = OcctBackend::new();
+        assert!(b.volume(Handle(99)).is_err());
     }
 
     #[test]

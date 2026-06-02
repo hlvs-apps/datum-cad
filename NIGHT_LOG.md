@@ -121,3 +121,27 @@ Built via a workflow (scaffold → 3 implement layers → verify → 4-lens adve
 - example `blocked_screw.datum`: a part blocks two screw heads ⇒ OBSTRUCTED (758 mm³ in the tool clearance) ⇒ exit 1, while the other two screws are REACHABLE and an insertion order still exists.
 
 **Verified:** `bolted_assembly` ⇒ 2 reachable + order exists, exit 0; `blocked_screw` ⇒ 2 obstructed, exit 1 (the dangerous "false-reachable" direction does NOT occur). **279 tests; build/test/clippy -D warnings clean; datum-core builds with no OCCT.** M0–M4 unbroken.
+
+---
+
+## M5 — optimizers (constraint-driven, discharge as the oracle) ✅
+
+**Status:** DONE, green, committed. Free-text workflow + black-box verified.
+
+**What it adds (the user's "choose materials/wall thickness from constraints + CAE feedback"):** a constraint-driven optimizer that uses the **M2 obligation-discharge engine as the feasibility oracle** (the geometric "simulation feedback"). CAE/FEA stays stubbed (per the doc).
+- `pipeline::compile_with_overrides` — recompile with a top-level `param` overridden (the optimizer's recompile primitive; wrong-dim/missing-param override = clean error, deterministic via BTreeMap).
+- `GeometryBackend::volume` (OCCT `BRepGProp`; stub ⇒ Err ⇒ mass Indeterminate, never fabricated) for the mass objective.
+- `crates/datum-core/src/material.rs` — cited material table (PLA/ABS/Al-6061/steel densities + relative cost; MatWeb-cited).
+- `crates/datum-core/src/optimize.rs` — 1-D constraint-driven search: vary a `param` over `[lo,hi]`, find the optimal value that is FEASIBLE (override compiles AND every obligation PASSes; INDETERMINATE treated conservatively as infeasible — never ship an uncertain-thin wall). Deterministic coarse-sample + bisection on the feasible-interval boundary. **Never returns an infeasible point.** Plus material selection (min-cost meeting a mass budget).
+- CLI `datum optimize <FILE> --var <p> --range lo..hi --minimize|--maximize param|mass` and `--material <budget-g>`. No new language keywords (in-language `optimize` is a v2 concern).
+- examples: `optimize_clearance.datum` (minimize `blank_under`; feasible iff ≥ 0.5mm) and `optimize_material.datum`.
+
+**Verified — the dangerous direction holds:** minimize over `0.0..2.0` ⇒ optimum **0.5001mm [FEASIBLE]** (lands on the true boundary); an all-infeasible range `0.0..0.4` ⇒ "no feasible value found", refuses to return an infeasible point; material selection ⇒ ABS, 3.14 g ≤ 30 g budget, min cost. **322 tests; build/test/clippy -D warnings clean; datum-core builds with no OCCT.** M0–M4checks unbroken.
+
+---
+
+## Night chain COMPLETE
+
+The full pipeline the user laid out is built, committed, and green: **prompt → strict DSL → compile/type-check/static-reject → OCCT geometry → STL/STEP export → detail checkers (obligation discharge) → ISO/DIN norm std-lib → assembly (connector-derived positioning, no-loose-parts) → human assemblability (tool accessibility + insertion order) → constraint-driven optimization.** 322 tests, clippy -D warnings clean, `datum-core` builds with zero OCCT. Each milestone adversarially reviewed; every dangerous direction (false-pass of a failing obligation, a loose part, an obstructed fastener, a non-assemblable design, an infeasible optimum) is guarded.
+
+**Queued (not started, per the user): the v2 language redesign** — kill the `param`/`target` header, add a `main` fn + per-part process, Go-style modules/import/visibility, and the `Solid`/`Part`/connector type model with connector-derived positioning. See `~/.claude/.../memory/language-v2-redesign.md`.

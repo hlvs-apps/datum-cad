@@ -40,6 +40,8 @@ struct OcctCtx {
   double distance(std::size_t a, std::size_t b);
   // Volume of the boolean intersection (common part) of two solids.
   double common_volume(std::size_t a, std::size_t b);
+  // Volume of a single solid (M5 mass objective). Finite and non-negative.
+  double volume(std::size_t h);
 
   // Export.
   void write_step(std::size_t h, rust::Str path);

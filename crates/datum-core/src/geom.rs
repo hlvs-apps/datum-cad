@@ -179,6 +179,19 @@ pub trait GeometryBackend {
     /// maps to an *indeterminate* result — never a silent pass.
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
 
+    /// The volume (mm³) of a single solid `h`. This is the measurement the
+    /// Milestone-5 optimizer turns into a MASS objective (`mass = volume *
+    /// density`), so it can search a design param for the lightest / least-material
+    /// feasible value.
+    ///
+    /// The OCCT backend measures it with `BRepGProp::VolumeProperties` +
+    /// `GProp_GProps::Mass` (a finiteness-guarded, exception-safe shim call, like
+    /// [`GeometryBackend::common_volume`]). A backend that cannot measure (the
+    /// dependency-free [`StubBackend`]) returns an `Err`, which the optimizer must
+    /// treat as the mass being UNAVAILABLE / indeterminate — never a fabricated
+    /// number. The returned value is guaranteed finite and non-negative.
+    fn volume(&mut self, h: Handle) -> GeometryResult<f64>;
+
     /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
 
@@ -336,6 +349,18 @@ impl GeometryBackend for StubBackend {
             "stub backend: common_volume() is unmeasurable without a real kernel (built without OCCT)",
         )
         .with_code("E0411"))
+    }
+
+    fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+        // Validate the handle (a bad reference is a clean error, not a panic), but
+        // the stub has no real geometry to measure: report it unmeasurable so the
+        // optimizer treats the mass objective as UNAVAILABLE (indeterminate), never
+        // a fabricated number.
+        self.require(h)?;
+        Err(GeometryError::new(
+            "stub backend: volume() is unmeasurable without a real kernel (built without OCCT)",
+        )
+        .with_code("E0412"))
     }
 
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {

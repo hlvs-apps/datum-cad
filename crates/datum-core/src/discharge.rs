@@ -531,6 +531,9 @@ mod tests {
             self.common_volume
                 .ok_or_else(|| GeometryError::new("fake backend: no scripted common_volume"))
         }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
         fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
             self.inner.write_step(h, path)
         }

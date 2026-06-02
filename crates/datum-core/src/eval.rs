@@ -92,7 +92,48 @@ pub fn evaluate(program: &Program) -> EvalResult {
 
 /// Evaluate a program with an explicit fuel budget. Frozen entry point.
 pub fn evaluate_with_fuel(program: &Program, fuel: u64) -> EvalResult {
+    let empty = BTreeMap::new();
+    evaluate_with(program, fuel, &empty)
+}
+
+/// Evaluate a program with an explicit fuel budget AND a set of top-level
+/// `param` values OVERRIDDEN at runtime.
+///
+/// This is the optimizer's recompile hook (Milestone 5): the optimizer varies a
+/// declared `param` and re-evaluates the design with the new value, then
+/// re-discharges its obligations to score feasibility. The override map is
+/// `param name -> [`Quantity`]`; a name present here replaces that param's
+/// DEFAULT for this one evaluation (the source is unchanged).
+///
+/// Override validation (a clean error, never a panic):
+///  - an override for a NON-EXISTENT param (no top-level `param` of that name)
+///    is recorded as an error diagnostic;
+///  - an override whose [`Dimension`] does not match the param's declared
+///    default dimension (e.g. an `Angle` for a `Length` param) is an error —
+///    the same dimension safety the static type check enforces, applied at the
+///    override boundary;
+///  - a non-finite override magnitude is rejected (the IR's finiteness invariant).
+///
+/// Deterministic: overrides are applied in source-param order, and the override
+/// map is a [`BTreeMap`] (key-ordered), so a given (program, overrides) pair
+/// always evaluates identically.
+pub fn evaluate_with_overrides(
+    program: &Program,
+    overrides: &BTreeMap<String, Quantity>,
+) -> EvalResult {
+    evaluate_with(program, DEFAULT_FUEL, overrides)
+}
+
+/// The shared evaluation driver: explicit fuel + an override map (possibly
+/// empty). Public entry points ([`evaluate`], [`evaluate_with_fuel`],
+/// [`evaluate_with_overrides`]) are thin wrappers over this.
+pub fn evaluate_with(
+    program: &Program,
+    fuel: u64,
+    overrides: &BTreeMap<String, Quantity>,
+) -> EvalResult {
     let mut ev = Evaluator::new(program, fuel);
+    ev.overrides = overrides.clone();
     ev.run();
     EvalResult {
         design: ev.design,
@@ -163,6 +204,11 @@ struct Evaluator<'a> {
     program: &'a Program,
     /// Compile-time-constant params, by name (`module` -> 2mm).
     params: BTreeMap<String, Value>,
+    /// Runtime `param` value OVERRIDES (Milestone 5), by name. A param named
+    /// here is bound to the override value instead of its source default (after
+    /// a dimension/finiteness check). Empty for an ordinary compile. Key-ordered
+    /// for determinism.
+    overrides: BTreeMap<String, Quantity>,
     /// Function declarations, by name, for call dispatch.
     fns: BTreeMap<String, &'a FnDecl>,
     /// The design graph being built.
@@ -197,6 +243,7 @@ impl<'a> Evaluator<'a> {
         Evaluator {
             program,
             params: BTreeMap::new(),
+            overrides: BTreeMap::new(),
             fns,
             design: Design::default(),
             diagnostics: Vec::new(),
@@ -210,14 +257,34 @@ impl<'a> Evaluator<'a> {
     /// The driver: bind params + targets, then evaluate each zero-arg assembly
     /// function.
     fn run(&mut self) {
+        // Validate every OVERRIDE names a real top-level param BEFORE binding, so
+        // a typo'd override is a clean error (never a silent no-op). Deterministic:
+        // the override map is a BTreeMap and the param-name set is gathered in
+        // source order.
+        self.check_overrides_name_declared_params();
+        if self.aborted {
+            return;
+        }
+
         // Params and targets first, in source order (deterministic).
         for item in self.program {
             match item {
                 Item::Param(p) => {
                     let mut scope = Scope::new();
-                    if let Ok(v) = self.eval_expr(&p.default, &mut scope) {
-                        self.params.insert(p.name.node.clone(), v);
-                    }
+                    let Ok(default_v) = self.eval_expr(&p.default, &mut scope) else {
+                        if self.aborted {
+                            return;
+                        }
+                        continue;
+                    };
+                    // Apply an override (with a dimension/finiteness check against
+                    // the param's default) when one is supplied for this param;
+                    // otherwise bind the default. A bad override is a fatal error.
+                    let bound = match self.resolve_param_value(p, default_v) {
+                        Ok(v) => v,
+                        Err(()) => return, // resolve_param_value already aborted
+                    };
+                    self.params.insert(p.name.node.clone(), bound);
                     if self.aborted {
                         return;
                     }
@@ -259,6 +326,98 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
+    }
+
+    // -- param overrides (Milestone 5) -------------------------------------
+
+    /// Reject any OVERRIDE that names a param the program does not declare. This
+    /// runs once, before binding, so a typo'd override surfaces as a clean error
+    /// instead of being silently ignored. Deterministic: the declared-param set is
+    /// gathered in source order and the override map is key-ordered.
+    fn check_overrides_name_declared_params(&mut self) {
+        if self.overrides.is_empty() {
+            return;
+        }
+        let declared: std::collections::BTreeSet<&str> = self
+            .program
+            .iter()
+            .filter_map(|item| match item {
+                Item::Param(p) => Some(p.name.node.as_str()),
+                _ => None,
+            })
+            .collect();
+        for name in self.overrides.keys() {
+            if !declared.contains(name.as_str()) {
+                // No source span (the override comes from outside the source), so
+                // localize at the program start; the message names the param.
+                self.fatal(
+                    format!(
+                        "param override `{}` does not name any declared param",
+                        name
+                    ),
+                    Span::new(0, 0),
+                    "E0360",
+                );
+                return;
+            }
+        }
+    }
+
+    /// Resolve the value a param binds to: an OVERRIDE (validated against the
+    /// default's dimension and finiteness) when one is supplied, else the
+    /// evaluated `default`. A dimension mismatch or a non-finite override is a
+    /// fatal, localized error (never a panic) — returning `Err(())` after the
+    /// abort has been recorded.
+    fn resolve_param_value(&mut self, p: &crate::ast::ParamDecl, default: Value) -> Result<Value, ()> {
+        let Some(over) = self.overrides.get(&p.name.node).copied() else {
+            return Ok(default);
+        };
+        // An override only replaces a NUMERIC (dimensioned) param. Every `param`
+        // default in M0 is a number, so a non-number default would itself be a
+        // type error; stay defensive and reject a non-number override target.
+        let Value::Number(default_q) = default else {
+            self.fatal(
+                format!(
+                    "param `{}` is not a numeric param and cannot be overridden",
+                    p.name.node
+                ),
+                p.span,
+                "E0361",
+            );
+            return Err(());
+        };
+        // Dimension safety: the override must share the param default's dimension
+        // (Count/Dimensionless are mutually compatible scalar-likes, mirroring the
+        // static type rule). This is the `Angle`-for-`Length` kill case.
+        let compatible = over.dim == default_q.dim
+            || (over.dim.is_scalar_like() && default_q.dim.is_scalar_like());
+        if !compatible {
+            self.fatal(
+                format!(
+                    "param override `{}` has dimension {} but the param is {}",
+                    p.name.node,
+                    over.dim.type_name(),
+                    default_q.dim.type_name()
+                ),
+                p.span,
+                "E0362",
+            );
+            return Err(());
+        }
+        if !over.value.is_finite() {
+            self.fatal(
+                format!(
+                    "param override `{}` is non-finite ({})",
+                    p.name.node, over.value
+                ),
+                p.span,
+                "E0363",
+            );
+            return Err(());
+        }
+        // Bind with the PARAM'S declared dimension (so a Count override of a
+        // Count param keeps Count, not whatever scalar-like the caller passed).
+        Ok(Value::Number(Quantity::new(over.value, default_q.dim)))
     }
 
     // -- fuel & diagnostics -------------------------------------------------
@@ -1940,5 +2099,147 @@ mod tests {
             .diagnostics
             .iter()
             .any(|d| d.message.contains("`bolt` takes 3 arguments")));
+    }
+
+    // -- Milestone 5: param OVERRIDES --------------------------------------
+
+    /// Parse `src` and evaluate it with the given param overrides.
+    fn eval_overrides(src: &str, overrides: &BTreeMap<String, Quantity>) -> EvalResult {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        evaluate_with_overrides(&parsed.program, overrides)
+    }
+
+    const OVERRIDE_SRC: &str = r#"
+        param outer_d: Length = 20.0mm;
+        fn part() -> Solid {
+            let axis: Axis = datum_z();
+            let body = cylinder(outer_d, 10.0mm, axis);
+            return body;
+        }
+    "#;
+
+    #[test]
+    fn a_param_override_replaces_the_default_in_the_built_ir() {
+        // Overriding `outer_d` with 7mm re-derives the geometry: the cylinder's
+        // diameter is the override, not the 20mm default.
+        let mut overrides = BTreeMap::new();
+        overrides.insert("outer_d".to_string(), Quantity::mm(7.0));
+        let r = eval_overrides(OVERRIDE_SRC, &overrides);
+        assert!(!r.has_errors(), "override evaluates: {:?}", r.diagnostics);
+        let dia = r
+            .design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
+                _ => None,
+            })
+            .expect("a cylinder");
+        assert!(
+            crate::units::approx_eq(dia, 7.0, 1e-9),
+            "the override (7mm) should drive the cylinder diameter, got {dia}"
+        );
+    }
+
+    #[test]
+    fn an_empty_override_map_is_exactly_the_ordinary_default() {
+        // With no overrides the default (20mm) is used — the back-compat path.
+        let r = eval_overrides(OVERRIDE_SRC, &BTreeMap::new());
+        assert!(!r.has_errors());
+        let dia = r
+            .design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
+                _ => None,
+            })
+            .expect("a cylinder");
+        assert!(crate::units::approx_eq(dia, 20.0, 1e-9));
+    }
+
+    #[test]
+    fn an_override_for_a_nonexistent_param_is_a_clean_error_not_a_panic() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("not_a_param".to_string(), Quantity::mm(5.0));
+        let r = eval_overrides(OVERRIDE_SRC, &overrides);
+        assert!(r.has_errors(), "a typo'd override must be a clean error");
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("does not name any declared param")),
+            "expected a non-existent-param error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn an_override_with_the_wrong_dimension_is_a_clean_error() {
+        // `outer_d` is a Length; overriding it with an Angle is a dimension error.
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "outer_d".to_string(),
+            Quantity::rad(20.0_f64.to_radians()),
+        );
+        let r = eval_overrides(OVERRIDE_SRC, &overrides);
+        assert!(r.has_errors(), "a wrong-dimension override must be rejected");
+        assert!(
+            r.diagnostics.iter().any(|d| d.message.contains("dimension")),
+            "expected a dimension error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_non_finite_override_is_rejected_not_a_panic() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("outer_d".to_string(), Quantity::mm(f64::INFINITY));
+        let r = eval_overrides(OVERRIDE_SRC, &overrides);
+        assert!(r.has_errors());
+        assert!(r
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("non-finite")));
+    }
+
+    #[test]
+    fn a_count_override_keeps_the_count_dimension() {
+        // A Count param overridden with a Count value binds with the param's
+        // dimension. (Count/Dimensionless are mutually compatible scalar-likes.)
+        let src = r#"
+            param teeth: Count = 17;
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                let body = cylinder(2.0mm * teeth, 6.0mm, axis);
+                return body;
+            }
+        "#;
+        let mut overrides = BTreeMap::new();
+        overrides.insert("teeth".to_string(), Quantity::count(25.0));
+        let r = eval_overrides(src, &overrides);
+        assert!(!r.has_errors(), "count override evaluates: {:?}", r.diagnostics);
+        // pitch = 2mm * 25 = 50mm.
+        let dia = r
+            .design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
+                _ => None,
+            })
+            .expect("a cylinder");
+        assert!(crate::units::approx_eq(dia, 50.0, 1e-9), "got {dia}");
+    }
+
+    #[test]
+    fn override_evaluation_is_deterministic() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("outer_d".to_string(), Quantity::mm(9.0));
+        let r1 = eval_overrides(OVERRIDE_SRC, &overrides);
+        let r2 = eval_overrides(OVERRIDE_SRC, &overrides);
+        assert_eq!(r1.design, r2.design, "override evaluation must be reproducible");
     }
 }
