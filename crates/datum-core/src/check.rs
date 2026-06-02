@@ -482,15 +482,13 @@ mod tests {
     }
 
     const REFERENCE: &str = r#"
-        param module: Length = 2.0mm;
-        param z1: Count = 17;
-        param z2: Count = 31;
-        param pa: Angle = 20deg;
-
-        target fdm = FDM { min_wall: 1.2mm, max_overhang: 45deg };
-
         struct Bore     { d: Length, fit: FitClass }
         struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+        fn main() {
+            process fdm;
+            emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+        }
 
         fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {
             require(teeth >= 8);
@@ -506,7 +504,7 @@ mod tests {
             return body;
         }
 
-        fn gear_pair() -> Solid {
+        fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
             let g1 = gear(module, z1, pa, 8.0mm);
             let g2 = gear(module, z2, pa, 8.0mm);
 
@@ -548,15 +546,15 @@ mod tests {
     fn mismatched_module_is_rejected_by_unification() {
         // bad_module.datum: two gears with different modules connected.
         let src = r#"
-            param pa: Angle = 20deg;
             struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit gear_pair(); }
             fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(module * teeth, 6.0mm, axis);
                 provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
                 return blank;
             }
-            fn gear_pair() -> Solid {
+            fn gear_pair(pa: Angle = 20deg) -> Solid {
                 let g1 = gear(2.0mm, 17, pa);
                 let g2 = gear(3.0mm, 31, pa);
                 connect(mesh(g1), mesh(g2));
@@ -576,15 +574,15 @@ mod tests {
     fn matching_module_unifies() {
         // Same module + pa, different teeth: must unify (a gear ratio).
         let src = r#"
-            param pa: Angle = 20deg;
             struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit gear_pair(); }
             fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(module * teeth, 6.0mm, axis);
                 provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
                 return blank;
             }
-            fn gear_pair() -> Solid {
+            fn gear_pair(pa: Angle = 20deg) -> Solid {
                 let g1 = gear(2.0mm, 17, pa);
                 let g2 = gear(2.0mm, 31, pa);
                 connect(mesh(g1), mesh(g2));
@@ -603,6 +601,7 @@ mod tests {
     fn mismatched_pressure_angle_is_rejected() {
         let src = r#"
             struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit gear_pair(); }
             fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(module * teeth, 6.0mm, axis);
@@ -628,6 +627,7 @@ mod tests {
         // bad_fit.datum: two H7 bores connected. No defined interference.
         let src = r#"
             struct Bore  { d: Length, fit: FitClass }
+            fn main() { emit press_fit(); }
             fn seat(d: Length) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(d, 6.0mm, axis);
@@ -659,6 +659,7 @@ mod tests {
         let src = r#"
             struct Bore  { d: Length, fit: FitClass }
             struct Shaft { d: Length, fit: FitClass }
+            fn main() { emit assembly(); }
             fn bore_seat(d: Length) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(d, 6.0mm, axis);
@@ -692,6 +693,7 @@ mod tests {
         let src = r#"
             struct Bore  { d: Length, fit: FitClass }
             struct Shaft { d: Length, fit: FitClass }
+            fn main() { emit assembly(); }
             fn bore_seat(d: Length) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(d, 6.0mm, axis);
@@ -726,6 +728,7 @@ mod tests {
         let src = r#"
             struct Bore  { d: Length, fit: FitClass }
             struct Shaft { d: Length, fit: FitClass }
+            fn main() { emit assembly(); }
             fn bore_seat(d: Length) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(d, 6.0mm, axis);
@@ -763,9 +766,7 @@ mod tests {
                 let axis: Axis = datum_z();
                 return cylinder(2.0mm, 6.0mm, axis);
             }
-            fn main() -> Solid {
-                return gear(4);
-            }
+            fn main() { emit gear(4); }
         "#;
         let r = check(src);
         assert!(r.has_errors(), "a false require must be rejected");
@@ -790,9 +791,7 @@ mod tests {
                 let axis: Axis = datum_z();
                 return cylinder(2.0mm, 6.0mm, axis);
             }
-            fn main() -> Solid {
-                return gear(17);
-            }
+            fn main() { emit gear(17); }
         "#;
         let r = check(src);
         assert!(
@@ -806,16 +805,15 @@ mod tests {
     fn false_ensure_is_rejected() {
         // center_distance is 48mm but we ensure it equals a wrong value.
         let src = r#"
-            param module: Length = 2.0mm;
             fn pitchcyl(d: Length) -> Solid {
                 let axis: Axis = datum_z();
                 return cylinder(d, 6.0mm, axis);
             }
-            fn main() -> Solid {
+            fn main() {
                 let g1 = pitchcyl(34.0mm);
                 let g2 = pitchcyl(62.0mm);
                 ensure(center_distance(g1, g2) == 50.0mm);
-                return union(g1, g2);
+                emit union(g1, g2);
             }
         "#;
         let r = check(src);

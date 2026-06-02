@@ -292,18 +292,18 @@ mod tests {
     }
 
     const GEAR_PAIR: &str = r#"
-        param module: Length = 2.0mm;
-        param z1: Count = 17;
-        param z2: Count = 31;
-        param pa: Angle = 20deg;
         struct GearMesh { module: Length, pa: Angle, teeth: Count }
+        fn main() {
+            process fdm;
+            emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+        }
         fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(module * teeth, 6.0mm, axis);
             provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
             return blank;
         }
-        fn gear_pair() -> Solid {
+        fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
             let g1 = gear(module, z1, pa);
             let g2 = gear(module, z2, pa);
             connect(mesh(g1), mesh(g2));
@@ -318,6 +318,7 @@ mod tests {
     const COAXIAL_PRESS_FIT: &str = r#"
         struct Bore  { d: Length, fit: FitClass }
         struct Shaft { d: Length, fit: FitClass }
+        fn main() { emit pressfit(); }
         fn bushing() -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(20.0mm, 10.0mm, axis);

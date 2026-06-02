@@ -1027,13 +1027,13 @@ mod tests {
     }
 
     const GEAR_PAIR: &str = r#"
-        param module: Length = 2.0mm;
-        param z1: Count = 17;
-        param z2: Count = 31;
-        param pa: Angle = 20deg;
-
         struct Bore     { d: Length, fit: FitClass }
         struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+        fn main() {
+            process fdm;
+            emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+        }
 
         fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {
             let pitch_d: Length = module * teeth;
@@ -1045,7 +1045,7 @@ mod tests {
             return body;
         }
 
-        fn gear_pair() -> Solid {
+        fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
             let g1 = gear(module, z1, pa, 8.0mm);
             let g2 = gear(module, z2, pa, 8.0mm);
             connect(mesh(g1), mesh(g2));
@@ -1054,6 +1054,7 @@ mod tests {
     "#;
 
     const BUSHING: &str = r#"
+        fn main() { emit bushing(); }
         fn bushing() -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(12.0mm, 10.0mm, axis);

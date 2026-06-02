@@ -1,7 +1,14 @@
-//! The token alphabet for datum cad, defined as a `logos` lexer.
+//! The token alphabet for datum cad (LANGUAGE v2), defined as a `logos` lexer.
 //!
-//! The token set is FROZEN. The parser ([`crate::parser`]) consumes
-//! `Spanned<Token>` produced by [`crate::lexer`].
+//! The parser ([`crate::parser`]) consumes `Spanned<Token>` produced by
+//! [`crate::lexer`].
+//!
+//! v2 token changes (the surface redesign):
+//! - REMOVED: `param`, `target` keyword tokens (the v1 header is gone).
+//! - ADDED: `pub` (visibility), `import` (module declarations), `process` and
+//!   `emit` (entry-point statements), `::` ([`Token::ColonColon`], qualified
+//!   path access), and a double-quoted string literal ([`Token::Str`], used by
+//!   `import "path"`).
 //!
 //! Design notes on literals (these decisions are load-bearing for the parser):
 //! - A *unit-suffixed* numeric literal like `2.0mm`, `6.0mm`, `20deg` is a
@@ -23,10 +30,10 @@ use logos::Logos;
 #[logos(skip r"//[^\n]*")]
 pub enum Token {
     // ---- keywords (language constructs) ----
-    #[token("param")]
-    Param,
-    #[token("target")]
-    Target,
+    #[token("import")]
+    Import,
+    #[token("pub")]
+    Pub,
     #[token("struct")]
     Struct,
     #[token("fn")]
@@ -35,14 +42,29 @@ pub enum Token {
     Let,
     #[token("return")]
     Return,
+    #[token("process")]
+    Process,
+    #[token("emit")]
+    Emit,
 
     // ---- identifiers ----
-    // Identifiers cover variable/param/fn/struct/type names, fit classes
-    // (H7, g6), targets (fdm), and the reserved built-in callee names
-    // (require, ensure, obligation, provide, connect). The parser/checker
+    // Identifiers cover variable/arg/fn/struct/type names, fit classes
+    // (H7, g6), process idents (fdm, cnc_mill), and the reserved built-in callee
+    // names (require, ensure, obligation, provide, connect). The parser/checker
     // special-cases the reserved callees; the lexer does not.
     #[regex(r"[A-Za-z_][A-Za-z0-9_]*", |lex| lex.slice().to_owned())]
     Ident(String),
+
+    // ---- string literals ----
+    // A double-quoted string. Used by `import "relative/path"`. No escapes are
+    // needed for module paths, so the body is any run of non-`"`, non-newline
+    // bytes; the captured String EXCLUDES the surrounding quotes.
+    #[regex(r#""[^"\n]*""#, |lex| {
+        let s = lex.slice();
+        // Strip the surrounding quotes. The regex guarantees both are present.
+        s[1..s.len() - 1].to_owned()
+    })]
+    Str(String),
 
     // ---- numeric literals ----
     // Real number with an OPTIONAL unit suffix, kept as one token.
@@ -68,6 +90,10 @@ pub enum Token {
     LParen,
     #[token(")")]
     RParen,
+    // `::` (path access) must out-prioritize `:`; logos resolves longest-match
+    // so `::` beats `:`.
+    #[token("::")]
+    ColonColon,
     #[token(":")]
     Colon,
     #[token(";")]
@@ -110,19 +136,23 @@ impl Token {
     /// category, not their text.
     pub fn describe(&self) -> &'static str {
         match self {
-            Token::Param => "`param`",
-            Token::Target => "`target`",
+            Token::Import => "`import`",
+            Token::Pub => "`pub`",
             Token::Struct => "`struct`",
             Token::Fn => "`fn`",
             Token::Let => "`let`",
             Token::Return => "`return`",
+            Token::Process => "`process`",
+            Token::Emit => "`emit`",
             Token::Ident(_) => "identifier",
+            Token::Str(_) => "string",
             Token::Number(_) => "number",
             Token::Int(_) => "integer",
             Token::LBrace => "`{`",
             Token::RBrace => "`}`",
             Token::LParen => "`(`",
             Token::RParen => "`)`",
+            Token::ColonColon => "`::`",
             Token::Colon => "`:`",
             Token::Semi => "`;`",
             Token::Comma => "`,`",

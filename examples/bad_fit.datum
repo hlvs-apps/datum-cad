@@ -4,6 +4,13 @@
 // interference for an H7/H7 pairing, so `connect(...)` must be REJECTED with a
 // localized error like "no interference defined for H7/H7" — separate from
 // signature unification.
+//
+// v2: `fn main` emits the offending `press_fit()`; evaluating it walks the bad
+// `connect`, so the static rejection fires exactly as before.
+
+fn main() {
+    emit press_fit();
+}
 
 struct Bore  { d: Length, fit: FitClass }
 struct Shaft { d: Length, fit: FitClass }

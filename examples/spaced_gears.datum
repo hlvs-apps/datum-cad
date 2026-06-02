@@ -12,17 +12,18 @@
 //   blank radii (pitch - 6mm) = 14mm and 28mm  (sum 42mm)
 //   surface clearance         = 48 - 42 = 6mm   >=  0.2mm   =>  PASS
 //
-// Contrast with gear_pair.datum, whose blanks ARE the pitch cylinders (tangent,
-// ~0mm clearance) and so FAIL the same obligation. Build + verify:
+// Contrast with gear_pair (whose blanks ARE the pitch cylinders — tangent,
+// ~0mm clearance — and so FAIL the same obligation). Build + verify:
 //   datum verify examples/spaced_gears.datum   # PASS, exit 0
 //   datum build  examples/spaced_gears.datum -o /tmp/spaced.stl
+//
+// v2: the v1 top-level `param`s become `spaced_gears` arguments with defaults;
+// `fn main` sets the process and emits the deliverable.
 
-param module: Length = 2.0mm;
-param z1: Count = 17;
-param z2: Count = 31;
-param pa: Angle = 20deg;
-
-target fdm = FDM { min_wall: 1.2mm, max_overhang: 45deg };
+fn main() {
+    process fdm;
+    emit spaced_gears(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+}
 
 struct GearMesh { module: Length, pa: Angle, teeth: Count }
 
@@ -36,7 +37,7 @@ fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
     return blank;
 }
 
-fn spaced_gears() -> Solid {
+fn spaced_gears(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Solid {
     let g1 = gear(module, z1, pa);
     let g2 = gear(module, z2, pa);
 

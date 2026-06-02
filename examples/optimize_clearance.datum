@@ -23,14 +23,15 @@
 // It returns blank_under ~= 0.5mm: re-running `verify` with that value PASSES,
 // while a smaller value (e.g. 0.3mm => 0.6mm clearance < 1.0mm) FAILS. The boundary
 // is found against REAL measured geometry, never fabricated.
+//
+// v2: the v1 top-level `param`s become `spaced_gears` arguments with defaults; the
+// optimizer's `--var blank_under` overrides the matching argument in `fn main`'s
+// emitted call each probe, recompiling the whole program against measured geometry.
 
-param blank_under: Length = 1.0mm;   // how far UNDER pitch each blank is drawn
-param module: Length = 2.0mm;
-param z1: Count = 17;
-param z2: Count = 31;
-param pa: Angle = 20deg;
-
-target fdm = FDM { min_wall: 1.2mm, max_overhang: 45deg };
+fn main() {
+    process fdm;
+    emit spaced_gears(blank_under: 1.0mm, module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+}
 
 struct GearMesh { module: Length, pa: Angle, teeth: Count }
 
@@ -45,7 +46,7 @@ fn gear(module: Length, teeth: Count, pa: Angle, under: Length) -> Solid {
     return blank;
 }
 
-fn spaced_gears() -> Solid {
+fn spaced_gears(blank_under: Length = 1.0mm, module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Solid {
     let g1 = gear(module, z1, pa, blank_under);
     let g2 = gear(module, z2, pa, blank_under);
 

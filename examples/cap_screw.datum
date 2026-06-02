@@ -15,8 +15,15 @@
 // cited ISO 4762 table. The full `.datum` standard-part catalog is deferred to
 // post-v2 (the current language has no strings/loops/arrays); these minimal
 // builders make norm parts usable now.
+//
+// v2: `fn main` emits the purchased part (a StandardPart auto-casts to a Part
+// deliverable, recorded with the `purchased` process — no fabrication default).
 
-fn bolt() -> StandardPart {
+fn main() {
+    emit purchased_bolt();
+}
+
+fn purchased_bolt() -> StandardPart {
     // Look up M8x20 in the ISO 4762 / ISO 261 tables. This part REQUIRES an H12
     // clearance hole at d8 of whatever made part it clamps; that requirement is
     // exposed on the part for a later assembly check to satisfy.

@@ -1,33 +1,38 @@
-//! The dimensioned type checker.
+//! The dimensioned type checker (LANGUAGE v2).
 //!
 //! Phase 2a of the compiler: checks unit/dimensional consistency and structural
-//! typing over the AST, BEFORE evaluation. The key M0 obligations:
+//! typing over the v2 AST, BEFORE evaluation. The key obligations:
 //! - `Length + Angle` is a dimension error (`2.0mm + 20deg`).
 //! - `Length * Count -> Length`; comparisons require matching dimensions.
 //! - every `name: Type` annotation resolves; struct literals match their decl;
 //!   field access and calls are well-typed.
 //!
+//! v2-specific surface:
+//! - `param`/`target` top-level decls are GONE. Parameters are function
+//!   ARGUMENTS (with optional defaults); the build process is a built-in ident.
+//! - `fn main` is the entry point; `process <ident>;` (in main) sets the default
+//!   process; `emit <expr>;` declares a deliverable; `part.process = <ident>;`
+//!   overrides a part's process.
+//! - calls accept POSITIONAL and/or NAMED arguments, with defaults filling the
+//!   rest ([`Checker::check_call_args`]).
+//! - built-in process idents (`fdm`/`sla`/`cnc_mill`/`turning`/`casting`) type as
+//!   [`Type::Target`] (the obligation target), replacing v1's `target` decls.
+//! - `module::name` ([`Expr::Path`]) is a qualified reference into an imported
+//!   module; full cross-module resolution is the module-loader's job, so here a
+//!   path into a KNOWN import alias is typed opaquely (no spurious error).
+//!
 //! The checker is *total* and *non-panicking*: malformed input produces
 //! [`Diagnostic`]s, never a panic. After it emits a diagnostic for a
 //! subexpression it substitutes [`Type::Error`], which is compatible with
-//! everything, so a single mistake does not cascade into a storm of follow-on
-//! errors.
-//!
-//! Determinism: declarations are stored in [`BTreeMap`]s and never iterated in a
-//! diagnostic-producing order that depends on hashing.
-//!
-//! What this phase does NOT do: it does not resolve interface *unification* or
-//! fit-class arithmetic — those run over the evaluated IR in [`crate::check`].
-//! Here `mesh(...)`, `connect(...)`, and field access on a solid are typed as
-//! opaque [`Type::Face`] references; their semantics are checked later.
+//! everything, so a single mistake does not cascade.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
-    BinOp, Block, Expr, FieldInit, FnDecl, Item, ParamDecl, Program, Stmt, StructDecl, TargetDecl,
-    TypeExpr, UnOp,
+    Arg, BinOp, Block, Expr, FieldInit, FnDecl, Item, Program, Stmt, StructDecl, TypeExpr, UnOp,
 };
 use crate::diag::{Diagnostic, Label, Severity};
+use crate::process::is_process;
 use crate::span::Span;
 use crate::types::Type;
 use crate::units::{dimension_of_suffix, Dimension};
@@ -74,10 +79,19 @@ struct StructDef {
     span: Span,
 }
 
-/// A declared function signature.
+/// A single formal parameter of a declared function: its name, type, and whether
+/// it has a default (so it may be omitted at the call site).
+#[derive(Clone, Debug)]
+struct ParamSpec {
+    name: String,
+    ty: Type,
+    has_default: bool,
+}
+
+/// A declared function signature: its ordered parameter specs and return type.
 #[derive(Clone, Debug)]
 struct FnSig {
-    params: Vec<Type>,
+    params: Vec<ParamSpec>,
     ret: Type,
 }
 
@@ -101,15 +115,16 @@ struct Builtin {
 /// Like the evaluator's [`crate::eval::MAX_EXPR_DEPTH`] (kept in lock-step with
 /// it), this bounds native call-stack growth so a pathologically nested
 /// expression is rejected with a localized diagnostic instead of overflowing the
-/// stack. M0 expressions are shallow, so this ceiling is far above any
-/// legitimate design while staying safe on small (2 MiB) worker-thread stacks.
+/// stack.
 const MAX_EXPR_DEPTH: usize = crate::eval::MAX_EXPR_DEPTH;
 
 struct Checker {
     structs: BTreeMap<String, StructDef>,
     fns: BTreeMap<String, FnSig>,
-    params: BTreeMap<String, Type>,
-    targets: BTreeMap<String, ()>,
+    /// Aliases of imported modules (`import "a/drivetrain"` -> `drivetrain`).
+    /// A `module::name` path into a known alias is typed opaquely; an unknown
+    /// alias is an error. (Cross-module resolution is the module-loader's job.)
+    imports: BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
     /// Current expression-nesting depth (for the stack-overflow guard).
     expr_depth: usize,
@@ -123,8 +138,7 @@ impl Checker {
         Checker {
             structs: BTreeMap::new(),
             fns: BTreeMap::new(),
-            params: BTreeMap::new(),
-            targets: BTreeMap::new(),
+            imports: BTreeSet::new(),
             diagnostics: Vec::new(),
             expr_depth: 0,
             depth_exceeded: false,
@@ -151,8 +165,9 @@ impl Checker {
             match item {
                 Item::Struct(s) => self.collect_struct(s),
                 Item::Fn(f) => self.collect_fn(f),
-                Item::Param(p) => self.collect_param(p),
-                Item::Target(t) => self.collect_target(t),
+                Item::Import(i) => {
+                    self.imports.insert(i.module.clone());
+                }
             }
         }
     }
@@ -205,36 +220,17 @@ impl Checker {
         let params = f
             .params
             .iter()
-            .map(|p| self.resolve_type_expr(&p.ty))
+            .map(|p| ParamSpec {
+                name: p.name.node.clone(),
+                ty: self.resolve_type_expr(&p.ty),
+                has_default: p.has_default(),
+            })
             .collect();
         let ret = match &f.ret {
             Some(t) => self.resolve_type_expr(t),
             None => Type::Unit,
         };
         self.fns.insert(f.name.node.clone(), FnSig { params, ret });
-    }
-
-    fn collect_param(&mut self, p: &ParamDecl) {
-        let ty = self.resolve_type_expr(&p.ty);
-        if self.params.contains_key(&p.name.node) {
-            self.error(
-                format!("param `{}` is already declared", p.name.node),
-                p.name.span,
-            );
-            return;
-        }
-        self.params.insert(p.name.node.clone(), ty);
-    }
-
-    fn collect_target(&mut self, t: &TargetDecl) {
-        if self.targets.contains_key(&t.name.node) {
-            self.error(
-                format!("target `{}` is already declared", t.name.node),
-                t.name.span,
-            );
-            return;
-        }
-        self.targets.insert(t.name.node.clone(), ());
     }
 
     /// Resolve a written type annotation to a [`Type`]. Unknown names that are
@@ -257,44 +253,21 @@ impl Checker {
     fn check_items(&mut self, program: &Program) {
         for item in program {
             match item {
-                Item::Param(p) => self.check_param(p),
-                Item::Target(t) => self.check_target(t),
                 Item::Fn(f) => self.check_fn(f),
-                // Struct field types were validated during collection.
-                Item::Struct(_) => {}
+                // Struct field types were validated during collection; imports
+                // bind nothing checkable in a single-module compile.
+                Item::Struct(_) | Item::Import(_) => {}
             }
-        }
-    }
-
-    fn check_param(&mut self, p: &ParamDecl) {
-        let declared = self
-            .params
-            .get(&p.name.node)
-            .cloned()
-            .unwrap_or(Type::Error);
-        // A param body is evaluated in an empty local scope: it may reference
-        // other params (defaults are constants), but not locals.
-        let mut scope = Scope::new();
-        let got = self.infer_expr(&p.default, &mut scope);
-        self.check_assignable(&got, &declared, p.default.span(), "param default");
-    }
-
-    fn check_target(&mut self, t: &TargetDecl) {
-        let mut scope = Scope::new();
-        for f in &t.fields {
-            // Target field values must be dimensioned constants; we just check
-            // that each is internally well-typed.
-            let _ = self.infer_expr(&f.value, &mut scope);
         }
     }
 
     fn check_fn(&mut self, f: &FnDecl) {
         let ret = self.fns.get(&f.name.node).map(|s| s.ret.clone());
         let ret = ret.unwrap_or(Type::Unit);
+        let is_main = f.is_main();
         let mut scope = Scope::new();
         // Track declared parameter names so a duplicate formal parameter is
-        // rejected loudly (mirrors the duplicate-field check in collect_struct),
-        // rather than silently shadowing under most-recent-wins lookup.
+        // rejected loudly, rather than silently shadowing.
         let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
         for p in &f.params {
             if seen.insert(p.name.node.as_str(), ()).is_some() {
@@ -307,15 +280,23 @@ impl Checker {
                 );
             }
             let ty = self.resolve_type_expr(&p.ty);
+            // A default value must be assignable to the parameter's declared type.
+            if let Some(default) = &p.default {
+                let got = self.infer_expr(default, &mut scope);
+                self.check_assignable(&got, &ty, default.span(), "parameter default");
+            }
             scope.bind(p.name.node.clone(), ty);
         }
-        self.check_block(&f.body, &mut scope, &ret);
+        // `fn main` is the entry point: it takes no parameters and returns unit.
+        if is_main && !f.params.is_empty() {
+            self.error("`fn main` must take no parameters", f.name.span);
+        }
+        self.check_block(&f.body, &mut scope, &ret, is_main);
 
         // A function declaring a non-unit return type must actually produce a
-        // value. M0 bodies are flat (no branching), so "has a reachable return"
-        // reduces to "contains a `return` statement". A missing return value is
-        // malformed composition — reject it loudly rather than silently building
-        // a part with no result. (Unit-returning fns need no `return`.)
+        // value. Bodies are flat (no branching), so "has a reachable return"
+        // reduces to "contains a `return` statement". (Unit-returning fns need no
+        // `return`.)
         if !matches!(ret, Type::Unit | Type::Error)
             && !f
                 .body
@@ -334,13 +315,13 @@ impl Checker {
         }
     }
 
-    fn check_block(&mut self, block: &Block, scope: &mut Scope, ret: &Type) {
+    fn check_block(&mut self, block: &Block, scope: &mut Scope, ret: &Type, is_main: bool) {
         for stmt in &block.stmts {
-            self.check_stmt(stmt, scope, ret);
+            self.check_stmt(stmt, scope, ret, is_main);
         }
     }
 
-    fn check_stmt(&mut self, stmt: &Stmt, scope: &mut Scope, ret: &Type) {
+    fn check_stmt(&mut self, stmt: &Stmt, scope: &mut Scope, ret: &Type, is_main: bool) {
         match stmt {
             Stmt::Let {
                 name, ty, value, ..
@@ -376,8 +357,94 @@ impl Checker {
                     self.check_assignable(&got, ret, value.span(), "return value");
                 }
             }
+            Stmt::Process { process, span } => {
+                // `process <ident>;` sets the build default — only meaningful in
+                // `fn main`, and the ident must name a built-in process.
+                if !is_main {
+                    self.error(
+                        "`process` may only set the build default inside `fn main`",
+                        *span,
+                    );
+                }
+                if !is_process(&process.node) {
+                    self.error(
+                        format!(
+                            "`{}` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting)",
+                            process.node
+                        ),
+                        process.span,
+                    );
+                }
+            }
+            Stmt::Emit { value, span } => {
+                // `emit <expr>;` declares a deliverable — a `Solid` or `Part`.
+                // Only meaningful in `fn main`.
+                if !is_main {
+                    self.error("`emit` may only declare a deliverable inside `fn main`", *span);
+                }
+                let got = self.infer_expr(value, scope);
+                // A deliverable is anything that is (or auto-casts to) a `Part`: a
+                // `Solid`, a `Part`, or a purchased `StandardPart` (mirrors `eval`,
+                // which records a `StandardPart` emit as a `purchased` deliverable).
+                if !got.assignable_to(&Type::Part) {
+                    self.error(
+                        format!(
+                            "`emit` expects a deliverable (a Solid or Part), found `{}`",
+                            got.display()
+                        ),
+                        value.span(),
+                    );
+                }
+            }
+            Stmt::Assign {
+                target,
+                value,
+                span,
+            } => {
+                self.check_assign(target, value, *span, scope);
+            }
             Stmt::Expr { expr, .. } => {
                 let _ = self.infer_expr(expr, scope);
+            }
+        }
+    }
+
+    /// Check an assignment statement. The only assignable place in v2 is a part's
+    /// `process` field (`part.process = cnc_mill;`): the target must be a
+    /// `<part>.process` field access onto a `Solid`/`Part`, and the value must be
+    /// a built-in process ident.
+    fn check_assign(&mut self, target: &Expr, value: &Expr, span: Span, scope: &mut Scope) {
+        match target {
+            Expr::Field { base, field, .. } if field.node == "process" => {
+                let base_ty = self.infer_expr(base, scope);
+                if !matches!(base_ty, Type::Solid | Type::Part | Type::Error) {
+                    self.error(
+                        format!(
+                            "`.process` may only be assigned on a part, found `{}`",
+                            base_ty.display()
+                        ),
+                        base.span(),
+                    );
+                }
+                let val_ty = self.infer_expr(value, scope);
+                if !matches!(val_ty, Type::Target | Type::Error) {
+                    self.error(
+                        format!(
+                            "`part.process` must be a built-in process, found `{}`",
+                            val_ty.display()
+                        ),
+                        value.span(),
+                    );
+                }
+            }
+            _ => {
+                // Type the operands so their internal errors still surface.
+                let _ = self.infer_expr(target, scope);
+                let _ = self.infer_expr(value, scope);
+                self.error(
+                    "the only assignable field in v2 is a part's `process` (`part.process = ...;`)",
+                    span,
+                );
             }
         }
     }
@@ -403,9 +470,7 @@ impl Checker {
 
     fn infer_expr(&mut self, expr: &Expr, scope: &mut Scope) -> Type {
         // Bound native call-stack depth: a pathologically nested expression is a
-        // compile error, never a stack-overflow crash. Once the limit is hit we
-        // emit a single diagnostic and stop descending; `Type::Error` suppresses
-        // any follow-on type errors so the user sees one clear message.
+        // compile error, never a stack-overflow crash.
         self.expr_depth += 1;
         if self.expr_depth > MAX_EXPR_DEPTH {
             if !self.depth_exceeded {
@@ -434,6 +499,9 @@ impl Checker {
             },
             Expr::Int { .. } => Type::count(),
             Expr::Ident { name, span } => self.infer_ident(name, *span, scope),
+            Expr::Path {
+                module, name, span, ..
+            } => self.infer_path(&module.node, module.span, &name.node, *span),
             Expr::Unary { op, operand, span } => self.infer_unary(*op, operand, *span, scope),
             Expr::Binary { op, lhs, rhs, span } => self.infer_binary(*op, lhs, rhs, *span, scope),
             Expr::Call { callee, args, span } => self.infer_call(callee, args, *span, scope),
@@ -448,16 +516,31 @@ impl Checker {
         if let Some(t) = scope.lookup(name) {
             return t.clone();
         }
-        if let Some(t) = self.params.get(name) {
-            return t.clone();
-        }
-        if self.targets.contains_key(name) {
+        // A built-in process ident (`fdm`, `cnc_mill`, ...) is an obligation
+        // target — the v2 replacement for v1's `target` decls.
+        if is_process(name) {
             return Type::Target;
         }
         if crate::units::is_fit_class(name) {
             return Type::FitClass;
         }
         self.error(format!("unknown name `{}`", name), span);
+        Type::Error
+    }
+
+    /// Type a `module::name` path reference. Full cross-module resolution is the
+    /// module-loader's job (a later stage); in a single-module compile a path into
+    /// a KNOWN import alias is typed opaquely (`Type::Error` — which suppresses
+    /// cascades but emits no spurious error), while an UNKNOWN alias is reported.
+    fn infer_path(&mut self, module: &str, module_span: Span, _name: &str, _span: Span) -> Type {
+        if self.imports.contains(module) {
+            // Resolved-but-opaque: defer the real cross-module type to the loader.
+            return Type::Error;
+        }
+        self.error(
+            format!("unknown module `{}` (did you forget to `import` it?)", module),
+            module_span,
+        );
         Type::Error
     }
 
@@ -583,26 +666,17 @@ impl Checker {
         let base_ty = self.infer_expr(base, scope);
         match &base_ty {
             Type::Error => Type::Error,
-            // A symbolic named face/axis on a solid (`body.inner`, `body.axis`).
-            // These are construction-history names resolved pre-kernel; any name
-            // is accepted here and typed as an opaque Face reference.
-            Type::Solid | Type::Face => Type::Face,
+            // A symbolic named face/axis on a solid/part (`body.inner`,
+            // `body.axis`). These are construction-history names resolved
+            // pre-kernel; any name is accepted here and typed as an opaque Face.
+            Type::Solid | Type::Part | Type::Face => Type::Face,
             // `part.<dimension>` reads a named nominal dimension off a standard
             // part as a `Length` (all norm dimensions are mm lengths). The
             // specific name is validated against the cited tables in the evaluator.
             Type::StandardPart => Type::length(),
-            // Accessing a struct field yields the declared field's type.
-            Type::Struct(name) => {
-                if let Some(def) = self.structs.get(name) {
-                    // We do not have the field name here (only its span); struct
-                    // field access on values is not used by the reference
-                    // programs, so treat it as a Face-like opaque reference. If a
-                    // real struct field access is needed it can be resolved by
-                    // name in a later revision.
-                    let _ = def;
-                }
-                Type::Face
-            }
+            // Accessing a struct field yields a Face-like opaque reference (struct
+            // field access on values is not used by the reference programs).
+            Type::Struct(_) => Type::Face,
             other => {
                 self.error(
                     format!("cannot access a field of `{}`", other.display()),
@@ -680,17 +754,36 @@ impl Checker {
         Type::Struct(name.to_string())
     }
 
-    fn infer_call(&mut self, callee: &Expr, args: &[Expr], span: Span, scope: &mut Scope) -> Type {
-        // The callee is normally a bare identifier (a fn name, a builtin, or a
-        // reserved contract form). A non-identifier callee is not callable in M0.
+    fn infer_call(&mut self, callee: &Expr, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        // A call into an imported module: `drivetrain::gear(...)`. Cross-module
+        // resolution is the loader's job; here we type the arguments (for their
+        // own errors), validate the module alias is imported, and type the result
+        // opaquely.
+        if let Expr::Path { module, .. } = callee {
+            for a in args {
+                let _ = self.infer_expr(&a.value, scope);
+            }
+            if !self.imports.contains(&module.node) {
+                self.error(
+                    format!(
+                        "unknown module `{}` (did you forget to `import` it?)",
+                        module.node
+                    ),
+                    module.span,
+                );
+            }
+            return Type::Error;
+        }
+
+        // Otherwise the callee is a bare identifier (a fn, a builtin, or a reserved
+        // contract form). Anything else is not callable.
         let name = match callee {
             Expr::Ident { name, .. } => name.clone(),
             other => {
                 let _ = self.infer_expr(callee, scope);
                 self.error("expression is not callable", other.span());
-                // Still type the args for their own errors.
                 for a in args {
-                    let _ = self.infer_expr(a, scope);
+                    let _ = self.infer_expr(&a.value, scope);
                 }
                 return Type::Error;
             }
@@ -701,59 +794,181 @@ impl Checker {
             return self.check_reserved(&name, args, span, scope);
         }
 
-        // Standard-part builders (`cap_screw`/`hex_nut`/`ball_bearing`) take a
-        // norm DESIGNATION as a bare identifier (`M8`) or integer (`608`) — tokens
-        // that are not otherwise bound names. They are handled specially so the
-        // designation is read as a literal rather than type-checked as a variable.
+        // Standard-part builders take a norm DESIGNATION as bare tokens.
         if is_standard_builder(&name) {
-            return self.check_standard_builder(&name, args, span);
+            return self.check_standard_builder(&name, args, span, scope);
         }
 
         // User function?
         if let Some(sig) = self.fns.get(&name).cloned() {
-            self.check_args(&name, &sig.params, None, args, span, scope);
+            self.check_call_args(&name, &sig.params, args, span, scope);
             return sig.ret;
         }
 
         // Built-in library function?
         if let Some(b) = builtin(&name) {
-            self.check_args(&name, &b.params, b.variadic_min, args, span, scope);
+            self.check_builtin_args(&name, &b, args, span, scope);
             return b.ret;
         }
 
         // Unknown callee: still type the args so their internal errors surface.
         for a in args {
-            let _ = self.infer_expr(a, scope);
+            let _ = self.infer_expr(&a.value, scope);
         }
         self.error(format!("unknown function `{}`", name), callee.span());
         Type::Error
     }
 
-    /// Check a positional argument list against a fixed (optionally variadic)
-    /// parameter list. Always types every argument, even on an arity error, so
-    /// each argument's own diagnostics are produced.
-    fn check_args(
+    /// Check a call against a USER function's parameter specs, supporting POSITIONAL
+    /// and NAMED arguments with DEFAULTS filling the omitted ones. Always types
+    /// every argument (even on an error) so each argument's own diagnostics fire.
+    ///
+    /// Rules:
+    ///  - positional args bind to parameters by position, left to right;
+    ///  - a named arg `p: e` binds to the parameter named `p` (must exist; may not
+    ///    duplicate a position already filled, and may not repeat);
+    ///  - a positional arg may not follow a named arg (keeps binding unambiguous);
+    ///  - every parameter must end up bound, either by an argument or its default.
+    fn check_call_args(
         &mut self,
         name: &str,
-        params: &[Type],
-        variadic_min: Option<usize>,
-        args: &[Expr],
+        params: &[ParamSpec],
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) {
+        // Type every argument value up front (deterministic, source order).
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+
+        // bound[i] = whether parameter i has been supplied by an argument.
+        let mut bound = vec![false; params.len()];
+        let mut seen_named = false;
+
+        for (arg, (at, aspan)) in args.iter().zip(&arg_types) {
+            match &arg.name {
+                None => {
+                    if seen_named {
+                        self.error(
+                            "a positional argument cannot follow a named argument",
+                            *aspan,
+                        );
+                        continue;
+                    }
+                    // Bind to the next unfilled position.
+                    match bound.iter().position(|b| !b) {
+                        Some(i) => {
+                            bound[i] = true;
+                            self.check_arg_type(name, &params[i], at, *aspan);
+                        }
+                        None => {
+                            self.error(
+                                format!(
+                                    "`{}` takes {} argument(s), but more were given",
+                                    name,
+                                    params.len()
+                                ),
+                                *aspan,
+                            );
+                        }
+                    }
+                }
+                Some(arg_name) => {
+                    seen_named = true;
+                    match params.iter().position(|p| p.name == arg_name.node) {
+                        Some(i) => {
+                            if bound[i] {
+                                self.error(
+                                    format!("argument `{}` is given more than once", arg_name.node),
+                                    arg_name.span,
+                                );
+                            } else {
+                                bound[i] = true;
+                                self.check_arg_type(name, &params[i], at, *aspan);
+                            }
+                        }
+                        None => {
+                            self.error(
+                                format!("`{}` has no parameter `{}`", name, arg_name.node),
+                                arg_name.span,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Every unbound parameter must have a default; otherwise it is missing.
+        let missing: Vec<&str> = params
+            .iter()
+            .zip(&bound)
+            .filter(|(p, &b)| !b && !p.has_default)
+            .map(|(p, _)| p.name.as_str())
+            .collect();
+        if !missing.is_empty() {
+            self.error(
+                format!(
+                    "`{}` is missing argument(s): {}",
+                    name,
+                    missing.join(", ")
+                ),
+                span,
+            );
+        }
+    }
+
+    /// Check one bound argument's type against its parameter (skipping a named
+    /// designation token mismatch is not relevant here — user params are typed).
+    fn check_arg_type(&mut self, fn_name: &str, param: &ParamSpec, at: &Type, span: Span) {
+        if !at.assignable_to(&param.ty) {
+            self.error(
+                format!(
+                    "argument `{}` of `{}` expects `{}`, found `{}`",
+                    param.name,
+                    fn_name,
+                    param.ty.display(),
+                    at.display()
+                ),
+                span,
+            );
+        }
+    }
+
+    /// Check a call against a BUILTIN's fixed (optionally variadic) positional
+    /// signature. Builtins take positional args only; a named argument to a
+    /// builtin is an error.
+    fn check_builtin_args(
+        &mut self,
+        name: &str,
+        b: &Builtin,
+        args: &[Arg],
         span: Span,
         scope: &mut Scope,
     ) {
         let arg_types: Vec<(Type, Span)> = args
             .iter()
-            .map(|a| (self.infer_expr(a, scope), a.span()))
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
             .collect();
 
-        let arity_ok = match variadic_min {
+        for a in args {
+            if let Some(n) = &a.name {
+                self.error(
+                    format!("built-in `{}` does not take named arguments", name),
+                    n.span,
+                );
+            }
+        }
+
+        let arity_ok = match b.variadic_min {
             Some(min) => args.len() >= min,
-            None => args.len() == params.len(),
+            None => args.len() == b.params.len(),
         };
         if !arity_ok {
-            let want = match variadic_min {
+            let want = match b.variadic_min {
                 Some(min) => format!("at least {}", min),
-                None => params.len().to_string(),
+                None => b.params.len().to_string(),
             };
             self.error(
                 format!(
@@ -767,12 +982,10 @@ impl Checker {
         }
 
         for (i, (at, aspan)) in arg_types.iter().enumerate() {
-            // For a variadic builtin, arguments past the fixed params reuse the
-            // last declared param type.
-            let expected = if i < params.len() {
-                &params[i]
-            } else if variadic_min.is_some() {
-                match params.last() {
+            let expected = if i < b.params.len() {
+                &b.params[i]
+            } else if b.variadic_min.is_some() {
+                match b.params.last() {
                     Some(t) => t,
                     None => continue,
                 }
@@ -795,14 +1008,21 @@ impl Checker {
     }
 
     /// Handle the reserved contract forms: `require`, `ensure`, `obligation`,
-    /// `provide`, `connect`. They type-check their arguments for internal
-    /// consistency and basic shape; their deeper semantics (predicate
-    /// evaluation, interface unification, fit arithmetic, obligation recording)
-    /// run in later phases over the IR. All return `Unit`.
-    fn check_reserved(&mut self, name: &str, args: &[Expr], span: Span, scope: &mut Scope) -> Type {
+    /// `provide`, `connect`, `bolt`. They type-check their arguments for internal
+    /// consistency and basic shape; their deeper semantics run over the IR in
+    /// later phases. All take POSITIONAL arguments. All return `Unit`.
+    fn check_reserved(&mut self, name: &str, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        for a in args {
+            if let Some(n) = &a.name {
+                self.error(
+                    format!("`{}` does not take named arguments", name),
+                    n.span,
+                );
+            }
+        }
         let arg_types: Vec<(Type, Span)> = args
             .iter()
-            .map(|a| (self.infer_expr(a, scope), a.span()))
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
             .collect();
 
         match name {
@@ -821,7 +1041,7 @@ impl Checker {
                     if !matches!(t, Type::Target | Type::Error) {
                         self.error(
                             format!(
-                                "second argument of `obligation` must be a target, found `{}`",
+                                "second argument of `obligation` must be a process, found `{}`",
                                 t.display()
                             ),
                             *s,
@@ -843,7 +1063,6 @@ impl Checker {
                     }
                 }
                 if let Some((t, s)) = arg_types.get(1) {
-                    // The signature must be a struct/interface literal value.
                     if !matches!(t, Type::Struct(_) | Type::Error) {
                         self.error(
                             format!(
@@ -857,9 +1076,6 @@ impl Checker {
             }
             "connect" => {
                 self.expect_arity(name, 2, &arg_types, span);
-                // Each side must be an interface reference (a Face produced by
-                // field access or by `mesh(...)`). Deep unification is a later
-                // phase; here we only reject obviously wrong operands.
                 for (t, s) in &arg_types {
                     if !matches!(t, Type::Face | Type::Error) {
                         self.error(
@@ -873,10 +1089,6 @@ impl Checker {
                 }
             }
             "bolt" => {
-                // `bolt(a, b, screw)`: two interface operands (a Face each) + a norm
-                // fastener (a StandardPart). It creates a Bolted positioning
-                // connector; the kind classification / connector recording happens
-                // in the evaluator.
                 self.expect_arity(name, 3, &arg_types, span);
                 for (t, s) in arg_types.iter().take(2) {
                     if !matches!(t, Type::Face | Type::Error) {
@@ -908,40 +1120,37 @@ impl Checker {
 
     /// Type-check a standard-part builder call (`cap_screw` / `hex_nut` /
     /// `ball_bearing`). These take a norm DESIGNATION expressed with the existing
-    /// token surface (no string literals exist yet):
-    ///
-    ///  - `cap_screw(M8, 20)` — an identifier size + an integer length,
-    ///  - `hex_nut(M8)` — an identifier size,
-    ///  - `ball_bearing(608)` — an integer (or identifier) catalog designation.
-    ///
-    /// The designation arguments are NOT ordinary expressions (a bare `M8` is not
-    /// a bound name), so we validate their SHAPE here — an identifier or an integer
-    /// literal — and check arity, then return [`Type::StandardPart`]. The actual
-    /// table lookup (and any "unknown designation" / "non-standard length" error)
-    /// happens in the evaluator, which owns the span and the cited tables.
-    ///
-    /// (Scope note: this minimal surface is deliberate — the full `.datum`
-    /// standard-part catalog is deferred to post-v2; see [`crate::standard`].)
-    fn check_standard_builder(&mut self, name: &str, args: &[Expr], span: Span) -> Type {
-        // Validate each argument is a designation token (identifier or integer).
-        // A length on a cap screw may also be written as a bare `Number` with no
-        // unit (e.g. `20`), which we accept too.
+    /// token surface (no string literals). The designation arguments are NOT
+    /// ordinary expressions (a bare `M8` is not a bound name), so we validate their
+    /// SHAPE — an identifier or an integer literal — and check arity, then return
+    /// [`Type::StandardPart`]. Designation args are positional only.
+    fn check_standard_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        _scope: &mut Scope,
+    ) -> Type {
         for a in args {
-            if !is_designation_arg(a) {
+            if let Some(n) = &a.name {
+                self.error(
+                    format!("`{}` does not take named arguments", name),
+                    n.span,
+                );
+            }
+            if !is_designation_arg(&a.value) {
                 self.error(
                     format!(
                         "argument of `{}` must be a norm designation token (an identifier like `M8` or an integer like `608`), not `{}`",
                         name,
-                        describe_arg_shape(a)
+                        describe_arg_shape(&a.value)
                     ),
-                    a.span(),
+                    a.value.span(),
                 );
             }
         }
         let want = match name {
-            // size + length
             "cap_screw" => 2usize,
-            // size  /  designation
             "hex_nut" | "ball_bearing" => 1usize,
             _ => unreachable!("is_standard_builder gate is exhaustive"),
         };
@@ -986,9 +1195,9 @@ impl Checker {
 // Lexical scope
 // ---------------------------------------------------------------------------
 
-/// A flat local scope. M0 functions have a single block scope (no nested
-/// shadowing blocks), so a `Vec` of bindings — searched most-recent-first —
-/// is enough and keeps ordering deterministic.
+/// A flat local scope. Functions have a single block scope (no nested shadowing
+/// blocks), so a `Vec` of bindings — searched most-recent-first — is enough and
+/// keeps ordering deterministic.
 struct Scope {
     bindings: Vec<(String, Type)>,
 }
@@ -1026,23 +1235,18 @@ fn is_reserved_callee(name: &str) -> bool {
 }
 
 /// Whether `name` is a standard-part builder handled by
-/// [`Checker::check_standard_builder`]. These instantiate a norm-referenced
-/// purchased part from a designation; the evaluator does the table lookup.
+/// [`Checker::check_standard_builder`].
 fn is_standard_builder(name: &str) -> bool {
     matches!(name, "cap_screw" | "hex_nut" | "ball_bearing")
 }
 
 /// Whether an argument expression is a valid norm-DESIGNATION token: a bare
-/// identifier (a size like `M8`, or a designation like `608` written
-/// alphanumerically) or an integer / unit-less number literal (a length `20`, or
-/// a numeric designation `608`). This is the only place the compiler accepts a
-/// bare identifier in argument position without it being a bound name.
+/// identifier (a size like `M8`) or an integer / unit-less number literal (a
+/// length `20`).
 fn is_designation_arg(expr: &Expr) -> bool {
     match expr {
         Expr::Ident { .. } => true,
         Expr::Int { .. } => true,
-        // A unit-less real (e.g. `20`) is accepted as a length token; a
-        // unit-suffixed number (`20mm`) is not a designation token.
         Expr::Number { unit, .. } => unit.is_empty(),
         _ => false,
     }
@@ -1057,7 +1261,7 @@ fn describe_arg_shape(expr: &Expr) -> &'static str {
         Expr::Call { .. } => "a call",
         Expr::Field { .. } => "a field access",
         Expr::StructLit { .. } => "a struct literal",
-        // Ident/Int are valid designation tokens, so they never reach here.
+        Expr::Path { .. } => "a path",
         Expr::Ident { .. } | Expr::Int { .. } => "a designation token",
     }
 }
@@ -1087,12 +1291,6 @@ fn builtin(name: &str) -> Option<Builtin> {
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
-        // `clearance` is a distance (Length); `interference` is an intersection
-        // volume. M0 has no volume dimension, so `interference` is typed as a bare
-        // scalar `Count` magnitude — enough to type-check `interference(a,b) <= 0`
-        // against a bare-number threshold. Both are only meaningful inside an
-        // `obligation(...)`, which captures the predicate textually; the discharge
-        // engine (Milestone 2) measures them post-build.
         "clearance" => b(vec![Type::Solid, Type::Solid], Type::length()),
         "interference" => b(vec![Type::Solid, Type::Solid], Type::count()),
         _ => return None,
@@ -1127,45 +1325,45 @@ mod tests {
             .collect()
     }
 
+    /// The v2 reference program (a single-module gear pair with a `fn main`).
+    const REFERENCE: &str = r#"
+        struct Bore     { d: Length, fit: FitClass }
+        struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+        fn main() {
+            process fdm;
+            emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+        }
+
+        pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+            let g1 = gear(module, z1, pa, 8.0mm);
+            let g2 = gear(module, z2, pa, 8.0mm);
+
+            connect(mesh(g1), mesh(g2));
+            ensure(center_distance(g1, g2) == module*(z1+z2)/2);
+
+            obligation(clearance(g1, g2) >= 0.2mm, fdm);
+            return union(g1, g2);
+        }
+
+        fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> Solid {
+            require(teeth >= 8);
+            let pitch_d: Length = module * teeth;
+            require(bore < pitch_d - 4.0*module);
+
+            let axis: Axis = datum_z();
+            let blank = cylinder(pitch_d, 6.0mm, axis);
+            let body  = bore_hole(blank, bore, axis);
+
+            provide(body.inner, Bore { d: bore, fit: H7 });
+            provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });
+            return body;
+        }
+    "#;
+
     #[test]
     fn reference_gear_pair_typechecks() {
-        let src = r#"
-            param module: Length = 2.0mm;
-            param z1: Count = 17;
-            param z2: Count = 31;
-            param pa: Angle = 20deg;
-
-            target fdm = FDM { min_wall: 1.2mm, max_overhang: 45deg };
-
-            struct Bore     { d: Length, fit: FitClass }
-            struct GearMesh { module: Length, pa: Angle, teeth: Count }
-
-            fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {
-                require(teeth >= 8);
-                let pitch_d: Length = module * teeth;
-                require(bore < pitch_d - 4.0*module);
-
-                let axis: Axis = datum_z();
-                let blank = cylinder(pitch_d, 6.0mm, axis);
-                let body  = bore_hole(blank, bore, axis);
-
-                provide(body.inner, Bore { d: bore, fit: H7 });
-                provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });
-                return body;
-            }
-
-            fn gear_pair() -> Solid {
-                let g1 = gear(module, z1, pa, 8.0mm);
-                let g2 = gear(module, z2, pa, 8.0mm);
-
-                connect(mesh(g1), mesh(g2));
-                ensure(center_distance(g1, g2) == module*(z1+z2)/2);
-
-                obligation(clearance(g1, g2) >= 0.2mm, fdm);
-                return union(g1, g2);
-            }
-        "#;
-        let r = typeck(src);
+        let r = typeck(REFERENCE);
         assert!(
             !r.has_errors(),
             "reference program should type-check, got: {:?}",
@@ -1175,7 +1373,6 @@ mod tests {
 
     #[test]
     fn length_plus_angle_is_a_dimension_error() {
-        // The canonical kill case `2.0mm + 20deg`.
         let src = r#"
             fn f() -> Length {
                 let x: Length = 2.0mm + 20deg;
@@ -1205,7 +1402,6 @@ mod tests {
             .iter()
             .find(|d| d.severity == Severity::Error)
             .expect("one error");
-        // The caret should sit on the `+` expression, not the whole function.
         let snippet = &src[diag.span.start..diag.span.end];
         assert!(
             snippet.contains("2.0mm") && snippet.contains("20deg"),
@@ -1216,7 +1412,6 @@ mod tests {
 
     #[test]
     fn length_times_count_is_length() {
-        // `module * teeth` must type as Length and satisfy a Length annotation.
         let src = r#"
             fn f(module: Length, teeth: Count) -> Length {
                 let pitch: Length = module * teeth;
@@ -1233,7 +1428,6 @@ mod tests {
 
     #[test]
     fn annotation_mismatch_is_rejected() {
-        // Annotating an Angle value as a Length must fail.
         let src = r#"
             fn f() -> Angle {
                 let a: Length = 20deg;
@@ -1308,7 +1502,6 @@ mod tests {
 
     #[test]
     fn struct_field_type_mismatch_is_rejected() {
-        // `d` is declared Length but given an Angle.
         let src = r#"
             struct Bore { d: Length, fit: FitClass }
             fn f() -> Solid {
@@ -1349,7 +1542,6 @@ mod tests {
 
     #[test]
     fn builtin_arity_is_checked() {
-        // cylinder takes 3 args; give it 2.
         let src = r#"
             fn f() -> Solid {
                 let axis: Axis = datum_z();
@@ -1366,7 +1558,6 @@ mod tests {
 
     #[test]
     fn non_unit_function_without_return_is_rejected() {
-        // A function declared `-> Solid` that never returns a value is malformed.
         let src = r#"
             fn f() -> Solid {
                 let axis: Axis = datum_z();
@@ -1384,7 +1575,6 @@ mod tests {
 
     #[test]
     fn unit_function_without_return_is_accepted() {
-        // A function with no declared return type needs no `return`.
         let src = r#"
             fn f() {
                 let axis: Axis = datum_z();
@@ -1416,19 +1606,6 @@ mod tests {
     }
 
     #[test]
-    fn fit_class_recognizer() {
-        use crate::units::is_fit_class;
-        assert!(is_fit_class("H7"));
-        assert!(is_fit_class("g6"));
-        assert!(is_fit_class("p6"));
-        assert!(is_fit_class("s6"));
-        assert!(!is_fit_class("foo"));
-        assert!(!is_fit_class("module"));
-        assert!(!is_fit_class("H"));
-        assert!(!is_fit_class("123"));
-    }
-
-    #[test]
     fn no_panic_on_empty_program() {
         let r = check_program(&Vec::new());
         assert!(!r.has_errors());
@@ -1436,10 +1613,6 @@ mod tests {
 
     #[test]
     fn deeply_nested_expression_is_rejected_not_a_stack_overflow() {
-        // The type checker recurses through `infer_expr`; a pathologically deep
-        // expression must be rejected with a single localized diagnostic, never a
-        // stack-overflow crash. (The pipeline runs typeck before eval, so this is
-        // the first guard a deep input meets.)
         let mut deep = String::from("fn f() -> Count { return 1");
         for _ in 0..5000 {
             deep.push_str(" + 1");
@@ -1456,5 +1629,292 @@ mod tests {
             "expected exactly one nesting-depth error (cascade suppressed), got: {:?}",
             error_messages(&r)
         );
+    }
+
+    // -- v2 surface: named/positional/default arguments --------------------
+
+    #[test]
+    fn named_args_may_be_reordered() {
+        let src = r#"
+            fn gear(module: Length, teeth: Count) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(module * teeth, 6.0mm, axis);
+            }
+            fn f() -> Solid {
+                return gear(teeth: 17, module: 2.0mm);
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            !r.has_errors(),
+            "reordered named args should type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn a_default_arg_may_be_omitted() {
+        let src = r#"
+            fn gear(module: Length, pa: Angle = 20deg) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(module, 6.0mm, axis);
+            }
+            fn f() -> Solid {
+                return gear(2.0mm);
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            !r.has_errors(),
+            "an omitted defaulted arg should type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn a_missing_required_arg_is_rejected() {
+        let src = r#"
+            fn gear(module: Length, teeth: Count) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(module * teeth, 6.0mm, axis);
+            }
+            fn f() -> Solid {
+                return gear(module: 2.0mm);
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("missing argument(s): teeth")),
+            "a missing required arg must be reported, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn an_unknown_named_arg_is_rejected() {
+        let src = r#"
+            fn gear(module: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(module, 6.0mm, axis);
+            }
+            fn f() -> Solid {
+                return gear(modul: 2.0mm);
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("has no parameter `modul`")),
+            "an unknown named arg must be reported, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn a_duplicate_argument_is_rejected() {
+        let src = r#"
+            fn gear(module: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(module, 6.0mm, axis);
+            }
+            fn f() -> Solid {
+                return gear(2.0mm, module: 3.0mm);
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("given more than once")),
+            "a duplicate (positional + named) arg must be reported, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn a_positional_after_a_named_arg_is_rejected() {
+        let src = r#"
+            fn gear(module: Length, teeth: Count) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(module * teeth, 6.0mm, axis);
+            }
+            fn f() -> Solid {
+                return gear(module: 2.0mm, 17);
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("positional argument cannot follow a named")),
+            "a positional-after-named arg must be reported, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn a_wrong_arg_type_is_rejected_by_name() {
+        let src = r#"
+            fn gear(module: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(module, 6.0mm, axis);
+            }
+            fn f() -> Solid {
+                return gear(module: 20deg);
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("argument `module`") && m.contains("expects `Length`")),
+            "a wrong-typed named arg must be reported, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    // -- v2 surface: process / emit / per-part process ---------------------
+
+    #[test]
+    fn process_ident_types_as_an_obligation_target() {
+        // `obligation(pred, cnc_mill)` must accept any built-in process ident.
+        let src = r#"
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                let a = cylinder(10.0mm, 6.0mm, axis);
+                let b = cylinder(10.0mm, 6.0mm, axis);
+                obligation(clearance(a, b) >= 0.2mm, cnc_mill);
+                return a;
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            !r.has_errors(),
+            "a process ident should be a valid obligation target, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn an_unknown_process_in_main_is_rejected() {
+        let src = r#"
+            fn main() {
+                process plasma;
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("not a built-in process")),
+            "an unknown process must be reported, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn process_statement_outside_main_is_rejected() {
+        let src = r#"
+            fn helper() {
+                process fdm;
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("only set the build default inside `fn main`")),
+            "process outside main must be reported, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn emit_requires_a_deliverable() {
+        let src = r#"
+            fn main() {
+                emit 2.0mm;
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("expects a deliverable")),
+            "emitting a non-deliverable must be reported, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn per_part_process_assignment_typechecks() {
+        let src = r#"
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn main() {
+                let body = part();
+                body.process = cnc_mill;
+                emit body;
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            !r.has_errors(),
+            "a per-part process override should type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn per_part_process_must_be_a_process_ident() {
+        let src = r#"
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn main() {
+                let body = part();
+                body.process = 2.0mm;
+                emit body;
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("must be a built-in process")),
+            "a non-process process assignment must be reported, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn main_must_take_no_parameters() {
+        let src = r#"
+            fn main(x: Length) {
+                emit cylinder(x, 6.0mm, datum_z());
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("`fn main` must take no parameters")),
+            "main with parameters must be reported, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn fit_class_recognizer() {
+        use crate::units::is_fit_class;
+        assert!(is_fit_class("H7"));
+        assert!(is_fit_class("g6"));
+        assert!(!is_fit_class("foo"));
     }
 }

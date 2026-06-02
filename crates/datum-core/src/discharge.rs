@@ -552,17 +552,18 @@ mod tests {
     fn two_gear_program(pred: &str) -> String {
         format!(
             r#"
-            param module: Length = 2.0mm;
-            param pa: Angle = 20deg;
-            target fdm = FDM {{ min_wall: 1.2mm, max_overhang: 45deg }};
             struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+            fn main() {{
+                process fdm;
+                emit pair();
+            }}
             fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {{
                 let axis: Axis = datum_z();
                 let blank = cylinder(module * teeth, 6.0mm, axis);
                 provide(blank.axis, GearMesh {{ module: module, pa: pa, teeth: teeth }});
                 return blank;
             }}
-            fn pair() -> Solid {{
+            fn pair(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {{
                 let g1 = gear(module, 17, pa);
                 let g2 = gear(module, 31, pa);
                 connect(mesh(g1), mesh(g2));
@@ -756,17 +757,18 @@ mod tests {
     fn discharge_is_deterministic_in_iteration_order() {
         // Two obligations: the report lists them in source order, every run.
         let src = r#"
-            param module: Length = 2.0mm;
-            param pa: Angle = 20deg;
-            target fdm = FDM { min_wall: 1.2mm, max_overhang: 45deg };
             struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() {
+                process fdm;
+                emit pair();
+            }
             fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(module * teeth, 6.0mm, axis);
                 provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
                 return blank;
             }
-            fn pair() -> Solid {
+            fn pair(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
                 let g1 = gear(module, 17, pa);
                 let g2 = gear(module, 31, pa);
                 connect(mesh(g1), mesh(g2));

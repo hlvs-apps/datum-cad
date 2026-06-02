@@ -144,4 +144,21 @@ Built via a workflow (scaffold → 3 implement layers → verify → 4-lens adve
 
 The full pipeline the user laid out is built, committed, and green: **prompt → strict DSL → compile/type-check/static-reject → OCCT geometry → STL/STEP export → detail checkers (obligation discharge) → ISO/DIN norm std-lib → assembly (connector-derived positioning, no-loose-parts) → human assemblability (tool accessibility + insertion order) → constraint-driven optimization.** 322 tests, clippy -D warnings clean, `datum-core` builds with zero OCCT. Each milestone adversarially reviewed; every dangerous direction (false-pass of a failing obligation, a loose part, an obstructed fastener, a non-assemblable design, an infeasible optimum) is guarded.
 
-**Queued (not started, per the user): the v2 language redesign** — kill the `param`/`target` header, add a `main` fn + per-part process, Go-style modules/import/visibility, and the `Solid`/`Part`/connector type model with connector-derived positioning. See `~/.claude/.../memory/language-v2-redesign.md`.
+**The v2 language redesign followed (M6 below).** See `~/.claude/.../memory/language-v2-redesign.md` for the confirmed decisions.
+
+---
+
+## M6 — language v2 (breaking front-end redesign) ✅
+
+**Status:** DONE, green, committed. Built by a free-text workflow; it "failed" its gate on a single clippy `ptr_arg` lint (`&PathBuf`→`&Path` in `run_build`/`read_source`/`run_lex`) — I fixed that one lint by hand; the rest of the breaking rewrite had landed correctly. Black-box verified.
+
+**Confirmed syntax (user chose):** `pub` visibility (Rust-like, private by default); `::` module access; **per-part process is a settable field** `part.process = cnc_mill;` (null → main's default — because a fn can return a *list* of parts, and a part can contain sub-parts with different processes); function args with **default values** + named-or-positional calls.
+
+**What changed (surface + entrypoint + modules only — lowers to the SAME IR, so M1–M5 are untouched):**
+- **Killed the `param`/`target` header entirely** (grep proves 0 occurrences anywhere). Params → function arguments with defaults. `target` → built-in process idents (`crates/datum-core/src/process.rs`: fdm/sla/cnc_mill/turning/casting + their params) + `main`'s `process <ident>;` default + the per-part `process` field.
+- **`fn main`** is the entry point (replaces "last zero-arg fn"); `process <ident>;` sets the build default; `emit <expr>;` declares deliverables.
+- **Go-style modules** (`crates/datum-core/src/module.rs`): a directory of `.datum` files = one module (sibling files auto-visible); `import "path"`; `pub`/private enforced across modules; `module::name` access. CLI subcommands now accept a file OR a module directory (`pipeline::compile_path`).
+- Examples migrated: `gear_pair/`, `bolted_assembly/`, `drivetrain/`, `gearbox/` are now **multi-file module directories** (exercising sibling visibility + cross-module `import`/`::`); the rest are single-file `fn main` modules.
+- Spec written to repo `LANGUAGE.md`.
+
+**Verified:** **354 tests** (was 322; ~32 new for v2 grammar/modules/visibility); build/test/clippy `-D warnings` clean; `datum-core` builds with no OCCT; **0 v1 header syntax** anywhere. Every CLI command works on the migrated v2 examples — `check`/`build -o` (bushing 232 tris, gear_pair *module dir* 596 tris), `verify` (spaced_gears passes), `assembly` (bolted_assembly *module dir* — no loose parts), `optimize` (finds 0.5001mm feasible). No M1–M5 regression (same-IR strategy held). Post-commit: a focused independent review of the v2-specific risks (visibility leaks, module resolution, IR-preservation).

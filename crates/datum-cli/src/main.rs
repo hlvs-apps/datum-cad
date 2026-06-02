@@ -25,7 +25,7 @@
 
 use clap::{Parser, Subcommand};
 use datum_core::diag::render_all;
-use datum_core::pipeline::compile;
+use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -212,7 +212,7 @@ fn main() -> ExitCode {
 }
 
 /// Read a file to a string, reporting a clean error (no panic) on failure.
-fn read_source(file: &PathBuf) -> Result<String, ExitCode> {
+fn read_source(file: &Path) -> Result<String, ExitCode> {
     match std::fs::read_to_string(file) {
         Ok(s) => Ok(s),
         Err(e) => {
@@ -222,19 +222,23 @@ fn read_source(file: &PathBuf) -> Result<String, ExitCode> {
     }
 }
 
+/// Compile a `.datum` FILE or a MODULE DIRECTORY (LANGUAGE v2) through the full
+/// pipeline, returning the [`CompileResult`]. The result carries the COMBINED
+/// source the module loader produced; every diagnostic span indexes into it, so the
+/// caller renders against `result.source` (NOT a re-read of the entry file).
+fn compile_input(file: &Path) -> CompileResult {
+    compile_path(file)
+}
+
 /// Compile a source file through the full M0 pipeline and report the outcome.
 ///
 /// On success: print `OK: <part> compiled; N obligation(s) deferred to
 /// post-build` to stdout and exit `0`. On failure: render every diagnostic with
 /// ariadne (carets) to stderr and exit `1`.
-fn run_compile(file: &PathBuf) -> ExitCode {
-    let source = match read_source(file) {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
+fn run_compile(file: &Path) -> ExitCode {
     let filename = file.display().to_string();
-
-    let result = compile(&source);
+    let result = compile_input(file);
+    let source = result.source.clone();
 
     if result.accepted() {
         // The deferral note (if any) is informational; the success line below is
@@ -276,7 +280,7 @@ fn run_compile(file: &PathBuf) -> ExitCode {
 /// geometry after exporting, exiting nonzero if any hard-FAILs (the export still
 /// happens — a failed obligation reports a real, built solid that violates it).
 fn run_build(
-    file: &PathBuf,
+    file: &Path,
     output: Option<&Path>,
     deflection: f64,
     check_obligations: bool,
@@ -285,12 +289,9 @@ fn run_build(
         return run_compile(file);
     };
 
-    let source = match read_source(file) {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
     let filename = file.display().to_string();
-    let result = compile(&source);
+    let result = compile_input(file);
+    let source = result.source.clone();
 
     if !result.accepted() {
         eprint!("{}", render_all(&result.diagnostics, &filename, &source));
@@ -342,13 +343,10 @@ fn run_build(
 
 /// Compile, build geometry, and discharge obligations only (no export). Exits
 /// nonzero on a rejected program or a hard-FAILing obligation.
-fn run_verify(file: &PathBuf) -> ExitCode {
-    let source = match read_source(file) {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
+fn run_verify(file: &Path) -> ExitCode {
     let filename = file.display().to_string();
-    let result = compile(&source);
+    let result = compile_input(file);
+    let source = result.source.clone();
 
     if !result.accepted() {
         eprint!("{}", render_all(&result.diagnostics, &filename, &source));
@@ -383,15 +381,12 @@ fn run_verify(file: &PathBuf) -> ExitCode {
 ///   - `0` otherwise (an indeterminate collision / accessibility / order result is a
 ///     soft fail — reported loudly, but does not on its own flip the exit code,
 ///     mirroring `verify`).
-fn run_assembly(file: &PathBuf) -> ExitCode {
+fn run_assembly(file: &Path) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
 
-    let source = match read_source(file) {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
     let filename = file.display().to_string();
-    let result = compile(&source);
+    let result = compile_input(file);
+    let source = result.source.clone();
 
     if !result.accepted() {
         eprint!("{}", render_all(&result.diagnostics, &filename, &source));
@@ -589,7 +584,7 @@ fn run_assembly(file: &PathBuf) -> ExitCode {
 /// makes every feasibility INDETERMINATE / every mass UNAVAILABLE, never a fabricated
 /// answer).
 fn run_optimize(
-    file: &PathBuf,
+    file: &Path,
     var: Option<&str>,
     range: Option<&str>,
     minimize: Option<&str>,
@@ -597,14 +592,16 @@ fn run_optimize(
     material_name: &str,
     material_budget: Option<f64>,
 ) -> ExitCode {
-    let source = match read_source(file) {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
+    use datum_core::pipeline::CompileInput;
+
+    // The optimizer recompiles the WHOLE input each probe; a `.datum` file and a
+    // module directory both lower through the same path-aware pipeline, so we hand
+    // it the entry path (file OR directory) rather than a pre-read source string.
+    let input = CompileInput::Path(file);
 
     // MATERIAL SELECTION mode: `--material <budget grams>`.
     if let Some(budget) = material_budget {
-        return run_material_selection(&source, budget);
+        return run_material_selection(input, budget);
     }
 
     // PARAM SEARCH mode: requires --var, --range, and a direction.
@@ -660,7 +657,7 @@ fn run_optimize(
         }
     };
 
-    let config = datum_core::optimize::OptimizeConfig::new(&source, var, lo, hi, objective);
+    let config = datum_core::optimize::OptimizeConfig::from_input(input, var, lo, hi, objective);
     let outcome = run_param_search(&config);
     report_optimize_outcome(&config, &outcome)
 }
@@ -760,12 +757,16 @@ fn objective_label(kind: &datum_core::optimize::ObjectiveKind) -> String {
 }
 
 /// Run MATERIAL SELECTION (minimize relative cost under a mass budget) for the fixed
-/// geometry, with the best available backend.
-fn run_material_selection(source: &str, budget_grams: f64) -> ExitCode {
+/// geometry, with the best available backend. The input is the entry path (a file or
+/// a module directory), recompiled to measure the design's volume.
+fn run_material_selection(
+    input: datum_core::pipeline::CompileInput,
+    budget_grams: f64,
+) -> ExitCode {
     use datum_core::optimize::{MaterialConstraint, MaterialObjective, MaterialOutcome};
 
     let outcome = run_select_material(
-        source,
+        input,
         MaterialConstraint::MassBudgetGrams(budget_grams),
         MaterialObjective::MinCost,
     );
@@ -801,24 +802,24 @@ fn run_material_selection(source: &str, budget_grams: f64) -> ExitCode {
 /// choice).
 #[cfg(feature = "occt")]
 fn run_select_material(
-    source: &str,
+    input: datum_core::pipeline::CompileInput,
     constraint: datum_core::optimize::MaterialConstraint,
     objective: datum_core::optimize::MaterialObjective,
 ) -> datum_core::optimize::MaterialOutcome {
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
-    datum_core::optimize::select_material(source, constraint, objective, &mut backend)
+    datum_core::optimize::select_material(input, constraint, objective, &mut backend)
 }
 
 #[cfg(not(feature = "occt"))]
 fn run_select_material(
-    source: &str,
+    input: datum_core::pipeline::CompileInput,
     constraint: datum_core::optimize::MaterialConstraint,
     objective: datum_core::optimize::MaterialObjective,
 ) -> datum_core::optimize::MaterialOutcome {
     use datum_core::geom::StubBackend;
     let mut backend = StubBackend::new();
-    datum_core::optimize::select_material(source, constraint, objective, &mut backend)
+    datum_core::optimize::select_material(input, constraint, objective, &mut backend)
 }
 
 /// Render an f64 without a trailing `.0` when integral, for the optimizer reports.
@@ -1105,7 +1106,7 @@ fn file_size(path: &Path) -> String {
     }
 }
 
-fn run_lex(file: &PathBuf) -> ExitCode {
+fn run_lex(file: &Path) -> ExitCode {
     let source = match read_source(file) {
         Ok(s) => s,
         Err(code) => return code,

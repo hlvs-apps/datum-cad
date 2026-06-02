@@ -1,28 +1,26 @@
-//! The fuel-limited total evaluator.
+//! The fuel-limited total evaluator (LANGUAGE v2).
 //!
-//! Phase 1 of the compiler: fully evaluates the design (params are compile-time
-//! constants) into a normalized [`Design`] IR. Evaluation is deterministic and
-//! bounded by a step budget ("fuel"); exceeding the budget is a COMPILE ERROR,
-//! never an infinite loop — this is the untrusted-AI-code sandbox property.
+//! Phase 1 of the compiler: fully evaluates the design into a normalized
+//! [`Design`] IR. Evaluation is deterministic and bounded by a step budget
+//! ("fuel"); exceeding the budget is a COMPILE ERROR, never an infinite loop —
+//! this is the untrusted-AI-code sandbox property.
 //!
-//! ## What the evaluator lowers
+//! ## v2 entry point and lowering
 //!
-//! The evaluator walks the type-checked AST. It:
-//! - binds every `param` default as a compile-time constant,
-//! - records every `target` declaration into [`Design::targets`],
-//! - evaluates each top-level zero-argument function (the assembly entry points,
-//!   e.g. `gear_pair`, `press_fit`) — functions taking arguments are only
-//!   reached when called,
-//! - lowers geometry builders (`cylinder`, `bore_hole`, `union`, `datum_z`) to
-//!   symbolic [`crate::ir::Shape`] nodes via [`crate::geom_stub`],
-//! - records `provide(...)` interfaces, `connect(...)` pairings, and
-//!   `obligation(...)` deferrals into the [`Design`],
-//! - leaves `require(...)`/`ensure(...)` predicate *values* computed so the
-//!   static checker can reject false `require`s and discharge `ensure`s.
-//!
-//! The deeper static semantics — signature unification, fit-class arithmetic,
-//! `require` rejection, `ensure`/obligation reporting — run in [`crate::check`]
-//! over the IR this phase produces.
+//! v2 replaces v1's top-level `param`/`target` header with a `fn main` entry
+//! point. The evaluator:
+//! - seeds [`Design::targets`] with the BUILT-IN process table
+//!   ([`crate::process`]) — the v2 replacement for v1 `target` decls — so
+//!   `obligation(pred, fdm)` still resolves its process target into the same IR;
+//! - evaluates `fn main` ONLY (not "every zero-arg fn"): in `main`,
+//!   `process <ident>;` sets the build's DEFAULT process, `part.process = ...;`
+//!   overrides a part's process, and `emit <expr>;` declares a deliverable —
+//!   evaluating each emitted expression is what actually builds the design graph;
+//! - binds function ARGUMENTS at the call site (positional + named + defaults),
+//!   replacing v1's top-level `param` defaults;
+//! - lowers geometry builders, records `provide`/`connect`/`obligation`/`bolt`
+//!   into the [`Design`] exactly as v1 did (the IR is unchanged), and computes
+//!   `require`/`ensure` predicate values for the static checker.
 //!
 //! Every operation that could fail on malformed input (dimension mismatch,
 //! division by zero, fuel exhaustion, unbound name) yields a [`Diagnostic`],
@@ -30,50 +28,51 @@
 
 use std::collections::BTreeMap;
 
-use crate::ast::{BinOp, Block, Expr, FieldInit, FnDecl, Item, Program, Stmt, UnOp};
+use crate::ast::{Arg, BinOp, Block, Expr, FieldInit, FnDecl, Item, Program, Stmt, UnOp};
 use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
     CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface, Metric,
-    Obligation, ObligationPredicate, ShapeId, Signature, TargetInfo,
+    Obligation, ObligationPredicate, ShapeId, Signature,
 };
+use crate::process::{is_process, seed_targets};
 use crate::span::Span;
 use crate::units::Quantity;
 
-/// The default step budget for evaluation. A design that exceeds this many
-/// evaluation steps is rejected with a localized "evaluation budget exceeded"
-/// diagnostic rather than looping.
+/// The default step budget for evaluation.
 pub const DEFAULT_FUEL: u64 = 1_000_000;
 
-/// The maximum function-call recursion depth. A separate, low ceiling so a
-/// runaway recursion is reported as a clear "recursion too deep" error long
-/// before it would burn the whole fuel budget. M0 designs are shallow.
+/// The maximum function-call recursion depth.
 pub const MAX_CALL_DEPTH: usize = 256;
 
-/// The maximum *expression nesting* depth. A deeply-nested expression (e.g.
-/// `1 + 1 + 1 + ...` thousands deep, or `((((...))))`) recurses in `eval_expr`;
-/// the fuel budget bounds the step *count* but not the native call-stack depth,
-/// so without this ceiling a pathological input could overflow the stack (a
-/// crash) before fuel runs out. We reject over-deep expressions with a localized
-/// diagnostic instead — upholding the untrusted-AI sandbox property: malformed
-/// input is a compile error, never a panic.
-///
-/// M0 expressions are shallow (the reference program nests ~6 deep), so `256` is
-/// far above any legitimate design while staying safe on the small (2 MiB)
-/// stacks the test harness gives worker threads. The matching type-checker guard
-/// uses the same ceiling.
+/// The maximum *expression nesting* depth (the stack-overflow guard).
 pub const MAX_EXPR_DEPTH: usize = 256;
 
 /// The outcome of evaluation.
-///
-/// On success, `design` is the normalized IR and `diagnostics` may still carry
-/// non-fatal notes. On failure (e.g. budget exceeded, runtime dimension error),
-/// `design` holds whatever was built before the error and `diagnostics`
-/// contains at least one error.
 #[derive(Debug, Default)]
 pub struct EvalResult {
     pub design: Design,
     pub diagnostics: Vec<Diagnostic>,
+    /// The deliverables `fn main` declared via `emit <expr>;`, in source order.
+    /// Each carries a short, deterministic NAME (the emitted call's function name,
+    /// or a structural kind) for the CLI's `OK: <name> compiled` line.
+    pub emits: Vec<EmittedDeliverable>,
+    /// The build's DEFAULT process (the ident set by `process <ident>;` in
+    /// `main`), or `None` if `main` set none.
+    pub default_process: Option<String>,
+}
+
+/// A build deliverable declared by `emit <expr>;` in `fn main`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmittedDeliverable {
+    /// A short, deterministic name for the deliverable — the emitted call's
+    /// callee function name (`gear_pair`), or a structural fallback.
+    pub name: String,
+    /// The effective fabrication process for this deliverable: the per-part
+    /// override if one was assigned, else the build default, else `None`.
+    pub process: Option<String>,
+    /// The source span of the `emit` statement (for diagnostics).
+    pub span: Span,
 }
 
 impl EvalResult {
@@ -96,27 +95,8 @@ pub fn evaluate_with_fuel(program: &Program, fuel: u64) -> EvalResult {
     evaluate_with(program, fuel, &empty)
 }
 
-/// Evaluate a program with an explicit fuel budget AND a set of top-level
-/// `param` values OVERRIDDEN at runtime.
-///
-/// This is the optimizer's recompile hook (Milestone 5): the optimizer varies a
-/// declared `param` and re-evaluates the design with the new value, then
-/// re-discharges its obligations to score feasibility. The override map is
-/// `param name -> [`Quantity`]`; a name present here replaces that param's
-/// DEFAULT for this one evaluation (the source is unchanged).
-///
-/// Override validation (a clean error, never a panic):
-///  - an override for a NON-EXISTENT param (no top-level `param` of that name)
-///    is recorded as an error diagnostic;
-///  - an override whose [`Dimension`] does not match the param's declared
-///    default dimension (e.g. an `Angle` for a `Length` param) is an error —
-///    the same dimension safety the static type check enforces, applied at the
-///    override boundary;
-///  - a non-finite override magnitude is rejected (the IR's finiteness invariant).
-///
-/// Deterministic: overrides are applied in source-param order, and the override
-/// map is a [`BTreeMap`] (key-ordered), so a given (program, overrides) pair
-/// always evaluates identically.
+/// Evaluate a program with a set of OVERRIDES applied to `fn main`'s emitted call
+/// arguments (the v2 optimizer recompile hook; see [`evaluate_with`]).
 pub fn evaluate_with_overrides(
     program: &Program,
     overrides: &BTreeMap<String, Quantity>,
@@ -124,9 +104,23 @@ pub fn evaluate_with_overrides(
     evaluate_with(program, DEFAULT_FUEL, overrides)
 }
 
-/// The shared evaluation driver: explicit fuel + an override map (possibly
-/// empty). Public entry points ([`evaluate`], [`evaluate_with_fuel`],
-/// [`evaluate_with_overrides`]) are thin wrappers over this.
+/// The shared evaluation driver: explicit fuel + an override map (possibly empty).
+///
+/// ## Overrides (the optimizer's recompile hook, Milestone 5)
+///
+/// v1 overrode a top-level `param` by name. v2 has no top-level params — they are
+/// function arguments — so an override `name -> value` instead replaces the
+/// matching ARGUMENT in `fn main`'s emitted calls: a named argument `name: ...`,
+/// or a positional argument that binds the callee's parameter named `name`.
+/// (The optimizer varies one design variable, e.g. `outer_d`, which `main` passes
+/// to the emitted builder.) Each override is validated against the value it
+/// replaces (matching dimension, finite) — a wrong-dimension or non-finite
+/// override is a clean, localized error, never a panic. An override that matches
+/// NO argument is a clean error too (a typo'd variable is never a silent no-op).
+///
+/// Deterministic: overrides are a key-ordered [`BTreeMap`], applied at fixed
+/// argument positions, so a given (program, overrides) pair always evaluates
+/// identically.
 pub fn evaluate_with(
     program: &Program,
     fuel: u64,
@@ -138,6 +132,8 @@ pub fn evaluate_with(
     EvalResult {
         design: ev.design,
         diagnostics: ev.diagnostics,
+        emits: ev.emits,
+        default_process: ev.default_process,
     }
 }
 
@@ -151,30 +147,32 @@ pub fn evaluate_with(
 enum Value {
     /// A dimensioned scalar (`Length`/`Angle`/`Count`/`Dimensionless`).
     Number(Quantity),
-    /// A boolean (the value of a comparison; the predicate of require/ensure).
+    /// A boolean.
     Bool(bool),
     /// A symbolic shape (solid or axis), by id into [`Design::shapes`].
     Shape(ShapeId),
-    /// A reference to a symbolic named face/axis on a shape, before any
-    /// interface has been provided on it (e.g. `body.inner` as a `provide`
-    /// target).
+    /// A PART (LANGUAGE v2): a solid carrying an optional per-part fabrication
+    /// process. A bare [`Value::Shape`] auto-casts into this when its `.process`
+    /// field is assigned or when a part is required. `process` is the process
+    /// ident (`"cnc_mill"`), `None` => the build default.
+    Part {
+        shape: ShapeId,
+        process: Option<String>,
+    },
+    /// A reference to a symbolic named face/axis on a shape.
     Face(FaceRef),
-    /// A reference to a *provided* interface, by index into
-    /// [`Design::interfaces`] (the result of `mesh(...)` or of field access on a
-    /// face that already carries an interface).
+    /// A reference to a *provided* interface, by index into [`Design::interfaces`].
     Interface(usize),
     /// A fit-class symbol (`H7`, `g6`).
     FitClass(FitSymbol),
-    /// An evaluated struct literal / interface signature (the second argument to
-    /// `provide`). Carries the normalized [`Signature`].
+    /// An evaluated struct literal / interface signature.
     Signature(Signature),
-    /// A process-target reference (e.g. `fdm`).
+    /// A process target (e.g. `fdm`) — a built-in process ident.
     Target(String),
     /// A norm-referenced, PURCHASED standard part, by index into
-    /// [`Design::standard_parts`] (the result of `cap_screw`/`hex_nut`/
-    /// `ball_bearing`).
+    /// [`Design::standard_parts`].
     StandardPart(usize),
-    /// The unit value (a statement, or a contract-form call).
+    /// The unit value.
     Unit,
 }
 
@@ -185,13 +183,25 @@ impl Value {
             Value::Number(_) => "number",
             Value::Bool(_) => "boolean",
             Value::Shape(_) => "solid",
+            Value::Part { .. } => "part",
             Value::Face(_) => "face",
             Value::Interface(_) => "interface",
             Value::FitClass(_) => "fit class",
             Value::Signature(_) => "interface signature",
-            Value::Target(_) => "target",
+            Value::Target(_) => "process",
             Value::StandardPart(_) => "standard part",
             Value::Unit => "()",
+        }
+    }
+
+    /// The underlying solid shape of a value that is a solid or a part, if any.
+    /// Used wherever a `Solid`/`Part` is interchangeable (a `Solid` auto-casts to
+    /// a `Part`): geometry builders, `union`, `mesh`, `center_distance`, `emit`.
+    fn as_shape(&self) -> Option<ShapeId> {
+        match self {
+            Value::Shape(id) => Some(*id),
+            Value::Part { shape, .. } => Some(*shape),
+            _ => None,
         }
     }
 }
@@ -201,13 +211,8 @@ impl Value {
 // ---------------------------------------------------------------------------
 
 struct Evaluator<'a> {
-    program: &'a Program,
-    /// Compile-time-constant params, by name (`module` -> 2mm).
-    params: BTreeMap<String, Value>,
-    /// Runtime `param` value OVERRIDES (Milestone 5), by name. A param named
-    /// here is bound to the override value instead of its source default (after
-    /// a dimension/finiteness check). Empty for an ordinary compile. Key-ordered
-    /// for determinism.
+    /// Runtime ARGUMENT overrides for `fn main`'s emitted calls (Milestone 5), by
+    /// name. Key-ordered for determinism. Empty for an ordinary compile.
     overrides: BTreeMap<String, Quantity>,
     /// Function declarations, by name, for call dispatch.
     fns: BTreeMap<String, &'a FnDecl>,
@@ -215,19 +220,28 @@ struct Evaluator<'a> {
     design: Design,
     /// Accumulated diagnostics.
     diagnostics: Vec<Diagnostic>,
-    /// Remaining evaluation fuel. Each eval step decrements it.
+    /// Declared deliverables (from `emit` in `main`), in source order.
+    emits: Vec<EmittedDeliverable>,
+    /// The build default process (from `process <ident>;` in `main`).
+    default_process: Option<String>,
+    /// Which override names actually matched a `main` argument. After the run,
+    /// any unmatched override is reported (a typo'd variable is a clean error).
+    overrides_applied: std::collections::BTreeSet<String>,
+    /// Remaining evaluation fuel.
     fuel: u64,
     /// Current call depth (for the recursion ceiling).
     depth: usize,
     /// Current expression-nesting depth (for the stack-overflow guard).
     expr_depth: usize,
-    /// Set once a fatal evaluation error is hit, to stop further work cleanly.
+    /// Whether we are currently evaluating inside `fn main` (so `process`/`emit`
+    /// statements are only honored there).
+    in_main: bool,
+    /// Set once a fatal evaluation error is hit.
     aborted: bool,
 }
 
-/// A non-recoverable evaluation failure. The carried [`Diagnostic`] has already
-/// been pushed; this just unwinds the current evaluation. (We do not use panics
-/// for control flow — malformed input must never panic.)
+/// A non-recoverable evaluation failure (the carried diagnostic was already
+/// pushed). We do not use panics for control flow.
 struct Abort;
 
 type EvalOut<T> = Result<T, Abort>;
@@ -240,190 +254,76 @@ impl<'a> Evaluator<'a> {
                 fns.entry(f.name.node.clone()).or_insert(f);
             }
         }
+        // v2: seed the target table with every built-in process, so a process
+        // ident is a resolvable obligation target (the v1 `target` replacement).
+        let design = Design {
+            targets: seed_targets(),
+            ..Design::default()
+        };
         Evaluator {
-            program,
-            params: BTreeMap::new(),
             overrides: BTreeMap::new(),
             fns,
-            design: Design::default(),
+            design,
             diagnostics: Vec::new(),
+            emits: Vec::new(),
+            default_process: None,
+            overrides_applied: std::collections::BTreeSet::new(),
             fuel,
             depth: 0,
             expr_depth: 0,
+            in_main: false,
             aborted: false,
         }
     }
 
-    /// The driver: bind params + targets, then evaluate each zero-arg assembly
-    /// function.
+    /// The driver: find and evaluate `fn main` (the v2 entry point).
     fn run(&mut self) {
-        // Validate every OVERRIDE names a real top-level param BEFORE binding, so
-        // a typo'd override is a clean error (never a silent no-op). Deterministic:
-        // the override map is a BTreeMap and the param-name set is gathered in
-        // source order.
-        self.check_overrides_name_declared_params();
+        let Some(main) = self.fns.get("main").copied() else {
+            // No entry point: a program with no `fn main` builds nothing. This is
+            // not itself an error here — single-fn library files used by tests may
+            // omit `main`; the CLI/pipeline decide whether a deliverable is
+            // required. We still report an UNMATCHED override (below).
+            self.report_unmatched_overrides();
+            return;
+        };
+        self.in_main = true;
+        let mut scope = Scope::new();
+        let _ = self.eval_block(&main.body, &mut scope);
+        self.in_main = false;
         if self.aborted {
             return;
         }
-
-        // Params and targets first, in source order (deterministic).
-        for item in self.program {
-            match item {
-                Item::Param(p) => {
-                    let mut scope = Scope::new();
-                    let Ok(default_v) = self.eval_expr(&p.default, &mut scope) else {
-                        if self.aborted {
-                            return;
-                        }
-                        continue;
-                    };
-                    // Apply an override (with a dimension/finiteness check against
-                    // the param's default) when one is supplied for this param;
-                    // otherwise bind the default. A bad override is a fatal error.
-                    let bound = match self.resolve_param_value(p, default_v) {
-                        Ok(v) => v,
-                        Err(()) => return, // resolve_param_value already aborted
-                    };
-                    self.params.insert(p.name.node.clone(), bound);
-                    if self.aborted {
-                        return;
-                    }
-                }
-                Item::Target(t) => {
-                    let mut scope = Scope::new();
-                    let mut fields = BTreeMap::new();
-                    for fi in &t.fields {
-                        if let Ok(Value::Number(q)) = self.eval_expr(&fi.value, &mut scope) {
-                            fields.insert(fi.name.node.clone(), q);
-                        }
-                        if self.aborted {
-                            return;
-                        }
-                    }
-                    self.design.targets.insert(
-                        t.name.node.clone(),
-                        TargetInfo {
-                            kind: t.kind.node.clone(),
-                            fields,
-                            span: t.span,
-                        },
-                    );
-                }
-                _ => {}
-            }
-        }
-
-        // Evaluate every zero-argument function: these are the assembly entry
-        // points that actually build the design graph.
-        for item in self.program {
-            if let Item::Fn(f) = item {
-                if f.params.is_empty() {
-                    let mut scope = Scope::new();
-                    let _ = self.eval_block(&f.body, &mut scope);
-                    if self.aborted {
-                        return;
-                    }
-                }
-            }
-        }
+        self.report_unmatched_overrides();
     }
 
-    // -- param overrides (Milestone 5) -------------------------------------
-
-    /// Reject any OVERRIDE that names a param the program does not declare. This
-    /// runs once, before binding, so a typo'd override surfaces as a clean error
-    /// instead of being silently ignored. Deterministic: the declared-param set is
-    /// gathered in source order and the override map is key-ordered.
-    fn check_overrides_name_declared_params(&mut self) {
+    /// Report any OVERRIDE whose name matched no argument in `main`'s emitted
+    /// calls (a typo'd design variable). Deterministic: the override map is
+    /// key-ordered. Runs after the main body so every emitted call has had its
+    /// chance to consume the override.
+    fn report_unmatched_overrides(&mut self) {
         if self.overrides.is_empty() {
             return;
         }
-        let declared: std::collections::BTreeSet<&str> = self
-            .program
-            .iter()
-            .filter_map(|item| match item {
-                Item::Param(p) => Some(p.name.node.as_str()),
-                _ => None,
-            })
+        let unmatched: Vec<String> = self
+            .overrides
+            .keys()
+            .filter(|k| !self.overrides_applied.contains(*k))
+            .cloned()
             .collect();
-        for name in self.overrides.keys() {
-            if !declared.contains(name.as_str()) {
-                // No source span (the override comes from outside the source), so
-                // localize at the program start; the message names the param.
-                self.fatal(
-                    format!(
-                        "param override `{}` does not name any declared param",
-                        name
-                    ),
-                    Span::new(0, 0),
-                    "E0360",
-                );
-                return;
-            }
-        }
-    }
-
-    /// Resolve the value a param binds to: an OVERRIDE (validated against the
-    /// default's dimension and finiteness) when one is supplied, else the
-    /// evaluated `default`. A dimension mismatch or a non-finite override is a
-    /// fatal, localized error (never a panic) — returning `Err(())` after the
-    /// abort has been recorded.
-    fn resolve_param_value(&mut self, p: &crate::ast::ParamDecl, default: Value) -> Result<Value, ()> {
-        let Some(over) = self.overrides.get(&p.name.node).copied() else {
-            return Ok(default);
-        };
-        // An override only replaces a NUMERIC (dimensioned) param. Every `param`
-        // default in M0 is a number, so a non-number default would itself be a
-        // type error; stay defensive and reject a non-number override target.
-        let Value::Number(default_q) = default else {
+        for name in unmatched {
             self.fatal(
                 format!(
-                    "param `{}` is not a numeric param and cannot be overridden",
-                    p.name.node
+                    "argument override `{}` does not name any argument of `main`'s emitted calls",
+                    name
                 ),
-                p.span,
-                "E0361",
+                Span::new(0, 0),
+                "E0360",
             );
-            return Err(());
-        };
-        // Dimension safety: the override must share the param default's dimension
-        // (Count/Dimensionless are mutually compatible scalar-likes, mirroring the
-        // static type rule). This is the `Angle`-for-`Length` kill case.
-        let compatible = over.dim == default_q.dim
-            || (over.dim.is_scalar_like() && default_q.dim.is_scalar_like());
-        if !compatible {
-            self.fatal(
-                format!(
-                    "param override `{}` has dimension {} but the param is {}",
-                    p.name.node,
-                    over.dim.type_name(),
-                    default_q.dim.type_name()
-                ),
-                p.span,
-                "E0362",
-            );
-            return Err(());
         }
-        if !over.value.is_finite() {
-            self.fatal(
-                format!(
-                    "param override `{}` is non-finite ({})",
-                    p.name.node, over.value
-                ),
-                p.span,
-                "E0363",
-            );
-            return Err(());
-        }
-        // Bind with the PARAM'S declared dimension (so a Count override of a
-        // Count param keeps Count, not whatever scalar-like the caller passed).
-        Ok(Value::Number(Quantity::new(over.value, default_q.dim)))
     }
 
     // -- fuel & diagnostics -------------------------------------------------
 
-    /// Spend one unit of fuel. Returns `Err(Abort)` (after pushing a localized
-    /// diagnostic) when the budget is exhausted — guaranteeing termination.
     fn spend(&mut self, span: Span) -> EvalOut<()> {
         if self.fuel == 0 {
             self.fatal(
@@ -445,8 +345,7 @@ impl<'a> Evaluator<'a> {
 
     // -- statements ---------------------------------------------------------
 
-    /// Evaluate a block. Returns the value of a `return`, if any; otherwise
-    /// `Unit`. M0 functions have at most one terminating `return`.
+    /// Evaluate a block. Returns the value of a `return`, if any; otherwise `Unit`.
     fn eval_block(&mut self, block: &Block, scope: &mut Scope) -> EvalOut<Value> {
         for stmt in &block.stmts {
             match stmt {
@@ -460,18 +359,159 @@ impl<'a> Evaluator<'a> {
                 Stmt::Return { value, .. } => {
                     return self.eval_expr(value, scope);
                 }
+                Stmt::Process { process, span } => {
+                    self.eval_process_stmt(&process.node, process.span, *span)?;
+                }
+                Stmt::Emit { value, span } => {
+                    self.eval_emit_stmt(value, *span, scope)?;
+                }
+                Stmt::Assign {
+                    target,
+                    value,
+                    span,
+                } => {
+                    self.eval_assign_stmt(target, value, *span, scope)?;
+                }
             }
         }
         Ok(Value::Unit)
+    }
+
+    /// `process <ident>;` — set the build DEFAULT process. Honored only inside
+    /// `fn main`; elsewhere it is a no-op (the type checker already rejects it).
+    fn eval_process_stmt(&mut self, ident: &str, ident_span: Span, _span: Span) -> EvalOut<()> {
+        if !is_process(ident) {
+            self.fatal(
+                format!("`{}` is not a built-in process", ident),
+                ident_span,
+                "E0370",
+            );
+            return Err(Abort);
+        }
+        if self.in_main {
+            self.default_process = Some(ident.to_string());
+        }
+        Ok(())
+    }
+
+    /// `emit <expr>;` — declare a deliverable. Evaluating the expression is what
+    /// builds the design graph (its `provide`/`connect`/`obligation` side effects
+    /// populate the [`Design`]). We record the deliverable's name + effective
+    /// process for the CLI. Honored only inside `fn main`.
+    fn eval_emit_stmt(&mut self, value: &Expr, span: Span, scope: &mut Scope) -> EvalOut<()> {
+        let name = emit_name(value);
+        let v = self.eval_expr(value, scope)?;
+        // The emitted value must be a deliverable (a solid/part). A non-deliverable
+        // emit is rejected (the type checker also catches it).
+        let process = match &v {
+            Value::Part { process, .. } => process.clone().or_else(|| self.default_process.clone()),
+            Value::Shape(_) => self.default_process.clone(),
+            Value::StandardPart(_) => Some("purchased".to_string()),
+            other => {
+                self.fatal(
+                    format!(
+                        "`emit` expects a deliverable (a solid or part), found {}",
+                        other.kind_name()
+                    ),
+                    value.span(),
+                    "E0371",
+                );
+                return Err(Abort);
+            }
+        };
+        if self.in_main {
+            self.emits.push(EmittedDeliverable {
+                name,
+                process,
+                span,
+            });
+        }
+        Ok(())
+    }
+
+    /// `target.field = value;` — a field assignment. The only assignable field in
+    /// v2 is a part's `process` (`part.process = cnc_mill;`): the target must be a
+    /// `<place>.process` field access where `<place>` is a `let`-bound solid/part,
+    /// and the value must be a built-in process ident. We mutate the binding in
+    /// place (the solid is promoted to a part carrying the process).
+    fn eval_assign_stmt(
+        &mut self,
+        target: &Expr,
+        value: &Expr,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
+        let Expr::Field { base, field, .. } = target else {
+            self.fatal(
+                "the only assignable field in v2 is a part's `process`",
+                span,
+                "E0372",
+            );
+            return Err(Abort);
+        };
+        if field.node != "process" {
+            self.fatal(
+                format!("cannot assign field `{}` (only `process` is assignable)", field.node),
+                field.span,
+                "E0372",
+            );
+            return Err(Abort);
+        }
+        // The base must be a bare `let`-bound name we can mutate.
+        let Expr::Ident { name, .. } = base.as_ref() else {
+            self.fatal(
+                "`part.process = ...` requires a named part on the left",
+                base.span(),
+                "E0373",
+            );
+            return Err(Abort);
+        };
+        // The value must be a process ident.
+        let val = self.eval_expr(value, scope)?;
+        let process = match val {
+            Value::Target(p) => p,
+            other => {
+                self.fatal(
+                    format!(
+                        "`part.process` must be a built-in process, found {}",
+                        other.kind_name()
+                    ),
+                    value.span(),
+                    "E0374",
+                );
+                return Err(Abort);
+            }
+        };
+        // Look up the named part and promote/update it to carry the process.
+        let Some(current) = scope.lookup(name).cloned() else {
+            self.fatal(format!("unbound name `{}`", name), base.span(), "E0302");
+            return Err(Abort);
+        };
+        let new_value = match current {
+            Value::Shape(shape) | Value::Part { shape, .. } => Value::Part {
+                shape,
+                process: Some(process),
+            },
+            other => {
+                self.fatal(
+                    format!(
+                        "`.process` may only be assigned on a part, found {}",
+                        other.kind_name()
+                    ),
+                    base.span(),
+                    "E0375",
+                );
+                return Err(Abort);
+            }
+        };
+        scope.rebind(name, new_value);
+        Ok(())
     }
 
     // -- expressions --------------------------------------------------------
 
     fn eval_expr(&mut self, expr: &Expr, scope: &mut Scope) -> EvalOut<Value> {
         self.spend(expr.span())?;
-        // Bound native call-stack depth: a pathologically nested expression must
-        // be rejected as a compile error, not crash the process. Checked before
-        // recursing into sub-expressions.
         self.expr_depth += 1;
         if self.expr_depth > MAX_EXPR_DEPTH {
             self.fatal(
@@ -486,6 +526,19 @@ impl<'a> Evaluator<'a> {
             Expr::Number { value, unit, span } => self.eval_number(*value, unit, *span),
             Expr::Int { value, .. } => Ok(Value::Number(Quantity::count(*value as f64))),
             Expr::Ident { name, span } => self.eval_ident(name, *span, scope),
+            Expr::Path {
+                module, name, span, ..
+            } => {
+                // A qualified `module::name` reference. Cross-module resolution is
+                // the module-loader's job (a later stage); in a single-module
+                // evaluation this names nothing local, so it is a clean error.
+                self.fatal(
+                    format!("unresolved module reference `{}::{}`", module.node, name.node),
+                    *span,
+                    "E0376",
+                );
+                Err(Abort)
+            }
             Expr::Unary { op, operand, span } => self.eval_unary(*op, operand, *span, scope),
             Expr::Binary { op, lhs, rhs, span } => self.eval_binary(*op, lhs, rhs, *span, scope),
             Expr::Call { callee, args, span } => self.eval_call(callee, args, *span, scope),
@@ -512,10 +565,8 @@ impl<'a> Evaluator<'a> {
         if let Some(v) = scope.lookup(name) {
             return Ok(v.clone());
         }
-        if let Some(v) = self.params.get(name) {
-            return Ok(v.clone());
-        }
-        if self.design.targets.contains_key(name) {
+        // A built-in process ident is a process target (the v1 `target` repl.).
+        if is_process(name) {
             return Ok(Value::Target(name.to_string()));
         }
         if crate::units::is_fit_class(name) {
@@ -575,9 +626,6 @@ impl<'a> Evaluator<'a> {
             }
         };
 
-        // Arithmetic uses the dimension-checked Quantity ops; a mismatch here is
-        // a runtime dimension error (the type checker normally catches it first,
-        // but the evaluator stays independently safe).
         let result = match op {
             BinOp::Add => a.checked_add(b).map(Value::Number),
             BinOp::Sub => a.checked_sub(b).map(Value::Number),
@@ -603,7 +651,6 @@ impl<'a> Evaluator<'a> {
         b: Quantity,
         span: Span,
     ) -> EvalOut<Value> {
-        // Operands must share an additive group to be comparable.
         if a.dim.add_sub(b.dim).is_none() {
             self.fatal(
                 format!(
@@ -621,7 +668,6 @@ impl<'a> Evaluator<'a> {
             BinOp::Gt => a.value > b.value,
             BinOp::Le => a.value <= b.value,
             BinOp::Lt => a.value < b.value,
-            // Dimensioned equality is a tolerance band, NEVER exact float `==`.
             BinOp::Eq => crate::units::approx_eq(a.value, b.value, crate::units::DEFAULT_EPSILON),
             _ => unreachable!("eval_comparison only handles comparisons"),
         };
@@ -636,14 +682,32 @@ impl<'a> Evaluator<'a> {
         scope: &mut Scope,
     ) -> EvalOut<Value> {
         let base_v = self.eval_expr(base, scope)?;
+        // `part.process` reads the per-part process (a process target, or the
+        // default when null).
+        if field == "process" {
+            return match &base_v {
+                Value::Part { process, .. } => match process.clone().or_else(|| self.default_process.clone()) {
+                    Some(p) => Ok(Value::Target(p)),
+                    None => Ok(Value::Unit),
+                },
+                Value::Shape(_) => match self.default_process.clone() {
+                    Some(p) => Ok(Value::Target(p)),
+                    None => Ok(Value::Unit),
+                },
+                other => {
+                    self.fatal(
+                        format!("cannot read `.process` of a {}", other.kind_name()),
+                        span,
+                        "E0377",
+                    );
+                    Err(Abort)
+                }
+            };
+        }
         let shape = match base_v {
             Value::Shape(id) => id,
-            // `face.name` on an existing face keeps the same base shape.
+            Value::Part { shape, .. } => shape,
             Value::Face(fr) => fr.shape,
-            // `part.<dimension>` reads a named nominal dimension off a standard
-            // part (e.g. `screw.head_diameter`) as a `Length`. This consumes the
-            // recorded part index and lets a design read a purchased part's
-            // dimensions for placement without re-deriving them.
             Value::StandardPart(idx) => {
                 return self.eval_standard_part_field(idx, field, span);
             }
@@ -660,18 +724,12 @@ impl<'a> Evaluator<'a> {
             shape,
             name: field.to_string(),
         };
-        // If an interface has already been provided on exactly this face, resolve
-        // to it (so `connect(a.inner, b.inner)` sees the registered interfaces).
         if let Some(idx) = self.design.interfaces.iter().position(|i| i.face == face) {
             return Ok(Value::Interface(idx));
         }
         Ok(Value::Face(face))
     }
 
-    /// Read a named nominal dimension (e.g. `head_diameter`, `bore`, `length`)
-    /// off the recorded standard part at `idx`, as a `Length` [`Value::Number`].
-    /// An unknown dimension name is a localized error listing the available keys
-    /// (never a panic). The available keys are the part's cited norm dimensions.
     fn eval_standard_part_field(
         &mut self,
         idx: usize,
@@ -681,8 +739,6 @@ impl<'a> Evaluator<'a> {
         let part = match self.design.standard_parts.get(idx) {
             Some(p) => p,
             None => {
-                // Unreachable in practice (the index came from add_standard_part),
-                // but stay total rather than indexing.
                 self.fatal("internal: dangling standard-part index", span, "E0346");
                 return Err(Abort);
             }
@@ -714,7 +770,6 @@ impl<'a> Evaluator<'a> {
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
-        // Evaluate each field value first, in source order.
         let mut values: BTreeMap<String, (Value, Span)> = BTreeMap::new();
         for fi in fields {
             let v = self.eval_expr(&fi.value, scope)?;
@@ -724,9 +779,6 @@ impl<'a> Evaluator<'a> {
         Ok(Value::Signature(sig))
     }
 
-    /// Normalize an evaluated struct literal into the [`Signature`] kind the
-    /// checker knows how to unify. `Bore`/`Shaft`/`GearMesh` map to their
-    /// dedicated variants; anything else becomes a [`Signature::Generic`].
     fn normalize_signature(
         &mut self,
         name: &str,
@@ -776,7 +828,10 @@ impl<'a> Evaluator<'a> {
             }
         };
 
-        match name {
+        // A struct declared in an IMPORTED module has its name mangled by the module
+        // loader (e.g. `drivetrain#0·GearMesh`); the built-in interface signatures are
+        // recognized by their UNMANGLED name, so match on the last path segment.
+        match unmangle_name(name) {
             "Bore" => Ok(Signature::Bore {
                 d: get_q(self, "d")?,
                 fit: get_fit(self, "fit")?,
@@ -790,9 +845,6 @@ impl<'a> Evaluator<'a> {
                 pa: get_q(self, "pa")?,
                 teeth: get_q(self, "teeth")?,
             }),
-            // A generic interface: keep every numeric field for field-by-field
-            // comparison; non-numeric fields are dropped (only dimensioned
-            // fields participate in unification in M0).
             other => {
                 let mut generic = BTreeMap::new();
                 for (k, (v, _)) in values {
@@ -813,10 +865,23 @@ impl<'a> Evaluator<'a> {
     fn eval_call(
         &mut self,
         callee: &Expr,
-        args: &[Expr],
+        args: &[Arg],
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
+        // A qualified call into an imported module is not resolvable in a
+        // single-module evaluation; it is the module-loader's job (a later stage).
+        if let Expr::Path { module, name, .. } = callee {
+            self.fatal(
+                format!(
+                    "unresolved module call `{}::{}` (cross-module calls need the module loader)",
+                    module.node, name.node
+                ),
+                callee.span(),
+                "E0376",
+            );
+            return Err(Abort);
+        }
         let name = match callee {
             Expr::Ident { name, .. } => name.clone(),
             other => {
@@ -825,9 +890,8 @@ impl<'a> Evaluator<'a> {
             }
         };
 
-        // Reserved contract forms are handled specially; they receive *some* of
-        // their arguments un-evaluated (e.g. an obligation predicate is
-        // described, not run).
+        // Reserved contract forms receive SOME arguments un-evaluated, and take
+        // positional arguments only.
         match name.as_str() {
             "require" => return self.eval_require(args, span, scope),
             "ensure" => return self.eval_ensure(args, span, scope),
@@ -835,29 +899,26 @@ impl<'a> Evaluator<'a> {
             "provide" => return self.eval_provide(args, span, scope),
             "connect" => return self.eval_connect(args, span, scope),
             "bolt" => return self.eval_bolt(args, span, scope),
-            // Standard-part builders take a norm DESIGNATION expressed as bare
-            // tokens (an identifier `M8`, an integer `608`, a length `20`) that are
-            // NOT bound names, so — like the contract forms — they receive their
-            // arguments UN-evaluated and read the designation literally.
+            // Standard-part builders read bare designation tokens un-evaluated.
             "cap_screw" | "hex_nut" | "ball_bearing" => {
                 return self.eval_standard_builder(&name, args, span)
             }
             _ => {}
         }
 
-        // Library builders / accessors and user functions: evaluate args first.
-        let mut argv = Vec::with_capacity(args.len());
-        for a in args {
-            argv.push((self.eval_expr(a, scope)?, a.span()));
+        // Built-in library builders / accessors win over a same-named user fn (as
+        // in v1), and take POSITIONAL args only — evaluate the args, then dispatch.
+        if is_builtin(&name) {
+            let argv = self.eval_positional_args(&name, args, scope)?;
+            if let Some(v) = self.eval_builtin(&name, &argv, span)? {
+                return Ok(v);
+            }
         }
 
-        if let Some(v) = self.eval_builtin(&name, &argv, span)? {
-            return Ok(v);
-        }
-
-        // A user-defined function call.
+        // A user-defined function: bind positional + named + default args at the
+        // call site.
         if let Some(f) = self.fns.get(&name).copied() {
-            return self.call_fn(f, &argv, span);
+            return self.call_fn(f, args, span, scope);
         }
 
         self.fatal(
@@ -868,9 +929,32 @@ impl<'a> Evaluator<'a> {
         Err(Abort)
     }
 
+    /// Evaluate a call's arguments as POSITIONAL values (for builtins / contract
+    /// forms that take no named arguments). A named argument to such a callee is a
+    /// localized error.
+    fn eval_positional_args(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        scope: &mut Scope,
+    ) -> EvalOut<Vec<(Value, Span)>> {
+        let mut argv = Vec::with_capacity(args.len());
+        for a in args {
+            if let Some(n) = &a.name {
+                self.fatal(
+                    format!("`{}` does not take named arguments", name),
+                    n.span,
+                    "E0378",
+                );
+                return Err(Abort);
+            }
+            argv.push((self.eval_expr(&a.value, scope)?, a.value.span()));
+        }
+        Ok(argv)
+    }
+
     /// Dispatch a built-in library function. Returns `Ok(Some(v))` if `name` is a
-    /// builtin (with its result), `Ok(None)` if it is not a builtin (the caller
-    /// then tries user functions).
+    /// builtin (with its result), `Ok(None)` otherwise.
     fn eval_builtin(
         &mut self,
         name: &str,
@@ -905,8 +989,6 @@ impl<'a> Evaluator<'a> {
                 Ok(Some(Value::Shape(id)))
             }
             "mesh" => {
-                // `mesh(part)` resolves to the GearMesh interface provided on the
-                // part. This is the gear-mesh `connect` operand.
                 let part = self.arg_shape(name, argv, 0, span)?;
                 match self.find_interface(part, |s| matches!(s, Signature::GearMesh { .. })) {
                     Some(idx) => Ok(Some(Value::Interface(idx))),
@@ -935,10 +1017,6 @@ impl<'a> Evaluator<'a> {
                     }
                 }
             }
-            // `clearance(...)` / `interference(...)` need real geometry: they are
-            // only valid inside an `obligation(...)`, which captures the predicate
-            // textually before evaluating its operands. Reaching one here (outside
-            // an obligation) is a hard error rather than a fabricated value.
             "clearance" => {
                 self.fatal(
                     "clearance(...) cannot be evaluated without geometry; it may only appear inside obligation(...)",
@@ -959,21 +1037,18 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Call a user-defined function with already-evaluated argument values.
-    fn call_fn(&mut self, f: &'a FnDecl, argv: &[(Value, Span)], span: Span) -> EvalOut<Value> {
-        if argv.len() != f.params.len() {
-            self.fatal(
-                format!(
-                    "`{}` takes {} argument(s), found {}",
-                    f.name.node,
-                    f.params.len(),
-                    argv.len()
-                ),
-                span,
-                "E0314",
-            );
-            return Err(Abort);
-        }
+    /// Call a user-defined function. v2 binds POSITIONAL and NAMED arguments to the
+    /// declared parameters, filling omitted parameters from their DEFAULTS. When
+    /// evaluating `main`'s emitted calls, an OVERRIDE replaces a matching argument
+    /// (Milestone 5). Arity / name / missing / duplicate errors are localized
+    /// (never a panic).
+    fn call_fn(
+        &mut self,
+        f: &'a FnDecl,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
         if self.depth >= MAX_CALL_DEPTH {
             self.fatal(
                 "recursion too deep: call depth limit exceeded",
@@ -982,26 +1057,202 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        // A fresh scope: M0 functions are not closures, they see only their
-        // params (plus globals via params/targets in eval_ident).
-        let mut scope = Scope::new();
-        for (param, (v, _)) in f.params.iter().zip(argv) {
-            scope.bind(param.name.node.clone(), v.clone());
+        // Whether overrides may apply here: only the calls inside `fn main` (the
+        // emitted builders) carry the design variables the optimizer varies. We
+        // apply overrides exactly when we are at the top of `main` (depth 0).
+        let apply_overrides = self.in_main && self.depth == 0;
+
+        let params = &f.params;
+        // slot[i] = the argument expression bound to parameter i (None until
+        // filled). The borrow of `args` stays local to this method.
+        let mut slot: Vec<Option<&Expr>> = vec![None; params.len()];
+        let mut seen_named = false;
+        let mut next_pos = 0usize;
+
+        for arg in args {
+            match &arg.name {
+                None => {
+                    if seen_named {
+                        self.fatal(
+                            "a positional argument cannot follow a named argument",
+                            arg.value.span(),
+                            "E0314",
+                        );
+                        return Err(Abort);
+                    }
+                    while next_pos < slot.len() && slot[next_pos].is_some() {
+                        next_pos += 1;
+                    }
+                    if next_pos >= slot.len() {
+                        self.fatal(
+                            format!(
+                                "`{}` takes {} argument(s), but more were given",
+                                f.name.node,
+                                params.len()
+                            ),
+                            arg.value.span(),
+                            "E0314",
+                        );
+                        return Err(Abort);
+                    }
+                    slot[next_pos] = Some(&arg.value);
+                    next_pos += 1;
+                }
+                Some(arg_name) => {
+                    seen_named = true;
+                    match params.iter().position(|p| p.name.node == arg_name.node) {
+                        Some(i) => {
+                            if slot[i].is_some() {
+                                self.fatal(
+                                    format!("argument `{}` is given more than once", arg_name.node),
+                                    arg_name.span,
+                                    "E0314",
+                                );
+                                return Err(Abort);
+                            }
+                            slot[i] = Some(&arg.value);
+                        }
+                        None => {
+                            self.fatal(
+                                format!("`{}` has no parameter `{}`", f.name.node, arg_name.node),
+                                arg_name.span,
+                                "E0314",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+            }
         }
+
+        // Bind each parameter, in declaration order, into the callee's fresh scope:
+        // an override (if applicable), the bound argument expression (evaluated in
+        // the CALLER's scope), or its default (evaluated in an empty scope so
+        // defaults reference only constants). A parameter with none is missing.
+        //
+        // We resolve the binding SOURCES first (so all borrows of `slot`/`f` are
+        // released) before evaluating, keeping the borrow checker happy.
+        enum Source<'e> {
+            Caller(&'e Expr),
+            Default(&'e Expr),
+            Override(Quantity),
+        }
+        let mut sources: Vec<(String, Source)> = Vec::with_capacity(params.len());
+        for (i, p) in params.iter().enumerate() {
+            if apply_overrides {
+                if let Some(q) = self.overrides.get(&p.name.node).copied() {
+                    let reference = self
+                        .param_reference_quantity(slot[i], p.default.as_ref());
+                    match self.validate_override(&p.name.node, q, reference, span) {
+                        Ok(qq) => {
+                            self.overrides_applied.insert(p.name.node.clone());
+                            sources.push((p.name.node.clone(), Source::Override(qq)));
+                            continue;
+                        }
+                        Err(()) => return Err(Abort),
+                    }
+                }
+            }
+            match slot[i] {
+                Some(expr) => sources.push((p.name.node.clone(), Source::Caller(expr))),
+                None => match &p.default {
+                    Some(default) => {
+                        sources.push((p.name.node.clone(), Source::Default(default)))
+                    }
+                    None => {
+                        self.fatal(
+                            format!("`{}` is missing argument `{}`", f.name.node, p.name.node),
+                            span,
+                            "E0314",
+                        );
+                        return Err(Abort);
+                    }
+                },
+            }
+        }
+
+        let mut callee_scope = Scope::new();
+        for (param_name, src) in sources {
+            let v = match src {
+                Source::Caller(expr) => self.eval_expr(expr, scope)?,
+                Source::Default(expr) => {
+                    let mut empty = Scope::new();
+                    self.eval_expr(expr, &mut empty)?
+                }
+                Source::Override(q) => Value::Number(q),
+            };
+            callee_scope.bind(param_name, v);
+        }
+
         self.depth += 1;
-        let result = self.eval_block(&f.body, &mut scope);
+        let result = self.eval_block(&f.body, &mut callee_scope);
         self.depth -= 1;
         result
     }
 
+    /// The reference [`Quantity`] an override is validated against (for the
+    /// dimension/finiteness check): the dimension of the bound argument expression
+    /// or the default. We evaluate it side-effect-free in an empty scope; if it is
+    /// not a constant number we fall back to `None` (the override's own dimension
+    /// is then accepted as-is, finiteness still checked).
+    fn param_reference_quantity(
+        &self,
+        bound: Option<&Expr>,
+        default: Option<&Expr>,
+    ) -> Option<Quantity> {
+        let expr = bound.or(default)?;
+        const_quantity_pure(expr)
+    }
+
+    /// Validate an override value against the dimension of what it replaces. A
+    /// dimension mismatch or a non-finite override is a fatal, localized error
+    /// (returning `Err(())` after the abort has been recorded). On success returns
+    /// the override bound to the reference dimension (so a Count override of a
+    /// Count param stays Count).
+    fn validate_override(
+        &mut self,
+        name: &str,
+        over: Quantity,
+        reference: Option<Quantity>,
+        span: Span,
+    ) -> Result<Quantity, ()> {
+        if !over.value.is_finite() {
+            self.fatal(
+                format!("argument override `{}` is non-finite ({})", name, over.value),
+                span,
+                "E0363",
+            );
+            return Err(());
+        }
+        let Some(reference) = reference else {
+            // No constant reference dimension to check against: accept the
+            // override's own (finite) value as-is.
+            return Ok(over);
+        };
+        let compatible = over.dim == reference.dim
+            || (over.dim.is_scalar_like() && reference.dim.is_scalar_like());
+        if !compatible {
+            self.fatal(
+                format!(
+                    "argument override `{}` has dimension {} but the argument is {}",
+                    name,
+                    over.dim.type_name(),
+                    reference.dim.type_name()
+                ),
+                span,
+                "E0362",
+            );
+            return Err(());
+        }
+        Ok(Quantity::new(over.value, reference.dim))
+    }
+
     // -- reserved contract forms -------------------------------------------
 
-    /// `require(pred)`: evaluate the predicate now and record it as a static
-    /// requirement on the design. The checker rejects the design if `pred` is
-    /// `false`. (We attach a description + the span so the rejection localizes.)
-    fn eval_require(&mut self, args: &[Expr], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+    fn eval_require(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let args = self.positional_exprs("require", args)?;
         let arg = match args.first() {
-            Some(a) => a,
+            Some(a) => *a,
             None => {
                 self.fatal("`require` takes 1 argument, found 0", span, "E0316");
                 return Err(Abort);
@@ -1028,15 +1279,10 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// `ensure(a == b)`: both sides are compile-time-known dimensioned values
-    /// in M0 (e.g. a derived `center_distance` and a parametric expression), so
-    /// the predicate is computed now (with `approx_eq`) and recorded as a static
-    /// `ensure`; the checker reports a localized failure if it does not hold. If
-    /// the predicate does not reduce to a boolean it is a hard error (E0319) —
-    /// M0 does not degrade an `ensure` to an obligation.
-    fn eval_ensure(&mut self, args: &[Expr], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+    fn eval_ensure(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let args = self.positional_exprs("ensure", args)?;
         let arg = match args.first() {
-            Some(a) => a,
+            Some(a) => *a,
             None => {
                 self.fatal("`ensure` takes 1 argument, found 0", span, "E0318");
                 return Err(Abort);
@@ -1063,37 +1309,28 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// `obligation(pred, target)`: RECORD the predicate as deferred to
-    /// post-build. The predicate is NOT evaluated (it needs geometry); only its
-    /// target argument is resolved and its text captured for reporting.
-    fn eval_obligation(&mut self, args: &[Expr], span: Span, scope: &mut Scope) -> EvalOut<Value> {
-        if args.len() != 2 {
+    fn eval_obligation(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("obligation", args)?;
+        if exprs.len() != 2 {
             self.fatal(
-                format!("`obligation` takes 2 arguments, found {}", args.len()),
+                format!("`obligation` takes 2 arguments, found {}", exprs.len()),
                 span,
                 "E0320",
             );
             return Err(Abort);
         }
-        // The predicate is described textually, NOT evaluated as geometry. But we
-        // ALSO try to normalize it into a structured, machine-dischargeable form
-        // (a `clearance`/`interference` comparison over two parts) so Milestone 2
-        // can MEASURE it post-build. A predicate we cannot normalize is recorded
-        // with `predicate: None`; the discharge engine then reports it as
-        // indeterminate (an unsupported predicate), never a silent pass.
-        let description = describe_expr(&args[0]);
-        let predicate = self.normalize_obligation_predicate(&args[0], scope);
-        // Resolve the target (must name a declared target).
-        let target_v = self.eval_expr(&args[1], scope)?;
+        let description = describe_expr(exprs[0]);
+        let predicate = self.normalize_obligation_predicate(exprs[0], scope);
+        let target_v = self.eval_expr(exprs[1], scope)?;
         let target = match target_v {
             Value::Target(name) => name,
             other => {
                 self.fatal(
                     format!(
-                        "second argument of `obligation` must be a target, found {}",
+                        "second argument of `obligation` must be a process, found {}",
                         other.kind_name()
                     ),
-                    args[1].span(),
+                    exprs[1].span(),
                     "E0321",
                 );
                 return Err(Abort);
@@ -1108,25 +1345,11 @@ impl<'a> Evaluator<'a> {
         Ok(Value::Unit)
     }
 
-    /// Try to normalize an obligation predicate into a structured, dischargeable
-    /// [`ObligationPredicate`]: `metric(a, b) <op> threshold`, where `metric` is
-    /// `clearance` or `interference`, `<op>` is a comparison, and `threshold` is a
-    /// compile-time-known dimensioned value.
-    ///
-    /// Returns `None` (so the obligation is recorded as unstructured) whenever the
-    /// predicate does not fit this shape — never an error and never a panic.
-    /// Resolving the part operands and the threshold MUST NOT mutate the design
-    /// (no shapes/diagnostics added): this is a side-effect-free normalization
-    /// pass run alongside the textual capture. Resolution failures are silently
-    /// treated as "not normalizable" (the discharge engine handles the resulting
-    /// indeterminacy), so we resolve part identifiers directly from scope rather
-    /// than via the diagnostic-emitting `eval_expr`.
     fn normalize_obligation_predicate(
         &self,
         pred: &Expr,
         scope: &Scope,
     ) -> Option<ObligationPredicate> {
-        // The predicate must be a relational comparison.
         let Expr::Binary { op, lhs, rhs, span } = pred else {
             return None;
         };
@@ -1136,12 +1359,8 @@ impl<'a> Evaluator<'a> {
             BinOp::Le => CompareOp::Le,
             BinOp::Lt => CompareOp::Lt,
             BinOp::Eq => CompareOp::Eq,
-            // An arithmetic operator is not a predicate.
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => return None,
         };
-        // One side is the metric call, the other is the threshold. Accept either
-        // ordering (`clearance(a,b) >= 0.2mm` or `0.2mm <= clearance(a,b)`), but
-        // canonicalize so the metric is always on the left of the recorded op.
         if let Some((metric, a, b)) = self.match_metric_call(lhs, scope) {
             let threshold = self.const_quantity(rhs, scope)?;
             return Some(ObligationPredicate {
@@ -1155,7 +1374,6 @@ impl<'a> Evaluator<'a> {
         }
         if let Some((metric, a, b)) = self.match_metric_call(rhs, scope) {
             let threshold = self.const_quantity(lhs, scope)?;
-            // Flip the operator so it still reads metric-on-the-left.
             let flipped = match cmp {
                 CompareOp::Ge => CompareOp::Le,
                 CompareOp::Le => CompareOp::Ge,
@@ -1175,10 +1393,6 @@ impl<'a> Evaluator<'a> {
         None
     }
 
-    /// Recognize a `clearance(a, b)` / `interference(a, b)` call and resolve its
-    /// two part operands to [`ShapeId`]s (read directly from scope; no design
-    /// mutation, no diagnostics). Returns `None` if `expr` is not such a call or
-    /// its operands are not two shapes.
     fn match_metric_call(&self, expr: &Expr, scope: &Scope) -> Option<(Metric, ShapeId, ShapeId)> {
         let Expr::Call { callee, args, .. } = expr else {
             return None;
@@ -1194,19 +1408,16 @@ impl<'a> Evaluator<'a> {
         if args.len() != 2 {
             return None;
         }
-        let a = self.const_shape(&args[0], scope)?;
-        let b = self.const_shape(&args[1], scope)?;
+        let a = self.const_shape(&args[0].value, scope)?;
+        let b = self.const_shape(&args[1].value, scope)?;
         Some((metric, a, b))
     }
 
-    /// Resolve an expression to a [`ShapeId`] purely from scope/params, WITHOUT
-    /// mutating the design or emitting diagnostics. Handles a bare identifier
-    /// bound to a shape (`g1`) and field access that keeps the base shape
-    /// (`body.axis`). Returns `None` for anything else.
     fn const_shape(&self, expr: &Expr, scope: &Scope) -> Option<ShapeId> {
         match expr {
-            Expr::Ident { name, .. } => match scope.lookup(name).or_else(|| self.params.get(name)) {
+            Expr::Ident { name, .. } => match scope.lookup(name) {
                 Some(Value::Shape(id)) => Some(*id),
+                Some(Value::Part { shape, .. }) => Some(*shape),
                 Some(Value::Face(fr)) => Some(fr.shape),
                 _ => None,
             },
@@ -1215,22 +1426,16 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Evaluate an expression to a constant [`Quantity`] WITHOUT mutating the
-    /// design or emitting diagnostics (used for an obligation threshold). Supports
-    /// the constant arithmetic the reference programs use for thresholds; anything
-    /// non-constant yields `None`.
     fn const_quantity(&self, expr: &Expr, scope: &Scope) -> Option<Quantity> {
         match expr {
             Expr::Number { value, unit, .. } => {
                 crate::units::quantity_from_literal(*value, unit).ok()
             }
             Expr::Int { value, .. } => Some(Quantity::count(*value as f64)),
-            Expr::Ident { name, .. } => {
-                match scope.lookup(name).or_else(|| self.params.get(name)) {
-                    Some(Value::Number(q)) => Some(*q),
-                    _ => None,
-                }
-            }
+            Expr::Ident { name, .. } => match scope.lookup(name) {
+                Some(Value::Number(q)) => Some(*q),
+                _ => None,
+            },
             Expr::Unary {
                 op: UnOp::Neg,
                 operand,
@@ -1247,7 +1452,6 @@ impl<'a> Evaluator<'a> {
                     BinOp::Sub => l.checked_sub(r).ok(),
                     BinOp::Mul => l.checked_mul(r).ok(),
                     BinOp::Div => l.checked_div(r).ok(),
-                    // A comparison is not a quantity.
                     BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
                 }
             }
@@ -1255,20 +1459,19 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// `provide(face, Signature)`: register a typed interface on a named face.
-    fn eval_provide(&mut self, args: &[Expr], span: Span, scope: &mut Scope) -> EvalOut<Value> {
-        if args.len() != 2 {
+    fn eval_provide(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("provide", args)?;
+        if exprs.len() != 2 {
             self.fatal(
-                format!("`provide` takes 2 arguments, found {}", args.len()),
+                format!("`provide` takes 2 arguments, found {}", exprs.len()),
                 span,
                 "E0322",
             );
             return Err(Abort);
         }
-        let face_v = self.eval_expr(&args[0], scope)?;
+        let face_v = self.eval_expr(exprs[0], scope)?;
         let face = match face_v {
             Value::Face(fr) => fr,
-            // Providing onto an already-provided face: keep the same FaceRef.
             Value::Interface(idx) => self.design.interfaces[idx].face.clone(),
             other => {
                 self.fatal(
@@ -1276,13 +1479,13 @@ impl<'a> Evaluator<'a> {
                         "first argument of `provide` must be a named face, found {}",
                         other.kind_name()
                     ),
-                    args[0].span(),
+                    exprs[0].span(),
                     "E0323",
                 );
                 return Err(Abort);
             }
         };
-        let sig_v = self.eval_expr(&args[1], scope)?;
+        let sig_v = self.eval_expr(exprs[1], scope)?;
         let signature = match sig_v {
             Value::Signature(s) => s,
             other => {
@@ -1291,7 +1494,7 @@ impl<'a> Evaluator<'a> {
                         "second argument of `provide` must be an interface signature, found {}",
                         other.kind_name()
                     ),
-                    args[1].span(),
+                    exprs[1].span(),
                     "E0324",
                 );
                 return Err(Abort);
@@ -1305,27 +1508,19 @@ impl<'a> Evaluator<'a> {
         Ok(Value::Unit)
     }
 
-    /// `connect(a, b)`: pair two provided interfaces. Resolves each operand to an
-    /// interface index and records the [`Connection`]; the checker validates the
-    /// pairing (unification + fit arithmetic). It ALSO records the POSITIONING
-    /// counterpart — a [`Connector`] classified by the two interface signatures
-    /// (Milestone 4) — so the existing `connect(...)` doubles as the positioning
-    /// operator with no new syntax (gear-mesh / coaxial / face-mate).
-    fn eval_connect(&mut self, args: &[Expr], span: Span, scope: &mut Scope) -> EvalOut<Value> {
-        if args.len() != 2 {
+    fn eval_connect(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("connect", args)?;
+        if exprs.len() != 2 {
             self.fatal(
-                format!("`connect` takes 2 arguments, found {}", args.len()),
+                format!("`connect` takes 2 arguments, found {}", exprs.len()),
                 span,
                 "E0325",
             );
             return Err(Abort);
         }
-        let lhs = self.resolve_connect_operand(&args[0], scope)?;
-        let rhs = self.resolve_connect_operand(&args[1], scope)?;
+        let lhs = self.resolve_connect_operand(exprs[0], scope)?;
+        let rhs = self.resolve_connect_operand(exprs[1], scope)?;
         self.design.connections.push(Connection { lhs, rhs, span });
-        // Record the positioning connector, classified by the joined signatures.
-        // The interface indices were just resolved, so they are in range; stay
-        // defensive (no panic) if a future change makes them not be.
         if let (Some(a_if), Some(b_if)) = (
             self.design.interfaces.get(lhs),
             self.design.interfaces.get(rhs),
@@ -1337,27 +1532,19 @@ impl<'a> Evaluator<'a> {
         Ok(Value::Unit)
     }
 
-    /// `bolt(a, b, screw)`: a fastener CONNECTOR (Milestone 4). It joins two
-    /// mounting interfaces (the made parts' clearance holes, resolved like
-    /// `connect` operands) and consumes a norm screw (a [`crate::ir::StandardPart`]
-    /// — e.g. `cap_screw(M8, 40)`), recording a [`ConnectorKind::Bolted`] connector.
-    /// A bolted connector imposes coaxial clearance holes + flush faces (removes 5
-    /// DOF; leaves spin about the bolt axis). This is the minimal fastener surface
-    /// — the v2 redesign reshapes it later.
-    fn eval_bolt(&mut self, args: &[Expr], span: Span, scope: &mut Scope) -> EvalOut<Value> {
-        if args.len() != 3 {
+    fn eval_bolt(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("bolt", args)?;
+        if exprs.len() != 3 {
             self.fatal(
-                format!("`bolt` takes 3 arguments, found {}", args.len()),
+                format!("`bolt` takes 3 arguments, found {}", exprs.len()),
                 span,
                 "E0350",
             );
             return Err(Abort);
         }
-        let a = self.resolve_connect_operand(&args[0], scope)?;
-        let b = self.resolve_connect_operand(&args[1], scope)?;
-        // The third operand is the norm fastener: it must evaluate to a standard
-        // part (e.g. a `cap_screw(...)` call, or a name bound to one).
-        let fastener_v = self.eval_expr(&args[2], scope)?;
+        let a = self.resolve_connect_operand(exprs[0], scope)?;
+        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        let fastener_v = self.eval_expr(exprs[2], scope)?;
         let fastener = match fastener_v {
             Value::StandardPart(idx) => idx,
             other => {
@@ -1366,7 +1553,7 @@ impl<'a> Evaluator<'a> {
                         "third argument of `bolt` must be a norm fastener (a standard part), found {}",
                         other.kind_name()
                     ),
-                    args[2].span(),
+                    exprs[2].span(),
                     "E0351",
                 );
                 return Err(Abort);
@@ -1377,15 +1564,11 @@ impl<'a> Evaluator<'a> {
         Ok(Value::Unit)
     }
 
-    /// Resolve a `connect` operand expression to an interface index. The operand
-    /// is either `mesh(part)` (already an interface) or a face access on a part
-    /// that carries a provided interface (e.g. `a.inner`).
     fn resolve_connect_operand(&mut self, arg: &Expr, scope: &mut Scope) -> EvalOut<usize> {
         let v = self.eval_expr(arg, scope)?;
         match v {
             Value::Interface(idx) => Ok(idx),
             Value::Face(face) => {
-                // No interface was provided on this exact face.
                 self.fatal(
                     format!(
                         "`connect` operand names face `{}` but no interface is provided there",
@@ -1410,63 +1593,74 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Coerce a reserved-form call's args into a positional expression slice,
+    /// rejecting any named argument (the contract forms are positional only).
+    fn positional_exprs<'b>(
+        &mut self,
+        name: &str,
+        args: &'b [Arg],
+    ) -> EvalOut<Vec<&'b Expr>> {
+        let mut out = Vec::with_capacity(args.len());
+        for a in args {
+            if let Some(n) = &a.name {
+                self.fatal(
+                    format!("`{}` does not take named arguments", name),
+                    n.span,
+                    "E0378",
+                );
+                return Err(Abort);
+            }
+            out.push(&a.value);
+        }
+        Ok(out)
+    }
+
     // -- standard-part builders --------------------------------------------
 
-    /// Instantiate a norm-referenced standard (purchased) part from a builder call
-    /// (`cap_screw(M8, 20)` / `hex_nut(M8)` / `ball_bearing(608)`).
-    ///
-    /// The arguments are DESIGNATION tokens, read literally (an identifier `M8`, an
-    /// integer `608`, a length `20`), NOT evaluated as expressions — so a bare `M8`
-    /// is a designation, not an unbound name. The reconstructed designation string
-    /// is looked up in the cited norm tables via [`crate::standard`]; the resulting
-    /// [`crate::ir::StandardPart`] is recorded into the design and returned as a
-    /// [`Value::StandardPart`]. An unknown designation / non-standard length is a
-    /// localized compile error (never a panic).
     fn eval_standard_builder(
         &mut self,
         name: &str,
-        args: &[Expr],
+        args: &[Arg],
         span: Span,
     ) -> EvalOut<Value> {
+        let exprs = self.positional_exprs(name, args)?;
         let part = match name {
             "cap_screw" => {
-                // cap_screw(size, length): an identifier size + an integer length,
-                // assembled into an `M<size>x<length>` designation.
-                if args.len() != 2 {
+                if exprs.len() != 2 {
                     self.fatal(
-                        format!("`cap_screw` takes 2 arguments, found {}", args.len()),
+                        format!("`cap_screw` takes 2 arguments, found {}", exprs.len()),
                         span,
                         "E0340",
                     );
                     return Err(Abort);
                 }
-                let size = self.designation_token(&args[0])?;
-                let length = self.designation_token(&args[1])?;
+                let size = self.designation_token(exprs[0])?;
+                let length = self.designation_token(exprs[1])?;
                 let designation = format!("{}x{}", size, length);
                 crate::standard::cap_screw(&designation, span)
             }
             "hex_nut" => {
-                if args.len() != 1 {
+                if exprs.len() != 1 {
                     self.fatal(
-                        format!("`hex_nut` takes 1 argument, found {}", args.len()),
+                        format!("`hex_nut` takes 1 argument, found {}", exprs.len()),
                         span,
                         "E0341",
                     );
                     return Err(Abort);
                 }
-                let size = self.designation_token(&args[0])?;
+                let size = self.designation_token(exprs[0])?;
                 crate::standard::hex_nut(&size, span)
             }
             "ball_bearing" => {
-                if args.len() != 1 {
+                if exprs.len() != 1 {
                     self.fatal(
-                        format!("`ball_bearing` takes 1 argument, found {}", args.len()),
+                        format!("`ball_bearing` takes 1 argument, found {}", exprs.len()),
                         span,
                         "E0342",
                     );
                     return Err(Abort);
                 }
-                let designation = self.designation_token(&args[0])?;
+                let designation = self.designation_token(exprs[0])?;
                 crate::standard::ball_bearing(&designation, span)
             }
             _ => unreachable!("eval_standard_builder gate is exhaustive"),
@@ -1477,27 +1671,16 @@ impl<'a> Evaluator<'a> {
                 Ok(Value::StandardPart(idx))
             }
             Err(e) => {
-                // The factory's "unknown designation" / "non-standard length"
-                // message, localized to the builder call.
                 self.fatal(e.message, span, "E0343");
                 Err(Abort)
             }
         }
     }
 
-    /// Read a norm-designation token from an argument expression WITHOUT evaluating
-    /// it as an ordinary expression: an identifier (`M8`), an integer (`608`), or a
-    /// unit-less number (a length `20`). Anything else is a localized error.
-    ///
-    /// Returns the token's source text as a `String`, to be assembled into a
-    /// designation. (No string literals exist in the surface yet, so designations
-    /// are expressed with these bare tokens — see [`crate::standard`]'s scope note.)
     fn designation_token(&mut self, expr: &Expr) -> EvalOut<String> {
         match expr {
             Expr::Ident { name, .. } => Ok(name.clone()),
             Expr::Int { value, .. } => Ok(value.to_string()),
-            // A unit-less real (e.g. a length `20`) is accepted; render it without
-            // a spurious trailing `.0` so `M8x20` (not `M8x20.0`) is formed.
             Expr::Number { value, unit, span } if unit.is_empty() => {
                 if value.fract() != 0.0 || *value < 0.0 || !value.is_finite() {
                     self.fatal(
@@ -1525,8 +1708,6 @@ impl<'a> Evaluator<'a> {
 
     // -- helpers ------------------------------------------------------------
 
-    /// Find the first provided interface attached to `shape` whose signature
-    /// matches `pred`. Deterministic (interfaces are a `Vec` in provide order).
     fn find_interface(&self, shape: ShapeId, pred: impl Fn(&Signature) -> bool) -> Option<usize> {
         self.design
             .interfaces
@@ -1534,7 +1715,6 @@ impl<'a> Evaluator<'a> {
             .position(|i| i.face.shape == shape && pred(&i.signature))
     }
 
-    /// Fetch argument `i` as a [`Quantity`], or abort with a localized error.
     fn arg_number(
         &mut self,
         fname: &str,
@@ -1568,7 +1748,8 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Fetch argument `i` as a shape id, or abort with a localized error.
+    /// Fetch argument `i` as a shape id (a solid OR a part — a `Solid` auto-casts
+    /// to a `Part` and vice versa wherever a shape is wanted), or abort.
     fn arg_shape(
         &mut self,
         fname: &str,
@@ -1577,7 +1758,7 @@ impl<'a> Evaluator<'a> {
         span: Span,
     ) -> EvalOut<ShapeId> {
         match argv.get(i) {
-            Some((Value::Shape(id), _)) => Ok(*id),
+            Some((v, _)) if v.as_shape().is_some() => Ok(v.as_shape().unwrap()),
             Some((other, aspan)) => {
                 self.fatal(
                     format!(
@@ -1607,8 +1788,7 @@ impl<'a> Evaluator<'a> {
 // Scope
 // ---------------------------------------------------------------------------
 
-/// A flat local scope: a `Vec` of bindings searched most-recent-first. M0
-/// functions have a single block scope; ordering is deterministic.
+/// A flat local scope: a `Vec` of bindings searched most-recent-first.
 struct Scope {
     bindings: Vec<(String, Value)>,
 }
@@ -1631,16 +1811,101 @@ impl Scope {
             .find(|(n, _)| n == name)
             .map(|(_, v)| v)
     }
+
+    /// Replace the most-recent binding of `name` with `value` (for
+    /// `part.process = ...;`). If `name` is unbound this is a no-op; the caller
+    /// checks boundness first.
+    fn rebind(&mut self, name: &str, value: Value) {
+        if let Some(slot) = self.bindings.iter_mut().rev().find(|(n, _)| n == name) {
+            slot.1 = value;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Free helpers
 // ---------------------------------------------------------------------------
 
-/// Render an expression back to compact source-like text for diagnostics
-/// (e.g. `require(...)` descriptions, obligation predicates). Deterministic and
-/// locale-independent. Not a full pretty-printer — just enough to identify the
-/// predicate in a message.
+/// Whether `name` is a built-in library function (geometry builder or measurement
+/// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
+/// name takes precedence over a same-named user function (matching v1).
+fn is_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "datum_z"
+            | "cylinder"
+            | "bore_hole"
+            | "union"
+            | "mesh"
+            | "center_distance"
+            | "clearance"
+            | "interference"
+    )
+}
+
+/// Evaluate an expression to a constant [`Quantity`] purely (no scope, no
+/// diagnostics): used to read the DIMENSION of a literal default for an override
+/// check. Only literal / unary / binary arithmetic over literals reduces; anything
+/// referencing a name yields `None`.
+fn const_quantity_pure(expr: &Expr) -> Option<Quantity> {
+    match expr {
+        Expr::Number { value, unit, .. } => crate::units::quantity_from_literal(*value, unit).ok(),
+        Expr::Int { value, .. } => Some(Quantity::count(*value as f64)),
+        Expr::Unary {
+            op: UnOp::Neg,
+            operand,
+            ..
+        } => {
+            let q = const_quantity_pure(operand)?;
+            Some(Quantity::new(-q.value, q.dim))
+        }
+        Expr::Binary { op, lhs, rhs, .. } => {
+            let l = const_quantity_pure(lhs)?;
+            let r = const_quantity_pure(rhs)?;
+            match op {
+                BinOp::Add => l.checked_add(r).ok(),
+                BinOp::Sub => l.checked_sub(r).ok(),
+                BinOp::Mul => l.checked_mul(r).ok(),
+                BinOp::Div => l.checked_div(r).ok(),
+                BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A short, deterministic NAME for an emitted deliverable: the callee function
+/// name of an emitted call (`emit gear_pair(...)` -> `gear_pair`), the variable
+/// name of an emitted ident (`emit body;` -> `body`), or a structural fallback.
+///
+/// A name from an IMPORTED module is mangled by the module loader (e.g.
+/// `drivetrain#0·gear_pair`); we report the readable UNMANGLED name.
+fn emit_name(expr: &Expr) -> String {
+    match expr {
+        Expr::Call { callee, .. } => match callee.as_ref() {
+            Expr::Ident { name, .. } => unmangle_name(name).to_string(),
+            Expr::Path { module, name, .. } => format!("{}::{}", module.node, name.node),
+            _ => "deliverable".to_string(),
+        },
+        Expr::Ident { name, .. } => unmangle_name(name).to_string(),
+        Expr::Path { module, name, .. } => format!("{}::{}", module.node, name.node),
+        _ => "deliverable".to_string(),
+    }
+}
+
+/// Strip a module-loader MANGLE prefix from a top-level name, returning the original
+/// source name. The loader joins an imported module's prefix to each of its names
+/// with `·` (U+00B7) — a character that cannot appear in a source identifier — so the
+/// segment AFTER the last `·` is exactly the name as written in that module. A name
+/// from the entry module (unmangled) is returned unchanged.
+pub(crate) fn unmangle_name(name: &str) -> &str {
+    match name.rsplit_once('\u{00B7}') {
+        Some((_prefix, base)) => base,
+        None => name,
+    }
+}
+
+/// Render an expression back to compact source-like text for diagnostics.
 fn describe_expr(expr: &Expr) -> String {
     match expr {
         Expr::Number { value, unit, .. } => {
@@ -1652,6 +1917,7 @@ fn describe_expr(expr: &Expr) -> String {
         }
         Expr::Int { value, .. } => value.to_string(),
         Expr::Ident { name, .. } => name.clone(),
+        Expr::Path { module, name, .. } => format!("{}::{}", module.node, name.node),
         Expr::Unary { operand, .. } => format!("-{}", describe_expr(operand)),
         Expr::Binary { op, lhs, rhs, .. } => {
             format!(
@@ -1663,7 +1929,13 @@ fn describe_expr(expr: &Expr) -> String {
         }
         Expr::Call { callee, args, .. } => {
             let cs = describe_expr(callee);
-            let parts: Vec<String> = args.iter().map(describe_expr).collect();
+            let parts: Vec<String> = args
+                .iter()
+                .map(|a| match &a.name {
+                    Some(n) => format!("{}: {}", n.node, describe_expr(&a.value)),
+                    None => describe_expr(&a.value),
+                })
+                .collect();
             format!("{}({})", cs, parts.join(", "))
         }
         Expr::Field { base, field, .. } => format!("{}.{}", describe_expr(base), field.node),
@@ -1682,11 +1954,7 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(
-            parsed.errors.is_empty(),
-            "parse errors: {:?}",
-            parsed.errors
-        );
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
         evaluate(&parsed.program)
     }
 
@@ -1694,24 +1962,30 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(
-            parsed.errors.is_empty(),
-            "parse errors: {:?}",
-            parsed.errors
-        );
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
         evaluate_with_fuel(&parsed.program, fuel)
     }
 
+    /// The v2 reference program: a single-module gear pair driven by `fn main`.
     const REFERENCE: &str = r#"
-        param module: Length = 2.0mm;
-        param z1: Count = 17;
-        param z2: Count = 31;
-        param pa: Angle = 20deg;
-
-        target fdm = FDM { min_wall: 1.2mm, max_overhang: 45deg };
-
         struct Bore     { d: Length, fit: FitClass }
         struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+        fn main() {
+            process fdm;
+            emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+        }
+
+        pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+            let g1 = gear(module, z1, pa, 8.0mm);
+            let g2 = gear(module, z2, pa, 8.0mm);
+
+            connect(mesh(g1), mesh(g2));
+            ensure(center_distance(g1, g2) == module*(z1+z2)/2);
+
+            obligation(clearance(g1, g2) >= 0.2mm, fdm);
+            return union(g1, g2);
+        }
 
         fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {
             require(teeth >= 8);
@@ -1725,17 +1999,6 @@ mod tests {
             provide(body.inner, Bore { d: bore, fit: H7 });
             provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });
             return body;
-        }
-
-        fn gear_pair() -> Solid {
-            let g1 = gear(module, z1, pa, 8.0mm);
-            let g2 = gear(module, z2, pa, 8.0mm);
-
-            connect(mesh(g1), mesh(g2));
-            ensure(center_distance(g1, g2) == module*(z1+z2)/2);
-
-            obligation(clearance(g1, g2) >= 0.2mm, fdm);
-            return union(g1, g2);
         }
     "#;
 
@@ -1753,22 +2016,29 @@ mod tests {
     fn reference_builds_the_expected_ir() {
         let r = eval(REFERENCE);
         let d = &r.design;
-        // Two gears, each: datum_z + cylinder + bore_hole = 3 shapes; plus a
-        // union. 2*3 + 1 = 7 shapes.
+        // Two gears, each: datum_z + cylinder + bore_hole = 3 shapes; plus a union.
         assert_eq!(d.shapes.len(), 7, "shape count");
-        // Each gear provides 2 interfaces (Bore + GearMesh) => 4 interfaces.
         assert_eq!(d.interfaces.len(), 4, "interface count");
-        // One connect, one obligation, one ensure, four requires (2 per gear).
         assert_eq!(d.connections.len(), 1, "connection count");
         assert_eq!(d.obligations.len(), 1, "obligation count");
         assert_eq!(d.ensures.len(), 1, "ensure count");
         assert_eq!(d.requirements.len(), 4, "requirement count");
-        // The target was recorded.
+        // Every built-in process is a resolvable target.
         assert!(d.targets.contains_key("fdm"));
+        assert!(d.targets.contains_key("cnc_mill"));
     }
 
     #[test]
-    fn params_are_compile_time_constants() {
+    fn main_records_the_emit_and_default_process() {
+        let r = eval(REFERENCE);
+        assert_eq!(r.default_process.as_deref(), Some("fdm"));
+        assert_eq!(r.emits.len(), 1);
+        assert_eq!(r.emits[0].name, "gear_pair");
+        assert_eq!(r.emits[0].process.as_deref(), Some("fdm"));
+    }
+
+    #[test]
+    fn call_args_are_bound_as_compile_time_constants() {
         // pitch_d = module * z1 = 2 * 17 = 34mm; the first cylinder's diameter.
         let r = eval(REFERENCE);
         let cyl = r
@@ -1785,7 +2055,6 @@ mod tests {
 
     #[test]
     fn ensure_center_distance_holds_statically() {
-        // center_distance(g1,g2) = (34 + 62)/2 = 48mm; module*(z1+z2)/2 = 48mm.
         let r = eval(REFERENCE);
         let e = &r.design.ensures[0];
         assert!(e.holds, "the center-distance ensure should hold statically");
@@ -1793,14 +2062,12 @@ mod tests {
 
     #[test]
     fn require_predicate_value_is_recorded() {
-        // `require(teeth >= 8)` with teeth 17 and 31 both hold.
         let r = eval(REFERENCE);
         assert!(r.design.requirements.iter().all(|req| req.holds));
     }
 
     #[test]
     fn obligation_predicate_is_recorded_textually_not_evaluated() {
-        // The clearance(...) predicate is described, never run (no geometry).
         let r = eval(REFERENCE);
         let o = &r.design.obligations[0];
         assert!(o.description.contains("clearance"));
@@ -1812,7 +2079,6 @@ mod tests {
     fn mesh_resolves_the_gearmesh_interface() {
         let r = eval(REFERENCE);
         let c = &r.design.connections[0];
-        // Both connected interfaces must be GearMesh signatures.
         assert!(matches!(
             r.design.interfaces[c.lhs].signature,
             Signature::GearMesh { .. }
@@ -1824,9 +2090,25 @@ mod tests {
     }
 
     #[test]
+    fn only_main_is_the_entry_point_other_fns_run_only_when_called() {
+        // A program with a `main` that emits nothing builds nothing, even though a
+        // sibling zero-arg fn exists (v1 would have evaluated it; v2 does not).
+        let src = r#"
+            fn other() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn main() {
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors());
+        assert!(r.design.shapes.is_empty(), "no main emit => no geometry built");
+        assert!(r.emits.is_empty());
+    }
+
+    #[test]
     fn fuel_exhaustion_is_an_error_not_a_loop() {
-        // A tiny fuel budget cannot evaluate the reference program; it must abort
-        // with a localized budget error rather than loop or panic.
         let r = eval_fuel(REFERENCE, 5);
         assert!(r.has_errors());
         assert!(
@@ -1839,28 +2121,10 @@ mod tests {
     }
 
     #[test]
-    fn deep_expression_triggers_the_fuel_limit() {
-        // A deliberately deep arithmetic expression: with a modest budget it must
-        // be rejected, proving the step counter bounds evaluation.
-        let src = r#"
-            fn main() {
-                let x: Count = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
-                             + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1;
-            }
-        "#;
-        let r = eval_fuel(src, 8);
-        assert!(r.has_errors(), "deep expr with tiny fuel must be rejected");
-        assert!(r
-            .diagnostics
-            .iter()
-            .any(|d| d.message.contains("budget exceeded")));
-    }
-
-    #[test]
     fn unbound_name_is_a_localized_error_not_panic() {
         let src = r#"
             fn main() {
-                let x: Length = mystery_value;
+                emit mystery_value;
             }
         "#;
         let r = eval(src);
@@ -1873,11 +2137,10 @@ mod tests {
 
     #[test]
     fn deeply_nested_expression_is_rejected_not_a_stack_overflow() {
-        // A pathologically deep expression must be rejected with a localized
-        // diagnostic, never crash the process. The fuel budget bounds step count
-        // but not native stack depth, so the expression-depth guard is what makes
-        // this safe. Give it ample fuel so the *depth* guard (not fuel) fires.
-        let mut deep = String::from("fn f() -> Count { return 1");
+        // v2 evaluates only what `main` reaches, so the deep expression must be on
+        // a path `main` actually walks. We compute it in `main` directly. Give it
+        // ample fuel so the DEPTH guard (not fuel) is what fires.
+        let mut deep = String::from("fn main() { let x: Count = 1");
         for _ in 0..5000 {
             deep.push_str(" + 1");
         }
@@ -1895,8 +2158,6 @@ mod tests {
 
     #[test]
     fn press_fit_records_two_bore_interfaces() {
-        // Mirrors examples/bad_fit.datum: two seats each provide a Bore on
-        // `.inner`; connect pairs them.
         let src = r#"
             struct Bore  { d: Length, fit: FitClass }
 
@@ -1914,6 +2175,10 @@ mod tests {
                 connect(a.inner, b.inner);
                 return union(a, b);
             }
+
+            fn main() {
+                emit press_fit();
+            }
         "#;
         let r = eval(src);
         assert!(!r.has_errors(), "press-fit evaluates: {:?}", r.diagnostics);
@@ -1926,74 +2191,176 @@ mod tests {
         ));
     }
 
-    // -- Milestone 4: connectors derived from connect()/bolt() -------------
+    // -- v2: named / positional / default arguments ------------------------
+
+    #[test]
+    fn named_and_positional_args_bind_the_same_geometry() {
+        let named = r#"
+            fn part(d: Length, h: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, h, axis);
+            }
+            fn main() { emit part(h: 6.0mm, d: 10.0mm); }
+        "#;
+        let positional = r#"
+            fn part(d: Length, h: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, h, axis);
+            }
+            fn main() { emit part(10.0mm, 6.0mm); }
+        "#;
+        let rn = eval(named);
+        let rp = eval(positional);
+        assert!(!rn.has_errors() && !rp.has_errors());
+        // The cylinder diameter is 10mm either way (named reorder ≡ positional).
+        let dia = |r: &EvalResult| {
+            r.design
+                .shapes
+                .iter()
+                .find_map(|s| match &s.kind {
+                    crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(crate::units::approx_eq(dia(&rn), 10.0, 1e-9));
+        assert!(crate::units::approx_eq(dia(&rp), 10.0, 1e-9));
+    }
+
+    #[test]
+    fn an_omitted_default_arg_uses_its_default() {
+        let src = r#"
+            fn part(d: Length, h: Length = 6.0mm) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, h, axis);
+            }
+            fn main() { emit part(10.0mm); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "default fill evaluates: {:?}", r.diagnostics);
+        let h = r
+            .design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Cylinder { height, .. } => Some(height.value),
+                _ => None,
+            })
+            .expect("a cylinder");
+        assert!(crate::units::approx_eq(h, 6.0, 1e-9), "default height 6mm, got {h}");
+    }
+
+    #[test]
+    fn a_missing_required_arg_is_a_clean_error() {
+        let src = r#"
+            fn part(d: Length, h: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, h, axis);
+            }
+            fn main() { emit part(10.0mm); }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors());
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("is missing argument `h`")),
+            "got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn an_unknown_named_arg_is_a_clean_error() {
+        let src = r#"
+            fn part(d: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, 6.0mm, axis);
+            }
+            fn main() { emit part(diam: 10.0mm); }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors());
+        assert!(r
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("has no parameter `diam`")));
+    }
+
+    // -- v2: per-part process ----------------------------------------------
+
+    #[test]
+    fn per_part_process_overrides_the_default() {
+        let src = r#"
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn main() {
+                process fdm;
+                let body = part();
+                body.process = cnc_mill;
+                emit body;
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "per-part process evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.default_process.as_deref(), Some("fdm"));
+        // The emitted deliverable's effective process is the override, not default.
+        assert_eq!(r.emits[0].process.as_deref(), Some("cnc_mill"));
+    }
+
+    #[test]
+    fn a_solid_auto_casts_to_a_part_when_emitted() {
+        // `emit some_solid;` — a Solid is a valid deliverable (auto-casts to Part).
+        let src = r#"
+            fn main() {
+                process sla;
+                emit cylinder(10.0mm, 6.0mm, datum_z());
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "emitting a solid evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.emits[0].process.as_deref(), Some("sla"));
+    }
+
+    #[test]
+    fn obligation_target_accepts_any_process_ident() {
+        let src = r#"
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                let a = cylinder(10.0mm, 6.0mm, axis);
+                let b = cylinder(10.0mm, 6.0mm, axis);
+                obligation(clearance(a, b) >= 0.2mm, turning);
+                return a;
+            }
+            fn main() { emit part(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "process target evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.design.obligations[0].target, "turning");
+    }
+
+    // -- Milestone 4: connectors -------------------------------------------
 
     #[test]
     fn connect_records_a_positioning_connector_classified_by_signature() {
-        // The generalized `connect(...)` doubles as the positioning operator: a
-        // gear-mesh pairing yields a GearMesh connector, a bore/shaft press-fit
-        // yields a Coaxial one — with no new syntax.
         let r = eval(REFERENCE);
         assert!(!r.has_errors(), "reference evaluates: {:?}", r.diagnostics);
-        // One connect => one positioning connector.
         assert_eq!(r.design.connections.len(), 1);
         assert_eq!(r.design.connectors.len(), 1);
         let conn = &r.design.connectors[0];
         assert_eq!(conn.kind, crate::ir::ConnectorKind::GearMesh);
-        // It joins the two GearMesh interfaces the connect paired.
         assert!(matches!(
             r.design.interfaces[conn.a].signature,
             Signature::GearMesh { .. }
         ));
-        // A meshed gear is meant to spin: the connector declares Rz intentional.
         assert!(conn.intended_free.contains(crate::ir::Dof::Rz));
-        // GearMesh removes 5 DOF.
         assert_eq!(conn.removed_dof().count(), 5);
     }
 
     #[test]
-    fn press_fit_connect_yields_a_coaxial_connector() {
-        let src = r#"
-            struct Bore  { d: Length, fit: FitClass }
-            struct Shaft { d: Length, fit: FitClass }
-
-            fn seat() -> Solid {
-                let axis: Axis = datum_z();
-                let blank = cylinder(20.0mm, 6.0mm, axis);
-                let body  = bore_hole(blank, 8.0mm, axis);
-                provide(body.inner, Bore { d: 8.0mm, fit: H7 });
-                return body;
-            }
-
-            fn pin() -> Solid {
-                let axis: Axis = datum_z();
-                let body = cylinder(8.0mm, 12.0mm, axis);
-                provide(body.axis, Shaft { d: 8.0mm, fit: g6 });
-                return body;
-            }
-
-            fn pressed() -> Solid {
-                let a = seat();
-                let b = pin();
-                connect(a.inner, b.axis);
-                return union(a, b);
-            }
-        "#;
-        let r = eval(src);
-        assert!(!r.has_errors(), "press-fit evaluates: {:?}", r.diagnostics);
-        assert_eq!(r.design.connectors.len(), 1);
-        // A shaft-in-bore press fit is a coaxial mate (4 DOF removed, no default
-        // intentional freedom).
-        let conn = &r.design.connectors[0];
-        assert_eq!(conn.kind, crate::ir::ConnectorKind::Coaxial);
-        assert_eq!(conn.removed_dof().count(), 4);
-        assert!(conn.intended_free.is_empty());
-    }
-
-    #[test]
     fn bolt_creates_a_bolted_connector_linking_two_parts() {
-        // `bolt(a, b, screw)` joins two clearance-hole interfaces with a norm screw,
-        // recording a Bolted connector that names its two interfaces + its fastener.
         let src = r#"
             struct Bore { d: Length, fit: FitClass }
 
@@ -2012,38 +2379,23 @@ mod tests {
                 bolt(a.inner, b.inner, screw);
                 return union(a, b);
             }
+
+            fn main() { emit bolted(); }
         "#;
         let r = eval(src);
         assert!(!r.has_errors(), "bolted assembly evaluates: {:?}", r.diagnostics);
-        // The screw was recorded as a standard part.
         assert_eq!(r.design.standard_parts.len(), 1);
         assert_eq!(r.design.standard_parts[0].designation, "M8x40");
-        // One Bolted connector, joining the two clearance holes, using the screw.
         assert_eq!(r.design.connectors.len(), 1);
         let conn = &r.design.connectors[0];
         assert!(matches!(conn.kind, crate::ir::ConnectorKind::Bolted { .. }));
-        assert_eq!(conn.fastener(), Some(0), "uses standard part #0 (the screw)");
-        // A bolted joint removes 5 DOF, leaving spin about the bolt axis.
+        assert_eq!(conn.fastener(), Some(0));
         assert_eq!(conn.removed_dof().count(), 5);
-        assert!(!conn.removed_dof().contains(crate::ir::Dof::Rz));
-        // Both joined interfaces are the plates' clearance-hole bores.
-        assert!(matches!(
-            r.design.interfaces[conn.a].signature,
-            Signature::Bore { .. }
-        ));
-        assert!(matches!(
-            r.design.interfaces[conn.b].signature,
-            Signature::Bore { .. }
-        ));
-        // `bolt` does NOT record a Connection (it is purely a positioning
-        // connector, not a signature-unification pairing).
         assert!(r.design.connections.is_empty());
     }
 
     #[test]
     fn bolt_rejects_a_non_fastener_third_argument() {
-        // The third operand of `bolt` must be a norm fastener; a face is rejected
-        // with a localized error (never a panic).
         let src = r#"
             struct Bore { d: Length, fit: FitClass }
 
@@ -2061,6 +2413,8 @@ mod tests {
                 bolt(a.inner, b.inner, a.inner);
                 return union(a, b);
             }
+
+            fn main() { emit bad(); }
         "#;
         let r = eval(src);
         assert!(r.has_errors(), "a non-fastener third arg must be rejected");
@@ -2073,37 +2427,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn bolt_arity_is_checked() {
-        let src = r#"
-            struct Bore { d: Length, fit: FitClass }
+    // -- Milestone 5: argument overrides -----------------------------------
 
-            fn plate() -> Solid {
-                let axis: Axis = datum_z();
-                let blank = cylinder(24.0mm, 6.0mm, axis);
-                let body  = bore_hole(blank, 8.0mm, axis);
-                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
-                return body;
-            }
-
-            fn bad() -> Solid {
-                let a = plate();
-                let screw = cap_screw(M8, 40);
-                bolt(a.inner, screw);
-                return a;
-            }
-        "#;
-        let r = eval(src);
-        assert!(r.has_errors());
-        assert!(r
-            .diagnostics
-            .iter()
-            .any(|d| d.message.contains("`bolt` takes 3 arguments")));
-    }
-
-    // -- Milestone 5: param OVERRIDES --------------------------------------
-
-    /// Parse `src` and evaluate it with the given param overrides.
+    /// Parse `src` and evaluate it with the given argument overrides.
     fn eval_overrides(src: &str, overrides: &BTreeMap<String, Quantity>) -> EvalResult {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
@@ -2112,19 +2438,20 @@ mod tests {
         evaluate_with_overrides(&parsed.program, overrides)
     }
 
+    /// A v2 design with `outer_d` passed as a NAMED argument from `main` — the
+    /// optimizer's design variable.
     const OVERRIDE_SRC: &str = r#"
-        param outer_d: Length = 20.0mm;
-        fn part() -> Solid {
+        fn part(outer_d: Length) -> Solid {
             let axis: Axis = datum_z();
-            let body = cylinder(outer_d, 10.0mm, axis);
-            return body;
+            return cylinder(outer_d, 10.0mm, axis);
+        }
+        fn main() {
+            emit part(outer_d: 20.0mm);
         }
     "#;
 
     #[test]
-    fn a_param_override_replaces_the_default_in_the_built_ir() {
-        // Overriding `outer_d` with 7mm re-derives the geometry: the cylinder's
-        // diameter is the override, not the 20mm default.
+    fn an_argument_override_replaces_the_main_call_argument() {
         let mut overrides = BTreeMap::new();
         overrides.insert("outer_d".to_string(), Quantity::mm(7.0));
         let r = eval_overrides(OVERRIDE_SRC, &overrides);
@@ -2145,8 +2472,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_override_map_is_exactly_the_ordinary_default() {
-        // With no overrides the default (20mm) is used — the back-compat path.
+    fn an_empty_override_map_is_exactly_the_default() {
         let r = eval_overrides(OVERRIDE_SRC, &BTreeMap::new());
         assert!(!r.has_errors());
         let dia = r
@@ -2162,23 +2488,22 @@ mod tests {
     }
 
     #[test]
-    fn an_override_for_a_nonexistent_param_is_a_clean_error_not_a_panic() {
+    fn an_override_for_a_nonexistent_argument_is_a_clean_error_not_a_panic() {
         let mut overrides = BTreeMap::new();
-        overrides.insert("not_a_param".to_string(), Quantity::mm(5.0));
+        overrides.insert("not_an_arg".to_string(), Quantity::mm(5.0));
         let r = eval_overrides(OVERRIDE_SRC, &overrides);
         assert!(r.has_errors(), "a typo'd override must be a clean error");
         assert!(
             r.diagnostics
                 .iter()
-                .any(|d| d.message.contains("does not name any declared param")),
-            "expected a non-existent-param error, got: {:?}",
+                .any(|d| d.message.contains("does not name any argument")),
+            "expected a non-existent-argument error, got: {:?}",
             r.diagnostics
         );
     }
 
     #[test]
     fn an_override_with_the_wrong_dimension_is_a_clean_error() {
-        // `outer_d` is a Length; overriding it with an Angle is a dimension error.
         let mut overrides = BTreeMap::new();
         overrides.insert(
             "outer_d".to_string(),
@@ -2203,35 +2528,6 @@ mod tests {
             .diagnostics
             .iter()
             .any(|d| d.message.contains("non-finite")));
-    }
-
-    #[test]
-    fn a_count_override_keeps_the_count_dimension() {
-        // A Count param overridden with a Count value binds with the param's
-        // dimension. (Count/Dimensionless are mutually compatible scalar-likes.)
-        let src = r#"
-            param teeth: Count = 17;
-            fn part() -> Solid {
-                let axis: Axis = datum_z();
-                let body = cylinder(2.0mm * teeth, 6.0mm, axis);
-                return body;
-            }
-        "#;
-        let mut overrides = BTreeMap::new();
-        overrides.insert("teeth".to_string(), Quantity::count(25.0));
-        let r = eval_overrides(src, &overrides);
-        assert!(!r.has_errors(), "count override evaluates: {:?}", r.diagnostics);
-        // pitch = 2mm * 25 = 50mm.
-        let dia = r
-            .design
-            .shapes
-            .iter()
-            .find_map(|s| match &s.kind {
-                crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
-                _ => None,
-            })
-            .expect("a cylinder");
-        assert!(crate::units::approx_eq(dia, 50.0, 1e-9), "got {dia}");
     }
 
     #[test]

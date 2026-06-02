@@ -47,6 +47,21 @@ pub mod units;
 // IR.
 pub mod ir;
 
+// LANGUAGE v2: the built-in PROCESS table (fdm/sla/cnc_mill/turning/casting and
+// their manufacturing parameters), replacing v1's top-level `target` decls. Pure
+// data — it lowers to the same `ir::TargetInfo` a v1 `target` produced, so the
+// obligation discharge engine (M2) is unchanged.
+pub mod process;
+
+// LANGUAGE v2: the MODULE LOADER. A module is a directory of `.datum` files
+// sharing one scope (sibling files auto-visible); `import "path"` pulls in another
+// module; `pub` names are reached as `module::name`. The loader FLATTENS a module
+// graph into the single `ast::Program` + source string the rest of the compiler
+// already consumes (it mangles imported names, rebases spans, and resolves +
+// visibility-checks every `module::name` path), so typeck/eval/check are
+// unchanged. Pure file-system + AST rewriting — no kernel.
+pub mod module;
+
 // Milestone 3: norm (ISO/DIN) data tables for standard, purchasable parts. Pure
 // data + parsing — no kernel, no global state. The durable semantic layer behind
 // the IR's `StandardPart` model, kept in Rust so it survives the planned
@@ -113,7 +128,8 @@ pub mod pipeline;
 // ---- convenient top-level re-exports ----
 pub use diag::{Diagnostic, Severity};
 pub use pipeline::{
-    compile, compile_up_to, compile_up_to_with_overrides, compile_with_overrides, CompileResult,
-    Phase,
+    compile, compile_path, compile_path_up_to, compile_path_up_to_with_overrides,
+    compile_path_with_overrides, compile_up_to, compile_up_to_with_overrides,
+    compile_with_overrides, CompileResult, Phase,
 };
 pub use span::{Span, Spanned};

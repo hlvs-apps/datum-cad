@@ -690,6 +690,7 @@ mod tests {
     /// bolts; nothing sits above the head, so a tool reaches it.
     const BOLTED: &str = r#"
         struct Bore { d: Length, fit: FitClass }
+        fn main() { emit bolted(); }
         fn plate() -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(40.0mm, 6.0mm, axis);
@@ -715,6 +716,7 @@ mod tests {
     /// bolted assembly excludes both members and so scans nothing).
     const BOLTED_3: &str = r#"
         struct Bore { d: Length, fit: FitClass }
+        fn main() { emit blocked(); }
         fn plate() -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(40.0mm, 6.0mm, axis);
@@ -741,16 +743,15 @@ mod tests {
 
     /// A gear pair: no bolted connectors at all — nothing to check.
     const GEAR_PAIR: &str = r#"
-        param module: Length = 2.0mm;
-        param pa: Angle = 20deg;
         struct GearMesh { module: Length, pa: Angle, teeth: Count }
+        fn main() { emit gear_pair(); }
         fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(module * teeth, 6.0mm, axis);
             provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
             return blank;
         }
-        fn gear_pair() -> Solid {
+        fn gear_pair(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
             let g1 = gear(module, 17, pa);
             let g2 = gear(module, 31, pa);
             connect(mesh(g1), mesh(g2));

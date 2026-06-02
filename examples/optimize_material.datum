@@ -15,12 +15,16 @@
 // (ABS / PLA). Tighten the budget (e.g. `--material 5`) and it must drop the metals
 // and pick a polymer; tighten further and it reports "no material meets it" — never
 // a fabricated choice. Without OCCT the volume is UNAVAILABLE and the picker says so.
+//
+// v2: the v1 top-level `param`s are now `bushing` arguments; `fn main` emits the
+// fixed-geometry deliverable the material picker measures.
 
-param outer_d: Length = 20.0mm;
-param bore_d:  Length = 12.0mm;
-param height:  Length = 15.0mm;
+fn main() {
+    process fdm;
+    emit bushing(outer_d: 20.0mm, bore_d: 12.0mm, height: 15.0mm);
+}
 
-fn bushing() -> Solid {
+fn bushing(outer_d: Length = 20.0mm, bore_d: Length = 12.0mm, height: Length = 15.0mm) -> Solid {
     require(bore_d < outer_d);                 // a tube, not a ring of air
 
     let axis: Axis = datum_z();

@@ -13,11 +13,14 @@
 //   blank radii sum           = 64mm   > 48mm   =>   OVERLAP   =>   collision FAIL
 //
 //   datum assembly examples/colliding_gears.datum   # "FAIL: parts #0 / #1 ... collide", exit 1
+//
+// v2: the v1 top-level `param`s become `colliding_gears` arguments with defaults;
+// `fn main` emits the deliverable the assembly checker analyzes.
 
-param module: Length = 2.0mm;
-param z1: Count = 17;
-param z2: Count = 31;
-param pa: Angle = 20deg;
+fn main() {
+    process fdm;
+    emit colliding_gears(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+}
 
 struct GearMesh { module: Length, pa: Angle, teeth: Count }
 
@@ -32,7 +35,7 @@ fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
     return blank;
 }
 
-fn colliding_gears() -> Solid {
+fn colliding_gears(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Solid {
     let g1 = gear(module, z1, pa);     // GROUND
     let g2 = gear(module, z2, pa);     // located by the gear mesh — overlaps g1
 

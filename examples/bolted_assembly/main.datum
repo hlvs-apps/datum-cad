@@ -1,0 +1,23 @@
+// bolted_assembly/ — a fully-constrained two-plate bolted assembly, as a MULTI-FILE
+// MODULE (LANGUAGE v2).
+//
+// Two plates, fastened by TWO ISO 4762 M8x40 cap screws. The positions are DERIVED
+// from the connector graph: plate `a` is the GROUND (identity frame); plate `b` is
+// placed RELATIVE to it by the bolted connectors (stacked flush along the bolt
+// axis, +Z, by the ground plate's thickness). No absolute coordinates appear.
+//
+// Two SEPARATED bolts fully locate the second plate — the residual spin a single
+// bolt would leave (rotation about its own axis) is pinned by the second bolt (the
+// "two pins fully locate" rule). So the no-loose-parts (DOF) check reports NO loose
+// parts, and the plates sit flush (not overlapping) so the assembly-collision check
+// is clear.
+//
+// `fn main` lives here; the plate builder lives in the SIBLING file `plates.datum`
+// (one shared module scope — no import needed to call it).
+//
+//   datum assembly examples/bolted_assembly   # instructions + "no loose parts", exit 0
+
+fn main() {
+    process cnc_mill;
+    emit bolted_assembly(plate_d: 40.0mm, plate_height: 6.0mm);
+}

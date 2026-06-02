@@ -1,0 +1,20 @@
+// gearbox/ — the entry module that IMPORTS a sibling library module (LANGUAGE v2).
+//
+// This is the real cross-module example: `import "../drivetrain";` pulls in the
+// `examples/drivetrain` library module (a directory), and its `pub` builder is
+// reached qualified with `::` — `drivetrain::gear_pair(...)`. The alias
+// `drivetrain` is the import path's last segment.
+//
+// Contrast with `gear_pair/` and `bolted_assembly/`, which exercise SIBLING-file
+// visibility within one module (no import); this one exercises a real `import` + a
+// `module::name` path across a module boundary.
+//
+//   datum check examples/gearbox                  # resolves the import, compiles
+//   datum build examples/gearbox -o /tmp/box.stl  # exports the imported gear pair
+
+import "../drivetrain";
+
+fn main() {
+    process fdm;
+    emit drivetrain::gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+}

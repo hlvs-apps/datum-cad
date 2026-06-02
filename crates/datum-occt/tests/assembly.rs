@@ -15,24 +15,31 @@ use datum_core::assembly::{build_graph, solve, Transform};
 use datum_core::assembly_collision::check_collisions;
 use datum_core::discharge::Status;
 use datum_core::insertion::{solve_order, OrderOutcome};
-use datum_core::pipeline::compile;
+use datum_core::pipeline::compile_path;
 use datum_occt::OcctBackend;
+use std::path::PathBuf;
 
-/// Compile `src` (asserting a clean front end) and return its IR design.
-fn design_of(src: &str) -> datum_core::ir::Design {
-    let result = compile(src);
+/// Compile a shipped example ENTRY (a single `.datum` FILE or a v2 module DIRECTORY)
+/// through the module-aware pipeline and return its IR design. `gear_pair/` and
+/// `bolted_assembly/` are multi-file modules in v2, so we load by PATH (not
+/// `include_str!`, which cannot embed a directory).
+fn design_of(name: &str) -> datum_core::ir::Design {
+    let path = PathBuf::from(format!("{}/../../examples/{}", env!("CARGO_MANIFEST_DIR"), name));
+    let result = compile_path(&path);
     assert!(
         result.accepted(),
-        "front end rejected the program: {:?}",
+        "front end rejected `{name}`: {:?}",
         result.diagnostics
     );
     result.design.expect("a compiled program yields an IR")
 }
 
-const GEAR_PAIR: &str = include_str!("../../../examples/gear_pair.datum");
-const COLLIDING_GEARS: &str = include_str!("../../../examples/colliding_gears.datum");
-const BOLTED_ASSEMBLY: &str = include_str!("../../../examples/bolted_assembly.datum");
-const BLOCKED_SCREW: &str = include_str!("../../../examples/blocked_screw.datum");
+// The example entries: a bare name resolves to a file or a module directory under
+// `examples/`. `gear_pair` and `bolted_assembly` are multi-file modules (directories).
+const GEAR_PAIR: &str = "gear_pair";
+const COLLIDING_GEARS: &str = "colliding_gears.datum";
+const BOLTED_ASSEMBLY: &str = "bolted_assembly";
+const BLOCKED_SCREW: &str = "blocked_screw.datum";
 
 #[test]
 fn gear_pair_center_distance_is_preserved_through_the_solver() {

@@ -6,25 +6,30 @@
 //! be tagged with its exact source span. Parse errors are converted into
 //! localized [`Diagnostic`]s — the parser NEVER panics on malformed input.
 //!
-//! Grammar (M0), informally:
+//! Grammar (v2), informally:
 //! ```text
 //! program   := item*
-//! item      := param | target | struct | fn
-//! param     := 'param' ident ':' type '=' expr ';'
-//! target    := 'target' ident '=' ident '{' field_inits '}' ';'
-//! struct    := 'struct' ident '{' struct_fields '}'
-//! fn        := 'fn' ident '(' fn_params ')' ('->' type)? block
+//! item      := import | struct | fn
+//! import    := 'import' string ';'
+//! struct    := 'pub'? 'struct' ident '{' struct_fields '}'
+//! fn        := 'pub'? 'fn' ident '(' fn_params ')' ('->' type)? block
+//! fn_param  := ident ':' type ('=' expr)?
 //! block     := '{' stmt* '}'
-//! stmt      := let | return | expr ';'
+//! stmt      := let | return | process | emit | assign | expr ';'
 //! let       := 'let' ident (':' type)? '=' expr ';'
 //! return    := 'return' expr ';'
+//! process   := 'process' ident ';'
+//! emit      := 'emit' expr ';'
+//! assign    := postfix '=' expr ';'        (e.g. part.process = cnc_mill;)
 //! expr      := comparison
 //! comparison:= sum (('>='|'>'|'<='|'<'|'==') sum)*
 //! sum       := product (('+'|'-') product)*
 //! product   := unary (('*'|'/') unary)*
 //! unary     := '-' unary | postfix
 //! postfix   := atom ('.' ident | '(' args ')')*
-//! atom      := number | int | struct_lit | ident | '(' expr ')'
+//! arg       := (ident ':')? expr           (named or positional)
+//! atom      := number | int | struct_lit | path | ident | '(' expr ')'
+//! path      := ident '::' ident
 //! type      := ident
 //! ```
 
@@ -131,6 +136,47 @@ fn ident() -> impl Parser<Token, Spanned<String>, Error = PErr> + Clone {
     })
 }
 
+/// Match a FIELD name after `.`: an identifier, or the `process` soft keyword.
+///
+/// `process` is a statement keyword (`process fdm;`) but is ALSO the per-part
+/// field name in `part.process = cnc_mill;`. In field-access position (after a
+/// `.`) it is therefore accepted as a plain field name. No other keyword is a
+/// valid field name in v2.
+fn field_name() -> impl Parser<Token, Spanned<String>, Error = PErr> + Clone {
+    filter_map(|span: std::ops::Range<usize>, tok| match tok {
+        Token::Ident(name) => Ok(Spanned::new(name, span.into())),
+        Token::Process => Ok(Spanned::new("process".to_string(), span.into())),
+        other => Err(Simple::expected_input_found(
+            span,
+            std::iter::once(Some(Token::Ident(String::new()))),
+            Some(other),
+        )),
+    })
+}
+
+/// Match a string-literal token, yielding its (text, span). The text has the
+/// surrounding quotes already stripped by the lexer.
+fn string_lit() -> impl Parser<Token, Spanned<String>, Error = PErr> + Clone {
+    filter_map(|span: std::ops::Range<usize>, tok| match tok {
+        Token::Str(s) => Ok(Spanned::new(s, span.into())),
+        other => Err(Simple::expected_input_found(
+            span,
+            std::iter::once(Some(Token::Str(String::new()))),
+            Some(other),
+        )),
+    })
+}
+
+/// Derive a module alias from an import path: the last path segment, with any
+/// `.datum` suffix stripped. `"gears/drivetrain"` -> `drivetrain`. An empty or
+/// pathological path yields the whole (trimmed) string, so the alias is always
+/// non-empty when the path is; resolution-stage errors are the loader's job.
+fn module_alias(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    let last = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    last.strip_suffix(".datum").unwrap_or(last).to_string()
+}
+
 /// The full program parser: a sequence of items until end of input.
 fn program_parser() -> impl Parser<Token, Program, Error = PErr> {
     item_parser().repeated().then_ignore(end())
@@ -140,40 +186,20 @@ fn program_parser() -> impl Parser<Token, Program, Error = PErr> {
 fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
     let type_expr = type_parser();
 
-    // param name: Type = expr;
-    let param = just(Token::Param)
-        .ignore_then(ident())
-        .then_ignore(just(Token::Colon))
-        .then(type_expr.clone())
-        .then_ignore(just(Token::Eq))
-        .then(expr_parser())
+    // import "relative/path";
+    let import = just(Token::Import)
+        .ignore_then(string_lit())
         .then_ignore(just(Token::Semi))
-        .map_with_span(|((name, ty), default), span: std::ops::Range<usize>| {
-            Item::Param(ParamDecl {
-                name,
-                ty,
-                default,
+        .map_with_span(|path, span: std::ops::Range<usize>| {
+            let module = module_alias(&path.node);
+            Item::Import(ImportDecl {
+                path,
+                module,
                 span: span.into(),
             })
         });
 
-    // target name = Kind { fields } ;
-    let target = just(Token::Target)
-        .ignore_then(ident())
-        .then_ignore(just(Token::Eq))
-        .then(ident())
-        .then(field_inits())
-        .then_ignore(just(Token::Semi))
-        .map_with_span(|((name, kind), fields), span: std::ops::Range<usize>| {
-            Item::Target(TargetDecl {
-                name,
-                kind,
-                fields,
-                span: span.into(),
-            })
-        });
-
-    // struct Name { field: Type, ... }
+    // pub? struct Name { field: Type, ... }
     let struct_field = ident()
         .then_ignore(just(Token::Colon))
         .then(type_expr.clone())
@@ -182,33 +208,44 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             ty,
             span: span.into(),
         });
-    let struct_decl = just(Token::Struct)
-        .ignore_then(ident())
+    let struct_decl = just(Token::Pub)
+        .or_not()
+        .then_ignore(just(Token::Struct))
+        .then(ident())
         .then(
             struct_field
                 .separated_by(just(Token::Comma))
                 .allow_trailing()
                 .delimited_by(just(Token::LBrace), just(Token::RBrace)),
         )
-        .map_with_span(|(name, fields), span: std::ops::Range<usize>| {
+        .map_with_span(|((pub_kw, name), fields), span: std::ops::Range<usize>| {
             Item::Struct(StructDecl {
+                vis: visibility(pub_kw.is_some()),
                 name,
                 fields,
                 span: span.into(),
             })
         });
 
-    // fn name(params) -> Ret { body }
+    // pub? fn name(params) -> Ret { body }
+    //
+    // A parameter is `name: Type` with an OPTIONAL `= default` value.
     let fn_param = ident()
         .then_ignore(just(Token::Colon))
         .then(type_expr.clone())
-        .map_with_span(|(name, ty), span: std::ops::Range<usize>| FnParam {
-            name,
-            ty,
-            span: span.into(),
-        });
-    let fn_decl = just(Token::Fn)
-        .ignore_then(ident())
+        .then(just(Token::Eq).ignore_then(expr_parser()).or_not())
+        .map_with_span(
+            |((name, ty), default), span: std::ops::Range<usize>| FnParam {
+                name,
+                ty,
+                default,
+                span: span.into(),
+            },
+        );
+    let fn_decl = just(Token::Pub)
+        .or_not()
+        .then_ignore(just(Token::Fn))
+        .then(ident())
         .then(
             fn_param
                 .separated_by(just(Token::Comma))
@@ -218,8 +255,9 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
         .then(just(Token::Arrow).ignore_then(type_expr.clone()).or_not())
         .then(block_parser())
         .map_with_span(
-            |(((name, params), ret), body), span: std::ops::Range<usize>| {
+            |((((pub_kw, name), params), ret), body), span: std::ops::Range<usize>| {
                 Item::Fn(FnDecl {
+                    vis: visibility(pub_kw.is_some()),
                     name,
                     params,
                     ret,
@@ -229,22 +267,16 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             },
         );
 
-    choice((param, target, struct_decl, fn_decl))
+    choice((import, struct_decl, fn_decl))
 }
 
-/// Parse a `{ field: expr, ... }` list of field initializers.
-fn field_inits() -> impl Parser<Token, Vec<FieldInit>, Error = PErr> + Clone {
-    ident()
-        .then_ignore(just(Token::Colon))
-        .then(expr_parser())
-        .map_with_span(|(name, value), span: std::ops::Range<usize>| FieldInit {
-            name,
-            value,
-            span: span.into(),
-        })
-        .separated_by(just(Token::Comma))
-        .allow_trailing()
-        .delimited_by(just(Token::LBrace), just(Token::RBrace))
+/// Map a `pub`-present flag to a [`Visibility`].
+fn visibility(is_pub: bool) -> Visibility {
+    if is_pub {
+        Visibility::Public
+    } else {
+        Visibility::Private
+    }
 }
 
 /// Parse a `{ stmt* }` block.
@@ -283,17 +315,55 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
             span: span.into(),
         });
 
-    let expr_stmt = expr_parser().then_ignore(just(Token::Semi)).map_with_span(
-        |expr, span: std::ops::Range<usize>| Stmt::Expr {
-            expr,
+    // process <ident>;  — sets the default build process (in `main`).
+    let process_stmt = just(Token::Process)
+        .ignore_then(ident())
+        .then_ignore(just(Token::Semi))
+        .map_with_span(|process, span: std::ops::Range<usize>| Stmt::Process {
+            process,
             span: span.into(),
-        },
-    );
+        });
 
-    choice((let_stmt, return_stmt, expr_stmt))
+    // emit <expr>;  — declares a build deliverable (in `main`).
+    let emit_stmt = just(Token::Emit)
+        .ignore_then(expr_parser())
+        .then_ignore(just(Token::Semi))
+        .map_with_span(|value, span: std::ops::Range<usize>| Stmt::Emit {
+            value,
+            span: span.into(),
+        });
+
+    // An assignment OR a bare expression statement. Both begin with an
+    // expression; we parse the expression then look for an optional `= rhs`.
+    // `part.process = cnc_mill;` becomes a Stmt::Assign; `require(...);` (no
+    // `=`) stays a Stmt::Expr. This keeps `=` out of the expression grammar
+    // (assignment is a statement, not an expression).
+    let expr_or_assign = expr_parser()
+        .then(just(Token::Eq).ignore_then(expr_parser()).or_not())
+        .then_ignore(just(Token::Semi))
+        .map_with_span(|(lhs, rhs), span: std::ops::Range<usize>| match rhs {
+            Some(value) => Stmt::Assign {
+                target: lhs,
+                value,
+                span: span.into(),
+            },
+            None => Stmt::Expr {
+                expr: lhs,
+                span: span.into(),
+            },
+        });
+
+    choice((
+        let_stmt,
+        return_stmt,
+        process_stmt,
+        emit_stmt,
+        expr_or_assign,
+    ))
 }
 
-/// Parse a type annotation. In M0 every type is a single named identifier.
+/// Parse a type annotation. In v2 (as in M0) every type is a single named
+/// identifier.
 fn type_parser() -> impl Parser<Token, TypeExpr, Error = PErr> + Clone {
     ident().map(|s| TypeExpr::Named {
         name: s.node,
@@ -305,7 +375,7 @@ fn type_parser() -> impl Parser<Token, TypeExpr, Error = PErr> + Clone {
 /// comparison < sum < product < unary < postfix < atom.
 fn expr_parser() -> impl Parser<Token, Expr, Error = PErr> + Clone {
     recursive(|expr| {
-        // atom: number | int | struct-literal | ident | ( expr )
+        // atom: number | int | struct-literal | path | ident | ( expr )
         let number = filter_map(|span: std::ops::Range<usize>, tok| match tok {
             Token::Number(text) => {
                 let (num, unit) = crate::units::split_unit(&text);
@@ -373,6 +443,16 @@ fn expr_parser() -> impl Parser<Token, Expr, Error = PErr> + Clone {
                 },
             );
 
+        // qualified path: module::name  (an imported `pub` item).
+        let path = ident()
+            .then_ignore(just(Token::ColonColon))
+            .then(ident())
+            .map_with_span(|(module, name), span: std::ops::Range<usize>| Expr::Path {
+                module,
+                name,
+                span: span.into(),
+            });
+
         let ident_expr = ident().map(|s| Expr::Ident {
             name: s.node,
             span: s.span,
@@ -382,17 +462,35 @@ fn expr_parser() -> impl Parser<Token, Expr, Error = PErr> + Clone {
             .clone()
             .delimited_by(just(Token::LParen), just(Token::RParen));
 
-        // struct_lit must be tried before ident_expr (both start with an ident).
-        let atom = choice((number, int, parenthesized, struct_lit, ident_expr));
+        // Ordering matters (all four start with an ident): a path (`a::b`) must
+        // be tried before a struct literal (`a { ... }`), which must be tried
+        // before a bare ident. `number`/`int`/parenthesized are unambiguous.
+        let atom = choice((number, int, parenthesized, path, struct_lit, ident_expr));
+
+        // An argument: optional `name:` prefix, then a value. A NAMED argument is
+        // `ident ':' expr`; a positional argument is just `expr`. We only treat a
+        // leading `ident ':'` as a name (not, e.g., a struct literal `Name { }`,
+        // which has no `:` immediately after the ident at this level).
+        let named_arg = ident()
+            .then_ignore(just(Token::Colon))
+            .then(expr.clone())
+            .map_with_span(|(name, value), span: std::ops::Range<usize>| Arg {
+                name: Some(name),
+                value,
+                span: span.into(),
+            });
+        let positional_arg = expr.clone().map(Arg::positional);
+        // `named_arg` must be tried first: a positional arg could begin with an
+        // ident, so we commit to the named form only when `ident :` is present.
+        let arg = choice((named_arg, positional_arg));
 
         // postfix: atom ( '.' ident | '(' args ')' )*
         enum Postfix {
             Field(Spanned<String>),
-            Call(Vec<Expr>, Span),
+            Call(Vec<Arg>, Span),
         }
-        let field_access = just(Token::Dot).ignore_then(ident()).map(Postfix::Field);
-        let call_args = expr
-            .clone()
+        let field_access = just(Token::Dot).ignore_then(field_name()).map(Postfix::Field);
+        let call_args = arg
             .separated_by(just(Token::Comma))
             .allow_trailing()
             .delimited_by(just(Token::LParen), just(Token::RParen))
@@ -520,42 +618,34 @@ mod tests {
     }
 
     #[test]
-    fn parses_param_decl() {
-        let prog = parse_ok("param module: Length = 2.0mm;");
+    fn parses_import_decl() {
+        let prog = parse_ok(r#"import "gears/drivetrain";"#);
         assert_eq!(prog.len(), 1);
         match &prog[0] {
-            Item::Param(p) => {
-                assert_eq!(p.name.node, "module");
-                assert_eq!(p.ty.name(), "Length");
-                match &p.default {
-                    Expr::Number { value, unit, .. } => {
-                        assert_eq!(*value, 2.0);
-                        assert_eq!(unit, "mm");
-                    }
-                    other => panic!("expected Number, got {:?}", other),
-                }
+            Item::Import(d) => {
+                assert_eq!(d.path.node, "gears/drivetrain");
+                // The alias is the last path segment.
+                assert_eq!(d.module, "drivetrain");
             }
-            other => panic!("expected Param, got {:?}", other),
+            other => panic!("expected Import, got {:?}", other),
         }
     }
 
     #[test]
-    fn parses_count_param() {
-        let prog = parse_ok("param z1: Count = 17;");
+    fn import_alias_strips_datum_suffix() {
+        let prog = parse_ok(r#"import "lib/parts.datum";"#);
         match &prog[0] {
-            Item::Param(p) => match &p.default {
-                Expr::Int { value, .. } => assert_eq!(*value, 17),
-                other => panic!("expected Int, got {:?}", other),
-            },
-            other => panic!("expected Param, got {:?}", other),
+            Item::Import(d) => assert_eq!(d.module, "parts"),
+            other => panic!("expected Import, got {:?}", other),
         }
     }
 
     #[test]
-    fn parses_struct_decl() {
-        let prog = parse_ok("struct Bore { d: Length, fit: FitClass }");
+    fn parses_pub_struct_decl() {
+        let prog = parse_ok("pub struct Bore { d: Length, fit: FitClass }");
         match &prog[0] {
             Item::Struct(s) => {
+                assert_eq!(s.vis, Visibility::Public);
                 assert_eq!(s.name.node, "Bore");
                 assert_eq!(s.fields.len(), 2);
                 assert_eq!(s.fields[0].name.node, "d");
@@ -567,16 +657,242 @@ mod tests {
     }
 
     #[test]
-    fn parses_target_decl() {
-        let prog = parse_ok("target fdm = FDM { min_wall: 1.2mm, max_overhang: 45deg };");
+    fn struct_without_pub_is_private() {
+        let prog = parse_ok("struct GearMesh { module: Length, pa: Angle, teeth: Count }");
         match &prog[0] {
-            Item::Target(t) => {
-                assert_eq!(t.name.node, "fdm");
-                assert_eq!(t.kind.node, "FDM");
-                assert_eq!(t.fields.len(), 2);
-                assert_eq!(t.fields[0].name.node, "min_wall");
+            Item::Struct(s) => assert_eq!(s.vis, Visibility::Private),
+            other => panic!("expected Struct, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_main_with_process_and_emit() {
+        let src = r#"
+            fn main() {
+                process fdm;
+                emit gear_pair(module: 2.0mm, z1: 17, z2: 31);
             }
-            other => panic!("expected Target, got {:?}", other),
+        "#;
+        let prog = parse_ok(src);
+        match &prog[0] {
+            Item::Fn(f) => {
+                assert!(f.is_main());
+                assert_eq!(f.vis, Visibility::Private);
+                assert_eq!(f.body.stmts.len(), 2);
+
+                // stmt 0: process fdm;
+                match &f.body.stmts[0] {
+                    Stmt::Process { process, .. } => assert_eq!(process.node, "fdm"),
+                    other => panic!("expected Process stmt, got {:?}", other),
+                }
+
+                // stmt 1: emit gear_pair(module: 2.0mm, z1: 17, z2: 31);
+                match &f.body.stmts[1] {
+                    Stmt::Emit { value, .. } => match value {
+                        Expr::Call { callee, args, .. } => {
+                            match callee.as_ref() {
+                                Expr::Ident { name, .. } => assert_eq!(name, "gear_pair"),
+                                other => panic!("expected ident callee, got {:?}", other),
+                            }
+                            assert_eq!(args.len(), 3);
+                            // All three args are named.
+                            assert!(args.iter().all(|a| a.is_named()));
+                            assert_eq!(args[0].name.as_ref().unwrap().node, "module");
+                            assert_eq!(args[1].name.as_ref().unwrap().node, "z1");
+                        }
+                        other => panic!("expected Call in emit, got {:?}", other),
+                    },
+                    other => panic!("expected Emit stmt, got {:?}", other),
+                }
+            }
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_pub_fn_with_default_param() {
+        // `pa: Angle = 20deg` carries a default; `teeth: Count` does not.
+        let src = r#"
+            pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0mm) -> Solid {
+                require(teeth >= 8);
+                return body;
+            }
+        "#;
+        let prog = parse_ok(src);
+        match &prog[0] {
+            Item::Fn(f) => {
+                assert_eq!(f.vis, Visibility::Public);
+                assert_eq!(f.name.node, "gear");
+                assert_eq!(f.params.len(), 4);
+                assert!(!f.params[0].has_default()); // module
+                assert!(!f.params[1].has_default()); // teeth
+                assert!(f.params[2].has_default()); // pa = 20deg
+                assert!(f.params[3].has_default()); // bore = 8.0mm
+                // The pa default is 20deg.
+                match f.params[2].default.as_ref().unwrap() {
+                    Expr::Number { value, unit, .. } => {
+                        assert_eq!(*value, 20.0);
+                        assert_eq!(unit, "deg");
+                    }
+                    other => panic!("expected Number default, got {:?}", other),
+                }
+                assert_eq!(f.ret.as_ref().unwrap().name(), "Solid");
+            }
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_positional_call_args() {
+        // gear(module, z1, pa, 8.0mm)  — all positional.
+        let prog = parse_ok("fn f() { let g = gear(module, z1, pa, 8.0mm); }");
+        match &prog[0] {
+            Item::Fn(f) => match &f.body.stmts[0] {
+                Stmt::Let { value, .. } => match value {
+                    Expr::Call { args, .. } => {
+                        assert_eq!(args.len(), 4);
+                        assert!(args.iter().all(|a| !a.is_named()));
+                    }
+                    other => panic!("expected Call, got {:?}", other),
+                },
+                other => panic!("expected Let, got {:?}", other),
+            },
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_named_call_args_reordered() {
+        // Named args may appear in any order.
+        let prog = parse_ok("fn f() { let g = gear(teeth: 17, module: 2.0mm); }");
+        match &prog[0] {
+            Item::Fn(f) => match &f.body.stmts[0] {
+                Stmt::Let { value, .. } => match value {
+                    Expr::Call { args, .. } => {
+                        assert_eq!(args.len(), 2);
+                        assert_eq!(args[0].name.as_ref().unwrap().node, "teeth");
+                        assert_eq!(args[1].name.as_ref().unwrap().node, "module");
+                    }
+                    other => panic!("expected Call, got {:?}", other),
+                },
+                other => panic!("expected Let, got {:?}", other),
+            },
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_path_access_in_call() {
+        // drivetrain::gear(2.0mm) — a qualified call into an imported module.
+        let prog = parse_ok("fn f() { let g = drivetrain::gear(2.0mm); }");
+        match &prog[0] {
+            Item::Fn(f) => match &f.body.stmts[0] {
+                Stmt::Let { value, .. } => match value {
+                    Expr::Call { callee, args, .. } => {
+                        match callee.as_ref() {
+                            Expr::Path { module, name, .. } => {
+                                assert_eq!(module.node, "drivetrain");
+                                assert_eq!(name.node, "gear");
+                            }
+                            other => panic!("expected Path callee, got {:?}", other),
+                        }
+                        assert_eq!(args.len(), 1);
+                    }
+                    other => panic!("expected Call, got {:?}", other),
+                },
+                other => panic!("expected Let, got {:?}", other),
+            },
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn process_is_usable_as_a_field_name() {
+        // `process` is a statement keyword AND the per-part field name. Reading it
+        // (`part.process`) and assigning it (`part.process = cnc_mill;`) must both
+        // parse. Here we read it on the RHS of a let.
+        let prog = parse_ok("fn f() { let p = part.process; }");
+        match &prog[0] {
+            Item::Fn(f) => match &f.body.stmts[0] {
+                Stmt::Let { value, .. } => match value {
+                    Expr::Field { field, .. } => assert_eq!(field.node, "process"),
+                    other => panic!("expected Field, got {:?}", other),
+                },
+                other => panic!("expected Let, got {:?}", other),
+            },
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_main_with_per_part_process_and_multiple_emits() {
+        // A realistic `main`: a default process, a part whose process is overridden,
+        // and two deliverables. Exercises Process + Assign + Emit together.
+        let src = r#"
+            fn main() {
+                process fdm;
+                let body = bracket();
+                body.process = cnc_mill;
+                emit body;
+                emit bushing(outer_d: 20.0mm);
+            }
+        "#;
+        let prog = parse_ok(src);
+        let stmts = match &prog[0] {
+            Item::Fn(f) => {
+                assert!(f.is_main());
+                &f.body.stmts
+            }
+            other => panic!("expected Fn, got {:?}", other),
+        };
+        assert_eq!(stmts.len(), 5);
+        assert!(matches!(stmts[0], Stmt::Process { .. }));
+        assert!(matches!(stmts[1], Stmt::Let { .. }));
+        // body.process = cnc_mill;
+        match &stmts[2] {
+            Stmt::Assign { target, value, .. } => {
+                match target {
+                    Expr::Field { field, .. } => assert_eq!(field.node, "process"),
+                    other => panic!("expected Field target, got {:?}", other),
+                }
+                match value {
+                    Expr::Ident { name, .. } => assert_eq!(name, "cnc_mill"),
+                    other => panic!("expected ident value, got {:?}", other),
+                }
+            }
+            other => panic!("expected Assign, got {:?}", other),
+        }
+        assert!(matches!(stmts[3], Stmt::Emit { .. }));
+        assert!(matches!(stmts[4], Stmt::Emit { .. }));
+    }
+
+    #[test]
+    fn parses_part_process_assignment() {
+        // part.process = cnc_mill;  — a per-part process override.
+        let prog = parse_ok("fn f() { part.process = cnc_mill; }");
+        match &prog[0] {
+            Item::Fn(f) => match &f.body.stmts[0] {
+                Stmt::Assign { target, value, .. } => {
+                    // target is `part.process` (a field access).
+                    match target {
+                        Expr::Field { base, field, .. } => {
+                            match base.as_ref() {
+                                Expr::Ident { name, .. } => assert_eq!(name, "part"),
+                                other => panic!("expected ident base, got {:?}", other),
+                            }
+                            assert_eq!(field.node, "process");
+                        }
+                        other => panic!("expected Field target, got {:?}", other),
+                    }
+                    // value is the process ident `cnc_mill`.
+                    match value {
+                        Expr::Ident { name, .. } => assert_eq!(name, "cnc_mill"),
+                        other => panic!("expected ident value, got {:?}", other),
+                    }
+                }
+                other => panic!("expected Assign stmt, got {:?}", other),
+            },
+            other => panic!("expected Fn, got {:?}", other),
         }
     }
 
@@ -608,8 +924,9 @@ mod tests {
                                 other => panic!("expected callee ident, got {:?}", other),
                             }
                             assert_eq!(args.len(), 1);
-                            // arg is a comparison (teeth >= 8)
-                            match &args[0] {
+                            // arg is a positional comparison (teeth >= 8)
+                            assert!(!args[0].is_named());
+                            match &args[0].value {
                                 Expr::Binary { op, .. } => assert_eq!(*op, BinOp::Ge),
                                 other => panic!("expected comparison, got {:?}", other),
                             }
@@ -644,12 +961,12 @@ mod tests {
                             }
                             assert_eq!(args.len(), 2);
                             // first arg: body.inner (field access)
-                            match &args[0] {
+                            match &args[0].value {
                                 Expr::Field { field, .. } => assert_eq!(field.node, "inner"),
                                 other => panic!("expected Field, got {:?}", other),
                             }
                             // second arg: struct literal Bore { ... }
-                            match &args[1] {
+                            match &args[1].value {
                                 Expr::StructLit { name, fields, .. } => {
                                     assert_eq!(name.node, "Bore");
                                     assert_eq!(fields.len(), 2);
@@ -678,27 +995,31 @@ mod tests {
     #[test]
     fn precedence_mul_binds_tighter_than_add() {
         // module*(z1+z2)/2  — parenthesized add, then mul/div left-assoc.
-        let prog = parse_ok("param x: Length = module*(z1+z2)/2;");
-        match &prog[0] {
-            Item::Param(p) => match &p.default {
-                // top should be a Div whose lhs is a Mul
-                Expr::Binary { op, lhs, .. } => {
-                    assert_eq!(*op, BinOp::Div);
-                    match lhs.as_ref() {
-                        Expr::Binary { op, rhs, .. } => {
-                            assert_eq!(*op, BinOp::Mul);
-                            // rhs of the mul is the parenthesized (z1+z2)
-                            match rhs.as_ref() {
-                                Expr::Binary { op, .. } => assert_eq!(*op, BinOp::Add),
-                                other => panic!("expected Add, got {:?}", other),
-                            }
-                        }
-                        other => panic!("expected Mul lhs, got {:?}", other),
-                    }
-                }
-                other => panic!("expected Binary, got {:?}", other),
+        let prog = parse_ok("fn f() { let x: Length = module*(z1+z2)/2; }");
+        let value = match &prog[0] {
+            Item::Fn(f) => match &f.body.stmts[0] {
+                Stmt::Let { value, .. } => value,
+                other => panic!("expected Let, got {:?}", other),
             },
-            other => panic!("expected Param, got {:?}", other),
+            other => panic!("expected Fn, got {:?}", other),
+        };
+        // top should be a Div whose lhs is a Mul
+        match value {
+            Expr::Binary { op, lhs, .. } => {
+                assert_eq!(*op, BinOp::Div);
+                match lhs.as_ref() {
+                    Expr::Binary { op, rhs, .. } => {
+                        assert_eq!(*op, BinOp::Mul);
+                        // rhs of the mul is the parenthesized (z1+z2)
+                        match rhs.as_ref() {
+                            Expr::Binary { op, .. } => assert_eq!(*op, BinOp::Add),
+                            other => panic!("expected Add, got {:?}", other),
+                        }
+                    }
+                    other => panic!("expected Mul lhs, got {:?}", other),
+                }
+            }
+            other => panic!("expected Binary, got {:?}", other),
         }
     }
 
@@ -717,7 +1038,7 @@ mod tests {
                         other => panic!("expected ident, got {:?}", other),
                     }
                     assert_eq!(args.len(), 2);
-                    match &args[0] {
+                    match &args[0].value {
                         Expr::Call { callee, args, .. } => {
                             match callee.as_ref() {
                                 Expr::Ident { name, .. } => assert_eq!(name, "mesh"),
@@ -736,8 +1057,8 @@ mod tests {
 
     #[test]
     fn parse_error_is_localized_not_panic() {
-        // Missing semicolon after the param default.
-        let res = parse_source("param x: Length = 2.0mm");
+        // Missing semicolon after the let value.
+        let res = parse_source("fn f() { let x: Length = 2.0mm }");
         assert!(!res.errors.is_empty(), "expected a parse error");
         // Error should be an E0002 with a non-dummy span.
         assert_eq!(res.errors[0].code.as_deref(), Some("E0002"));
@@ -748,7 +1069,7 @@ mod tests {
         // A ~300-digit magnitude exceeds f64's range; it must be rejected with a
         // localized diagnostic rather than silently becoming 0.0 or infinity.
         let huge = "9".repeat(320);
-        let src = format!("param x: Length = {huge}.0mm;");
+        let src = format!("fn f() {{ let x: Length = {huge}.0mm; }}");
         let res = parse_source(&src);
         assert!(
             !res.errors.is_empty(),
@@ -764,7 +1085,7 @@ mod tests {
     #[test]
     fn overflowing_int_literal_is_rejected_not_coerced() {
         // A 31-digit integer overflows i64; reject rather than saturate to 0.
-        let res = parse_source("param n: Count = 9999999999999999999999999999999;");
+        let res = parse_source("fn f() { let n: Count = 9999999999999999999999999999999; }");
         assert!(
             !res.errors.is_empty(),
             "an out-of-range integer literal must be rejected"
@@ -778,13 +1099,17 @@ mod tests {
 
     #[test]
     fn unary_negation() {
-        let prog = parse_ok("param x: Length = -module;");
-        match &prog[0] {
-            Item::Param(p) => match &p.default {
-                Expr::Unary { op, .. } => assert_eq!(*op, UnOp::Neg),
-                other => panic!("expected Unary, got {:?}", other),
+        let prog = parse_ok("fn f() { let x: Length = -module; }");
+        let value = match &prog[0] {
+            Item::Fn(f) => match &f.body.stmts[0] {
+                Stmt::Let { value, .. } => value,
+                other => panic!("expected Let, got {:?}", other),
             },
-            other => panic!("expected Param, got {:?}", other),
+            other => panic!("expected Fn, got {:?}", other),
+        };
+        match value {
+            Expr::Unary { op, .. } => assert_eq!(*op, UnOp::Neg),
+            other => panic!("expected Unary, got {:?}", other),
         }
     }
 }

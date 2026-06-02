@@ -73,7 +73,7 @@ fn verify_passing_clearance_exits_zero_and_reports_pass() {
 fn verify_tangent_gear_pair_exits_nonzero_and_does_not_pass() {
     // gear_pair: tangent blanks measure ~0 clearance => hard FAIL, exit nonzero.
     // It must NOT silently pass the >= 0.2mm obligation.
-    let (ok, stdout) = run(&["verify", &example("gear_pair.datum")]);
+    let (ok, stdout) = run(&["verify", &example("gear_pair")]);
     assert!(!ok, "a tangent gear pair must not exit 0 on >= 0.2mm clearance");
     assert!(
         stdout.contains("FAIL: clearance"),
@@ -120,7 +120,7 @@ fn build_failing_obligation_exits_nonzero_but_still_exports() {
     let out = std::env::temp_dir().join("datum_cli_gearpair_fail.stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["build", &example("gear_pair.datum"), "-o", out.to_str().unwrap()])
+        .args(["build", &example("gear_pair"), "-o", out.to_str().unwrap()])
         .status()
         .expect("run datum");
     assert!(!status.success(), "a hard-failing obligation must exit nonzero");
@@ -136,7 +136,7 @@ fn check_cap_screw_example_exits_zero() {
     // A standalone norm part compiles (no made geometry, no obligations).
     let (ok, stdout) = run(&["check", &example("cap_screw.datum")]);
     assert!(ok, "the cap_screw example must check OK, got:\n{stdout}");
-    assert!(stdout.contains("OK: bolt compiled"), "got:\n{stdout}");
+    assert!(stdout.contains("OK: purchased_bolt compiled"), "got:\n{stdout}");
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn build_with_no_check_obligations_skips_discharge_and_exits_zero() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
-            &example("gear_pair.datum"),
+            &example("gear_pair"),
             "-o",
             out.to_str().unwrap(),
             "--no-check-obligations",
@@ -191,7 +191,7 @@ fn build_with_no_check_obligations_skips_discharge_and_exits_zero() {
 fn assembly_bolted_example_prints_instructions_and_no_loose_parts_exits_zero() {
     // The fully-constrained two-bolt assembly: instructions are printed, no loose
     // parts, no collision => exit 0.
-    let (ok, stdout) = run(&["assembly", &example("bolted_assembly.datum")]);
+    let (ok, stdout) = run(&["assembly", &example("bolted_assembly")]);
     assert!(ok, "a fully-constrained assembly must exit 0, got:\n{stdout}");
     assert!(
         stdout.contains("Assembly instructions:"),
@@ -240,7 +240,7 @@ fn assembly_colliding_example_is_caught_and_exits_nonzero() {
 fn assembly_gear_pair_is_constrained_with_intentional_spin() {
     // gear_pair: a correctly-meshed gear's spin is intentional => NOT loose; the
     // tangent blanks touch but do not overlap => no collision => exit 0.
-    let (ok, stdout) = run(&["assembly", &example("gear_pair.datum")]);
+    let (ok, stdout) = run(&["assembly", &example("gear_pair")]);
     assert!(ok, "a meshed gear pair must not be loose, got:\n{stdout}");
     assert!(stdout.contains("no loose parts"), "got:\n{stdout}");
     assert!(stdout.contains("gear-mesh"), "the mate kind is named, got:\n{stdout}");
@@ -253,7 +253,7 @@ fn assembly_bolted_example_reports_reachable_fasteners_and_an_order_exits_zero()
     // The accessible+orderable case: the two bolted fasteners are REACHABLE (nothing
     // sits above their heads) and a collision-free insertion order exists (the plate
     // slides straight down onto the ground), so the assembly passes (exit 0).
-    let (ok, stdout) = run(&["assembly", &example("bolted_assembly.datum")]);
+    let (ok, stdout) = run(&["assembly", &example("bolted_assembly")]);
     assert!(ok, "an accessible, orderable assembly must exit 0, got:\n{stdout}");
     assert!(
         stdout.contains("REACHABLE: fastener"),

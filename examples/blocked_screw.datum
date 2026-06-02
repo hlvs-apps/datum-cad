@@ -1,6 +1,6 @@
 // blocked_screw.datum — a fastener whose tool ACCESS is OBSTRUCTED by another part (M4).
 //
-// A three-plate stack, fastened with cap screws (M3 ISO 4762 M8x40):
+// A three-plate stack, fastened with cap screws (ISO 4762 M8x40):
 //
 //   a  (GROUND, z = 0..6)      base plate
 //   b  (z = 6..12)             middle plate, bolted DOWN onto a (heads at z = 12)
@@ -25,13 +25,18 @@
 //
 //   datum assembly examples/blocked_screw.datum
 //     # "OBSTRUCTED: ... blocked by part #2", exit 1
+//
+// v2: the v1 top-level `param`s become `blocked_screw` arguments with defaults;
+// `fn main` emits the deliverable the assembly checker analyzes.
 
-param plate_d:      Length = 40.0mm;   // plate diameter
-param plate_height: Length = 6.0mm;    // plate thickness
+fn main() {
+    process cnc_mill;
+    emit blocked_screw(plate_d: 40.0mm, plate_height: 6.0mm);
+}
 
 struct Bore { d: Length, fit: FitClass }
 
-fn plate() -> Solid {
+fn plate(plate_d: Length, plate_height: Length) -> Solid {
     // A plate with a clearance hole and two distinct bolt interfaces (`.inner`,
     // `.left`) so two separated bolts fully locate each mate.
     let axis:  Axis = datum_z();
@@ -42,10 +47,10 @@ fn plate() -> Solid {
     return body;
 }
 
-fn blocked_screw() -> Solid {
-    let a = plate();                       // GROUND  (z = 0..6)
-    let b = plate();                       // middle  (z = 6..12), bolted onto a
-    let c = plate();                       // top     (z = 12..18), bolted onto b
+fn blocked_screw(plate_d: Length = 40.0mm, plate_height: Length = 6.0mm) -> Solid {
+    let a = plate(plate_d, plate_height); // GROUND  (z = 0..6)
+    let b = plate(plate_d, plate_height); // middle  (z = 6..12), bolted onto a
+    let c = plate(plate_d, plate_height); // top     (z = 12..18), bolted onto b
 
     let s1 = cap_screw(M8, 40);
     let s2 = cap_screw(M8, 40);

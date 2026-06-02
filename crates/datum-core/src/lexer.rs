@@ -120,25 +120,59 @@ mod tests {
 
     #[test]
     fn keywords_and_punctuation() {
-        let toks = lex_kinds("param fn struct let return target { } ( ) : ; , . ->");
+        let toks =
+            lex_kinds("import pub fn struct let return process emit { } ( ) :: : ; , . ->");
         assert_eq!(
             toks,
             vec![
-                Token::Param,
+                Token::Import,
+                Token::Pub,
                 Token::Fn,
                 Token::Struct,
                 Token::Let,
                 Token::Return,
-                Token::Target,
+                Token::Process,
+                Token::Emit,
                 Token::LBrace,
                 Token::RBrace,
                 Token::LParen,
                 Token::RParen,
+                Token::ColonColon,
                 Token::Colon,
                 Token::Semi,
                 Token::Comma,
                 Token::Dot,
                 Token::Arrow,
+            ]
+        );
+    }
+
+    #[test]
+    fn colon_colon_beats_colon() {
+        // `::` is one token, longest-match over `:`.
+        let toks = lex_kinds("a::b : c");
+        assert_eq!(
+            toks,
+            vec![
+                Token::Ident("a".into()),
+                Token::ColonColon,
+                Token::Ident("b".into()),
+                Token::Colon,
+                Token::Ident("c".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn string_literal_for_import_path() {
+        // A double-quoted import path lexes as a single Str with quotes stripped.
+        let toks = lex_kinds(r#"import "gears/drivetrain";"#);
+        assert_eq!(
+            toks,
+            vec![
+                Token::Import,
+                Token::Str("gears/drivetrain".into()),
+                Token::Semi,
             ]
         );
     }
@@ -184,8 +218,8 @@ mod tests {
 
     #[test]
     fn identifiers_and_reserved_callees() {
-        // Fit classes (H7, g6), targets (fdm), and reserved callees all lex as
-        // plain identifiers; the checker special-cases them later.
+        // Fit classes (H7, g6), process idents (fdm), and reserved callees all
+        // lex as plain identifiers; the checker special-cases them later.
         let toks = lex_kinds("H7 g6 fdm require ensure obligation provide connect gear");
         assert_eq!(
             toks,
@@ -205,21 +239,21 @@ mod tests {
 
     #[test]
     fn comments_and_whitespace_skipped() {
-        let toks = lex_kinds("param // this is a comment\n  module");
-        assert_eq!(toks, vec![Token::Param, Token::Ident("module".into())]);
+        let toks = lex_kinds("fn // this is a comment\n  module");
+        assert_eq!(toks, vec![Token::Fn, Token::Ident("module".into())]);
     }
 
     #[test]
-    fn reference_snippet_param_line() {
-        // The first line of the reference program: `param module: Length = 2.0mm;`
-        let res = lex("param module: Length = 2.0mm;");
+    fn reference_snippet_let_line() {
+        // A v2 let line: `let pitch_d: Length = 2.0mm;`
+        let res = lex("let pitch_d: Length = 2.0mm;");
         assert!(res.errors.is_empty());
         let kinds: Vec<Token> = res.tokens.iter().map(|t| t.node.clone()).collect();
         assert_eq!(
             kinds,
             vec![
-                Token::Param,
-                Token::Ident("module".into()),
+                Token::Let,
+                Token::Ident("pitch_d".into()),
                 Token::Colon,
                 Token::Ident("Length".into()),
                 Token::Eq,
@@ -228,8 +262,8 @@ mod tests {
             ]
         );
         // And spans must point at the right bytes.
-        assert_eq!(res.tokens[0].span, Span::new(0, 5)); // `param`
-        assert_eq!(res.tokens[5].span, Span::new(23, 28)); // `2.0mm`
+        assert_eq!(res.tokens[0].span, Span::new(0, 3)); // `let`
+        assert_eq!(res.tokens[5].span, Span::new(22, 27)); // `2.0mm`
     }
 
     #[test]
@@ -237,7 +271,7 @@ mod tests {
         // A ~300-digit magnitude overflows f64; the lexer must localize it as an
         // out-of-range error rather than letting it become f64::INFINITY.
         let big = "9".repeat(320);
-        let res = lex(&format!("param x: Length = {big}.0mm;"));
+        let res = lex(&format!("let x: Length = {big}.0mm;"));
         assert_eq!(res.errors.len(), 1, "exactly one out-of-range error");
         assert!(res.errors[0].message.contains("out of range"));
         assert_eq!(res.errors[0].code.as_deref(), Some("E0004"));
@@ -246,7 +280,7 @@ mod tests {
     #[test]
     fn out_of_range_integer_literal_is_a_localized_lex_error() {
         // A 31-digit integer overflows i64; reject rather than saturate to 0.
-        let res = lex("param n: Count = 9999999999999999999999999999999;");
+        let res = lex("let n: Count = 9999999999999999999999999999999;");
         assert_eq!(res.errors.len(), 1, "exactly one out-of-range error");
         assert!(res.errors[0].message.contains("out of range"));
     }
@@ -255,11 +289,11 @@ mod tests {
     fn lex_error_is_localized_not_panic() {
         // `@` matches no rule -> one localized lex error, no panic, other tokens
         // still lexed.
-        let res = lex("param @ module");
+        let res = lex("fn @ module");
         assert_eq!(res.errors.len(), 1);
-        assert_eq!(res.errors[0].span, Span::new(6, 7));
+        assert_eq!(res.errors[0].span, Span::new(3, 4));
         // The valid tokens around the error still come through.
         let kinds: Vec<Token> = res.tokens.iter().map(|t| t.node.clone()).collect();
-        assert_eq!(kinds, vec![Token::Param, Token::Ident("module".into())]);
+        assert_eq!(kinds, vec![Token::Fn, Token::Ident("module".into())]);
     }
 }

@@ -17,6 +17,10 @@ pub enum Type {
     Bool,
     /// An opaque solid shape (the result of geometry builders / fn returns).
     Solid,
+    /// A PART (LANGUAGE v2): a single solid or a hierarchy of sub-parts joined by
+    /// connectors, carrying an optional per-part fabrication process. A `Solid`
+    /// auto-casts to a `Part` where a `Part` is expected (see [`Type::assignable_to`]).
+    Part,
     /// A datum axis (`datum_z()`).
     Axis,
     /// A symbolic named face / construction-history reference, the result of
@@ -78,6 +82,7 @@ impl Type {
             "Dimensionless" => Some(Type::dimensionless()),
             "Bool" => Some(Type::Bool),
             "Solid" => Some(Type::Solid),
+            "Part" => Some(Type::Part),
             "Axis" => Some(Type::Axis),
             "FitClass" => Some(Type::FitClass),
             // A norm-referenced purchased part (the result of a standard-part
@@ -108,6 +113,11 @@ impl Type {
         }
         match (self, expected) {
             (Type::Scalar(a), Type::Scalar(b)) => a.is_scalar_like() && b.is_scalar_like(),
+            // v2: a `Solid` auto-casts to a `Part` where a `Part` is expected
+            // (`-> Part { return some_solid; }`, `emit some_solid;`). A
+            // `StandardPart` (a purchased norm part) is also a `Part`.
+            (Type::Solid, Type::Part) => true,
+            (Type::StandardPart, Type::Part) => true,
             _ => false,
         }
     }
@@ -118,6 +128,7 @@ impl Type {
             Type::Scalar(d) => d.type_name().to_string(),
             Type::Bool => "Bool".to_string(),
             Type::Solid => "Solid".to_string(),
+            Type::Part => "Part".to_string(),
             Type::Axis => "Axis".to_string(),
             Type::Face => "Face".to_string(),
             Type::FitClass => "FitClass".to_string(),

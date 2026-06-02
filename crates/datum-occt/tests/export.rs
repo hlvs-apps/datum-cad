@@ -7,23 +7,16 @@
 //! OCCT geometry is not guaranteed bit-reproducible across platforms.
 
 use datum_core::geom::{lower, lower_standard_part, GeometryBackend};
-use datum_core::pipeline::compile;
+use datum_core::pipeline::{compile, compile_path};
 use datum_core::span::Span;
 use datum_core::standard;
 use datum_occt::OcctBackend;
+use std::path::PathBuf;
 
-fn build_and_validate(src: &str, name: &str) {
-    let result = compile(src);
-    assert!(
-        result.accepted(),
-        "compile of `{name}` failed: {:?}",
-        result.diagnostics
-    );
-    let design = result
-        .design
-        .as_ref()
-        .unwrap_or_else(|| panic!("`{name}` compiled but produced no IR"));
-
+/// Validate the exported STL/STEP of an already-compiled design (LANGUAGE v2: a
+/// design comes either from an embedded single-file source via [`compile`] or from
+/// a module DIRECTORY on disk via [`compile_path`]).
+fn validate_design(design: &datum_core::ir::Design, name: &str) {
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("lowering should succeed");
 
@@ -55,6 +48,45 @@ fn build_and_validate(src: &str, name: &str) {
     let _ = std::fs::remove_file(&step);
 }
 
+/// Compile an embedded single-FILE example source (LANGUAGE v2: a `fn main` with a
+/// process default + `emit`) and validate its export.
+fn build_and_validate(src: &str, name: &str) {
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of `{name}` failed: {:?}",
+        result.diagnostics
+    );
+    let design = result
+        .design
+        .as_ref()
+        .unwrap_or_else(|| panic!("`{name}` compiled but produced no IR"));
+    validate_design(design, name);
+}
+
+/// Compile a shipped example ENTRY by on-disk path — a single `.datum` FILE or a v2
+/// module DIRECTORY (e.g. `gear_pair/`, which `include_str!` cannot embed) — and
+/// validate its export. `CARGO_MANIFEST_DIR` points at the `datum-occt` crate, so the
+/// examples sit two directories up.
+fn build_and_validate_path(name: &str) {
+    let path = PathBuf::from(format!(
+        "{}/../../examples/{}",
+        env!("CARGO_MANIFEST_DIR"),
+        name
+    ));
+    let result = compile_path(&path);
+    assert!(
+        result.accepted(),
+        "compile of `{name}` failed: {:?}",
+        result.diagnostics
+    );
+    let design = result
+        .design
+        .as_ref()
+        .unwrap_or_else(|| panic!("`{name}` compiled but produced no IR"));
+    validate_design(design, name);
+}
+
 #[test]
 fn bushing_example_exports_valid_stl_and_step() {
     build_and_validate(include_str!("../../../examples/bushing.datum"), "bushing");
@@ -62,7 +94,9 @@ fn bushing_example_exports_valid_stl_and_step() {
 
 #[test]
 fn gear_pair_example_exports_valid_stl_and_step() {
-    build_and_validate(include_str!("../../../examples/gear_pair.datum"), "gear_pair");
+    // `gear_pair/` is a MULTI-FILE module (main.datum + gears.datum) in v2, so we
+    // load it by PATH — `include_str!` cannot embed a directory.
+    build_and_validate_path("gear_pair");
 }
 
 #[test]

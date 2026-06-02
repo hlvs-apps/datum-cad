@@ -3,8 +3,14 @@
 // Two gears with DIFFERENT modules are connected. Their GearMesh interface
 // signatures do not unify (module 2.0mm vs 3.0mm), so `connect(...)` must be
 // REJECTED statically with a localized error — no geometry is built.
+//
+// v2: the v1 top-level `param pa` becomes a `gear_pair` argument with a default;
+// `fn main` emits the offending `gear_pair()`, so the mismatch is reached and
+// rejected exactly as before.
 
-param pa: Angle = 20deg;
+fn main() {
+    emit gear_pair();
+}
 
 struct GearMesh { module: Length, pa: Angle, teeth: Count }
 
@@ -15,7 +21,7 @@ fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
     return blank;
 }
 
-fn gear_pair() -> Solid {
+fn gear_pair(pa: Angle = 20deg) -> Solid {
     let g1 = gear(2.0mm, 17, pa);
     let g2 = gear(3.0mm, 31, pa);                       // mismatched module
 

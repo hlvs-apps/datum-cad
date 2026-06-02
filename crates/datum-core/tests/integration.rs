@@ -25,18 +25,38 @@ use datum_core::geom_stub::{center_distance, pitch_diameter};
 use datum_core::ir::{ShapeId, ShapeKind};
 use datum_core::lexer::lex;
 use datum_core::parser::parse;
+use datum_core::pipeline::compile_path;
 use datum_core::{compile, CompileResult};
+use std::path::PathBuf;
 
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
 
-/// Read a shipped example by file name (relative to the workspace `examples/`
-/// directory). `CARGO_MANIFEST_DIR` points at the `datum-core` crate, so the
-/// examples sit two directories up.
+/// Read a shipped single-FILE example by file name (relative to the workspace
+/// `examples/` directory). `CARGO_MANIFEST_DIR` points at the `datum-core` crate, so
+/// the examples sit two directories up.
 fn example(name: &str) -> String {
     let path = format!("{}/../../examples/{}", env!("CARGO_MANIFEST_DIR"), name);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
+}
+
+/// The on-disk path of a shipped example entry — a single `.datum` FILE or a module
+/// DIRECTORY (LANGUAGE v2). Used with [`compile_path`] so a multi-file module example
+/// (e.g. `gear_pair/`) compiles exactly like a single file.
+fn example_path(name: &str) -> PathBuf {
+    PathBuf::from(format!(
+        "{}/../../examples/{}",
+        env!("CARGO_MANIFEST_DIR"),
+        name
+    ))
+}
+
+/// Compile a shipped example ENTRY (a file or a module directory) through the full
+/// module-aware pipeline. Returns the result; `result.source` is the combined source
+/// the diagnostics index into.
+fn compile_example(name: &str) -> CompileResult {
+    compile_path(&example_path(name))
 }
 
 /// The error messages from a compile result, in production order.
@@ -66,8 +86,8 @@ fn span_text<'a>(src: &'a str, d: &datum_core::Diagnostic) -> &'a str {
 
 #[test]
 fn gear_pair_compiles_and_defers_the_clearance_obligation() {
-    let src = example("gear_pair.datum");
-    let r = compile(&src);
+    // `gear_pair/` is a MULTI-FILE module (main.datum + gears.datum) in v2.
+    let r = compile_example("gear_pair");
 
     assert!(
         r.accepted(),
@@ -91,8 +111,9 @@ fn gear_pair_obligation_normalizes_into_a_dischargeable_predicate() {
     // a STRUCTURED predicate (metric + two parts + op + threshold) the discharge
     // engine can measure post-build.
     use datum_core::ir::{CompareOp, Metric};
-    let src = example("gear_pair.datum");
-    let design = compile(&src).design.expect("gear_pair compiles to IR");
+    let design = compile_example("gear_pair")
+        .design
+        .expect("gear_pair compiles to IR");
     let o = &design.obligations[0];
     let p = o
         .predicate
@@ -112,8 +133,9 @@ fn discharge_without_a_kernel_is_indeterminate_never_a_silent_pass() {
     // stub cannot measure. This is the no-OCCT path datum-core must support.
     use datum_core::discharge::{discharge, Status};
     use datum_core::geom::StubBackend;
-    let src = example("gear_pair.datum");
-    let design = compile(&src).design.expect("gear_pair compiles to IR");
+    let design = compile_example("gear_pair")
+        .design
+        .expect("gear_pair compiles to IR");
     let mut backend = StubBackend::new();
     let report = discharge(&design, &mut backend);
     assert_eq!(report.results.len(), 1);
@@ -149,8 +171,7 @@ fn shipped_pass_and_interference_examples_compile_and_carry_predicates() {
 
 #[test]
 fn deferred_obligation_is_reported_as_a_note_not_an_error() {
-    let src = example("gear_pair.datum");
-    let r = compile(&src);
+    let r = compile_example("gear_pair");
     let notes: Vec<_> = r
         .diagnostics
         .iter()
@@ -305,15 +326,13 @@ fn derived_center_distance_mm(src: &str) -> f64 {
 fn gear_pair_with_module(module_literal: &str) -> String {
     format!(
         r#"
-        param module: Length = {module_literal};
-        param z1: Count = 17;
-        param z2: Count = 31;
-        param pa: Angle = 20deg;
-
-        target fdm = FDM {{ min_wall: 1.2mm, max_overhang: 45deg }};
-
         struct Bore     {{ d: Length, fit: FitClass }}
         struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+
+        fn main() {{
+            process fdm;
+            emit gear_pair(module: {module_literal}, z1: 17, z2: 31, pa: 20deg);
+        }}
 
         fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {{
             require(teeth >= 8);
@@ -329,7 +348,7 @@ fn gear_pair_with_module(module_literal: &str) -> String {
             return body;
         }}
 
-        fn gear_pair() -> Solid {{
+        fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {{
             let g1 = gear(module, z1, pa, 8.0mm);
             let g2 = gear(module, z2, pa, 8.0mm);
 
@@ -608,6 +627,7 @@ fn standard_part_dimension_field_reads_a_norm_dimension() {
     // bolted_plate example uses `screw.nominal` to drive its hole; assert the read
     // resolves to the M8 nominal (8mm) and an unknown name is a localized error.
     let ok = r#"
+        fn main() { let _d = f(); }
         fn f() -> Length {
             let s = cap_screw(M8, 20);
             return s.head_diameter;
@@ -617,6 +637,7 @@ fn standard_part_dimension_field_reads_a_norm_dimension() {
     assert!(r.accepted(), "reading a known dimension compiles: {:?}", error_messages(&r));
 
     let bad = r#"
+        fn main() { let _d = f(); }
         fn f() -> Length {
             let s = cap_screw(M8, 20);
             return s.no_such_dimension;
@@ -638,6 +659,7 @@ fn unknown_norm_designation_is_a_localized_error_not_a_panic() {
     // An out-of-table designation is rejected with a localized diagnostic pointing
     // at the builder call — never a panic, never a fabricated part.
     let src = r#"
+        fn main() { emit f(); }
         fn f() -> StandardPart {
             return cap_screw(M7, 20);
         }

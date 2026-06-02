@@ -703,6 +703,7 @@ mod tests {
     /// straight down onto `a` is collision-free.
     const BOLTED: &str = r#"
         struct Bore { d: Length, fit: FitClass }
+        fn main() { emit bolted(); }
         fn plate() -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(40.0mm, 6.0mm, axis);
@@ -726,6 +727,7 @@ mod tests {
     /// valid order exists (a, then b, then c). Exercises a multi-step greedy order.
     const STACK_3: &str = r#"
         struct Bore { d: Length, fit: FitClass }
+        fn main() { emit stack(); }
         fn plate() -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(40.0mm, 6.0mm, axis);
@@ -754,16 +756,15 @@ mod tests {
     /// mesh center distance (`+X`); inserting it straight DOWN `+Z` never crosses the
     /// first gear, so an order exists.
     const GEAR_PAIR: &str = r#"
-        param module: Length = 2.0mm;
-        param pa: Angle = 20deg;
         struct GearMesh { module: Length, pa: Angle, teeth: Count }
+        fn main() { emit gear_pair(); }
         fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(module * teeth, 6.0mm, axis);
             provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
             return blank;
         }
-        fn gear_pair() -> Solid {
+        fn gear_pair(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
             let g1 = gear(module, 17, pa);
             let g2 = gear(module, 31, pa);
             connect(mesh(g1), mesh(g2));
@@ -780,6 +781,7 @@ mod tests {
     const PRESSED: &str = r#"
         struct Bore  { d: Length, fit: FitClass }
         struct Shaft { d: Length, fit: FitClass }
+        fn main() { emit pressed(); }
         fn seat() -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(20.0mm, 6.0mm, axis);
@@ -1319,6 +1321,7 @@ mod tests {
         // an order trivially exists — even on the dependency-free stub, because
         // emptiness of the scan IS the proof, not an un-measured guess.
         let src = r#"
+            fn main() { emit lone(); }
             fn lone() -> Solid {
                 let axis: Axis = datum_z();
                 return cylinder(20.0mm, 10.0mm, axis);

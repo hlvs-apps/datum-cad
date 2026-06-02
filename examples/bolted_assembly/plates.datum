@@ -1,0 +1,35 @@
+// bolted_assembly/plates.datum — the plate builder + assembly, a SIBLING file of
+// `main.datum`.
+//
+// Same module as `main.datum` (the Go package model): these items are visible to
+// `main.datum` with NO import. `bolted_assembly` is `pub`; the private `plate`
+// helper and the `Bore` interface struct stay module-local.
+
+struct Bore { d: Length, fit: FitClass }
+
+fn plate(plate_d: Length, plate_height: Length) -> Solid {
+    // A plate with a clearance hole at the screw nominal diameter. It exposes two
+    // distinct named bolt interfaces (`.inner` and `.left`) so two separated bolts
+    // can fully locate the mate (the second bolt pins the residual spin).
+    let axis:  Axis = datum_z();
+    let blank = cylinder(plate_d, plate_height, axis);
+    let body  = bore_hole(blank, 8.0mm, axis);
+    provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+    provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+    return body;
+}
+
+pub fn bolted_assembly(plate_d: Length = 40.0mm, plate_height: Length = 6.0mm) -> Solid {
+    let a = plate(plate_d, plate_height); // GROUND (identity frame)
+    let b = plate(plate_d, plate_height); // placed RELATIVE to a, through the bolts
+
+    let screw1 = cap_screw(M8, 40);
+    let screw2 = cap_screw(M8, 40);
+
+    // Two bolted connectors: clearance holes coaxial + faces flush. Together they
+    // fully constrain plate `b` (no residual undeclared freedom).
+    bolt(a.inner, b.inner, screw1);
+    bolt(a.left,  b.left,  screw2);
+
+    return union(a, b);
+}

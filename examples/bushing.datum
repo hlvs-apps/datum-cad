@@ -1,14 +1,19 @@
 // bushing.datum — the simplest real solid: a parametric tube.
 //
 // A single clean b-rep: an outer cylinder with a coaxial through-bore. This is
-// the Milestone 1 "basis" deliverable — `datum build -o bushing.stl` exports a
-// real, watertight STL/STEP. Change any param and the geometry re-derives.
+// the Milestone 1 "basis" deliverable — `datum build bushing.datum -o bushing.stl`
+// exports a real, watertight STL/STEP. Change any argument and the geometry
+// re-derives.
+//
+// v2: the v1 top-level `param`s are now `bushing` ARGUMENTS with defaults; `fn main`
+// sets the build process and emits the deliverable.
 
-param outer_d: Length = 20.0mm;
-param bore_d:  Length = 8.0mm;
-param height:  Length = 12.0mm;
+fn main() {
+    process fdm;
+    emit bushing(outer_d: 20.0mm, bore_d: 8.0mm, height: 12.0mm);
+}
 
-fn bushing() -> Solid {
+fn bushing(outer_d: Length = 20.0mm, bore_d: Length = 8.0mm, height: Length = 12.0mm) -> Solid {
     require(bore_d < outer_d);                 // static wall sanity (a tube, not a ring of air)
 
     let axis: Axis = datum_z();

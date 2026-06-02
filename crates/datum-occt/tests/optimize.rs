@@ -15,6 +15,7 @@ use datum_core::optimize::{
     feasibility_at, optimize, select_material, Direction, Feasibility, MaterialConstraint,
     MaterialObjective, MaterialOutcome, Objective, ObjectiveKind, OptimizeConfig, OptimizeOutcome,
 };
+use datum_core::pipeline::CompileInput;
 use datum_occt::OcctBackend;
 
 /// The shipped parametric-clearance example: a gear pair whose blanks are drawn
@@ -107,7 +108,7 @@ fn mass_objective_minimizes_real_measured_material() {
     // mass (a tolerance band, never bit-exact).
     let pla = *material_by_name("PLA").expect("PLA is tabulated");
     let config = OptimizeConfig {
-        source: OPTIMIZE_MATERIAL,
+        input: CompileInput::Source(OPTIMIZE_MATERIAL),
         variable: "outer_d".to_string(),
         lo: 13.0,
         hi: 25.0,
@@ -136,7 +137,7 @@ fn material_selection_picks_a_real_material_for_the_measured_volume() {
     // the cheapest by relative cost is a polymer (ABS / PLA). The volume is REAL —
     // never fabricated.
     let outcome = select_material(
-        OPTIMIZE_MATERIAL,
+        CompileInput::Source(OPTIMIZE_MATERIAL),
         MaterialConstraint::MassBudgetGrams(30.0),
         MaterialObjective::MinCost,
         &mut OcctBackend::new(),
@@ -156,7 +157,7 @@ fn material_selection_reports_no_material_when_the_budget_is_too_tight() {
     // A 1 g budget on a ~3 cm³ part: even the lightest material (ABS, ~3.1 g)
     // exceeds it. Report no material — never a fabricated qualifying choice.
     let outcome = select_material(
-        OPTIMIZE_MATERIAL,
+        CompileInput::Source(OPTIMIZE_MATERIAL),
         MaterialConstraint::MassBudgetGrams(1.0),
         MaterialObjective::MinCost,
         &mut OcctBackend::new(),

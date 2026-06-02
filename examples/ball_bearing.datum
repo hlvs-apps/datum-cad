@@ -12,6 +12,13 @@
 //
 // Surface note: `ball_bearing(608)` reads `608` as the catalog designation and
 // looks it up in the cited ISO 15 / DIN 625 boundary-dimension table.
+//
+// v2: `fn main` emits the purchased part (a StandardPart auto-casts to a Part
+// deliverable, recorded with the `purchased` process).
+
+fn main() {
+    emit bearing();
+}
 
 fn bearing() -> StandardPart {
     // The two mounting requirements (shaft seat d, housing bore D) are the

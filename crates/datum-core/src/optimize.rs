@@ -74,7 +74,7 @@ use std::collections::BTreeMap;
 use crate::discharge::discharge;
 use crate::geom::GeometryBackend;
 use crate::material::Material;
-use crate::pipeline::compile_with_overrides;
+use crate::pipeline::CompileInput;
 use crate::units::{Dimension, Quantity};
 
 /// How many evenly-spaced points to probe in the initial COARSE SAMPLE of the
@@ -194,11 +194,15 @@ impl Objective {
 
 /// The optimizer's configuration: the source, the variable, the range, and the
 /// objective. Borrows the source so the optimizer can recompile it under varying
-/// overrides.
+/// overrides. Not `Copy` — it carries an owned `variable` name; every consumer
+/// takes it by reference.
 #[derive(Clone, Debug)]
 pub struct OptimizeConfig<'a> {
-    /// The `.datum` source to recompile under overrides.
-    pub source: &'a str,
+    /// The input to recompile under overrides: a source string or a module path
+    /// (a `.datum` file or a directory). The optimizer varies one `main` argument
+    /// and recompiles this WHOLE input each probe, so a multi-file module
+    /// optimizes exactly like a single file.
+    pub input: CompileInput<'a>,
     /// The name of the top-level `param` to vary (the design VARIABLE).
     pub variable: String,
     /// The inclusive lower bound of the search range (param canonical unit).
@@ -216,7 +220,7 @@ pub struct OptimizeConfig<'a> {
 
 impl<'a> OptimizeConfig<'a> {
     /// Build a config for varying `variable` over `[lo, hi]` (a [`Dimension::Length`]
-    /// param by default) with `objective`.
+    /// param by default) with `objective`, recompiling a SOURCE string each probe.
     pub fn new(
         source: &'a str,
         variable: impl Into<String>,
@@ -224,8 +228,21 @@ impl<'a> OptimizeConfig<'a> {
         hi: f64,
         objective: Objective,
     ) -> Self {
+        Self::from_input(CompileInput::Source(source), variable, lo, hi, objective)
+    }
+
+    /// Build a config that recompiles an arbitrary [`CompileInput`] (a source
+    /// string OR a module path) each probe. The CLI uses the path form so
+    /// `optimize` accepts a file or a directory like every other subcommand.
+    pub fn from_input(
+        input: CompileInput<'a>,
+        variable: impl Into<String>,
+        lo: f64,
+        hi: f64,
+        objective: Objective,
+    ) -> Self {
         OptimizeConfig {
-            source,
+            input,
             variable: variable.into(),
             lo,
             hi,
@@ -352,7 +369,7 @@ where
         config.variable.clone(),
         Quantity::new(value, config.dimension),
     );
-    let result = compile_with_overrides(config.source, &overrides);
+    let result = config.input.compile_with_overrides(&overrides);
     if !result.accepted() {
         // A static rejection (a require() that now fails, a dimension/composition
         // error) makes this value infeasible — a confident "no", never a panic.
@@ -420,7 +437,7 @@ where
         config.variable.clone(),
         Quantity::new(value, config.dimension),
     );
-    let result = compile_with_overrides(config.source, &overrides);
+    let result = config.input.compile_with_overrides(&overrides);
     if !result.accepted() {
         return None;
     }
@@ -899,7 +916,7 @@ impl MaterialOutcome {
 /// order, so the same (source, constraint, objective) always picks the same
 /// material.
 pub fn select_material(
-    source: &str,
+    input: CompileInput,
     constraint: MaterialConstraint,
     objective: MaterialObjective,
     backend: &mut impl GeometryBackend,
@@ -907,7 +924,7 @@ pub fn select_material(
     // Measure the design's volume ONCE (the geometry is fixed). A mass constraint
     // or a mass/cost objective needs it; a pure density-proxy constraint with a
     // cost/mass objective ALSO reports mass/cost for the human, so we always try.
-    let volume = match measure_design_volume(source, backend) {
+    let volume = match measure_design_volume(input, backend) {
         Ok(v) => Some(v),
         Err(VolumeError::BuildFailed(msg)) => {
             return MaterialOutcome::None(NoMaterialReason::BuildFailed(msg))
@@ -991,10 +1008,10 @@ enum VolumeError {
 /// is wrong) from an UNAVAILABLE measurement (the backend has no kernel) so the
 /// caller can report each honestly.
 fn measure_design_volume(
-    source: &str,
+    input: CompileInput,
     backend: &mut impl GeometryBackend,
 ) -> Result<f64, VolumeError> {
-    let result = compile_with_overrides(source, &BTreeMap::new());
+    let result = input.compile_with_overrides(&BTreeMap::new());
     if !result.accepted() {
         let msg = result
             .diagnostics
@@ -1184,12 +1201,17 @@ mod tests {
     /// recorded cylinders are `outer_d` (blank) and a fixed bore — the WallBackend
     /// reads exactly those.
     fn wall_fixture(threshold_mm: f64) -> String {
+        // v2: the v1 top-level `param outer_d` is now a `part` ARGUMENT (with a
+        // default); `fn main` sets the build process and emits `part(outer_d: ...)`.
+        // The optimizer's `--var outer_d` overrides that emitted argument each probe.
         format!(
             r#"
-            param outer_d: Length = 10.0mm;
-
-            target fdm = FDM {{ min_wall: 1.0mm, max_overhang: 45deg }};
             struct Seat {{ d: Length, fit: FitClass }}
+
+            fn main() {{
+                process fdm;
+                emit part(outer_d: 10.0mm);
+            }}
 
             fn seat(outer: Length) -> Solid {{
                 let axis: Axis = datum_z();
@@ -1199,7 +1221,7 @@ mod tests {
                 return body;
             }}
 
-            fn part() -> Solid {{
+            fn part(outer_d: Length = 10.0mm) -> Solid {{
                 let a = seat(outer_d);
                 let b = seat(outer_d);
                 obligation(clearance(a, b) >= {threshold_mm}mm, fdm);
@@ -1207,6 +1229,24 @@ mod tests {
             }}
             "#
         )
+    }
+
+    /// A fixed-geometry bushing (no obligations) for the material-selection tests.
+    /// v2: `fn main` emits the deliverable; the geometry is fixed, so the picker
+    /// measures the same volume every run.
+    fn material_fixture() -> &'static str {
+        r#"
+            fn main() {
+                process fdm;
+                emit bushing();
+            }
+            fn bushing() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(12.0mm, 10.0mm, axis);
+                let body  = bore_hole(blank, 6.0mm, axis);
+                return body;
+            }
+        "#
     }
 
     // -- BUILD 1: param override (via the optimizer's oracle) --------------
@@ -1247,7 +1287,7 @@ mod tests {
         let src = wall_fixture(1.0);
         let mut overrides = BTreeMap::new();
         overrides.insert("outer_d".to_string(), Quantity::mm(7.0));
-        let result = compile_with_overrides(&src, &overrides);
+        let result = crate::pipeline::compile_with_overrides(&src, &overrides);
         assert!(result.accepted(), "override compiles: {:?}", result.diagnostics);
         let design = result.design.expect("IR");
         let mut b = StubBackend::new();
@@ -1401,10 +1441,11 @@ mod tests {
         // A design with no obligations: an override that compiles is feasible
         // (nothing can be violated). The bushing example has no obligation.
         let src = r#"
-            param outer_d: Length = 20.0mm;
-            param bore_d:  Length = 8.0mm;
-            param height:  Length = 12.0mm;
-            fn bushing() -> Solid {
+            fn main() {
+                process fdm;
+                emit bushing(outer_d: 20.0mm, bore_d: 8.0mm, height: 12.0mm);
+            }
+            fn bushing(outer_d: Length = 20.0mm, bore_d: Length = 8.0mm, height: Length = 12.0mm) -> Solid {
                 require(bore_d < outer_d);
                 let axis: Axis = datum_z();
                 let blank = cylinder(outer_d, height, axis);
@@ -1448,17 +1489,10 @@ mod tests {
         // budget, ABS/PLA/Al qualify (steel is 7.85 > 3). Minimizing relative COST
         // (mass * cost_factor): ABS 1.04*1=1.04, PLA 1.24*1=1.24, Al 2.70*6=16.2 —
         // so ABS wins.
-        let src = r#"
-            fn bushing() -> Solid {
-                let axis: Axis = datum_z();
-                let blank = cylinder(12.0mm, 10.0mm, axis);
-                let body  = bore_hole(blank, 6.0mm, axis);
-                return body;
-            }
-        "#;
+        let src = material_fixture();
         let mut b = ScriptBackend::with_volume(1000.0);
         let outcome = select_material(
-            src,
+            CompileInput::Source(src),
             MaterialConstraint::MassBudgetGrams(3.0),
             MaterialObjective::MinCost,
             &mut b,
@@ -1473,17 +1507,10 @@ mod tests {
     fn material_selection_min_mass_picks_the_lightest_meeting_material() {
         // Same geometry/volume; minimize MASS with a generous budget. The lightest
         // material overall is ABS (1.04 g/cm³).
-        let src = r#"
-            fn bushing() -> Solid {
-                let axis: Axis = datum_z();
-                let blank = cylinder(12.0mm, 10.0mm, axis);
-                let body  = bore_hole(blank, 6.0mm, axis);
-                return body;
-            }
-        "#;
+        let src = material_fixture();
         let mut b = ScriptBackend::with_volume(1000.0);
         let outcome = select_material(
-            src,
+            CompileInput::Source(src),
             MaterialConstraint::MassBudgetGrams(100.0),
             MaterialObjective::MinMass,
             &mut b,
@@ -1494,17 +1521,10 @@ mod tests {
     #[test]
     fn material_selection_reports_no_material_when_none_meets_the_budget() {
         // A 0.5 g budget on a 1 cm³ part: even the lightest (ABS, 1.04 g) exceeds it.
-        let src = r#"
-            fn bushing() -> Solid {
-                let axis: Axis = datum_z();
-                let blank = cylinder(12.0mm, 10.0mm, axis);
-                let body  = bore_hole(blank, 6.0mm, axis);
-                return body;
-            }
-        "#;
+        let src = material_fixture();
         let mut b = ScriptBackend::with_volume(1000.0);
         let outcome = select_material(
-            src,
+            CompileInput::Source(src),
             MaterialConstraint::MassBudgetGrams(0.5),
             MaterialObjective::MinMass,
             &mut b,
@@ -1520,17 +1540,10 @@ mod tests {
         // The STUB strength proxy: require density >= 2.0 g/cm³. Only Al (2.70) and
         // Steel (7.85) qualify. Minimizing mass among them (volume 1000 mm³): Al
         // 2.70 g < Steel 7.85 g => Al wins.
-        let src = r#"
-            fn bushing() -> Solid {
-                let axis: Axis = datum_z();
-                let blank = cylinder(12.0mm, 10.0mm, axis);
-                let body  = bore_hole(blank, 6.0mm, axis);
-                return body;
-            }
-        "#;
+        let src = material_fixture();
         let mut b = ScriptBackend::with_volume(1000.0);
         let outcome = select_material(
-            src,
+            CompileInput::Source(src),
             MaterialConstraint::MinDensityGCm3(2.0),
             MaterialObjective::MinMass,
             &mut b,
@@ -1543,17 +1556,10 @@ mod tests {
         // With the stub backend (no volume measurement), a mass-budget constraint
         // cannot be evaluated: report VOLUME UNAVAILABLE, never a fabricated
         // qualifying material.
-        let src = r#"
-            fn bushing() -> Solid {
-                let axis: Axis = datum_z();
-                let blank = cylinder(12.0mm, 10.0mm, axis);
-                let body  = bore_hole(blank, 6.0mm, axis);
-                return body;
-            }
-        "#;
+        let src = material_fixture();
         let mut b = StubBackend::new();
         let outcome = select_material(
-            src,
+            CompileInput::Source(src),
             MaterialConstraint::MassBudgetGrams(3.0),
             MaterialObjective::MinCost,
             &mut b,
@@ -1567,24 +1573,17 @@ mod tests {
     #[test]
     fn material_selection_is_deterministic_with_table_order_tie_break() {
         // Two runs pick the same material; ties break by table order.
-        let src = r#"
-            fn bushing() -> Solid {
-                let axis: Axis = datum_z();
-                let blank = cylinder(12.0mm, 10.0mm, axis);
-                let body  = bore_hole(blank, 6.0mm, axis);
-                return body;
-            }
-        "#;
+        let src = material_fixture();
         let mut b1 = ScriptBackend::with_volume(1000.0);
         let o1 = select_material(
-            src,
+            CompileInput::Source(src),
             MaterialConstraint::MassBudgetGrams(50.0),
             MaterialObjective::MinCost,
             &mut b1,
         );
         let mut b2 = ScriptBackend::with_volume(1000.0);
         let o2 = select_material(
-            src,
+            CompileInput::Source(src),
             MaterialConstraint::MassBudgetGrams(50.0),
             MaterialObjective::MinCost,
             &mut b2,

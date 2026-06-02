@@ -11,23 +11,27 @@
 //! bit-reproducible across platforms.
 
 use datum_core::discharge::{discharge, Status};
-use datum_core::pipeline::compile;
+use datum_core::pipeline::compile_path;
 use datum_occt::OcctBackend;
+use std::path::PathBuf;
 
-/// Compile `src` (asserting a clean front end) and return its IR design.
-fn design_of(src: &str) -> datum_core::ir::Design {
-    let result = compile(src);
+/// Compile a shipped example ENTRY (a single `.datum` FILE or a v2 module DIRECTORY)
+/// through the module-aware pipeline and return its IR design. `gear_pair/` is a
+/// multi-file module in v2, so we load by PATH (not `include_str!`).
+fn design_of(name: &str) -> datum_core::ir::Design {
+    let path = PathBuf::from(format!("{}/../../examples/{}", env!("CARGO_MANIFEST_DIR"), name));
+    let result = compile_path(&path);
     assert!(
         result.accepted(),
-        "front end rejected the program: {:?}",
+        "front end rejected `{name}`: {:?}",
         result.diagnostics
     );
     result.design.expect("a compiled program yields an IR")
 }
 
-const SPACED_GEARS: &str = include_str!("../../../examples/spaced_gears.datum");
-const GEAR_PAIR: &str = include_str!("../../../examples/gear_pair.datum");
-const INTERFERENCE_DEMO: &str = include_str!("../../../examples/interference_demo.datum");
+const SPACED_GEARS: &str = "spaced_gears.datum";
+const GEAR_PAIR: &str = "gear_pair";
+const INTERFERENCE_DEMO: &str = "interference_demo.datum";
 
 #[test]
 fn passing_clearance_obligation_discharges_to_pass_with_measured_value() {

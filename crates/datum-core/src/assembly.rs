@@ -1003,18 +1003,18 @@ mod tests {
     }
 
     const GEAR_PAIR: &str = r#"
-        param module: Length = 2.0mm;
-        param z1: Count = 17;
-        param z2: Count = 31;
-        param pa: Angle = 20deg;
         struct GearMesh { module: Length, pa: Angle, teeth: Count }
+        fn main() {
+            process fdm;
+            emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+        }
         fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(module * teeth, 6.0mm, axis);
             provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
             return blank;
         }
-        fn gear_pair() -> Solid {
+        fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
             let g1 = gear(module, z1, pa);
             let g2 = gear(module, z2, pa);
             connect(mesh(g1), mesh(g2));
@@ -1024,6 +1024,10 @@ mod tests {
 
     const BOLTED: &str = r#"
         struct Bore { d: Length, fit: FitClass }
+        fn main() {
+            process cnc_mill;
+            emit bolted();
+        }
         fn plate() -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(24.0mm, 6.0mm, axis);
@@ -1107,9 +1111,8 @@ mod tests {
         // top of g1 (collinear, geometrically wrong). It must be DETECTED and
         // rejected with a localized diagnostic, never silently mis-placed.
         let src = r#"
-            param module: Length = 2.0mm;
-            param pa: Angle = 20deg;
             struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit train(); }
             fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(module * teeth, 6.0mm, axis);
@@ -1117,7 +1120,7 @@ mod tests {
                 provide(blank.right, GearMesh { module: module, pa: pa, teeth: teeth });
                 return blank;
             }
-            fn train() -> Solid {
+            fn train(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
                 let g1 = gear(module, 17, pa);
                 let g2 = gear(module, 31, pa);
                 let g3 = gear(module, 17, pa);
@@ -1198,6 +1201,7 @@ mod tests {
                 provide(body.left,  Bore { d: 8.0mm, fit: H12 });
                 return body;
             }
+            fn main() { emit twin_bolted(); }
             fn twin_bolted() -> Solid {
                 let a = plate();
                 let b = plate();
@@ -1237,6 +1241,7 @@ mod tests {
                 provide(body.inner, Bore { d: 8.0mm, fit: H12 });
                 return body;
             }
+            fn main() { emit twin_collinear(); }
             fn twin_collinear() -> Solid {
                 let a = plate();
                 let b = plate();
@@ -1285,6 +1290,7 @@ mod tests {
                 provide(body.left,  Bore { d: 8.0mm, fit: H12 });
                 return body;
             }
+            fn main() { emit twin_separated(); }
             fn twin_separated() -> Solid {
                 let a = plate();
                 let b = plate();
@@ -1311,9 +1317,8 @@ mod tests {
     fn a_floating_part_with_no_connectors_is_loose() {
         // Three solids unioned, only two connected: the third floats free.
         let src = r#"
-            param module: Length = 2.0mm;
-            param pa: Angle = 20deg;
             struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit rig(); }
             fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(module * teeth, 6.0mm, axis);
@@ -1324,7 +1329,7 @@ mod tests {
                 let axis: Axis = datum_z();
                 return cylinder(10.0mm, 6.0mm, axis);
             }
-            fn rig() -> Solid {
+            fn rig(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
                 let g1 = gear(module, 17, pa);
                 let g2 = gear(module, 31, pa);
                 let f  = plain();
