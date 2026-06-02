@@ -1,0 +1,193 @@
+//! End-to-end M1 export tests: compile a `.datum` source (the shipped examples),
+//! lower the IR through the real OCCT backend, and assert the exported STL/STEP
+//! are structurally valid.
+//!
+//! Per the design doc's determinism caveat, these assert STRUCTURE (file exists,
+//! non-empty, valid header, triangle/entity counts > 0), never byte-identity —
+//! OCCT geometry is not guaranteed bit-reproducible across platforms.
+
+use datum_core::geom::{lower, lower_standard_part, GeometryBackend};
+use datum_core::pipeline::{compile, compile_path};
+use datum_core::span::Span;
+use datum_core::standard;
+use datum_occt::OcctBackend;
+use std::path::PathBuf;
+
+/// Validate the exported STL/STEP of an already-compiled design (LANGUAGE v2: a
+/// design comes either from an embedded single-file source via [`compile`] or from
+/// a module DIRECTORY on disk via [`compile_path`]).
+fn validate_design(design: &datum_core::ir::Design, name: &str) {
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("lowering should succeed");
+
+    let dir = std::env::temp_dir();
+    let stl = dir.join(format!("datum_m1_export_{name}.stl"));
+    let step = dir.join(format!("datum_m1_export_{name}.step"));
+
+    let tris = backend.write_stl(handle, &stl, 0.1).expect("STL export");
+    assert!(tris > 0, "`{name}` STL should have triangles, got {tris}");
+    let stl_bytes = std::fs::read(&stl).expect("read STL");
+    assert!(stl_bytes.len() > 100, "`{name}` STL suspiciously small");
+    assert!(
+        stl_bytes.starts_with(b"solid"),
+        "`{name}` ASCII STL should start with `solid`"
+    );
+
+    backend.write_step(handle, &step).expect("STEP export");
+    let step_text = std::fs::read_to_string(&step).expect("read STEP");
+    assert!(
+        step_text.contains("ISO-10303-21"),
+        "`{name}` STEP should contain the ISO-10303-21 header"
+    );
+    assert!(
+        step_text.contains("MANIFOLD_SOLID_BREP") || step_text.contains("CLOSED_SHELL") || step_text.contains("ADVANCED_BREP_SHAPE_REPRESENTATION"),
+        "`{name}` STEP should contain b-rep entities"
+    );
+
+    let _ = std::fs::remove_file(&stl);
+    let _ = std::fs::remove_file(&step);
+}
+
+/// Compile an embedded single-FILE example source (LANGUAGE v2: a `fn main` with a
+/// process default + `emit`) and validate its export.
+fn build_and_validate(src: &str, name: &str) {
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of `{name}` failed: {:?}",
+        result.diagnostics
+    );
+    let design = result
+        .design
+        .as_ref()
+        .unwrap_or_else(|| panic!("`{name}` compiled but produced no IR"));
+    validate_design(design, name);
+}
+
+/// Compile a shipped example ENTRY by on-disk path — a single `.datum` FILE or a v2
+/// module DIRECTORY (e.g. `gear_pair/`, which `include_str!` cannot embed) — and
+/// validate its export. `CARGO_MANIFEST_DIR` points at the `datum-occt` crate, so the
+/// examples sit two directories up.
+fn build_and_validate_path(name: &str) {
+    let path = PathBuf::from(format!(
+        "{}/../../examples/{}",
+        env!("CARGO_MANIFEST_DIR"),
+        name
+    ));
+    let result = compile_path(&path);
+    assert!(
+        result.accepted(),
+        "compile of `{name}` failed: {:?}",
+        result.diagnostics
+    );
+    let design = result
+        .design
+        .as_ref()
+        .unwrap_or_else(|| panic!("`{name}` compiled but produced no IR"));
+    validate_design(design, name);
+}
+
+#[test]
+fn bushing_example_exports_valid_stl_and_step() {
+    build_and_validate(include_str!("../../../examples/bushing.datum"), "bushing");
+}
+
+#[test]
+fn gear_pair_example_exports_valid_stl_and_step() {
+    // `gear_pair/` is a MULTI-FILE module (main.datum + gears.datum) in v2, so we
+    // load it by PATH — `include_str!` cannot embed a directory.
+    build_and_validate_path("gear_pair");
+}
+
+#[test]
+fn spaced_gears_example_exports_valid_stl_and_step() {
+    // The PASS-clearance example: separated blanks still export as a valid
+    // compound assembly.
+    build_and_validate(
+        include_str!("../../../examples/spaced_gears.datum"),
+        "spaced_gears",
+    );
+}
+
+#[test]
+fn interference_demo_example_exports_valid_stl_and_step() {
+    // The interfering example: overlapping blanks still export validly as a
+    // compound (a boolean fuse would be fragile; a compound is robust).
+    build_and_validate(
+        include_str!("../../../examples/interference_demo.datum"),
+        "interference_demo",
+    );
+}
+
+#[test]
+fn bolted_plate_example_exports_valid_stl_and_step() {
+    // The made-part-paired-with-a-norm-part example: the made plate has real
+    // geometry (the cap screw is a purchased envelope, not lowered by `lower`), so
+    // the design exports validly.
+    build_and_validate(
+        include_str!("../../../examples/bolted_plate.datum"),
+        "bolted_plate",
+    );
+}
+
+/// Lower a standard part's simplified ENVELOPE through the real OCCT backend and
+/// assert the exported STL/STEP are structurally valid. This is the OCCT half of
+/// the M3 "envelope lowers + exports valid STL/STEP" obligation (datum-core covers
+/// the no-OCCT stub path).
+fn build_and_validate_envelope(part: &datum_core::ir::StandardPart, name: &str) {
+    let mut backend = OcctBackend::new();
+    let handle =
+        lower_standard_part(part, &mut backend).expect("standard-part envelope should lower");
+
+    let dir = std::env::temp_dir();
+    let stl = dir.join(format!("datum_m3_envelope_{name}.stl"));
+    let step = dir.join(format!("datum_m3_envelope_{name}.step"));
+
+    let tris = backend.write_stl(handle, &stl, 0.1).expect("STL export");
+    assert!(tris > 0, "`{name}` envelope STL should have triangles, got {tris}");
+    let stl_bytes = std::fs::read(&stl).expect("read STL");
+    assert!(stl_bytes.len() > 100, "`{name}` envelope STL suspiciously small");
+    assert!(
+        stl_bytes.starts_with(b"solid"),
+        "`{name}` ASCII STL should start with `solid`"
+    );
+
+    backend.write_step(handle, &step).expect("STEP export");
+    let step_text = std::fs::read_to_string(&step).expect("read STEP");
+    assert!(
+        step_text.contains("ISO-10303-21"),
+        "`{name}` envelope STEP should contain the ISO-10303-21 header"
+    );
+    assert!(
+        step_text.contains("MANIFOLD_SOLID_BREP")
+            || step_text.contains("CLOSED_SHELL")
+            || step_text.contains("ADVANCED_BREP_SHAPE_REPRESENTATION"),
+        "`{name}` envelope STEP should contain b-rep entities"
+    );
+
+    let _ = std::fs::remove_file(&stl);
+    let _ = std::fs::remove_file(&step);
+}
+
+#[test]
+fn cap_screw_envelope_exports_valid_stl_and_step() {
+    // Cap screw envelope = shank cylinder + head cylinder (a stepped solid), NOT a
+    // thread.
+    let screw = standard::cap_screw("M8x20", Span::new(0, 0)).expect("M8x20 builds");
+    build_and_validate_envelope(&screw, "cap_screw_m8x20");
+}
+
+#[test]
+fn hex_nut_envelope_exports_valid_stl_and_step() {
+    // Hex nut envelope = a conservative across-corners cylinder, NOT a true hex.
+    let nut = standard::hex_nut("M8", Span::new(0, 0)).expect("M8 nut builds");
+    build_and_validate_envelope(&nut, "hex_nut_m8");
+}
+
+#[test]
+fn ball_bearing_envelope_exports_valid_stl_and_step() {
+    // Ball bearing envelope = annular ring (outer cylinder minus bore), NOT rolling
+    // elements.
+    let bearing = standard::ball_bearing("608", Span::new(0, 0)).expect("608 builds");
+    build_and_validate_envelope(&bearing, "ball_bearing_608");
+}

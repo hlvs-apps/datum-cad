@@ -1,0 +1,2661 @@
+//! The fuel-limited total evaluator (LANGUAGE v2).
+//!
+//! Phase 1 of the compiler: fully evaluates the design into a normalized
+//! [`Design`] IR. Evaluation is deterministic and bounded by a step budget
+//! ("fuel"); exceeding the budget is a COMPILE ERROR, never an infinite loop —
+//! this is the untrusted-AI-code sandbox property.
+//!
+//! ## v2 entry point and lowering
+//!
+//! v2 replaces v1's top-level `param`/`target` header with a `fn main` entry
+//! point. The evaluator:
+//! - seeds [`Design::targets`] with the BUILT-IN process table
+//!   ([`crate::process`]) — the v2 replacement for v1 `target` decls — so
+//!   `obligation(pred, fdm)` still resolves its process target into the same IR;
+//! - evaluates `fn main` ONLY (not "every zero-arg fn"): in `main`,
+//!   `process <ident>;` sets the build's DEFAULT process, `part.process = ...;`
+//!   overrides a part's process, and `emit <expr>;` declares a deliverable —
+//!   evaluating each emitted expression is what actually builds the design graph;
+//! - binds function ARGUMENTS at the call site (positional + named + defaults),
+//!   replacing v1's top-level `param` defaults;
+//! - lowers geometry builders, records `provide`/`connect`/`obligation`/`bolt`
+//!   into the [`Design`] exactly as v1 did (the IR is unchanged), and computes
+//!   `require`/`ensure` predicate values for the static checker.
+//!
+//! Every operation that could fail on malformed input (dimension mismatch,
+//! division by zero, fuel exhaustion, unbound name) yields a [`Diagnostic`],
+//! never a panic.
+
+use std::collections::BTreeMap;
+
+use crate::ast::{Arg, BinOp, Block, Expr, FieldInit, FnDecl, Item, Program, Stmt, UnOp};
+use crate::diag::Diagnostic;
+use crate::geom_stub;
+use crate::ir::{
+    CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface, Metric,
+    Obligation, ObligationPredicate, ShapeId, Signature,
+};
+use crate::process::{is_process, seed_targets};
+use crate::span::Span;
+use crate::units::Quantity;
+
+/// The default step budget for evaluation.
+pub const DEFAULT_FUEL: u64 = 1_000_000;
+
+/// The maximum function-call recursion depth.
+pub const MAX_CALL_DEPTH: usize = 256;
+
+/// The maximum *expression nesting* depth (the stack-overflow guard).
+pub const MAX_EXPR_DEPTH: usize = 256;
+
+/// The outcome of evaluation.
+#[derive(Debug, Default)]
+pub struct EvalResult {
+    pub design: Design,
+    pub diagnostics: Vec<Diagnostic>,
+    /// The deliverables `fn main` declared via `emit <expr>;`, in source order.
+    /// Each carries a short, deterministic NAME (the emitted call's function name,
+    /// or a structural kind) for the CLI's `OK: <name> compiled` line.
+    pub emits: Vec<EmittedDeliverable>,
+    /// The build's DEFAULT process (the ident set by `process <ident>;` in
+    /// `main`), or `None` if `main` set none.
+    pub default_process: Option<String>,
+}
+
+/// A build deliverable declared by `emit <expr>;` in `fn main`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmittedDeliverable {
+    /// A short, deterministic name for the deliverable — the emitted call's
+    /// callee function name (`gear_pair`), or a structural fallback.
+    pub name: String,
+    /// The effective fabrication process for this deliverable: the per-part
+    /// override if one was assigned, else the build default, else `None`.
+    pub process: Option<String>,
+    /// The source span of the `emit` statement (for diagnostics).
+    pub span: Span,
+}
+
+impl EvalResult {
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error)
+    }
+}
+
+/// Evaluate a program into a [`Design`] with the default fuel budget. Frozen
+/// entry point.
+pub fn evaluate(program: &Program) -> EvalResult {
+    evaluate_with_fuel(program, DEFAULT_FUEL)
+}
+
+/// Evaluate a program with an explicit fuel budget. Frozen entry point.
+pub fn evaluate_with_fuel(program: &Program, fuel: u64) -> EvalResult {
+    let empty = BTreeMap::new();
+    evaluate_with(program, fuel, &empty)
+}
+
+/// Evaluate a program with a set of OVERRIDES applied to `fn main`'s emitted call
+/// arguments (the v2 optimizer recompile hook; see [`evaluate_with`]).
+pub fn evaluate_with_overrides(
+    program: &Program,
+    overrides: &BTreeMap<String, Quantity>,
+) -> EvalResult {
+    evaluate_with(program, DEFAULT_FUEL, overrides)
+}
+
+/// Evaluate a program as the COMPILATION ENTRY (LANGUAGE v2): a program with no
+/// `fn main`, or a `fn main` that emits nothing, is a HARD ERROR here. Used by the
+/// pipeline's entry compiles ([`crate::pipeline::compile`] / `compile_path`), which
+/// always build a real deliverable. (Imported library modules legitimately have no
+/// `main`, but by the time the loader flattens the graph the program seen here is
+/// the ENTRY's program, so requiring `main` is correct.) The plain [`evaluate`] /
+/// [`evaluate_with_overrides`] forms stay ENTRY-OPTIONAL for library/unit-test use.
+pub fn evaluate_entry_with_overrides(
+    program: &Program,
+    overrides: &BTreeMap<String, Quantity>,
+) -> EvalResult {
+    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+    ev.overrides = overrides.clone();
+    ev.require_entry_main = true;
+    ev.run();
+    EvalResult {
+        design: ev.design,
+        diagnostics: ev.diagnostics,
+        emits: ev.emits,
+        default_process: ev.default_process,
+    }
+}
+
+/// The shared evaluation driver: explicit fuel + an override map (possibly empty).
+///
+/// ## Overrides (the optimizer's recompile hook, Milestone 5)
+///
+/// v1 overrode a top-level `param` by name. v2 has no top-level params — they are
+/// function arguments — so an override `name -> value` instead replaces the
+/// matching ARGUMENT in `fn main`'s emitted calls: a named argument `name: ...`,
+/// or a positional argument that binds the callee's parameter named `name`.
+/// (The optimizer varies one design variable, e.g. `outer_d`, which `main` passes
+/// to the emitted builder.) Each override is validated against the value it
+/// replaces (matching dimension, finite) — a wrong-dimension or non-finite
+/// override is a clean, localized error, never a panic. An override that matches
+/// NO argument is a clean error too (a typo'd variable is never a silent no-op).
+///
+/// Deterministic: overrides are a key-ordered [`BTreeMap`], applied at fixed
+/// argument positions, so a given (program, overrides) pair always evaluates
+/// identically.
+pub fn evaluate_with(
+    program: &Program,
+    fuel: u64,
+    overrides: &BTreeMap<String, Quantity>,
+) -> EvalResult {
+    let mut ev = Evaluator::new(program, fuel);
+    ev.overrides = overrides.clone();
+    ev.run();
+    EvalResult {
+        design: ev.design,
+        diagnostics: ev.diagnostics,
+        emits: ev.emits,
+        default_process: ev.default_process,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Runtime values
+// ---------------------------------------------------------------------------
+
+/// A fully-evaluated value. The evaluator is total: every expression reduces to
+/// one of these (or to a diagnostic).
+#[derive(Clone, Debug)]
+enum Value {
+    /// A dimensioned scalar (`Length`/`Angle`/`Count`/`Dimensionless`).
+    Number(Quantity),
+    /// A boolean.
+    Bool(bool),
+    /// A symbolic shape (solid or axis), by id into [`Design::shapes`].
+    Shape(ShapeId),
+    /// A PART (LANGUAGE v2): a solid carrying an optional per-part fabrication
+    /// process. A bare [`Value::Shape`] auto-casts into this when its `.process`
+    /// field is assigned or when a part is required. `process` is the process
+    /// ident (`"cnc_mill"`), `None` => the build default.
+    Part {
+        shape: ShapeId,
+        process: Option<String>,
+    },
+    /// A reference to a symbolic named face/axis on a shape.
+    Face(FaceRef),
+    /// A reference to a *provided* interface, by index into [`Design::interfaces`].
+    Interface(usize),
+    /// A fit-class symbol (`H7`, `g6`).
+    FitClass(FitSymbol),
+    /// An evaluated struct literal / interface signature.
+    Signature(Signature),
+    /// A process target (e.g. `fdm`) — a built-in process ident.
+    Target(String),
+    /// A norm-referenced, PURCHASED standard part, by index into
+    /// [`Design::standard_parts`].
+    StandardPart(usize),
+    /// The unit value.
+    Unit,
+}
+
+impl Value {
+    /// A short type name for diagnostics.
+    fn kind_name(&self) -> &'static str {
+        match self {
+            Value::Number(_) => "number",
+            Value::Bool(_) => "boolean",
+            Value::Shape(_) => "solid",
+            Value::Part { .. } => "part",
+            Value::Face(_) => "face",
+            Value::Interface(_) => "interface",
+            Value::FitClass(_) => "fit class",
+            Value::Signature(_) => "interface signature",
+            Value::Target(_) => "process",
+            Value::StandardPart(_) => "standard part",
+            Value::Unit => "()",
+        }
+    }
+
+    /// The underlying solid shape of a value that is a solid or a part, if any.
+    /// Used wherever a `Solid`/`Part` is interchangeable (a `Solid` auto-casts to
+    /// a `Part`): geometry builders, `union`, `mesh`, `center_distance`, `emit`.
+    fn as_shape(&self) -> Option<ShapeId> {
+        match self {
+            Value::Shape(id) => Some(*id),
+            Value::Part { shape, .. } => Some(*shape),
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The evaluator
+// ---------------------------------------------------------------------------
+
+struct Evaluator<'a> {
+    /// Runtime ARGUMENT overrides for `fn main`'s emitted calls (Milestone 5), by
+    /// name. Key-ordered for determinism. Empty for an ordinary compile.
+    overrides: BTreeMap<String, Quantity>,
+    /// Function declarations, by name, for call dispatch.
+    fns: BTreeMap<String, &'a FnDecl>,
+    /// The design graph being built.
+    design: Design,
+    /// Accumulated diagnostics.
+    diagnostics: Vec<Diagnostic>,
+    /// Declared deliverables (from `emit` in `main`), in source order.
+    emits: Vec<EmittedDeliverable>,
+    /// The build default process (from `process <ident>;` in `main`).
+    default_process: Option<String>,
+    /// Which override names actually matched a `main` argument. After the run,
+    /// any unmatched override is reported (a typo'd variable is a clean error).
+    overrides_applied: std::collections::BTreeSet<String>,
+    /// Remaining evaluation fuel.
+    fuel: u64,
+    /// Current call depth (for the recursion ceiling).
+    depth: usize,
+    /// Current expression-nesting depth (for the stack-overflow guard).
+    expr_depth: usize,
+    /// Whether we are currently evaluating inside `fn main` (so `process`/`emit`
+    /// statements are only honored there).
+    in_main: bool,
+    /// Whether this is an ENTRY compilation (LANGUAGE v2): a missing `fn main`, or a
+    /// `main` that emits nothing, is then a hard error. `false` for the library /
+    /// unit-test forms (which may omit `main`).
+    require_entry_main: bool,
+    /// Set once a fatal evaluation error is hit.
+    aborted: bool,
+}
+
+/// A non-recoverable evaluation failure (the carried diagnostic was already
+/// pushed). We do not use panics for control flow.
+struct Abort;
+
+type EvalOut<T> = Result<T, Abort>;
+
+impl<'a> Evaluator<'a> {
+    fn new(program: &'a Program, fuel: u64) -> Self {
+        let mut fns = BTreeMap::new();
+        for item in program {
+            if let Item::Fn(f) = item {
+                fns.entry(f.name.node.clone()).or_insert(f);
+            }
+        }
+        // v2: seed the target table with every built-in process, so a process
+        // ident is a resolvable obligation target (the v1 `target` replacement).
+        let design = Design {
+            targets: seed_targets(),
+            ..Design::default()
+        };
+        Evaluator {
+            overrides: BTreeMap::new(),
+            fns,
+            design,
+            diagnostics: Vec::new(),
+            emits: Vec::new(),
+            default_process: None,
+            overrides_applied: std::collections::BTreeSet::new(),
+            fuel,
+            depth: 0,
+            expr_depth: 0,
+            in_main: false,
+            require_entry_main: false,
+            aborted: false,
+        }
+    }
+
+    /// The driver: find and evaluate `fn main` (the v2 entry point).
+    fn run(&mut self) {
+        let Some(main) = self.fns.get("main").copied() else {
+            // No entry point: a program with no `fn main` builds nothing. For an
+            // ENTRY compilation (the CLI / pipeline) this is a HARD ERROR — an entry
+            // must declare a deliverable. For the library / unit-test forms it is
+            // not an error (single-fn library files may omit `main`). We still report
+            // an UNMATCHED override (below).
+            if self.require_entry_main {
+                self.fatal(
+                    "entry module declares no `fn main`: a `.datum` entry (a file or a \
+                     module directory given to the CLI) must declare `fn main` and `emit` \
+                     at least one deliverable",
+                    Span::new(0, 0),
+                    "E0390",
+                );
+            }
+            self.report_unmatched_overrides();
+            return;
+        };
+        self.in_main = true;
+        let mut scope = Scope::new();
+        let _ = self.eval_block(&main.body, &mut scope);
+        self.in_main = false;
+        if self.aborted {
+            return;
+        }
+        // An ENTRY `fn main` that emits NOTHING builds no deliverable: a hard error
+        // for an entry compilation (never a silent "OK; 0 obligations").
+        if self.require_entry_main && self.emits.is_empty() {
+            self.fatal(
+                "`fn main` emits no deliverable: add at least one `emit <expr>;` so the \
+                 entry builds something",
+                main.body.span,
+                "E0391",
+            );
+        }
+        self.report_unmatched_overrides();
+    }
+
+    /// Report any OVERRIDE whose name matched no argument in `main`'s emitted
+    /// calls (a typo'd design variable). Deterministic: the override map is
+    /// key-ordered. Runs after the main body so every emitted call has had its
+    /// chance to consume the override.
+    fn report_unmatched_overrides(&mut self) {
+        if self.overrides.is_empty() {
+            return;
+        }
+        let unmatched: Vec<String> = self
+            .overrides
+            .keys()
+            .filter(|k| !self.overrides_applied.contains(*k))
+            .cloned()
+            .collect();
+        for name in unmatched {
+            self.fatal(
+                format!(
+                    "argument override `{}` does not name any argument of `main`'s emitted calls",
+                    name
+                ),
+                Span::new(0, 0),
+                "E0360",
+            );
+        }
+    }
+
+    // -- fuel & diagnostics -------------------------------------------------
+
+    fn spend(&mut self, span: Span) -> EvalOut<()> {
+        if self.fuel == 0 {
+            self.fatal(
+                "evaluation budget exceeded: the design did not reduce within the step limit",
+                span,
+                "E0300",
+            );
+            return Err(Abort);
+        }
+        self.fuel -= 1;
+        Ok(())
+    }
+
+    fn fatal(&mut self, message: impl Into<String>, span: Span, code: &str) {
+        self.diagnostics
+            .push(Diagnostic::error(message, span).with_code(code));
+        self.aborted = true;
+    }
+
+    // -- statements ---------------------------------------------------------
+
+    /// Evaluate a block. Returns the value of a `return`, if any; otherwise `Unit`.
+    fn eval_block(&mut self, block: &Block, scope: &mut Scope) -> EvalOut<Value> {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let { name, value, .. } => {
+                    let v = self.eval_expr(value, scope)?;
+                    scope.bind(name.node.clone(), v);
+                }
+                Stmt::Expr { expr, .. } => {
+                    let _ = self.eval_expr(expr, scope)?;
+                }
+                Stmt::Return { value, .. } => {
+                    return self.eval_expr(value, scope);
+                }
+                Stmt::Process { process, span } => {
+                    self.eval_process_stmt(&process.node, process.span, *span)?;
+                }
+                Stmt::Emit { value, span } => {
+                    self.eval_emit_stmt(value, *span, scope)?;
+                }
+                Stmt::Assign {
+                    target,
+                    value,
+                    span,
+                } => {
+                    self.eval_assign_stmt(target, value, *span, scope)?;
+                }
+            }
+        }
+        Ok(Value::Unit)
+    }
+
+    /// `process <ident>;` — set the build DEFAULT process. Honored only inside
+    /// `fn main`; elsewhere it is a no-op (the type checker already rejects it).
+    fn eval_process_stmt(&mut self, ident: &str, ident_span: Span, _span: Span) -> EvalOut<()> {
+        if !is_process(ident) {
+            self.fatal(
+                format!("`{}` is not a built-in process", ident),
+                ident_span,
+                "E0370",
+            );
+            return Err(Abort);
+        }
+        if self.in_main {
+            self.default_process = Some(ident.to_string());
+        }
+        Ok(())
+    }
+
+    /// `emit <expr>;` — declare a deliverable. Evaluating the expression is what
+    /// builds the design graph (its `provide`/`connect`/`obligation` side effects
+    /// populate the [`Design`]). We record the deliverable's name + effective
+    /// process for the CLI. Honored only inside `fn main`.
+    fn eval_emit_stmt(&mut self, value: &Expr, span: Span, scope: &mut Scope) -> EvalOut<()> {
+        let name = emit_name(value);
+        let v = self.eval_expr(value, scope)?;
+        // The emitted value must be a deliverable (a solid/part). A non-deliverable
+        // emit is rejected (the type checker also catches it).
+        let process = match &v {
+            Value::Part { process, .. } => process.clone().or_else(|| self.default_process.clone()),
+            Value::Shape(_) => self.default_process.clone(),
+            Value::StandardPart(_) => Some("purchased".to_string()),
+            other => {
+                self.fatal(
+                    format!(
+                        "`emit` expects a deliverable (a solid or part), found {}",
+                        other.kind_name()
+                    ),
+                    value.span(),
+                    "E0371",
+                );
+                return Err(Abort);
+            }
+        };
+        if self.in_main {
+            self.emits.push(EmittedDeliverable {
+                name,
+                process,
+                span,
+            });
+        }
+        Ok(())
+    }
+
+    /// `target.field = value;` — a field assignment. The only assignable field in
+    /// v2 is a part's `process` (`part.process = cnc_mill;`): the target must be a
+    /// `<place>.process` field access where `<place>` is a `let`-bound solid/part,
+    /// and the value must be a built-in process ident. We mutate the binding in
+    /// place (the solid is promoted to a part carrying the process).
+    fn eval_assign_stmt(
+        &mut self,
+        target: &Expr,
+        value: &Expr,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
+        let Expr::Field { base, field, .. } = target else {
+            self.fatal(
+                "the only assignable field in v2 is a part's `process`",
+                span,
+                "E0372",
+            );
+            return Err(Abort);
+        };
+        if field.node != "process" {
+            self.fatal(
+                format!("cannot assign field `{}` (only `process` is assignable)", field.node),
+                field.span,
+                "E0372",
+            );
+            return Err(Abort);
+        }
+        // The base must be a bare `let`-bound name we can mutate.
+        let Expr::Ident { name, .. } = base.as_ref() else {
+            self.fatal(
+                "`part.process = ...` requires a named part on the left",
+                base.span(),
+                "E0373",
+            );
+            return Err(Abort);
+        };
+        // The value must be a process ident.
+        let val = self.eval_expr(value, scope)?;
+        let process = match val {
+            Value::Target(p) => p,
+            other => {
+                self.fatal(
+                    format!(
+                        "`part.process` must be a built-in process, found {}",
+                        other.kind_name()
+                    ),
+                    value.span(),
+                    "E0374",
+                );
+                return Err(Abort);
+            }
+        };
+        // Look up the named part and promote/update it to carry the process.
+        let Some(current) = scope.lookup(name).cloned() else {
+            self.fatal(format!("unbound name `{}`", name), base.span(), "E0302");
+            return Err(Abort);
+        };
+        let new_value = match current {
+            Value::Shape(shape) | Value::Part { shape, .. } => Value::Part {
+                shape,
+                process: Some(process),
+            },
+            other => {
+                self.fatal(
+                    format!(
+                        "`.process` may only be assigned on a part, found {}",
+                        other.kind_name()
+                    ),
+                    base.span(),
+                    "E0375",
+                );
+                return Err(Abort);
+            }
+        };
+        scope.rebind(name, new_value);
+        Ok(())
+    }
+
+    // -- expressions --------------------------------------------------------
+
+    fn eval_expr(&mut self, expr: &Expr, scope: &mut Scope) -> EvalOut<Value> {
+        self.spend(expr.span())?;
+        self.expr_depth += 1;
+        if self.expr_depth > MAX_EXPR_DEPTH {
+            self.fatal(
+                "expression nested too deeply: the nesting depth limit was exceeded",
+                expr.span(),
+                "E0330",
+            );
+            self.expr_depth -= 1;
+            return Err(Abort);
+        }
+        let result = match expr {
+            Expr::Number { value, unit, span } => self.eval_number(*value, unit, *span),
+            Expr::Int { value, .. } => Ok(Value::Number(Quantity::count(*value as f64))),
+            Expr::Ident { name, span } => self.eval_ident(name, *span, scope),
+            Expr::Path {
+                module, name, span, ..
+            } => {
+                // A qualified `module::name` reference. Cross-module resolution is
+                // the module-loader's job (a later stage); in a single-module
+                // evaluation this names nothing local, so it is a clean error.
+                self.fatal(
+                    format!("unresolved module reference `{}::{}`", module.node, name.node),
+                    *span,
+                    "E0376",
+                );
+                Err(Abort)
+            }
+            Expr::Unary { op, operand, span } => self.eval_unary(*op, operand, *span, scope),
+            Expr::Binary { op, lhs, rhs, span } => self.eval_binary(*op, lhs, rhs, *span, scope),
+            Expr::Call { callee, args, span } => self.eval_call(callee, args, *span, scope),
+            Expr::Field { base, field, span } => self.eval_field(base, &field.node, *span, scope),
+            Expr::StructLit { name, fields, span } => {
+                self.eval_struct_lit(&name.node, fields, *span, scope)
+            }
+        };
+        self.expr_depth -= 1;
+        result
+    }
+
+    fn eval_number(&mut self, value: f64, unit: &str, span: Span) -> EvalOut<Value> {
+        match crate::units::quantity_from_literal(value, unit) {
+            Ok(q) => Ok(Value::Number(q)),
+            Err(e) => {
+                self.fatal(e.message, span, "E0301");
+                Err(Abort)
+            }
+        }
+    }
+
+    fn eval_ident(&mut self, name: &str, span: Span, scope: &Scope) -> EvalOut<Value> {
+        if let Some(v) = scope.lookup(name) {
+            return Ok(v.clone());
+        }
+        // A built-in process ident is a process target (the v1 `target` repl.).
+        if is_process(name) {
+            return Ok(Value::Target(name.to_string()));
+        }
+        if crate::units::is_fit_class(name) {
+            return Ok(Value::FitClass(FitSymbol::new(name)));
+        }
+        self.fatal(format!("unbound name `{}`", name), span, "E0302");
+        Err(Abort)
+    }
+
+    fn eval_unary(
+        &mut self,
+        op: UnOp,
+        operand: &Expr,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let v = self.eval_expr(operand, scope)?;
+        match op {
+            UnOp::Neg => match v {
+                Value::Number(q) => Ok(Value::Number(Quantity::new(-q.value, q.dim))),
+                other => {
+                    self.fatal(
+                        format!("cannot negate a {}", other.kind_name()),
+                        span,
+                        "E0303",
+                    );
+                    Err(Abort)
+                }
+            },
+        }
+    }
+
+    fn eval_binary(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let lv = self.eval_expr(lhs, scope)?;
+        let rv = self.eval_expr(rhs, scope)?;
+        let (a, b) = match (lv, rv) {
+            (Value::Number(a), Value::Number(b)) => (a, b),
+            (l, r) => {
+                self.fatal(
+                    format!(
+                        "operator `{}` needs numeric operands, found {} and {}",
+                        op.symbol(),
+                        l.kind_name(),
+                        r.kind_name()
+                    ),
+                    span,
+                    "E0304",
+                );
+                return Err(Abort);
+            }
+        };
+
+        let result = match op {
+            BinOp::Add => a.checked_add(b).map(Value::Number),
+            BinOp::Sub => a.checked_sub(b).map(Value::Number),
+            BinOp::Mul => a.checked_mul(b).map(Value::Number),
+            BinOp::Div => a.checked_div(b).map(Value::Number),
+            BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => {
+                return self.eval_comparison(op, a, b, span);
+            }
+        };
+        match result {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                self.fatal(e.message, span, "E0305");
+                Err(Abort)
+            }
+        }
+    }
+
+    fn eval_comparison(
+        &mut self,
+        op: BinOp,
+        a: Quantity,
+        b: Quantity,
+        span: Span,
+    ) -> EvalOut<Value> {
+        if a.dim.add_sub(b.dim).is_none() {
+            self.fatal(
+                format!(
+                    "cannot compare {} with {}: incompatible dimensions",
+                    a.dim.type_name(),
+                    b.dim.type_name()
+                ),
+                span,
+                "E0306",
+            );
+            return Err(Abort);
+        }
+        let r = match op {
+            BinOp::Ge => a.value >= b.value,
+            BinOp::Gt => a.value > b.value,
+            BinOp::Le => a.value <= b.value,
+            BinOp::Lt => a.value < b.value,
+            BinOp::Eq => crate::units::approx_eq(a.value, b.value, crate::units::DEFAULT_EPSILON),
+            _ => unreachable!("eval_comparison only handles comparisons"),
+        };
+        Ok(Value::Bool(r))
+    }
+
+    fn eval_field(
+        &mut self,
+        base: &Expr,
+        field: &str,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let base_v = self.eval_expr(base, scope)?;
+        // `part.process` reads the per-part process (a process target, or the
+        // default when null).
+        if field == "process" {
+            return match &base_v {
+                Value::Part { process, .. } => match process.clone().or_else(|| self.default_process.clone()) {
+                    Some(p) => Ok(Value::Target(p)),
+                    None => Ok(Value::Unit),
+                },
+                Value::Shape(_) => match self.default_process.clone() {
+                    Some(p) => Ok(Value::Target(p)),
+                    None => Ok(Value::Unit),
+                },
+                other => {
+                    self.fatal(
+                        format!("cannot read `.process` of a {}", other.kind_name()),
+                        span,
+                        "E0377",
+                    );
+                    Err(Abort)
+                }
+            };
+        }
+        let shape = match base_v {
+            Value::Shape(id) => id,
+            Value::Part { shape, .. } => shape,
+            Value::Face(fr) => fr.shape,
+            Value::StandardPart(idx) => {
+                return self.eval_standard_part_field(idx, field, span);
+            }
+            other => {
+                self.fatal(
+                    format!("cannot take a face of a {}", other.kind_name()),
+                    span,
+                    "E0307",
+                );
+                return Err(Abort);
+            }
+        };
+        let face = FaceRef {
+            shape,
+            name: field.to_string(),
+        };
+        if let Some(idx) = self.design.interfaces.iter().position(|i| i.face == face) {
+            return Ok(Value::Interface(idx));
+        }
+        Ok(Value::Face(face))
+    }
+
+    fn eval_standard_part_field(
+        &mut self,
+        idx: usize,
+        field: &str,
+        span: Span,
+    ) -> EvalOut<Value> {
+        let part = match self.design.standard_parts.get(idx) {
+            Some(p) => p,
+            None => {
+                self.fatal("internal: dangling standard-part index", span, "E0346");
+                return Err(Abort);
+            }
+        };
+        match part.dimensions.get(field) {
+            Some(q) => Ok(Value::Number(*q)),
+            None => {
+                let available: Vec<&str> =
+                    part.dimensions.keys().map(String::as_str).collect();
+                self.fatal(
+                    format!(
+                        "standard part `{}` has no dimension `{}` (available: {})",
+                        part.designation,
+                        field,
+                        available.join(", ")
+                    ),
+                    span,
+                    "E0347",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    fn eval_struct_lit(
+        &mut self,
+        name: &str,
+        fields: &[FieldInit],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let mut values: BTreeMap<String, (Value, Span)> = BTreeMap::new();
+        for fi in fields {
+            let v = self.eval_expr(&fi.value, scope)?;
+            values.insert(fi.name.node.clone(), (v, fi.value.span()));
+        }
+        let sig = self.normalize_signature(name, &values, span)?;
+        Ok(Value::Signature(sig))
+    }
+
+    fn normalize_signature(
+        &mut self,
+        name: &str,
+        values: &BTreeMap<String, (Value, Span)>,
+        span: Span,
+    ) -> EvalOut<Signature> {
+        let get_q = |this: &mut Self, key: &str| -> EvalOut<Quantity> {
+            match values.get(key) {
+                Some((Value::Number(q), _)) => Ok(*q),
+                Some((other, fspan)) => {
+                    this.fatal(
+                        format!(
+                            "field `{}` must be a number, found {}",
+                            key,
+                            other.kind_name()
+                        ),
+                        *fspan,
+                        "E0308",
+                    );
+                    Err(Abort)
+                }
+                None => {
+                    this.fatal(format!("missing field `{}`", key), span, "E0308");
+                    Err(Abort)
+                }
+            }
+        };
+        let get_fit = |this: &mut Self, key: &str| -> EvalOut<FitSymbol> {
+            match values.get(key) {
+                Some((Value::FitClass(f), _)) => Ok(f.clone()),
+                Some((other, fspan)) => {
+                    this.fatal(
+                        format!(
+                            "field `{}` must be a fit class, found {}",
+                            key,
+                            other.kind_name()
+                        ),
+                        *fspan,
+                        "E0308",
+                    );
+                    Err(Abort)
+                }
+                None => {
+                    this.fatal(format!("missing field `{}`", key), span, "E0308");
+                    Err(Abort)
+                }
+            }
+        };
+
+        // A struct declared in an IMPORTED module has its name mangled by the module
+        // loader (e.g. `drivetrain#0·GearMesh`); the built-in interface signatures are
+        // recognized by their UNMANGLED name, so match on the last path segment.
+        match unmangle_name(name) {
+            "Bore" => Ok(Signature::Bore {
+                d: get_q(self, "d")?,
+                fit: get_fit(self, "fit")?,
+            }),
+            "Shaft" => Ok(Signature::Shaft {
+                d: get_q(self, "d")?,
+                fit: get_fit(self, "fit")?,
+            }),
+            "GearMesh" => Ok(Signature::GearMesh {
+                module: get_q(self, "module")?,
+                pa: get_q(self, "pa")?,
+                teeth: get_q(self, "teeth")?,
+            }),
+            other => {
+                let mut generic = BTreeMap::new();
+                for (k, (v, _)) in values {
+                    if let Value::Number(q) = v {
+                        generic.insert(k.clone(), *q);
+                    }
+                }
+                Ok(Signature::Generic {
+                    struct_name: other.to_string(),
+                    fields: generic,
+                })
+            }
+        }
+    }
+
+    // -- calls --------------------------------------------------------------
+
+    fn eval_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        // A qualified call into an imported module is not resolvable in a
+        // single-module evaluation; it is the module-loader's job (a later stage).
+        if let Expr::Path { module, name, .. } = callee {
+            self.fatal(
+                format!(
+                    "unresolved module call `{}::{}` (cross-module calls need the module loader)",
+                    module.node, name.node
+                ),
+                callee.span(),
+                "E0376",
+            );
+            return Err(Abort);
+        }
+        let name = match callee {
+            Expr::Ident { name, .. } => name.clone(),
+            other => {
+                self.fatal("expression is not callable", other.span(), "E0309");
+                return Err(Abort);
+            }
+        };
+
+        // Reserved contract forms receive SOME arguments un-evaluated, and take
+        // positional arguments only.
+        match name.as_str() {
+            "require" => return self.eval_require(args, span, scope),
+            "ensure" => return self.eval_ensure(args, span, scope),
+            "obligation" => return self.eval_obligation(args, span, scope),
+            "provide" => return self.eval_provide(args, span, scope),
+            "connect" => return self.eval_connect(args, span, scope),
+            "bolt" => return self.eval_bolt(args, span, scope),
+            // Standard-part builders read bare designation tokens un-evaluated.
+            "cap_screw" | "hex_nut" | "ball_bearing" => {
+                return self.eval_standard_builder(&name, args, span)
+            }
+            _ => {}
+        }
+
+        // Built-in library builders / accessors win over a same-named user fn (as
+        // in v1), and take POSITIONAL args only — evaluate the args, then dispatch.
+        if is_builtin(&name) {
+            let argv = self.eval_positional_args(&name, args, scope)?;
+            if let Some(v) = self.eval_builtin(&name, &argv, span)? {
+                return Ok(v);
+            }
+        }
+
+        // A user-defined function: bind positional + named + default args at the
+        // call site.
+        if let Some(f) = self.fns.get(&name).copied() {
+            return self.call_fn(f, args, span, scope);
+        }
+
+        self.fatal(
+            format!("unknown function `{}`", name),
+            callee.span(),
+            "E0310",
+        );
+        Err(Abort)
+    }
+
+    /// Evaluate a call's arguments as POSITIONAL values (for builtins / contract
+    /// forms that take no named arguments). A named argument to such a callee is a
+    /// localized error.
+    fn eval_positional_args(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        scope: &mut Scope,
+    ) -> EvalOut<Vec<(Value, Span)>> {
+        let mut argv = Vec::with_capacity(args.len());
+        for a in args {
+            if let Some(n) = &a.name {
+                self.fatal(
+                    format!("`{}` does not take named arguments", name),
+                    n.span,
+                    "E0378",
+                );
+                return Err(Abort);
+            }
+            argv.push((self.eval_expr(&a.value, scope)?, a.value.span()));
+        }
+        Ok(argv)
+    }
+
+    /// Dispatch a built-in library function. Returns `Ok(Some(v))` if `name` is a
+    /// builtin (with its result), `Ok(None)` otherwise.
+    fn eval_builtin(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Option<Value>> {
+        match name {
+            "datum_z" => {
+                let id = geom_stub::datum_z(&mut self.design, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "cylinder" => {
+                let dia = self.arg_number(name, argv, 0, span)?;
+                let h = self.arg_number(name, argv, 1, span)?;
+                let axis = self.arg_shape(name, argv, 2, span)?;
+                let id = geom_stub::cylinder(&mut self.design, dia, h, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "bore_hole" => {
+                let blank = self.arg_shape(name, argv, 0, span)?;
+                let bore = self.arg_number(name, argv, 1, span)?;
+                let axis = self.arg_shape(name, argv, 2, span)?;
+                let id = geom_stub::bore_hole(&mut self.design, blank, bore, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "union" => {
+                let mut ids = Vec::with_capacity(argv.len());
+                for i in 0..argv.len() {
+                    ids.push(self.arg_shape(name, argv, i, span)?);
+                }
+                let id = geom_stub::union(&mut self.design, &ids, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "mesh" => {
+                let part = self.arg_shape(name, argv, 0, span)?;
+                match self.find_interface(part, |s| matches!(s, Signature::GearMesh { .. })) {
+                    Some(idx) => Ok(Some(Value::Interface(idx))),
+                    None => {
+                        self.fatal(
+                            "mesh(...): no GearMesh interface is provided on this part",
+                            span,
+                            "E0311",
+                        );
+                        Err(Abort)
+                    }
+                }
+            }
+            "center_distance" => {
+                let a = self.arg_shape(name, argv, 0, span)?;
+                let b = self.arg_shape(name, argv, 1, span)?;
+                match geom_stub::center_distance(&self.design, a, b) {
+                    Some(q) => Ok(Some(Value::Number(q))),
+                    None => {
+                        self.fatal(
+                            "center_distance(...): the parts have no derivable pitch diameter",
+                            span,
+                            "E0312",
+                        );
+                        Err(Abort)
+                    }
+                }
+            }
+            "clearance" => {
+                self.fatal(
+                    "clearance(...) cannot be evaluated without geometry; it may only appear inside obligation(...)",
+                    span,
+                    "E0313",
+                );
+                Err(Abort)
+            }
+            "interference" => {
+                self.fatal(
+                    "interference(...) cannot be evaluated without geometry; it may only appear inside obligation(...)",
+                    span,
+                    "E0313",
+                );
+                Err(Abort)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Call a user-defined function. v2 binds POSITIONAL and NAMED arguments to the
+    /// declared parameters, filling omitted parameters from their DEFAULTS. When
+    /// evaluating `main`'s emitted calls, an OVERRIDE replaces a matching argument
+    /// (Milestone 5). Arity / name / missing / duplicate errors are localized
+    /// (never a panic).
+    fn call_fn(
+        &mut self,
+        f: &'a FnDecl,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        if self.depth >= MAX_CALL_DEPTH {
+            self.fatal(
+                "recursion too deep: call depth limit exceeded",
+                span,
+                "E0315",
+            );
+            return Err(Abort);
+        }
+        // Whether overrides may apply here: only the calls inside `fn main` (the
+        // emitted builders) carry the design variables the optimizer varies. We
+        // apply overrides exactly when we are at the top of `main` (depth 0).
+        let apply_overrides = self.in_main && self.depth == 0;
+
+        let params = &f.params;
+        // slot[i] = the argument expression bound to parameter i (None until
+        // filled). The borrow of `args` stays local to this method.
+        let mut slot: Vec<Option<&Expr>> = vec![None; params.len()];
+        let mut seen_named = false;
+        let mut next_pos = 0usize;
+
+        for arg in args {
+            match &arg.name {
+                None => {
+                    if seen_named {
+                        self.fatal(
+                            "a positional argument cannot follow a named argument",
+                            arg.value.span(),
+                            "E0314",
+                        );
+                        return Err(Abort);
+                    }
+                    while next_pos < slot.len() && slot[next_pos].is_some() {
+                        next_pos += 1;
+                    }
+                    if next_pos >= slot.len() {
+                        self.fatal(
+                            format!(
+                                "`{}` takes {} argument(s), but more were given",
+                                f.name.node,
+                                params.len()
+                            ),
+                            arg.value.span(),
+                            "E0314",
+                        );
+                        return Err(Abort);
+                    }
+                    slot[next_pos] = Some(&arg.value);
+                    next_pos += 1;
+                }
+                Some(arg_name) => {
+                    seen_named = true;
+                    match params.iter().position(|p| p.name.node == arg_name.node) {
+                        Some(i) => {
+                            if slot[i].is_some() {
+                                self.fatal(
+                                    format!("argument `{}` is given more than once", arg_name.node),
+                                    arg_name.span,
+                                    "E0314",
+                                );
+                                return Err(Abort);
+                            }
+                            slot[i] = Some(&arg.value);
+                        }
+                        None => {
+                            self.fatal(
+                                format!("`{}` has no parameter `{}`", f.name.node, arg_name.node),
+                                arg_name.span,
+                                "E0314",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bind each parameter, in declaration order, into the callee's fresh scope:
+        // an override (if applicable), the bound argument expression (evaluated in
+        // the CALLER's scope), or its default (evaluated in an empty scope so
+        // defaults reference only constants). A parameter with none is missing.
+        //
+        // We resolve the binding SOURCES first (so all borrows of `slot`/`f` are
+        // released) before evaluating, keeping the borrow checker happy.
+        enum Source<'e> {
+            Caller(&'e Expr),
+            Default(&'e Expr),
+            Override(Quantity),
+        }
+        let mut sources: Vec<(String, Source)> = Vec::with_capacity(params.len());
+        for (i, p) in params.iter().enumerate() {
+            if apply_overrides {
+                if let Some(q) = self.overrides.get(&p.name.node).copied() {
+                    let reference = self
+                        .param_reference_quantity(slot[i], p.default.as_ref());
+                    match self.validate_override(&p.name.node, q, reference, span) {
+                        Ok(qq) => {
+                            self.overrides_applied.insert(p.name.node.clone());
+                            sources.push((p.name.node.clone(), Source::Override(qq)));
+                            continue;
+                        }
+                        Err(()) => return Err(Abort),
+                    }
+                }
+            }
+            match slot[i] {
+                Some(expr) => sources.push((p.name.node.clone(), Source::Caller(expr))),
+                None => match &p.default {
+                    Some(default) => {
+                        sources.push((p.name.node.clone(), Source::Default(default)))
+                    }
+                    None => {
+                        self.fatal(
+                            format!("`{}` is missing argument `{}`", f.name.node, p.name.node),
+                            span,
+                            "E0314",
+                        );
+                        return Err(Abort);
+                    }
+                },
+            }
+        }
+
+        let mut callee_scope = Scope::new();
+        for (param_name, src) in sources {
+            let v = match src {
+                Source::Caller(expr) => self.eval_expr(expr, scope)?,
+                Source::Default(expr) => {
+                    let mut empty = Scope::new();
+                    self.eval_expr(expr, &mut empty)?
+                }
+                Source::Override(q) => Value::Number(q),
+            };
+            callee_scope.bind(param_name, v);
+        }
+
+        self.depth += 1;
+        let result = self.eval_block(&f.body, &mut callee_scope);
+        self.depth -= 1;
+        result
+    }
+
+    /// The reference [`Quantity`] an override is validated against (for the
+    /// dimension/finiteness check): the dimension of the bound argument expression
+    /// or the default. We evaluate it side-effect-free in an empty scope; if it is
+    /// not a constant number we fall back to `None` (the override's own dimension
+    /// is then accepted as-is, finiteness still checked).
+    fn param_reference_quantity(
+        &self,
+        bound: Option<&Expr>,
+        default: Option<&Expr>,
+    ) -> Option<Quantity> {
+        let expr = bound.or(default)?;
+        const_quantity_pure(expr)
+    }
+
+    /// Validate an override value against the dimension of what it replaces. A
+    /// dimension mismatch or a non-finite override is a fatal, localized error
+    /// (returning `Err(())` after the abort has been recorded). On success returns
+    /// the override bound to the reference dimension (so a Count override of a
+    /// Count param stays Count).
+    fn validate_override(
+        &mut self,
+        name: &str,
+        over: Quantity,
+        reference: Option<Quantity>,
+        span: Span,
+    ) -> Result<Quantity, ()> {
+        if !over.value.is_finite() {
+            self.fatal(
+                format!("argument override `{}` is non-finite ({})", name, over.value),
+                span,
+                "E0363",
+            );
+            return Err(());
+        }
+        let Some(reference) = reference else {
+            // No constant reference dimension to check against: accept the
+            // override's own (finite) value as-is.
+            return Ok(over);
+        };
+        let compatible = over.dim == reference.dim
+            || (over.dim.is_scalar_like() && reference.dim.is_scalar_like());
+        if !compatible {
+            self.fatal(
+                format!(
+                    "argument override `{}` has dimension {} but the argument is {}",
+                    name,
+                    over.dim.type_name(),
+                    reference.dim.type_name()
+                ),
+                span,
+                "E0362",
+            );
+            return Err(());
+        }
+        Ok(Quantity::new(over.value, reference.dim))
+    }
+
+    // -- reserved contract forms -------------------------------------------
+
+    fn eval_require(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let args = self.positional_exprs("require", args)?;
+        let arg = match args.first() {
+            Some(a) => *a,
+            None => {
+                self.fatal("`require` takes 1 argument, found 0", span, "E0316");
+                return Err(Abort);
+            }
+        };
+        let v = self.eval_expr(arg, scope)?;
+        match v {
+            Value::Bool(b) => {
+                self.design.requirements.push(crate::ir::Requirement {
+                    holds: b,
+                    description: describe_expr(arg),
+                    span: arg.span(),
+                });
+                Ok(Value::Unit)
+            }
+            other => {
+                self.fatal(
+                    format!("`require` expects a boolean, found {}", other.kind_name()),
+                    arg.span(),
+                    "E0317",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    fn eval_ensure(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let args = self.positional_exprs("ensure", args)?;
+        let arg = match args.first() {
+            Some(a) => *a,
+            None => {
+                self.fatal("`ensure` takes 1 argument, found 0", span, "E0318");
+                return Err(Abort);
+            }
+        };
+        let v = self.eval_expr(arg, scope)?;
+        match v {
+            Value::Bool(b) => {
+                self.design.ensures.push(crate::ir::Ensure {
+                    holds: b,
+                    description: describe_expr(arg),
+                    span: arg.span(),
+                });
+                Ok(Value::Unit)
+            }
+            other => {
+                self.fatal(
+                    format!("`ensure` expects a boolean, found {}", other.kind_name()),
+                    arg.span(),
+                    "E0319",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    fn eval_obligation(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("obligation", args)?;
+        if exprs.len() != 2 {
+            self.fatal(
+                format!("`obligation` takes 2 arguments, found {}", exprs.len()),
+                span,
+                "E0320",
+            );
+            return Err(Abort);
+        }
+        let description = describe_expr(exprs[0]);
+        let predicate = self.normalize_obligation_predicate(exprs[0], scope);
+        let target_v = self.eval_expr(exprs[1], scope)?;
+        let target = match target_v {
+            Value::Target(name) => name,
+            other => {
+                self.fatal(
+                    format!(
+                        "second argument of `obligation` must be a process, found {}",
+                        other.kind_name()
+                    ),
+                    exprs[1].span(),
+                    "E0321",
+                );
+                return Err(Abort);
+            }
+        };
+        self.design.obligations.push(Obligation {
+            description,
+            target,
+            predicate,
+            span,
+        });
+        Ok(Value::Unit)
+    }
+
+    fn normalize_obligation_predicate(
+        &self,
+        pred: &Expr,
+        scope: &Scope,
+    ) -> Option<ObligationPredicate> {
+        let Expr::Binary { op, lhs, rhs, span } = pred else {
+            return None;
+        };
+        let cmp = match op {
+            BinOp::Ge => CompareOp::Ge,
+            BinOp::Gt => CompareOp::Gt,
+            BinOp::Le => CompareOp::Le,
+            BinOp::Lt => CompareOp::Lt,
+            BinOp::Eq => CompareOp::Eq,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => return None,
+        };
+        if let Some((metric, a, b)) = self.match_metric_call(lhs, scope) {
+            let threshold = self.const_quantity(rhs, scope)?;
+            return Some(ObligationPredicate {
+                metric,
+                a,
+                b,
+                op: cmp,
+                threshold,
+                span: *span,
+            });
+        }
+        if let Some((metric, a, b)) = self.match_metric_call(rhs, scope) {
+            let threshold = self.const_quantity(lhs, scope)?;
+            let flipped = match cmp {
+                CompareOp::Ge => CompareOp::Le,
+                CompareOp::Le => CompareOp::Ge,
+                CompareOp::Gt => CompareOp::Lt,
+                CompareOp::Lt => CompareOp::Gt,
+                CompareOp::Eq => CompareOp::Eq,
+            };
+            return Some(ObligationPredicate {
+                metric,
+                a,
+                b,
+                op: flipped,
+                threshold,
+                span: *span,
+            });
+        }
+        None
+    }
+
+    fn match_metric_call(&self, expr: &Expr, scope: &Scope) -> Option<(Metric, ShapeId, ShapeId)> {
+        let Expr::Call { callee, args, .. } = expr else {
+            return None;
+        };
+        let Expr::Ident { name, .. } = callee.as_ref() else {
+            return None;
+        };
+        let metric = match name.as_str() {
+            "clearance" => Metric::Clearance,
+            "interference" => Metric::Interference,
+            _ => return None,
+        };
+        if args.len() != 2 {
+            return None;
+        }
+        let a = self.const_shape(&args[0].value, scope)?;
+        let b = self.const_shape(&args[1].value, scope)?;
+        Some((metric, a, b))
+    }
+
+    fn const_shape(&self, expr: &Expr, scope: &Scope) -> Option<ShapeId> {
+        match expr {
+            Expr::Ident { name, .. } => match scope.lookup(name) {
+                Some(Value::Shape(id)) => Some(*id),
+                Some(Value::Part { shape, .. }) => Some(*shape),
+                Some(Value::Face(fr)) => Some(fr.shape),
+                _ => None,
+            },
+            Expr::Field { base, .. } => self.const_shape(base, scope),
+            _ => None,
+        }
+    }
+
+    fn const_quantity(&self, expr: &Expr, scope: &Scope) -> Option<Quantity> {
+        match expr {
+            Expr::Number { value, unit, .. } => {
+                crate::units::quantity_from_literal(*value, unit).ok()
+            }
+            Expr::Int { value, .. } => Some(Quantity::count(*value as f64)),
+            Expr::Ident { name, .. } => match scope.lookup(name) {
+                Some(Value::Number(q)) => Some(*q),
+                _ => None,
+            },
+            Expr::Unary {
+                op: UnOp::Neg,
+                operand,
+                ..
+            } => {
+                let q = self.const_quantity(operand, scope)?;
+                Some(Quantity::new(-q.value, q.dim))
+            }
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let l = self.const_quantity(lhs, scope)?;
+                let r = self.const_quantity(rhs, scope)?;
+                match op {
+                    BinOp::Add => l.checked_add(r).ok(),
+                    BinOp::Sub => l.checked_sub(r).ok(),
+                    BinOp::Mul => l.checked_mul(r).ok(),
+                    BinOp::Div => l.checked_div(r).ok(),
+                    BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_provide(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("provide", args)?;
+        if exprs.len() != 2 {
+            self.fatal(
+                format!("`provide` takes 2 arguments, found {}", exprs.len()),
+                span,
+                "E0322",
+            );
+            return Err(Abort);
+        }
+        let face_v = self.eval_expr(exprs[0], scope)?;
+        let face = match face_v {
+            Value::Face(fr) => fr,
+            Value::Interface(idx) => self.design.interfaces[idx].face.clone(),
+            other => {
+                self.fatal(
+                    format!(
+                        "first argument of `provide` must be a named face, found {}",
+                        other.kind_name()
+                    ),
+                    exprs[0].span(),
+                    "E0323",
+                );
+                return Err(Abort);
+            }
+        };
+        let sig_v = self.eval_expr(exprs[1], scope)?;
+        let signature = match sig_v {
+            Value::Signature(s) => s,
+            other => {
+                self.fatal(
+                    format!(
+                        "second argument of `provide` must be an interface signature, found {}",
+                        other.kind_name()
+                    ),
+                    exprs[1].span(),
+                    "E0324",
+                );
+                return Err(Abort);
+            }
+        };
+        self.design.interfaces.push(Interface {
+            face,
+            signature,
+            span,
+        });
+        Ok(Value::Unit)
+    }
+
+    fn eval_connect(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("connect", args)?;
+        if exprs.len() != 2 {
+            self.fatal(
+                format!("`connect` takes 2 arguments, found {}", exprs.len()),
+                span,
+                "E0325",
+            );
+            return Err(Abort);
+        }
+        let lhs = self.resolve_connect_operand(exprs[0], scope)?;
+        let rhs = self.resolve_connect_operand(exprs[1], scope)?;
+        self.design.connections.push(Connection { lhs, rhs, span });
+        if let (Some(a_if), Some(b_if)) = (
+            self.design.interfaces.get(lhs),
+            self.design.interfaces.get(rhs),
+        ) {
+            let kind = Connector::classify(&a_if.signature, &b_if.signature);
+            self.design
+                .add_connector(Connector::new(kind, lhs, rhs, span));
+        }
+        Ok(Value::Unit)
+    }
+
+    fn eval_bolt(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("bolt", args)?;
+        if exprs.len() != 3 {
+            self.fatal(
+                format!("`bolt` takes 3 arguments, found {}", exprs.len()),
+                span,
+                "E0350",
+            );
+            return Err(Abort);
+        }
+        let a = self.resolve_connect_operand(exprs[0], scope)?;
+        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        let fastener_v = self.eval_expr(exprs[2], scope)?;
+        let fastener = match fastener_v {
+            Value::StandardPart(idx) => idx,
+            other => {
+                self.fatal(
+                    format!(
+                        "third argument of `bolt` must be a norm fastener (a standard part), found {}",
+                        other.kind_name()
+                    ),
+                    exprs[2].span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            }
+        };
+        self.design
+            .add_connector(Connector::new(ConnectorKind::Bolted { fastener }, a, b, span));
+        Ok(Value::Unit)
+    }
+
+    fn resolve_connect_operand(&mut self, arg: &Expr, scope: &mut Scope) -> EvalOut<usize> {
+        let v = self.eval_expr(arg, scope)?;
+        match v {
+            Value::Interface(idx) => Ok(idx),
+            Value::Face(face) => {
+                self.fatal(
+                    format!(
+                        "`connect` operand names face `{}` but no interface is provided there",
+                        face.name
+                    ),
+                    arg.span(),
+                    "E0326",
+                );
+                Err(Abort)
+            }
+            other => {
+                self.fatal(
+                    format!(
+                        "`connect` operands must be provided interfaces, found {}",
+                        other.kind_name()
+                    ),
+                    arg.span(),
+                    "E0327",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Coerce a reserved-form call's args into a positional expression slice,
+    /// rejecting any named argument (the contract forms are positional only).
+    fn positional_exprs<'b>(
+        &mut self,
+        name: &str,
+        args: &'b [Arg],
+    ) -> EvalOut<Vec<&'b Expr>> {
+        let mut out = Vec::with_capacity(args.len());
+        for a in args {
+            if let Some(n) = &a.name {
+                self.fatal(
+                    format!("`{}` does not take named arguments", name),
+                    n.span,
+                    "E0378",
+                );
+                return Err(Abort);
+            }
+            out.push(&a.value);
+        }
+        Ok(out)
+    }
+
+    // -- standard-part builders --------------------------------------------
+
+    fn eval_standard_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> EvalOut<Value> {
+        let exprs = self.positional_exprs(name, args)?;
+        let part = match name {
+            "cap_screw" => {
+                if exprs.len() != 2 {
+                    self.fatal(
+                        format!("`cap_screw` takes 2 arguments, found {}", exprs.len()),
+                        span,
+                        "E0340",
+                    );
+                    return Err(Abort);
+                }
+                let size = self.designation_token(exprs[0])?;
+                let length = self.designation_token(exprs[1])?;
+                let designation = format!("{}x{}", size, length);
+                crate::standard::cap_screw(&designation, span)
+            }
+            "hex_nut" => {
+                if exprs.len() != 1 {
+                    self.fatal(
+                        format!("`hex_nut` takes 1 argument, found {}", exprs.len()),
+                        span,
+                        "E0341",
+                    );
+                    return Err(Abort);
+                }
+                let size = self.designation_token(exprs[0])?;
+                crate::standard::hex_nut(&size, span)
+            }
+            "ball_bearing" => {
+                if exprs.len() != 1 {
+                    self.fatal(
+                        format!("`ball_bearing` takes 1 argument, found {}", exprs.len()),
+                        span,
+                        "E0342",
+                    );
+                    return Err(Abort);
+                }
+                let designation = self.designation_token(exprs[0])?;
+                crate::standard::ball_bearing(&designation, span)
+            }
+            _ => unreachable!("eval_standard_builder gate is exhaustive"),
+        };
+        match part {
+            Ok(p) => {
+                let idx = self.design.add_standard_part(p);
+                Ok(Value::StandardPart(idx))
+            }
+            Err(e) => {
+                self.fatal(e.message, span, "E0343");
+                Err(Abort)
+            }
+        }
+    }
+
+    fn designation_token(&mut self, expr: &Expr) -> EvalOut<String> {
+        match expr {
+            Expr::Ident { name, .. } => Ok(name.clone()),
+            Expr::Int { value, .. } => Ok(value.to_string()),
+            Expr::Number { value, unit, span } if unit.is_empty() => {
+                if value.fract() != 0.0 || *value < 0.0 || !value.is_finite() {
+                    self.fatal(
+                        "a standard-part designation length must be a non-negative whole number",
+                        *span,
+                        "E0344",
+                    );
+                    return Err(Abort);
+                }
+                Ok(crate::ir::format_value(*value))
+            }
+            other => {
+                self.fatal(
+                    format!(
+                        "expected a norm designation token (an identifier like `M8` or an integer like `608`), found {}",
+                        describe_expr(other)
+                    ),
+                    other.span(),
+                    "E0345",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    // -- helpers ------------------------------------------------------------
+
+    fn find_interface(&self, shape: ShapeId, pred: impl Fn(&Signature) -> bool) -> Option<usize> {
+        self.design
+            .interfaces
+            .iter()
+            .position(|i| i.face.shape == shape && pred(&i.signature))
+    }
+
+    fn arg_number(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<Quantity> {
+        match argv.get(i) {
+            Some((Value::Number(q), _)) => Ok(*q),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a number, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0328",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0328",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as a shape id (a solid OR a part — a `Solid` auto-casts
+    /// to a `Part` and vice versa wherever a shape is wanted), or abort.
+    fn arg_shape(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<ShapeId> {
+        match argv.get(i) {
+            Some((v, _)) if v.as_shape().is_some() => Ok(v.as_shape().unwrap()),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a shape, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scope
+// ---------------------------------------------------------------------------
+
+/// A flat local scope: a `Vec` of bindings searched most-recent-first.
+struct Scope {
+    bindings: Vec<(String, Value)>,
+}
+
+impl Scope {
+    fn new() -> Self {
+        Scope {
+            bindings: Vec::new(),
+        }
+    }
+
+    fn bind(&mut self, name: String, value: Value) {
+        self.bindings.push((name, value));
+    }
+
+    fn lookup(&self, name: &str) -> Option<&Value> {
+        self.bindings
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+    }
+
+    /// Replace the most-recent binding of `name` with `value` (for
+    /// `part.process = ...;`). If `name` is unbound this is a no-op; the caller
+    /// checks boundness first.
+    fn rebind(&mut self, name: &str, value: Value) {
+        if let Some(slot) = self.bindings.iter_mut().rev().find(|(n, _)| n == name) {
+            slot.1 = value;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Free helpers
+// ---------------------------------------------------------------------------
+
+/// Whether `name` is a built-in library function (geometry builder or measurement
+/// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
+/// name takes precedence over a same-named user function (matching v1).
+fn is_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "datum_z"
+            | "cylinder"
+            | "bore_hole"
+            | "union"
+            | "mesh"
+            | "center_distance"
+            | "clearance"
+            | "interference"
+    )
+}
+
+/// Evaluate an expression to a constant [`Quantity`] purely (no scope, no
+/// diagnostics): used to read the DIMENSION of a literal default for an override
+/// check. Only literal / unary / binary arithmetic over literals reduces; anything
+/// referencing a name yields `None`.
+fn const_quantity_pure(expr: &Expr) -> Option<Quantity> {
+    match expr {
+        Expr::Number { value, unit, .. } => crate::units::quantity_from_literal(*value, unit).ok(),
+        Expr::Int { value, .. } => Some(Quantity::count(*value as f64)),
+        Expr::Unary {
+            op: UnOp::Neg,
+            operand,
+            ..
+        } => {
+            let q = const_quantity_pure(operand)?;
+            Some(Quantity::new(-q.value, q.dim))
+        }
+        Expr::Binary { op, lhs, rhs, .. } => {
+            let l = const_quantity_pure(lhs)?;
+            let r = const_quantity_pure(rhs)?;
+            match op {
+                BinOp::Add => l.checked_add(r).ok(),
+                BinOp::Sub => l.checked_sub(r).ok(),
+                BinOp::Mul => l.checked_mul(r).ok(),
+                BinOp::Div => l.checked_div(r).ok(),
+                BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A short, deterministic NAME for an emitted deliverable: the callee function
+/// name of an emitted call (`emit gear_pair(...)` -> `gear_pair`), the variable
+/// name of an emitted ident (`emit body;` -> `body`), or a structural fallback.
+///
+/// A name from an IMPORTED module is mangled by the module loader (e.g.
+/// `drivetrain#0·gear_pair`); we report the readable UNMANGLED name.
+fn emit_name(expr: &Expr) -> String {
+    match expr {
+        Expr::Call { callee, .. } => match callee.as_ref() {
+            Expr::Ident { name, .. } => unmangle_name(name).to_string(),
+            Expr::Path { module, name, .. } => format!("{}::{}", module.node, name.node),
+            _ => "deliverable".to_string(),
+        },
+        Expr::Ident { name, .. } => unmangle_name(name).to_string(),
+        Expr::Path { module, name, .. } => format!("{}::{}", module.node, name.node),
+        _ => "deliverable".to_string(),
+    }
+}
+
+/// Strip a module-loader MANGLE prefix from a top-level name, returning the original
+/// source name. The loader joins an imported module's prefix to each of its names
+/// with `·` (U+00B7) — a character that cannot appear in a source identifier — so the
+/// segment AFTER the last `·` is exactly the name as written in that module. A name
+/// from the entry module (unmangled) is returned unchanged.
+pub(crate) fn unmangle_name(name: &str) -> &str {
+    match name.rsplit_once('\u{00B7}') {
+        Some((_prefix, base)) => base,
+        None => name,
+    }
+}
+
+/// Render an expression back to compact source-like text for diagnostics.
+fn describe_expr(expr: &Expr) -> String {
+    match expr {
+        Expr::Number { value, unit, .. } => {
+            if unit.is_empty() {
+                crate::ir::trim_float(*value)
+            } else {
+                format!("{}{}", crate::ir::trim_float(*value), unit)
+            }
+        }
+        Expr::Int { value, .. } => value.to_string(),
+        Expr::Ident { name, .. } => name.clone(),
+        Expr::Path { module, name, .. } => format!("{}::{}", module.node, name.node),
+        Expr::Unary { operand, .. } => format!("-{}", describe_expr(operand)),
+        Expr::Binary { op, lhs, rhs, .. } => {
+            format!(
+                "{} {} {}",
+                describe_expr(lhs),
+                op.symbol(),
+                describe_expr(rhs)
+            )
+        }
+        Expr::Call { callee, args, .. } => {
+            let cs = describe_expr(callee);
+            let parts: Vec<String> = args
+                .iter()
+                .map(|a| match &a.name {
+                    Some(n) => format!("{}: {}", n.node, describe_expr(&a.value)),
+                    None => describe_expr(&a.value),
+                })
+                .collect();
+            format!("{}({})", cs, parts.join(", "))
+        }
+        Expr::Field { base, field, .. } => format!("{}.{}", describe_expr(base), field.node),
+        Expr::StructLit { name, .. } => format!("{}{{..}}", name.node),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+    use crate::parser::parse;
+
+    /// Parse `src` (asserting clean lex/parse) and evaluate it.
+    fn eval(src: &str) -> EvalResult {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        evaluate(&parsed.program)
+    }
+
+    fn eval_fuel(src: &str, fuel: u64) -> EvalResult {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        evaluate_with_fuel(&parsed.program, fuel)
+    }
+
+    /// The v2 reference program: a single-module gear pair driven by `fn main`.
+    const REFERENCE: &str = r#"
+        struct Bore     { d: Length, fit: FitClass }
+        struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+        fn main() {
+            process fdm;
+            emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+        }
+
+        pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+            let g1 = gear(module, z1, pa, 8.0mm);
+            let g2 = gear(module, z2, pa, 8.0mm);
+
+            connect(mesh(g1), mesh(g2));
+            ensure(center_distance(g1, g2) == module*(z1+z2)/2);
+
+            obligation(clearance(g1, g2) >= 0.2mm, fdm);
+            return union(g1, g2);
+        }
+
+        fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {
+            require(teeth >= 8);
+            let pitch_d: Length = module * teeth;
+            require(bore < pitch_d - 4.0*module);
+
+            let axis: Axis = datum_z();
+            let blank = cylinder(pitch_d, 6.0mm, axis);
+            let body  = bore_hole(blank, bore, axis);
+
+            provide(body.inner, Bore { d: bore, fit: H7 });
+            provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });
+            return body;
+        }
+    "#;
+
+    #[test]
+    fn reference_program_evaluates_without_errors() {
+        let r = eval(REFERENCE);
+        assert!(
+            !r.has_errors(),
+            "reference program should evaluate cleanly, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn reference_builds_the_expected_ir() {
+        let r = eval(REFERENCE);
+        let d = &r.design;
+        // Two gears, each: datum_z + cylinder + bore_hole = 3 shapes; plus a union.
+        assert_eq!(d.shapes.len(), 7, "shape count");
+        assert_eq!(d.interfaces.len(), 4, "interface count");
+        assert_eq!(d.connections.len(), 1, "connection count");
+        assert_eq!(d.obligations.len(), 1, "obligation count");
+        assert_eq!(d.ensures.len(), 1, "ensure count");
+        assert_eq!(d.requirements.len(), 4, "requirement count");
+        // Every built-in process is a resolvable target.
+        assert!(d.targets.contains_key("fdm"));
+        assert!(d.targets.contains_key("cnc_mill"));
+    }
+
+    #[test]
+    fn main_records_the_emit_and_default_process() {
+        let r = eval(REFERENCE);
+        assert_eq!(r.default_process.as_deref(), Some("fdm"));
+        assert_eq!(r.emits.len(), 1);
+        assert_eq!(r.emits[0].name, "gear_pair");
+        assert_eq!(r.emits[0].process.as_deref(), Some("fdm"));
+    }
+
+    #[test]
+    fn call_args_are_bound_as_compile_time_constants() {
+        // pitch_d = module * z1 = 2 * 17 = 34mm; the first cylinder's diameter.
+        let r = eval(REFERENCE);
+        let cyl = r
+            .design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(*diameter),
+                _ => None,
+            })
+            .expect("there is a cylinder");
+        assert!(crate::units::approx_eq(cyl.value, 34.0, 1e-9));
+    }
+
+    #[test]
+    fn ensure_center_distance_holds_statically() {
+        let r = eval(REFERENCE);
+        let e = &r.design.ensures[0];
+        assert!(e.holds, "the center-distance ensure should hold statically");
+    }
+
+    #[test]
+    fn require_predicate_value_is_recorded() {
+        let r = eval(REFERENCE);
+        assert!(r.design.requirements.iter().all(|req| req.holds));
+    }
+
+    #[test]
+    fn obligation_predicate_is_recorded_textually_not_evaluated() {
+        let r = eval(REFERENCE);
+        let o = &r.design.obligations[0];
+        assert!(o.description.contains("clearance"));
+        assert!(o.description.contains(">="));
+        assert_eq!(o.target, "fdm");
+    }
+
+    #[test]
+    fn mesh_resolves_the_gearmesh_interface() {
+        let r = eval(REFERENCE);
+        let c = &r.design.connections[0];
+        assert!(matches!(
+            r.design.interfaces[c.lhs].signature,
+            Signature::GearMesh { .. }
+        ));
+        assert!(matches!(
+            r.design.interfaces[c.rhs].signature,
+            Signature::GearMesh { .. }
+        ));
+    }
+
+    /// Parse `src` (asserting clean lex/parse) and evaluate it as a COMPILATION
+    /// ENTRY (a missing/empty `fn main` is then a hard error).
+    fn eval_entry(src: &str) -> EvalResult {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        evaluate_entry_with_overrides(&parsed.program, &BTreeMap::new())
+    }
+
+    #[test]
+    fn an_entry_with_no_main_is_rejected() {
+        // An ENTRY (file/module given to the CLI) MUST declare `fn main`. A library
+        // file with only a helper fn is fine as a LIBRARY (see the next test) but is
+        // not a valid entry.
+        let src = r#"
+            fn helper() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+        "#;
+        let r = eval_entry(src);
+        assert!(r.has_errors(), "an entry with no `fn main` must be rejected");
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("declares no `fn main`")),
+            "expected a missing-main error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn an_entry_whose_main_emits_nothing_is_rejected() {
+        // A `fn main` that builds no deliverable is a hard error for an entry — never
+        // a silent "OK; 0 obligations".
+        let src = r#"
+            fn helper() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn main() {
+                process fdm;
+                let _x = helper();
+            }
+        "#;
+        let r = eval_entry(src);
+        assert!(r.has_errors(), "a main with no emit must be rejected");
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("emits no deliverable")),
+            "expected an emits-nothing error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_library_module_with_no_main_is_fine() {
+        // The library / unit-test eval form (NOT an entry) tolerates a module with no
+        // `fn main`: an imported library legitimately has none.
+        let src = r#"
+            pub fn helper() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "a library module with no main is not an error: {:?}", r.diagnostics);
+        assert!(r.emits.is_empty(), "a library builds no deliverable");
+    }
+
+    #[test]
+    fn only_main_is_the_entry_point_other_fns_run_only_when_called() {
+        // A program with a `main` that emits nothing builds nothing, even though a
+        // sibling zero-arg fn exists (v1 would have evaluated it; v2 does not).
+        let src = r#"
+            fn other() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn main() {
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors());
+        assert!(r.design.shapes.is_empty(), "no main emit => no geometry built");
+        assert!(r.emits.is_empty());
+    }
+
+    #[test]
+    fn fuel_exhaustion_is_an_error_not_a_loop() {
+        let r = eval_fuel(REFERENCE, 5);
+        assert!(r.has_errors());
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("budget exceeded")),
+            "expected a budget-exceeded error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn unbound_name_is_a_localized_error_not_panic() {
+        let src = r#"
+            fn main() {
+                emit mystery_value;
+            }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors());
+        assert!(r
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("unbound name `mystery_value`")));
+    }
+
+    #[test]
+    fn deeply_nested_expression_is_rejected_not_a_stack_overflow() {
+        // v2 evaluates only what `main` reaches, so the deep expression must be on
+        // a path `main` actually walks. We compute it in `main` directly. Give it
+        // ample fuel so the DEPTH guard (not fuel) is what fires.
+        let mut deep = String::from("fn main() { let x: Count = 1");
+        for _ in 0..5000 {
+            deep.push_str(" + 1");
+        }
+        deep.push_str("; }");
+        let r = eval_fuel(&deep, u64::MAX);
+        assert!(r.has_errors(), "an over-deep expression must be rejected");
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("nested too deeply")),
+            "expected a nesting-depth error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn press_fit_records_two_bore_interfaces() {
+        let src = r#"
+            struct Bore  { d: Length, fit: FitClass }
+
+            fn seat(d: Length) -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(d, 6.0mm, axis);
+                let body  = bore_hole(blank, d, axis);
+                provide(body.inner, Bore { d: d, fit: H7 });
+                return body;
+            }
+
+            fn press_fit() -> Solid {
+                let a = seat(8.0mm);
+                let b = seat(8.0mm);
+                connect(a.inner, b.inner);
+                return union(a, b);
+            }
+
+            fn main() {
+                emit press_fit();
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "press-fit evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.design.interfaces.len(), 2);
+        assert_eq!(r.design.connections.len(), 1);
+        let c = &r.design.connections[0];
+        assert!(matches!(
+            r.design.interfaces[c.lhs].signature,
+            Signature::Bore { .. }
+        ));
+    }
+
+    // -- v2: named / positional / default arguments ------------------------
+
+    #[test]
+    fn named_and_positional_args_bind_the_same_geometry() {
+        let named = r#"
+            fn part(d: Length, h: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, h, axis);
+            }
+            fn main() { emit part(h: 6.0mm, d: 10.0mm); }
+        "#;
+        let positional = r#"
+            fn part(d: Length, h: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, h, axis);
+            }
+            fn main() { emit part(10.0mm, 6.0mm); }
+        "#;
+        let rn = eval(named);
+        let rp = eval(positional);
+        assert!(!rn.has_errors() && !rp.has_errors());
+        // The cylinder diameter is 10mm either way (named reorder ≡ positional).
+        let dia = |r: &EvalResult| {
+            r.design
+                .shapes
+                .iter()
+                .find_map(|s| match &s.kind {
+                    crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(crate::units::approx_eq(dia(&rn), 10.0, 1e-9));
+        assert!(crate::units::approx_eq(dia(&rp), 10.0, 1e-9));
+    }
+
+    #[test]
+    fn an_omitted_default_arg_uses_its_default() {
+        let src = r#"
+            fn part(d: Length, h: Length = 6.0mm) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, h, axis);
+            }
+            fn main() { emit part(10.0mm); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "default fill evaluates: {:?}", r.diagnostics);
+        let h = r
+            .design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Cylinder { height, .. } => Some(height.value),
+                _ => None,
+            })
+            .expect("a cylinder");
+        assert!(crate::units::approx_eq(h, 6.0, 1e-9), "default height 6mm, got {h}");
+    }
+
+    #[test]
+    fn a_missing_required_arg_is_a_clean_error() {
+        let src = r#"
+            fn part(d: Length, h: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, h, axis);
+            }
+            fn main() { emit part(10.0mm); }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors());
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("is missing argument `h`")),
+            "got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn an_unknown_named_arg_is_a_clean_error() {
+        let src = r#"
+            fn part(d: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, 6.0mm, axis);
+            }
+            fn main() { emit part(diam: 10.0mm); }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors());
+        assert!(r
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("has no parameter `diam`")));
+    }
+
+    // -- v2: per-part process ----------------------------------------------
+
+    #[test]
+    fn per_part_process_overrides_the_default() {
+        let src = r#"
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn main() {
+                process fdm;
+                let body = part();
+                body.process = cnc_mill;
+                emit body;
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "per-part process evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.default_process.as_deref(), Some("fdm"));
+        // The emitted deliverable's effective process is the override, not default.
+        assert_eq!(r.emits[0].process.as_deref(), Some("cnc_mill"));
+    }
+
+    #[test]
+    fn a_solid_auto_casts_to_a_part_when_emitted() {
+        // `emit some_solid;` — a Solid is a valid deliverable (auto-casts to Part).
+        let src = r#"
+            fn main() {
+                process sla;
+                emit cylinder(10.0mm, 6.0mm, datum_z());
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "emitting a solid evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.emits[0].process.as_deref(), Some("sla"));
+    }
+
+    #[test]
+    fn obligation_target_accepts_any_process_ident() {
+        let src = r#"
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                let a = cylinder(10.0mm, 6.0mm, axis);
+                let b = cylinder(10.0mm, 6.0mm, axis);
+                obligation(clearance(a, b) >= 0.2mm, turning);
+                return a;
+            }
+            fn main() { emit part(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "process target evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.design.obligations[0].target, "turning");
+    }
+
+    // -- Milestone 4: connectors -------------------------------------------
+
+    #[test]
+    fn connect_records_a_positioning_connector_classified_by_signature() {
+        let r = eval(REFERENCE);
+        assert!(!r.has_errors(), "reference evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.design.connections.len(), 1);
+        assert_eq!(r.design.connectors.len(), 1);
+        let conn = &r.design.connectors[0];
+        assert_eq!(conn.kind, crate::ir::ConnectorKind::GearMesh);
+        assert!(matches!(
+            r.design.interfaces[conn.a].signature,
+            Signature::GearMesh { .. }
+        ));
+        assert!(conn.intended_free.contains(crate::ir::Dof::Rz));
+        assert_eq!(conn.removed_dof().count(), 5);
+    }
+
+    #[test]
+    fn bolt_creates_a_bolted_connector_linking_two_parts() {
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(24.0mm, 6.0mm, axis);
+                let body  = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+
+            fn bolted() -> Solid {
+                let a = plate();
+                let b = plate();
+                let screw = cap_screw(M8, 40);
+                bolt(a.inner, b.inner, screw);
+                return union(a, b);
+            }
+
+            fn main() { emit bolted(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "bolted assembly evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.design.standard_parts.len(), 1);
+        assert_eq!(r.design.standard_parts[0].designation, "M8x40");
+        assert_eq!(r.design.connectors.len(), 1);
+        let conn = &r.design.connectors[0];
+        assert!(matches!(conn.kind, crate::ir::ConnectorKind::Bolted { .. }));
+        assert_eq!(conn.fastener(), Some(0));
+        assert_eq!(conn.removed_dof().count(), 5);
+        assert!(r.design.connections.is_empty());
+    }
+
+    #[test]
+    fn bolt_rejects_a_non_fastener_third_argument() {
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(24.0mm, 6.0mm, axis);
+                let body  = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+
+            fn bad() -> Solid {
+                let a = plate();
+                let b = plate();
+                bolt(a.inner, b.inner, a.inner);
+                return union(a, b);
+            }
+
+            fn main() { emit bad(); }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors(), "a non-fastener third arg must be rejected");
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("must be a norm fastener")),
+            "expected a fastener-type error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    // -- Milestone 5: argument overrides -----------------------------------
+
+    /// Parse `src` and evaluate it with the given argument overrides.
+    fn eval_overrides(src: &str, overrides: &BTreeMap<String, Quantity>) -> EvalResult {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        evaluate_with_overrides(&parsed.program, overrides)
+    }
+
+    /// A v2 design with `outer_d` passed as a NAMED argument from `main` — the
+    /// optimizer's design variable.
+    const OVERRIDE_SRC: &str = r#"
+        fn part(outer_d: Length) -> Solid {
+            let axis: Axis = datum_z();
+            return cylinder(outer_d, 10.0mm, axis);
+        }
+        fn main() {
+            emit part(outer_d: 20.0mm);
+        }
+    "#;
+
+    #[test]
+    fn an_argument_override_replaces_the_main_call_argument() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("outer_d".to_string(), Quantity::mm(7.0));
+        let r = eval_overrides(OVERRIDE_SRC, &overrides);
+        assert!(!r.has_errors(), "override evaluates: {:?}", r.diagnostics);
+        let dia = r
+            .design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
+                _ => None,
+            })
+            .expect("a cylinder");
+        assert!(
+            crate::units::approx_eq(dia, 7.0, 1e-9),
+            "the override (7mm) should drive the cylinder diameter, got {dia}"
+        );
+    }
+
+    #[test]
+    fn an_empty_override_map_is_exactly_the_default() {
+        let r = eval_overrides(OVERRIDE_SRC, &BTreeMap::new());
+        assert!(!r.has_errors());
+        let dia = r
+            .design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
+                _ => None,
+            })
+            .expect("a cylinder");
+        assert!(crate::units::approx_eq(dia, 20.0, 1e-9));
+    }
+
+    #[test]
+    fn an_override_for_a_nonexistent_argument_is_a_clean_error_not_a_panic() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("not_an_arg".to_string(), Quantity::mm(5.0));
+        let r = eval_overrides(OVERRIDE_SRC, &overrides);
+        assert!(r.has_errors(), "a typo'd override must be a clean error");
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("does not name any argument")),
+            "expected a non-existent-argument error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn an_override_with_the_wrong_dimension_is_a_clean_error() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "outer_d".to_string(),
+            Quantity::rad(20.0_f64.to_radians()),
+        );
+        let r = eval_overrides(OVERRIDE_SRC, &overrides);
+        assert!(r.has_errors(), "a wrong-dimension override must be rejected");
+        assert!(
+            r.diagnostics.iter().any(|d| d.message.contains("dimension")),
+            "expected a dimension error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_non_finite_override_is_rejected_not_a_panic() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("outer_d".to_string(), Quantity::mm(f64::INFINITY));
+        let r = eval_overrides(OVERRIDE_SRC, &overrides);
+        assert!(r.has_errors());
+        assert!(r
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("non-finite")));
+    }
+
+    #[test]
+    fn override_evaluation_is_deterministic() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("outer_d".to_string(), Quantity::mm(9.0));
+        let r1 = eval_overrides(OVERRIDE_SRC, &overrides);
+        let r2 = eval_overrides(OVERRIDE_SRC, &overrides);
+        assert_eq!(r1.design, r2.design, "override evaluation must be reproducible");
+    }
+}

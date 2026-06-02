@@ -1,0 +1,1376 @@
+//! Milestone 4 — the connector-derived ASSEMBLY layer.
+//!
+//! This module is the kernel-agnostic core of M4. It turns a [`Design`]'s
+//! connector graph into:
+//!
+//!  1. a CONNECTOR-DERIVED POSITIONING SOLVE ([`solve`]): every sub-part's frame
+//!     is DERIVED from connectors, never stated as an absolute coordinate. One
+//!     sub-part is the GROUND (identity frame); every other is positioned RELATIVE
+//!     to it by PROPAGATION outward through the connector graph, with a CLOSED-FORM
+//!     transform per connector kind (no numeric solver);
+//!  2. a NO-LOOSE-PARTS (DOF) check ([`loose_parts`]): per-connector removed-DOF
+//!     bookkeeping, minus declared INTENTIONAL freedoms, flags any sub-part with
+//!     residual UNDECLARED free DOF — or no path to ground — as "loose";
+//!  3. a deterministic, human-readable ASSEMBLY INSTRUCTION sequence
+//!     ([`instructions`]) in topological order outward from ground.
+//!
+//! ASSEMBLY COLLISION (pairwise common-volume in the solved positions) needs a
+//! [`crate::geom::GeometryBackend`]; it lives in [`crate::assembly_collision`] so
+//! THIS module stays free of any kernel dependency.
+//!
+//! ## How the part graph is derived (no part syntax yet)
+//!
+//! The current `.datum` surface has no first-class part/ground syntax (that is the
+//! planned v2 redesign). So M4 SYNTHESIZES the sub-part graph from the constructs
+//! the surface already has: the deliverable is a `union(a, b, ...)` whose members
+//! are the top-level solids, and `connect(...)`/`bolt(...)` join interfaces that
+//! live on those members (or on their construction-history descendants). Each
+//! union member is one [`SubPart`]; each connector becomes an edge between the two
+//! members that own its joined interfaces. The FIRST member (deterministic source
+//! order) is the ground. A part with no connector path to ground has no derived
+//! position — which the loose-part check reports.
+//!
+//! ## The DOF model is an engineering APPROXIMATION
+//!
+//! We tally the six rigid-body DOF a part has relative to ground by UNIONING the
+//! [`crate::ir::DofSet`] each incident connector removes (in the connector's local
+//! `+Z`-is-principal-axis frame), then subtracting the connectors' declared
+//! intentional freedoms. This is the standard per-mate DOF tally used by assembly
+//! CAD — NOT rigorous screw theory: it does not compose twist/wrench systems, and
+//! two connectors removing overlapping DOF are merged by SET-UNION, not by rank.
+//! It is deliberately a localized, explainable approximation. CRITICAL invariant:
+//! it must never FALSE-PASS a genuinely loose part (report a rattling part as
+//! constrained). The conservative direction — over-reporting looseness — is the
+//! safe one, and a part with no ground path is ALWAYS loose.
+
+use crate::diag::Diagnostic;
+use crate::ir::{Connector, ConnectorKind, Design, Dof, DofSet, ShapeId, Signature, StandardPart};
+use crate::span::Span;
+
+/// A rigid-body transform: a 3×3 rotation matrix plus a translation vector, all in
+/// millimetres / radians. This is an ENGINEERING CLOSED-FORM placement carrier,
+/// not a general numeric solver — every transform here is produced by a per-kind
+/// closed form ([`ConnectorKind`]). Stored row-major (`rot[r][c]`).
+///
+/// Determinism: every field is an `f64` produced by exact closed-form arithmetic
+/// over IR quantities; no iteration, no floating search. Two solves of the same
+/// design produce bit-identical transforms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    /// Row-major 3×3 rotation matrix.
+    pub rot: [[f64; 3]; 3],
+    /// Translation (mm).
+    pub trans: [f64; 3],
+}
+
+impl Transform {
+    /// The identity transform (the ground frame).
+    pub const IDENTITY: Transform = Transform {
+        rot: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        trans: [0.0, 0.0, 0.0],
+    };
+
+    /// A pure translation by `(dx, dy, dz)` mm.
+    pub fn translation(dx: f64, dy: f64, dz: f64) -> Transform {
+        Transform {
+            rot: Transform::IDENTITY.rot,
+            trans: [dx, dy, dz],
+        }
+    }
+
+    /// Compose two transforms: `self ∘ other` applied as "first `other`, then
+    /// `self`" — i.e. `self.apply(other.apply(p))`. Used to propagate a child's
+    /// local placement through its parent's frame.
+    pub fn compose(&self, other: &Transform) -> Transform {
+        let mut rot = [[0.0; 3]; 3];
+        for (r, rot_row) in rot.iter_mut().enumerate() {
+            for (c, rot_rc) in rot_row.iter_mut().enumerate() {
+                let mut sum = 0.0;
+                for k in 0..3 {
+                    sum += self.rot[r][k] * other.rot[k][c];
+                }
+                *rot_rc = sum;
+            }
+        }
+        let mut trans = self.trans;
+        for (r, t) in trans.iter_mut().enumerate() {
+            let mut sum = self.trans[r];
+            for (k, ok) in other.trans.iter().enumerate() {
+                sum += self.rot[r][k] * ok;
+            }
+            *t = sum;
+        }
+        Transform { rot, trans }
+    }
+
+    /// Apply this transform to a point.
+    pub fn apply(&self, p: [f64; 3]) -> [f64; 3] {
+        let mut out = self.trans;
+        for (r, o) in out.iter_mut().enumerate() {
+            let mut sum = self.trans[r];
+            for (k, pk) in p.iter().enumerate() {
+                sum += self.rot[r][k] * pk;
+            }
+            *o = sum;
+        }
+        out
+    }
+
+    /// The translation magnitude (mm) from the origin — a handy scalar for tests
+    /// and reports (e.g. "placed 48mm from ground").
+    pub fn distance_from_origin(&self) -> f64 {
+        let [x, y, z] = self.trans;
+        (x * x + y * y + z * z).sqrt()
+    }
+
+    /// Whether every component of this transform is finite. A non-finite
+    /// coordinate must NEVER reach a real kernel (it can FAULT OCCT), so the
+    /// collision stage validates this before building geometry.
+    pub fn is_finite(&self) -> bool {
+        self.trans.iter().all(|v| v.is_finite())
+            && self.rot.iter().flatten().all(|v| v.is_finite())
+    }
+
+    /// Whether this transform's rotation is (within a tight tolerance) the
+    /// identity — i.e. the placement is a PURE TRANSLATION. The connector solver
+    /// only ever emits pure-translation placements in the current surface, and
+    /// the downstream geometry lowering rejects a non-identity rotation outright
+    /// (the backend has no `rotate`). The M4 ACCESSIBILITY and INSERTION-ORDER
+    /// checks reason about a single straight `+Z` axis, which is only sound for a
+    /// pure translation; they use this to degrade to `Indeterminate` (never a
+    /// silent pass) if a future solver ever emits a rotated placement. Tolerance,
+    /// never exact float `==`.
+    pub fn rotation_is_identity(&self) -> bool {
+        const EPS: f64 = 1e-9;
+        for (r, row) in self.rot.iter().enumerate() {
+            for (c, &v) in row.iter().enumerate() {
+                let expected = if r == c { 1.0 } else { 0.0 };
+                if (v - expected).abs() > EPS {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// A synthesized sub-part of the top-level assembly: one member of the deliverable
+/// `union(...)`, identified by the [`ShapeId`] it was built from. The same id the
+/// geometry [`crate::geom::Placements`] map keys on, so a solved transform can be
+/// applied to the right placed solid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubPart {
+    /// The IR shape this sub-part is built from (the union member).
+    pub shape: ShapeId,
+    /// Its index in the assembly's deterministic member order (`0` = ground).
+    pub index: usize,
+}
+
+/// An edge in the derived part graph: a connector joining two sub-parts (by their
+/// member index), carrying the originating [`Connector`] index so the solver and
+/// the instruction generator can read its kind / fastener.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssemblyEdge {
+    /// The first sub-part member index.
+    pub a: usize,
+    /// The second sub-part member index.
+    pub b: usize,
+    /// The index into [`Design::connectors`] this edge came from.
+    pub connector: usize,
+}
+
+/// The synthesized assembly graph: the ordered sub-parts plus the connector edges
+/// between them. Deterministic — members are in `union` source order, edges in
+/// [`Design::connectors`] order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AssemblyGraph {
+    /// The sub-parts, in deterministic member order. `parts[0]` is the ground.
+    pub parts: Vec<SubPart>,
+    /// The connector edges between sub-parts, in connector source order. A
+    /// connector whose two interfaces resolve to the SAME member, or to a member
+    /// that is not in `parts`, is dropped (it cannot position anything) — recorded
+    /// in [`AssemblyGraph::dangling`] for diagnostics.
+    pub edges: Vec<AssemblyEdge>,
+    /// Connector indices that could not be mapped onto two distinct sub-parts
+    /// (e.g. a self-loop, or an interface whose shape is not under any member).
+    /// Kept for diagnostics; they constrain nothing.
+    pub dangling: Vec<usize>,
+}
+
+impl AssemblyGraph {
+    /// The number of sub-parts.
+    pub fn len(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// Whether the graph has no sub-parts (e.g. a single-solid design with no
+    /// `union`).
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    /// The ground sub-part (member `0`), if any.
+    pub fn ground(&self) -> Option<SubPart> {
+        self.parts.first().copied()
+    }
+}
+
+/// Build the synthesized [`AssemblyGraph`] from a [`Design`].
+///
+/// The deliverable's top-level members are taken from the assembly ROOT shape: a
+/// `union(a, b, ...)` contributes its inputs as members (the canonical multi-part
+/// assembly); any other single root is a one-member assembly. Each connector is
+/// mapped to the two members that OWN its joined interfaces (an interface lives on
+/// a shape; the owning member is the union member whose construction-history
+/// subtree contains that shape).
+///
+/// Deterministic and kernel-free.
+pub fn build_graph(design: &Design) -> AssemblyGraph {
+    let members = top_level_members(design);
+    let parts: Vec<SubPart> = members
+        .iter()
+        .enumerate()
+        .map(|(index, &shape)| SubPart { shape, index })
+        .collect();
+
+    // Map each member's full construction-history subtree to its member index, so
+    // an interface on a descendant shape resolves to its owning member. Built once.
+    let owner = member_owner_map(design, &members);
+
+    let mut edges = Vec::new();
+    let mut dangling = Vec::new();
+    for (ci, conn) in design.connectors.iter().enumerate() {
+        match (
+            interface_member(design, conn.a, &owner),
+            interface_member(design, conn.b, &owner),
+        ) {
+            (Some(a), Some(b)) if a != b => {
+                edges.push(AssemblyEdge { a, b, connector: ci });
+            }
+            // A self-loop or an unmappable interface positions nothing.
+            _ => dangling.push(ci),
+        }
+    }
+
+    AssemblyGraph {
+        parts,
+        edges,
+        dangling,
+    }
+}
+
+/// The top-level assembly members, as shape ids in deterministic order.
+///
+/// If the design's deliverable root is a `union`, its inputs ARE the members. A
+/// single non-union root (e.g. a lone `bushing`) is itself the only member. A
+/// design with no shapes has no members.
+fn top_level_members(design: &Design) -> Vec<ShapeId> {
+    let Some(root) = assembly_root(design) else {
+        return Vec::new();
+    };
+    match design.shapes.get(root.0).map(|s| &s.kind) {
+        Some(crate::ir::ShapeKind::Union) => design
+            .shapes
+            .get(root.0)
+            .map(|s| s.inputs.clone())
+            .unwrap_or_default(),
+        _ => vec![root],
+    }
+}
+
+/// The assembly root: the LAST shape not consumed as an input by any other shape
+/// (the evaluator appends the entry-point's result last). Mirrors the geometry
+/// lowerer's root-finding so the part graph and the lowered geometry agree on
+/// which shape is the deliverable. Returns `None` for a design with no shapes.
+fn assembly_root(design: &Design) -> Option<ShapeId> {
+    if design.shapes.is_empty() {
+        return None;
+    }
+    let mut consumed = vec![false; design.shapes.len()];
+    for s in &design.shapes {
+        for input in &s.inputs {
+            if let Some(slot) = consumed.get_mut(input.0) {
+                *slot = true;
+            }
+        }
+    }
+    let mut last_unconsumed = None;
+    for (i, s) in design.shapes.iter().enumerate() {
+        if !consumed[i] {
+            last_unconsumed = Some(s.id);
+        }
+    }
+    last_unconsumed
+}
+
+/// A map from every shape id to the member index whose construction-history
+/// subtree contains it, or `None` if it belongs to no member. Built by descending
+/// each member's inputs. If a shape is reachable from several members (it should
+/// not be in the surface's tree-shaped graphs), the FIRST member in order wins
+/// (deterministic).
+fn member_owner_map(design: &Design, members: &[ShapeId]) -> Vec<Option<usize>> {
+    let mut owner = vec![None; design.shapes.len()];
+    for (mi, &member) in members.iter().enumerate() {
+        // Iterative DFS over the construction history; a shared node keeps its
+        // first owner (we only set an unowned slot).
+        let mut stack = vec![member];
+        while let Some(id) = stack.pop() {
+            let Some(slot) = owner.get_mut(id.0) else {
+                continue;
+            };
+            if slot.is_some() {
+                continue;
+            }
+            *slot = Some(mi);
+            if let Some(shape) = design.shapes.get(id.0) {
+                stack.extend(shape.inputs.iter().copied());
+            }
+        }
+    }
+    owner
+}
+
+/// The member index that owns the shape an interface lives on, via the precomputed
+/// `owner` map. `None` if the interface index is out of range or its shape belongs
+/// to no member.
+fn interface_member(design: &Design, interface: usize, owner: &[Option<usize>]) -> Option<usize> {
+    let iface = design.interfaces.get(interface)?;
+    owner.get(iface.face.shape.0).copied().flatten()
+}
+
+// ---------------------------------------------------------------------------
+// (1) The connector-derived positioning solver
+// ---------------------------------------------------------------------------
+
+/// The result of the positioning solve: each sub-part's DERIVED frame relative to
+/// ground, plus any diagnostics about the connector graph.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SolveResult {
+    /// `placements[i]` is `Some(transform)` for member `i` if it has a derived
+    /// position (a connector path to ground), else `None` (disconnected — feeds the
+    /// loose-part check). The ground (member `0`) is always `Some(IDENTITY)`.
+    pub placements: Vec<Option<Transform>>,
+    /// Members with NO connector path to ground (disconnected from the assembly).
+    /// Their `placements` entry is `None`.
+    pub disconnected: Vec<usize>,
+    /// Whether the connector graph is OVER-CONSTRAINED / CYCLIC: a member reachable
+    /// by two different connector paths (a loop in the spanning structure). Closed
+    /// form cannot reconcile two derivations, so we keep the FIRST (deterministic,
+    /// BFS order) and flag the redundant connectors here for a diagnostic — never
+    /// loop.
+    pub redundant_connectors: Vec<usize>,
+}
+
+impl SolveResult {
+    /// The derived transform of member `i`, if it has a position.
+    pub fn placement(&self, i: usize) -> Option<Transform> {
+        self.placements.get(i).copied().flatten()
+    }
+}
+
+/// SOLVE the assembly: derive every sub-part's frame from the connector graph by
+/// PROPAGATION from the ground (member `0`, identity frame).
+///
+/// Closed-form per connector kind — NO numeric solver, NO iteration to a fixed
+/// point. We BFS outward from ground; the first connector to reach a member fixes
+/// its frame via [`relative_transform`]; any later connector that reaches an
+/// already-placed member is REDUNDANT (cyclic / over-constrained) and is recorded,
+/// never re-solved (so the BFS always terminates). A member never reached is
+/// DISCONNECTED.
+///
+/// The center distance for a gear mesh and the stack offset for a bolted/face mate
+/// are read from the IR (gear module/teeth; the made parts' own dimensions), so
+/// geometry placement and the static derivations agree by construction.
+pub fn solve(design: &Design, graph: &AssemblyGraph) -> SolveResult {
+    let n = graph.parts.len();
+    let mut placements: Vec<Option<Transform>> = vec![None; n];
+    if n == 0 {
+        return SolveResult::default();
+    }
+    // Ground is the identity frame.
+    placements[0] = Some(Transform::IDENTITY);
+
+    // Adjacency: for each member, the incident edges (with the other endpoint).
+    // Built deterministically from the edge list (connector source order).
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n]; // (other_member, edge_index)
+    for (ei, e) in graph.edges.iter().enumerate() {
+        if e.a < n && e.b < n {
+            adj[e.a].push((e.b, ei));
+            adj[e.b].push((e.a, ei));
+        }
+    }
+
+    let mut redundant = Vec::new();
+    // BFS from ground. A simple FIFO queue keeps propagation order deterministic.
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(0usize);
+    let mut edge_used = vec![false; graph.edges.len()];
+    while let Some(cur) = queue.pop_front() {
+        let cur_tf = match placements[cur] {
+            Some(tf) => tf,
+            None => continue,
+        };
+        for &(other, ei) in &adj[cur] {
+            if edge_used[ei] {
+                continue;
+            }
+            if placements[other].is_some() {
+                // `other` already has a frame; this edge is a redundant
+                // (over-constrained) loop closure. Record it once, do not re-solve.
+                edge_used[ei] = true;
+                redundant.push(graph.edges[ei].connector);
+                continue;
+            }
+            edge_used[ei] = true;
+            let edge = &graph.edges[ei];
+            // The closed-form relative transform placing `other` w.r.t. `cur`.
+            let rel = relative_transform(design, graph, edge, cur, other);
+            placements[other] = Some(cur_tf.compose(&rel));
+            queue.push_back(other);
+        }
+    }
+
+    let disconnected: Vec<usize> = (0..n).filter(|&i| placements[i].is_none()).collect();
+    redundant.sort_unstable();
+    redundant.dedup();
+    SolveResult {
+        placements,
+        disconnected,
+        redundant_connectors: redundant,
+    }
+}
+
+/// The closed-form transform that places member `to` RELATIVE to member `from`,
+/// for the connector on `edge`. This is the heart of the solver — one closed form
+/// per [`ConnectorKind`], documented as engineering placement, not a general solve:
+///
+///  - GEAR MESH: center distance `module*(z_from + z_to)/2`, axes parallel. The two
+///    gear axes are both `+Z` (the surface builds gears on `datum_z`), so the
+///    placement is a pure translation along `+X` by the center distance — exactly
+///    the value `center_distance(...)` reports and `ensure(...)` checks. This `+X`
+///    placement is only correct for a SINGLE meshing PAIR: the IR carries no mesh
+///    bearing ANGLE, so a part with more than one incident gear mesh (a 3+ gear
+///    train) cannot be placed correctly here. [`gear_train_diagnostics`] DETECTS
+///    that case up front and reports it, so the solver never silently mis-places a
+///    multi-mesh train (each extra mesh would otherwise stack collinearly on `+X`).
+///  - COAXIAL (shaft-in-bore / pin): the two axes coincide. With both parts built
+///    on `+Z`, the canonical placement is the identity — the shaft slides INTO the
+///    bore on the shared axis, and the remaining axial slide is an INTENDED freedom,
+///    so identity (the seated/flush position) is a representative choice. NOTE /
+///    LIMITATION: a coaxial mate is two solids sharing an axis (shaft inside bore),
+///    so their solids LEGITIMATELY overlap — that overlap is the intended seat, not
+///    a collision. The assembly-collision check therefore EXCLUDES directly-mated
+///    pairs (see [`crate::assembly_collision`]) so an intended coaxial seat is never
+///    a false interference. (Modeling the true axial seating offset would need the
+///    bore depth / shaft shoulder, which the current IR does not carry — hence the
+///    representative identity placement plus the connected-pair exclusion.)
+///  - FACE-MATE: the two planar faces are made coincident — the mated part sits
+///    flush ON TOP of the from-part along the shared `+Z` axis. We translate it by
+///    the from-part's HEIGHT (read from the IR, like the bolted stack) so the FACES
+///    are flush and the SOLIDS do not coincide. Identity here would place two
+///    distinct solids fully overlapping (a false interference for every face mate),
+///    which the `+Z` flush offset avoids.
+///  - BOLTED: clearance holes coaxial + faces flush. Two stacked plates sit with
+///    the second on top of the first along `+Z` by the first plate's height, so the
+///    fastener passes through both — a pure `+Z` translation by the from-part's
+///    height (read from the IR), the standard plate-stack placement.
+///
+/// All offsets are read from the IR (no absolute coordinates). A non-derivable
+/// dimension falls back to a coincident (identity) placement rather than an error,
+/// so the solver always produces a finite, deterministic frame; the collision /
+/// DOF checks then catch a genuinely bad assembly.
+fn relative_transform(
+    design: &Design,
+    graph: &AssemblyGraph,
+    edge: &AssemblyEdge,
+    from: usize,
+    // `to` is the member being placed; its dimensions enter only through the
+    // connector signatures (e.g. the gear-mesh center distance reads both gears'
+    // module/teeth from the connector), so it is not needed directly here.
+    _to: usize,
+) -> Transform {
+    let Some(conn) = design.connectors.get(edge.connector) else {
+        return Transform::IDENTITY;
+    };
+    match conn.kind {
+        ConnectorKind::GearMesh => {
+            let cd = gear_center_distance(design, conn).unwrap_or(0.0);
+            Transform::translation(cd, 0.0, 0.0)
+        }
+        ConnectorKind::Bolted { .. } | ConnectorKind::FaceMate => {
+            // Stack `to` flush ON TOP of `from` along +Z by the from-part's height.
+            // For a BOLTED joint the fastener then passes through both flush faces;
+            // for a FACE-MATE the two planar faces sit coincident with the SOLIDS
+            // not overlapping (identity would place two distinct solids fully
+            // coincident — a false interference for every face mate).
+            let h = member_height(design, graph, from).unwrap_or(0.0);
+            Transform::translation(0.0, 0.0, h)
+        }
+        // Coaxial: the two axes coincide; the shaft seats into the bore on the
+        // shared +Z axis. The axial slide is an intended freedom, so identity (the
+        // seated position) is a representative placement. The solids legitimately
+        // overlap here (shaft inside bore) — the assembly-collision check excludes
+        // directly-mated pairs so this intended seat is not a false interference.
+        ConnectorKind::Coaxial => Transform::IDENTITY,
+    }
+    .also_finite()
+}
+
+/// DETECT gear trains the closed-form solver cannot place correctly, returning one
+/// localized [`Diagnostic`] per offending member (deterministic, member order).
+///
+/// The gear-mesh placement in [`relative_transform`] translates the mated gear
+/// along `+X` by the center distance. That is exactly right for a single meshing
+/// PAIR, but the IR carries NO mesh bearing ANGLE / direction — so a part with more
+/// than one incident gear-mesh connector (a 3+ gear train: `g1—g2—g3`, or a gear
+/// driving two others) cannot be placed without an angle. Rather than SILENTLY
+/// stacking the extra gears collinearly along `+X` (geometrically wrong — it can
+/// cause false collisions or hide real ones), we surface a clear diagnostic and let
+/// the caller reject the build.
+///
+/// A member is flagged iff it has TWO OR MORE incident gear-mesh edges. A single
+/// gear pair (`gear_pair`, `spaced_gears`, `colliding_gears`) has every gear at
+/// gear-mesh degree <= 1, so it is never flagged and continues to work exactly as
+/// before. Kernel-free and deterministic.
+pub fn gear_train_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnostic> {
+    let n = graph.parts.len();
+    let mut mesh_degree = vec![0u32; n];
+    for e in &graph.edges {
+        let is_mesh = design
+            .connectors
+            .get(e.connector)
+            .map(|c| c.kind == ConnectorKind::GearMesh)
+            .unwrap_or(false);
+        if is_mesh {
+            if e.a < n {
+                mesh_degree[e.a] += 1;
+            }
+            if e.b < n {
+                mesh_degree[e.b] += 1;
+            }
+        }
+    }
+
+    let mut diags = Vec::new();
+    for (member, &degree) in mesh_degree.iter().enumerate() {
+        if degree >= 2 {
+            let shape = graph.parts[member].shape;
+            // Localize on the shape's own span when available (the gear blank), else
+            // a zero span — never panic.
+            let span = design
+                .shapes
+                .get(shape.0)
+                .map(|s| s.span)
+                .unwrap_or(Span::new(0, 0));
+            diags.push(
+                Diagnostic::error(
+                    format!(
+                        "part #{member} meshes with {degree} gears, but gear trains with 3+ \
+                         meshing gears need an explicit mesh bearing angle, which is not yet \
+                         modeled (only a single gear-mesh pair can be placed)",
+                    ),
+                    span,
+                )
+                .with_code("E0420"),
+            );
+        }
+    }
+    diags
+}
+
+/// Small extension to clamp a non-finite transform back to identity. A non-finite
+/// IR dimension should be impossible (the units layer keeps values finite), but a
+/// non-finite transform must NEVER propagate — it would FAULT OCCT in the collision
+/// stage. Defense in depth.
+trait AlsoFinite {
+    fn also_finite(self) -> Self;
+}
+impl AlsoFinite for Transform {
+    fn also_finite(self) -> Self {
+        if self.is_finite() {
+            self
+        } else {
+            Transform::IDENTITY
+        }
+    }
+}
+
+/// The gear-mesh center distance `module*(z_a + z_b)/2` from a [`Connector`]'s two
+/// `GearMesh` interface signatures (mm). `None` if either side is not a gear mesh
+/// with length-dimensioned module values.
+fn gear_center_distance(design: &Design, conn: &Connector) -> Option<f64> {
+    let sig_a = &design.interfaces.get(conn.a)?.signature;
+    let sig_b = &design.interfaces.get(conn.b)?.signature;
+    let (ma, za) = gear_params(sig_a)?;
+    let (mb, zb) = gear_params(sig_b)?;
+    Some((ma * za + mb * zb) / 2.0)
+}
+
+/// `(module_mm, teeth)` from a `GearMesh` signature whose module is a length.
+fn gear_params(sig: &Signature) -> Option<(f64, f64)> {
+    match sig {
+        Signature::GearMesh { module, teeth, .. }
+            if module.dim == crate::units::Dimension::Length =>
+        {
+            Some((module.value, teeth.value))
+        }
+        _ => None,
+    }
+}
+
+/// The axial height (mm) of a member's solid, read from the IR — the stack offset a
+/// bolted joint uses. A cylinder reports its own height; a bore_hole reports the
+/// blank's height. `None` if no height is readable.
+fn member_height(design: &Design, graph: &AssemblyGraph, member: usize) -> Option<f64> {
+    let part = graph.parts.get(member)?;
+    shape_height(design, part.shape)
+}
+
+/// The axial height of a shape, descending construction history (a bore_hole keeps
+/// the blank's height). Iterative to avoid stack growth on a deep history.
+fn shape_height(design: &Design, shape: ShapeId) -> Option<f64> {
+    let mut cur = shape;
+    let mut guard = design.shapes.len() + 1;
+    loop {
+        if guard == 0 {
+            return None;
+        }
+        guard -= 1;
+        let s = design.shapes.get(cur.0)?;
+        match &s.kind {
+            crate::ir::ShapeKind::Cylinder { height, .. } => return Some(height.value),
+            crate::ir::ShapeKind::BoreHole { .. } => {
+                cur = *s.inputs.first()?;
+            }
+            _ => return None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// (2) The no-loose-parts (DOF) check
+// ---------------------------------------------------------------------------
+
+/// Why a sub-part is flagged loose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LooseReason {
+    /// The part has no connector at all / no path to ground — it floats free.
+    NoGroundPath,
+    /// The part is connected but retains residual UNDECLARED free DOF (the union of
+    /// its connectors' removed DOF, minus declared intentional freedoms, leaves
+    /// some of the six rigid-body DOF free).
+    ResidualFreedom,
+}
+
+impl LooseReason {
+    /// A short, stable label for reports.
+    pub fn label(self) -> &'static str {
+        match self {
+            LooseReason::NoGroundPath => "no path to ground",
+            LooseReason::ResidualFreedom => "residual free motion",
+        }
+    }
+}
+
+/// One flagged sub-part: which member, why, and the residual free DOF (for the
+/// `ResidualFreedom` case; empty for `NoGroundPath`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoosePart {
+    /// The member index that is loose.
+    pub member: usize,
+    /// The shape the member was built from (for localizing a diagnostic).
+    pub shape: ShapeId,
+    /// Why it is loose.
+    pub reason: LooseReason,
+    /// The residual UNDECLARED free DOF, for `ResidualFreedom`.
+    pub residual: DofSet,
+}
+
+/// The outcome of the no-loose-parts check over an assembly.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LooseReport {
+    /// The flagged sub-parts, in member order (deterministic).
+    pub loose: Vec<LoosePart>,
+}
+
+impl LooseReport {
+    /// Whether any sub-part is loose. The CLI exits nonzero iff this holds.
+    pub fn has_loose(&self) -> bool {
+        !self.loose.is_empty()
+    }
+}
+
+/// The NO-LOOSE-PARTS check (an engineering DOF approximation — see the module
+/// docs). For each NON-ground sub-part:
+///
+///  - if it has no connector path to ground ([`SolveResult::disconnected`]), it is
+///    loose with reason [`LooseReason::NoGroundPath`];
+///  - otherwise, aggregate the DOF its incident connectors REMOVE (set-union),
+///    subtract the connectors' declared INTENTIONAL freedoms, and if any of the six
+///    rigid-body DOF remain UNDECLARED-free, flag it [`LooseReason::ResidualFreedom`]
+///    with that residual set.
+///
+/// CRITICAL safety direction: we never FALSE-PASS a genuinely loose part. A part
+/// with a single coaxial mate (which removes only 4 of 6 DOF, leaving an
+/// UNDECLARED axial slide + spin) IS flagged — that is correct: a pin free to slide
+/// out and spin is loose unless those freedoms are declared intentional. A correctly
+/// meshed gear (whose `GearMesh` connector declares its spin intentional) is NOT
+/// flagged. The ground is never loose (it defines the frame).
+pub fn loose_parts(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> LooseReport {
+    let n = graph.parts.len();
+    let mut loose = Vec::new();
+
+    // Per-member aggregate of removed DOF and declared intentional freedoms, plus
+    // the DISTINCT interface attachment LOCATIONS the member's connectors mate at
+    // (NOT a raw edge count — see the anti-spin credit below).
+    let mut removed = vec![DofSet::EMPTY; n];
+    let mut intended = vec![DofSet::EMPTY; n];
+    let mut edge_count = vec![0u32; n];
+    // The set of distinct interface attachment locations per member, in member
+    // order. A location is the `FaceRef` (owning shape + symbolic face name) the
+    // connector mates to on THIS member's side — two connectors at the same
+    // `FaceRef` are collinear (the same axis); two at different `FaceRef`s are
+    // spatially separated. A `Vec` of `Vec`s (never a `HashMap`) for determinism.
+    let mut attach_sites: Vec<Vec<crate::ir::FaceRef>> = vec![Vec::new(); n];
+    // Reuse the same owner map `build_graph` uses, so the connector's two
+    // interfaces can be attributed to the correct member side.
+    let owner = member_owner_map(design, &top_level_members(design));
+    for e in &graph.edges {
+        if let Some(conn) = design.connectors.get(e.connector) {
+            if e.a < n {
+                removed[e.a] = removed[e.a].union(conn.removed_dof());
+                intended[e.a] = intended[e.a].union(conn.intended_free);
+                edge_count[e.a] += 1;
+                if let Some(site) = connector_site_for_member(design, conn, e.a, &owner) {
+                    record_attach_site(&mut attach_sites[e.a], site);
+                }
+            }
+            if e.b < n {
+                removed[e.b] = removed[e.b].union(conn.removed_dof());
+                intended[e.b] = intended[e.b].union(conn.intended_free);
+                edge_count[e.b] += 1;
+                if let Some(site) = connector_site_for_member(design, conn, e.b, &owner) {
+                    record_attach_site(&mut attach_sites[e.b], site);
+                }
+            }
+        }
+    }
+
+    // Engineering approximation (documented): two or more SEPARATED mates pin the
+    // residual axis-spin too — the standard "two pins fully locate" rule. A single
+    // bolt/coaxial mate leaves spin about its own axis free; a SECOND mate AT A
+    // SPATIALLY DISTINCT LOCATION removes that residual `Rz`. We credit `Rz` removal
+    // ONLY when a part mates at two or more DISTINCT interface locations (different
+    // `FaceRef`s — different faces/axes) AND its own connectors do not DECLARE the
+    // spin intentional (a gear's spin stays intentional).
+    //
+    // CRITICAL: a raw edge count is NOT enough — two bolts on the SAME interface
+    // pair (e.g. `bolt(a.inner, b.inner, ..)` twice, or two connectors mating the
+    // same face) are COLLINEAR and leave the part free to spin about that shared
+    // axis. Crediting `Rz` from the count alone would FALSE-PASS such a genuinely
+    // loose (spinning) part — the one forbidden direction. We therefore require
+    // genuine spatial separation (>= 2 distinct attachment sites). When the sites
+    // cannot be resolved (a defensive `None`), we do NOT credit `Rz`: over-flagging
+    // looseness is the safe direction; false-passing is forbidden.
+    for member in 0..n {
+        let distinct_sites = attach_sites[member].len();
+        if distinct_sites >= 2 && !intended[member].contains(Dof::Rz) {
+            removed[member] = removed[member].with(Dof::Rz);
+        }
+    }
+
+    // Member 0 is the ground; it defines the frame and is never loose.
+    for member in 1..n {
+        let shape = graph.parts[member].shape;
+        // No path to ground => loose, regardless of any local connectors.
+        if solved.placement(member).is_none() {
+            loose.push(LoosePart {
+                member,
+                shape,
+                reason: LooseReason::NoGroundPath,
+                residual: DofSet::EMPTY,
+            });
+            continue;
+        }
+        // A connected part with no incident edge cannot happen (it would be
+        // disconnected, handled above), but stay defensive: treat it as fully free.
+        let removed_dof = if edge_count[member] > 0 {
+            removed[member]
+        } else {
+            DofSet::EMPTY
+        };
+        // Residual = all six − removed − intentionally-free.
+        let residual = DofSet::ALL.difference(removed_dof).difference(intended[member]);
+        if !residual.is_empty() {
+            loose.push(LoosePart {
+                member,
+                shape,
+                reason: LooseReason::ResidualFreedom,
+                residual,
+            });
+        }
+    }
+
+    LooseReport { loose }
+}
+
+/// The interface ATTACHMENT SITE a connector mates at ON `member`'s side: the
+/// [`crate::ir::FaceRef`] (owning shape + symbolic face name) of whichever of the
+/// connector's two interfaces lives on a shape OWNED by `member`. This is the
+/// spatial discriminator the anti-spin credit uses — two connectors with the same
+/// `FaceRef` are collinear (a shared axis), two with different `FaceRef`s are
+/// separated.
+///
+/// Resolution is deterministic: we check interface `a` first, then `b`, returning
+/// the first whose owning member is `member`. `None` if neither interface resolves
+/// to this member (a self-loop or an unmappable interface — the caller then does
+/// NOT credit `Rz`, the safe direction).
+fn connector_site_for_member(
+    design: &Design,
+    conn: &Connector,
+    member: usize,
+    owner: &[Option<usize>],
+) -> Option<crate::ir::FaceRef> {
+    for &iface_idx in &[conn.a, conn.b] {
+        let iface = match design.interfaces.get(iface_idx) {
+            Some(i) => i,
+            None => continue,
+        };
+        if owner.get(iface.face.shape.0).copied().flatten() == Some(member) {
+            return Some(iface.face.clone());
+        }
+    }
+    None
+}
+
+/// Record an attachment `site` into a member's distinct-site list IF it is not
+/// already present (set-insertion semantics over a `Vec`, kept deterministic in
+/// connector order; the list is tiny — a part has a handful of mates). Two sites
+/// are the SAME location iff their `FaceRef`s are equal (same owning shape AND same
+/// symbolic face name), so two bolts on `b.inner` collapse to one site while a bolt
+/// on `b.inner` and one on `b.left` count as two.
+fn record_attach_site(sites: &mut Vec<crate::ir::FaceRef>, site: crate::ir::FaceRef) {
+    if !sites.contains(&site) {
+        sites.push(site);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// (4) Deterministic assembly instructions
+// ---------------------------------------------------------------------------
+
+/// A deterministic, human-readable ordered assembly sequence, derived from the
+/// connector graph in topological order outward from ground. Each line is a step.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AssemblyInstructions {
+    /// The ordered steps. `steps[0]` places the ground; each subsequent step mates
+    /// one sub-part to an already-placed one via its connector.
+    pub steps: Vec<String>,
+}
+
+impl AssemblyInstructions {
+    /// Render the steps as a numbered, newline-separated block (1-based).
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for (i, step) in self.steps.iter().enumerate() {
+            out.push_str(&format!("{}. {}\n", i + 1, step));
+        }
+        out
+    }
+}
+
+/// Generate the deterministic assembly instruction sequence.
+///
+/// Topological order outward from ground: BFS over the connector graph from member
+/// `0` (the same propagation the solver uses), so the order is reproducible (no
+/// `HashMap`). Step 1 places the ground. Each later step names the sub-part being
+/// mated, the connector KIND, the interface it mates to, and — for a bolted joint —
+/// the ISO designation of the fastener. Disconnected parts are listed last as
+/// explicit "not constrained" steps so the sequence is total.
+pub fn instructions(design: &Design, graph: &AssemblyGraph) -> AssemblyInstructions {
+    let n = graph.parts.len();
+    let mut steps = Vec::new();
+    if n == 0 {
+        return AssemblyInstructions { steps };
+    }
+
+    steps.push(format!("Place {} (ground).", member_name(graph, 0)));
+
+    // BFS from ground, recording each mate as it is first reached (topological,
+    // deterministic). Mirrors `solve`'s propagation order.
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (ei, e) in graph.edges.iter().enumerate() {
+        if e.a < n && e.b < n {
+            adj[e.a].push((e.b, ei));
+            adj[e.b].push((e.a, ei));
+        }
+    }
+    let mut placed = vec![false; n];
+    placed[0] = true;
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(0usize);
+    while let Some(cur) = queue.pop_front() {
+        for &(other, ei) in &adj[cur] {
+            if placed[other] {
+                continue;
+            }
+            placed[other] = true;
+            steps.push(mate_step(design, graph, ei, other, cur));
+            queue.push_back(other);
+        }
+    }
+
+    // Any member never placed is disconnected; list it explicitly so the sequence
+    // covers every sub-part (and the looseness is visible in the instructions too).
+    for (member, &is_placed) in placed.iter().enumerate().skip(1) {
+        if !is_placed {
+            steps.push(format!(
+                "{} is NOT constrained to the assembly (no connector path to ground).",
+                member_name(graph, member)
+            ));
+        }
+    }
+
+    AssemblyInstructions { steps }
+}
+
+/// One mate step's human text: mate `member` to `onto` via the connector on
+/// `edge_idx`, including the fastener designation for a bolted joint.
+fn mate_step(
+    design: &Design,
+    graph: &AssemblyGraph,
+    edge_idx: usize,
+    member: usize,
+    onto: usize,
+) -> String {
+    let edge = &graph.edges[edge_idx];
+    let conn = design.connectors.get(edge.connector);
+    let kind = conn.map(|c| c.kind).unwrap_or(ConnectorKind::FaceMate);
+    let iface = conn
+        .and_then(|c| design.interfaces.get(c.b).or_else(|| design.interfaces.get(c.a)))
+        .map(|i| i.face.name.as_str())
+        .unwrap_or("interface");
+    let base = format!(
+        "Mate {} to {} via {} at `{}`.",
+        member_name(graph, member),
+        member_name(graph, onto),
+        kind.name(),
+        iface
+    );
+    // For a bolted joint, append the fastener's ISO designation.
+    if let Some(fastener) = conn.and_then(|c| c.fastener()) {
+        if let Some(part) = design.standard_parts.get(fastener) {
+            return format!("{} Fasten with {}.", base, fastener_designation(part));
+        }
+    }
+    base
+}
+
+/// The human ISO designation of a fastener standard part, e.g.
+/// `ISO 4762 M8x40 cap screw`.
+fn fastener_designation(part: &StandardPart) -> String {
+    format!(
+        "{} {} {}",
+        part.kind.norm_reference(),
+        part.designation,
+        part.kind.name()
+    )
+}
+
+/// A stable, human name for member `i` (e.g. `part #0`). The surface has no part
+/// names yet (v2), so we name by member index — deterministic and unambiguous.
+fn member_name(graph: &AssemblyGraph, i: usize) -> String {
+    match graph.parts.get(i) {
+        Some(p) => format!("part #{} (shape {})", p.index, p.shape.0),
+        None => format!("part #{i}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::compile;
+
+    /// Compile `src` (asserting a clean front end) and return its IR design.
+    fn design_of(src: &str) -> Design {
+        let result = compile(src);
+        assert!(
+            result.accepted(),
+            "front end rejected the program: {:?}",
+            result.diagnostics
+        );
+        result.design.expect("a compiled program yields an IR")
+    }
+
+    const GEAR_PAIR: &str = r#"
+        struct GearMesh { module: Length, pa: Angle, teeth: Count }
+        fn main() {
+            process fdm;
+            emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+        }
+        fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(module * teeth, 6.0mm, axis);
+            provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+            return blank;
+        }
+        fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+            let g1 = gear(module, z1, pa);
+            let g2 = gear(module, z2, pa);
+            connect(mesh(g1), mesh(g2));
+            return union(g1, g2);
+        }
+    "#;
+
+    const BOLTED: &str = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn main() {
+            process cnc_mill;
+            emit bolted();
+        }
+        fn plate() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(24.0mm, 6.0mm, axis);
+            let body  = bore_hole(blank, 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+            return body;
+        }
+        fn bolted() -> Solid {
+            let a = plate();
+            let b = plate();
+            let screw = cap_screw(M8, 40);
+            bolt(a.inner, b.inner, screw);
+            return union(a, b);
+        }
+    "#;
+
+    // ---- Transform algebra -------------------------------------------------
+
+    #[test]
+    fn transform_compose_and_apply_are_consistent() {
+        let t1 = Transform::translation(1.0, 2.0, 3.0);
+        let t2 = Transform::translation(10.0, 0.0, 0.0);
+        let c = t1.compose(&t2);
+        // Pure translations add.
+        assert_eq!(c.trans, [11.0, 2.0, 3.0]);
+        // apply matches.
+        assert_eq!(c.apply([0.0, 0.0, 0.0]), [11.0, 2.0, 3.0]);
+        assert!(c.is_finite());
+    }
+
+    // ---- Graph synthesis ---------------------------------------------------
+
+    #[test]
+    fn gear_pair_graph_has_two_parts_one_edge() {
+        let d = design_of(GEAR_PAIR);
+        let g = build_graph(&d);
+        assert_eq!(g.len(), 2, "two gear members");
+        assert_eq!(g.edges.len(), 1, "one gear-mesh edge");
+        assert!(g.dangling.is_empty());
+        // The edge connects member 0 and member 1.
+        assert_eq!(g.edges[0].a.min(g.edges[0].b), 0);
+        assert_eq!(g.edges[0].a.max(g.edges[0].b), 1);
+    }
+
+    // ---- The solver: gear pair center distance -----------------------------
+
+    #[test]
+    fn solver_places_second_gear_at_the_derived_center_distance() {
+        // module 2mm, z1 17 -> 34, z2 31 -> 62 => center distance 48mm.
+        let d = design_of(GEAR_PAIR);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        // Ground at identity.
+        assert_eq!(s.placement(0), Some(Transform::IDENTITY));
+        // Second gear translated by 48mm along +X.
+        let t1 = s.placement(1).expect("gear 2 is positioned");
+        assert!((t1.trans[0] - 48.0).abs() < 1e-9, "center distance 48mm, got {}", t1.trans[0]);
+        assert_eq!(t1.trans[1], 0.0);
+        assert_eq!(t1.trans[2], 0.0);
+        assert!(s.disconnected.is_empty());
+        assert!(s.redundant_connectors.is_empty());
+    }
+
+    // ---- FIX 2: gear-train placement guard ---------------------------------
+
+    #[test]
+    fn a_single_gear_pair_is_not_flagged_as_an_unplaceable_train() {
+        // A single meshing PAIR places correctly along +X; no diagnostic.
+        let d = design_of(GEAR_PAIR);
+        let g = build_graph(&d);
+        assert!(
+            gear_train_diagnostics(&d, &g).is_empty(),
+            "a single gear pair must place fine, no train diagnostic"
+        );
+    }
+
+    #[test]
+    fn a_three_gear_chain_is_rejected_with_a_clear_diagnostic() {
+        // g1 — g2 — g3: the middle gear g2 has TWO incident gear meshes. The IR has
+        // no mesh bearing angle, so the closed-form +X placement would stack g3 on
+        // top of g1 (collinear, geometrically wrong). It must be DETECTED and
+        // rejected with a localized diagnostic, never silently mis-placed.
+        let src = r#"
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit train(); }
+            fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(module * teeth, 6.0mm, axis);
+                provide(blank.left,  GearMesh { module: module, pa: pa, teeth: teeth });
+                provide(blank.right, GearMesh { module: module, pa: pa, teeth: teeth });
+                return blank;
+            }
+            fn train(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
+                let g1 = gear(module, 17, pa);
+                let g2 = gear(module, 31, pa);
+                let g3 = gear(module, 17, pa);
+                // g2 meshes BOTH g1 and g3 — a 3-gear chain.
+                connect(g1.left, g2.left);
+                connect(g2.right, g3.left);
+                return union(g1, g2, g3);
+            }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        assert_eq!(g.len(), 3, "three gear members");
+        assert_eq!(g.edges.len(), 2, "two gear-mesh edges");
+        let diags = gear_train_diagnostics(&d, &g);
+        assert!(
+            !diags.is_empty(),
+            "a 3-gear chain must be rejected, not silently placed"
+        );
+        // The diagnostic is localized + clear about the missing mesh bearing angle.
+        assert!(diags
+            .iter()
+            .any(|x| x.message.contains("mesh bearing angle")));
+        assert!(diags.iter().any(|x| x.code.as_deref() == Some("E0420")));
+    }
+
+    #[test]
+    fn solver_places_bolted_part_relative_to_ground() {
+        // Two 6mm-thick plates bolted: the second sits on top of the first along +Z
+        // by the first plate's height (6mm) — a derived, relative placement.
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        assert_eq!(s.placement(0), Some(Transform::IDENTITY));
+        let t1 = s.placement(1).expect("plate 2 positioned");
+        assert!((t1.trans[2] - 6.0).abs() < 1e-9, "stacked by plate height 6mm, got {}", t1.trans[2]);
+        assert_eq!(t1.trans[0], 0.0);
+        assert_eq!(t1.trans[1], 0.0);
+    }
+
+    // ---- DOF / loose-part check --------------------------------------------
+
+    #[test]
+    fn gear_pair_has_no_loose_parts_intentional_spin_not_flagged() {
+        // The meshed gear's residual is exactly its intentional spin (Rz), declared
+        // by the GearMesh connector — so it is NOT loose.
+        let d = design_of(GEAR_PAIR);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        assert!(!report.has_loose(), "a correctly-meshed gear is not loose: {:?}", report.loose);
+    }
+
+    #[test]
+    fn a_single_bolt_leaves_residual_spin_and_is_flagged_loose() {
+        // A bolted joint removes 5 DOF, leaving spin about the bolt. With a SINGLE
+        // bolt that residual spin is undeclared-free => the part IS flagged loose.
+        // This documents the conservative (never false-pass) direction.
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        assert!(report.has_loose());
+        assert_eq!(report.loose[0].reason, LooseReason::ResidualFreedom);
+        assert!(report.loose[0].residual.contains(Dof::Rz));
+    }
+
+    #[test]
+    fn two_bolts_fully_constrain_the_plate_no_loose_parts() {
+        // Two separated bolts pin the residual spin too (the "two pins fully locate"
+        // rule): a two-bolt plate is fully constrained — no loose parts.
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(40.0mm, 6.0mm, axis);
+                let body = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn main() { emit twin_bolted(); }
+            fn twin_bolted() -> Solid {
+                let a = plate();
+                let b = plate();
+                let s1 = cap_screw(M8, 40);
+                let s2 = cap_screw(M8, 40);
+                bolt(a.inner, b.inner, s1);
+                bolt(a.left,  b.left,  s2);
+                return union(a, b);
+            }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        assert_eq!(g.edges.len(), 2, "two bolt connectors");
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        assert!(
+            !report.has_loose(),
+            "two bolts fully constrain the plate, got loose: {:?}",
+            report.loose
+        );
+    }
+
+    #[test]
+    fn two_bolts_on_the_same_interface_are_collinear_and_leave_the_part_loose() {
+        // FIX 1 (the forbidden direction): two bolts on the SAME interface pair are
+        // COLLINEAR — they share one axis, so the part is still free to SPIN about
+        // that axis. The anti-spin credit must NOT fire from a raw edge count; it
+        // requires two SPATIALLY DISTINCT attachment sites. Here both bolts mate
+        // `a.inner <-> b.inner`, a single site, so the plate is genuinely loose
+        // (residual Rz) and MUST be flagged — never false-passed as constrained.
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(40.0mm, 6.0mm, axis);
+                let body = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn main() { emit twin_collinear(); }
+            fn twin_collinear() -> Solid {
+                let a = plate();
+                let b = plate();
+                let s1 = cap_screw(M8, 40);
+                let s2 = cap_screw(M8, 40);
+                // BOTH bolts on the same interface pair => collinear, one axis.
+                bolt(a.inner, b.inner, s1);
+                bolt(a.inner, b.inner, s2);
+                return union(a, b);
+            }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        assert_eq!(g.edges.len(), 2, "two bolt connectors (same interface)");
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        assert!(
+            report.has_loose(),
+            "two COLLINEAR bolts must NOT constrain the spin — the part is loose"
+        );
+        let plate_b = report
+            .loose
+            .iter()
+            .find(|l| l.member == 1)
+            .expect("plate b (member 1) is loose");
+        assert_eq!(plate_b.reason, LooseReason::ResidualFreedom);
+        assert!(
+            plate_b.residual.contains(Dof::Rz),
+            "the residual freedom is the un-pinned axis spin (Rz), got {}",
+            plate_b.residual.describe()
+        );
+    }
+
+    #[test]
+    fn two_bolts_on_distinct_interfaces_constrain_the_part() {
+        // The companion to the collinear case: two bolts on DISTINCT interfaces
+        // (`.inner` + `.left`) are at separated locations, so they DO pin the spin —
+        // the part is fully constrained. Same shape as `bolted_assembly.datum`.
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(40.0mm, 6.0mm, axis);
+                let body = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn main() { emit twin_separated(); }
+            fn twin_separated() -> Solid {
+                let a = plate();
+                let b = plate();
+                let s1 = cap_screw(M8, 40);
+                let s2 = cap_screw(M8, 40);
+                bolt(a.inner, b.inner, s1);
+                bolt(a.left,  b.left,  s2);
+                return union(a, b);
+            }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        assert_eq!(g.edges.len(), 2, "two bolt connectors (distinct interfaces)");
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        assert!(
+            !report.has_loose(),
+            "two SEPARATED bolts fully constrain the plate, got loose: {:?}",
+            report.loose
+        );
+    }
+
+    #[test]
+    fn a_floating_part_with_no_connectors_is_loose() {
+        // Three solids unioned, only two connected: the third floats free.
+        let src = r#"
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit rig(); }
+            fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(module * teeth, 6.0mm, axis);
+                provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+                return blank;
+            }
+            fn plain() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn rig(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
+                let g1 = gear(module, 17, pa);
+                let g2 = gear(module, 31, pa);
+                let f  = plain();
+                connect(mesh(g1), mesh(g2));
+                return union(g1, g2, f);
+            }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        assert_eq!(g.len(), 3, "three members");
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        assert!(report.has_loose(), "the floating part must be loose");
+        let floating = report.loose.iter().find(|l| l.member == 2).expect("member 2 loose");
+        assert_eq!(floating.reason, LooseReason::NoGroundPath);
+        assert!(s.disconnected.contains(&2));
+    }
+
+    // ---- Instructions ------------------------------------------------------
+
+    #[test]
+    fn instructions_are_deterministic_and_ordered_from_ground() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let i1 = instructions(&d, &g);
+        let i2 = instructions(&d, &g);
+        assert_eq!(i1, i2, "instructions are reproducible");
+        assert_eq!(i1.steps.len(), 2, "ground + one mate");
+        assert!(i1.steps[0].contains("ground"));
+        assert!(i1.steps[1].contains("bolted"));
+        // The fastener designation is named.
+        assert!(i1.steps[1].contains("ISO 4762"));
+        assert!(i1.steps[1].contains("M8x40"));
+    }
+
+    #[test]
+    fn gear_pair_instructions_name_the_mesh() {
+        let d = design_of(GEAR_PAIR);
+        let g = build_graph(&d);
+        let i = instructions(&d, &g);
+        assert_eq!(i.steps.len(), 2);
+        assert!(i.steps[1].contains("gear-mesh"));
+    }
+}

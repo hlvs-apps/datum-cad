@@ -1,0 +1,33 @@
+// gear_pair/gears.datum — the gear builders, a SIBLING file of `main.datum`.
+//
+// Same module as `main.datum` (the Go package model): these top-level items are
+// visible to `main.datum` with NO import. `gear_pair` is `pub` (so a future
+// importing module could reach it as `gear_pair::gear_pair`), while the private
+// `gear` helper and the interface structs stay module-local.
+
+struct Bore     { d: Length, fit: FitClass }          // typed interface signatures
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+    let g1 = gear(module, z1, pa, 8.0mm);
+    let g2 = gear(module, z2, pa, 8.0mm);
+
+    connect(mesh(g1), mesh(g2));                        // type-checks iff module & pa unify
+    ensure(center_distance(g1, g2) == module * (z1 + z2) / 2);   // approx_eq, not exact float
+
+    obligation(clearance(g1, g2) >= 0.2mm, fdm);        // discharged post-build
+    return union(g1, g2);
+}
+
+fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> Solid {
+    require(teeth >= 8);                                // static
+    let pitch_d: Length = module * teeth;              // units checked
+    require(bore < pitch_d - 4.0 * module);            // static hub-wall sanity
+
+    let axis: Axis = datum_z();                         // named reference, survives changes
+    let body = bore_hole(cylinder(pitch_d, 6.0mm, axis), bore, axis);
+
+    provide(body.inner, Bore { d: bore, fit: H7 });
+    provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });
+    return body;
+}

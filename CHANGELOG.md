@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+
+## [0.1.0.0] - 2026-06-02
+
+### Added
+
+**Compiler front-end (M0)**
+- Lexer, parser, AST, and type checker for the Datum CAD DSL
+- Static composition rejection: impossible assemblies fail at compile time, before any geometry is built
+- `datum build` CLI with structured diagnostics (errors, warnings, spans)
+
+**OpenCASCADE geometry backend + export (M1)**
+- Full OCCT integration via Rust/C++ FFI (`datum-occt` crate)
+- STL and STEP export from compiled designs
+- Geometry primitives: cylinder, bore hole, shaft, threaded engagement, box, annular ring
+
+**Obligation discharge against real geometry (M2)**
+- Clearance, interference, and fit obligations verified against built OCCT geometry
+- Near-boundary indeterminate detection — borderline results surface as warnings, not silent passes
+- Discharge is deterministic within a tolerance band
+
+**Standard-library seed — ISO/DIN norm-referenced purchased parts (M3)**
+- Cap screws (ISO 4762), hex nuts (ISO 4032), ball bearings (ISO 15), bushings
+- Parts are parameterized by designation (e.g. `cap_screw(M6, 20mm)`) with norm-correct geometry
+- Fit classes (H7/f7, etc.) resolved automatically from the standard
+
+**Assembly: connector-derived positioning, no-loose-parts, collision, instructions (M4)**
+- Connector-pair graph solved to absolute part poses — no manual coordinate input
+- No-loose-parts check: every part must be reachable from a fixed ground
+- Collision detection between all part pairs using OCCT boolean intersection
+- Step-by-step assembly instruction generation with tool specifications
+
+**Human assemblability checks (M4-checks)**
+- Tool-accessibility analysis: flags parts that cannot be reached with the required tool
+- Insertion-order verification: detects parts that block the insertion path of later parts
+
+**Optimizers: constraint-driven parameter + material selection (M5)**
+- Clearance optimizer: bisects the feasible region to find the tightest passing value
+- Mass optimizer: minimizes material volume subject to clearance constraints
+- Material selector: picks the lightest material from the library that satisfies the budget
+
+**Language v2: main function + modules + per-part process (M6)**
+- Killed the `param`/`target` header — designs are now plain functions with `fn main()`
+- Go-style module system: `import "path/to/module"`, explicit `pub` visibility
+- Per-part `process` block: each emitted part carries machining/fabrication annotations
+- Module-level unit tests via `#[test]` blocks
+- v2 language fixes: `no-main` error, per-part-process visibility, module resolution
+
+### Changed
+- N/A (initial release)
+
+### Fixed
+- N/A (initial release)

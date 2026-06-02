@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+*.stl
+*.step
+*.stp
+.DS_Store

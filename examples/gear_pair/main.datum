@@ -1,0 +1,17 @@
+// gear_pair/ — the datum cad reference program, as a MULTI-FILE MODULE (LANGUAGE v2).
+//
+// A parametric gear pair. `fn main` (here) sets the build process and emits the
+// deliverable; the gear builders live in the SIBLING file `gears.datum`. Both files
+// share one module scope (the Go package model): `main` calls `gear_pair` with NO
+// import, because sibling files in the same directory see each other's top-level
+// items. Change `module` and the whole assembly re-derives: every dependent
+// dimension, every interface, every obligation re-evaluates. Static checks accept
+// this program; the clearance obligation is deferred to post-build.
+//
+//   datum check examples/gear_pair                 # compiles (the directory is the module)
+//   datum build examples/gear_pair -o /tmp/gp.stl  # exports a real b-rep
+
+fn main() {
+    process fdm;
+    emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+}

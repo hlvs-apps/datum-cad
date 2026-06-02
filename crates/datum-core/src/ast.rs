@@ -1,0 +1,424 @@
+//! The abstract syntax tree for datum cad (LANGUAGE v2).
+//!
+//! v2 replaces v1's top-level `param`/`target` header with a `main` entry point,
+//! function arguments (with defaults), Go-style modules, `pub` visibility, named
+//! call arguments, `::` path access, and a per-part `process` field. The AST
+//! below is the SURFACE of v2; it lowers to the SAME IR as v1 (the geometry
+//! kernel, obligation discharge, norm parts, assembly solver, and optimizer are
+//! unchanged) — see [`crate::eval`] / [`crate::typeck`] for the lowering.
+//!
+//! Every node carries a [`Span`] for diagnostics. The convention:
+//! - Leaf and compound nodes that need a location store a `span` field, OR are
+//!   wrapped in [`Spanned<T>`] by their parent. We use `Spanned<T>` for things
+//!   that are conceptually "a T at a location" (expressions, statements, type
+//!   expressions), and inline `span` fields for the larger declaration structs.
+//!
+//! Reserved-callee note: `require`, `ensure`, `obligation`, `provide`, and
+//! `connect` are NOT special AST nodes. They parse as ordinary [`Expr::Call`]
+//! with a callee [`Expr::Ident`] whose name is reserved. The static checker
+//! ([`crate::check`]) special-cases them by name. This keeps the grammar tiny,
+//! exactly as the design doc requires.
+//!
+//! v2 surface notes:
+//! - `process <ident>;`, `emit <expr>;`, and `lhs.field = expr;` are real
+//!   statements ([`Stmt::Process`] / [`Stmt::Emit`] / [`Stmt::Assign`]). They
+//!   are NOT calls, so the grammar disambiguates them up front.
+//! - `module::name` is an [`Expr::Path`] — a qualified reference into an imported
+//!   module. A bare `name` stays an [`Expr::Ident`].
+//! - Built-in process idents (`fdm`/`sla`/`cnc_mill`/`turning`/`casting`) lex as
+//!   plain identifiers; the process table lives on the Rust side (eval/typeck).
+
+use crate::span::{Span, Spanned};
+
+/// A whole compilation unit (one `.datum` file): a sequence of top-level items.
+pub type Program = Vec<Item>;
+
+/// Item visibility. `pub` items are exported from their module (visible to
+/// importing modules); the default is private (visible only within the module).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    /// Visible only within the declaring module (the default).
+    Private,
+    /// Exported — visible to importing modules via `module::name`.
+    Public,
+}
+
+impl Visibility {
+    /// Whether this item is exported (`pub`).
+    pub fn is_public(self) -> bool {
+        matches!(self, Visibility::Public)
+    }
+}
+
+/// A top-level item.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    /// `import "relative/path";`
+    Import(ImportDecl),
+    /// `pub? struct Name { field: Type, ... }`
+    Struct(StructDecl),
+    /// `pub? fn name(args) -> Ret { body }`
+    Fn(FnDecl),
+}
+
+impl Item {
+    /// The full source span of this item.
+    pub fn span(&self) -> Span {
+        match self {
+            Item::Import(d) => d.span,
+            Item::Struct(d) => d.span,
+            Item::Fn(d) => d.span,
+        }
+    }
+
+    /// The declared name of this item, or `None` for an `import` (which names a
+    /// path, not a binding).
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Item::Import(_) => None,
+            Item::Struct(d) => Some(&d.name.node),
+            Item::Fn(d) => Some(&d.name.node),
+        }
+    }
+
+    /// This item's visibility. `import` is always considered private (it binds
+    /// nothing exportable).
+    pub fn visibility(&self) -> Visibility {
+        match self {
+            Item::Import(_) => Visibility::Private,
+            Item::Struct(d) => d.vis,
+            Item::Fn(d) => d.vis,
+        }
+    }
+}
+
+/// `import "relative/path";`
+///
+/// Pulls in another module (a sibling directory). The imported module's `pub`
+/// names are then referenced qualified with `::` (`drivetrain::gearbox(...)`).
+/// `module` is the last path segment — the name used to qualify (`drivetrain`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportDecl {
+    /// The raw import path string, exactly as written (without quotes).
+    pub path: Spanned<String>,
+    /// The module alias derived from the path's last segment (the name used in
+    /// `alias::item`). Computed by the parser from `path`.
+    pub module: String,
+    pub span: Span,
+}
+
+/// `pub? struct Name { field: Type, ... }`
+///
+/// Structs declare typed interface signatures (e.g. `Bore`, `GearMesh`) as well
+/// as plain data records.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructDecl {
+    pub vis: Visibility,
+    pub name: Spanned<String>,
+    pub fields: Vec<StructField>,
+    pub span: Span,
+}
+
+/// A single `field: Type` member of a struct declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructField {
+    pub name: Spanned<String>,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+/// `pub? fn name(p: T [= default], ...) -> Ret { stmts }`
+#[derive(Clone, Debug, PartialEq)]
+pub struct FnDecl {
+    pub vis: Visibility,
+    pub name: Spanned<String>,
+    pub params: Vec<FnParam>,
+    /// Return type. `None` means no `-> T` was written (unit return).
+    pub ret: Option<TypeExpr>,
+    pub body: Block,
+    pub span: Span,
+}
+
+impl FnDecl {
+    /// Whether this is the entry point (`fn main`). The entry module is the one
+    /// declaring `main`; it sets the default process and lists deliverables.
+    pub fn is_main(&self) -> bool {
+        self.name.node == "main"
+    }
+}
+
+/// A single formal parameter `name: Type [= default]` in a function signature.
+///
+/// v2 parameters may carry a DEFAULT value (replacing v1's `param` defaults): a
+/// parameter with `Some(default)` may be omitted at the call site. There is NO
+/// "defaults must come last" rule — because calls accept NAMED arguments, any
+/// parameter ordering remains callable, so a defaulted parameter may precede a
+/// required one. The lowering binds each omitted argument from its default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FnParam {
+    pub name: Spanned<String>,
+    pub ty: TypeExpr,
+    /// The default value expression, if the parameter was written `name: T = e`.
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+impl FnParam {
+    /// Whether this parameter has a default (and so may be omitted at a call).
+    pub fn has_default(&self) -> bool {
+        self.default.is_some()
+    }
+}
+
+/// A brace-delimited block of statements, optionally ending in a `return`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+/// A statement inside a function body.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stmt {
+    /// `let name: Type = expr;` — the type annotation is optional.
+    Let {
+        name: Spanned<String>,
+        ty: Option<TypeExpr>,
+        value: Expr,
+        span: Span,
+    },
+    /// `return expr;`
+    Return { value: Expr, span: Span },
+    /// `process <ident>;` — sets the build's DEFAULT process. Only meaningful in
+    /// `fn main`; the lowering rejects it elsewhere. `process` is the named
+    /// process ident (`fdm`, `cnc_mill`, ...).
+    Process {
+        process: Spanned<String>,
+        span: Span,
+    },
+    /// `emit <expr>;` — declares a build deliverable (a `Solid` or `Part`). Only
+    /// meaningful in `fn main`; `main` may emit several.
+    Emit { value: Expr, span: Span },
+    /// `target.field = value;` — a field assignment. The only field v2 assigns is
+    /// the per-part `process` (`part.process = cnc_mill;`), but the grammar keeps
+    /// it general (a place expr `=` value); the lowering validates the target.
+    Assign {
+        target: Expr,
+        value: Expr,
+        span: Span,
+    },
+    /// A bare expression statement, e.g. `require(...);`, `connect(...);`.
+    Expr { expr: Expr, span: Span },
+}
+
+impl Stmt {
+    pub fn span(&self) -> Span {
+        match self {
+            Stmt::Let { span, .. } => *span,
+            Stmt::Return { span, .. } => *span,
+            Stmt::Process { span, .. } => *span,
+            Stmt::Emit { span, .. } => *span,
+            Stmt::Assign { span, .. } => *span,
+            Stmt::Expr { span, .. } => *span,
+        }
+    }
+}
+
+/// An expression. Wrapped in [`Spanned`] via the `span` accessor on the inner
+/// kind. We store the span inline on each variant's data where it is a compound
+/// node, and provide [`Expr::span`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expr {
+    /// A numeric literal with an optional unit suffix: `2.0mm`, `20deg`, `2.0`.
+    /// `value` is the parsed magnitude; `unit` is the raw suffix ("mm", "deg",
+    /// "rad") or empty for a bare real. The `units` stage maps the suffix to a
+    /// `Dimension`.
+    Number {
+        value: f64,
+        unit: String,
+        span: Span,
+    },
+    /// A bare integer literal (a `Count`): `17`.
+    Int { value: i64, span: Span },
+    /// An identifier reference: a variable, fn argument, fn, struct, fit class
+    /// (`H7`), or process ident (`fdm`).
+    Ident { name: String, span: Span },
+    /// A qualified path into an imported module: `drivetrain::gearbox`. `module`
+    /// is the import alias (path's last segment); `name` is the `pub` item.
+    Path {
+        module: Spanned<String>,
+        name: Spanned<String>,
+        span: Span,
+    },
+    /// A binary operation: `a + b`, `a >= b`, `module * teeth`.
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+        span: Span,
+    },
+    /// A unary negation: `-x`.
+    Unary {
+        op: UnOp,
+        operand: Box<Expr>,
+        span: Span,
+    },
+    /// A function/builtin call: `foo(a, b)`, `require(...)`, `cylinder(...)`,
+    /// `drivetrain::gear(module: 2.0mm, teeth: 17)`. The callee is an expression
+    /// (normally an [`Expr::Ident`] or [`Expr::Path`]); reserved callee names are
+    /// interpreted by the static checker. Arguments may be positional or named
+    /// (see [`Arg`]).
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Arg>,
+        span: Span,
+    },
+    /// Field access: `body.inner`, `g1.axis`, `part.process`. In M0 these are
+    /// symbolic construction-history names resolved pre-kernel.
+    Field {
+        base: Box<Expr>,
+        field: Spanned<String>,
+        span: Span,
+    },
+    /// A struct literal: `Bore { d: bore, fit: H7 }`.
+    StructLit {
+        name: Spanned<String>,
+        fields: Vec<FieldInit>,
+        span: Span,
+    },
+}
+
+impl Expr {
+    /// The source span of this expression.
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::Number { span, .. } => *span,
+            Expr::Int { span, .. } => *span,
+            Expr::Ident { span, .. } => *span,
+            Expr::Path { span, .. } => *span,
+            Expr::Binary { span, .. } => *span,
+            Expr::Unary { span, .. } => *span,
+            Expr::Call { span, .. } => *span,
+            Expr::Field { span, .. } => *span,
+            Expr::StructLit { span, .. } => *span,
+        }
+    }
+}
+
+/// A call argument: positional (`gear(2.0mm, 17)`) or named (`gear(module:
+/// 2.0mm, teeth: 17)`).
+///
+/// Named arguments may be reordered; defaults fill omitted arguments. The
+/// lowering ([`crate::eval`]) binds each argument to a formal parameter — by
+/// position for a positional arg, by name for a named arg.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arg {
+    /// The parameter name for a NAMED argument (`name: expr`), else `None` for a
+    /// positional argument.
+    pub name: Option<Spanned<String>>,
+    /// The argument value.
+    pub value: Expr,
+    pub span: Span,
+}
+
+impl Arg {
+    /// A positional argument (no leading `name:`).
+    pub fn positional(value: Expr) -> Self {
+        let span = value.span();
+        Arg {
+            name: None,
+            value,
+            span,
+        }
+    }
+
+    /// Whether this argument is named (`name: expr`).
+    pub fn is_named(&self) -> bool {
+        self.name.is_some()
+    }
+}
+
+/// A `field: expr` initializer, used by struct literals.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldInit {
+    pub name: Spanned<String>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+/// A type annotation, e.g. `Length`, `Count`, `Angle`, `Solid`, `Part`, `Axis`,
+/// `FitClass`, or a user struct name like `Bore`.
+///
+/// In v2 (as in M0) all type expressions are simple named types; we keep this an
+/// enum (not a bare `String`) so it can grow (generics, etc.) without breaking
+/// callers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypeExpr {
+    /// A named type: the identifier and its span.
+    Named { name: String, span: Span },
+}
+
+impl TypeExpr {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpr::Named { span, .. } => *span,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            TypeExpr::Named { name, .. } => name,
+        }
+    }
+}
+
+/// Binary operators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    /// `>=`
+    Ge,
+    /// `>`
+    Gt,
+    /// `<=`
+    Le,
+    /// `<`
+    Lt,
+    /// `==` (tolerance-band approx_eq for dimensioned values, never exact float)
+    Eq,
+}
+
+impl BinOp {
+    /// Whether this operator yields a boolean (a comparison).
+    pub fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq
+        )
+    }
+
+    /// A symbol for diagnostics.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Ge => ">=",
+            BinOp::Gt => ">",
+            BinOp::Le => "<=",
+            BinOp::Lt => "<",
+            BinOp::Eq => "==",
+        }
+    }
+}
+
+/// Unary operators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    /// Arithmetic negation `-x`.
+    Neg,
+}

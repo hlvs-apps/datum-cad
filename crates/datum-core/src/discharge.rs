@@ -1,0 +1,815 @@
+//! The obligation discharge engine — Milestone 2's detail checkers.
+//!
+//! Milestone 0 GENERATES obligations (deferred to post-build) but cannot check
+//! them: an obligation like `clearance(g1, g2) >= 0.2mm` is a claim about REAL
+//! geometry, and M0 has none. Milestone 1 wired a real b-rep kernel behind the
+//! kernel-agnostic [`crate::geom::GeometryBackend`] trait. This module closes the
+//! coverage loop: it BUILDS the geometry, MEASURES it, and discharges each
+//! deferred obligation against the measurement.
+//!
+//! ## The result lattice
+//!
+//! Each obligation discharges to exactly one [`Status`]:
+//!
+//!  - [`Status::Pass`] — the measurement satisfies the predicate, comfortably
+//!    (outside the near-boundary band).
+//!  - [`Status::Fail`] — the measurement violates the predicate, comfortably. A
+//!    HARD fail: the CLI exits nonzero.
+//!  - [`Status::Indeterminate`] — we could not deliver a confident pass/fail. A
+//!    SOFT fail: it blocks a *clean* pass and is reported distinctly, but it is
+//!    not the same as a hard `Fail`. Indeterminate covers three cases, none of
+//!    which may EVER be reported as a silent pass:
+//!      1. an UNSUPPORTED predicate (one with no structured form, e.g. a
+//!         min-wall obligation, which is out of M2 scope);
+//!      2. a NEAR-BOUNDARY measurement — within a small epsilon of the threshold.
+//!         OCCT geometry is not guaranteed bit-reproducible across platforms (the
+//!         design doc's determinism caveat), so a measurement that lands on the
+//!         knife-edge cannot be called pass or fail with confidence;
+//!      3. a BACKEND ERROR — the kernel could not measure (e.g. the dependency-free
+//!         [`crate::geom::StubBackend`], or a genuine OCCT failure).
+//!
+//! ## Determinism
+//!
+//! Obligations discharge in IR (source) order — [`Design::obligations`] is a
+//! `Vec`, never a `HashMap` — so a [`DischargeReport`] is reproducible. Measured
+//! values are NOT bit-reproducible across kernels/platforms, so the engine
+//! compares against a tolerance band (the near-boundary epsilon) and reports the
+//! measured value for the human, but never asserts bit-exact equality.
+//!
+//! ## Kernel-agnostic
+//!
+//! The engine is generic over any [`GeometryBackend`]. With the real OCCT backend
+//! it measures real geometry; with the [`crate::geom::StubBackend`] (no OCCT)
+//! every measurement is a backend error, so every measurable obligation is
+//! `Indeterminate` — exercising the soft-fail path without a kernel. `datum-core`
+//! therefore builds and tests this engine with NO OCCT dependency.
+
+use crate::geom::{lower_with_placements, placement_of, GeometryBackend, Handle, Placements};
+use crate::ir::{CompareOp, Design, Metric, Obligation, ObligationPredicate};
+use crate::span::Span;
+use crate::units::approx_eq;
+
+/// The near-boundary half-band, in canonical base units (mm for a distance, mm³
+/// for a volume). A measurement within this much of the threshold is
+/// [`Status::Indeterminate`] rather than a confident pass/fail, because OCCT
+/// geometry is not bit-reproducible across platforms (the determinism caveat): a
+/// knife-edge result could flip with float noise, so we refuse to call it.
+///
+/// Chosen well above float round-off (`DEFAULT_EPSILON` is `1e-6`) but far below
+/// any engineering-meaningful clearance, so a genuinely-satisfied or
+/// genuinely-violated obligation is still decided confidently.
+pub const NEAR_BOUNDARY_EPSILON: f64 = 1e-4;
+
+/// The lattice of an obligation's discharge outcome. See the module docs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// The predicate is satisfied, comfortably (outside the near-boundary band).
+    Pass,
+    /// The predicate is violated, comfortably. A HARD fail (nonzero exit).
+    Fail,
+    /// Neither a confident pass nor fail: an unsupported predicate, a
+    /// near-boundary measurement, or a backend error. A SOFT fail — it blocks a
+    /// clean pass but is reported distinctly from [`Status::Fail`].
+    Indeterminate,
+}
+
+impl Status {
+    /// The uppercase tag used in reports (`PASS` / `FAIL` / `INDETERMINATE`).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Status::Pass => "PASS",
+            Status::Fail => "FAIL",
+            Status::Indeterminate => "INDETERMINATE",
+        }
+    }
+
+    /// Whether this status is a HARD failure (a confident violation). Only
+    /// [`Status::Fail`] is hard; [`Status::Indeterminate`] is a soft fail.
+    pub fn is_hard_fail(self) -> bool {
+        matches!(self, Status::Fail)
+    }
+}
+
+/// The discharge outcome for a single obligation. Carries the measured value (when
+/// one was obtained), the threshold it was compared against, and the source span
+/// so the CLI can render an ariadne caret.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObligationResult {
+    /// The result lattice value.
+    pub status: Status,
+    /// The obligation's human-readable predicate (e.g. `clearance(g1, g2) >= 0.2mm`).
+    pub description: String,
+    /// The target this obligation was checked against (e.g. `fdm`).
+    pub target: String,
+    /// The measured value in the metric's canonical unit, when a measurement was
+    /// obtained. `None` for an unsupported predicate or a backend error.
+    pub measured: Option<f64>,
+    /// The threshold the measurement was compared against (canonical units),
+    /// when the predicate had a structured form. `None` for an unsupported
+    /// predicate.
+    pub threshold: Option<f64>,
+    /// The metric measured, when the predicate was structured.
+    pub metric: Option<Metric>,
+    /// A human-readable detail line explaining the verdict (e.g.
+    /// "measured clearance 0mm < required 0.2mm").
+    pub detail: String,
+    /// The source span of the predicate (for a localized caret).
+    pub span: Span,
+}
+
+/// The full discharge report over a design's obligations, in IR (source) order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DischargeReport {
+    /// Per-obligation results, in the order obligations appear in the IR.
+    pub results: Vec<ObligationResult>,
+}
+
+impl DischargeReport {
+    /// How many obligations passed confidently.
+    pub fn passed(&self) -> usize {
+        self.count(Status::Pass)
+    }
+
+    /// How many obligations HARD-failed (confident violations).
+    pub fn failed(&self) -> usize {
+        self.count(Status::Fail)
+    }
+
+    /// How many obligations were indeterminate (soft fails).
+    pub fn indeterminate(&self) -> usize {
+        self.count(Status::Indeterminate)
+    }
+
+    fn count(&self, status: Status) -> usize {
+        self.results.iter().filter(|r| r.status == status).count()
+    }
+
+    /// Whether ANY obligation hard-failed. The CLI exits nonzero iff this holds —
+    /// an indeterminate result is a soft fail and does NOT force a nonzero exit by
+    /// itself (it is reported distinctly so the user can act on it).
+    pub fn has_hard_failure(&self) -> bool {
+        self.results.iter().any(|r| r.status.is_hard_fail())
+    }
+
+    /// Whether the design discharged completely cleanly: every obligation passed
+    /// (no hard fails, no indeterminate). This is the strong, all-green outcome.
+    pub fn is_all_pass(&self) -> bool {
+        self.results.iter().all(|r| r.status == Status::Pass)
+    }
+}
+
+/// Discharge every deferred obligation in `design` by building and measuring its
+/// referenced geometry with `backend`.
+///
+/// Generic over any [`GeometryBackend`]: with the OCCT backend it measures real
+/// b-reps; with the [`crate::geom::StubBackend`] every measurement is a backend
+/// error, so every measurable obligation is [`Status::Indeterminate`] (the
+/// no-kernel path), never a silent pass.
+///
+/// Obligations are discharged in IR order, so the report is deterministic. The
+/// geometry is lowered ONCE (with placements) and shared across all obligations.
+/// If the geometry cannot be built at all, every obligation is reported
+/// indeterminate with the lowering error as its detail (never a panic).
+pub fn discharge(design: &Design, backend: &mut impl GeometryBackend) -> DischargeReport {
+    // Build the assembly once, capturing each member's placed handle so parts are
+    // measured in their assembled positions.
+    let placements = match lower_with_placements(design, backend) {
+        Ok((_root, placements)) => Some(placements),
+        Err(diags) => {
+            // The geometry could not be built. We still emit one result per
+            // obligation (never a silent pass): every one is indeterminate,
+            // attributing the lowering failure.
+            let detail = diags
+                .first()
+                .map(|d| format!("geometry could not be built: {}", d.message))
+                .unwrap_or_else(|| "geometry could not be built".to_string());
+            let results = design
+                .obligations
+                .iter()
+                .map(|o| indeterminate_obligation(o, &detail))
+                .collect();
+            return DischargeReport { results };
+        }
+    };
+    let placements = placements.unwrap_or_default();
+
+    let mut results = Vec::with_capacity(design.obligations.len());
+    for obligation in &design.obligations {
+        results.push(discharge_one(obligation, &placements, backend));
+    }
+    DischargeReport { results }
+}
+
+/// Discharge a single obligation against the (already-built) placed geometry.
+fn discharge_one(
+    obligation: &Obligation,
+    placements: &Placements,
+    backend: &mut impl GeometryBackend,
+) -> ObligationResult {
+    // (1) Unsupported predicate (no structured form): indeterminate, never pass.
+    let Some(pred) = &obligation.predicate else {
+        return ObligationResult {
+            status: Status::Indeterminate,
+            description: obligation.description.clone(),
+            target: obligation.target.clone(),
+            measured: None,
+            threshold: None,
+            metric: None,
+            detail: format!(
+                "unsupported obligation predicate (no measurement defined for `{}`); \
+                 left indeterminate, not silently passed",
+                obligation.description
+            ),
+            span: obligation.span,
+        };
+    };
+
+    // (2) Resolve each referenced part to its PLACED handle.
+    let (Some(ha), Some(hb)) = (
+        placement_of(placements, pred.a),
+        placement_of(placements, pred.b),
+    ) else {
+        return ObligationResult {
+            status: Status::Indeterminate,
+            description: obligation.description.clone(),
+            target: obligation.target.clone(),
+            measured: None,
+            threshold: Some(pred.threshold.value),
+            metric: Some(pred.metric),
+            detail:
+                "could not resolve a referenced part to built geometry; left indeterminate"
+                    .to_string(),
+            span: pred.span,
+        };
+    };
+
+    // (3) Measure with the metric's backend primitive.
+    let measurement = measure(pred.metric, ha, hb, backend);
+    let measured = match measurement {
+        Ok(v) => v,
+        Err(message) => {
+            // (3a) Backend error (incl. the no-OCCT stub): indeterminate.
+            return ObligationResult {
+                status: Status::Indeterminate,
+                description: obligation.description.clone(),
+                target: obligation.target.clone(),
+                measured: None,
+                threshold: Some(pred.threshold.value),
+                metric: Some(pred.metric),
+                detail: format!(
+                    "could not measure {}: {}; left indeterminate, not silently passed",
+                    pred.metric.name(),
+                    message
+                ),
+                span: pred.span,
+            };
+        }
+    };
+
+    // (4) Decide pass/fail/near-boundary against the threshold.
+    let status = evaluate_predicate(measured, pred);
+    let detail = verdict_detail(status, measured, pred);
+    ObligationResult {
+        status,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: Some(measured),
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail,
+        span: pred.span,
+    }
+}
+
+/// Run the metric's backend measurement, mapping a [`crate::geom::GeometryError`]
+/// to its message (so the engine stays free of the backend error type in its
+/// public surface and a backend failure becomes an indeterminate result).
+fn measure(
+    metric: Metric,
+    a: Handle,
+    b: Handle,
+    backend: &mut impl GeometryBackend,
+) -> Result<f64, String> {
+    let result = match metric {
+        Metric::Clearance => backend.distance(a, b),
+        Metric::Interference => backend.common_volume(a, b),
+    };
+    result.map_err(|e| e.message)
+}
+
+/// Decide a [`Status`] for a measured value against a structured predicate,
+/// honoring the near-boundary band (the determinism caveat): a measurement within
+/// [`NEAR_BOUNDARY_EPSILON`] of the threshold is [`Status::Indeterminate`].
+fn evaluate_predicate(measured: f64, pred: &ObligationPredicate) -> Status {
+    let threshold = pred.threshold.value;
+    let eps = NEAR_BOUNDARY_EPSILON;
+
+    // A non-finite measurement is never a confident verdict.
+    if !measured.is_finite() {
+        return Status::Indeterminate;
+    }
+
+    // For `==` the band IS the satisfied region, so handle it separately.
+    if pred.op == CompareOp::Eq {
+        return if approx_eq(measured, threshold, eps) {
+            Status::Pass
+        } else {
+            Status::Fail
+        };
+    }
+
+    // Special case: a degenerate boundary AT the origin (both the measured value
+    // and the threshold within epsilon of zero). This is the canonical
+    // "no interference" / "exactly tangent" result, which the kernel clamps to a
+    // robust zero — a value that is ALREADY on the satisfied side of a zero
+    // threshold (e.g. a common-volume clamped to exactly 0 for `<= 0`) does NOT
+    // flip under float noise, so it is a CONFIDENT verdict, not near-boundary.
+    // (Without this, `interference(a,b) <= 0` could never confidently pass for a
+    // non-interfering assembly.)
+    //
+    // But a STRICTLY-POSITIVE sub-epsilon measured value against a zero threshold
+    // (e.g. a 5e-5 mm³ sliver from a fuzzy boolean on two merely-tangent solids)
+    // is exactly the cross-platform kernel noise the determinism caveat warns
+    // about: confidently FAILing `5e-5 <= 0` would flip the CLI exit code on noise
+    // that another kernel/platform reports as a clean 0. So we only let the
+    // near-zero band bypass the indeterminate check when the measured value
+    // already satisfies the predicate (a confident pass); a near-zero value on the
+    // VIOLATING side stays in the band and is reported Indeterminate, never a hard
+    // Fail.
+    let both_near_zero = measured.abs() <= eps && threshold.abs() <= eps;
+    let near_zero_confident_pass = both_near_zero && predicate_holds(measured, threshold, pred.op);
+    if !near_zero_confident_pass && (measured - threshold).abs() <= eps {
+        // Near-boundary (or a near-zero value on the violating side) against a
+        // threshold => cannot confidently call FAIL, because OCCT geometry is not
+        // bit-reproducible across platforms.
+        return Status::Indeterminate;
+    }
+
+    if predicate_holds(measured, threshold, pred.op) {
+        Status::Pass
+    } else {
+        Status::Fail
+    }
+}
+
+/// Whether `measured <op> threshold` holds, as a raw inequality (no band). The
+/// `Eq` case is handled by [`evaluate_predicate`] before this is reached and is
+/// treated conservatively as not-holding here (an indeterminate is always safe).
+fn predicate_holds(measured: f64, threshold: f64, op: CompareOp) -> bool {
+    match op {
+        CompareOp::Ge => measured >= threshold,
+        CompareOp::Gt => measured > threshold,
+        CompareOp::Le => measured <= threshold,
+        CompareOp::Lt => measured < threshold,
+        // `Eq` is fully handled in `evaluate_predicate`; if it ever reaches here,
+        // report not-holding rather than panicking (never `unreachable!` on a
+        // value path).
+        CompareOp::Eq => false,
+    }
+}
+
+/// A human-readable detail line for a decided obligation, e.g.
+/// "measured clearance 9mm satisfies required >= 0.2mm".
+fn verdict_detail(status: Status, measured: f64, pred: &ObligationPredicate) -> String {
+    let unit = pred.metric.unit();
+    let metric = pred.metric.name();
+    let m = trim(measured);
+    let t = trim(pred.threshold.value);
+    let op = pred.op.symbol();
+    match status {
+        Status::Pass => {
+            format!("measured {metric} {m}{unit} satisfies required {op} {t}{unit}")
+        }
+        Status::Fail => {
+            format!("measured {metric} {m}{unit} violates required {op} {t}{unit}")
+        }
+        // A near-boundary measurement: the value sits within the determinism band
+        // of the threshold, so the verdict cannot be confidently called.
+        Status::Indeterminate => format!(
+            "measured {metric} {m}{unit} is within the determinism band of the required \
+             {op} {t}{unit} threshold; cannot confidently decide (indeterminate)"
+        ),
+    }
+}
+
+/// Build an indeterminate result for an obligation whose geometry could not be
+/// built at all (a lowering failure). Shared by [`discharge`].
+fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> ObligationResult {
+    ObligationResult {
+        status: Status::Indeterminate,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: None,
+        threshold: obligation.predicate.as_ref().map(|p| p.threshold.value),
+        metric: obligation.predicate.as_ref().map(|p| p.metric),
+        detail: detail.to_string(),
+        span: obligation
+            .predicate
+            .as_ref()
+            .map(|p| p.span)
+            .unwrap_or(obligation.span),
+    }
+}
+
+/// Render a measured magnitude for a human-readable report: integral values print
+/// without a trailing ".0"; otherwise the value is rounded to a few significant
+/// digits so kernel float-noise (e.g. a `7.96e-15` tangent distance) reads as a
+/// clean `0` rather than a precision dump. Deterministic and locale-independent.
+///
+/// This rounding is for DISPLAY ONLY — the pass/fail decision and the
+/// machine-readable `measured` field use the full-precision value; we never
+/// decide a verdict from the rounded text.
+fn trim(v: f64) -> String {
+    if !v.is_finite() {
+        return crate::ir::format_value(v);
+    }
+    if v.fract() == 0.0 {
+        return crate::ir::format_value(v);
+    }
+    // Display floor: a magnitude this tiny is kernel float-noise (a tangent
+    // distance of ~7.96e-15 mm, a degenerate common-volume of ~1e-13 mm³), far
+    // below any engineering-meaningful length or volume. Render it as a clean "0"
+    // so the report reads `0mm`/`0mm³` rather than a precision dump. DISPLAY ONLY
+    // — the verdict and the machine-readable `measured` field keep full precision.
+    const DISPLAY_FLOOR: f64 = 1e-9;
+    if v.abs() < DISPLAY_FLOOR {
+        return "0".to_string();
+    }
+    // Round to 6 significant figures, then drop trailing zeros. Values that round
+    // to zero (kernel noise) print as a clean "0".
+    let rounded = round_sig(v, 6);
+    if rounded == 0.0 {
+        return "0".to_string();
+    }
+    crate::ir::format_value(rounded)
+}
+
+/// Round `v` to `sig` significant decimal figures (deterministic). Used only for
+/// human-readable measured-value display, never for a verdict.
+fn round_sig(v: f64, sig: i32) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    let d = (sig - 1) - v.abs().log10().floor() as i32;
+    let factor = 10f64.powi(d);
+    (v * factor).round() / factor
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, StubBackend};
+    use crate::pipeline::compile;
+    use crate::units::Quantity;
+
+    /// Compile `src` (asserting a clean front end) and return the IR design.
+    fn design_of(src: &str) -> Design {
+        let result = compile(src);
+        assert!(
+            result.accepted(),
+            "front end rejected the program: {:?}",
+            result.diagnostics
+        );
+        result.design.expect("a compiled program yields an IR")
+    }
+
+    // ---- A scriptable fake backend ---------------------------------------
+    //
+    // The StubBackend's measurements always error (no kernel). To exercise the
+    // PASS / FAIL / near-boundary decision logic WITHOUT OCCT, we wrap a
+    // StubBackend (so lowering and handle bookkeeping behave exactly as the real
+    // path) and override only the two measurement primitives with scripted
+    // values. The OCCT-measured discharge tests (real kernel) live in datum-occt.
+
+    struct FakeBackend {
+        inner: StubBackend,
+        distance: Option<f64>,
+        common_volume: Option<f64>,
+    }
+
+    impl FakeBackend {
+        fn with_distance(distance: f64) -> Self {
+            FakeBackend {
+                inner: StubBackend::new(),
+                distance: Some(distance),
+                common_volume: None,
+            }
+        }
+        fn with_common_volume(volume: f64) -> Self {
+            FakeBackend {
+                inner: StubBackend::new(),
+                distance: None,
+                common_volume: Some(volume),
+            }
+        }
+    }
+
+    impl GeometryBackend for FakeBackend {
+        fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(diameter, height)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            self.distance
+                .ok_or_else(|| GeometryError::new("fake backend: no scripted distance"))
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            self.common_volume
+                .ok_or_else(|| GeometryError::new("fake backend: no scripted common_volume"))
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, path)
+        }
+        fn write_stl(
+            &mut self,
+            h: Handle,
+            path: &std::path::Path,
+            d: f64,
+        ) -> GeometryResult<usize> {
+            self.inner.write_stl(h, path, d)
+        }
+    }
+
+    /// A two-gear assembly with one clearance obligation. The `pred` argument is
+    /// the obligation predicate text inserted verbatim.
+    fn two_gear_program(pred: &str) -> String {
+        format!(
+            r#"
+            struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+            fn main() {{
+                process fdm;
+                emit pair();
+            }}
+            fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {{
+                let axis: Axis = datum_z();
+                let blank = cylinder(module * teeth, 6.0mm, axis);
+                provide(blank.axis, GearMesh {{ module: module, pa: pa, teeth: teeth }});
+                return blank;
+            }}
+            fn pair(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {{
+                let g1 = gear(module, 17, pa);
+                let g2 = gear(module, 31, pa);
+                connect(mesh(g1), mesh(g2));
+                obligation({pred}, fdm);
+                return union(g1, g2);
+            }}
+            "#
+        )
+    }
+
+    // ---- the predicate normalization (in the evaluator) -------------------
+
+    #[test]
+    fn clearance_obligation_is_normalized_into_a_structured_predicate() {
+        let d = design_of(&two_gear_program("clearance(g1, g2) >= 0.2mm"));
+        let o = &d.obligations[0];
+        let p = o.predicate.as_ref().expect("a structured predicate");
+        assert_eq!(p.metric, Metric::Clearance);
+        assert_eq!(p.op, CompareOp::Ge);
+        assert!(approx_eq(p.threshold.value, 0.2, 1e-9));
+        // The two parts resolve to distinct shapes.
+        assert_ne!(p.a, p.b);
+    }
+
+    #[test]
+    fn flipped_predicate_is_canonicalized_metric_on_left() {
+        // `0.2mm <= clearance(g1, g2)` must canonicalize to `clearance >= 0.2mm`.
+        let d = design_of(&two_gear_program("0.2mm <= clearance(g1, g2)"));
+        let p = d.obligations[0]
+            .predicate
+            .as_ref()
+            .expect("structured predicate");
+        assert_eq!(p.metric, Metric::Clearance);
+        assert_eq!(p.op, CompareOp::Ge, "operator flipped to metric-on-left");
+        assert!(approx_eq(p.threshold.value, 0.2, 1e-9));
+    }
+
+    // ---- the discharge lattice (FakeBackend-driven) ----------------------
+
+    #[test]
+    fn passing_clearance_obligation_discharges_to_pass_with_measured_value() {
+        // Parts comfortably separated: scripted distance 9mm satisfies >= 0.2mm.
+        let d = design_of(&two_gear_program("clearance(g1, g2) >= 0.2mm"));
+        let mut b = FakeBackend::with_distance(9.0);
+        let report = discharge(&d, &mut b);
+        assert_eq!(report.results.len(), 1);
+        let r = &report.results[0];
+        assert_eq!(r.status, Status::Pass);
+        // The measured value is carried, within a tolerance band (determinism
+        // caveat) — NEVER asserted bit-exact.
+        let measured = r.measured.expect("a measured value");
+        assert!(approx_eq(measured, 9.0, 1e-9));
+        assert_eq!(r.threshold, Some(0.2));
+        assert!(report.is_all_pass());
+        assert!(!report.has_hard_failure());
+    }
+
+    #[test]
+    fn violated_clearance_obligation_discharges_to_hard_fail() {
+        // Scripted distance 0.05mm violates >= 0.2mm (and is outside the
+        // near-boundary band, so it is a confident FAIL).
+        let d = design_of(&two_gear_program("clearance(g1, g2) >= 0.2mm"));
+        let mut b = FakeBackend::with_distance(0.05);
+        let report = discharge(&d, &mut b);
+        let r = &report.results[0];
+        assert_eq!(r.status, Status::Fail);
+        assert!(report.has_hard_failure());
+        assert!(!report.is_all_pass());
+    }
+
+    #[test]
+    fn near_tangent_clearance_is_indeterminate_not_a_silent_pass() {
+        // The gear-pair reality: tangent blanks measure ~0 clearance. With a
+        // measured value right at the threshold (within the near-boundary band),
+        // the verdict must be INDETERMINATE — explicitly NOT a silent pass, and
+        // not a confident fail either.
+        let d = design_of(&two_gear_program("clearance(g1, g2) >= 0.2mm"));
+        // Exactly at the threshold: 0.2mm. Within NEAR_BOUNDARY_EPSILON.
+        let mut b = FakeBackend::with_distance(0.2);
+        let report = discharge(&d, &mut b);
+        let r = &report.results[0];
+        assert_eq!(
+            r.status,
+            Status::Indeterminate,
+            "a knife-edge measurement must be indeterminate, not a silent pass"
+        );
+        assert_ne!(r.status, Status::Pass);
+    }
+
+    #[test]
+    fn zero_clearance_tangent_blanks_do_not_silently_pass() {
+        // The literal gear_pair case: tangent blanks => measured clearance 0,
+        // which is well below the 0.2mm floor => a confident FAIL (never a pass).
+        let d = design_of(&two_gear_program("clearance(g1, g2) >= 0.2mm"));
+        let mut b = FakeBackend::with_distance(0.0);
+        let report = discharge(&d, &mut b);
+        assert_eq!(report.results[0].status, Status::Fail);
+        assert!(!report.is_all_pass(), "tangent blanks must not pass clean");
+    }
+
+    #[test]
+    fn interference_obligation_passes_when_common_volume_is_zero() {
+        // `interference(g1, g2) <= 0`: no interpenetration => common volume 0 =>
+        // satisfied. A zero-volume intersection is the canonical "no interference"
+        // and must be a confident PASS, never flagged near-boundary (a clamped 0
+        // does not flip under float noise).
+        let d = design_of(&two_gear_program("interference(g1, g2) <= 0.0"));
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = discharge(&d, &mut b);
+        let r = &report.results[0];
+        assert_eq!(r.metric, Some(Metric::Interference));
+        assert_eq!(r.status, Status::Pass);
+    }
+
+    #[test]
+    fn interference_obligation_fails_when_common_volume_is_positive() {
+        let d = design_of(&two_gear_program("interference(g1, g2) <= 0.0"));
+        let mut b = FakeBackend::with_common_volume(125.0);
+        let report = discharge(&d, &mut b);
+        assert_eq!(report.results[0].status, Status::Fail);
+        assert!(report.has_hard_failure());
+    }
+
+    #[test]
+    fn positive_sub_epsilon_interference_sliver_is_indeterminate_not_fail() {
+        // A 5e-5 mm³ sliver from a fuzzy boolean on two merely-TANGENT solids is
+        // kernel noise within NEAR_BOUNDARY_EPSILON of zero. Confidently FAILing
+        // `5e-5 <= 0` would flip the CLI exit code on noise that another platform
+        // reports as a clean 0 — exactly the non-reproducibility the determinism
+        // caveat warns about. The policy: a strictly-positive sub-epsilon volume on
+        // the VIOLATING side of a zero threshold is INDETERMINATE, never a hard
+        // FAIL (and still never a silent pass).
+        let pred = ObligationPredicate {
+            metric: Metric::Interference,
+            a: crate::ir::ShapeId(0),
+            b: crate::ir::ShapeId(1),
+            op: CompareOp::Le,
+            threshold: Quantity::mm(0.0),
+            span: Span::new(0, 0),
+        };
+        for sliver in [1e-10, 1e-6, 5e-5] {
+            assert_eq!(
+                evaluate_predicate(sliver, &pred),
+                Status::Indeterminate,
+                "a positive sub-epsilon sliver ({sliver}) vs `<= 0` must be \
+                 Indeterminate, not a confident FAIL"
+            );
+        }
+        // A clamped-to-exactly-zero common volume still confidently PASSES `<= 0`
+        // (the canonical "no interference" result — does not flip under noise).
+        assert_eq!(evaluate_predicate(0.0, &pred), Status::Pass);
+        // A clearly-positive volume well outside the band is still a confident FAIL.
+        assert_eq!(evaluate_predicate(125.0, &pred), Status::Fail);
+    }
+
+    #[test]
+    fn unsupported_predicate_is_indeterminate_never_pass() {
+        // `center_distance(...)` is a valid builtin but NOT a measurable detail
+        // metric (it is a static derivation, out of the M2 measurement scope): the
+        // predicate has no structured discharge form, so it normalizes to None and
+        // must discharge to INDETERMINATE — never a silent pass.
+        let d = design_of(&two_gear_program("center_distance(g1, g2) >= 0.2mm"));
+        assert!(
+            d.obligations[0].predicate.is_none(),
+            "an unsupported predicate must not be structured"
+        );
+        let mut b = FakeBackend::with_distance(9.0);
+        let report = discharge(&d, &mut b);
+        let r = &report.results[0];
+        assert_eq!(r.status, Status::Indeterminate);
+        assert_ne!(r.status, Status::Pass);
+        assert!(r.measured.is_none(), "no measurement for an unsupported predicate");
+    }
+
+    #[test]
+    fn stub_backend_makes_every_measurable_obligation_indeterminate() {
+        // With the dependency-free stub (no kernel), the measurement is a backend
+        // error => the obligation is Indeterminate (a soft fail), NEVER a silent
+        // pass. This is the no-OCCT path datum-core must support.
+        let d = design_of(&two_gear_program("clearance(g1, g2) >= 0.2mm"));
+        let mut b = StubBackend::new();
+        let report = discharge(&d, &mut b);
+        let r = &report.results[0];
+        assert_eq!(r.status, Status::Indeterminate);
+        assert!(r.measured.is_none());
+        assert!(!report.has_hard_failure(), "indeterminate is a soft, not hard, fail");
+        assert!(!report.is_all_pass());
+    }
+
+    #[test]
+    fn discharge_is_deterministic_in_iteration_order() {
+        // Two obligations: the report lists them in source order, every run.
+        let src = r#"
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() {
+                process fdm;
+                emit pair();
+            }
+            fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(module * teeth, 6.0mm, axis);
+                provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+                return blank;
+            }
+            fn pair(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
+                let g1 = gear(module, 17, pa);
+                let g2 = gear(module, 31, pa);
+                connect(mesh(g1), mesh(g2));
+                obligation(clearance(g1, g2) >= 0.2mm, fdm);
+                obligation(interference(g1, g2) <= 0.0, fdm);
+                return union(g1, g2);
+            }
+        "#;
+        let d = design_of(src);
+        let mut b = FakeBackend::with_distance(9.0);
+        let r1 = discharge(&d, &mut b);
+        let mut b2 = FakeBackend::with_distance(9.0);
+        let r2 = discharge(&d, &mut b2);
+        // The first obligation is the clearance, the second the interference, in
+        // both runs (source order, reproducible).
+        assert_eq!(r1.results.len(), 2);
+        assert_eq!(r1.results[0].metric, Some(Metric::Clearance));
+        assert_eq!(r1.results[1].metric, Some(Metric::Interference));
+        assert_eq!(r1, r2, "discharge must be reproducible");
+    }
+
+    #[test]
+    fn near_boundary_band_is_a_band_not_exact_equality() {
+        // A value just inside the band is indeterminate; a value just outside is
+        // a confident verdict. We must never use exact float `==` at the boundary.
+        let pred = ObligationPredicate {
+            metric: Metric::Clearance,
+            a: crate::ir::ShapeId(0),
+            b: crate::ir::ShapeId(1),
+            op: CompareOp::Ge,
+            threshold: Quantity::mm(0.2),
+            span: Span::new(0, 0),
+        };
+        // Just inside the band (0.2 + half-epsilon): indeterminate.
+        assert_eq!(
+            evaluate_predicate(0.2 + NEAR_BOUNDARY_EPSILON / 2.0, &pred),
+            Status::Indeterminate
+        );
+        // Comfortably above: pass.
+        assert_eq!(evaluate_predicate(0.2 + 1.0, &pred), Status::Pass);
+        // Comfortably below: fail.
+        assert_eq!(evaluate_predicate(0.2 - 1.0, &pred), Status::Fail);
+    }
+}

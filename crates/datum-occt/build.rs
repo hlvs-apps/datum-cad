@@ -1,0 +1,112 @@
+//! Build script for `datum-occt`.
+//!
+//! Compiles the C++ shim (`src/shim.cpp`) together with the cxx bridge
+//! (`src/lib.rs`) and links against an installed OpenCascade.
+//!
+//! OCCT location resolution order:
+//!   1. `$DATUM_OCCT_PREFIX`            (explicit override)
+//!   2. `$OPENCASCADE_ROOT`             (common convention)
+//!   3. `brew --prefix opencascade`     (Homebrew, if available)
+//!   4. `/usr/local/opt/opencascade`    (Homebrew Intel default)
+//!
+//! The prefix must contain `include/opencascade` and `lib`.
+
+use std::env;
+use std::process::Command;
+
+/// OCCT 7.8+ "DE" (Data Exchange) modularization renamed the STEP/STL toolkits:
+/// `TKSTEP`/`TKSTL` became `TKDESTEP`/`TKDESTL`. These names target OCCT 7.9.x.
+const TK_LIBS: &[&str] = &[
+    "TKernel",
+    "TKMath",
+    "TKG2d",
+    "TKG3d",
+    "TKGeomBase",
+    "TKGeomAlgo",
+    "TKBRep",
+    "TKTopAlgo",
+    "TKPrim",
+    "TKBO",
+    "TKBool",
+    "TKShHealing",
+    "TKMesh",
+    "TKXSBase",
+    "TKDE",
+    "TKDESTEP",
+    "TKDESTL",
+];
+
+/// Toolkits to link ONLY IF the OCCT packaging actually ships them as distinct
+/// dylibs. On OCCT 7.9.3 (the reference build) `BRepGProp`/`GProp` — used by
+/// `common_volume` (volume properties) — resolve through already-linked toolkits
+/// (e.g. TKBRep/TKMath) and there is NO separate `libTKGProp`, so requesting it
+/// unconditionally fails the link. Other OCCT packagings DO split GProp into its
+/// own toolkit. We link it iff it is present, so the dependency is satisfied on
+/// both kinds of packaging without breaking the reference environment.
+const OPTIONAL_TK_LIBS: &[&str] = &["TKGProp"];
+
+fn occt_prefix() -> String {
+    if let Ok(p) = env::var("DATUM_OCCT_PREFIX") {
+        return p;
+    }
+    if let Ok(p) = env::var("OPENCASCADE_ROOT") {
+        return p;
+    }
+    if let Ok(out) = Command::new("brew").args(["--prefix", "opencascade"]).output() {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return p;
+            }
+        }
+    }
+    "/usr/local/opt/opencascade".to_string()
+}
+
+/// Whether the OCCT lib directory ships a dylib/archive for toolkit `tk` (e.g.
+/// `libTKGProp.dylib`/`.so`/`.a`). Used to link an optional toolkit only when it
+/// actually exists, so a packaging that folds its symbols into another toolkit
+/// (no separate file) does not trip a "library not found" link error.
+fn toolkit_present(libdir: &str, tk: &str) -> bool {
+    ["dylib", "so", "a"].iter().any(|ext| {
+        std::path::Path::new(libdir)
+            .join(format!("lib{tk}.{ext}"))
+            .exists()
+    })
+}
+
+fn main() {
+    let prefix = occt_prefix();
+    let include = format!("{prefix}/include/opencascade");
+    let libdir = format!("{prefix}/lib");
+    let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+
+    cxx_build::bridge("src/lib.rs")
+        .file("src/shim.cpp")
+        .std("c++17")
+        .include(&include)
+        .include(&manifest) // so `include!("src/shim.h")` resolves
+        .warnings(false)
+        .compile("datum_occt_shim");
+
+    println!("cargo:rustc-link-search=native={libdir}");
+    for tk in TK_LIBS {
+        println!("cargo:rustc-link-lib=dylib={tk}");
+    }
+    // Link optional toolkits only when the packaging ships them (see the
+    // OPTIONAL_TK_LIBS doc): requesting a non-existent dylib is a hard link error,
+    // so we probe the libdir first.
+    for tk in OPTIONAL_TK_LIBS {
+        if toolkit_present(&libdir, tk) {
+            println!("cargo:rustc-link-lib=dylib={tk}");
+        }
+    }
+    // So the binary finds the OCCT dylibs at runtime without DYLD_LIBRARY_PATH.
+    println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
+
+    println!("cargo:rerun-if-changed=src/shim.cpp");
+    println!("cargo:rerun-if-changed=src/shim.h");
+    println!("cargo:rerun-if-changed=src/lib.rs");
+    println!("cargo:rerun-if-env-changed=DATUM_OCCT_PREFIX");
+    println!("cargo:rerun-if-env-changed=OPENCASCADE_ROOT");
+}

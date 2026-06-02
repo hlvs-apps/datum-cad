@@ -1,0 +1,31 @@
+// cap_screw.datum — a norm-referenced, PURCHASED standard part (Milestone 3).
+//
+// An ISO 4762 hexagon socket head cap screw, referenced by its norm designation
+// `M8x20` — NOT modeled as a fabricable thread. A buyable norm part needs no
+// fabrication instructions; it carries only:
+//   - MOUNTING interfaces: what it PROVIDES (a clamp) and what it REQUIRES of the
+//     mating made part (a clearance hole at the nominal diameter), and
+//   - a SIMPLIFIED ENVELOPE (head cylinder + shank cylinder) for later collision
+//     and tool-accessibility checks.
+// Its process is PURCHASED (N/A for fabrication) — that is what distinguishes a
+// bought part from a made one.
+//
+// Surface note: `cap_screw(M8, 20)` reads `M8` as the metric size designation and
+// `20` as the length, assembled into the designation `M8x20` and looked up in the
+// cited ISO 4762 table. The full `.datum` standard-part catalog is deferred to
+// post-v2 (the current language has no strings/loops/arrays); these minimal
+// builders make norm parts usable now.
+//
+// v2: `fn main` emits the purchased part (a StandardPart auto-casts to a Part
+// deliverable, recorded with the `purchased` process — no fabrication default).
+
+fn main() {
+    emit purchased_bolt();
+}
+
+fn purchased_bolt() -> StandardPart {
+    // Look up M8x20 in the ISO 4762 / ISO 261 tables. This part REQUIRES an H12
+    // clearance hole at d8 of whatever made part it clamps; that requirement is
+    // exposed on the part for a later assembly check to satisfy.
+    return cap_screw(M8, 20);
+}

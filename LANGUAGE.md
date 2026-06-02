@@ -1,0 +1,124 @@
+# datum language — v2 surface specification
+
+v2 replaces v1's top-level `param`/`target` header with a `main` entry point, function
+arguments, Go-style modules, `pub` visibility, and a per-part `process` field. **v2 lowers
+to the SAME IR as v1** — the geometry kernel, obligation discharge, norm parts, assembly
+solver, and optimizer (M1–M5) are unchanged. v2 is a front-end + entrypoint + module-loader
++ process change only.
+
+## Modules
+
+- A **module is a directory** of `.datum` files. All files in the same directory share one
+  scope — sibling files see each other's top-level items with no import (Go package model).
+- `import "relative/path"` pulls in another module (directory). Imported **`pub`** names are
+  used qualified with `::` — `drivetrain::gearbox(...)`.
+- The **entry module** is the one containing `fn main`. The CLI accepts either a single
+  `.datum` file or a directory (module).
+
+## Visibility
+
+- `pub fn` / `pub struct` are exported (visible to importing modules). Default is **private**
+  (visible only within the module). No Go-style capitalization rules.
+
+## Entry point
+
+```rust
+fn main() {
+    process fdm;                              // sets the DEFAULT process for every part
+    emit bushing(outer_d: 20.0mm);            // each `emit` is a build deliverable
+}
+```
+
+- `fn main()` is the entry point (replaces v1's "last zero-arg fn" rule).
+- `process <ident>;` at the top of `main` sets the **default** process for the whole build.
+- `emit <expr>;` declares a deliverable (a `Solid` or `Part`); `main` may emit several.
+
+## Functions
+
+```rust
+pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0mm) -> Solid {
+    require(teeth >= 8);
+    return bore_hole(cylinder(module * teeth, 6.0mm, datum_z()), bore, datum_z());
+}
+```
+
+- `pub? fn name(arg: Type [= default], ...) -> RetType { ... }`.
+- **Arguments may have default values** (replacing v1 `param` defaults); omitted at the call site.
+- **Calls accept positional and/or named arguments**: `gear(module: 2.0mm, teeth: 17)` or
+  `gear(2.0mm, 17)`. Named args may be reordered; defaults fill omitted args.
+- Return types (implemented): `Solid`, `Part`, `StandardPart`, or a scalar (`Length`, `Count`,
+  `Angle`, `Real`, ...). A `Solid` **auto-casts to `Part`** when a `Part` is expected (e.g.
+  `-> Part { return some_solid; }`). The grammar parses only `type := ident`, so a return type is
+  always a single named type.
+- **PLANNED / not yet implemented** (a future milestone): a tuple return `(Solid, Solid)`, a
+  `Map<K, V>` of solids/parts, and a function returning a *list* of parts. The grammar does not yet
+  parse tuple or generic (`Map<…>`) types, so these forms are not available today.
+
+## Parts and the per-part process
+
+- `Solid` is one atomic b-rep. `Part` is a single `Solid` or a hierarchy of sub-parts joined by
+  connectors (the M4 model).
+- Every `Part` has a **`process` field**, `null` by default → resolves to `main`'s default.
+- Override per part by assigning the field: `part.process = cnc_mill;`. Because a part may
+  contain sub-parts with different processes (and, in a PLANNED extension, a function may return
+  several parts), the process lives on each `Part` value, not on the function.
+- Built-in process idents: `fdm`, `sla`, `cnc_mill`, `turning`, `casting` (their parameters —
+  min wall, draft, tool radius — live in the Rust process table, replacing v1's `target ... {}`).
+
+## Preserved from v1 (unchanged semantics, lower to the same IR)
+
+- Builders: `cylinder`, `bore_hole`, `union`, `box`, `datum_z`, accessors `mesh` /
+  `center_distance` / `clearance`.
+- Contracts/interfaces: `require(...)`, `ensure(...)`, `obligation(pred, process)`,
+  `provide(face, Signature{...})`, `connect(a, b)`, and the M4 connectors (`bolt(...)`, etc.).
+- `struct` interface-signature declarations; unit-suffix literals (`2.0mm`, `20deg`); dimensioned
+  types `Length`/`Angle`/`Count`/`Real`; fit classes (`H7`), norm builders (`cap_screw`,
+  `hex_nut`, `ball_bearing`), `assemble(...)`.
+
+## Removed from v1
+
+- Top-level `param NAME: T = v;` declarations → **function arguments with defaults**.
+- Top-level `target NAME = PROCESS { ... };` declarations → **built-in process idents** + the
+  `process` default in `main` + the per-part `process` field.
+
+## Worked example — `examples/gear_pair/` (a module)
+
+`examples/gear_pair/main.datum`:
+```rust
+fn main() {
+    process fdm;
+    emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+}
+```
+
+`examples/gear_pair/gears.datum` (same module — visible to `main.datum` with no import):
+```rust
+struct Bore     { d: Length, fit: FitClass }
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+    let g1 = gear(module, z1, pa, 8.0mm);
+    let g2 = gear(module, z2, pa, 8.0mm);
+    connect(mesh(g1), mesh(g2));
+    ensure(center_distance(g1, g2) == module * (z1 + z2) / 2);
+    obligation(clearance(g1, g2) >= 0.2mm, fdm);
+    return union(g1, g2);
+}
+
+fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> Solid {
+    require(teeth >= 8);
+    let pitch_d: Length = module * teeth;
+    require(bore < pitch_d - 4.0 * module);
+    let axis: Axis = datum_z();
+    let body = bore_hole(cylinder(pitch_d, 6.0mm, axis), bore, axis);
+    provide(body.inner, Bore { d: bore, fit: H7 });
+    provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });
+    return body;
+}
+```
+
+## CLI under v2
+
+`datum build <FILE-or-DIR> -o out.stl`, `datum check`, `datum verify`, `datum assembly`,
+`datum optimize` all take a `.datum` file or a module directory; the deliverable is whatever
+`main` emits (a single emit is the default deliverable; multiple emits are named by index/fn).

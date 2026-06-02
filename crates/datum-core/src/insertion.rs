@@ -1,0 +1,1449 @@
+//! Milestone 4 — COLLISION-FREE INSERTION ORDER against the solved positions.
+//!
+//! An assembly you cannot put together IN SOME ORDER is an assembly you cannot
+//! build. After the connector-derived [`crate::assembly::solve`] has placed every
+//! sub-part, this module asks: does an ORDER exist in which the parts can be added
+//! ONE BY ONE, each MOVED into its seated position along its INSERTION AXIS without
+//! colliding with the parts already placed?
+//!
+//! ## The model is a deliberate engineering APPROXIMATION
+//!
+//! Full assembly-sequence motion planning (an arbitrary curved approach, parts that
+//! flex, sub-assemblies built off-line) is out of scope. We approximate it with a
+//! GREEDY, straight-line insertion check:
+//!
+//!  - the GROUND (member `0`) is placed first (it defines the frame);
+//!  - each remaining part inserts along a single straight INSERTION AXIS — the
+//!    shared assembly axis `+Z`, the axis the bolted/face-mate stack and the coaxial
+//!    seats are all built on (the current surface produces only `+Z`-stacked,
+//!    pure-translation placements, so `+Z` is the natural insertion direction);
+//!  - a part's insertion is sampled at a set of positions from a RETRACTED start
+//!    (well OUTSIDE the assembly, high up `+Z`) DOWN to its SEATED position. At
+//!    EVERY sample we measure the part's
+//!    [`crate::geom::GeometryBackend::common_volume`] against EVERY already-placed
+//!    part in its seated position. If every sample is clear, the part can be
+//!    inserted given that placed set. The sample COUNT is at least
+//!    [`INSERTION_SAMPLES`], but is increased so the inter-sample STEP never exceeds
+//!    [`MAX_SAMPLE_STEP_MM`] — point-sampling a straight axis is only sound for a
+//!    PRISMATIC part (constant XY cross-section over its height, where a footprint
+//!    overlap implies an overlap over the whole Z range and some sample must land in
+//!    it); for a NON-PRISMATIC approach (a stepped/ribbed envelope whose cross-section
+//!    varies with Z) a collision can hide strictly BETWEEN two coarse samples, so we
+//!    bound the step to shrink that blind spot. A finer sweep only ever catches MORE
+//!    interference (the safe direction); it never invents one;
+//!  - GREEDILY: repeatedly scan the not-yet-placed parts IN MEMBER ORDER, place the
+//!    first whose insertion is clear, and repeat. If at some step NO remaining part
+//!    has a clear insertion path, the assembly has NO insertion order found and we
+//!    name the BLOCKED parts.
+//!
+//! The retracted part is just its SEATED geometry translated `+Z` by the sample
+//! offset, so we reuse the SAME placed handles [`crate::assembly_collision`] and
+//! [`crate::accessibility`] measure — no new lowering, no new FFI. A part directly
+//! mated to an already-placed part by a COAXIAL connector (a shaft seating INTO a
+//! bore) legitimately overlaps it AT THE SEAT (the seated sample, `offset == 0`) —
+//! that is the intended shaft-in-bore overlap, not a collision — so a coaxial seat is
+//! excused ONLY at the seated sample. At every RETRACTED sample (`offset > 0`) even a
+//! coaxial mate must be CLEAR: a part too WIDE to pass the bore mouth fouls its mate
+//! on the way in and is correctly BLOCKED. (The collision check, which only looks at
+//! the seated positions, excuses the whole pair; here we must still sweep the
+//! approach, so the exclusion is narrowed to the seat sample alone.)
+//!
+//! ## The Pass / Fail / Indeterminate discipline (no false "assemblable")
+//!
+//! Like the M2 discharge engine, the assembly-collision check, and the
+//! accessibility check, the overlap at each sample is decided on the [`Status`]
+//! lattice against the [`crate::assembly_collision::PRESS_FIT_ALLOWANCE`] (with the
+//! [`crate::discharge::NEAR_BOUNDARY_EPSILON`] band). A part's insertion is:
+//!
+//!  - CLEAR — every sample against every placed part is a confident `Pass` (no
+//!    meaningful overlap), so the part can be inserted;
+//!  - BLOCKED — some sample confidently `Fail`s (a real collision with a placed
+//!    part), so the part cannot be inserted now;
+//!  - INDETERMINATE — no confident block, but some sample could not be confidently
+//!    measured (a near-boundary value, or a BACKEND ERROR — the dependency-free
+//!    [`crate::geom::StubBackend`] has no kernel). We do NOT treat an unmeasured
+//!    sample as clear: an insertion is only CLEAR when every sample is a confident
+//!    Pass. So with no OCCT the whole result is `Indeterminate`, NEVER a silent
+//!    "assemblable" — `datum-core` proves the logic with no kernel, and the
+//!    real-kernel order tests live in `datum-occt`.
+//!
+//! The conservative direction is the SAFE one: we never claim an order exists
+//! without confidently clearing every step.
+//!
+//! ## Determinism
+//!
+//! The ground is placed first; at each step the not-yet-placed parts are scanned in
+//! ascending member order and the FIRST clear one is placed; samples run from the
+//! retracted start to the seat in a fixed count. Everything is a `Vec`, never a
+//! `HashMap`. Finiteness is validated before any coordinate reaches the kernel (a
+//! NaN/Inf can FAULT OCCT).
+
+use crate::assembly::{AssemblyGraph, SolveResult, Transform};
+use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
+use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
+use crate::geom::{lower_with_placements, placement_of, GeometryBackend, Handle, Placements};
+use crate::ir::{ConnectorKind, Design, ShapeId};
+
+/// The MINIMUM number of positions along the insertion axis each part's envelope is
+/// sampled at, from the RETRACTED start (sample `0`) down to the SEATED position (the
+/// last sample). Eight samples (the spec's suggested `N`) balance catching an
+/// interference along the approach against the cost of a kernel boolean per sample
+/// per already-placed part. The ACTUAL count ([`sample_count`]) is at least this, and
+/// is raised when the travel is long enough that the inter-sample step would exceed
+/// [`MAX_SAMPLE_STEP_MM`]. A larger count only ever catches MORE interference (the
+/// safe direction); it never invents one.
+pub const INSERTION_SAMPLES: usize = 8;
+
+/// The maximum inter-sample STEP (mm) along the insertion axis: [`sample_count`]
+/// raises the sample count until the spacing between consecutive samples is at most
+/// this, bounding the blind spot in which a NON-PRISMATIC part's collision could hide
+/// between two samples. Conservative — a smaller step only catches more interference.
+pub const MAX_SAMPLE_STEP_MM: f64 = 2.0;
+
+/// A hard CEILING on the number of insertion samples, so a pathological assembly
+/// extent (a part placed millions of mm out) cannot blow up the kernel-boolean count.
+/// Far above any realistic mechanical assembly's needed resolution.
+const MAX_SAMPLES: usize = 4096;
+
+/// The number of insertion samples for a sweep of `travel` mm: at least
+/// [`INSERTION_SAMPLES`], raised so the inter-sample step is `<= `[`MAX_SAMPLE_STEP_MM`],
+/// and capped at [`MAX_SAMPLES`]. Deterministic in `travel`.
+fn sample_count(travel: f64) -> usize {
+    if !(travel.is_finite() && travel > 0.0) {
+        return INSERTION_SAMPLES;
+    }
+    // Samples needed to bound the step: `travel / (count - 1) <= step` => at least
+    // `travel / step + 1` points. `ceil` so the step never exceeds the bound.
+    let needed = (travel / MAX_SAMPLE_STEP_MM).ceil() as usize + 1;
+    needed.clamp(INSERTION_SAMPLES, MAX_SAMPLES)
+}
+
+/// The extra RETRACTION margin (mm) added beyond the assembly's own axial extent
+/// when choosing the retracted start, so a part begins its insertion FULLY CLEAR of
+/// every already-placed part before sliding down to its seat. Conservative: a larger
+/// retraction only lengthens the swept approach, never shortens it.
+pub const RETRACTION_MARGIN_MM: f64 = 25.0;
+
+/// The fixed parameters of the straight-line insertion SWEEP, shared by every
+/// candidate in one search: the retracted-start `+Z` offset (mm) and the bounded
+/// sample COUNT. Computed once in [`solve_order`] so the sweep — and thus the found
+/// order — stays deterministic.
+#[derive(Clone, Copy, Debug)]
+struct Sweep {
+    /// The retracted-start offset (mm): the part begins its insertion this far up
+    /// `+Z`, fully clear of every placed part, and descends to the seat (offset `0`).
+    retraction: f64,
+    /// The number of samples along the sweep (at least [`INSERTION_SAMPLES`], raised
+    /// so the inter-sample step is bounded by [`MAX_SAMPLE_STEP_MM`]).
+    samples: usize,
+}
+
+/// The outcome of the greedy insertion-order search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OrderOutcome {
+    /// A full collision-free insertion order was found (every part placed).
+    #[default]
+    Ordered,
+    /// No insertion order was found: at some step every remaining part was
+    /// confidently BLOCKED by an already-placed part. The [`InsertionOrder::blocked`]
+    /// list names them.
+    Blocked,
+    /// The order could not be confidently decided: at some step no remaining part
+    /// was confidently clear, and at least one could not be confidently measured (a
+    /// near-boundary value, or no kernel — the stub). A SOFT fail, NEVER a silent
+    /// "assemblable". The [`InsertionOrder::blocked`] list names the parts that
+    /// remained un-placed.
+    Indeterminate,
+}
+
+impl OrderOutcome {
+    /// A short, stable label for reports.
+    pub fn label(self) -> &'static str {
+        match self {
+            OrderOutcome::Ordered => "ORDERED",
+            OrderOutcome::Blocked => "NO-ORDER",
+            OrderOutcome::Indeterminate => "INDETERMINATE",
+        }
+    }
+}
+
+/// The result of the insertion-order search: the outcome, the order found so far
+/// (the parts placed, in placement order), and the parts that could not be placed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InsertionOrder {
+    /// The greedy outcome.
+    pub outcome: OrderOutcome,
+    /// The members placed, in the order they were placed (member indices). For an
+    /// [`OrderOutcome::Ordered`] result this is EVERY member; otherwise it is the
+    /// prefix that could be placed before the search stalled.
+    pub order: Vec<usize>,
+    /// The members that could NOT be placed (empty for [`OrderOutcome::Ordered`]).
+    /// For a [`OrderOutcome::Blocked`] result these are confidently blocked; for an
+    /// [`OrderOutcome::Indeterminate`] result their insertion could not be measured.
+    pub blocked: Vec<usize>,
+    /// A human-readable detail line.
+    pub detail: String,
+}
+
+impl InsertionOrder {
+    /// Whether a full collision-free insertion order was found.
+    pub fn is_ordered(&self) -> bool {
+        self.outcome == OrderOutcome::Ordered
+    }
+
+    /// Whether the search confidently found NO insertion order (some part is
+    /// genuinely blocked in every order the greedy search reached). The CLI exits
+    /// nonzero iff this holds (an indeterminate result is a soft fail, like a
+    /// collision / an obstruction).
+    pub fn has_no_order(&self) -> bool {
+        self.outcome == OrderOutcome::Blocked
+    }
+
+    /// Whether the order could not be confidently decided (a soft fail).
+    pub fn is_indeterminate(&self) -> bool {
+        self.outcome == OrderOutcome::Indeterminate
+    }
+}
+
+/// SEARCH for a collision-free insertion ORDER over the SOLVED assembly.
+///
+/// Greedy: the ground (member `0`) is placed first; then, repeatedly, the
+/// not-yet-placed members are scanned in ascending member order and the FIRST one
+/// whose straight-line `+Z` insertion is CLEAR of every already-placed member (every
+/// sample's [`GeometryBackend::common_volume`] confidently below the press-fit
+/// allowance) is placed. The search stops when every member is placed (an order is
+/// found) or no remaining member can be confidently inserted (no order — naming the
+/// blocked parts, or indeterminate if a measurement was missing).
+///
+/// Lowers the design ONCE with [`lower_with_placements`] (the SOLVED transforms),
+/// reusing the same placed handles the assembly-collision / accessibility checks
+/// measure. Generic over any [`GeometryBackend`]; with the dependency-free
+/// [`crate::geom::StubBackend`] every overlap measurement is a backend error, so no
+/// part can be confidently cleared once another is placed => the result is
+/// `Indeterminate` (never a silent "assemblable"). Deterministic.
+pub fn solve_order(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+) -> InsertionOrder {
+    let n = graph.parts.len();
+    if n == 0 {
+        return InsertionOrder {
+            outcome: OrderOutcome::Ordered,
+            order: Vec::new(),
+            blocked: Vec::new(),
+            detail: "no assembly members to order".to_string(),
+        };
+    }
+
+    // Build the assembly once, capturing each member's placed (SEATED) handle — the
+    // same lowering the collision / accessibility checks use, so geometry and
+    // positions agree by construction.
+    let placements = match lower_with_placements(design, backend) {
+        Ok((_root, placements)) => placements,
+        Err(diags) => {
+            let detail = diags
+                .first()
+                .map(|d| format!("geometry could not be built: {}", d.message))
+                .unwrap_or_else(|| "geometry could not be built".to_string());
+            // No geometry => no sample can be measured => cannot confirm an order.
+            return InsertionOrder {
+                outcome: OrderOutcome::Indeterminate,
+                order: Vec::new(),
+                blocked: (0..n).collect(),
+                detail,
+            };
+        }
+    };
+
+    // SOUNDNESS GUARD: the single straight `+Z` insertion axis is only valid for
+    // PURE-TRANSLATION placements. The connector solver only ever emits those today,
+    // but if a future solver placed a member with a rotation (or any non-finite
+    // transform), a part needing a rotated/lateral approach could not be cleared by a
+    // `+Z` drop and we must NOT silently report it `Ordered`. Degrade the whole search
+    // to `Indeterminate` (a soft fail) rather than trust the `+Z`-only model.
+    for m in 0..n {
+        if let Some(tf) = solved.placement(m) {
+            if !(tf.is_finite() && tf.rotation_is_identity()) {
+                return InsertionOrder {
+                    outcome: OrderOutcome::Indeterminate,
+                    order: Vec::new(),
+                    blocked: (0..n).collect(),
+                    detail: format!(
+                        "insertion order is indeterminate: part #{m} has a non-pure-translation \
+                         solved placement (a rotation or a non-finite transform), so a single \
+                         straight +Z insertion axis is not sound; not silently reported as \
+                         assemblable"
+                    ),
+                };
+            }
+        }
+    }
+
+    // The retracted start offset (mm) along +Z: the whole assembly's axial extent
+    // plus a margin, so a part begins fully clear of every placed part. Finite by
+    // construction (a sum of finite IR heights + a finite margin).
+    let retraction = retraction_offset(design, graph, solved);
+
+    // The sample count for this sweep: at least INSERTION_SAMPLES, raised so the
+    // inter-sample step is bounded (closing the non-prismatic between-samples blind
+    // spot). Fixed for the whole search, so the order stays deterministic.
+    let sweep = Sweep {
+        retraction,
+        samples: sample_count(retraction),
+    };
+
+    let mut placed = vec![false; n];
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+
+    // The ground is placed first; it defines the frame and needs no insertion.
+    placed[0] = true;
+    order.push(0);
+
+    // Greedy: each pass places at most one part (the first member-order part with a
+    // clear insertion). At most `n` passes (one part per pass), so the loop always
+    // terminates — no motion search, no backtracking.
+    loop {
+        let remaining: Vec<usize> = (0..n).filter(|&m| !placed[m]).collect();
+        if remaining.is_empty() {
+            // Every part placed: a full collision-free order exists.
+            let detail = order_detail(&order_excluding_ground(&order));
+            return InsertionOrder {
+                outcome: OrderOutcome::Ordered,
+                order,
+                blocked: Vec::new(),
+                detail,
+            };
+        }
+
+        // Evaluate every remaining part's insertion against the placed set, tracking:
+        //  - the first CLEAR candidate WITH a placed graph neighbour (the
+        //    connector-consistent choice), and the first CLEAR candidate overall (a
+        //    fallback so an isolated/disconnected part is never stranded);
+        //  - whether any remaining part was merely INDETERMINATE (so a stall is
+        //    reported as indeterminate, never a false "no order").
+        //
+        // CONNECTOR-CONSISTENT ORDER: when several parts are insertable we place one
+        // that already mates onto a placed part, so the found order never lists a part
+        // ahead of the part it mates onto (matching the BFS-from-ground discipline the
+        // solver and `instructions()` use, making the order buildable as instructions).
+        // The BLOCKED / INDETERMINATE classification is still made over the WHOLE
+        // remaining set, so restricting the *order* never turns a genuine block into a
+        // false pass or a false no-order.
+        let mut any_indeterminate = false;
+        let mut first_clear: Option<usize> = None;
+        let mut first_clear_on_frontier: Option<usize> = None;
+        for &candidate in &remaining {
+            match insertion_status(design, graph, &placements, backend, candidate, &placed, sweep) {
+                Status::Pass => {
+                    if first_clear.is_none() {
+                        first_clear = Some(candidate);
+                    }
+                    if first_clear_on_frontier.is_none()
+                        && has_placed_neighbor_or_isolated(graph, candidate, &placed)
+                    {
+                        first_clear_on_frontier = Some(candidate);
+                    }
+                }
+                Status::Indeterminate => any_indeterminate = true,
+                Status::Fail => { /* blocked by a placed part */ }
+            }
+        }
+
+        // Prefer a connector-consistent placement; fall back to any clear part so a
+        // disconnected member is never stranded by the ordering preference.
+        if let Some(candidate) = first_clear_on_frontier.or(first_clear) {
+            placed[candidate] = true;
+            order.push(candidate);
+            continue;
+        }
+
+        // No remaining part could be confidently inserted. If any was merely
+        // indeterminate, the result is INDETERMINATE (a soft fail, never a silent
+        // "assemblable"); otherwise every remaining part is confidently BLOCKED.
+        let outcome = if any_indeterminate {
+            OrderOutcome::Indeterminate
+        } else {
+            OrderOutcome::Blocked
+        };
+        let detail = match outcome {
+            OrderOutcome::Blocked => format!(
+                "no insertion order: parts {} are blocked in every order found \
+                 (each collides with an already-placed part along its insertion axis)",
+                member_list(&remaining)
+            ),
+            OrderOutcome::Indeterminate => format!(
+                "insertion order is indeterminate: parts {} could not be confidently inserted \
+                 (some sample overlap could not be measured — e.g. no kernel); \
+                 not silently reported as assemblable",
+                member_list(&remaining)
+            ),
+            OrderOutcome::Ordered => String::new(),
+        };
+        return InsertionOrder {
+            outcome,
+            order,
+            blocked: remaining,
+            detail,
+        };
+    }
+}
+
+/// Decide whether `candidate` can be inserted (along `+Z`, from the retracted start
+/// down to its seat) given the already-`placed` members — on the [`Status`] lattice:
+///
+///  - `Pass`          — every sample against every placed part is confidently clear;
+///  - `Fail`          — some sample confidently collides with a placed part (BLOCKED);
+///  - `Indeterminate` — no confident collision, but some sample could not be measured.
+///
+/// A part directly COAXIALLY mated to an already-placed part overlaps it at the SEAT
+/// by design (shaft-in-bore); that overlap is excused ONLY at the seated sample. At
+/// every retracted sample the coaxial mate is still tested, so a part too wide to
+/// pass the bore mouth is caught. The candidate's own seated handle is translated
+/// `+Z` by each sample offset; a non-finite offset is rejected before the kernel.
+fn insertion_status(
+    design: &Design,
+    graph: &AssemblyGraph,
+    placements: &Placements,
+    backend: &mut impl GeometryBackend,
+    candidate: usize,
+    placed: &[bool],
+    sweep: Sweep,
+) -> Status {
+    // The candidate's seated geometry handle. If it did not lower to a measurable
+    // handle, we cannot prove its insertion clear => indeterminate (never a pass).
+    let Some(cand_shape) = graph.parts.get(candidate).map(|p| p.shape) else {
+        return Status::Indeterminate;
+    };
+    let Some(cand_handle) = placement_of(placements, cand_shape) else {
+        return Status::Indeterminate;
+    };
+
+    // The already-placed parts to test against, in ascending member order, each
+    // flagged whether it is a COAXIAL SEAT mate of the candidate. For a coaxial mate
+    // the solids overlap AT THE SEAT by design (shaft-in-bore), so that overlap is not
+    // a collision — but ONLY at the seated sample. We still sweep the RETRACTED
+    // approach against it, so a part too WIDE to pass the bore mouth (its envelope
+    // fouls the mate before it reaches the seat) is correctly caught instead of being
+    // waved through by a blanket exclusion (Review 2 HIGH). A placed part that did NOT
+    // lower to a measurable handle cannot be RULED OUT as a blocker, so it taints the
+    // candidate as indeterminate (never a silent pass).
+    let mut targets: Vec<(usize, Handle, bool)> = Vec::new();
+    let mut saw_indeterminate = false;
+    for (other, &is_placed) in placed.iter().enumerate() {
+        if !is_placed || other == candidate {
+            continue;
+        }
+        let is_seat = coaxially_mated(design, graph, candidate, other);
+        let other_shape = graph.parts[other].shape;
+        match placement_of(placements, other_shape) {
+            Some(h) => targets.push((other, h, is_seat)),
+            // Cannot resolve this placed part's geometry: we cannot prove the
+            // candidate clear of it, so the insertion is at best indeterminate.
+            None => saw_indeterminate = true,
+        }
+    }
+    if targets.is_empty() {
+        // Nothing measurable to collide with. If every placed part resolved (none
+        // tainted us indeterminate), the insertion is genuinely clear — the "first
+        // part onto a bare ground" / single-part case, the boundary the conservative
+        // model gets right (emptiness of the scan is the proof). Otherwise an
+        // unresolved placed part leaves it indeterminate.
+        return if saw_indeterminate {
+            Status::Indeterminate
+        } else {
+            Status::Pass
+        };
+    }
+
+    // Sample the insertion path from the retracted start (offset = retraction, fully
+    // clear above) down to the seat (offset = 0). A fixed, ascending-to-descending
+    // sweep keeps the check deterministic; `samples` is bounded so the inter-sample
+    // step closes the non-prismatic between-samples blind spot.
+    for s in 0..sweep.samples {
+        let offset = sample_offset(sweep.retraction, sweep.samples, s);
+        if !offset.is_finite() {
+            // Defense in depth: a non-finite offset must never reach the kernel.
+            saw_indeterminate = true;
+            continue;
+        }
+        // The candidate retracted to this sample: its seated handle translated +Z.
+        let moved = match translate_sample(backend, cand_handle, offset) {
+            Ok(h) => h,
+            Err(_) => {
+                // Could not build the retracted geometry: this sample is unmeasured.
+                saw_indeterminate = true;
+                continue;
+            }
+        };
+        // The SEATED sample is the last one (offset == 0): there a coaxial mate's
+        // overlap is the intended seat, not a collision, so it is excused. At every
+        // RETRACTED sample (offset > 0) even a coaxial mate must be clear — a part too
+        // wide to enter the bore fouls the mate on the way in and is BLOCKED.
+        let at_seat = offset == 0.0;
+        for &(_, other_handle, is_seat) in &targets {
+            if is_seat && at_seat {
+                // The intended shaft-in-bore overlap at the seat: not a collision.
+                continue;
+            }
+            match backend.common_volume(moved, other_handle) {
+                Ok(v) => match decide_overlap(v) {
+                    Status::Fail => return Status::Fail, // a confident collision: BLOCKED
+                    Status::Indeterminate => saw_indeterminate = true,
+                    Status::Pass => { /* clear at this sample */ }
+                },
+                Err(_) => saw_indeterminate = true,
+            }
+        }
+    }
+
+    if saw_indeterminate {
+        Status::Indeterminate
+    } else {
+        Status::Pass
+    }
+}
+
+/// The `+Z` offset (mm) of insertion sample `s` (`0..samples`): a linear sweep from
+/// the retracted start (`retraction`, sample `0`) down to the seat (`0.0`, the last
+/// sample). With a single sample the offset is just the seat.
+fn sample_offset(retraction: f64, samples: usize, s: usize) -> f64 {
+    if samples <= 1 {
+        return 0.0;
+    }
+    let t = s as f64 / (samples - 1) as f64; // 0.0 -> 1.0
+    retraction * (1.0 - t)
+}
+
+/// Build the candidate's geometry RETRACTED to a sample: its seated handle
+/// translated `+Z` by `offset`. An `offset` of zero is the seat itself (no
+/// translate). Returns the placed handle, or a backend error (mapped to an
+/// unmeasured sample) — never a panic.
+fn translate_sample(
+    backend: &mut impl GeometryBackend,
+    handle: Handle,
+    offset: f64,
+) -> Result<Handle, ()> {
+    if offset == 0.0 {
+        return Ok(handle);
+    }
+    backend.translate(handle, 0.0, 0.0, offset).map_err(|_| ())
+}
+
+/// The retracted-start offset (mm): the assembly's top `+Z` extent (the highest
+/// solved member top) PLUS the tallest member's own height PLUS
+/// [`RETRACTION_MARGIN_MM`]. Adding the tallest height guarantees a retracted part's
+/// own body — translated up by this offset — starts FULLY above the assembly's
+/// `+Z` extent (its base clears the stack top, and even its full height clears it by
+/// the margin), so sample `0` is genuinely clear. Always finite and positive.
+fn retraction_offset(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> f64 {
+    let mut extent = 0.0_f64;
+    let mut max_height = 0.0_f64;
+    for (member, part) in graph.parts.iter().enumerate() {
+        let base = solved
+            .placement(member)
+            .map(|tf: Transform| tf.trans[2])
+            .unwrap_or(0.0);
+        let height = shape_height(design, part.shape).unwrap_or(0.0);
+        if height.is_finite() && height > max_height {
+            max_height = height;
+        }
+        let top = base + height;
+        if top.is_finite() && top > extent {
+            extent = top;
+        }
+    }
+    let r = extent + max_height + RETRACTION_MARGIN_MM;
+    if r.is_finite() && r > 0.0 {
+        r
+    } else {
+        RETRACTION_MARGIN_MM
+    }
+}
+
+/// Whether `member` is eligible for the connector-consistent greedy frontier: it
+/// either has at least one graph NEIGHBOUR already in the `placed` set (so it mates
+/// onto something already built — the BFS-from-ground discipline), or it is FULLY
+/// ISOLATED (no connector edges at all, so there is no mate to wait for; such a part
+/// is independently flagged LOOSE). Deterministic scan over the edge list.
+fn has_placed_neighbor_or_isolated(graph: &AssemblyGraph, member: usize, placed: &[bool]) -> bool {
+    let mut has_any_edge = false;
+    for e in &graph.edges {
+        let neighbor = if e.a == member {
+            Some(e.b)
+        } else if e.b == member {
+            Some(e.a)
+        } else {
+            None
+        };
+        if let Some(n) = neighbor {
+            has_any_edge = true;
+            if placed.get(n).copied().unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    // Isolated (no edges) => nothing to wait for; otherwise it must wait for a placed
+    // neighbour.
+    !has_any_edge
+}
+
+/// Whether members `i` and `j` are directly joined by a [`ConnectorKind::Coaxial`]
+/// connector — an intended shaft-in-bore seat whose solids overlap by design.
+/// Deterministic scan over the edge list (never a `HashMap`). Mirrors the collision
+/// check's own coaxial-seat detector.
+fn coaxially_mated(design: &Design, graph: &AssemblyGraph, i: usize, j: usize) -> bool {
+    graph.edges.iter().any(|e| {
+        let endpoints = (e.a == i && e.b == j) || (e.a == j && e.b == i);
+        endpoints
+            && design
+                .connectors
+                .get(e.connector)
+                .map(|c| c.kind == ConnectorKind::Coaxial)
+                .unwrap_or(false)
+    })
+}
+
+/// The axial height (mm) of a shape, descending construction history (a `bore_hole`
+/// keeps the blank's height). Mirrors the assembly solver / accessibility height
+/// reader so insertion extents agree with the solved stack. Iterative; never panics.
+fn shape_height(design: &Design, shape: ShapeId) -> Option<f64> {
+    let mut cur = shape;
+    let mut guard = design.shapes.len() + 1;
+    loop {
+        if guard == 0 {
+            return None;
+        }
+        guard -= 1;
+        let s = design.shapes.get(cur.0)?;
+        match &s.kind {
+            crate::ir::ShapeKind::Cylinder { height, .. } => return Some(height.value),
+            crate::ir::ShapeKind::BoreHole { .. } => {
+                cur = *s.inputs.first()?;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Decide a [`Status`] for a measured insertion-sample common volume against the
+/// press-fit allowance, with the near-boundary determinism band — the SAME
+/// discipline the assembly-collision and accessibility checks use, so a tangent
+/// touch / boolean fuzz is not a false collision and a knife-edge value is not
+/// confidently called.
+///
+///  - `<= allowance − eps`          => PASS (clear at this sample);
+///  - within `eps` of the allowance => INDETERMINATE (knife-edge);
+///  - `> allowance + eps`           => FAIL (a real collision at this sample).
+///
+/// A non-finite measurement is always INDETERMINATE.
+fn decide_overlap(measured: f64) -> Status {
+    if !measured.is_finite() {
+        return Status::Indeterminate;
+    }
+    let eps = NEAR_BOUNDARY_EPSILON;
+    if (measured - PRESS_FIT_ALLOWANCE).abs() <= eps {
+        return Status::Indeterminate;
+    }
+    if measured <= PRESS_FIT_ALLOWANCE {
+        Status::Pass
+    } else {
+        Status::Fail
+    }
+}
+
+/// The order list with the ground (member `0`) dropped — the parts that were
+/// INSERTED, for the human detail line (the ground is placed, not inserted).
+fn order_excluding_ground(order: &[usize]) -> Vec<usize> {
+    order.iter().copied().filter(|&m| m != 0).collect()
+}
+
+/// A human-readable "found order" detail line.
+fn order_detail(inserted: &[usize]) -> String {
+    if inserted.is_empty() {
+        "a collision-free insertion order exists (only the ground part)".to_string()
+    } else {
+        format!(
+            "a collision-free insertion order exists: place the ground, then insert parts {}",
+            member_list(inserted)
+        )
+    }
+}
+
+/// Render a member-index list as `#a, #b, #c` (deterministic, ascending input
+/// order preserved).
+fn member_list(members: &[usize]) -> String {
+    members
+        .iter()
+        .map(|m| format!("#{m}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly::{build_graph, solve};
+    use crate::geom::{GeometryBackend, GeometryResult, StubBackend};
+    use crate::pipeline::compile;
+
+    fn design_of(src: &str) -> Design {
+        let result = compile(src);
+        assert!(
+            result.accepted(),
+            "front end rejected the program: {:?}",
+            result.diagnostics
+        );
+        result.design.expect("a compiled program yields an IR")
+    }
+
+    /// A simple two-plate bolted stack — the canonical assemblable case. Plate `a`
+    /// is the ground; plate `b` stacks flush on top along `+Z`. Inserting `b`
+    /// straight down onto `a` is collision-free.
+    const BOLTED: &str = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn main() { emit bolted(); }
+        fn plate() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(40.0mm, 6.0mm, axis);
+            let body  = bore_hole(blank, 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+            provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+            return body;
+        }
+        fn bolted() -> Solid {
+            let a = plate();
+            let b = plate();
+            let s1 = cap_screw(M8, 40);
+            let s2 = cap_screw(M8, 40);
+            bolt(a.inner, b.inner, s1);
+            bolt(a.left,  b.left,  s2);
+            return union(a, b);
+        }
+    "#;
+
+    /// A three-plate stack: `a` (ground), `b` on top of `a`, `c` on top of `b`. A
+    /// valid order exists (a, then b, then c). Exercises a multi-step greedy order.
+    const STACK_3: &str = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn main() { emit stack(); }
+        fn plate() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(40.0mm, 6.0mm, axis);
+            let body  = bore_hole(blank, 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+            provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+            return body;
+        }
+        fn stack() -> Solid {
+            let a = plate();
+            let b = plate();
+            let c = plate();
+            let s1 = cap_screw(M8, 40);
+            let s2 = cap_screw(M8, 40);
+            let s3 = cap_screw(M8, 40);
+            let s4 = cap_screw(M8, 40);
+            bolt(a.inner, b.inner, s1);
+            bolt(a.left,  b.left,  s2);
+            bolt(b.inner, c.inner, s3);
+            bolt(b.left,  c.left,  s4);
+            return union(a, b, c);
+        }
+    "#;
+
+    /// A gear pair (no bolted joints). The second gear seats next to the first at the
+    /// mesh center distance (`+X`); inserting it straight DOWN `+Z` never crosses the
+    /// first gear, so an order exists.
+    const GEAR_PAIR: &str = r#"
+        struct GearMesh { module: Length, pa: Angle, teeth: Count }
+        fn main() { emit gear_pair(); }
+        fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(module * teeth, 6.0mm, axis);
+            provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+            return blank;
+        }
+        fn gear_pair(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
+            let g1 = gear(module, 17, pa);
+            let g2 = gear(module, 31, pa);
+            connect(mesh(g1), mesh(g2));
+            return union(g1, g2);
+        }
+    "#;
+
+    /// A shaft-in-bore PRESS FIT: a `seat` (the bored ground) and a `pin` joined by a
+    /// COAXIAL connector. The pin overlaps the seat AT THE SEAT by design (the
+    /// intended shaft-in-bore overlap), but its retracted approach must be clear — a
+    /// pin too wide to enter the bore mouth fouls the seat on the way in. Used to
+    /// exercise the narrowed coaxial-seat exclusion (seat sample excused; retracted
+    /// samples still tested).
+    const PRESSED: &str = r#"
+        struct Bore  { d: Length, fit: FitClass }
+        struct Shaft { d: Length, fit: FitClass }
+        fn main() { emit pressed(); }
+        fn seat() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(20.0mm, 6.0mm, axis);
+            let body  = bore_hole(blank, 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H7 });
+            return body;
+        }
+        fn pin() -> Solid {
+            let axis: Axis = datum_z();
+            let body = cylinder(8.0mm, 12.0mm, axis);
+            provide(body.axis, Shaft { d: 8.0mm, fit: g6 });
+            return body;
+        }
+        fn pressed() -> Solid {
+            let a = seat();
+            let b = pin();
+            connect(a.inner, b.axis);
+            return union(a, b);
+        }
+    "#;
+
+    /// A scriptable backend: the real lowering path runs (placements + handles built
+    /// exactly as in production), but `common_volume` returns a SCRIPTED value so the
+    /// insertion DECISION logic is exercised without OCCT. Mirrors the collision /
+    /// accessibility checks' `FakeBackend`.
+    struct FakeBackend {
+        inner: StubBackend,
+        common_volume: f64,
+    }
+    impl FakeBackend {
+        fn with_common_volume(v: f64) -> Self {
+            FakeBackend {
+                inner: StubBackend::new(),
+                common_volume: v,
+            }
+        }
+    }
+    impl GeometryBackend for FakeBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(self.common_volume)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    /// A backend that scripts `common_volume` BY THE TRANSLATE depth of its first
+    /// argument: a sample whose `+Z` offset is above `clear_below` reads as clear
+    /// (overlap 0), and a sample at/below it reads as the scripted `seated_volume`.
+    /// This lets a test make a part COLLIDE only near the seat (a real interference
+    /// the straight-down insertion cannot avoid) without a kernel. The depth is
+    /// recovered from the recorded `StubNode::Translate` chain.
+    struct DepthBackend {
+        inner: StubBackend,
+        clear_above: f64,
+        seated_volume: f64,
+    }
+    impl DepthBackend {
+        fn new(clear_above: f64, seated_volume: f64) -> Self {
+            DepthBackend {
+                inner: StubBackend::new(),
+                clear_above,
+                seated_volume,
+            }
+        }
+        /// The cumulative `+Z` translation a handle carries, by walking the recorded
+        /// translate chain (every placement here is a pure `+Z` translation).
+        fn z_of(&self, mut h: Handle) -> f64 {
+            use crate::geom::StubNode;
+            let mut z = 0.0;
+            let mut guard = 1024;
+            while guard > 0 {
+                guard -= 1;
+                match self.inner.node(h) {
+                    Some(StubNode::Translate { inner, dz, .. }) => {
+                        z += *dz;
+                        h = *inner;
+                    }
+                    _ => break,
+                }
+            }
+            z
+        }
+    }
+    impl GeometryBackend for DepthBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, _b: Handle) -> GeometryResult<f64> {
+            // The candidate is the FIRST argument: the higher its +Z, the more
+            // retracted it is. It is clear while above `clear_above`, and collides
+            // once it descends to/below it (a near-seat interference).
+            let z = self.z_of(a);
+            if z > self.clear_above {
+                Ok(0.0)
+            } else {
+                Ok(self.seated_volume)
+            }
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    /// A backend that scripts a collision only within a THIN +Z BAND `[lo, hi]` of the
+    /// candidate's cumulative offset — modeling a NON-PRISMATIC obstruction the part
+    /// crosses for only part of its travel. A coarse fixed sweep can step OVER such a
+    /// band; the bounded-step sweep must land a sample inside it. The depth is the
+    /// first argument's cumulative +Z translation (the candidate), recovered from the
+    /// recorded `StubNode::Translate` chain.
+    struct BandBackend {
+        inner: StubBackend,
+        band_lo: f64,
+        band_hi: f64,
+        band_volume: f64,
+    }
+    impl BandBackend {
+        fn new(band_lo: f64, band_hi: f64, band_volume: f64) -> Self {
+            BandBackend {
+                inner: StubBackend::new(),
+                band_lo,
+                band_hi,
+                band_volume,
+            }
+        }
+        fn z_of(&self, mut h: Handle) -> f64 {
+            use crate::geom::StubNode;
+            let mut z = 0.0;
+            let mut guard = 1024;
+            while guard > 0 {
+                guard -= 1;
+                match self.inner.node(h) {
+                    Some(StubNode::Translate { inner, dz, .. }) => {
+                        z += *dz;
+                        h = *inner;
+                    }
+                    _ => break,
+                }
+            }
+            z
+        }
+    }
+    impl GeometryBackend for BandBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, _b: Handle) -> GeometryResult<f64> {
+            let z = self.z_of(a);
+            if z >= self.band_lo && z <= self.band_hi {
+                Ok(self.band_volume)
+            } else {
+                Ok(0.0)
+            }
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    /// A backend that reports an overlap ONLY at the SEATED sample (the candidate's
+    /// cumulative `+Z` ~ 0) and clear at every retracted sample — modeling a properly
+    /// fitting shaft that overlaps its bore only once seated (the intended shaft-in-
+    /// bore overlap). A coaxial mate must EXCUSE this seat overlap (=> Ordered).
+    struct SeatOnlyBackend {
+        inner: StubBackend,
+        seated_volume: f64,
+    }
+    impl SeatOnlyBackend {
+        fn new(seated_volume: f64) -> Self {
+            SeatOnlyBackend {
+                inner: StubBackend::new(),
+                seated_volume,
+            }
+        }
+        fn z_of(&self, mut h: Handle) -> f64 {
+            use crate::geom::StubNode;
+            let mut z = 0.0;
+            let mut guard = 1024;
+            while guard > 0 {
+                guard -= 1;
+                match self.inner.node(h) {
+                    Some(StubNode::Translate { inner, dz, .. }) => {
+                        z += *dz;
+                        h = *inner;
+                    }
+                    _ => break,
+                }
+            }
+            z
+        }
+    }
+    impl GeometryBackend for SeatOnlyBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, _b: Handle) -> GeometryResult<f64> {
+            // Overlap only when the candidate is at (or essentially at) the seat.
+            let z = self.z_of(a);
+            if z.abs() < 1e-9 {
+                Ok(self.seated_volume)
+            } else {
+                Ok(0.0)
+            }
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    /// Run the full insertion-order search on `src` with `backend`.
+    fn order(src: &str, backend: &mut impl GeometryBackend) -> InsertionOrder {
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        solve_order(&d, &g, &s, backend)
+    }
+
+    // ---- a simple stack has a valid order ---------------------------------
+
+    #[test]
+    fn a_simple_stack_has_a_valid_insertion_order() {
+        // Nothing collides along any insertion (every sample overlap 0): a full
+        // collision-free order exists, ground first.
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = order(BOLTED, &mut b);
+        assert_eq!(report.outcome, OrderOutcome::Ordered, "{}", report.detail);
+        assert!(report.is_ordered());
+        assert!(report.blocked.is_empty());
+        // The order covers both members, ground (0) first.
+        assert_eq!(report.order, vec![0, 1]);
+    }
+
+    #[test]
+    fn a_three_plate_stack_orders_ground_first_then_each_plate() {
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = order(STACK_3, &mut b);
+        assert_eq!(report.outcome, OrderOutcome::Ordered, "{}", report.detail);
+        assert_eq!(report.order, vec![0, 1, 2], "ground, then b, then c");
+        assert!(report.blocked.is_empty());
+    }
+
+    #[test]
+    fn the_found_order_is_connector_consistent() {
+        // The found order must never list a part before the part it mates onto: every
+        // non-ground, non-isolated member appears in the order AFTER at least one of
+        // its graph neighbours (the BFS-from-ground discipline). Verified on the
+        // three-plate stack, where `c` mates onto `b` which mates onto `a` (ground):
+        // a connector-inconsistent order (e.g. `c` before `b`) is rejected.
+        let d = design_of(STACK_3);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = solve_order(&d, &g, &s, &mut b);
+        assert_eq!(report.outcome, OrderOutcome::Ordered, "{}", report.detail);
+        // Build each member's placement index in the order.
+        let mut placed_at = vec![usize::MAX; g.parts.len()];
+        for (i, &m) in report.order.iter().enumerate() {
+            placed_at[m] = i;
+        }
+        for &m in &report.order {
+            if m == 0 {
+                continue; // the ground needs no predecessor
+            }
+            // The member's graph neighbours.
+            let neighbors: Vec<usize> = g
+                .edges
+                .iter()
+                .filter_map(|e| {
+                    if e.a == m {
+                        Some(e.b)
+                    } else if e.b == m {
+                        Some(e.a)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if neighbors.is_empty() {
+                continue; // an isolated part has no mate to wait for
+            }
+            assert!(
+                neighbors.iter().any(|&nb| placed_at[nb] < placed_at[m]),
+                "member #{m} is placed before any of its mates {neighbors:?} (order {:?})",
+                report.order
+            );
+        }
+    }
+
+    #[test]
+    fn a_gear_pair_has_a_valid_order() {
+        // The two gears sit side by side (+X center distance); a straight +Z
+        // insertion of the second never crosses the first => an order exists.
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = order(GEAR_PAIR, &mut b);
+        assert_eq!(report.outcome, OrderOutcome::Ordered, "{}", report.detail);
+        assert_eq!(report.order, vec![0, 1]);
+    }
+
+    // ---- coaxial press-fit: seat excused, approach still checked ----------
+
+    #[test]
+    fn a_press_fit_pin_orders_when_only_the_seat_overlaps() {
+        // A properly fitting shaft overlaps its bore ONLY once seated (the intended
+        // shaft-in-bore overlap). A coaxial mate excuses that seat overlap, and the
+        // retracted approach is clear, so an order exists (ground seat, then pin).
+        let mut b = SeatOnlyBackend::new(500.0);
+        let report = order(PRESSED, &mut b);
+        assert_eq!(
+            report.outcome,
+            OrderOutcome::Ordered,
+            "a fitting press-fit pin is insertable (seat overlap excused): {}",
+            report.detail
+        );
+        assert_eq!(report.order, vec![0, 1], "the seat (ground), then the pin");
+    }
+
+    #[test]
+    fn a_coaxial_pin_too_wide_for_its_bore_is_blocked_on_the_approach() {
+        // The narrowed coaxial-seat exclusion (Review 2 HIGH): a pin whose envelope
+        // fouls its bore mate on the way IN (overlap at the RETRACTED samples, not just
+        // the seat) must be BLOCKED — the blanket exclusion would have waved it through
+        // as Ordered. `DepthBackend(clear_above=10)` reads the pin clear while high but
+        // overlapping once it descends below 10mm; those near-seat samples are
+        // RETRACTED (offset > 0), so they are still tested and confidently block it.
+        let mut b = DepthBackend::new(10.0, 500.0);
+        let report = order(PRESSED, &mut b);
+        assert_eq!(
+            report.outcome,
+            OrderOutcome::Blocked,
+            "a pin too wide to enter its bore must be blocked on the approach, not waved \
+             through by the coaxial-seat exclusion: {}",
+            report.detail
+        );
+        assert_eq!(report.blocked, vec![1], "the over-wide pin (member #1) is blocked");
+    }
+
+    // ---- a blocked insertion is reported ----------------------------------
+
+    #[test]
+    fn a_part_that_collides_along_every_insertion_has_no_order() {
+        // Every sample of every candidate collides with a placed part (a large
+        // scripted overlap at all depths): after the ground, NO part can be inserted
+        // => NO-ORDER, naming the blocked parts. This is the interlocked / blocked
+        // case (no straight-line insertion clears the placed set).
+        let mut b = FakeBackend::with_common_volume(500.0);
+        let report = order(BOLTED, &mut b);
+        assert_eq!(report.outcome, OrderOutcome::Blocked, "{}", report.detail);
+        assert!(report.has_no_order());
+        // The ground (0) is still placed; member 1 is blocked.
+        assert_eq!(report.order, vec![0]);
+        assert_eq!(report.blocked, vec![1]);
+        assert!(report.detail.contains("#1"));
+    }
+
+    #[test]
+    fn a_near_seat_collision_blocks_the_straight_insertion() {
+        // The candidate (plate `b`, seated at +6mm) is CLEAR while retracted high but
+        // COLLIDES once it descends near the seat (a real interference a straight-down
+        // insertion cannot avoid). The greedy search confirms there is NO order:
+        // member 1 is blocked. `clear_above` (10mm) is between the retracted start
+        // (~tens of mm) and the seat (+6mm), so early samples are clear and the late
+        // (near-seat) samples collide.
+        let mut b = DepthBackend::new(10.0, 500.0);
+        let report = order(BOLTED, &mut b);
+        assert_eq!(report.outcome, OrderOutcome::Blocked, "{}", report.detail);
+        assert_eq!(report.blocked, vec![1]);
+    }
+
+    #[test]
+    fn a_clear_approach_with_a_seated_overlap_below_allowance_still_orders() {
+        // A part whose ONLY near-seat overlap is BELOW the press-fit allowance (a
+        // tangent touch / boolean fuzz, not a real collision) is still insertable:
+        // the seated sample reads clear, so an order exists.
+        let mut b = DepthBackend::new(10.0, PRESS_FIT_ALLOWANCE - 0.5);
+        let report = order(BOLTED, &mut b);
+        assert_eq!(report.outcome, OrderOutcome::Ordered, "{}", report.detail);
+        assert_eq!(report.order, vec![0, 1]);
+    }
+
+    // ---- the +Z-axis soundness guard --------------------------------------
+
+    #[test]
+    fn a_rotated_solved_placement_is_indeterminate_not_a_silent_order() {
+        // The single straight +Z insertion axis is only sound for pure-translation
+        // placements. If a (future) solver ever placed a member with a ROTATION, a
+        // part needing a rotated/lateral approach could not be cleared by a +Z drop —
+        // so the search must degrade to Indeterminate (a soft fail), never silently
+        // report Ordered. We inject a rotated placement to exercise the guard.
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let mut s = solve(&d, &g);
+        // Rotate member 1 by 90° about Z (a non-identity rotation the +Z model cannot
+        // reason about), keeping it finite.
+        if let Some(slot) = s.placements.get_mut(1) {
+            *slot = Some(crate::assembly::Transform {
+                rot: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                trans: [0.0, 0.0, 6.0],
+            });
+        }
+        // Even with an all-clear backend, the rotated placement forces Indeterminate.
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = solve_order(&d, &g, &s, &mut b);
+        assert_eq!(
+            report.outcome,
+            OrderOutcome::Indeterminate,
+            "a rotated placement must not be silently reported as ordered: {}",
+            report.detail
+        );
+        assert!(!report.is_ordered());
+    }
+
+    // ---- the lattice: no false "assemblable" without a kernel -------------
+
+    #[test]
+    fn stub_backend_makes_the_order_indeterminate_not_a_silent_assemblable() {
+        // No kernel => common_volume errors. The ground is placed (it needs no
+        // insertion), but no SECOND part can be confidently cleared against it, so the
+        // result is Indeterminate — never a silent "assemblable". datum-core proves
+        // the logic with NO OCCT.
+        let mut b = StubBackend::new();
+        let report = order(BOLTED, &mut b);
+        assert_eq!(
+            report.outcome,
+            OrderOutcome::Indeterminate,
+            "without a kernel an order cannot be confirmed: {}",
+            report.detail
+        );
+        assert!(report.is_indeterminate());
+        assert!(!report.has_no_order(), "indeterminate is a soft, not hard, fail");
+        // The ground is still placed; the un-confirmable part is reported blocked.
+        assert_eq!(report.order, vec![0]);
+        assert_eq!(report.blocked, vec![1]);
+    }
+
+    #[test]
+    fn a_single_part_design_is_trivially_ordered_even_without_a_kernel() {
+        // One solid, no second part to clear against: the lone part is the ground and
+        // an order trivially exists — even on the dependency-free stub, because
+        // emptiness of the scan IS the proof, not an un-measured guess.
+        let src = r#"
+            fn main() { emit lone(); }
+            fn lone() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(20.0mm, 10.0mm, axis);
+            }
+        "#;
+        let mut b = StubBackend::new();
+        let report = order(src, &mut b);
+        assert_eq!(report.outcome, OrderOutcome::Ordered, "{}", report.detail);
+        assert_eq!(report.order, vec![0]);
+        assert!(report.blocked.is_empty());
+    }
+
+    #[test]
+    fn near_allowance_overlap_is_indeterminate_not_a_confident_order() {
+        // A sample overlap exactly at the allowance is within the determinism band:
+        // the second part cannot be confidently cleared => Indeterminate, never a
+        // confident order or a confident block.
+        let mut b = FakeBackend::with_common_volume(PRESS_FIT_ALLOWANCE);
+        let report = order(BOLTED, &mut b);
+        assert_eq!(report.outcome, OrderOutcome::Indeterminate, "{}", report.detail);
+    }
+
+    // ---- determinism -------------------------------------------------------
+
+    #[test]
+    fn the_order_search_is_deterministic() {
+        let d = design_of(STACK_3);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let mut b1 = FakeBackend::with_common_volume(0.0);
+        let mut b2 = FakeBackend::with_common_volume(0.0);
+        let r1 = solve_order(&d, &g, &s, &mut b1);
+        let r2 = solve_order(&d, &g, &s, &mut b2);
+        assert_eq!(r1, r2, "the insertion order is reproducible");
+    }
+
+    #[test]
+    fn a_defensively_empty_graph_is_trivially_ordered() {
+        // The `n == 0` guard: a graph with no parts has nothing to order and returns
+        // an empty Ordered result (this cannot arise from source — every design has at
+        // least the root member — but the guard must not panic / loop).
+        let d = design_of(BOLTED);
+        let empty = crate::assembly::AssemblyGraph::default();
+        let s = crate::assembly::SolveResult::default();
+        let mut b = StubBackend::new();
+        let report = solve_order(&d, &empty, &s, &mut b);
+        assert_eq!(report.outcome, OrderOutcome::Ordered);
+        assert!(report.order.is_empty());
+        assert!(report.blocked.is_empty());
+    }
+
+    // ---- a sanity check on the sampling sweep -----------------------------
+
+    #[test]
+    fn sample_offsets_sweep_from_retraction_down_to_the_seat() {
+        let retraction = 50.0;
+        let samples = sample_count(retraction);
+        let first = sample_offset(retraction, samples, 0);
+        let last = sample_offset(retraction, samples, samples - 1);
+        assert!((first - retraction).abs() < 1e-9, "first sample is the retracted start");
+        assert!((last - 0.0).abs() < 1e-9, "last sample is the seat");
+        // Monotonically decreasing.
+        let mut prev = f64::INFINITY;
+        for s in 0..samples {
+            let o = sample_offset(retraction, samples, s);
+            assert!(o <= prev, "samples descend monotonically");
+            prev = o;
+        }
+    }
+
+    #[test]
+    fn sample_count_bounds_the_inter_sample_step() {
+        // A short sweep keeps the floor count.
+        assert_eq!(sample_count(5.0), INSERTION_SAMPLES);
+        // A long sweep raises the count so the step stays <= MAX_SAMPLE_STEP_MM.
+        let travel = 100.0;
+        let n = sample_count(travel);
+        assert!(n > INSERTION_SAMPLES, "a long sweep needs more samples");
+        let step = travel / (n - 1) as f64;
+        assert!(
+            step <= MAX_SAMPLE_STEP_MM + 1e-9,
+            "inter-sample step {step} must be bounded by {MAX_SAMPLE_STEP_MM}"
+        );
+        // A pathological extent is capped, never unbounded.
+        assert!(sample_count(1.0e12) <= MAX_SAMPLES);
+        // A non-finite / non-positive travel falls back to the floor.
+        assert_eq!(sample_count(f64::NAN), INSERTION_SAMPLES);
+        assert_eq!(sample_count(0.0), INSERTION_SAMPLES);
+    }
+
+    #[test]
+    fn a_collision_band_narrower_than_the_coarse_step_is_still_caught() {
+        // A non-prismatic obstruction the candidate crosses for only PART of its
+        // travel — a +Z band [lo, hi] — is the blind spot Review 2 flagged: an
+        // 8-sample sweep over this stack's travel has a ~5mm step that could step
+        // OVER the band, but the bounded-step (<=2mm) sweep must land a sample inside
+        // it. The band here is ~3mm wide: wider than the bounded step (so a sample is
+        // guaranteed to fall in it) but narrower than the coarse 8-sample step.
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let retraction = retraction_offset(&d, &g, &s);
+        // The coarse (fixed 8-sample) step exceeds the band width; the bounded step
+        // does not — so this band exercises exactly the closed blind spot.
+        let coarse_step = retraction / (INSERTION_SAMPLES - 1) as f64;
+        let mid = retraction / 2.0;
+        let band_lo = mid - 1.5;
+        let band_hi = mid + 1.5;
+        assert!(
+            coarse_step > (band_hi - band_lo),
+            "the band must be narrower than the coarse step to be a real blind spot"
+        );
+        let mut b = BandBackend::new(band_lo, band_hi, 500.0);
+        let report = order(BOLTED, &mut b);
+        // The bounded-step sweep lands a sample inside the band => member 1 is
+        // confidently blocked (not a false Ordered).
+        assert_eq!(
+            report.outcome,
+            OrderOutcome::Blocked,
+            "the finer sweep must catch the in-band collision: {}",
+            report.detail
+        );
+        assert_eq!(report.blocked, vec![1]);
+    }
+}

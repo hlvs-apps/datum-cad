@@ -1,0 +1,699 @@
+//! End-to-end integration tests for the Milestone-0 datum cad compiler.
+//!
+//! These drive the public `datum_core::compile` pipeline (lex → parse → typeck →
+//! evaluate → static composition checks) over whole programs — including the
+//! shipped `examples/*.datum` files — and assert the M0 thesis:
+//!
+//!  - the valid reference program (`gear_pair`) COMPILES and its clearance
+//!    obligation is DEFERRED (not failed);
+//!  - `bad_module` is REJECTED by signature non-unification (mechanism 1) with a
+//!    localized error that mentions the module mismatch and points at the
+//!    `connect(mesh, mesh)`;
+//!  - `bad_fit` is REJECTED by fit-class arithmetic (mechanism 2) with an error
+//!    that mentions the fit class (`H7/H7`);
+//!  - a unit mismatch (`2.0mm + 20deg`) is REJECTED with a dimension error;
+//!  - TOTAL RE-DERIVATION: changing `module` re-derives the whole assembly and
+//!    the derived `center_distance` changes accordingly — both variants compile;
+//!  - malformed / garbage input returns diagnostics and does NOT panic.
+//!
+//! Every error must localize: we assert the diagnostic's source span actually
+//! covers the offending construct, not just that *an* error exists.
+
+use datum_core::diag::{render_all, Severity};
+use datum_core::eval::evaluate;
+use datum_core::geom_stub::{center_distance, pitch_diameter};
+use datum_core::ir::{ShapeId, ShapeKind};
+use datum_core::lexer::lex;
+use datum_core::parser::parse;
+use datum_core::pipeline::compile_path;
+use datum_core::{compile, CompileResult};
+use std::path::PathBuf;
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+/// Read a shipped single-FILE example by file name (relative to the workspace
+/// `examples/` directory). `CARGO_MANIFEST_DIR` points at the `datum-core` crate, so
+/// the examples sit two directories up.
+fn example(name: &str) -> String {
+    let path = format!("{}/../../examples/{}", env!("CARGO_MANIFEST_DIR"), name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
+}
+
+/// The on-disk path of a shipped example entry — a single `.datum` FILE or a module
+/// DIRECTORY (LANGUAGE v2). Used with [`compile_path`] so a multi-file module example
+/// (e.g. `gear_pair/`) compiles exactly like a single file.
+fn example_path(name: &str) -> PathBuf {
+    PathBuf::from(format!(
+        "{}/../../examples/{}",
+        env!("CARGO_MANIFEST_DIR"),
+        name
+    ))
+}
+
+/// Compile a shipped example ENTRY (a file or a module directory) through the full
+/// module-aware pipeline. Returns the result; `result.source` is the combined source
+/// the diagnostics index into.
+fn compile_example(name: &str) -> CompileResult {
+    compile_path(&example_path(name))
+}
+
+/// The error messages from a compile result, in production order.
+fn error_messages(r: &CompileResult) -> Vec<String> {
+    r.diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+/// The first error diagnostic, or `None` if the program was accepted.
+fn first_error(r: &CompileResult) -> Option<&datum_core::Diagnostic> {
+    r.diagnostics.iter().find(|d| d.severity == Severity::Error)
+}
+
+/// The source text covered by a span (the construct the caret sits under).
+fn span_text<'a>(src: &'a str, d: &datum_core::Diagnostic) -> &'a str {
+    let start = d.span.start.min(src.len());
+    let end = d.span.end.min(src.len()).max(start);
+    &src[start..end]
+}
+
+// ---------------------------------------------------------------------------
+// 1. the valid reference program compiles; the obligation is deferred
+// ---------------------------------------------------------------------------
+
+#[test]
+fn gear_pair_compiles_and_defers_the_clearance_obligation() {
+    // `gear_pair/` is a MULTI-FILE module (main.datum + gears.datum) in v2.
+    let r = compile_example("gear_pair");
+
+    assert!(
+        r.accepted(),
+        "the reference gear_pair must compile, got errors: {:?}",
+        error_messages(&r)
+    );
+    // The clearance obligation needs real geometry, so M0 GENERATES it and
+    // defers it — it must NOT fail the build, and there must be at least one.
+    assert!(
+        r.deferred_obligations >= 1,
+        "expected >= 1 deferred obligation, got {}",
+        r.deferred_obligations
+    );
+    // The compiled part is the assembly entry point.
+    assert_eq!(r.part_name(), Some("gear_pair"));
+}
+
+#[test]
+fn gear_pair_obligation_normalizes_into_a_dischargeable_predicate() {
+    // M2: the deferred clearance obligation is captured not just textually but as
+    // a STRUCTURED predicate (metric + two parts + op + threshold) the discharge
+    // engine can measure post-build.
+    use datum_core::ir::{CompareOp, Metric};
+    let design = compile_example("gear_pair")
+        .design
+        .expect("gear_pair compiles to IR");
+    let o = &design.obligations[0];
+    let p = o
+        .predicate
+        .as_ref()
+        .expect("the clearance obligation must carry a structured predicate");
+    assert_eq!(p.metric, Metric::Clearance);
+    assert_eq!(p.op, CompareOp::Ge);
+    assert!((p.threshold.value - 0.2).abs() < 1e-9, "threshold 0.2mm");
+    assert_ne!(p.a, p.b, "the two referenced gears are distinct shapes");
+}
+
+#[test]
+fn discharge_without_a_kernel_is_indeterminate_never_a_silent_pass() {
+    // The discharge engine is kernel-agnostic: run over the shipped gear_pair with
+    // the dependency-free StubBackend (no OCCT). Every measurable obligation must
+    // come back INDETERMINATE (a soft fail) — NEVER a silent pass — because the
+    // stub cannot measure. This is the no-OCCT path datum-core must support.
+    use datum_core::discharge::{discharge, Status};
+    use datum_core::geom::StubBackend;
+    let design = compile_example("gear_pair")
+        .design
+        .expect("gear_pair compiles to IR");
+    let mut backend = StubBackend::new();
+    let report = discharge(&design, &mut backend);
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].status, Status::Indeterminate);
+    assert_ne!(report.results[0].status, Status::Pass);
+    assert!(
+        !report.has_hard_failure(),
+        "indeterminate is a soft, not hard, fail"
+    );
+    assert!(report.results[0].measured.is_none(), "no kernel, no measurement");
+}
+
+#[test]
+fn shipped_pass_and_interference_examples_compile_and_carry_predicates() {
+    // Both new M2 demonstration examples compile and expose a structured,
+    // dischargeable obligation predicate.
+    use datum_core::ir::Metric;
+    for (file, metric) in [
+        ("spaced_gears.datum", Metric::Clearance),
+        ("interference_demo.datum", Metric::Interference),
+    ] {
+        let src = example(file);
+        let r = compile(&src);
+        assert!(r.accepted(), "{file} must compile: {:?}", error_messages(&r));
+        let design = r.design.expect("IR");
+        let p = design.obligations[0]
+            .predicate
+            .as_ref()
+            .unwrap_or_else(|| panic!("{file} obligation must be structured"));
+        assert_eq!(p.metric, metric, "{file} metric");
+    }
+}
+
+#[test]
+fn deferred_obligation_is_reported_as_a_note_not_an_error() {
+    let r = compile_example("gear_pair");
+    let notes: Vec<_> = r
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Note)
+        .collect();
+    assert_eq!(notes.len(), 1, "exactly one deferral note");
+    assert!(
+        notes[0].message.contains("deferred to post-build"),
+        "note should announce the deferral, got: {:?}",
+        notes[0].message
+    );
+    // A deferral is informational only — it never makes the program fail.
+    assert!(r.accepted());
+}
+
+// ---------------------------------------------------------------------------
+// 2. bad_module: signature non-unification (mechanism 1)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bad_module_is_rejected_with_a_localized_module_mismatch() {
+    let src = example("bad_module.datum");
+    let r = compile(&src);
+
+    assert!(
+        !r.accepted(),
+        "bad_module must be rejected (modules do not unify)"
+    );
+
+    // The headline error must mention the module mismatch.
+    assert!(
+        error_messages(&r)
+            .iter()
+            .any(|m| m.contains("module") && (m.contains("unify") || m.contains("≠"))),
+        "expected a module-unification error, got: {:?}",
+        error_messages(&r)
+    );
+
+    // ...and it must localize to the `connect(mesh(g1), mesh(g2))` construct.
+    let err = first_error(&r).expect("a hard error");
+    let text = span_text(&src, err);
+    assert!(
+        text.contains("connect") || text.contains("mesh"),
+        "module-mismatch error must point at the mesh/connect, got span text: {:?}",
+        text
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 3. bad_fit: fit-class arithmetic (mechanism 2)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bad_fit_is_rejected_with_a_fit_class_error() {
+    let src = example("bad_fit.datum");
+    let r = compile(&src);
+
+    assert!(!r.accepted(), "bad_fit (H7/H7) must be rejected");
+
+    // The error must mention the fit class and the absence of a defined fit.
+    assert!(
+        error_messages(&r)
+            .iter()
+            .any(|m| m.contains("H7/H7") && m.contains("no interference defined")),
+        "expected the canonical H7/H7 fit-class error, got: {:?}",
+        error_messages(&r)
+    );
+
+    // It must localize to the `connect(a.inner, b.inner)` pairing.
+    let err = first_error(&r).expect("a hard error");
+    let text = span_text(&src, err);
+    assert!(
+        text.contains("connect"),
+        "fit error must point at the connect, got span text: {:?}",
+        text
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 4. unit/dimension mismatch: 2.0mm + 20deg
+// ---------------------------------------------------------------------------
+
+#[test]
+fn length_plus_angle_is_a_dimension_error() {
+    let src = r#"
+        fn f() -> Length {
+            let x: Length = 2.0mm + 20deg;
+            return x;
+        }
+    "#;
+    let r = compile(src);
+
+    assert!(!r.accepted(), "Length + Angle must be rejected");
+    assert!(
+        error_messages(&r)
+            .iter()
+            .any(|m| m.contains("incompatible dimensions")),
+        "expected a dimension-mismatch error, got: {:?}",
+        error_messages(&r)
+    );
+
+    // The error localizes to the `2.0mm + 20deg` operation.
+    let err = first_error(&r).expect("a dimension error");
+    let text = span_text(src, err);
+    assert!(
+        text.contains("2.0mm") && text.contains("20deg"),
+        "dimension error must localize to the bad operation, got span text: {:?}",
+        text
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 5. TOTAL RE-DERIVATION: change `module`, the whole assembly re-derives
+// ---------------------------------------------------------------------------
+
+/// Evaluate a program and return the derived center distance (mm) between its
+/// first two pitch cylinders. This reads the parametric IR — exactly what the
+/// re-derivation guarantee is about: one number changes, every dependent
+/// dimension re-derives deterministically.
+fn derived_center_distance_mm(src: &str) -> f64 {
+    let lexed = lex(src);
+    assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+    let parsed = parse(lexed.tokens, src.len());
+    assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+    let ev = evaluate(&parsed.program);
+    assert!(!ev.has_errors(), "eval errors: {:?}", ev.diagnostics);
+
+    // The first two cylinders are the two gear pitch blanks (in build order).
+    let cylinders: Vec<ShapeId> = ev
+        .design
+        .shapes
+        .iter()
+        .filter(|s| matches!(s.kind, ShapeKind::Cylinder { .. }))
+        .map(|s| s.id)
+        .collect();
+    assert!(
+        cylinders.len() >= 2,
+        "expected at least two pitch cylinders, found {}",
+        cylinders.len()
+    );
+
+    // Sanity: each cylinder really does expose a pitch diameter from the IR.
+    assert!(pitch_diameter(&ev.design, cylinders[0]).is_some());
+
+    let cd = center_distance(&ev.design, cylinders[0], cylinders[1])
+        .expect("center distance is derivable from the parametric IR");
+    cd.value
+}
+
+/// The reference program, parameterized on the `module` literal so the test can
+/// re-derive it at two different module values.
+fn gear_pair_with_module(module_literal: &str) -> String {
+    format!(
+        r#"
+        struct Bore     {{ d: Length, fit: FitClass }}
+        struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+
+        fn main() {{
+            process fdm;
+            emit gear_pair(module: {module_literal}, z1: 17, z2: 31, pa: 20deg);
+        }}
+
+        fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {{
+            require(teeth >= 8);
+            let pitch_d: Length = module * teeth;
+            require(bore < pitch_d - 4.0*module);
+
+            let axis: Axis = datum_z();
+            let blank = cylinder(pitch_d, 6.0mm, axis);
+            let body  = bore_hole(blank, bore, axis);
+
+            provide(body.inner, Bore {{ d: bore, fit: H7 }});
+            provide(body.axis,  GearMesh {{ module: module, pa: pa, teeth: teeth }});
+            return body;
+        }}
+
+        fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {{
+            let g1 = gear(module, z1, pa, 8.0mm);
+            let g2 = gear(module, z2, pa, 8.0mm);
+
+            connect(mesh(g1), mesh(g2));
+            ensure(center_distance(g1, g2) == module*(z1+z2)/2);
+
+            obligation(clearance(g1, g2) >= 0.2mm, fdm);
+            return union(g1, g2);
+        }}
+    "#
+    )
+}
+
+#[test]
+fn changing_module_re_derives_the_whole_assembly() {
+    // Base: module 2.0mm => d1 = 2*17 = 34, d2 = 2*31 = 62, cd = (34+62)/2 = 48mm.
+    let base = gear_pair_with_module("2.0mm");
+    let base_compiled = compile(&base);
+    assert!(
+        base_compiled.accepted(),
+        "base variant must compile, got: {:?}",
+        error_messages(&base_compiled)
+    );
+    let cd_base = derived_center_distance_mm(&base);
+    assert!(
+        (cd_base - 48.0).abs() < 1e-9,
+        "base center distance should be 48mm, got {cd_base}"
+    );
+
+    // Variant: module 2.25mm => d1 = 2.25*17 = 38.25, d2 = 2.25*31 = 69.75,
+    // cd = (38.25 + 69.75)/2 = 54mm. BOTH variants must compile, and the derived
+    // center distance must change accordingly — no manual edits, total re-derive.
+    let variant = gear_pair_with_module("2.25mm");
+    let variant_compiled = compile(&variant);
+    assert!(
+        variant_compiled.accepted(),
+        "module=2.25mm variant must also compile, got: {:?}",
+        error_messages(&variant_compiled)
+    );
+    let cd_variant = derived_center_distance_mm(&variant);
+    assert!(
+        (cd_variant - 54.0).abs() < 1e-9,
+        "variant center distance should re-derive to 54mm, got {cd_variant}"
+    );
+
+    // The whole point: the derived dimension actually CHANGED with the param.
+    assert!(
+        (cd_variant - cd_base).abs() > 1.0,
+        "center distance must differ after changing module ({cd_base} vs {cd_variant})"
+    );
+
+    // And the static `ensure(center_distance == module*(z1+z2)/2)` still holds in
+    // BOTH derivations — proving the derived value tracks the param consistently.
+    let base_ev = {
+        let l = lex(&base);
+        let p = parse(l.tokens, base.len());
+        evaluate(&p.program)
+    };
+    let var_ev = {
+        let l = lex(&variant);
+        let p = parse(l.tokens, variant.len());
+        evaluate(&p.program)
+    };
+    assert!(base_ev.design.ensures.iter().all(|e| e.holds));
+    assert!(var_ev.design.ensures.iter().all(|e| e.holds));
+}
+
+// ---------------------------------------------------------------------------
+// 6. fuzz-ish: malformed / garbage input returns diagnostics, never panics
+// ---------------------------------------------------------------------------
+
+#[test]
+fn garbage_input_returns_diagnostics_and_does_not_panic() {
+    // A grab-bag of malformed sources: lexical garbage, truncated declarations,
+    // unbalanced delimiters, nonsense tokens. None may panic; each must either be
+    // rejected with at least one diagnostic, or (for trivially empty inputs) be
+    // cleanly accepted. The contract under test is "no panic on malformed input".
+    let garbage = [
+        "@#$%^&*",
+        "fn",
+        "fn (",
+        "param x: =",
+        "struct {",
+        "fn f() -> { return",
+        "let let let",
+        "1 + + + 2",
+        "}{}{}{",
+        "fn f() -> Solid { return cylinder( }",
+        "require(((((",
+        "param module: Length = 2.0mm",      // missing semicolon
+        "fn f() { connect(mesh(, ), ) ; }",  // malformed args
+        "🦀 not even ascii 🦀",
+        "\u{0}\u{1}\u{2}",                    // control characters
+        "",                                   // empty input
+        "   \n\t  ",                          // whitespace only
+        "// just a comment",
+        "fn f() -> Length { return 9999999999999999999999999999999; }",
+        "param p: Count = -;",
+    ];
+
+    for (i, src) in garbage.iter().enumerate() {
+        // The whole point: this call must return, not unwind. `compile` is total.
+        let r = compile(src);
+
+        // Whatever the verdict, rendering must also be panic-free (the CLI path).
+        let rendered = render_all(&r.diagnostics, "fuzz.datum", src);
+        // Touch the rendered output so the call is not optimized away. (We make
+        // no claim about its contents here — only that rendering completes
+        // without panicking; the `if r.has_errors()` block below is the real
+        // assertion for this case.)
+        let _ = std::hint::black_box(rendered.len());
+
+        // A rejected program must carry at least one diagnostic explaining why —
+        // nothing may fail silently.
+        if r.has_errors() {
+            assert!(
+                !r.diagnostics.is_empty(),
+                "case {i} ({src:?}) was rejected but produced no diagnostics"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Milestone 3: norm-referenced STANDARD (purchased) parts
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cap_screw_example_compiles_as_a_purchased_part_requiring_a_clearance_hole() {
+    // The shipped cap-screw example compiles end-to-end through the language
+    // builder, records a PURCHASED standard part, and exposes its clearance-hole
+    // mounting requirement.
+    use datum_core::ir::{MountingRole, Process, Signature, StandardPartKind};
+
+    let src = example("cap_screw.datum");
+    let r = compile(&src);
+    assert!(
+        r.accepted(),
+        "cap_screw.datum must compile: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("cap_screw compiles to IR");
+    assert_eq!(design.standard_parts.len(), 1, "one cap screw recorded");
+    let screw = &design.standard_parts[0];
+
+    // It is the M8x20 cap screw, and it is PURCHASED (no fabrication process).
+    assert_eq!(screw.kind, StandardPartKind::CapScrew);
+    assert_eq!(screw.designation, "M8x20");
+    assert!(screw.is_purchased(), "a standard part is bought, not made");
+    assert!(matches!(&screw.process, Process::Purchased { norm } if norm == "ISO 4762"));
+    assert!(!matches!(screw.process, Process::Fabricated { .. }));
+
+    // Its mounting REQUIREMENT (the complement a made part must provide) is exposed.
+    let reqs: Vec<_> = screw.requirements().collect();
+    assert_eq!(reqs.len(), 1, "exactly the clearance hole");
+    assert_eq!(reqs[0].role, MountingRole::Requires);
+    assert_eq!(reqs[0].label, "clearance_hole");
+    match &reqs[0].signature {
+        Signature::Bore { d, .. } => assert!((d.value - 8.0).abs() < 1e-9, "M8 clearance hole"),
+        other => panic!("clearance hole should be a Bore, got {other:?}"),
+    }
+    // And it PROVIDES a clamp.
+    assert!(screw.provisions().any(|m| m.label == "clamp"));
+}
+
+#[test]
+fn ball_bearing_example_requires_a_shaft_seat_and_a_housing_bore() {
+    // The shipped ball-bearing example compiles and exposes BOTH mounting
+    // requirements: a shaft seat (d) and a housing bore (D).
+    use datum_core::ir::{Process, Signature, StandardPartKind};
+
+    let src = example("ball_bearing.datum");
+    let r = compile(&src);
+    assert!(
+        r.accepted(),
+        "ball_bearing.datum must compile: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("ball_bearing compiles to IR");
+    assert_eq!(design.standard_parts.len(), 1);
+    let bearing = &design.standard_parts[0];
+
+    assert_eq!(bearing.kind, StandardPartKind::BallBearing);
+    assert_eq!(bearing.designation, "608");
+    assert!(bearing.is_purchased());
+    assert!(matches!(&bearing.process, Process::Purchased { norm } if norm == "ISO 15 / DIN 625"));
+
+    let reqs: Vec<_> = bearing.requirements().collect();
+    assert_eq!(reqs.len(), 2, "shaft seat + housing bore");
+    let seat = reqs
+        .iter()
+        .find(|m| m.label == "shaft_seat")
+        .expect("a shaft seat");
+    match &seat.signature {
+        Signature::Shaft { d, .. } => assert!((d.value - 8.0).abs() < 1e-9, "608 bore = d8"),
+        other => panic!("shaft seat should be a Shaft, got {other:?}"),
+    }
+    let housing = reqs
+        .iter()
+        .find(|m| m.label == "housing_bore")
+        .expect("a housing bore");
+    match &housing.signature {
+        Signature::Bore { d, .. } => assert!((d.value - 22.0).abs() < 1e-9, "608 OD = D22"),
+        other => panic!("housing bore should be a Bore, got {other:?}"),
+    }
+    // The bearing provides rotation.
+    assert!(bearing.provisions().any(|m| m.label == "rotation"));
+}
+
+#[test]
+fn bolted_plate_pairs_a_made_part_with_a_norm_part() {
+    // The pairing example: a MADE plate (real geometry) plus a PURCHASED cap screw
+    // whose nominal diameter drives the drilled clearance hole. Demonstrates a made
+    // part carrying the complement of a norm part's mounting requirement.
+    let src = example("bolted_plate.datum");
+    let r = compile(&src);
+    assert!(
+        r.accepted(),
+        "bolted_plate.datum must compile: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("bolted_plate compiles to IR");
+
+    // Exactly one purchased part (the screw) and real solid geometry (the plate).
+    assert_eq!(design.standard_parts.len(), 1, "one cap screw");
+    assert!(design.standard_parts[0].is_purchased());
+    assert!(
+        design.shapes.iter().any(|s| matches!(s.kind, ShapeKind::BoreHole { .. })),
+        "the made plate must carry a bored clearance hole"
+    );
+    // The plate is a real, lowerable solid: lower it through the dependency-free
+    // stub (no OCCT) to prove the made geometry exists end-to-end.
+    use datum_core::geom::{lower, StubBackend};
+    let mut backend = StubBackend::new();
+    let root = lower(&design, &mut backend).expect("the made plate lowers to geometry");
+    // The plate's root is the bored body: a cut of two cylinders.
+    assert!(
+        backend.node(root).is_some(),
+        "the lowered plate has a root handle"
+    );
+}
+
+#[test]
+fn standard_part_envelope_lowers_through_the_stub_no_occt() {
+    // The simplified envelope of every standard-part kind lowers via the
+    // dependency-free StubBackend (datum-core builds + tests with NO OCCT). This is
+    // the no-kernel half of the "envelope lowers + exports" obligation; the OCCT
+    // crate covers real STL/STEP export.
+    use datum_core::geom::{lower_standard_part, StubBackend};
+    use datum_core::span::Span;
+    use datum_core::standard;
+
+    let span = Span::new(0, 0);
+    let parts = [
+        standard::cap_screw("M8x20", span).expect("M8x20"),
+        standard::hex_nut("M8", span).expect("M8 nut"),
+        standard::ball_bearing("608", span).expect("608"),
+    ];
+    for part in &parts {
+        let mut backend = StubBackend::new();
+        let h = lower_standard_part(part, &mut backend)
+            .unwrap_or_else(|e| panic!("{} envelope must lower: {e}", part.designation));
+        // The envelope produced at least one backend node and a valid root handle.
+        assert!(
+            backend.node(h).is_some(),
+            "{} envelope root handle is valid",
+            part.designation
+        );
+        assert!(!backend.nodes().is_empty());
+    }
+}
+
+#[test]
+fn standard_part_dimension_field_reads_a_norm_dimension() {
+    // `part.<dimension>` reads a cited norm dimension off a standard part. The
+    // bolted_plate example uses `screw.nominal` to drive its hole; assert the read
+    // resolves to the M8 nominal (8mm) and an unknown name is a localized error.
+    let ok = r#"
+        fn main() { emit f(); }
+        fn f() -> StandardPart {
+            let s = cap_screw(M8, 20);
+            let _d: Length = s.head_diameter;
+            return s;
+        }
+    "#;
+    let r = compile(ok);
+    assert!(r.accepted(), "reading a known dimension compiles: {:?}", error_messages(&r));
+
+    let bad = r#"
+        fn main() { emit f(); }
+        fn f() -> StandardPart {
+            let s = cap_screw(M8, 20);
+            let _d: Length = s.no_such_dimension;
+            return s;
+        }
+    "#;
+    let r = compile(bad);
+    assert!(!r.accepted(), "an unknown dimension name must be rejected");
+    assert!(
+        error_messages(&r)
+            .iter()
+            .any(|m| m.contains("no dimension `no_such_dimension`")),
+        "expected an unknown-dimension error, got: {:?}",
+        error_messages(&r)
+    );
+}
+
+#[test]
+fn unknown_norm_designation_is_a_localized_error_not_a_panic() {
+    // An out-of-table designation is rejected with a localized diagnostic pointing
+    // at the builder call — never a panic, never a fabricated part.
+    let src = r#"
+        fn main() { emit f(); }
+        fn f() -> StandardPart {
+            return cap_screw(M7, 20);
+        }
+    "#;
+    let r = compile(src);
+    assert!(!r.accepted(), "M7 is not in the modeled subset");
+    let err = first_error(&r).expect("a hard error");
+    assert!(
+        err.message.contains("M7") && err.message.contains("ISO 4762"),
+        "expected an unknown-size error citing the norm, got: {:?}",
+        err.message
+    );
+    let text = span_text(src, err);
+    assert!(
+        text.contains("cap_screw"),
+        "the error must localize to the builder call, got span text: {text:?}"
+    );
+}
+
+#[test]
+fn deeply_nested_input_is_bounded_not_a_hang() {
+    // A pathologically deep expression must be rejected by the fuel budget (or
+    // accepted), but must never hang or overflow the stack. This guards the
+    // untrusted-AI sandbox property end to end.
+    let mut deep = String::from("fn f() -> Count { return 1");
+    for _ in 0..5000 {
+        deep.push_str(" + 1");
+    }
+    deep.push_str("; }");
+
+    // Must terminate and return a result; we do not care about the verdict, only
+    // that the call completes without panicking or looping.
+    let r = compile(&deep);
+    let _ = r.accepted();
+}

@@ -1,0 +1,195 @@
+//! Diagnostics: the single error/warning currency of the whole compiler.
+//!
+//! Every phase that can reject a program produces [`Diagnostic`] values rather
+//! than panicking. Malformed *input* must NEVER panic — it yields Diagnostics.
+//! A diagnostic carries a primary [`Span`] plus optional secondary [`Label`]s,
+//! and renders with `ariadne` (carets under the offending source).
+//!
+//! This type is FROZEN. Downstream stages construct Diagnostics; the CLI and
+//! tests consume them.
+
+use crate::span::Span;
+use ariadne::{Color, Label as AriadneLabel, Report, ReportKind, Source};
+
+/// Severity of a diagnostic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// A hard compile error: rejects the program.
+    Error,
+    /// A non-fatal warning.
+    Warning,
+    /// Informational note (e.g. "3 obligations deferred to post-build").
+    Note,
+}
+
+impl Severity {
+    fn report_kind(self) -> ReportKind<'static> {
+        match self {
+            Severity::Error => ReportKind::Error,
+            Severity::Warning => ReportKind::Warning,
+            Severity::Note => ReportKind::Advice,
+        }
+    }
+
+    fn color(self) -> Color {
+        match self {
+            Severity::Error => Color::Red,
+            Severity::Warning => Color::Yellow,
+            Severity::Note => Color::Blue,
+        }
+    }
+}
+
+/// A secondary annotation attached to a diagnostic, pointing at a related span
+/// (e.g. "this interface declared here" alongside "...does not unify here").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label {
+    pub span: Span,
+    pub message: String,
+}
+
+impl Label {
+    pub fn new(span: Span, message: impl Into<String>) -> Self {
+        Label {
+            span,
+            message: message.into(),
+        }
+    }
+}
+
+/// The compiler's universal error/warning value.
+///
+/// `span` is the primary location the caret sits under; `labels` are secondary
+/// related locations. `code` is an optional stable error code (e.g. "E0007")
+/// useful for tests and documentation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub message: String,
+    pub span: Span,
+    pub labels: Vec<Label>,
+    pub code: Option<String>,
+}
+
+impl Diagnostic {
+    /// Construct an error diagnostic at `span`.
+    pub fn error(message: impl Into<String>, span: Span) -> Self {
+        Diagnostic {
+            severity: Severity::Error,
+            message: message.into(),
+            span,
+            labels: Vec::new(),
+            code: None,
+        }
+    }
+
+    /// Construct a warning diagnostic at `span`.
+    pub fn warning(message: impl Into<String>, span: Span) -> Self {
+        Diagnostic {
+            severity: Severity::Warning,
+            message: message.into(),
+            span,
+            labels: Vec::new(),
+            code: None,
+        }
+    }
+
+    /// Construct a note diagnostic at `span`.
+    pub fn note(message: impl Into<String>, span: Span) -> Self {
+        Diagnostic {
+            severity: Severity::Note,
+            message: message.into(),
+            span,
+            labels: Vec::new(),
+            code: None,
+        }
+    }
+
+    /// Attach a stable error code (builder style).
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
+
+    /// Attach a secondary label (builder style).
+    pub fn with_label(mut self, label: Label) -> Self {
+        self.labels.push(label);
+        self
+    }
+
+    /// Render this diagnostic to a string using `ariadne`, with carets under the
+    /// offending source. `filename` is used for the source header; `source` is
+    /// the full original text the spans index into.
+    ///
+    /// This never panics on malformed spans: out-of-range spans are clamped to
+    /// the source length so a bad span can't crash the renderer.
+    pub fn render(&self, filename: &str, source: &str) -> String {
+        let len = source.len();
+        // ariadne's named-source span type is `(SourceId, Range<usize>)`. We use
+        // an owned `String` SourceId so the report builder owns its identifiers
+        // (no borrow juggling) and the cache key matches.
+        let id = filename.to_string();
+        let clamp = |s: Span| -> (String, std::ops::Range<usize>) {
+            let start = s.start.min(len);
+            let end = s.end.min(len).max(start);
+            (id.clone(), start..end)
+        };
+
+        let primary = clamp(self.span);
+        let mut report = Report::build(self.severity.report_kind(), primary.clone());
+        report = report.with_message(&self.message);
+        if let Some(code) = &self.code {
+            report = report.with_code(code);
+        }
+
+        report = report.with_label(
+            AriadneLabel::new(primary)
+                .with_message(&self.message)
+                .with_color(self.severity.color()),
+        );
+
+        for label in &self.labels {
+            report = report.with_label(
+                AriadneLabel::new(clamp(label.span))
+                    .with_message(&label.message)
+                    .with_color(Color::Cyan),
+            );
+        }
+
+        let mut buf = Vec::new();
+        // ariadne writes to a Write sink; a Vec<u8> cannot fail to write, so any
+        // error here is unreachable for valid UTF-8 input. We fall back to a
+        // plain rendering rather than unwrapping, to uphold the no-panic rule.
+        if report
+            .finish()
+            .write((id, Source::from(source)), &mut buf)
+            .is_err()
+        {
+            return self.render_plain(filename, source);
+        }
+        String::from_utf8(buf).unwrap_or_else(|_| self.render_plain(filename, source))
+    }
+
+    /// A dependency-free fallback rendering used only if ariadne fails.
+    fn render_plain(&self, filename: &str, _source: &str) -> String {
+        format!(
+            "{:?}: {} ({}:{:?})",
+            self.severity, self.message, filename, self.span
+        )
+    }
+}
+
+/// Render a batch of diagnostics in source order (deterministic).
+///
+/// Diagnostics are sorted by primary span start so output never depends on
+/// production order or hash iteration — satisfying the determinism requirement.
+pub fn render_all(diags: &[Diagnostic], filename: &str, source: &str) -> String {
+    let mut sorted: Vec<&Diagnostic> = diags.iter().collect();
+    sorted.sort_by_key(|d| (d.span.start, d.span.end, d.severity));
+    let mut out = String::new();
+    for d in sorted {
+        out.push_str(&d.render(filename, source));
+        out.push('\n');
+    }
+    out
+}

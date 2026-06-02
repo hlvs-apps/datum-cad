@@ -1,0 +1,32 @@
+// bad_fit.datum — fit-class arithmetic kill case (mechanism 2).
+//
+// A press-fit pairing of two H7 bores. The ISO fit tables define NO
+// interference for an H7/H7 pairing, so `connect(...)` must be REJECTED with a
+// localized error like "no interference defined for H7/H7" — separate from
+// signature unification.
+//
+// v2: `fn main` emits the offending `press_fit()`; evaluating it walks the bad
+// `connect`, so the static rejection fires exactly as before.
+
+fn main() {
+    emit press_fit();
+}
+
+struct Bore  { d: Length, fit: FitClass }
+struct Shaft { d: Length, fit: FitClass }
+
+fn seat(d: Length) -> Solid {
+    let axis: Axis = datum_z();
+    let blank = cylinder(d, 6.0mm, axis);
+    let body  = bore_hole(blank, d, axis);
+    provide(body.inner, Bore { d: d, fit: H7 });
+    return body;
+}
+
+fn press_fit() -> Solid {
+    let a = seat(8.0mm);
+    let b = seat(8.0mm);
+
+    connect(a.inner, b.inner);                          // REJECT: H7/H7 has no interference
+    return union(a, b);
+}

@@ -1,0 +1,303 @@
+//! The end-to-end compiler pipeline driver.
+//!
+//! Wires the phases in order:
+//! ```text
+//!   lex  →  parse  →  typeck  →  evaluate → IR  →  static check
+//! ```
+//! Each phase short-circuits on hard errors so later phases never run on a
+//! malformed program. The driver collects all diagnostics and a final
+//! accept/reject.
+//!
+//! All phases are fully implemented: the driver wires the working entry points
+//! in [`crate::lexer`], [`crate::parser`], [`crate::typeck`], [`crate::eval`],
+//! and [`crate::check`]. A caller may still drive the pipeline only as far as a
+//! requested [`Phase`] — used by tooling/tests that want to stop early (e.g.
+//! `datum lex`) — but the CLI's [`compile`] runs the full pipeline through
+//! [`Phase::Check`].
+
+use crate::ast::Program;
+use crate::diag::Diagnostic;
+use crate::units::Quantity;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// How far to run the pipeline. Lets a caller stop early at a chosen phase
+/// (e.g. `datum lex` stops at [`Phase::Lex`]); the full pipeline runs through
+/// [`Phase::Check`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Phase {
+    /// Tokenize only.
+    Lex,
+    /// Tokenize + build the AST.
+    Parse,
+    /// ...through the dimensioned type checker.
+    Typeck,
+    /// ...through evaluation into the IR.
+    Eval,
+    /// ...through the static composition checks (the full M0 pipeline).
+    Check,
+}
+
+/// The outcome of running the pipeline.
+#[derive(Debug, Default)]
+pub struct CompileResult {
+    /// The parsed program (empty if parsing did not complete).
+    pub program: Program,
+    /// All diagnostics from every phase that ran, in production order. Render
+    /// them in source order via [`crate::diag::render_all`].
+    pub diagnostics: Vec<Diagnostic>,
+    /// The number of obligations deferred to post-build (0 until the check
+    /// phase runs).
+    pub deferred_obligations: usize,
+    /// The last phase that actually ran to completion.
+    pub reached: Option<Phase>,
+    /// The evaluated IR design, present once the eval phase completes with no
+    /// hard errors. Geometry lowering ([`crate::geom::lower`]) consumes this.
+    pub design: Option<crate::ir::Design>,
+    /// The deliverables `fn main` declared via `emit <expr>;` (LANGUAGE v2), in
+    /// source order. Empty until the eval phase runs; the first emit is the
+    /// default deliverable the CLI reports.
+    pub emits: Vec<crate::eval::EmittedDeliverable>,
+    /// The build's DEFAULT process (the ident set by `process <ident>;` in
+    /// `fn main`), or `None` if `main` set none. Present once eval runs.
+    pub default_process: Option<String>,
+    /// The SOURCE text the diagnostics' spans index into. For a single-source
+    /// compile this is the input string; for a MODULE compile
+    /// ([`compile_path`]) it is the loader's COMBINED source (every module's
+    /// files concatenated). The CLI renders diagnostics against this so a module
+    /// error still lands under the right bytes. Empty for the default result.
+    pub source: String,
+}
+
+impl CompileResult {
+    /// Whether any hard error was produced.
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error)
+    }
+
+    /// Whether the program was accepted (ran to the requested phase with no hard
+    /// errors).
+    pub fn accepted(&self) -> bool {
+        !self.has_errors()
+    }
+
+    /// The name of the compiled part: the FIRST deliverable `fn main` emitted
+    /// (LANGUAGE v2), e.g. `gear_pair` from `emit gear_pair(...)`. Returns `None`
+    /// if `main` emitted nothing (a program that builds no deliverable).
+    ///
+    /// This is what the CLI reports in `OK: <part> compiled; ...`. v2 replaces v1's
+    /// "last zero-arg fn" convention: the deliverable is whatever `main`/`emit`
+    /// declares.
+    pub fn part_name(&self) -> Option<&str> {
+        self.emits.first().map(|e| e.name.as_str())
+    }
+}
+
+/// Run the pipeline over `source` up to and including `up_to`.
+///
+/// Every phase is implemented; each is delegated to its module entry point
+/// ([`crate::lexer`], [`crate::parser`], [`crate::typeck`], [`crate::eval`],
+/// [`crate::check`]). Requesting an earlier [`Phase`] simply stops the driver
+/// at that point. The CLI's [`compile`] requests [`Phase::Check`] (the full
+/// M0 pipeline).
+pub fn compile_up_to(source: &str, up_to: Phase) -> CompileResult {
+    let empty = BTreeMap::new();
+    compile_up_to_with_overrides(source, up_to, &empty)
+}
+
+/// Run the pipeline over `source` up to `up_to`, with one or more top-level
+/// `param` values OVERRIDDEN at runtime (Milestone 5).
+///
+/// Identical to [`compile_up_to`] except the eval phase binds the supplied
+/// overrides over the params' source defaults (see
+/// [`crate::eval::evaluate_with_overrides`]). This is the optimizer's recompile
+/// primitive: it varies a design param and re-runs the full front end (so a
+/// statically-rejected override — a wrong dimension, a non-existent param, or a
+/// composition that now fails — is reported as a hard error and treated as
+/// infeasible, never a panic).
+///
+/// Deterministic: the override map is a key-ordered [`BTreeMap`], so a given
+/// (source, overrides) pair always produces the same [`CompileResult`].
+pub fn compile_up_to_with_overrides(
+    source: &str,
+    up_to: Phase,
+    overrides: &BTreeMap<String, Quantity>,
+) -> CompileResult {
+    let mut result = CompileResult {
+        source: source.to_string(),
+        ..CompileResult::default()
+    };
+
+    // --- Phase: Lex ---
+    let lexed = crate::lexer::lex(source);
+    result.diagnostics.extend(lexed.errors);
+    result.reached = Some(Phase::Lex);
+    if up_to == Phase::Lex {
+        return result;
+    }
+    // A lex error is fatal: don't try to parse a broken token stream further
+    // than recovery allows. We still parse to surface structure, but lexical
+    // garbage stays reported.
+
+    // --- Phase: Parse ---
+    let parsed = crate::parser::parse(lexed.tokens, source.len());
+    result.program = parsed.program;
+    result.diagnostics.extend(parsed.errors);
+    result.reached = Some(Phase::Parse);
+    if up_to == Phase::Parse || result.has_errors() {
+        return result;
+    }
+
+    // The rest of the pipeline (typeck → eval → check) is shared with the MODULE
+    // compile, which arrives with an already-flattened program. Drive it here.
+    run_semantic_phases(&mut result, up_to, overrides);
+    result
+}
+
+/// Run the typeck → eval → check phases over `result.program` (already lexed +
+/// parsed, and — for a module compile — already flattened by the module loader).
+/// Shared by [`compile_up_to_with_overrides`] (single source) and
+/// [`compile_path_up_to_with_overrides`] (a module directory). Each phase short-
+/// circuits on a hard error or when `up_to` is reached.
+fn run_semantic_phases(
+    result: &mut CompileResult,
+    up_to: Phase,
+    overrides: &BTreeMap<String, Quantity>,
+) {
+    // --- Phase: Typeck ---
+    let typeck = crate::typeck::check_program(&result.program);
+    result.diagnostics.extend(typeck.diagnostics);
+    result.reached = Some(Phase::Typeck);
+    if up_to == Phase::Typeck || result.has_errors() {
+        return;
+    }
+
+    // --- Phase: Eval ---
+    // The ONLY phase that consumes the overrides: the eval phase binds them over
+    // the params' source defaults, validating each (declared name, matching
+    // dimension, finite). An empty map is exactly the ordinary compile. This is an
+    // ENTRY compilation (the CLI / pipeline always build a deliverable), so a
+    // missing `fn main` — or a `main` that emits nothing — is a HARD ERROR here, not
+    // a silent "OK; 0 obligations".
+    let eval = crate::eval::evaluate_entry_with_overrides(&result.program, overrides);
+    result.diagnostics.extend(eval.diagnostics);
+    result.emits = eval.emits;
+    result.default_process = eval.default_process;
+    result.reached = Some(Phase::Eval);
+    if up_to == Phase::Eval || result.has_errors() {
+        return;
+    }
+
+    // --- Phase: Check ---
+    let check = crate::check::check_design(&eval.design);
+    result.deferred_obligations = check.deferred_obligations;
+    result.diagnostics.extend(check.diagnostics);
+    result.reached = Some(Phase::Check);
+    // Hand the evaluated IR to the caller (geometry lowering needs it). The
+    // borrow above is finished, so we can move it out of `eval`.
+    result.design = Some(eval.design);
+}
+
+/// Run the full M0 pipeline (lex → check). Convenience wrapper.
+pub fn compile(source: &str) -> CompileResult {
+    compile_up_to(source, Phase::Check)
+}
+
+// ---------------------------------------------------------------------------
+// Module-aware entry points (LANGUAGE v2): compile a FILE or a DIRECTORY.
+// ---------------------------------------------------------------------------
+
+/// Compile a `.datum` FILE or a MODULE DIRECTORY through the full pipeline
+/// (LANGUAGE v2).
+///
+/// Loads the entry (a single file is a self-contained module; a directory loads
+/// all its `.datum` files into one shared scope) and every module it `import`s,
+/// FLATTENS them into one program + combined source ([`crate::module::load`]),
+/// then runs typeck → eval → check exactly as the single-source path does. The
+/// returned [`CompileResult::source`] is the combined source the diagnostics index
+/// into — the CLI renders against it.
+pub fn compile_path(entry: &Path) -> CompileResult {
+    let empty = BTreeMap::new();
+    compile_path_up_to_with_overrides(entry, Phase::Check, &empty)
+}
+
+/// Compile a FILE or DIRECTORY with top-level argument OVERRIDES applied to
+/// `main`'s emitted calls (the optimizer recompile hook over a module). See
+/// [`compile_path`] and [`compile_with_overrides`].
+pub fn compile_path_with_overrides(
+    entry: &Path,
+    overrides: &BTreeMap<String, Quantity>,
+) -> CompileResult {
+    compile_path_up_to_with_overrides(entry, Phase::Check, overrides)
+}
+
+/// The module-aware driver: load + flatten the module graph, then run the shared
+/// semantic phases (typeck → eval → check) up to `up_to` with `overrides`.
+///
+/// A load/resolution error (cyclic import, a missing module, a private name used
+/// across a boundary, a duplicate symbol) is surfaced exactly like a parse error:
+/// it short-circuits before typeck and is reported with a caret against the
+/// combined source. Determinism is inherited from the loader (sorted file order).
+pub fn compile_path_up_to_with_overrides(
+    entry: &Path,
+    up_to: Phase,
+    overrides: &BTreeMap<String, Quantity>,
+) -> CompileResult {
+    let loaded = crate::module::load(entry);
+    let mut result = CompileResult {
+        program: loaded.program,
+        source: loaded.source,
+        diagnostics: loaded.diagnostics,
+        ..CompileResult::default()
+    };
+    // The loader has done lex + parse + flatten. Treat that as having reached the
+    // Parse phase; a load error (or a requested early stop) short-circuits.
+    result.reached = Some(Phase::Parse);
+    if up_to == Phase::Lex || up_to == Phase::Parse || result.has_errors() {
+        return result;
+    }
+    run_semantic_phases(&mut result, up_to, overrides);
+    result
+}
+
+/// Run the module-aware pipeline up to a chosen [`Phase`] (no overrides).
+pub fn compile_path_up_to(entry: &Path, up_to: Phase) -> CompileResult {
+    let empty = BTreeMap::new();
+    compile_path_up_to_with_overrides(entry, up_to, &empty)
+}
+
+/// What a recompile-driven consumer (the optimizer) was handed: a bare SOURCE
+/// string, or a module ENTRY path (a file or a directory). Both lower through the
+/// same overrides-aware pipeline; this lets the optimizer vary a `main` argument
+/// and recompile WHETHER the input is a single file or a multi-file module,
+/// without itself knowing about the module loader.
+#[derive(Clone, Copy, Debug)]
+pub enum CompileInput<'a> {
+    /// A single source string (the v2 single-file / embedded-test case).
+    Source(&'a str),
+    /// A module entry on disk — a `.datum` file or a module directory.
+    Path(&'a Path),
+}
+
+impl<'a> CompileInput<'a> {
+    /// Compile this input (source or module path) with `overrides` applied, through
+    /// the full pipeline. The optimizer's single recompile primitive.
+    pub fn compile_with_overrides(self, overrides: &BTreeMap<String, Quantity>) -> CompileResult {
+        match self {
+            CompileInput::Source(s) => compile_with_overrides(s, overrides),
+            CompileInput::Path(p) => compile_path_with_overrides(p, overrides),
+        }
+    }
+}
+
+/// Run the full pipeline (lex → check) with top-level `param` OVERRIDES applied.
+/// The optimizer's recompile entry point (Milestone 5); see
+/// [`compile_up_to_with_overrides`].
+pub fn compile_with_overrides(
+    source: &str,
+    overrides: &BTreeMap<String, Quantity>,
+) -> CompileResult {
+    compile_up_to_with_overrides(source, Phase::Check, overrides)
+}

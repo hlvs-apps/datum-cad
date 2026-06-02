@@ -1,0 +1,34 @@
+// optimize_material.datum — a fixed-geometry bushing for the M5 material picker.
+//
+// A simple tube (a 20mm outer cylinder with a 12mm coaxial through-bore, 15mm
+// tall). Its solid volume is fixed, so the Milestone-5 material-selection optimizer
+// can measure it and CHOOSE a material from the cited density/cost table to meet a
+// mass budget at minimum relative cost:
+//
+//   datum optimize examples/optimize_material.datum --material 30
+//
+// reports the cheapest tabulated material whose mass (volume * density) is within
+// the 30 g budget for this geometry. The volume here is
+//   pi/4 * (20^2 - 12^2) * 15  ~= 3015 mm^3  (~3.0 cm^3),
+// so PLA ~3.7 g, ABS ~3.1 g, Aluminium ~8.1 g, Steel ~23.7 g — under a 30 g budget
+// every material qualifies, and the picker chooses the cheapest by relative cost
+// (ABS / PLA). Tighten the budget (e.g. `--material 5`) and it must drop the metals
+// and pick a polymer; tighten further and it reports "no material meets it" — never
+// a fabricated choice. Without OCCT the volume is UNAVAILABLE and the picker says so.
+//
+// v2: the v1 top-level `param`s are now `bushing` arguments; `fn main` emits the
+// fixed-geometry deliverable the material picker measures.
+
+fn main() {
+    process fdm;
+    emit bushing(outer_d: 20.0mm, bore_d: 12.0mm, height: 15.0mm);
+}
+
+fn bushing(outer_d: Length = 20.0mm, bore_d: Length = 12.0mm, height: Length = 15.0mm) -> Solid {
+    require(bore_d < outer_d);                 // a tube, not a ring of air
+
+    let axis: Axis = datum_z();
+    let blank = cylinder(outer_d, height, axis);
+    let body  = bore_hole(blank, bore_d, axis);
+    return body;
+}

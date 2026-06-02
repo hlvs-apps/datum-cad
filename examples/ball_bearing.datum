@@ -1,0 +1,28 @@
+// ball_bearing.datum — a norm-referenced, PURCHASED standard part (Milestone 3).
+//
+// A deep-groove ball bearing (ISO 15 / DIN 625), referenced by its catalog
+// designation `608` (8 x 22 x 7). It is NOT modeled as rolling elements — it is a
+// bought part carrying only:
+//   - MOUNTING interfaces: it PROVIDES rotation and REQUIRES a shaft seat of
+//     diameter d = 8mm (a k6 shaft) and a housing bore of diameter D = 22mm (an
+//     H7 bore) over its width B = 7mm, and
+//   - a SIMPLIFIED ENVELOPE: an annular ring (outer cylinder minus the bore, over
+//     the width) for later collision checks.
+// Its process is PURCHASED — no fabrication.
+//
+// Surface note: `ball_bearing(608)` reads `608` as the catalog designation and
+// looks it up in the cited ISO 15 / DIN 625 boundary-dimension table.
+//
+// v2: `fn main` emits the purchased part (a StandardPart auto-casts to a Part
+// deliverable, recorded with the `purchased` process).
+
+fn main() {
+    emit bearing();
+}
+
+fn bearing() -> StandardPart {
+    // The two mounting requirements (shaft seat d, housing bore D) are the
+    // complement geometry a made shaft + housing must provide; they are exposed on
+    // the part for a later assembly check.
+    return ball_bearing(608);
+}

@@ -1,0 +1,30 @@
+// bad_module.datum — signature-non-unification kill case (mechanism 1).
+//
+// Two gears with DIFFERENT modules are connected. Their GearMesh interface
+// signatures do not unify (module 2.0mm vs 3.0mm), so `connect(...)` must be
+// REJECTED statically with a localized error — no geometry is built.
+//
+// v2: the v1 top-level `param pa` becomes a `gear_pair` argument with a default;
+// `fn main` emits the offending `gear_pair()`, so the mismatch is reached and
+// rejected exactly as before.
+
+fn main() {
+    emit gear_pair();
+}
+
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+    let axis: Axis = datum_z();
+    let blank = cylinder(module * teeth, 6.0mm, axis);
+    provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+    return blank;
+}
+
+fn gear_pair(pa: Angle = 20deg) -> Solid {
+    let g1 = gear(2.0mm, 17, pa);
+    let g2 = gear(3.0mm, 31, pa);                       // mismatched module
+
+    connect(mesh(g1), mesh(g2));                        // REJECT: modules do not unify
+    return union(g1, g2);
+}

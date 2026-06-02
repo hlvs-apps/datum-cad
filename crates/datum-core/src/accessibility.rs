@@ -1,0 +1,1018 @@
+//! Milestone 4 — FASTENER / TOOL ACCESSIBILITY against the solved positions.
+//!
+//! A fastener you cannot reach with a tool is a fastener you cannot fit. After the
+//! connector-derived [`crate::assembly::solve`] has placed every sub-part, this
+//! module asks, for each BOLTED connector (one carrying a norm screw): can a tool
+//! — a hex key, a socket, a driver — reach the fastener HEAD along the fastener
+//! AXIS, from OUTSIDE the assembly, WITHOUT hitting another part?
+//!
+//! ## The model is a deliberate engineering APPROXIMATION
+//!
+//! Real tool access is a swept-volume motion-planning problem (an articulated tool,
+//! a curved approach, a ratchet arc). We approximate it CONSERVATIVELY with a
+//! straight-axis TOOL CLEARANCE volume:
+//!
+//!  - a CYLINDER whose diameter is `>=` the screw HEAD diameter (the tool body must
+//!    clear the head it engages) — actually the max of the head diameter and the
+//!    hex-key ACROSS-CORNERS span, with a small radial working margin, so the
+//!    clearance is never SMALLER than the obstruction the head itself presents;
+//!  - swept along the fastener AXIS (here `+Z`, the shared assembly axis the bolted
+//!    stack is built on) from the HEAD FACE OUTWARD (away from the joint) by a
+//!    WORKING LENGTH: the screw length plus a fixed tool STICK-OUT
+//!    ([`TOOL_STICKOUT_MM`]), so the volume covers both the head's own height and
+//!    the room a tool/hand needs behind it.
+//!
+//! That clearance cylinder is then intersected ([`crate::geom::GeometryBackend::common_volume`])
+//! against every OTHER part in its SOLVED position (never the fastener itself, never
+//! the two parts the joint clamps — the head bears on one and the screw passes
+//! through them by design). A POSITIVE common volume means a part sits in the tool's
+//! path => the fastener is OBSTRUCTED (we name the blocking part). Zero overlap =>
+//! REACHABLE.
+//!
+//! The approximation is CONSERVATIVE in the safe direction: a too-wide / too-long
+//! straight cylinder can only ever report MORE obstruction than a clever real tool
+//! would hit, so it never FALSE-PASSES an inaccessible fastener. It can over-report
+//! (flag a fastener a tilted tool could in fact reach) — the acceptable direction.
+//!
+//! ## Modelled assumptions and known blind spots
+//!
+//!  - AXIS / SWEEP DIRECTION. The tool cylinder is built on the GLOBAL `+Z` axis
+//!    (`X = Y = 0`) and the head face is read as the `+Z` top of the clamped stack.
+//!    This is exact only while every fastener sits on the global `+Z` axis and the
+//!    clamped members are placed by a PURE `+Z` TRANSLATION — which the connector
+//!    solver always does today (all bolt holes lower COAXIALLY, and bolted/face-mate
+//!    placements are pure `+Z` stacks). The precondition is ENFORCED, not merely
+//!    assumed: a clamped member with a rotated or non-finite solved placement degrades
+//!    that fastener to [`Status::Indeterminate`] (never a silent `+Z`-only pass). When
+//!    LATERAL interface positions or rotated mates are added, the `(x, y)` of the tool
+//!    cylinder must be derived from the fastener's seat (an axis-centred cylinder is
+//!    NOT conservative for an OFF-AXIS fastener — it is simply pointed at the wrong
+//!    place) and the sweep direction taken from the connector axis.
+//!  - SEAT SELF-OBSTRUCTION. Both clamped members are wholly excluded from the scan
+//!    (the head bears on one and the screw passes through both by design), so an
+//!    integral feature of the SEAT part itself — a tall flange or boss that wraps over
+//!    its own screw head — is NOT modelled as an obstruction. The seat part is exactly
+//!    the part most likely to carry such a feature; this is a deliberate, documented
+//!    limitation of the two-member exclusion.
+//!
+//! ## The Pass / Fail / Indeterminate lattice (no false pass without a kernel)
+//!
+//! Like the M2 discharge engine and the assembly-collision check, every verdict is
+//! a [`Status`]. The clearance/part overlap is a real kernel measurement, so:
+//!
+//!  - a measured overlap at/below the [`crate::assembly_collision::PRESS_FIT_ALLOWANCE`]
+//!    (boolean fuzz / a tangent touch) is REACHABLE ([`Status::Pass`]);
+//!  - a measured overlap comfortably above it is OBSTRUCTED ([`Status::Fail`]);
+//!  - a near-boundary measurement, or a BACKEND ERROR (the dependency-free
+//!    [`crate::geom::StubBackend`] has no kernel to measure with), is
+//!    [`Status::Indeterminate`] — a soft fail, NEVER a silent pass. So `datum-core`
+//!    exercises the logic with no OCCT (every fastener Indeterminate), and the
+//!    real-kernel REACHABLE/OBSTRUCTED tests live in `datum-occt`.
+//!
+//! ## Determinism
+//!
+//! Fasteners are checked in connector source order; for each, the OTHER parts are
+//! scanned in member order; the FIRST blocking part (lowest member index) names the
+//! obstruction. Everything is a `Vec`, never a `HashMap`. Finiteness is validated
+//! before any coordinate reaches the kernel (a NaN/Inf can FAULT OCCT).
+
+use crate::assembly::{AssemblyGraph, SolveResult, Transform};
+use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
+use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
+use crate::geom::{lower_with_placements, placement_of, GeometryBackend, Handle, Placements};
+use crate::ir::{ConnectorKind, Design, ShapeId, StandardPart};
+
+/// The fixed tool STICK-OUT (mm) added beyond the screw length when sweeping the
+/// tool-clearance cylinder outward from the head. It models the room a tool body /
+/// a hand needs BEHIND the head (a hex key's long arm, a socket + extension, the
+/// driver shaft). A conservative working allowance — larger only ever over-reports
+/// obstruction (the safe direction), never under-reports.
+pub const TOOL_STICKOUT_MM: f64 = 25.0;
+
+/// The radial working MARGIN (mm) added to the tool-clearance cylinder's RADIUS
+/// beyond the bare head/key span. A real tool body is a touch larger than the
+/// feature it engages (a socket wall, a driver collar). Small and conservative: it
+/// only widens the clearance, so it never under-reports an obstruction.
+pub const TOOL_RADIAL_MARGIN_MM: f64 = 1.0;
+
+/// The hex-key ACROSS-CORNERS factor (a regular hexagon's corner-to-corner span is
+/// `2/√3` of its flat-to-flat / key size). A hex key's diagonal is the widest part
+/// of the tool engaging the socket; we use it as a floor on the tool diameter so a
+/// small-headed screw driven by a relatively large key is still modeled with a tool
+/// at least as wide as the key's swept corner span. Mirrors
+/// [`crate::norms::ACROSS_CORNERS_FACTOR`].
+const KEY_ACROSS_CORNERS_FACTOR: f64 = 1.154_700_538_379_251_5;
+
+/// Whether a fastener's head is REACHABLE by a tool, or OBSTRUCTED by a named part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// A tool can reach the fastener head along its axis from outside: no other part
+    /// sits in the tool-clearance volume.
+    Reachable,
+    /// Another part sits in the tool-clearance volume: the named member blocks the
+    /// tool. (`member` is the blocking sub-part's member index.)
+    Obstructed { blocker: usize },
+}
+
+impl Reach {
+    /// A short, stable label for reports.
+    pub fn label(self) -> &'static str {
+        match self {
+            Reach::Reachable => "REACHABLE",
+            Reach::Obstructed { .. } => "OBSTRUCTED",
+        }
+    }
+}
+
+/// The accessibility result for ONE fastener (one bolted connector).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FastenerAccess {
+    /// The index into [`Design::connectors`] of the bolted connector this fastener
+    /// joins.
+    pub connector: usize,
+    /// The standard-part index of the screw (into [`Design::standard_parts`]).
+    pub fastener: usize,
+    /// The two members the bolted joint clamps (the head bears on one; the screw
+    /// passes through both). Excluded from the obstruction scan. `(min, max)`.
+    pub joined: (usize, usize),
+    /// The lattice verdict.
+    pub status: Status,
+    /// REACHABLE, or OBSTRUCTED by which member. Meaningful when `status` is `Pass`
+    /// (Reachable) or `Fail` (Obstructed); for `Indeterminate` it is the best guess
+    /// (Reachable — no confident obstruction found), but the status governs.
+    pub reach: Reach,
+    /// A human-readable detail line.
+    pub detail: String,
+}
+
+impl FastenerAccess {
+    /// The stable HEADLINE tag for this fastener's report line, driven by the
+    /// lattice `status` (NOT by [`Reach`], which has no `Indeterminate` variant):
+    /// `REACHABLE` for a confident pass, `OBSTRUCTED` for a confident fail, and
+    /// `INDETERMINATE` when the verdict could not be confidently decided (no
+    /// kernel / a near-boundary measurement). Using the status here keeps the
+    /// headline from contradicting the detail (an indeterminate fastener must not
+    /// be headlined `REACHABLE`).
+    pub fn tag(&self) -> &'static str {
+        match self.status {
+            Status::Pass => "REACHABLE",
+            Status::Fail => "OBSTRUCTED",
+            Status::Indeterminate => "INDETERMINATE",
+        }
+    }
+}
+
+/// The full fastener-accessibility report over every fastener, in connector source
+/// order (deterministic).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccessibilityReport {
+    /// Per-fastener results, in connector source order.
+    pub fasteners: Vec<FastenerAccess>,
+}
+
+impl AccessibilityReport {
+    /// Whether any fastener is a confident OBSTRUCTED FAIL. The CLI exits nonzero
+    /// iff this holds (an indeterminate fastener is a soft fail, like collision).
+    pub fn has_obstruction(&self) -> bool {
+        self.fasteners.iter().any(|f| f.status == Status::Fail)
+    }
+
+    /// How many fasteners could not be confidently decided (backend error /
+    /// near-boundary).
+    pub fn indeterminate(&self) -> usize {
+        self.fasteners
+            .iter()
+            .filter(|f| f.status == Status::Indeterminate)
+            .count()
+    }
+
+    /// How many fasteners are confidently REACHABLE.
+    pub fn reachable(&self) -> usize {
+        self.fasteners
+            .iter()
+            .filter(|f| f.status == Status::Pass)
+            .count()
+    }
+
+    /// How many fasteners are confidently OBSTRUCTED.
+    pub fn obstructed(&self) -> usize {
+        self.fasteners
+            .iter()
+            .filter(|f| f.status == Status::Fail)
+            .count()
+    }
+}
+
+/// CHECK FASTENER / TOOL ACCESSIBILITY in the SOLVED positions.
+///
+/// For each BOLTED connector carrying a norm screw, builds a conservative
+/// tool-clearance cylinder swept along the fastener axis (`+Z`) outward from the
+/// head, then measures its [`GeometryBackend::common_volume`] against every OTHER
+/// sub-part (excluding the two the joint clamps) in its solved position. A positive
+/// overlap => OBSTRUCTED (naming the lowest-indexed blocking member); zero => REACHABLE.
+///
+/// Lowers the design ONCE with [`lower_with_placements`] (the SOLVED transforms),
+/// reusing the same placed handles the assembly-collision check measures. Generic
+/// over any [`GeometryBackend`]; with the dependency-free [`crate::geom::StubBackend`]
+/// every overlap measurement is a backend error => every fastener `Indeterminate`
+/// (never a silent pass). Deterministic.
+pub fn check_accessibility(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+) -> AccessibilityReport {
+    // The bolted fasteners to check, in connector source order: (edge member a,
+    // member b, connector index, fastener index). A connector that is not bolted, or
+    // whose edge endpoints are out of range, contributes no fastener.
+    let fasteners = bolted_fasteners(design, graph);
+    if fasteners.is_empty() {
+        return AccessibilityReport::default();
+    }
+
+    // Build the assembly once, capturing each member's placed handle (same lowering
+    // the collision check uses, so geometry and positions agree by construction).
+    let placements = match lower_with_placements(design, backend) {
+        Ok((_root, placements)) => placements,
+        Err(diags) => {
+            // The geometry could not be built: every fastener is indeterminate
+            // (never a silent pass), attributing the lowering failure.
+            let detail = diags
+                .first()
+                .map(|d| format!("geometry could not be built: {}", d.message))
+                .unwrap_or_else(|| "geometry could not be built".to_string());
+            return AccessibilityReport {
+                fasteners: fasteners
+                    .iter()
+                    .map(|f| FastenerAccess {
+                        connector: f.connector,
+                        fastener: f.fastener,
+                        joined: (f.a.min(f.b), f.a.max(f.b)),
+                        status: Status::Indeterminate,
+                        reach: Reach::Reachable,
+                        detail: detail.clone(),
+                    })
+                    .collect(),
+            };
+        }
+    };
+
+    let mut out = Vec::with_capacity(fasteners.len());
+    for f in &fasteners {
+        out.push(check_one_fastener(design, graph, solved, &placements, f, backend));
+    }
+    AccessibilityReport { fasteners: out }
+}
+
+/// One bolted fastener to check, resolved from a graph edge.
+struct BoltedFastener {
+    /// First clamped member (the edge's `a`).
+    a: usize,
+    /// Second clamped member (the edge's `b`).
+    b: usize,
+    /// The connector index (into [`Design::connectors`]).
+    connector: usize,
+    /// The standard-part index of the screw.
+    fastener: usize,
+}
+
+/// Collect the bolted fasteners to check, in connector source order. Each is a
+/// graph EDGE whose connector is [`ConnectorKind::Bolted`] with a fastener that
+/// resolves to a real standard part. Deterministic (edge list order, which is
+/// connector source order).
+///
+/// NOTE: a bolted connector whose two interfaces resolve to the SAME member (a
+/// self-loop, e.g. `bolt(a.inner, a.left, s)`) is not an edge — it lands in
+/// [`AssemblyGraph::dangling`] during graph construction — so it is never accessibility
+/// checked. A self-bolting screw is nonsensical (it clamps a part to itself), so this
+/// is benign; it is recorded here so the coverage gap is explicit.
+fn bolted_fasteners(design: &Design, graph: &AssemblyGraph) -> Vec<BoltedFastener> {
+    let n = graph.parts.len();
+    let mut out = Vec::new();
+    for e in &graph.edges {
+        if e.a >= n || e.b >= n {
+            continue;
+        }
+        let Some(conn) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        if let ConnectorKind::Bolted { fastener } = conn.kind {
+            // Only check a fastener that resolves to a real standard part.
+            if design.standard_parts.get(fastener).is_some() {
+                out.push(BoltedFastener {
+                    a: e.a,
+                    b: e.b,
+                    connector: e.connector,
+                    fastener,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Check ONE bolted fastener: build its tool-clearance cylinder and scan every other
+/// part for an obstruction. The fastener axis is the shared assembly axis (`+Z`); the
+/// tool approaches from OUTSIDE, sweeping outward (+Z) from the head face.
+fn check_one_fastener(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    placements: &Placements,
+    f: &BoltedFastener,
+    backend: &mut impl GeometryBackend,
+) -> FastenerAccess {
+    let joined = (f.a.min(f.b), f.a.max(f.b));
+    let Some(part) = design.standard_parts.get(f.fastener) else {
+        return indeterminate_fastener(
+            f,
+            joined,
+            "the bolted connector's fastener is not a resolvable standard part",
+        );
+    };
+
+    // SOUNDNESS GUARD: the tool-clearance cylinder is built on the global `+Z` axis
+    // and the head face is read as the `+Z` top of the clamped stack. This is only
+    // valid when the clamped members are placed by a PURE `+Z` TRANSLATION (which the
+    // connector solver always does today). If a future solver ever rotated a clamped
+    // member, the `+Z` tool axis would point the wrong way and could FALSE-PASS a
+    // genuinely covered head; degrade to `Indeterminate` (a soft fail) instead.
+    for member in [f.a, f.b] {
+        if let Some(tf) = solved.placement(member) {
+            if !(tf.is_finite() && tf.rotation_is_identity()) {
+                return indeterminate_fastener(
+                    f,
+                    joined,
+                    "a clamped member has a non-pure-translation solved placement (a rotation \
+                     or a non-finite transform); the +Z tool axis is not sound — left \
+                     indeterminate, not silently passed",
+                );
+            }
+        }
+    }
+
+    // The tool-clearance cylinder geometry (diameter + working length), all read
+    // from the M3 norm screw data. A missing/degenerate dimension leaves the
+    // fastener indeterminate rather than building a bad solid.
+    let (tool_diameter, tool_length) = match tool_clearance_dims(part) {
+        Some(dims) => dims,
+        None => {
+            return indeterminate_fastener(
+                f,
+                joined,
+                "the fastener carries no usable head/length dimensions; cannot model a tool",
+            );
+        }
+    };
+
+    // Where the head FACE sits along +Z: the topmost extent of the two clamped
+    // members in their solved positions. The screw passes up through the stack and
+    // its head bears on the top face, so the tool reaches DOWN onto that face from
+    // above; we sweep the clearance cylinder from the head face OUTWARD (+Z).
+    let head_z = match head_face_z(design, graph, solved, f.a, f.b) {
+        Some(z) => z,
+        None => {
+            return indeterminate_fastener(
+                f,
+                joined,
+                "could not derive the fastener head position from the solved assembly",
+            );
+        }
+    };
+
+    // Finiteness before the kernel (a NaN/Inf can FAULT OCCT). All inputs come from
+    // finite IR quantities + a finite solve, so this is defense in depth.
+    if !(tool_diameter.is_finite() && tool_length.is_finite() && head_z.is_finite()) {
+        return indeterminate_fastener(
+            f,
+            joined,
+            "a non-finite tool-clearance dimension; cannot build the clearance volume",
+        );
+    }
+
+    // Build the tool-clearance cylinder (axis +Z, base on Z=0) and lift its BASE to
+    // the head face, so it occupies [head_z, head_z + tool_length] — the space a
+    // tool needs above the head.
+    let tool = match build_tool_volume(backend, tool_diameter, tool_length, head_z) {
+        Ok(h) => h,
+        Err(detail) => return indeterminate_fastener(f, joined, &detail),
+    };
+
+    // Scan every OTHER member (not the two the joint clamps) in member order; the
+    // FIRST positive overlap (lowest member index) names the blocker. Determinism:
+    // a plain ascending member loop, never a HashMap.
+    let n = graph.parts.len();
+    let mut indeterminate_detail: Option<String> = None;
+    for other in 0..n {
+        if other == joined.0 || other == joined.1 {
+            continue;
+        }
+        let shape = graph.parts[other].shape;
+        let Some(other_handle) = member_handle(placements, shape) else {
+            // This member did not lower to a measurable handle: we cannot rule it
+            // out as a blocker, so record an indeterminate note (never a silent
+            // pass) and keep scanning for a CONFIRMED obstruction.
+            indeterminate_detail.get_or_insert_with(|| {
+                format!(
+                    "could not resolve part #{other} to built geometry; \
+                     its obstruction is indeterminate"
+                )
+            });
+            continue;
+        };
+        match backend.common_volume(tool, other_handle) {
+            Ok(v) => match decide_overlap(v) {
+                Status::Fail => {
+                    return FastenerAccess {
+                        connector: f.connector,
+                        fastener: f.fastener,
+                        joined,
+                        status: Status::Fail,
+                        reach: Reach::Obstructed { blocker: other },
+                        detail: format!(
+                            "tool clearance for the fastener at the `{}` joint is blocked by \
+                             part #{other} (tool/part common volume {}mm³ > the {}mm³ allowance): \
+                             OBSTRUCTED",
+                            part.designation,
+                            crate::ir::format_value(round6(v)),
+                            crate::ir::format_value(PRESS_FIT_ALLOWANCE)
+                        ),
+                    };
+                }
+                Status::Indeterminate => {
+                    indeterminate_detail.get_or_insert_with(|| {
+                        format!(
+                            "tool/part overlap with part #{other} is within the determinism band \
+                             of the {}mm³ allowance; cannot confidently decide",
+                            crate::ir::format_value(PRESS_FIT_ALLOWANCE)
+                        )
+                    });
+                }
+                Status::Pass => { /* this part is clear; keep scanning */ }
+            },
+            Err(e) => {
+                // No kernel (the stub) / a kernel error: we cannot prove this part
+                // clear, so the fastener cannot be a confident PASS. Record the
+                // first such note and keep scanning for a CONFIRMED obstruction.
+                indeterminate_detail.get_or_insert_with(|| {
+                    format!(
+                        "could not measure tool/part overlap with part #{other}: {}; \
+                         left indeterminate, not silently passed",
+                        e.message
+                    )
+                });
+            }
+        }
+    }
+
+    // No confirmed obstruction. If any part could not be confidently measured, the
+    // fastener is INDETERMINATE (never a silent pass); otherwise it is REACHABLE.
+    if let Some(detail) = indeterminate_detail {
+        FastenerAccess {
+            connector: f.connector,
+            fastener: f.fastener,
+            joined,
+            status: Status::Indeterminate,
+            reach: Reach::Reachable,
+            detail,
+        }
+    } else {
+        FastenerAccess {
+            connector: f.connector,
+            fastener: f.fastener,
+            joined,
+            status: Status::Pass,
+            reach: Reach::Reachable,
+            detail: format!(
+                "a tool can reach the `{}` fastener head along its axis with no part in the \
+                 clearance volume: REACHABLE",
+                part.designation
+            ),
+        }
+    }
+}
+
+/// Build a [`FastenerAccess`] for the INDETERMINATE case (a soft fail, never a
+/// silent pass): we could not confidently decide reachability.
+fn indeterminate_fastener(
+    f: &BoltedFastener,
+    joined: (usize, usize),
+    detail: &str,
+) -> FastenerAccess {
+    FastenerAccess {
+        connector: f.connector,
+        fastener: f.fastener,
+        joined,
+        status: Status::Indeterminate,
+        reach: Reach::Reachable,
+        detail: detail.to_string(),
+    }
+}
+
+/// The tool-clearance cylinder's `(diameter_mm, length_mm)` for a screw, from the M3
+/// norm dimensions: the diameter is the CONSERVATIVE max of the head diameter and
+/// the hex-key across-corners span (plus a radial margin), so the tool body is never
+/// modeled SMALLER than the head it must clear; the length is the screw length plus
+/// the fixed tool stick-out. `None` if the part carries no usable head dimension (a
+/// non-screw standard part, or one with no head data).
+fn tool_clearance_dims(part: &StandardPart) -> Option<(f64, f64)> {
+    let head_d = part.dimensions.get("head_diameter").map(|q| q.value);
+    let key = part.dimensions.get("key_size").map(|q| q.value);
+    // The widest tool span: the head diameter, or the key's across-corners diagonal
+    // when no head is recorded. At least one must be present for a screw.
+    let base = match (head_d, key) {
+        (Some(h), Some(k)) => h.max(k * KEY_ACROSS_CORNERS_FACTOR),
+        (Some(h), None) => h,
+        (None, Some(k)) => k * KEY_ACROSS_CORNERS_FACTOR,
+        (None, None) => return None,
+    };
+    if !(base.is_finite() && base > 0.0) {
+        return None;
+    }
+    let diameter = base + 2.0 * TOOL_RADIAL_MARGIN_MM;
+    // Length: the screw length (so the tool clears the head's own stack height and
+    // the room above) plus the fixed stick-out. Fall back to just the stick-out if
+    // no length is recorded (still a positive, conservative working length).
+    let length = part.dimensions.get("length").map(|q| q.value).unwrap_or(0.0) + TOOL_STICKOUT_MM;
+    if !(diameter.is_finite() && diameter > 0.0 && length.is_finite() && length > 0.0) {
+        return None;
+    }
+    Some((diameter, length))
+}
+
+/// The `+Z` height of the head FACE the tool bears on: the topmost `+Z` extent of
+/// the two clamped members in their SOLVED positions. The bolted stack is built
+/// along `+Z` (the second member sits on top of the first by its height), the screw
+/// passes up through both, and its head bears on the top face — so the tool reaches
+/// down onto the topmost face from above, and the clearance volume sweeps OUTWARD
+/// (+Z) from there. `None` if neither member has a solved position.
+fn head_face_z(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    a: usize,
+    b: usize,
+) -> Option<f64> {
+    let top_a = member_top_z(design, graph, solved, a);
+    let top_b = member_top_z(design, graph, solved, b);
+    match (top_a, top_b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+/// The `+Z` coordinate of a member's TOP face in its solved position: its solved
+/// translation along `+Z` plus its own axial height (read from the IR). The current
+/// surface only produces pure-translation placements, so the solved `+Z` translation
+/// is the member's base `Z`. `None` if the member is unsolved.
+fn member_top_z(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    member: usize,
+) -> Option<f64> {
+    let tf: Transform = solved.placement(member)?;
+    let base_z = tf.trans[2];
+    let height = graph
+        .parts
+        .get(member)
+        .and_then(|p| shape_height(design, p.shape))
+        .unwrap_or(0.0);
+    Some(base_z + height)
+}
+
+/// The axial height (mm) of a shape, descending construction history (a `bore_hole`
+/// keeps the blank's height). Mirrors the assembly solver's own height reader so the
+/// head face and the bolted-stack offset agree. Iterative; never panics.
+fn shape_height(design: &Design, shape: ShapeId) -> Option<f64> {
+    let mut cur = shape;
+    let mut guard = design.shapes.len() + 1;
+    loop {
+        if guard == 0 {
+            return None;
+        }
+        guard -= 1;
+        let s = design.shapes.get(cur.0)?;
+        match &s.kind {
+            crate::ir::ShapeKind::Cylinder { height, .. } => return Some(height.value),
+            crate::ir::ShapeKind::BoreHole { .. } => {
+                cur = *s.inputs.first()?;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Build the tool-clearance cylinder solid: a `+Z` cylinder of `diameter` × `length`
+/// with its BASE lifted to `base_z`, so it occupies `[base_z, base_z + length]`
+/// along the fastener axis — the working volume above the head. Returns the placed
+/// handle, or a human-readable error string (mapped to an indeterminate verdict)
+/// on a backend failure — never a panic.
+fn build_tool_volume(
+    backend: &mut impl GeometryBackend,
+    diameter: f64,
+    length: f64,
+    base_z: f64,
+) -> Result<Handle, String> {
+    let cyl = backend
+        .cylinder(diameter, length)
+        .map_err(|e| format!("could not build the tool-clearance cylinder: {}", e.message))?;
+    if base_z == 0.0 {
+        return Ok(cyl);
+    }
+    backend
+        .translate(cyl, 0.0, 0.0, base_z)
+        .map_err(|e| format!("could not position the tool-clearance cylinder: {}", e.message))
+}
+
+/// The placed handle of a member's geometry, by the [`ShapeId`] it was built from.
+/// A thin wrapper over [`placement_of`] (same resolution the collision check uses).
+fn member_handle(placements: &Placements, shape: ShapeId) -> Option<Handle> {
+    placement_of(placements, shape)
+}
+
+/// Decide a [`Status`] for a measured tool/part common volume against the press-fit
+/// allowance, with the near-boundary determinism band — the SAME discipline the
+/// assembly-collision check uses, so a tangent touch / boolean fuzz is not a false
+/// obstruction and a knife-edge value is not confidently called.
+///
+///  - `<= allowance − eps`          => PASS (the part is clear of the tool);
+///  - within `eps` of the allowance => INDETERMINATE (knife-edge);
+///  - `> allowance + eps`           => FAIL (the part obstructs the tool).
+///
+/// A non-finite measurement is always INDETERMINATE.
+fn decide_overlap(measured: f64) -> Status {
+    if !measured.is_finite() {
+        return Status::Indeterminate;
+    }
+    let eps = NEAR_BOUNDARY_EPSILON;
+    if (measured - PRESS_FIT_ALLOWANCE).abs() <= eps {
+        return Status::Indeterminate;
+    }
+    if measured <= PRESS_FIT_ALLOWANCE {
+        Status::Pass
+    } else {
+        Status::Fail
+    }
+}
+
+/// Round to 6 significant figures for display (never for the verdict). Mirrors the
+/// collision check's display rounding.
+fn round6(v: f64) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    let d = 5 - v.abs().log10().floor() as i32;
+    let factor = 10f64.powi(d);
+    (v * factor).round() / factor
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly::{build_graph, solve};
+    use crate::geom::{GeometryBackend, GeometryResult, StubBackend};
+    use crate::pipeline::compile;
+
+    fn design_of(src: &str) -> Design {
+        let result = compile(src);
+        assert!(
+            result.accepted(),
+            "front end rejected the program: {:?}",
+            result.diagnostics
+        );
+        result.design.expect("a compiled program yields an IR")
+    }
+
+    /// Two bolted plates — the canonical accessible fastener case. Two separated
+    /// bolts; nothing sits above the head, so a tool reaches it.
+    const BOLTED: &str = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn main() { emit bolted(); }
+        fn plate() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(40.0mm, 6.0mm, axis);
+            let body  = bore_hole(blank, 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+            provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+            return body;
+        }
+        fn bolted() -> Solid {
+            let a = plate();
+            let b = plate();
+            let s1 = cap_screw(M8, 40);
+            let s2 = cap_screw(M8, 40);
+            bolt(a.inner, b.inner, s1);
+            bolt(a.left,  b.left,  s2);
+            return union(a, b);
+        }
+    "#;
+
+    /// Two bolted plates PLUS a third (un-bolted) `cover` solid. The cover is NOT
+    /// one of the two members the joint clamps, so it IS scanned for obstruction —
+    /// the shape used to exercise the blocked / indeterminate paths (a 2-member
+    /// bolted assembly excludes both members and so scans nothing).
+    const BOLTED_3: &str = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn main() { emit blocked(); }
+        fn plate() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(40.0mm, 6.0mm, axis);
+            let body  = bore_hole(blank, 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+            provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+            return body;
+        }
+        fn cover() -> Solid {
+            let axis: Axis = datum_z();
+            return cylinder(40.0mm, 6.0mm, axis);
+        }
+        fn blocked() -> Solid {
+            let a = plate();
+            let b = plate();
+            let c = cover();
+            let s1 = cap_screw(M8, 40);
+            let s2 = cap_screw(M8, 40);
+            bolt(a.inner, b.inner, s1);
+            bolt(a.left,  b.left,  s2);
+            return union(a, b, c);
+        }
+    "#;
+
+    /// A gear pair: no bolted connectors at all — nothing to check.
+    const GEAR_PAIR: &str = r#"
+        struct GearMesh { module: Length, pa: Angle, teeth: Count }
+        fn main() { emit gear_pair(); }
+        fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(module * teeth, 6.0mm, axis);
+            provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+            return blank;
+        }
+        fn gear_pair(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
+            let g1 = gear(module, 17, pa);
+            let g2 = gear(module, 31, pa);
+            connect(mesh(g1), mesh(g2));
+            return union(g1, g2);
+        }
+    "#;
+
+    /// A scriptable backend: the real lowering path runs (so placements + handles
+    /// are built exactly as in production), but `common_volume` returns a SCRIPTED
+    /// value so the accessibility DECISION logic is exercised without OCCT. Mirrors
+    /// the collision check's `FakeBackend`.
+    struct FakeBackend {
+        inner: StubBackend,
+        common_volume: f64,
+    }
+    impl FakeBackend {
+        fn with_common_volume(v: f64) -> Self {
+            FakeBackend {
+                inner: StubBackend::new(),
+                common_volume: v,
+            }
+        }
+    }
+    impl GeometryBackend for FakeBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(self.common_volume)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    /// Run the full accessibility pipeline on `src` with `backend`.
+    fn access(src: &str, backend: &mut impl GeometryBackend) -> AccessibilityReport {
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        check_accessibility(&d, &g, &s, backend)
+    }
+
+    // ---- tool-clearance modeling ------------------------------------------
+
+    #[test]
+    fn tool_clearance_is_at_least_the_head_diameter() {
+        // An M8x40 cap screw: head diameter 13mm. The tool cylinder must be at least
+        // that wide (it clears the head) — actually wider by the radial margin.
+        let screw = crate::standard::cap_screw("M8x40", crate::span::Span::new(0, 0))
+            .expect("M8x40 builds");
+        let (diameter, length) = tool_clearance_dims(&screw).expect("a screw has tool dims");
+        assert!(
+            diameter >= 13.0,
+            "tool clearance ({diameter}) must clear the 13mm head"
+        );
+        // And it includes the radial margin on both sides.
+        assert!((diameter - (13.0 + 2.0 * TOOL_RADIAL_MARGIN_MM)).abs() < 1e-9);
+        // The length is the screw length (40) plus the stick-out.
+        assert!((length - (40.0 + TOOL_STICKOUT_MM)).abs() < 1e-9);
+    }
+
+    // ---- the lattice: clear vs blocked ------------------------------------
+
+    #[test]
+    fn a_clear_fastener_is_reachable() {
+        // Nothing sits in the tool path: every tool/part overlap is 0 => the two
+        // bolted fasteners are REACHABLE (Pass).
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = access(BOLTED, &mut b);
+        assert_eq!(report.fasteners.len(), 2, "two bolted fasteners");
+        for fastener in &report.fasteners {
+            assert_eq!(
+                fastener.status,
+                Status::Pass,
+                "a clear fastener is reachable: {}",
+                fastener.detail
+            );
+            assert_eq!(fastener.reach, Reach::Reachable);
+        }
+        assert!(!report.has_obstruction());
+        assert_eq!(report.reachable(), 2);
+    }
+
+    #[test]
+    fn a_blocked_fastener_is_obstructed_and_names_the_blocker() {
+        // A part sits in the tool path: a large tool/part overlap => OBSTRUCTED
+        // (Fail). The two clamped plates are excluded from the scan, so a 3-member
+        // assembly (two plates + a third `cover`) is used: the cover IS scanned and,
+        // with a positive scripted overlap, is reported as the obstruction.
+        // A large overlap with the (third) cover part => the fastener is OBSTRUCTED.
+        let mut b = FakeBackend::with_common_volume(500.0);
+        let report = access(BOLTED_3, &mut b);
+        assert_eq!(report.fasteners.len(), 2, "two bolted fasteners");
+        assert!(report.has_obstruction(), "a part blocks the tool path");
+        for fastener in &report.fasteners {
+            assert_eq!(fastener.status, Status::Fail, "{}", fastener.detail);
+            // The blocker is the third member (#2), never one of the clamped plates.
+            match fastener.reach {
+                Reach::Obstructed { blocker } => {
+                    assert_eq!(blocker, 2, "the cover (member #2) blocks the tool");
+                    assert_ne!(blocker, fastener.joined.0);
+                    assert_ne!(blocker, fastener.joined.1);
+                }
+                Reach::Reachable => panic!("expected an obstruction"),
+            }
+        }
+        assert_eq!(report.obstructed(), 2);
+    }
+
+    #[test]
+    fn the_clamped_plates_never_block_their_own_fastener() {
+        // Even with a HUGE scripted overlap, the two plates the joint clamps are
+        // EXCLUDED from the scan (the head bears on one; the screw passes through
+        // both). With no third part, there is nothing left to obstruct => REACHABLE.
+        let mut b = FakeBackend::with_common_volume(99999.0);
+        let report = access(BOLTED, &mut b);
+        for fastener in &report.fasteners {
+            assert_eq!(
+                fastener.status,
+                Status::Pass,
+                "the clamped plates must not obstruct their own fastener: {}",
+                fastener.detail
+            );
+        }
+        assert!(!report.has_obstruction());
+    }
+
+    // ---- determinism / no-fastener / no-false-pass ------------------------
+
+    #[test]
+    fn a_design_with_no_fasteners_has_an_empty_report() {
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = access(GEAR_PAIR, &mut b);
+        assert!(
+            report.fasteners.is_empty(),
+            "a gear pair has no bolted fasteners to check"
+        );
+        assert!(!report.has_obstruction());
+    }
+
+    #[test]
+    fn stub_backend_makes_a_scanned_fastener_indeterminate_not_a_silent_pass() {
+        // No kernel => common_volume errors. With a part to SCAN (the 3-member
+        // assembly's cover), the stub cannot prove it clear, so every fastener is
+        // Indeterminate, never a silent REACHABLE. datum-core proves the logic with
+        // NO OCCT.
+        let mut b = StubBackend::new();
+        let report = access(BOLTED_3, &mut b);
+        assert_eq!(report.fasteners.len(), 2);
+        for fastener in &report.fasteners {
+            assert_eq!(
+                fastener.status,
+                Status::Indeterminate,
+                "without a kernel a scanned fastener cannot be confidently reachable: {}",
+                fastener.detail
+            );
+        }
+        assert!(!report.has_obstruction(), "indeterminate is a soft, not hard, fail");
+        assert_eq!(report.indeterminate(), 2);
+    }
+
+    #[test]
+    fn a_fastener_with_nothing_else_to_scan_is_reachable_even_without_a_kernel() {
+        // The boundary case the conservative model gets RIGHT: a 2-member bolted
+        // assembly clamps both its members, so there is NO third part the tool could
+        // hit. With nothing to scan, no kernel measurement is needed — the fastener
+        // is genuinely REACHABLE even on the dependency-free stub. This is NOT a
+        // false pass: emptiness of the scan IS the proof, not an un-measured guess.
+        let mut b = StubBackend::new();
+        let report = access(BOLTED, &mut b);
+        assert_eq!(report.fasteners.len(), 2);
+        for fastener in &report.fasteners {
+            assert_eq!(
+                fastener.status,
+                Status::Pass,
+                "a fastener with no other part in its path is reachable: {}",
+                fastener.detail
+            );
+        }
+        assert!(!report.has_obstruction());
+    }
+
+    #[test]
+    fn near_allowance_overlap_is_indeterminate() {
+        // A 3-member assembly so the third part (the cover) is actually scanned; a
+        // tool/part overlap exactly at the allowance is within the determinism band
+        // => INDETERMINATE, not a confident obstruction or a confident pass.
+        let mut b = FakeBackend::with_common_volume(PRESS_FIT_ALLOWANCE);
+        let report = access(BOLTED_3, &mut b);
+        assert!(!report.fasteners.is_empty());
+        for fastener in &report.fasteners {
+            assert_eq!(fastener.status, Status::Indeterminate, "{}", fastener.detail);
+        }
+    }
+
+    #[test]
+    fn report_is_deterministic() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let mut b1 = FakeBackend::with_common_volume(0.0);
+        let mut b2 = FakeBackend::with_common_volume(0.0);
+        let r1 = check_accessibility(&d, &g, &s, &mut b1);
+        let r2 = check_accessibility(&d, &g, &s, &mut b2);
+        assert_eq!(r1, r2, "accessibility is reproducible");
+    }
+
+    #[test]
+    fn a_rotated_clamped_member_is_indeterminate_not_a_false_reachable() {
+        // The +Z tool axis and the +Z head-face read are only sound for a pure
+        // translation. If a (future) solver rotated a clamped member, the +Z tool
+        // sweep would point the wrong way and could FALSE-PASS a covered head — so the
+        // guard degrades that fastener to Indeterminate (a soft fail). We inject a
+        // rotated clamped placement on the 3-member assembly (which otherwise reports
+        // REACHABLE with an all-clear backend) and confirm it is no longer a confident
+        // pass.
+        let d = design_of(BOLTED_3);
+        let g = build_graph(&d);
+        let mut s = solve(&d, &g);
+        // Rotate member 1 (a clamped plate) by 90° about Z.
+        if let Some(slot) = s.placements.get_mut(1) {
+            *slot = Some(crate::assembly::Transform {
+                rot: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                trans: [0.0, 0.0, 6.0],
+            });
+        }
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = check_accessibility(&d, &g, &s, &mut b);
+        for f in &report.fasteners {
+            assert_eq!(
+                f.status,
+                Status::Indeterminate,
+                "a rotated clamped member must not yield a confident reachable: {}",
+                f.detail
+            );
+        }
+        assert!(!report.has_obstruction());
+    }
+}

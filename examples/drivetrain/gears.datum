@@ -1,0 +1,36 @@
+// drivetrain/ — a reusable LIBRARY module (no `fn main`), imported by `gearbox/`.
+//
+// This module exports a `pub` gear-pair builder for OTHER modules to import. It has
+// no entry point of its own; it is pulled in by `examples/gearbox`, which references
+// its public items as `drivetrain::gear_pair(...)` (LANGUAGE v2 `import` + `::`).
+//
+// Only `pub` items cross a module boundary: `gear_pair` is exported, while the
+// private `gear` helper and the interface structs stay module-local (an importer
+// that tried `drivetrain::gear` would get a localized visibility error).
+
+struct Bore     { d: Length, fit: FitClass }
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+    let g1 = gear(module, z1, pa, 8.0mm);
+    let g2 = gear(module, z2, pa, 8.0mm);
+
+    connect(mesh(g1), mesh(g2));
+    ensure(center_distance(g1, g2) == module * (z1 + z2) / 2);
+
+    obligation(clearance(g1, g2) >= 0.2mm, fdm);
+    return union(g1, g2);
+}
+
+fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {
+    require(teeth >= 8);
+    let pitch_d: Length = module * teeth;
+    require(bore < pitch_d - 4.0 * module);
+
+    let axis: Axis = datum_z();
+    let body = bore_hole(cylinder(pitch_d, 6.0mm, axis), bore, axis);
+
+    provide(body.inner, Bore { d: bore, fit: H7 });
+    provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });
+    return body;
+}
