@@ -1288,6 +1288,15 @@ fn builtin(name: &str) -> Option<Builtin> {
             ret: Type::Solid,
             variadic_min: Some(1),
         },
+        // `assembly(a, b, ...)` composes its members into a PART (a hierarchy of
+        // sub-parts joined by connectors), distinct from `union` which fuses into a
+        // Solid. Members are parts (a Solid auto-casts to Part), so the param type
+        // is `Part`; the result is a `Part`.
+        "assembly" => Builtin {
+            params: vec![Type::Part],
+            ret: Type::Part,
+            variadic_min: Some(1),
+        },
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
@@ -1323,6 +1332,40 @@ mod tests {
             .filter(|d| d.severity == Severity::Error)
             .map(|d| d.message.clone())
             .collect()
+    }
+
+    #[test]
+    fn assembly_is_part_typed_and_accepts_solid_members() {
+        // `assembly(...)` returns `Part`; a `-> Part` builder may return it, and
+        // `Solid` members auto-cast to the `Part` param.
+        let ok = r#"
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn stack() -> Part { let a = plate(); let b = plate(); return assembly(a, b); }
+            fn main() { process fdm; emit stack(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "assembly(...) -> Part must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn assembly_result_is_not_a_solid() {
+        // `assembly(...)` is a Part, NOT a Solid: returning it from a `-> Solid`
+        // builder is a type error (Part does not auto-cast back to Solid). This is
+        // what makes `assembly` distinct from `union` at the type level.
+        let bad = r#"
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn stack() -> Solid { let a = plate(); let b = plate(); return assembly(a, b); }
+            fn main() { process fdm; emit stack(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "returning a Part (assembly) as a Solid must be rejected"
+        );
     }
 
     /// The v2 reference program (a single-module gear pair with a `fn main`).

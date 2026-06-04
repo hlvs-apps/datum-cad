@@ -33,7 +33,7 @@ use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
     CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface, Metric,
-    Obligation, ObligationPredicate, ShapeId, Signature,
+    Obligation, ObligationPredicate, PartId, PartKind, Process, ShapeId, Signature,
 };
 use crate::process::{is_process, seed_targets};
 use crate::span::Span;
@@ -71,6 +71,10 @@ pub struct EmittedDeliverable {
     /// The effective fabrication process for this deliverable: the per-part
     /// override if one was assigned, else the build default, else `None`.
     pub process: Option<String>,
+    /// The [`crate::ir::PartId`] into [`Design::parts`] when this deliverable is a
+    /// composite assembly (built by `assembly(...)`); `None` for a plain solid /
+    /// standard part. Lets the CLI report the part's composition.
+    pub part: Option<PartId>,
     /// The source span of the `emit` statement (for diagnostics).
     pub span: Span,
 }
@@ -178,9 +182,16 @@ enum Value {
     /// process. A bare [`Value::Shape`] auto-casts into this when its `.process`
     /// field is assigned or when a part is required. `process` is the process
     /// ident (`"cnc_mill"`), `None` => the build default.
+    ///
+    /// `shape` is the part's geometry handle — a leaf solid, or (for a composite
+    /// built by `assembly(...)`) the placed compound of its members. `part` is the
+    /// [`PartId`] into [`Design::parts`] when this value is a recorded composite
+    /// assembly (sub-parts joined by connectors); `None` for a plain
+    /// solid-with-process leaf.
     Part {
         shape: ShapeId,
         process: Option<String>,
+        part: Option<PartId>,
     },
     /// A reference to a symbolic named face/axis on a shape.
     Face(FaceRef),
@@ -265,6 +276,11 @@ struct Evaluator<'a> {
     require_entry_main: bool,
     /// Set once a fatal evaluation error is hit.
     aborted: bool,
+    /// The number of [`Design::connectors`] already claimed by a previously-built
+    /// `assembly(...)`. Each `assembly(...)` call claims the connectors created
+    /// since the previous one (`[hwm..len]`), so sequential / nested assemblies
+    /// partition the connectors cleanly instead of every assembly grabbing them all.
+    assembly_connector_hwm: usize,
 }
 
 /// A non-recoverable evaluation failure (the carried diagnostic was already
@@ -301,6 +317,7 @@ impl<'a> Evaluator<'a> {
             in_main: false,
             require_entry_main: false,
             aborted: false,
+            assembly_connector_hwm: 0,
         }
     }
 
@@ -451,10 +468,13 @@ impl<'a> Evaluator<'a> {
         let v = self.eval_expr(value, scope)?;
         // The emitted value must be a deliverable (a solid/part). A non-deliverable
         // emit is rejected (the type checker also catches it).
-        let process = match &v {
-            Value::Part { process, .. } => process.clone().or_else(|| self.default_process.clone()),
-            Value::Shape(_) => self.default_process.clone(),
-            Value::StandardPart(_) => Some("purchased".to_string()),
+        let (process, part) = match &v {
+            Value::Part { process, part, .. } => (
+                process.clone().or_else(|| self.default_process.clone()),
+                *part,
+            ),
+            Value::Shape(_) => (self.default_process.clone(), None),
+            Value::StandardPart(_) => (Some("purchased".to_string()), None),
             other => {
                 self.fatal(
                     format!(
@@ -471,6 +491,7 @@ impl<'a> Evaluator<'a> {
             self.emits.push(EmittedDeliverable {
                 name,
                 process,
+                part,
                 span,
             });
         }
@@ -536,10 +557,25 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         };
         let new_value = match current {
-            Value::Shape(shape) | Value::Part { shape, .. } => Value::Part {
+            Value::Shape(shape) => Value::Part {
                 shape,
                 process: Some(process),
+                part: None,
             },
+            Value::Part { shape, part, .. } => {
+                // A composite assembly keeps its identity; mirror the override onto
+                // the IR record so `Design::parts` carries the per-part process too.
+                if let Some(pid) = part {
+                    self.design.parts[pid.0].process = Some(Process::Fabricated {
+                        target: process.clone(),
+                    });
+                }
+                Value::Part {
+                    shape,
+                    process: Some(process),
+                    part,
+                }
+            }
             other => {
                 self.fatal(
                     format!(
@@ -1035,6 +1071,100 @@ impl<'a> Evaluator<'a> {
                 }
                 let id = geom_stub::union(&mut self.design, &ids, span);
                 Ok(Some(Value::Shape(id)))
+            }
+            // `assembly(a, b, ...)` composes its members into a real PART: a
+            // hierarchy of sub-parts joined by the connectors declared in this
+            // scope, with positions DERIVED from the connector graph (never an
+            // absolute coordinate). This is what an assembled product is — distinct
+            // from `union`, which fuses anonymous geometry into one Solid. The
+            // members are recorded as sub-parts in `Design::parts`, and the result
+            // is a `Part` (not a Solid). Its placed compound geometry lowers exactly
+            // like `union` (members positioned by the solver on export), so the
+            // geometry/assembly/collision machinery is unchanged.
+            "assembly" => {
+                if argv.is_empty() {
+                    self.fatal(
+                        "assembly(...) needs at least one part to compose",
+                        span,
+                        "E0313",
+                    );
+                    return Err(Abort);
+                }
+                let mut ids = Vec::with_capacity(argv.len());
+                let mut children = Vec::with_capacity(argv.len());
+                for (i, (v, vspan)) in argv.iter().enumerate() {
+                    let (sid, child) = match v {
+                        // A member that is already a recorded part (a sub-assembly
+                        // or a previously-built part) nests directly — recursion.
+                        Value::Part {
+                            part: Some(pid),
+                            shape,
+                            ..
+                        } => (*shape, *pid),
+                        // A solid-with-process leaf: record it as a leaf made part,
+                        // carrying any per-part process override it acquired.
+                        Value::Part {
+                            shape,
+                            process,
+                            part: None,
+                        } => {
+                            let p = process
+                                .as_ref()
+                                .map(|t| Process::Fabricated { target: t.clone() });
+                            (*shape, self.design.add_part(PartKind::Solid(*shape), p, *vspan))
+                        }
+                        // A bare solid: record it as a leaf made part.
+                        Value::Shape(s) => {
+                            (*s, self.design.add_part(PartKind::Solid(*s), None, *vspan))
+                        }
+                        // A purchased part joins through a connector, not as a member.
+                        Value::StandardPart(_) => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `assembly` is a standard (purchased) part; a \
+                                     standard part joins an assembly through a connector (e.g. \
+                                     `bolt(a, b, screw)`), not as a direct member",
+                                    i + 1
+                                ),
+                                *vspan,
+                                "E0314",
+                            );
+                            return Err(Abort);
+                        }
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `assembly` must be a solid or part, found {}",
+                                    i + 1,
+                                    other.kind_name()
+                                ),
+                                *vspan,
+                                "E0329",
+                            );
+                            return Err(Abort);
+                        }
+                    };
+                    ids.push(sid);
+                    children.push(child);
+                }
+                // The placed compound geometry (same lowering as `union`: members
+                // positioned by the connector solver on export, emitted as a
+                // compound — never a boolean fuse).
+                let shape = geom_stub::union(&mut self.design, &ids, span);
+                // Claim the connectors created since the previous assembly() as the
+                // ones joining THIS assembly's members (the high-water mark cleanly
+                // partitions connectors across sequential / nested assemblies).
+                let connectors: Vec<usize> =
+                    (self.assembly_connector_hwm..self.design.connectors.len()).collect();
+                self.assembly_connector_hwm = self.design.connectors.len();
+                let part =
+                    self.design
+                        .add_part(PartKind::Assembly { children, connectors }, None, span);
+                Ok(Some(Value::Part {
+                    shape,
+                    process: None,
+                    part: Some(part),
+                }))
             }
             "mesh" => {
                 let part = self.arg_shape(name, argv, 0, span)?;
@@ -1884,6 +2014,7 @@ fn is_builtin(name: &str) -> bool {
             | "cylinder"
             | "bore_hole"
             | "union"
+            | "assembly"
             | "mesh"
             | "center_distance"
             | "clearance"
@@ -2428,6 +2559,117 @@ mod tests {
         assert_eq!(r.default_process.as_deref(), Some("fdm"));
         // The emitted deliverable's effective process is the override, not default.
         assert_eq!(r.emits[0].process.as_deref(), Some("cnc_mill"));
+    }
+
+    #[test]
+    fn assembly_builds_a_composite_part_in_design_parts() {
+        // `assembly(a, b)` returns a real composite Part and populates Design::parts
+        // (previously always empty — the ir::Part model was dead code).
+        let src = r#"
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(20.0mm, 6.0mm, axis);
+            }
+            fn stack() -> Part {
+                let a = plate();
+                let b = plate();
+                return assembly(a, b);
+            }
+            fn main() {
+                process cnc_mill;
+                emit stack();
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "assembly compiles: {:?}", r.diagnostics);
+        // Two leaf parts + one assembly = three recorded parts.
+        assert_eq!(r.design.parts.len(), 3, "two leaf parts + one assembly");
+        let pid = r.emits[0]
+            .part
+            .expect("the emitted deliverable is a composite part");
+        let root = &r.design.parts[pid.0];
+        assert!(!root.is_leaf(), "the root is an assembly");
+        assert_eq!(root.children().len(), 2, "two sub-parts");
+        for c in root.children() {
+            assert!(
+                r.design.parts[c.0].is_leaf(),
+                "each member is a leaf made part"
+            );
+        }
+    }
+
+    #[test]
+    fn assembly_records_the_connectors_joining_its_members() {
+        // The bolts that join the members are recorded ON the assembly part, not just
+        // in the global connector list — connectors become first-class composition.
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn stack() -> Part {
+                let a = plate();
+                let b = plate();
+                let s1 = cap_screw(M8, 40);
+                let s2 = cap_screw(M8, 40);
+                bolt(a.inner, b.inner, s1);
+                bolt(a.left,  b.left,  s2);
+                return assembly(a, b);
+            }
+            fn main() { process cnc_mill; emit stack(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "assembly with bolts compiles: {:?}", r.diagnostics);
+        let pid = r.emits[0].part.expect("composite");
+        let root = &r.design.parts[pid.0];
+        assert_eq!(
+            root.connectors().len(),
+            2,
+            "both bolt connectors are recorded on the assembly"
+        );
+        for &ci in root.connectors() {
+            assert!(ci < r.design.connectors.len(), "connector index is in range");
+        }
+    }
+
+    #[test]
+    fn union_stays_a_solid_not_a_composite_part() {
+        // `union` is for single-solid fusion, NOT for assembling parts: it must not
+        // create a composite Part (no Design::parts, deliverable has no part id).
+        let src = r#"
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn fused() -> Solid { let a = plate(); let b = plate(); return union(a, b); }
+            fn main() { process fdm; emit fused(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "union compiles: {:?}", r.diagnostics);
+        assert!(r.design.parts.is_empty(), "union must not populate Design::parts");
+        assert!(
+            r.emits[0].part.is_none(),
+            "a union deliverable is a Solid, not a composite part"
+        );
+    }
+
+    #[test]
+    fn a_standard_part_cannot_be_a_direct_assembly_member() {
+        // A purchased part joins via a connector (bolt/...), never as an assembly
+        // member directly — it has no made geometry to place in the compound.
+        let src = r#"
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn bad() -> Part { let a = plate(); let s = cap_screw(M8, 20); return assembly(a, s); }
+            fn main() { process fdm; emit bad(); }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors(), "a standard part as a direct member must be rejected");
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0314")),
+            "expected E0314, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
     }
 
     #[test]
