@@ -369,3 +369,36 @@ fn assembly_colliding_example_also_reports_no_insertion_order() {
         "an interpenetrating assembly has no insertion order, got:\n{stdout}"
     );
 }
+
+// ---- Multi-file module entry via the entry FILE (M7 Commit 2) ------------
+
+#[test]
+fn check_multifile_module_via_entry_file_resolves_siblings() {
+    // The README quick-start form: passing `<module>/main.datum` (the entry FILE)
+    // must load the sibling `gears.datum` so `gear_pair` resolves — previously this
+    // failed with E0100 unknown function. Equivalent to passing the directory.
+    let (ok, stdout) = run(&["check", &example("gear_pair/main.datum")]);
+    assert!(
+        ok,
+        "checking a multi-file module via its entry file must exit 0, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("gear_pair"),
+        "expected the gear_pair deliverable to be reported, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn assembly_multifile_module_via_entry_file_resolves_siblings() {
+    // `datum assembly examples/bolted_assembly/main.datum` (the entry FILE) must
+    // load the sibling `plates.datum` and solve the connector graph, exit 0.
+    let (ok, stdout) = run(&["assembly", &example("bolted_assembly/main.datum")]);
+    assert!(
+        ok,
+        "assembly via the entry file must exit 0 (siblings resolved), got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("no loose parts"),
+        "expected the fully-constrained verdict, got:\n{stdout}"
+    );
+}

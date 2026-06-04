@@ -87,19 +87,88 @@ impl LoadedModule {
 
 /// Load a `.datum` FILE or a MODULE DIRECTORY into one flat [`LoadedModule`].
 ///
-/// - A FILE is a single-file module: its directory is the module root, but only
-///   that one file is loaded as the entry module (siblings are NOT pulled in — a
-///   bare file is self-contained). `import`s in it still resolve relative to the
-///   file's directory.
 /// - A DIRECTORY is a multi-file module: every `.datum` file directly in it is
 ///   loaded into one shared scope (sorted by file name for determinism).
+/// - A FILE is resolved by [`resolve_entry`]: if it lives in a directory authored
+///   as a SINGLE module (the Go package model — at most one file declares
+///   `fn main`), the WHOLE directory is loaded, so `datum build foo/main.datum`
+///   behaves like `datum build foo` and a sibling-defined `pub fn` resolves. A file
+///   in a directory of INDEPENDENT scripts (two or more `fn main` files, e.g. the
+///   flat `examples/` folder) is loaded alone — a self-contained single-file module.
+///   Either way `import`s resolve relative to the file's directory.
 ///
 /// Returns the flattened program + combined source + any diagnostics. I/O errors
 /// (a missing path, an unreadable file) are reported as diagnostics, never panics.
 pub fn load(entry: &Path) -> LoadedModule {
     let mut loader = Loader::new();
-    loader.load_entry(entry);
+    let resolved = resolve_entry(entry);
+    loader.load_entry(&resolved);
     loader.finish()
+}
+
+/// Resolve a CLI entry path to the module that should actually be loaded.
+///
+/// A directory entry is returned unchanged. A `.datum` FILE is PROMOTED to its
+/// parent directory when that directory is authored as a single module — i.e. it
+/// holds two or more `.datum` files and at most ONE of them declares a top-level
+/// `fn main` (the Go package model). That makes `datum <cmd> foo/main.datum` load
+/// the same module as `datum <cmd> foo`, so a sibling-defined `pub fn` resolves
+/// instead of failing with "unknown function". A file whose directory is a folder
+/// of independent scripts (two or more files each declaring `fn main`, e.g. the
+/// flat `examples/` directory) is loaded alone, exactly as before — promoting it
+/// would collide their duplicate `main`/helper symbols.
+fn resolve_entry(entry: &Path) -> PathBuf {
+    if !entry.is_file() || entry.extension().and_then(|e| e.to_str()) != Some("datum") {
+        return entry.to_path_buf();
+    }
+    let Some(dir) = entry.parent() else {
+        return entry.to_path_buf();
+    };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return entry.to_path_buf();
+    };
+    let datum_files: Vec<PathBuf> = read
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("datum")
+        })
+        .collect();
+    // A lone file gains nothing from promotion; load it directly.
+    if datum_files.len() < 2 {
+        return entry.to_path_buf();
+    }
+    // A directory is "one module" iff at most one of its files declares `fn main`.
+    // Two or more is a folder of independent scripts (their `main`/helper symbols
+    // would collide if merged), so the passed file is loaded alone.
+    let mains = datum_files.iter().filter(|p| file_declares_main(p)).count();
+    if mains <= 1 {
+        dir.to_path_buf()
+    } else {
+        entry.to_path_buf()
+    }
+}
+
+/// Cheap classifier: does this file declare a top-level `fn main`? Scans each
+/// line with its `//` comment stripped (datum has only line comments) for an
+/// `fn main(` token (optionally `pub`). Used solely by [`resolve_entry`] to tell a
+/// single module from a folder of independent scripts. A commented-out `main` is
+/// correctly not counted; the only inaccuracy (a `main` mentioned in running text)
+/// can at worst leave a single module un-promoted — never merge independent
+/// scripts — so it degrades gracefully to the prior file-is-self-contained behavior.
+fn file_declares_main(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    text.lines().any(|line| {
+        let code = line.split_once("//").map(|(c, _)| c).unwrap_or(line);
+        let t = code.trim_start();
+        let t = t.strip_prefix("pub ").map(str::trim_start).unwrap_or(t);
+        t.strip_prefix("fn ")
+            .map(str::trim_start)
+            .and_then(|r| r.strip_prefix("main"))
+            .is_some_and(|after| after.trim_start().starts_with('('))
+    })
 }
 
 /// One discovered module: the set of files that share its scope, and how its
@@ -1098,6 +1167,57 @@ mod tests {
             .filter(|d| d.severity == crate::diag::Severity::Error)
             .map(|d| d.message.clone())
             .collect()
+    }
+
+    #[test]
+    fn entry_file_in_a_single_module_dir_resolves_siblings() {
+        // Passing the ENTRY FILE of a multi-file module (one `fn main`, the rest
+        // library files) must load the whole directory so a sibling `pub fn`
+        // resolves — the README quick-start `datum build foo/main.datum` scenario,
+        // which previously failed with E0100 unknown function.
+        let t = TempTree::new();
+        t.write("m/main.datum", "fn main() { process fdm; emit widget(); }\n");
+        t.write(
+            "m/lib.datum",
+            "pub fn widget() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        // Load the FILE, not the directory.
+        let loaded = load(&t.path("m/main.datum"));
+        assert!(
+            !loaded.has_errors(),
+            "the entry file must resolve its siblings, got: {:?}",
+            error_messages(&loaded)
+        );
+        // End to end: the file form must now type-check (the sibling `widget` is
+        // visible), exactly like passing the directory.
+        let r = crate::pipeline::compile_path(&t.path("m/main.datum"));
+        assert!(
+            !r.has_errors(),
+            "compiling the entry file must succeed (sibling resolved), got: {:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn entry_file_in_a_folder_of_independent_scripts_is_loaded_alone() {
+        // A flat folder where MULTIPLE files each declare `fn main` is NOT one module
+        // (the `examples/` shape). Passing one file must load only it — merging would
+        // collide their duplicate `main` symbols. No-errors here proves it loaded alone.
+        let t = TempTree::new();
+        t.write(
+            "scripts/a.datum",
+            "fn main() { process fdm; emit thing(); }\nfn thing() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        t.write(
+            "scripts/b.datum",
+            "fn main() { process fdm; emit other(); }\nfn other() -> Solid { let axis: Axis = datum_z(); return cylinder(8.0mm, 4.0mm, axis); }\n",
+        );
+        let r = crate::pipeline::compile_path(&t.path("scripts/a.datum"));
+        assert!(
+            !r.has_errors(),
+            "an independent script must compile alone, not merge its `fn main` sibling, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
     }
 
     #[test]

@@ -43,10 +43,11 @@ cargo run -p datum-cli -- check examples/bad_fit.datum
 cargo test
 ```
 
-> A **module is a directory** of `.datum` files. Pass the directory
-> (`examples/gear_pair`), not a single file inside it — sibling files only
-> share scope when the module directory is the entry. Single-file examples
-> (`examples/bushing.datum`) are self-contained and passed as the file.
+> A **module is a directory** of `.datum` files that share one scope (the Go
+> package model). You may pass either the directory (`examples/gear_pair`) or its
+> entry file (`examples/gear_pair/main.datum`) — both load the whole module, so
+> sibling files see each other with no `import`. Single-file examples
+> (`examples/bushing.datum`) are self-contained modules passed as the file.
 
 ### The CLI (`datum`)
 
