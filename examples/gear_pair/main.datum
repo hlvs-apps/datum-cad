@@ -8,14 +8,16 @@
 // dimension, every interface, every obligation re-evaluates. Static checks accept
 // this program; the clearance obligation is deferred to post-build.
 //
-// This is the TANGENT reference pair: each blank IS its pitch cylinder, so meshed at
-// the true centre distance the two surfaces just touch — measured clearance ~0mm,
-// which FAILS the >= 0.2mm obligation. That hard-fail is the point (the obligation
-// catches it; it never silently passes). For a pair that clears and exports cleanly,
-// see `spaced_gears`; for one that overlaps, `interference_demo`.
+// REAL involute gears: `gear` builds the involute tooth profile (see `gears.datum`),
+// not a plain disk. Meshed at the true centre distance module*(z1+z2)/2 = 48mm the
+// conjugate flanks CONTACT along the line of action (clearance ~0) but do NOT
+// interpenetrate, so the post-build obligation `interference(g1, g2) <= 0` PASSES —
+// a true gear pair. The exported STL is two toothed gears placed at the derived
+// centre distance.
 //
 //   datum check examples/gear_pair                 # compiles (pass the DIRECTORY — it is the module)
-//   datum build examples/gear_pair -o /tmp/gp.stl  # writes the STL, then exits 1: clearance 0mm < 0.2mm
+//   datum build examples/gear_pair -o /tmp/gp.stl  # exports the toothed pair, exit 0
+//   datum verify examples/gear_pair                # interference obligation PASSES, exit 0
 
 fn main() {
     process fdm;

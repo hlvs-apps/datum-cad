@@ -65,6 +65,33 @@ pub fn union(design: &mut Design, inputs: &[ShapeId], span: Span) -> ShapeId {
     design.add_shape(ShapeKind::Union, span, inputs.to_vec())
 }
 
+/// Build an involute gear blank (`spur_gear` / `helical_gear`). Records the gear's
+/// parametric dimensions so the backend can extrude the real tooth profile and so
+/// derived accessors (pitch diameter, `center_distance`) read them back without
+/// geometry. The gear is built on the Z axis; `helix_angle` is zero for a spur gear.
+#[allow(clippy::too_many_arguments)]
+pub fn gear(
+    design: &mut Design,
+    module: Quantity,
+    teeth: Quantity,
+    pressure_angle: Quantity,
+    width: Quantity,
+    helix_angle: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::Gear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            helix_angle,
+        },
+        span,
+        Vec::new(),
+    )
+}
+
 /// The outer (pitch) diameter a shape presents, read from the parametric IR.
 /// A cylinder reports its own diameter; a bore_hole reports the diameter of the
 /// blank it was drilled into (its construction-history parent); a union reports
@@ -99,6 +126,15 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                 best = Some(match best {
                     Some(b) if b.value >= diameter.value => b,
                     _ => *diameter,
+                });
+            }
+            ShapeKind::Gear { module, teeth, .. } => {
+                // A gear's PITCH diameter is module * teeth (what meshing center
+                // distance is derived from — not the larger tip diameter).
+                let pd = module.value * teeth.value;
+                best = Some(match best {
+                    Some(b) if b.value >= pd => b,
+                    _ => Quantity::new(pd, Dimension::Length),
                 });
             }
             ShapeKind::BoreHole { .. } => {

@@ -6,7 +6,7 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M6 pipeline**:
+This repository contains the **complete M0→M8 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
@@ -18,6 +18,8 @@ This repository contains the **complete M0→M6 pipeline**:
 | **M4-checks** | Human assemblability: fastener tool-accessibility + collision-free insertion-order |
 | **M5** | Optimizers: constraint-driven parameter + material selection, using obligation-discharge as the feasibility oracle |
 | **M6** | Language v2: `fn main()` entry point, Go-style modules, `pub` visibility, per-part `process` |
+| **M7** | Composite **`Part`** via `assembly(...)` — sub-parts joined by connectors, positions derived (no `union` for parts) |
+| **M8** | **Real involute gears** — `spur_gear` / `helical_gear` extrude the involute tooth profile (teeth, not disks) |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
@@ -29,8 +31,11 @@ Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 # Build a clean parametric solid and export STL (add .step for STEP):
 cargo run -p datum-cli -- build examples/bushing.datum -o /tmp/bushing.stl
 
-# Compile a multi-file module — pass the DIRECTORY, not a file inside it:
-cargo run -p datum-cli -- check examples/gear_pair
+# Build a meshing pair of REAL involute gears (a directory module) and export it:
+cargo run -p datum-cli -- build examples/gear_pair -o /tmp/gear_pair.stl
+
+# Build a helical gear (involute teeth cut along a helix):
+cargo run -p datum-cli -- build examples/helical_gear.datum -o /tmp/helical.stl
 
 # Generate assembly instructions for a bolted assembly:
 cargo run -p datum-cli -- assembly examples/bolted_assembly

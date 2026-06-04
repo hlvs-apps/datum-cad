@@ -1077,6 +1077,27 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::bore_hole(&mut self.design, blank, bore, axis, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // A real involute gear blank (teeth, not a plain disk). `spur_gear` has
+            // a zero helix angle; `helical_gear` takes one. The backend extrudes the
+            // tooth profile derived from (module, teeth, pressure angle).
+            "spur_gear" => {
+                let module = self.arg_number(name, argv, 0, span)?;
+                let teeth = self.arg_number(name, argv, 1, span)?;
+                let pa = self.arg_number(name, argv, 2, span)?;
+                let width = self.arg_number(name, argv, 3, span)?;
+                let helix = Quantity::new(0.0, crate::units::Dimension::Angle);
+                let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "helical_gear" => {
+                let module = self.arg_number(name, argv, 0, span)?;
+                let teeth = self.arg_number(name, argv, 1, span)?;
+                let pa = self.arg_number(name, argv, 2, span)?;
+                let width = self.arg_number(name, argv, 3, span)?;
+                let helix = self.arg_number(name, argv, 4, span)?;
+                let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                Ok(Some(Value::Shape(id)))
+            }
             "union" => {
                 let mut ids = Vec::with_capacity(argv.len());
                 for i in 0..argv.len() {
@@ -2053,6 +2074,8 @@ fn is_builtin(name: &str) -> bool {
         "datum_z"
             | "cylinder"
             | "bore_hole"
+            | "spur_gear"
+            | "helical_gear"
             | "union"
             | "assembly"
             | "mesh"

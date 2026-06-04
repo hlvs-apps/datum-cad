@@ -28,8 +28,10 @@ fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
     require(teeth >= 8);
     let pitch_d: Length = module * teeth;
     let axis: Axis = datum_z();
-    // Oversized blank: 8mm over the pitch diameter on each side. Meshed at the
-    // derived center distance, the two blanks overlap.
+    // A simple cylindrical BLANK (not involute teeth): real meshing gears do not
+    // collide, so a controllable collision can't be drawn from real teeth — this
+    // exercises the assembly COLLISION check. See `gear_pair`/`helical_gear` for teeth.
+    // Oversized: 8mm over the pitch diameter -> the placed blanks overlap.
     let blank = cylinder(pitch_d + 8.0mm, 6.0mm, axis);
     provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
     return blank;

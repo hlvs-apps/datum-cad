@@ -78,6 +78,14 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0m
 
 - Builders: `cylinder`, `bore_hole`, `union`, `datum_z`, accessors `mesh` /
   `center_distance` / `clearance` / `interference`.
+- **Gears (real involute teeth):** `spur_gear(module, teeth, pa, width) -> Solid` and
+  `helical_gear(module, teeth, pa, width, helix) -> Solid` extrude the involute tooth
+  profile (ISO 53 full-depth: addendum = module, dedendum = 1.25·module, tip radius =
+  module·(teeth+2)/2) — NOT a plain disk. A non-zero helix angle twists the extrusion
+  into helical teeth (twist = width·tan(helix)/pitch_radius; a meshing pair uses
+  opposite hands). Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
+  is what `center_distance` / `mesh` read. A meshing pair's conjugate flanks contact
+  (clearance ~0) without interpenetrating (`interference <= 0`).
 - Contracts/interfaces: `require(...)`, `ensure(...)`, `obligation(pred, process)`,
   `provide(face, Signature{...})`, `connect(a, b)`, and the M4 connectors (`bolt(...)`, etc.).
 - `struct` interface-signature declarations; unit-suffix literals (`2.0mm`, `20deg`); dimensioned

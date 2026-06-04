@@ -1283,6 +1283,22 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Solid,
         ),
         "bore_hole" => b(vec![Type::Solid, Type::length(), Type::Axis], Type::Solid),
+        // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
+        // width); helical: + a helix angle. Both yield a Solid.
+        "spur_gear" => b(
+            vec![Type::length(), Type::count(), Type::angle(), Type::length()],
+            Type::Solid,
+        ),
+        "helical_gear" => b(
+            vec![
+                Type::length(),
+                Type::count(),
+                Type::angle(),
+                Type::length(),
+                Type::angle(),
+            ],
+            Type::Solid,
+        ),
         "union" => Builtin {
             params: vec![Type::Solid],
             ret: Type::Solid,

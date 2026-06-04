@@ -70,18 +70,18 @@ fn verify_passing_clearance_exits_zero_and_reports_pass() {
 }
 
 #[test]
-fn verify_tangent_gear_pair_exits_nonzero_and_does_not_pass() {
-    // gear_pair: tangent blanks measure ~0 clearance => hard FAIL, exit nonzero.
-    // It must NOT silently pass the >= 0.2mm obligation.
+fn verify_real_gear_pair_meshes_without_interference() {
+    // gear_pair now uses REAL involute teeth: meshed at the true centre distance the
+    // conjugate flanks contact but do NOT interpenetrate, so interference(g1, g2) <= 0
+    // PASSES and verify exits 0 — a genuine gear pair.
     let (ok, stdout) = run(&["verify", &example("gear_pair")]);
-    assert!(!ok, "a tangent gear pair must not exit 0 on >= 0.2mm clearance");
     assert!(
-        stdout.contains("FAIL: clearance"),
-        "expected a FAIL line, got:\n{stdout}"
+        ok,
+        "a real meshing gear pair must pass its interference obligation, got:\n{stdout}"
     );
     assert!(
-        !stdout.contains("PASS: clearance"),
-        "tangent blanks must never report PASS"
+        stdout.contains("PASS: interference"),
+        "expected a PASS interference line, got:\n{stdout}"
     );
 }
 
@@ -117,10 +117,11 @@ fn build_passing_example_discharges_and_keeps_the_export() {
 fn build_failing_obligation_exits_nonzero_but_still_exports() {
     // A hard-failing obligation flips the exit code, but the export still happens
     // (a real, built solid that violates the obligation — the instructive case).
-    let out = std::env::temp_dir().join("datum_cli_gearpair_fail.stl");
+    // interference_demo's oversized blanks overlap => a caught interference FAIL.
+    let out = std::env::temp_dir().join("datum_cli_interf_fail.stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["build", &example("gear_pair"), "-o", out.to_str().unwrap()])
+        .args(["build", &example("interference_demo.datum"), "-o", out.to_str().unwrap()])
         .status()
         .expect("run datum");
     assert!(!status.success(), "a hard-failing obligation must exit nonzero");

@@ -55,6 +55,18 @@ pub enum ShapeKind {
     },
     /// `bore_hole(blank, bore_diameter, axis)`.
     BoreHole { bore: Quantity },
+    /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
+    /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
+    /// involute tooth profile (straight, or twisted for a non-zero helix angle).
+    /// The pitch diameter is `module * teeth` (what `center_distance` reads).
+    Gear {
+        module: Quantity,
+        teeth: Quantity,
+        pressure_angle: Quantity,
+        width: Quantity,
+        /// The helix angle (zero for a spur gear).
+        helix_angle: Quantity,
+    },
     /// `union(a, b, ...)`.
     Union,
     /// A generic / opaque stub (fallback for builders added later).

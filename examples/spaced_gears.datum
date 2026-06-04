@@ -31,7 +31,10 @@ fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
     require(teeth >= 8);
     let pitch_d: Length = module * teeth;
     let axis: Axis = datum_z();
-    // The blank is drawn 6mm under the pitch diameter: a clearance-leaving hub.
+    // A simple cylindrical BLANK (not involute teeth): real meshing gears contact
+    // conjugately, so a controllable clearance can't be drawn from real teeth — this
+    // exercises the clearance DISCHARGE. For real teeth see `gear_pair`/`helical_gear`.
+    // Drawn 6mm under the pitch diameter: a clearance-leaving hub.
     let blank = cylinder(pitch_d - 6.0mm, 6.0mm, axis);
     provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
     return blank;

@@ -145,6 +145,27 @@ pub trait GeometryBackend {
     /// later builders have a primitive to lower to.)
     fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle>;
 
+    /// Extrude a closed 2D `profile` polygon (`(x, y)` mm vertices in the `Z = 0`
+    /// plane, CCW) by `height` mm along `+Z`. A non-zero `twist` (radians, total
+    /// over the height) produces a HELICAL solid (a lofted, progressively-rotated
+    /// sweep); zero twist is a straight prism. This is how a real involute gear
+    /// (spur or helical) is built from [`crate::gear::involute_profile`].
+    ///
+    /// The real backends ([`StubBackend`] and the OCCT backend) implement this; the
+    /// default errors so a backend that builds no gears (e.g. a focused test mock)
+    /// need not provide it — a `gear_prism` it never calls surfaces as a clean `Err`,
+    /// never a panic.
+    fn gear_prism(
+        &mut self,
+        _profile: &[(f64, f64)],
+        _height: f64,
+        _twist: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build gears (gear_prism unimplemented)",
+        ))
+    }
+
     /// Boolean difference `a − b`: the solid `a` with the solid `b` removed.
     fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle>;
 
@@ -231,6 +252,13 @@ pub enum StubNode {
     },
     /// `compound(parts)`.
     Compound { parts: Vec<Handle> },
+    /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
+    /// the point count + height + twist, not the geometry).
+    GearPrism {
+        points: usize,
+        height: f64,
+        twist: f64,
+    },
 }
 
 /// A dependency-free [`GeometryBackend`] that records the construction graph
@@ -292,6 +320,24 @@ impl GeometryBackend for StubBackend {
 
     fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
         Ok(self.push(StubNode::Box { dx, dy, dz }))
+    }
+
+    fn gear_prism(
+        &mut self,
+        profile: &[(f64, f64)],
+        height: f64,
+        twist: f64,
+    ) -> GeometryResult<Handle> {
+        if profile.len() < 3 {
+            return Err(GeometryError::new(
+                "stub backend: gear_prism() needs at least 3 profile points",
+            ));
+        }
+        Ok(self.push(StubNode::GearPrism {
+            points: profile.len(),
+            height,
+            twist,
+        }))
     }
 
     fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
@@ -797,6 +843,33 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .cylinder(diameter.value, height.value)
                     .map_err(|e| e.into_diagnostic(span))?
             }
+            ShapeKind::Gear {
+                module,
+                teeth,
+                pressure_angle,
+                width,
+                helix_angle,
+            } => {
+                finite_param(module.value, "gear module", span)?;
+                finite_param(width.value, "gear width", span)?;
+                finite_param(pressure_angle.value, "gear pressure angle", span)?;
+                finite_param(helix_angle.value, "gear helix angle", span)?;
+                if !teeth.value.is_finite() || teeth.value < 1.0 {
+                    return Err(Diagnostic::error(
+                        "a gear needs at least one tooth",
+                        span,
+                    )
+                    .with_code("E0404"));
+                }
+                let z = teeth.value.round() as u32;
+                let profile =
+                    crate::gear::involute_profile(module.value, z, pressure_angle.value);
+                let r = crate::gear::gear_radii(module.value, z, pressure_angle.value);
+                let twist = crate::gear::helix_twist(width.value, helix_angle.value, r.pitch);
+                self.backend
+                    .gear_prism(&profile, width.value, twist)
+                    .map_err(|e| e.into_diagnostic(span))?
+            }
             ShapeKind::BoreHole { bore } => self.lower_bore_hole(shape, bore.value, span)?,
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::Opaque => {
@@ -995,6 +1068,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let shape = self.design.shapes.get(id.0)?;
         match &shape.kind {
             ShapeKind::Cylinder { height, .. } => Some(height.value),
+            ShapeKind::Gear { width, .. } => Some(width.value),
             ShapeKind::BoreHole { .. } => {
                 let blank = shape.inputs.first()?;
                 self.blank_height(*blank)
@@ -1147,6 +1221,55 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn lowering_a_spur_gear_is_a_zero_twist_gear_prism() {
+        let src = r#"
+            fn main() { process fdm; emit g(); }
+            fn g() -> Solid {
+                let axis: Axis = datum_z();
+                return bore_hole(spur_gear(2.0mm, 17, 20deg, 6.0mm), 8.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("spur gear lowers");
+        // A bored gear lowers to cut(gear_prism, translated bore cylinder).
+        let Some(StubNode::Cut { a, .. }) = b.node(root) else {
+            panic!("bored gear root should be a cut, got {:?}", b.node(root));
+        };
+        assert!(
+            matches!(
+                b.node(*a),
+                Some(StubNode::GearPrism { twist, height, points })
+                    if *twist == 0.0 && *height == 6.0 && *points > 17
+            ),
+            "the gear blank is a zero-twist gear prism with many profile points, got {:?}",
+            b.node(*a)
+        );
+    }
+
+    #[test]
+    fn lowering_a_helical_gear_has_a_positive_twist() {
+        let src = r#"
+            fn main() { process fdm; emit g(); }
+            fn g() -> Solid {
+                let axis: Axis = datum_z();
+                return bore_hole(helical_gear(2.0mm, 17, 20deg, 10.0mm, 20deg), 8.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("helical gear lowers");
+        let Some(StubNode::Cut { a, .. }) = b.node(root) else {
+            panic!("bored gear root should be a cut, got {:?}", b.node(root));
+        };
+        assert!(
+            matches!(b.node(*a), Some(StubNode::GearPrism { twist, .. }) if *twist > 0.0),
+            "the helical gear blank has a positive twist, got {:?}",
+            b.node(*a)
+        );
+    }
+
     // ---- Lowering: gear_pair (placement at center distance) --------------
 
     #[test]
@@ -1205,6 +1328,7 @@ mod tests {
                 StubNode::Fuse { .. } => "fuse",
                 StubNode::Translate { .. } => "translate",
                 StubNode::Compound { .. } => "compound",
+                StubNode::GearPrism { .. } => "gear",
             })
             .collect();
         assert_eq!(

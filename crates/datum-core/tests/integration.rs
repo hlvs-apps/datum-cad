@@ -107,9 +107,10 @@ fn gear_pair_compiles_and_defers_the_clearance_obligation() {
 
 #[test]
 fn gear_pair_obligation_normalizes_into_a_dischargeable_predicate() {
-    // M2: the deferred clearance obligation is captured not just textually but as
-    // a STRUCTURED predicate (metric + two parts + op + threshold) the discharge
-    // engine can measure post-build.
+    // M2/M8: the deferred obligation is captured not just textually but as a
+    // STRUCTURED predicate (metric + two parts + op + threshold) the discharge engine
+    // can measure post-build. With REAL involute teeth, gear_pair asserts the meshing
+    // property `interference(g1, g2) <= 0` (conjugate teeth do not interpenetrate).
     use datum_core::ir::{CompareOp, Metric};
     let design = compile_example("gear_pair")
         .design
@@ -118,10 +119,10 @@ fn gear_pair_obligation_normalizes_into_a_dischargeable_predicate() {
     let p = o
         .predicate
         .as_ref()
-        .expect("the clearance obligation must carry a structured predicate");
-    assert_eq!(p.metric, Metric::Clearance);
-    assert_eq!(p.op, CompareOp::Ge);
-    assert!((p.threshold.value - 0.2).abs() < 1e-9, "threshold 0.2mm");
+        .expect("the interference obligation must carry a structured predicate");
+    assert_eq!(p.metric, Metric::Interference);
+    assert_eq!(p.op, CompareOp::Le);
+    assert!(p.threshold.value.abs() < 1e-9, "threshold 0mm³");
     assert_ne!(p.a, p.b, "the two referenced gears are distinct shapes");
 }
 

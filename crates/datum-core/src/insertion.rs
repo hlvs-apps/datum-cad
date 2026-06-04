@@ -619,6 +619,7 @@ fn shape_height(design: &Design, shape: ShapeId) -> Option<f64> {
         let s = design.shapes.get(cur.0)?;
         match &s.kind {
             crate::ir::ShapeKind::Cylinder { height, .. } => return Some(height.value),
+            crate::ir::ShapeKind::Gear { width, .. } => return Some(width.value),
             crate::ir::ShapeKind::BoreHole { .. } => {
                 cur = *s.inputs.first()?;
             }

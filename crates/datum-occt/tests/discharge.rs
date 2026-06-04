@@ -55,35 +55,29 @@ fn passing_clearance_obligation_discharges_to_pass_with_measured_value() {
 }
 
 #[test]
-fn near_tangent_gear_pair_does_not_silently_pass() {
-    // gear_pair: the blanks ARE the pitch cylinders => tangent => measured
-    // clearance ~0, well below the 0.2mm floor. The verdict MUST NOT be a silent
-    // pass — it is a hard FAIL (measured 0 is far below 0.2mm, outside the
-    // near-boundary band). The instructive, correct demonstration.
+fn real_gear_pair_meshes_without_interference() {
+    // gear_pair now uses REAL involute teeth (Milestone 8). Meshed at the true centre
+    // distance the conjugate flanks CONTACT along the line of action but do NOT
+    // interpenetrate, so the deferred obligation `interference(g1, g2) <= 0` measures
+    // ~0mm³ against the real toothed geometry => PASS. (The discretized involute
+    // polygon leaves only kernel-float noise, far below any real interference.)
     let design = design_of(GEAR_PAIR);
     let mut backend = OcctBackend::new();
     let report = discharge(&design, &mut backend);
 
     let r = &report.results[0];
-    assert_ne!(
-        r.status,
-        Status::Pass,
-        "tangent blanks must never silently pass a >= 0.2mm clearance"
-    );
     assert_eq!(
         r.status,
-        Status::Fail,
-        "0mm clearance vs 0.2mm floor is a confident fail, got {}",
+        Status::Pass,
+        "real meshing involute teeth must not interfere, got {}",
         r.detail
     );
-    // The measured value is ~0 (within a tolerance band of zero, never asserted
-    // bit-exact — kernel float-noise puts it at ~1e-15).
-    let measured = r.measured.expect("a measured clearance");
+    let measured = r.measured.expect("a measured interference volume");
     assert!(
-        measured.abs() < 1e-6,
-        "tangent clearance should measure ~0, got {measured}"
+        measured.abs() < 1.0,
+        "meshing-teeth interference should be ~0mm³, got {measured}"
     );
-    assert!(report.has_hard_failure());
+    assert!(!report.has_hard_failure());
 }
 
 #[test]

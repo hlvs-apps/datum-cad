@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+**Real involute gears (M8)**
+- `spur_gear(module, teeth, pa, width)` and `helical_gear(module, teeth, pa, width, helix)`
+  build REAL involute gear teeth (ISO 53 full-depth profile), not plain disks. A new
+  kernel-agnostic `gear` module generates the tooth profile; the OCCT backend extrudes it
+  (a straight prism for spur, a lofted progressively-rotated sweep for helical teeth).
+- New `examples/helical_gear.datum`; `gear_pair`/`gearbox` now build real toothed gears
+  whose conjugate flanks mesh without interfering (`interference(g1, g2) <= 0` passes).
+
 **Composite parts (M7)**
 - `assembly(a, b, ...) -> Part`: composes sub-parts joined by connectors into a real
   composite `Part` with positions **derived from the connector graph** — distinct from
