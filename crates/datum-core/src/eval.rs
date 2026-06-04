@@ -276,11 +276,6 @@ struct Evaluator<'a> {
     require_entry_main: bool,
     /// Set once a fatal evaluation error is hit.
     aborted: bool,
-    /// The number of [`Design::connectors`] already claimed by a previously-built
-    /// `assembly(...)`. Each `assembly(...)` call claims the connectors created
-    /// since the previous one (`[hwm..len]`), so sequential / nested assemblies
-    /// partition the connectors cleanly instead of every assembly grabbing them all.
-    assembly_connector_hwm: usize,
 }
 
 /// A non-recoverable evaluation failure (the carried diagnostic was already
@@ -317,8 +312,26 @@ impl<'a> Evaluator<'a> {
             in_main: false,
             require_entry_main: false,
             aborted: false,
-            assembly_connector_hwm: 0,
         }
+    }
+
+    /// Collect every shape in the construction-history SUBTREES rooted at `roots`
+    /// (each root plus, transitively, its inputs). Used to attribute a connector to
+    /// an assembly by membership: a connector joins this assembly iff both of its
+    /// interface endpoints sit on a shape in this set. Worklist + visited set — no
+    /// recursion, so a deep construction history cannot overflow the stack.
+    fn shape_subtrees(&self, roots: &[ShapeId]) -> std::collections::BTreeSet<ShapeId> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut work: Vec<ShapeId> = roots.to_vec();
+        while let Some(id) = work.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(s) = self.design.shapes.get(id.0) {
+                work.extend(s.inputs.iter().copied());
+            }
+        }
+        seen
     }
 
     /// The driver: find and evaluate `fn main` (the v2 entry point).
@@ -1094,13 +1107,28 @@ impl<'a> Evaluator<'a> {
                 let mut children = Vec::with_capacity(argv.len());
                 for (i, (v, vspan)) in argv.iter().enumerate() {
                     let (sid, child) = match v {
-                        // A member that is already a recorded part (a sub-assembly
-                        // or a previously-built part) nests directly — recursion.
-                        Value::Part {
-                            part: Some(pid),
-                            shape,
-                            ..
-                        } => (*shape, *pid),
+                        // A composite-Part member (a NESTED assembly) is not supported
+                        // yet: the positioning solver derives members from one level of
+                        // the union-root shape, so a nested assembly would silently
+                        // collapse its inner sub-parts into a single frame (overlapping
+                        // geometry, no error). Reject it clearly until the solver reads
+                        // the Part hierarchy directly (the M-D follow-up). Compose all
+                        // leaf parts in a single assembly(...) call instead.
+                        Value::Part { part: Some(_), .. } => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `assembly` is itself a composite assembly; \
+                                     nested assemblies are not supported yet (the positioning \
+                                     solver flattens one level, so nesting would collapse the \
+                                     inner parts). Compose all leaf parts in a single \
+                                     assembly(...) call.",
+                                    i + 1
+                                ),
+                                *vspan,
+                                "E0315",
+                            );
+                            return Err(Abort);
+                        }
                         // A solid-with-process leaf: record it as a leaf made part,
                         // carrying any per-part process override it acquired.
                         Value::Part {
@@ -1151,12 +1179,24 @@ impl<'a> Evaluator<'a> {
                 // positioned by the connector solver on export, emitted as a
                 // compound — never a boolean fuse).
                 let shape = geom_stub::union(&mut self.design, &ids, span);
-                // Claim the connectors created since the previous assembly() as the
-                // ones joining THIS assembly's members (the high-water mark cleanly
-                // partitions connectors across sequential / nested assemblies).
-                let connectors: Vec<usize> =
-                    (self.assembly_connector_hwm..self.design.connectors.len()).collect();
-                self.assembly_connector_hwm = self.design.connectors.len();
+                // Attribute the connectors joining THIS assembly's members by
+                // MEMBERSHIP, not creation order: a connector belongs here iff BOTH
+                // of its interface endpoints sit on a shape inside some member's
+                // construction-history subtree. Order-independent — it never steals
+                // another assembly's connectors nor sweeps in an unrelated one.
+                let member_shapes = self.shape_subtrees(&ids);
+                let connectors: Vec<usize> = self
+                    .design
+                    .connectors
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| {
+                        let sa = self.design.interfaces[c.a].face.shape;
+                        let sb = self.design.interfaces[c.b].face.shape;
+                        member_shapes.contains(&sa) && member_shapes.contains(&sb)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
                 let part =
                     self.design
                         .add_part(PartKind::Assembly { children, connectors }, None, span);
@@ -2669,6 +2709,77 @@ mod tests {
             r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0314")),
             "expected E0314, got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn nested_assembly_is_rejected() {
+        // A composite-Part member (a nested assembly) is rejected with E0315 — the
+        // solver flattens one level, so nesting would silently collapse inner parts.
+        let src = r#"
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn inner() -> Part { let a = plate(); let b = plate(); return assembly(a, b); }
+            fn outer() -> Part { let i = inner(); let c = plate(); return assembly(i, c); }
+            fn main() { process fdm; emit outer(); }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors(), "a nested assembly must be rejected");
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0315")),
+            "expected E0315, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn connector_attribution_is_by_membership_not_creation_order() {
+        // An assembly records ONLY the connectors joining its OWN members — not
+        // connectors created earlier by an unrelated deliverable (the bug the
+        // high-water-mark had: it swept in by creation order).
+        let src = r#"
+            struct Bore     { d: Length, fit: FitClass }
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn gpart() -> Solid {
+                let axis: Axis = datum_z();
+                let b = cylinder(34.0mm, 6.0mm, axis);
+                provide(b.axis, GearMesh { module: 2.0mm, pa: 20deg, teeth: 17 });
+                return b;
+            }
+            fn orphan() -> Solid {
+                let g1 = gpart();
+                let g2 = gpart();
+                connect(mesh(g1), mesh(g2));   // an UNRELATED connector, created first
+                return union(g1, g2);
+            }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn stack() -> Part {
+                let a = plate();
+                let b = plate();
+                let s = cap_screw(M8, 40);
+                bolt(a.inner, b.inner, s);     // the only connector joining a & b
+                return assembly(a, b);
+            }
+            fn main() {
+                process cnc_mill;
+                emit orphan();   // orphan connector created FIRST
+                emit stack();    // assembly built SECOND — must NOT claim the orphan
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "compiles: {:?}", r.diagnostics);
+        // Both connectors exist globally (the orphan gear-mesh + the bolt).
+        assert_eq!(r.design.connectors.len(), 2, "two connectors total");
+        // The stack assembly claims ONLY its own bolt, not the earlier orphan.
+        let pid = r.emits[1].part.expect("stack is a composite part");
+        assert_eq!(
+            r.design.parts[pid.0].connectors().len(),
+            1,
+            "membership attribution claims only the connector joining this assembly's members"
         );
     }
 
