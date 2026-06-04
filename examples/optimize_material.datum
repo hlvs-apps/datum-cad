@@ -8,13 +8,15 @@
 //   datum optimize examples/optimize_material.datum --material 30
 //
 // reports the cheapest tabulated material whose mass (volume * density) is within
-// the 30 g budget for this geometry. The volume here is
+// the budget for this geometry. The volume here is
 //   pi/4 * (20^2 - 12^2) * 15  ~= 3015 mm^3  (~3.0 cm^3),
-// so PLA ~3.7 g, ABS ~3.1 g, Aluminium ~8.1 g, Steel ~23.7 g — under a 30 g budget
-// every material qualifies, and the picker chooses the cheapest by relative cost
-// (ABS / PLA). Tighten the budget (e.g. `--material 5`) and it must drop the metals
-// and pick a polymer; tighten further and it reports "no material meets it" — never
-// a fabricated choice. Without OCCT the volume is UNAVAILABLE and the picker says so.
+// so PLA ~3.7 g, ABS ~3.1 g, Aluminium ~8.1 g, Steel ~23.7 g. Under a 30 g budget
+// every material qualifies; the picker minimizes relative cost and ABS wins (it is
+// the lightest and, tied with PLA, the cheapest). Tightening the budget shrinks the
+// FEASIBLE set — at `--material 5` the metals (8.1 g, 23.7 g) drop out, leaving the
+// polymers — but ABS still wins, so the printed pick stays ABS right up until ABS
+// itself becomes infeasible: `--material 3` reports "no material meets it" — never a
+// fabricated choice. Without OCCT the volume is UNAVAILABLE and the picker says so.
 //
 // v2: the v1 top-level `param`s are now `bushing` arguments; `fn main` emits the
 // fixed-geometry deliverable the material picker measures.

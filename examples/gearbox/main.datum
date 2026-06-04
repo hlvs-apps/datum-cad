@@ -9,8 +9,12 @@
 // visibility within one module (no import); this one exercises a real `import` + a
 // `module::name` path across a module boundary.
 //
-//   datum check examples/gearbox                  # resolves the import, compiles
-//   datum build examples/gearbox -o /tmp/box.stl  # exports the imported gear pair
+// The imported builder is the TANGENT gear pair (same as `gear_pair/`), so its blanks
+// meet at ~0mm clearance: `build`/`verify` write/compile but exit 1 on the deferred
+// >= 0.2mm obligation. `check` resolves the import and compiles cleanly.
+//
+//   datum check examples/gearbox                  # resolves the import, compiles, exit 0
+//   datum build examples/gearbox -o /tmp/box.stl  # writes the STL, then exits 1: clearance 0mm < 0.2mm
 
 import "../drivetrain";
 

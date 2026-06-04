@@ -16,7 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 **OpenCASCADE geometry backend + export (M1)**
 - Full OCCT integration via Rust/C++ FFI (`datum-occt` crate)
 - STL and STEP export from compiled designs
-- Geometry primitives: cylinder, bore hole, shaft, threaded engagement, box, annular ring
+- Geometry builders callable from the language: cylinder, bore hole (through-cut), union/compound
+- Backend envelope primitives (box, annular ring, stacked cylinders) used to lower standard-part envelopes
 
 **Obligation discharge against real geometry (M2)**
 - Clearance, interference, and fit obligations verified against built OCCT geometry
@@ -24,8 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Discharge is deterministic within a tolerance band
 
 **Standard-library seed — ISO/DIN norm-referenced purchased parts (M3)**
-- Cap screws (ISO 4762), hex nuts (ISO 4032), ball bearings (ISO 15), bushings
-- Parts are parameterized by designation (e.g. `cap_screw(M6, 20mm)`) with norm-correct geometry
+- Cap screws (ISO 4762), hex nuts (ISO 4032), ball bearings (ISO 15)
+- Parts are parameterized by norm designation (e.g. `cap_screw(M8, 20)` — metric size + length as bare tokens) with norm-correct geometry
 - Fit classes (H7/f7, etc.) resolved automatically from the standard
 
 **Assembly: connector-derived positioning, no-loose-parts, collision, instructions (M4)**
@@ -45,9 +46,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 **Language v2: main function + modules + per-part process (M6)**
 - Killed the `param`/`target` header — designs are now plain functions with `fn main()`
-- Go-style module system: `import "path/to/module"`, explicit `pub` visibility
-- Per-part `process` block: each emitted part carries machining/fabrication annotations
-- Module-level unit tests via `#[test]` blocks
+- Go-style module system: a directory of `.datum` files is one module (sibling files share scope); `import "path"` + `::` for cross-module references; explicit `pub` visibility
+- Per-part `process` field: `part.process = cnc_mill;` overrides `main`'s default process for that deliverable
 - v2 language fixes: `no-main` error, per-part-process visibility, module resolution
 
 ### Changed

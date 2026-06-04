@@ -67,13 +67,13 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0m
 
 ## Preserved from v1 (unchanged semantics, lower to the same IR)
 
-- Builders: `cylinder`, `bore_hole`, `union`, `box`, `datum_z`, accessors `mesh` /
-  `center_distance` / `clearance`.
+- Builders: `cylinder`, `bore_hole`, `union`, `datum_z`, accessors `mesh` /
+  `center_distance` / `clearance` / `interference`.
 - Contracts/interfaces: `require(...)`, `ensure(...)`, `obligation(pred, process)`,
   `provide(face, Signature{...})`, `connect(a, b)`, and the M4 connectors (`bolt(...)`, etc.).
 - `struct` interface-signature declarations; unit-suffix literals (`2.0mm`, `20deg`); dimensioned
-  types `Length`/`Angle`/`Count`/`Real`; fit classes (`H7`), norm builders (`cap_screw`,
-  `hex_nut`, `ball_bearing`), `assemble(...)`.
+  types `Length`/`Angle`/`Count`/`Real`; fit classes (`H7`); norm builders (`cap_screw`,
+  `hex_nut`, `ball_bearing`).
 
 ## Removed from v1
 

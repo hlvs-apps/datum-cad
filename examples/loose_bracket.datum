@@ -11,6 +11,10 @@
 //
 //   datum assembly examples/loose_bracket.datum   # "LOOSE: part #2 (no path to ground)", exit 1
 //
+// (With no derived position the idler defaults to the origin, overlapping g1, so the
+// same run also reports a #0/#2 collision and no valid insertion order — all downstream
+// symptoms of the one loose part. The headline verdict is LOOSE; exit 1.)
+//
 // v2: the v1 top-level `param`s become `loose_bracket` arguments with defaults;
 // `fn main` emits the deliverable the assembly checker analyzes.
 
