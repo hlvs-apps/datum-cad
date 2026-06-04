@@ -46,7 +46,7 @@ fn gear(module: Length, teeth: Count, pa: Angle, under: Length) -> Solid {
     return blank;
 }
 
-fn spaced_gears(blank_under: Length = 1.0mm, module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Solid {
+fn spaced_gears(blank_under: Length = 1.0mm, module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Part {
     let g1 = gear(module, z1, pa, blank_under);
     let g2 = gear(module, z2, pa, blank_under);
 
@@ -55,5 +55,5 @@ fn spaced_gears(blank_under: Length = 1.0mm, module: Length = 2.0mm, z1: Count =
     // Discharged post-build: clearance = 2*blank_under, so this holds iff
     // blank_under >= 0.5mm. The optimizer finds that boundary.
     obligation(clearance(g1, g2) >= 1.0mm, fdm);
-    return union(g1, g2);
+    return assembly(g1, g2);   // a placed Part; the optimizer measures clearance on it
 }

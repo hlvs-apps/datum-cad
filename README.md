@@ -81,14 +81,22 @@ fn main() {
 ```rust
 // examples/gear_pair/gears.datum — a SIBLING file in the same module.
 // No import: files in one directory share scope (the Go package model).
-pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Part {
     let g1 = gear(module, z1, pa, 8.0mm);
     let g2 = gear(module, z2, pa, 8.0mm);
-    connect(mesh(g1), mesh(g2));              // type-checks iff module & pressure angle unify
+    connect(mesh(g1), mesh(g2));              // type-checks iff module & pressure angle unify;
+                                              // also DERIVES g2's position from the mesh
     obligation(clearance(g1, g2) >= 0.2mm, fdm);   // discharged post-build (2 args: pred, process)
-    return union(g1, g2);
+    return assembly(g1, g2);                  // a composite Part — placed sub-parts, not a fused Solid
 }
 ```
+
+> A **`Part`** is either a single solid (with an optional fabrication `process`) or a
+> *composition of sub-parts joined by connectors*, built with **`assembly(...)`**.
+> Sub-part positions are **derived from the connector graph** (`connect`, `bolt`,
+> `mesh`, …) — never absolute coordinates. `union` is for fusing one solid; it is
+> *not* how parts are assembled. Each part may set its own process
+> (`part.process = cnc_mill;`); `datum assembly` prints the derived positions.
 
 **Built-in checks the compiler runs:**
 

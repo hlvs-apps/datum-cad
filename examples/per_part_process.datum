@@ -1,0 +1,40 @@
+// per_part_process.datum — per-part fabrication process (LANGUAGE v2).
+//
+// A Part is, in the user's words, "a solid with its FDM/CNC parameters set": every
+// made part carries a `process` field. It defaults to the build process set by
+// `main`'s `process <ident>;`, but any part can OVERRIDE it with
+//
+//     part.process = <ident>;
+//
+// Here both deliverables would default to `fdm`, but the housing is MACHINED, so it
+// overrides its process to `cnc_mill`. `datum check`/`build` report each deliverable
+// with its OWN effective process — the override on one part does not touch the other.
+//
+//   datum check examples/per_part_process.datum
+//     # OK: compiled 2 deliverables: machined_housing [cnc_mill], printed_cover [fdm]
+//   datum build examples/per_part_process.datum -o /tmp/housing.stl   # exports the first deliverable
+//
+// Built-in process idents: fdm, sla, cnc_mill, turning, casting.
+
+fn main() {
+    process fdm;                          // the build default for every part
+
+    let machined_housing = housing();
+    machined_housing.process = cnc_mill;  // this part is machined, not printed
+    emit machined_housing;
+
+    let printed_cover = cover();          // keeps the fdm default
+    emit printed_cover;
+}
+
+fn housing() -> Solid {
+    // A thick-walled pocket: an outer cylinder with a blind-ish through-bore.
+    let axis: Axis = datum_z();
+    return bore_hole(cylinder(40.0mm, 20.0mm, axis), 30.0mm, axis);
+}
+
+fn cover() -> Solid {
+    // A thin lid that drops onto the housing.
+    let axis: Axis = datum_z();
+    return cylinder(40.0mm, 3.0mm, axis);
+}

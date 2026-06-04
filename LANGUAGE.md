@@ -56,12 +56,21 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0m
 
 ## Parts and the per-part process
 
-- `Solid` is one atomic b-rep. `Part` is a single `Solid` or a hierarchy of sub-parts joined by
-  connectors (the M4 model).
+- `Solid` is one atomic b-rep. A `Part` is EITHER a single `Solid` (a `Solid` auto-casts to a
+  `Part`) OR a **composition of sub-parts joined by connectors**.
+- Build a composite part with **`assembly(a, b, ...) -> Part`**. Its members are sub-parts
+  (`Solid`s auto-cast); their relative positions are **DERIVED from the connector graph**
+  (`connect` / `bolt` / `mesh` declared in the same scope), never written as coordinates. The
+  result keeps each member a distinct sub-part — it is *not* fused. (Contrast `union`, which
+  fuses solids into one anonymous `Solid`; `union` is **not** how parts are assembled.) A
+  purchased norm part joins a composition through a connector (e.g. `bolt(a, b, screw)`), not as
+  a direct `assembly(...)` member. The solver places the members from a ground sub-part, the
+  no-loose-parts check flags any member with no connector path to ground, and `datum assembly`
+  prints the derived positions.
 - Every `Part` has a **`process` field**, `null` by default → resolves to `main`'s default.
 - Override per part by assigning the field: `part.process = cnc_mill;`. Because a part may
-  contain sub-parts with different processes (and, in a PLANNED extension, a function may return
-  several parts), the process lives on each `Part` value, not on the function.
+  contain sub-parts with different processes, the process lives on each `Part` value, not on the
+  function. (Assign it on a let-bound part before `emit`-ing/`assembly`-ing it.)
 - Built-in process idents: `fdm`, `sla`, `cnc_mill`, `turning`, `casting` (their parameters —
   min wall, draft, tool radius — live in the Rust process table, replacing v1's `target ... {}`).
 
@@ -96,13 +105,13 @@ fn main() {
 struct Bore     { d: Length, fit: FitClass }
 struct GearMesh { module: Length, pa: Angle, teeth: Count }
 
-pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Part {
     let g1 = gear(module, z1, pa, 8.0mm);
     let g2 = gear(module, z2, pa, 8.0mm);
-    connect(mesh(g1), mesh(g2));
+    connect(mesh(g1), mesh(g2));        // unifies the meshes AND derives g2's position
     ensure(center_distance(g1, g2) == module * (z1 + z2) / 2);
     obligation(clearance(g1, g2) >= 0.2mm, fdm);
-    return union(g1, g2);
+    return assembly(g1, g2);            // a composite Part: two placed gears, not a fused Solid
 }
 
 fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> Solid {

@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+**Composite parts (M7)**
+- `assembly(a, b, ...) -> Part`: composes sub-parts joined by connectors into a real
+  composite `Part` with positions **derived from the connector graph** — distinct from
+  `union` (single-solid fusion). Makes the `Part`/assembly IR a first-class, exercised value.
+- Per-part `process` is now demonstrated end to end (`part.process = cnc_mill;`), reported
+  per deliverable, and recorded on the part's IR; new `examples/per_part_process.datum`.
+- Every assembly example now returns `assembly(...)` instead of `union(...)`; the CLI
+  annotates a composite deliverable with its make-up (parts + connectors).
+
+### Changed
+- A multi-file module can be entered via its **entry file** (`datum <cmd> foo/main.datum`),
+  not only its directory — sibling files resolve (was `E0100 unknown function`).
+
+### Fixed
+- Documentation honesty pass: README/LANGUAGE/CHANGELOG and every example comment now match
+  the implemented language and run with their stated exit codes. Removed references to
+  non-existent builtins (`box`, `assemble`), a never-implemented `#[test]` feature, and an
+  invalid `cap_screw(M6, 20mm)` form; corrected the CLI table, test counts, and the
+  `bushing`-as-norm-part miscategorization.
+
 ## [0.1.0.0] - 2026-06-02
 
 ### Added

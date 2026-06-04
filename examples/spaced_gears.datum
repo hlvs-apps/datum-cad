@@ -37,7 +37,7 @@ fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
     return blank;
 }
 
-fn spaced_gears(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Solid {
+fn spaced_gears(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Part {
     let g1 = gear(module, z1, pa);
     let g2 = gear(module, z2, pa);
 
@@ -46,5 +46,5 @@ fn spaced_gears(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angl
 
     // Discharged post-build: measured ~6mm clearance satisfies >= 0.2mm => PASS.
     obligation(clearance(g1, g2) >= 0.2mm, fdm);
-    return union(g1, g2);
+    return assembly(g1, g2);   // a placed Part (g2 at the derived centre distance), not a fused Solid
 }
