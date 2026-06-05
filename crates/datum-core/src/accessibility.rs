@@ -598,12 +598,38 @@ fn shape_height(design: &Design, shape: ShapeId) -> Option<f64> {
         match &s.kind {
             crate::ir::ShapeKind::Cylinder { height, .. } => return Some(height.value),
             crate::ir::ShapeKind::Gear { width, .. } => return Some(width.value),
+            crate::ir::ShapeKind::Extrude { height, .. } => return Some(height.value),
+            // A revolve embeds v -> Z, so its axial extent is the profile's v-range.
+            crate::ir::ShapeKind::Revolve { profile, .. } => {
+                let (lo, hi) = profile.bounds();
+                return Some(hi.y - lo.y);
+            }
+            // A loft's axial extent is its section z-range (finite-guarded).
+            crate::ir::ShapeKind::Loft { sections } => return loft_axial_extent(sections),
             crate::ir::ShapeKind::BoreHole { .. } => {
                 cur = *s.inputs.first()?;
             }
             _ => return None,
         }
     }
+}
+
+/// The axial extent (max z − min z) of a loft's sections, or `None` if any z is
+/// non-finite or there are no sections. Finite-guarded; never `partial_cmp().unwrap`.
+fn loft_axial_extent(sections: &[(crate::sketch::Sketch, crate::ir::Quantity)]) -> Option<f64> {
+    if sections.is_empty() {
+        return None;
+    }
+    let mut min_z = f64::INFINITY;
+    let mut max_z = f64::NEG_INFINITY;
+    for (_, z) in sections {
+        if !z.value.is_finite() {
+            return None;
+        }
+        min_z = min_z.min(z.value);
+        max_z = max_z.max(z.value);
+    }
+    Some(max_z - min_z)
 }
 
 /// Build the tool-clearance cylinder solid: a `+Z` cylinder of `diameter` × `length`

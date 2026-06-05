@@ -206,6 +206,15 @@ enum Value {
     /// A norm-referenced, PURCHASED standard part, by index into
     /// [`Design::standard_parts`].
     StandardPart(usize),
+    /// A 2D sketch profile (`sketch(...)` / `circle(d)`). NOT a solid: it has no
+    /// [`Value::as_shape`]; `extrude`/`revolve`/`loft` are the only bridge.
+    Sketch(Box<crate::sketch::Sketch>),
+    /// A 2D sketch profile placed at a z-height (`section(profile, z)`), consumed
+    /// only by `loft(...)`.
+    Section(Box<crate::sketch::Sketch>, Quantity),
+    /// A transient sketch path segment (`start`/`line`/`arc`/`spline`), consumed
+    /// only by `sketch(...)`. Internal plumbing — never stored in a `let`.
+    Segment(crate::sketch::SegmentValue),
     /// The unit value.
     Unit,
 }
@@ -224,6 +233,9 @@ impl Value {
             Value::Signature(_) => "interface signature",
             Value::Target(_) => "process",
             Value::StandardPart(_) => "standard part",
+            Value::Sketch(_) => "sketch",
+            Value::Section(..) => "section",
+            Value::Segment(_) => "sketch segment",
             Value::Unit => "()",
         }
     }
@@ -488,6 +500,19 @@ impl<'a> Evaluator<'a> {
             ),
             Value::Shape(_) => (self.default_process.clone(), None),
             Value::StandardPart(_) => (Some("purchased".to_string()), None),
+            // A 2D sketch surface is not a deliverable solid: clean E0439 reject.
+            other if is_sketch_family(other) => {
+                self.fatal(
+                    format!(
+                        "`emit` expects a deliverable (a solid or part), found a {} — \
+                         use extrude/revolve/loft to turn it into a solid first",
+                        other.kind_name()
+                    ),
+                    value.span(),
+                    "E0439",
+                );
+                return Err(Abort);
+            }
             other => {
                 self.fatal(
                     format!(
@@ -1206,6 +1231,135 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::union(&mut self.design, &ids, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // -- M9 2D sketch surface -------------------------------------------
+            //
+            // Segment builders return a transient `Value::Segment` that is only
+            // ever consumed by `sketch(...)` in the same call. Coordinates are
+            // absolute local (u, v) in mm.
+            "start" => {
+                let x = self.arg_number(name, argv, 0, span)?;
+                let y = self.arg_number(name, argv, 1, span)?;
+                Ok(Some(Value::Segment(crate::sketch::SegmentValue::Start(
+                    crate::sketch::Point2::new(x.value, y.value),
+                ))))
+            }
+            "line" => {
+                let x = self.arg_number(name, argv, 0, span)?;
+                let y = self.arg_number(name, argv, 1, span)?;
+                Ok(Some(Value::Segment(crate::sketch::SegmentValue::Line(
+                    crate::sketch::Point2::new(x.value, y.value),
+                ))))
+            }
+            "arc" => {
+                let vx = self.arg_number(name, argv, 0, span)?;
+                let vy = self.arg_number(name, argv, 1, span)?;
+                let ex = self.arg_number(name, argv, 2, span)?;
+                let ey = self.arg_number(name, argv, 3, span)?;
+                Ok(Some(Value::Segment(crate::sketch::SegmentValue::Arc {
+                    mid: crate::sketch::Point2::new(vx.value, vy.value),
+                    end: crate::sketch::Point2::new(ex.value, ey.value),
+                })))
+            }
+            // `spline(x1, y1, ..., xn, yn)` — args are x,y PAIRS (>= 2 points). An
+            // odd coordinate count is a hard reject (E0435).
+            "spline" => {
+                if !argv.len().is_multiple_of(2) {
+                    self.fatal(
+                        format!(
+                            "`spline` takes x,y coordinate PAIRS, but got an odd number of \
+                             arguments ({})",
+                            argv.len()
+                        ),
+                        span,
+                        "E0435",
+                    );
+                    return Err(Abort);
+                }
+                let mut through = Vec::with_capacity(argv.len() / 2);
+                let mut i = 0;
+                while i < argv.len() {
+                    let x = self.arg_number(name, argv, i, span)?;
+                    let y = self.arg_number(name, argv, i + 1, span)?;
+                    through.push(crate::sketch::Point2::new(x.value, y.value));
+                    i += 2;
+                }
+                Ok(Some(Value::Segment(crate::sketch::SegmentValue::Spline {
+                    through,
+                })))
+            }
+            // `sketch(seg, ...)` folds the ordered segments into a CCW-canonical
+            // closed profile, localizing any assembly error to this call (E0438).
+            "sketch" => {
+                let mut segs = Vec::with_capacity(argv.len());
+                for i in 0..argv.len() {
+                    segs.push(self.arg_segment(name, argv, i, span)?);
+                }
+                match crate::sketch::assemble(&segs) {
+                    Ok(s) => Ok(Some(Value::Sketch(Box::new(s)))),
+                    Err(e) => {
+                        self.fatal(format!("sketch(...): {e}"), span, "E0438");
+                        Err(Abort)
+                    }
+                }
+            }
+            // `circle(d)` — a full-circle profile of diameter `d`.
+            // `extrude(circle(20mm), 12mm)` is exactly `cylinder(20mm, 12mm)`.
+            "circle" => {
+                let d = self.arg_number(name, argv, 0, span)?;
+                Ok(Some(Value::Sketch(Box::new(crate::sketch::Sketch::circle(
+                    d.value,
+                )))))
+            }
+            // `section(profile, z)` — a sketch placed at a z-height, for `loft`.
+            "section" => {
+                let profile = self.arg_sketch(name, argv, 0, span)?;
+                let z = self.arg_number(name, argv, 1, span)?;
+                Ok(Some(Value::Section(Box::new(profile), z)))
+            }
+            // `extrude(profile, height, twist = 0deg)` — twist is an OPTIONAL
+            // TRAILING POSITIONAL Angle arg. NOTE: builtins are positional-only
+            // (eval_positional_args rejects named args), so twist is positional,
+            // NOT a named arg — a deliberate deviation from the spec's "named arg"
+            // wording. Angle quantities already store RADIANS (deg is converted at
+            // literal time), so no further coercion is needed; we cap |twist| <=
+            // 45deg (E0436) to avoid self-intersecting swept solids.
+            "extrude" => {
+                let profile = self.arg_sketch(name, argv, 0, span)?;
+                let height = self.arg_number(name, argv, 1, span)?;
+                let twist = if argv.len() > 2 {
+                    self.arg_number(name, argv, 2, span)?
+                } else {
+                    Quantity::new(0.0, crate::units::Dimension::Angle)
+                };
+                if twist.value.abs() > 45.0_f64.to_radians() + 1e-9 {
+                    self.fatal(
+                        "an extrude twist must be at most 45° (a steeper twist makes the \
+                         swept solid prone to self-intersection on a non-convex profile)",
+                        span,
+                        "E0436",
+                    );
+                    return Err(Abort);
+                }
+                let id = geom_stub::extrude(&mut self.design, profile, height, twist, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `revolve(profile, angle)` — angle already stored in radians.
+            "revolve" => {
+                let profile = self.arg_sketch(name, argv, 0, span)?;
+                let angle = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::revolve(&mut self.design, profile, angle, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `loft(sec, ...)` — skins through ordered `Section` values (each carries
+            // its own z). A bare `Sketch` is rejected at typeck (Sketch != Section).
+            "loft" => {
+                let mut sections = Vec::with_capacity(argv.len());
+                for i in 0..argv.len() {
+                    sections.push(self.arg_section(name, argv, i, span)?);
+                }
+                let id = geom_stub::loft(&mut self.design, sections, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `assembly(a, b, ...)` composes its members into a real PART: a
             // hierarchy of sub-parts joined by the connectors declared in this
             // scope, with positions DERIVED from the connector graph (never an
@@ -1265,6 +1419,20 @@ impl<'a> Evaluator<'a> {
                                 ),
                                 *vspan,
                                 "E0314",
+                            );
+                            return Err(Abort);
+                        }
+                        // A 2D sketch surface is not a member solid: clean E0439.
+                        other if is_sketch_family(other) => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `assembly` must be a solid or part, found a \
+                                     {} — use extrude/revolve/loft to turn it into a solid first",
+                                    i + 1,
+                                    other.kind_name()
+                                ),
+                                *vspan,
+                                "E0439",
                             );
                             return Err(Abort);
                         }
@@ -2166,6 +2334,23 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<ShapeId> {
         match argv.get(i) {
             Some((v, _)) if v.as_shape().is_some() => Ok(v.as_shape().unwrap()),
+            // A 2D sketch surface value (sketch / section / segment) is NOT a solid:
+            // its `as_shape()` is `None`. Passing one where a solid/part is required
+            // is a clean localized reject (E0439), never a silent None-cast.
+            Some((other, aspan)) if is_sketch_family(other) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a solid or part, found a {} — \
+                         use extrude/revolve/loft to turn it into a solid first",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0439",
+                );
+                Err(Abort)
+            }
             Some((other, aspan)) => {
                 self.fatal(
                     format!(
@@ -2189,6 +2374,123 @@ impl<'a> Evaluator<'a> {
             }
         }
     }
+
+    /// Fetch argument `i` as a [`Value::Sketch`]'s profile, or abort with a
+    /// localized type mismatch (E0431 — the profile-position error code).
+    fn arg_sketch(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<crate::sketch::Sketch> {
+        match argv.get(i) {
+            Some((Value::Sketch(s), _)) => Ok((**s).clone()),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a sketch, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0431",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0431",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as a [`Value::Segment`], or abort with a localized type
+    /// mismatch (E0438 — the sketch-assembly error code).
+    fn arg_segment(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<crate::sketch::SegmentValue> {
+        match argv.get(i) {
+            Some((Value::Segment(s), _)) => Ok(s.clone()),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a sketch segment \
+                         (start/line/arc/spline), found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0438",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0438",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as a [`Value::Section`] (profile + z), or abort with a
+    /// localized type mismatch (E0434 — the loft-section error code).
+    fn arg_section(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<(crate::sketch::Sketch, Quantity)> {
+        match argv.get(i) {
+            Some((Value::Section(s, z), _)) => Ok(((**s).clone(), *z)),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a section (use `section(profile, z)`), \
+                         found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0434",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0434",
+                );
+                Err(Abort)
+            }
+        }
+    }
+}
+
+/// Whether a value is one of the 2D sketch-surface family (sketch / section /
+/// segment) — none of which is a solid (`as_shape()` is `None`). Used to route a
+/// solid/part-position mismatch to the dedicated E0439 reject.
+fn is_sketch_family(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::Sketch(_) | Value::Section(..) | Value::Segment(_)
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2250,6 +2552,17 @@ fn is_builtin(name: &str) -> bool {
             | "center_distance"
             | "clearance"
             | "interference"
+            // M9 2D sketch surface.
+            | "start"
+            | "line"
+            | "arc"
+            | "spline"
+            | "sketch"
+            | "circle"
+            | "section"
+            | "extrude"
+            | "revolve"
+            | "loft"
     )
 }
 
@@ -3445,5 +3758,158 @@ mod tests {
         let r1 = eval_overrides(OVERRIDE_SRC, &overrides);
         let r2 = eval_overrides(OVERRIDE_SRC, &overrides);
         assert_eq!(r1.design, r2.design, "override evaluation must be reproducible");
+    }
+
+    // -- M9 2D sketch surface (eval) ---------------------------------------------
+
+    fn has_code(r: &EvalResult, code: &str) -> bool {
+        r.diagnostics.iter().any(|d| d.code.as_deref() == Some(code))
+    }
+
+    #[test]
+    fn every_sketch_builtin_parses_and_evaluates() {
+        let r = eval(
+            r#"
+            fn main() { emit a(); emit b(); emit c(); }
+            fn a() -> Solid {
+                let p = sketch(start(0.0mm, 0.0mm), line(10.0mm, 0.0mm),
+                               arc(12.0mm, 5.0mm, 10.0mm, 10.0mm), line(0.0mm, 10.0mm));
+                return extrude(p, 6.0mm);
+            }
+            fn b() -> Solid {
+                let p = sketch(start(5.0mm, 0.0mm), line(15.0mm, 0.0mm), line(10.0mm, 8.0mm));
+                return revolve(p, 360.0deg);
+            }
+            fn c() -> Solid {
+                return loft(section(circle(20.0mm), 0.0mm), section(circle(12.0mm), 30.0mm));
+            }
+        "#,
+        );
+        assert!(
+            !r.has_errors(),
+            "all sketch builtins should evaluate cleanly, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn spline_with_an_odd_arg_count_is_e0435() {
+        // 5 args = 2.5 points: not x,y pairs.
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid {
+                let s = sketch(start(0.0mm, 0.0mm),
+                               spline(2.0mm, 2.0mm, 5.0mm, 5.0mm, 8.0mm),
+                               line(0.0mm, 8.0mm));
+                return extrude(s, 4.0mm);
+            }
+        "#,
+        );
+        assert!(has_code(&r, "E0435"), "expected E0435, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn extrude_twist_over_45deg_is_e0436() {
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid { return extrude(circle(20.0mm), 12.0mm, 60.0deg); }
+        "#,
+        );
+        assert!(has_code(&r, "E0436"), "expected E0436, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn extrude_twist_at_45deg_is_accepted() {
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid { return extrude(circle(20.0mm), 12.0mm, 45.0deg); }
+        "#,
+        );
+        assert!(!has_code(&r, "E0436"), "45° is at the cap, must be accepted");
+    }
+
+    #[test]
+    fn sketch_assembly_error_is_localized_e0438() {
+        // A collinear arc is a HARD assembly error, localized to sketch(...).
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid {
+                let s = sketch(start(0.0mm, 0.0mm),
+                               arc(5.0mm, 0.0mm, 10.0mm, 0.0mm),
+                               line(5.0mm, 8.0mm));
+                return extrude(s, 4.0mm);
+            }
+        "#,
+        );
+        assert!(has_code(&r, "E0438"), "expected E0438, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn sketch_without_start_is_e0438() {
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid {
+                let s = sketch(line(10.0mm, 0.0mm), line(5.0mm, 8.0mm));
+                return extrude(s, 4.0mm);
+            }
+        "#,
+        );
+        assert!(has_code(&r, "E0438"), "expected E0438, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn passing_a_sketch_to_union_is_e0439() {
+        // A Sketch is not a solid: union must cleanly reject it (E0439), never
+        // a silent None-cast / panic. (Typeck would also catch this; the eval guard
+        // is the as_shape()==None backstop.)
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid {
+                let s = circle(20.0mm);
+                return union(s, s);
+            }
+        "#,
+        );
+        assert!(has_code(&r, "E0439"), "expected E0439, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn emitting_a_sketch_is_e0439() {
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Sketch { return circle(20.0mm); }
+        "#,
+        );
+        assert!(has_code(&r, "E0439"), "expected E0439, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn extrude_circle_is_a_cylinder_in_the_ir() {
+        // The bridge: extrude(circle(d), h) builds an Extrude shape with the circle
+        // profile and the given height — exactly a cylinder of that diameter/height.
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid { return extrude(circle(20.0mm), 12.0mm); }
+        "#,
+        );
+        assert!(!r.has_errors(), "got: {:?}", r.diagnostics);
+        assert!(r.design.shapes.iter().any(|s| matches!(
+            &s.kind,
+            crate::ir::ShapeKind::Extrude { height, .. } if height.value == 12.0
+        )));
     }
 }

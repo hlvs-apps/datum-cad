@@ -88,6 +88,11 @@ pub mod typeck;
 // geometry backend extrudes (straight for a spur gear, twisted for a helical gear).
 pub mod gear;
 
+// 2D sketch profiles (lines / arcs / circles / splines) and the kernel-agnostic
+// path math (tessellation, bounds, signed area, FFI opcode encoding) the geometry
+// backend turns into 3D via extrude / revolve / loft.
+pub mod sketch;
+
 // Milestone 2: the obligation discharge engine (detail checkers). Kernel-agnostic
 // — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.
 pub mod discharge;

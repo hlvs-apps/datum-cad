@@ -1,0 +1,39 @@
+// sketch_extrude_bracket.datum — a 2D profile swept into a 3D solid (M9).
+//
+// The Milestone 9 deliverable: a closed 2D `sketch(...)` profile, EXTRUDED along
+// +Z into a prism. The profile is a small mounting bracket footprint — a 40×20
+// outline whose top-right corner is rounded off with a 3-point `arc`. The path is
+// authored head-to-tail in ABSOLUTE (x, y) Length coordinates and MUST begin with
+// `start(...)`; the backend auto-closes the last point back to the start.
+//
+// extrude(profile, height) embeds the (u, v) profile into the (X, Y) plane and
+// sweeps it +Z by `height`. (extrude(circle(20mm), 12mm) is exactly
+// cylinder(20mm, 12mm).)
+//
+//   datum check examples/sketch_extrude_bracket.datum
+//     # OK: bracket [fdm] compiled; 0 obligations deferred to post-build; ...
+//
+// NOTE: `datum build -o` for sketch solids needs the OCCT exact-edge shim (M9b);
+// until then use `datum check`. The fast no-OCCT stub validates the profile.
+
+fn main() {
+    process fdm;
+    emit bracket(thickness: 4.0mm);
+}
+
+fn bracket(thickness: Length = 4.0mm) -> Solid {
+    require(thickness > 0.0mm);
+
+    // A closed, non-self-intersecting loop (CCW). The arc rounds the top-right
+    // corner; its via point (28, 18) is NOT collinear with the arc's endpoints.
+    let profile = sketch(
+        start(0.0mm, 0.0mm),     // bottom-left
+        line(40.0mm, 0.0mm),     // bottom edge
+        line(40.0mm, 10.0mm),    // up the right side to the fillet tangent
+        arc(28.0mm, 18.0mm, 10.0mm, 20.0mm),  // rounded top-right corner
+        line(0.0mm, 20.0mm),     // top edge
+        // last point auto-closes back to start(0, 0)
+    );
+
+    return extrude(profile, thickness);
+}

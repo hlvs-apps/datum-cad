@@ -69,6 +69,27 @@ pub enum ShapeKind {
     },
     /// `union(a, b, ...)`.
     Union,
+    /// `extrude(profile, height)` — a prism of a 2D [`crate::sketch::Sketch`] swept
+    /// `height` mm along `+Z`. A non-zero `twist` (angle, total over the height)
+    /// makes it a twisted prism. The profile lives in the `XY` plane.
+    Extrude {
+        profile: crate::sketch::Sketch,
+        height: Quantity,
+        twist: Quantity,
+    },
+    /// `revolve(profile, angle)` — a solid of revolution of a 2D
+    /// [`crate::sketch::Sketch`] about the `+Z` axis. The profile is interpreted as
+    /// `(radius = u, height = v)` (every `u >= 0`); `angle` = `360deg` is a full
+    /// revolution. The result's axis is `+Z` (lathe-natural, like a cylinder).
+    Revolve {
+        profile: crate::sketch::Sketch,
+        angle: Quantity,
+    },
+    /// `loft(section, ...)` — a solid skinned through 2D sketch sections stacked at
+    /// increasing `Z` heights. Each entry is a `(profile, z-height)` pair, in order.
+    Loft {
+        sections: Vec<(crate::sketch::Sketch, Quantity)>,
+    },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,
 }

@@ -6,7 +6,7 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M8 pipeline**:
+This repository contains the **complete M0→M9 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
@@ -20,6 +20,7 @@ This repository contains the **complete M0→M8 pipeline**:
 | **M6** | Language v2: `fn main()` entry point, Go-style modules, `pub` visibility, per-part `process` |
 | **M7** | Composite **`Part`** via `assembly(...)` — sub-parts joined by connectors, positions derived (no `union` for parts) |
 | **M8** | **Real involute gears** — `spur_gear` / `helical_gear` extrude the involute tooth profile (teeth, not disks) |
+| **M9** | **2D sketches → extrude / revolve / loft** — `sketch(start, line, arc, spline)` / `circle` profiles swept into solids |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
@@ -36,6 +37,10 @@ cargo run -p datum-cli -- build examples/gear_pair -o /tmp/gear_pair.stl
 
 # Build a helical gear (involute teeth cut along a helix):
 cargo run -p datum-cli -- build examples/helical_gear.datum -o /tmp/helical.stl
+
+# Compile a 2D sketch extruded into a 3D bracket (use `check`; `build -o` for
+# sketch solids lands with the OCCT exact-edge shim in M9b):
+cargo run -p datum-cli -- check examples/sketch_extrude_bracket.datum
 
 # Generate assembly instructions for a bolted assembly:
 cargo run -p datum-cli -- assembly examples/bolted_assembly

@@ -1,0 +1,28 @@
+// lofted_transition.datum — a round-to-round reducer by LOFTING (M9).
+//
+// A loft skins a 3D solid through two or more `section`s, each a 2D profile placed
+// at a z-height. Here two circles — Ø20 at z = 0 and Ø12 at z = 30 — are skinned
+// into a conical transition (a reducer / adapter cone).
+//
+// loft consumes `section(profile, z)` values, NOT bare sketches: each section
+// carries its own z, and the sections must have STRICTLY INCREASING z (the loft
+// skins them in the order written).
+//
+//   datum check examples/lofted_transition.datum
+//     # OK: reducer [fdm] compiled; 0 obligations deferred to post-build; ...
+//
+// NOTE: `datum build -o` for lofted solids needs the OCCT shim (M9b); until then
+// use `datum check`.
+
+fn main() {
+    process fdm;
+    emit reducer();
+}
+
+fn reducer() -> Solid {
+    // Two coaxial circles at increasing z, skinned into a round-to-round cone.
+    return loft(
+        section(circle(20.0mm), 0.0mm),    // wide end at the base
+        section(circle(12.0mm), 30.0mm),   // narrow end, 30 mm up
+    );
+}

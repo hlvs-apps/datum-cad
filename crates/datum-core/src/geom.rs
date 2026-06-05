@@ -166,6 +166,46 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Extrude a 2D [`crate::sketch::Sketch`] `profile` (in its local `XY` plane)
+    /// by `height` mm along `+Z`. A non-zero `twist` (radians, total over the
+    /// height) produces a twisted prism (a lofted, progressively-rotated sweep);
+    /// zero twist is a straight prism. The real backends build EXACT edges (arcs
+    /// and splines stay curves); the default errors so a mock backend need not
+    /// implement it.
+    fn extrude(
+        &mut self,
+        _profile: &crate::sketch::Sketch,
+        _height: f64,
+        _twist: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build extrusions (extrude unimplemented)",
+        ))
+    }
+
+    /// Revolve a 2D [`crate::sketch::Sketch`] `profile` about the `+Z` axis by
+    /// `angle` radians. The profile is interpreted as `(radius = u, height = v)`
+    /// in the `XZ` plane (every `u >= 0`); `angle = 2π` is a full solid of
+    /// revolution. The default errors so a mock backend need not implement it.
+    fn revolve(
+        &mut self,
+        _profile: &crate::sketch::Sketch,
+        _angle: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build revolutions (revolve unimplemented)",
+        ))
+    }
+
+    /// Loft (skin) a solid through 2D sketch `sections`, each placed at its given
+    /// `z` height in the `XY` plane, in order. At least two sections. The default
+    /// errors so a mock backend need not implement it.
+    fn loft(&mut self, _sections: &[(crate::sketch::Sketch, f64)]) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build lofts (loft unimplemented)",
+        ))
+    }
+
     /// Boolean difference `a − b`: the solid `a` with the solid `b` removed.
     fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle>;
 
@@ -271,6 +311,17 @@ pub enum StubNode {
         height: f64,
         twist: f64,
     },
+    /// `extrude(profile, height, twist)` — the stub records the tessellated profile
+    /// point count + height + twist, not the geometry.
+    Extrude {
+        points: usize,
+        height: f64,
+        twist: f64,
+    },
+    /// `revolve(profile, angle)` — records the profile point count + sweep angle.
+    Revolve { points: usize, angle: f64 },
+    /// `loft(sections)` — records the number of sections.
+    Loft { sections: usize },
 }
 
 /// A dependency-free [`GeometryBackend`] that records the construction graph
@@ -349,6 +400,50 @@ impl GeometryBackend for StubBackend {
             points: profile.len(),
             height,
             twist,
+        }))
+    }
+
+    fn extrude(
+        &mut self,
+        profile: &crate::sketch::Sketch,
+        height: f64,
+        twist: f64,
+    ) -> GeometryResult<Handle> {
+        let points = profile.tessellate().len();
+        if points < 3 {
+            return Err(GeometryError::new(
+                "stub backend: extrude() needs a profile with at least 3 points",
+            ));
+        }
+        Ok(self.push(StubNode::Extrude {
+            points,
+            height,
+            twist,
+        }))
+    }
+
+    fn revolve(
+        &mut self,
+        profile: &crate::sketch::Sketch,
+        angle: f64,
+    ) -> GeometryResult<Handle> {
+        let points = profile.tessellate().len();
+        if points < 3 {
+            return Err(GeometryError::new(
+                "stub backend: revolve() needs a profile with at least 3 points",
+            ));
+        }
+        Ok(self.push(StubNode::Revolve { points, angle }))
+    }
+
+    fn loft(&mut self, sections: &[(crate::sketch::Sketch, f64)]) -> GeometryResult<Handle> {
+        if sections.len() < 2 {
+            return Err(GeometryError::new(
+                "stub backend: loft() needs at least 2 sections",
+            ));
+        }
+        Ok(self.push(StubNode::Loft {
+            sections: sections.len(),
         }))
     }
 
@@ -928,6 +1023,123 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             ShapeKind::BoreHole { bore } => self.lower_bore_hole(shape, bore.value, span)?,
             ShapeKind::Union => self.lower_union(shape, span)?,
+            ShapeKind::Extrude {
+                profile,
+                height,
+                twist,
+            } => {
+                finite_param(height.value, "extrude height", span)?;
+                finite_param(twist.value, "extrude twist", span)?;
+                if height.value <= 0.0 {
+                    return Err(Diagnostic::error(
+                        "an extrusion height must be positive",
+                        span,
+                    )
+                    .with_code("E0430"));
+                }
+                if let Err(e) = profile.validate() {
+                    return Err(Diagnostic::error(
+                        format!("invalid extrude profile: {e}"),
+                        span,
+                    )
+                    .with_code("E0431"));
+                }
+                self.backend
+                    .extrude(profile, height.value, twist.value)
+                    .map_err(|e| e.into_diagnostic(span))?
+            }
+            ShapeKind::Revolve { profile, angle } => {
+                finite_param(angle.value, "revolve angle", span)?;
+                let full = 2.0 * std::f64::consts::PI;
+                if angle.value <= 0.0 || angle.value > full + 1e-9 {
+                    return Err(Diagnostic::error(
+                        "a revolve angle must be in (0°, 360°]",
+                        span,
+                    )
+                    .with_code("E0432"));
+                }
+                if let Err(e) = profile.validate() {
+                    return Err(Diagnostic::error(
+                        format!("invalid revolve profile: {e}"),
+                        span,
+                    )
+                    .with_code("E0431"));
+                }
+                // u is the radius from the +Z axis. A PARTIAL revolve (angle < 360°)
+                // of an axis-touching profile makes a degenerate zero-radius edge, so
+                // the profile must be strictly off-axis (min_u > 0). A FULL revolve
+                // (>= 360°) may touch the axis (a sphere), so min_u >= 0 suffices.
+                let is_full = angle.value >= full - 1e-9;
+                let min_u = profile.min_u();
+                if is_full {
+                    if min_u < -1e-9 {
+                        return Err(Diagnostic::error(
+                            "a revolved profile must lie at radius >= 0 (u is the radius from \
+                             the +Z axis; no point may have a negative local-x); shift the \
+                             profile off the axis",
+                            span,
+                        )
+                        .with_code("E0433"));
+                    }
+                } else if min_u <= 1e-6 {
+                    return Err(Diagnostic::error(
+                        "a partial revolve needs a profile strictly off the axis (u is the \
+                         radius from the +Z axis; a partial sweep of an axis-touching profile \
+                         makes a degenerate zero-radius edge); shift the profile off the axis \
+                         or sweep a full 360°",
+                        span,
+                    )
+                    .with_code("E0433"));
+                }
+                self.backend
+                    .revolve(profile, angle.value)
+                    .map_err(|e| e.into_diagnostic(span))?
+            }
+            ShapeKind::Loft { sections } => {
+                if sections.len() < 2 {
+                    return Err(Diagnostic::error(
+                        "a loft needs at least 2 sections",
+                        span,
+                    )
+                    .with_code("E0434"));
+                }
+                let mut secs = Vec::with_capacity(sections.len());
+                for (idx, (profile, z)) in sections.iter().enumerate() {
+                    finite_param(z.value, "loft section height", span)?;
+                    if let Err(e) = profile.validate() {
+                        return Err(Diagnostic::error(
+                            format!("invalid loft section profile: {e}"),
+                            span,
+                        )
+                        .with_code("E0431"));
+                    }
+                    // Loft skins in ARRAY ORDER (not sorted): each section's z must be
+                    // strictly above the previous one. Finite-safe compare (both z are
+                    // already finite-checked above), via total_cmp — never
+                    // partial_cmp().unwrap() nor a negated partial-order operator.
+                    if let Some((_, prev_z)) = secs.last() {
+                        let prev_z: f64 = *prev_z;
+                        if z.value.total_cmp(&prev_z) != std::cmp::Ordering::Greater {
+                            return Err(Diagnostic::error(
+                                format!(
+                                    "loft sections must have strictly increasing z; section #{} \
+                                     at {} is not above section #{} at {}",
+                                    idx,
+                                    crate::ir::format_value(z.value),
+                                    idx - 1,
+                                    crate::ir::format_value(prev_z)
+                                ),
+                                span,
+                            )
+                            .with_code("E0437"));
+                        }
+                    }
+                    secs.push((profile.clone(), z.value));
+                }
+                self.backend
+                    .loft(&secs)
+                    .map_err(|e| e.into_diagnostic(span))?
+            }
             ShapeKind::Opaque => {
                 return Err(Diagnostic::error(
                     "cannot build geometry for an opaque shape (no kernel lowering defined)",
@@ -1136,6 +1348,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         match &shape.kind {
             ShapeKind::Cylinder { height, .. } => Some(height.value),
             ShapeKind::Gear { width, .. } => Some(width.value),
+            ShapeKind::Extrude { height, .. } => Some(height.value),
             ShapeKind::BoreHole { .. } => {
                 let blank = shape.inputs.first()?;
                 self.blank_height(*blank)
@@ -1397,6 +1610,9 @@ mod tests {
                 StubNode::Compound { .. } => "compound",
                 StubNode::GearPrism { .. } => "gear",
                 StubNode::RotateZ { .. } => "rotate_z",
+                StubNode::Extrude { .. } => "extrude",
+                StubNode::Revolve { .. } => "revolve",
+                StubNode::Loft { .. } => "loft",
             })
             .collect();
         assert_eq!(
@@ -1615,5 +1831,183 @@ mod tests {
             &mut b
         )
         .is_err());
+    }
+
+    // -- M9 2D sketch surface lowering -------------------------------------------
+
+    /// Lower `src` to a [`StubBackend`], returning it for node inspection.
+    fn lower_stub(src: &str) -> StubBackend {
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        lower(&design, &mut b).expect("design lowers");
+        b
+    }
+
+    /// Lower `src` expecting a lowering error, returning its diagnostics.
+    fn lower_err(src: &str) -> Vec<Diagnostic> {
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        lower(&design, &mut b).expect_err("lowering should fail")
+    }
+
+    #[test]
+    fn extrude_circle_lowers_to_a_stub_extrude_with_the_circle_point_count() {
+        let b = lower_stub(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid { return extrude(circle(20.0mm), 12.0mm); }
+        "#,
+        );
+        // The CIRCLE tessellates to a fixed point count; the stub records it.
+        let circle_pts = crate::sketch::Sketch::circle(20.0).tessellate().len();
+        let found = b.nodes().iter().find_map(|n| match n {
+            StubNode::Extrude {
+                points,
+                height,
+                twist,
+            } => Some((*points, *height, *twist)),
+            _ => None,
+        });
+        let (points, height, twist) = found.expect("an Extrude node was recorded");
+        assert_eq!(points, circle_pts, "records the circle's tessellated points");
+        assert_eq!(height, 12.0);
+        assert_eq!(twist, 0.0);
+    }
+
+    #[test]
+    fn extrude_circle_is_exactly_a_cylinder_height() {
+        // The DX bridge sentence: extrude(circle(20mm), 12mm) is a 12mm-tall solid.
+        let b = lower_stub(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid { return extrude(circle(20.0mm), 12.0mm); }
+        "#,
+        );
+        assert!(b
+            .nodes()
+            .iter()
+            .any(|n| matches!(n, StubNode::Extrude { height, .. } if *height == 12.0)));
+    }
+
+    #[test]
+    fn revolve_full_angle_axis_touching_is_ok() {
+        // A profile that touches the axis at u==0, revolved a FULL 360° (a sphere-
+        // like turned body), lowers cleanly.
+        let b = lower_stub(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid {
+                let p = sketch(start(0.0mm, 0.0mm), line(10.0mm, 0.0mm),
+                               line(10.0mm, 10.0mm), line(0.0mm, 10.0mm));
+                return revolve(p, 360.0deg);
+            }
+        "#,
+        );
+        assert!(b.nodes().iter().any(|n| matches!(n, StubNode::Revolve { .. })));
+    }
+
+    #[test]
+    fn revolve_partial_angle_axis_touching_is_rejected_e0433() {
+        // The SAME axis-touching profile with a PARTIAL sweep is a degenerate
+        // zero-radius edge: E0433.
+        let diags = lower_err(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid {
+                let p = sketch(start(0.0mm, 0.0mm), line(10.0mm, 0.0mm),
+                               line(10.0mm, 10.0mm), line(0.0mm, 10.0mm));
+                return revolve(p, 90.0deg);
+            }
+        "#,
+        );
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("E0433")),
+            "expected E0433, got: {:?}",
+            diags.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn revolve_partial_angle_off_axis_is_ok() {
+        // An off-axis profile (an annular sweep) with a partial angle is fine.
+        let b = lower_stub(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid {
+                let p = sketch(start(5.0mm, 0.0mm), line(15.0mm, 0.0mm),
+                               line(15.0mm, 10.0mm), line(5.0mm, 10.0mm));
+                return revolve(p, 90.0deg);
+            }
+        "#,
+        );
+        assert!(b.nodes().iter().any(|n| matches!(n, StubNode::Revolve { .. })));
+    }
+
+    #[test]
+    fn loft_equal_z_is_rejected_e0437() {
+        let diags = lower_err(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid {
+                return loft(section(circle(20.0mm), 0.0mm),
+                            section(circle(12.0mm), 0.0mm));
+            }
+        "#,
+        );
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("E0437")),
+            "expected E0437, got: {:?}",
+            diags.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn loft_decreasing_z_is_rejected_e0437() {
+        let diags = lower_err(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid {
+                return loft(section(circle(20.0mm), 30.0mm),
+                            section(circle(12.0mm), 0.0mm));
+            }
+        "#,
+        );
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("E0437")),
+            "expected E0437, got: {:?}",
+            diags.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn loft_increasing_z_lowers_to_a_stub_loft() {
+        let b = lower_stub(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid {
+                return loft(section(circle(20.0mm), 0.0mm),
+                            section(circle(12.0mm), 30.0mm));
+            }
+        "#,
+        );
+        assert!(b
+            .nodes()
+            .iter()
+            .any(|n| matches!(n, StubNode::Loft { sections } if *sections == 2)));
+    }
+
+    #[test]
+    fn extrude_with_a_twist_lowers_to_a_twisted_stub_extrude() {
+        // A within-cap twist coerces to radians and is recorded on the stub node.
+        let b = lower_stub(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid { return extrude(circle(20.0mm), 12.0mm, 30.0deg); }
+        "#,
+        );
+        assert!(b.nodes().iter().any(|n| matches!(
+            n,
+            StubNode::Extrude { twist, .. } if (*twist - 30.0_f64.to_radians()).abs() < 1e-9
+        )));
     }
 }

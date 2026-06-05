@@ -101,6 +101,11 @@ struct FnSig {
 #[derive(Clone, Debug)]
 struct Builtin {
     params: Vec<Type>,
+    /// Trailing OPTIONAL positional parameters (e.g. `extrude`'s `twist`). When the
+    /// builtin is not variadic, it accepts `params.len()..=params.len() +
+    /// optional_params.len()` arguments; supplied optionals are type-checked
+    /// positionally after the required params. Empty for most builtins.
+    optional_params: Vec<Type>,
     ret: Type,
     /// If `Some(n)`, the last declared parameter type repeats to accept `>= n`
     /// arguments total (variadic, e.g. `union`).
@@ -961,14 +966,16 @@ impl Checker {
             }
         }
 
+        let max_with_optionals = b.params.len() + b.optional_params.len();
         let arity_ok = match b.variadic_min {
             Some(min) => args.len() >= min,
-            None => args.len() == b.params.len(),
+            None => args.len() >= b.params.len() && args.len() <= max_with_optionals,
         };
         if !arity_ok {
             let want = match b.variadic_min {
                 Some(min) => format!("at least {}", min),
-                None => b.params.len().to_string(),
+                None if b.optional_params.is_empty() => b.params.len().to_string(),
+                None => format!("{} to {}", b.params.len(), max_with_optionals),
             };
             self.error(
                 format!(
@@ -984,6 +991,11 @@ impl Checker {
         for (i, (at, aspan)) in arg_types.iter().enumerate() {
             let expected = if i < b.params.len() {
                 &b.params[i]
+            } else if !b.optional_params.is_empty()
+                && i < b.params.len() + b.optional_params.len()
+            {
+                // A trailing optional positional parameter.
+                &b.optional_params[i - b.params.len()]
             } else if b.variadic_min.is_some() {
                 match b.params.last() {
                     Some(t) => t,
@@ -1297,6 +1309,7 @@ fn describe_arg_shape(expr: &Expr) -> &'static str {
 fn builtin(name: &str) -> Option<Builtin> {
     let b = |params: Vec<Type>, ret: Type| Builtin {
         params,
+        optional_params: vec![],
         ret,
         variadic_min: None,
     };
@@ -1327,6 +1340,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         ),
         "union" => Builtin {
             params: vec![Type::Solid],
+            optional_params: vec![],
             ret: Type::Solid,
             variadic_min: Some(1),
         },
@@ -1336,6 +1350,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         // is `Part`; the result is a `Part`.
         "assembly" => Builtin {
             params: vec![Type::Part],
+            optional_params: vec![],
             ret: Type::Part,
             variadic_min: Some(1),
         },
@@ -1344,6 +1359,46 @@ fn builtin(name: &str) -> Option<Builtin> {
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
         "clearance" => b(vec![Type::Solid, Type::Solid], Type::length()),
         "interference" => b(vec![Type::Solid, Type::Solid], Type::count()),
+        // -- M9 2D sketch surface ------------------------------------------------
+        // Segment builders (transient, consumed only by `sketch`).
+        "start" => b(vec![Type::length(), Type::length()], Type::Segment),
+        "line" => b(vec![Type::length(), Type::length()], Type::Segment),
+        "arc" => b(
+            vec![Type::length(), Type::length(), Type::length(), Type::length()],
+            Type::Segment,
+        ),
+        // `spline(x1, y1, ..., xn, yn)` — coordinate pairs, >= 2 points (>= 4 args).
+        "spline" => Builtin {
+            params: vec![Type::length()],
+            optional_params: vec![],
+            ret: Type::Segment,
+            variadic_min: Some(4),
+        },
+        // Profile builders.
+        "sketch" => Builtin {
+            params: vec![Type::Segment],
+            optional_params: vec![],
+            ret: Type::Sketch,
+            variadic_min: Some(2),
+        },
+        "circle" => b(vec![Type::length()], Type::Sketch),
+        // Section builder (for loft).
+        "section" => b(vec![Type::Sketch, Type::length()], Type::Section),
+        // Solid builders. `extrude`'s `twist` is an OPTIONAL trailing positional
+        // Angle arg (default 0deg).
+        "extrude" => Builtin {
+            params: vec![Type::Sketch, Type::length()],
+            optional_params: vec![Type::angle()],
+            ret: Type::Solid,
+            variadic_min: None,
+        },
+        "revolve" => b(vec![Type::Sketch, Type::angle()], Type::Solid),
+        "loft" => Builtin {
+            params: vec![Type::Section],
+            optional_params: vec![],
+            ret: Type::Solid,
+            variadic_min: Some(2),
+        },
         _ => return None,
     })
 }

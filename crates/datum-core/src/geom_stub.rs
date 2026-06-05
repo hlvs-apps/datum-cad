@@ -65,6 +65,48 @@ pub fn union(design: &mut Design, inputs: &[ShapeId], span: Span) -> ShapeId {
     design.add_shape(ShapeKind::Union, span, inputs.to_vec())
 }
 
+/// Symbolically extrude a 2D [`crate::sketch::Sketch`] `profile` `height` mm along
+/// `+Z`, with an optional total `twist` (radians). Returns the new shape's id. The
+/// profile is embedded in the IR; the backend turns it into geometry on lowering.
+pub fn extrude(
+    design: &mut Design,
+    profile: crate::sketch::Sketch,
+    height: Quantity,
+    twist: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::Extrude {
+            profile,
+            height,
+            twist,
+        },
+        span,
+        Vec::new(),
+    )
+}
+
+/// Symbolically revolve a 2D [`crate::sketch::Sketch`] `profile` `angle` radians
+/// about the `+Z` axis. Returns the new shape's id.
+pub fn revolve(
+    design: &mut Design,
+    profile: crate::sketch::Sketch,
+    angle: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::Revolve { profile, angle }, span, Vec::new())
+}
+
+/// Symbolically loft (skin) through ordered `(profile, z)` sections. Returns the
+/// new shape's id.
+pub fn loft(
+    design: &mut Design,
+    sections: Vec<(crate::sketch::Sketch, Quantity)>,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::Loft { sections }, span, Vec::new())
+}
+
 /// Build an involute gear blank (`spur_gear` / `helical_gear`). Records the gear's
 /// parametric dimensions so the backend can extrude the real tooth profile and so
 /// derived accessors (pitch diameter, `center_distance`) read them back without
@@ -147,7 +189,15 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                 // The outer size is the largest of the unioned inputs.
                 worklist.extend(s.inputs.iter().copied());
             }
-            ShapeKind::Axis | ShapeKind::Opaque => {}
+            // A sketch-derived solid (extrude/revolve/loft) is not a round pitch
+            // body — it has no meaningful PITCH diameter, so it does not contribute
+            // to a `center_distance` derivation (the manufacturability analyzer reads
+            // its radial/planar extent directly from the sketch instead).
+            ShapeKind::Extrude { .. }
+            | ShapeKind::Revolve { .. }
+            | ShapeKind::Loft { .. }
+            | ShapeKind::Axis
+            | ShapeKind::Opaque => {}
         }
     }
     best

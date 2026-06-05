@@ -40,6 +40,18 @@ pub enum Type {
     /// standard part is bought (it carries mounting interfaces + an envelope, not
     /// a fabrication model), so it is NOT interchangeable with a made solid.
     StandardPart,
+    /// A 2D sketch profile (the result of `sketch(...)` / `circle(d)`). It is NOT
+    /// a `Solid`: `extrude` / `revolve` / `loft` are the only bridge from a
+    /// `Sketch` to a `Solid`.
+    Sketch,
+    /// A 2D sketch profile placed at a z-height (the result of `section(profile,
+    /// z)`), consumed only by `loft(...)`.
+    Section,
+    /// A transient sketch path segment (the result of `start`/`line`/`arc`/
+    /// `spline`), consumed only by `sketch(...)`. This is internal plumbing: it is
+    /// NOT user-namable (no `from_builtin_name` entry) and is never stored in a
+    /// `let`; it exists only so typeck can reject `extrude(line(...), h)`.
+    Segment,
     /// The unit/void type: a statement or a fn with no return value.
     Unit,
     /// A type-error placeholder, used to suppress cascading errors after a
@@ -88,6 +100,10 @@ impl Type {
             // A norm-referenced purchased part (the result of a standard-part
             // builder). Usable as a `let`/return annotation.
             "StandardPart" => Some(Type::StandardPart),
+            // 2D sketch surface. `Sketch` and `Section` are user-namable;
+            // `Segment` is internal plumbing and is deliberately NOT mapped here.
+            "Sketch" => Some(Type::Sketch),
+            "Section" => Some(Type::Section),
             _ => None,
         }
     }
@@ -135,6 +151,9 @@ impl Type {
             Type::Struct(name) => name.clone(),
             Type::Target => "Target".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
+            Type::Sketch => "Sketch".to_string(),
+            Type::Section => "Section".to_string(),
+            Type::Segment => "Segment".to_string(),
             Type::Unit => "()".to_string(),
             Type::Error => "<error>".to_string(),
         }
@@ -174,5 +193,25 @@ mod tests {
     fn error_type_suppresses_cascades() {
         assert!(Type::Error.assignable_to(&Type::length()));
         assert!(Type::Solid.assignable_to(&Type::Error));
+    }
+
+    #[test]
+    fn sketch_and_solid_are_not_interchangeable() {
+        // A Sketch is NOT a Solid and vice-versa — extrude/revolve/loft are the
+        // only bridge.
+        assert!(!Type::Sketch.assignable_to(&Type::Solid));
+        assert!(!Type::Solid.assignable_to(&Type::Sketch));
+        assert!(!Type::Sketch.assignable_to(&Type::Part));
+        // Each new type is assignable only to itself (+ Error).
+        assert!(Type::Sketch.assignable_to(&Type::Sketch));
+        assert!(Type::Section.assignable_to(&Type::Section));
+        assert!(Type::Segment.assignable_to(&Type::Segment));
+        assert!(!Type::Sketch.assignable_to(&Type::Section));
+        assert!(!Type::Section.assignable_to(&Type::Sketch));
+        assert!(!Type::Segment.assignable_to(&Type::Sketch));
+        // Sketch/Section are user-namable; Segment is internal plumbing.
+        assert_eq!(Type::from_builtin_name("Sketch"), Some(Type::Sketch));
+        assert_eq!(Type::from_builtin_name("Section"), Some(Type::Section));
+        assert_eq!(Type::from_builtin_name("Segment"), None);
     }
 }

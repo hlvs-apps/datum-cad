@@ -373,3 +373,49 @@ Reproduced every fix against the CLI (angle→reject, −56mm→E0331, dup provi
 exit 0). Remaining "thing": multi-value returns (tuple/list/map — large grammar work, and
 partly subsumed by `assembly(...)` now returning a multi-part composite); and the still-deferred
 general-gear-train phase/layout decoupling (now WARNED, not silent).
+
+---
+
+## M9 — 2D sketches → extrude / revolve / loft ✅
+
+**Status:** datum-core DONE, green, no-OCCT. (The OCCT exact-edge decode is M9b, separable.)
+
+A solid can now be swept from a 2D profile. Design decisions:
+
+**Two first-class types, one internal.** `Sketch` (a closed 2D loop) and `Section` (a Sketch +
+its z) are first-class `Value`/`Type`s; `Segment` is internal — produced by the path builtins
+and consumed only inside `sketch(...)`. `loft` deliberately consumes `Section` values, not bare
+sketches (a bare Sketch to `loft` is a TYPE error), so each section carries its own z explicitly.
+
+**Point was dropped — segment builders take absolute x,y.** Rather than a `Point` type, the
+segment builders take raw `(x, y)` Length pairs: `start(x, y)`, `line(to_x, to_y)`,
+`arc(via_x, via_y, to_x, to_y)`, `spline(x1, y1, ..., xn, yn)`. Coordinates are ABSOLUTE,
+head-to-tail; a sketch MUST begin with exactly one `start`. `assemble()` canonicalizes winding
+to CCW and hard-rejects a collinear arc via (not the tessellator's silent line-fallback).
+
+**Twist is an optional trailing POSITIONAL arg, not named.** The plan said "named arg", but
+builtins are positional-only (`eval_positional_args` rejects named args), so `extrude(profile,
+height [, twist])` takes twist as an optional trailing positional `Angle` (default `0deg`),
+capped at 45° (E0436). Angle quantities already store radians (deg is converted at literal
+time), so no further coercion was needed.
+
+**Plane convention.** extrude/loft embed `(u, v) -> (X, Y)` and sweep `+Z`; revolve embeds
+`(u, v) -> (radius = u, height = v)` about `+Z` (every u >= 0). A full 360° revolve may touch
+the axis (a sphere); a partial revolve needs a strictly off-axis profile (u > 0) or it makes a
+degenerate zero-radius edge (E0433). `extrude(circle(20mm), 12mm)` is exactly
+`cylinder(20mm, 12mm)` — the bridge identity.
+
+**M9.0 baseline fix.** A test's `StubNode` match was non-exhaustive (the new sketch shape
+kinds were not covered); fixed so the no-OCCT build stays green.
+
+**Error codes E0430–E0439:** E0430 extrude height not positive, E0431 invalid profile, E0432
+revolve angle out of (0°, 360°], E0433 revolve off-axis rule, E0434 loft needs >= 2 sections,
+E0435 spline odd coordinate count, E0436 extrude twist > 45°, E0437 loft z not strictly
+increasing, E0438 sketch assembly error, E0439 a Sketch/Section/Segment where a Solid/Part is
+required.
+
+**3 new examples (all `datum check` exit 0, no-OCCT):** `sketch_extrude_bracket.datum` (a
+rounded bracket footprint, `sketch(start, line, arc, line)` → extrude), `turned_profile.datum`
+(an off-axis L-profile revolved 360° into a turned flanged bushing, `process turning` to
+foreshadow M10), `lofted_transition.datum` (two circles lofted into a round-to-round reducer).
+`build -o` for sketch solids waits on the M9b OCCT shim; the examples document `check`.

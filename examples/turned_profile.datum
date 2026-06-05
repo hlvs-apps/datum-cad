@@ -1,0 +1,41 @@
+// turned_profile.datum — an axisymmetric part by REVOLVING a 2D profile (M9).
+//
+// A turned flanged bushing: a wide base flange stepping down to a narrower neck.
+// The cross-section is an L-shaped profile in (u, v) coordinates, where `u` is the
+// RADIUS from the +Z axis and `v` is the height. revolve(profile, 360deg) sweeps
+// it a full turn about +Z into a solid of revolution.
+//
+// The profile is strictly OFF-AXIS — every u (radius) is > 0 — so the part is a
+// genuine collar standing off the spin axis. (A full 360° revolve may touch the
+// axis to make a sphere; a partial revolve always needs an off-axis profile.)
+//
+// This part is axisymmetric, so it is TURNABLE on a lathe: the default process is
+// `turning` (which the M10 turning rules will exercise).
+//
+//   datum check examples/turned_profile.datum
+//     # OK: flanged_bushing [turning] compiled; 0 obligations deferred; ...
+//
+// NOTE: `datum build -o` for revolved solids needs the OCCT shim (M9b); until then
+// use `datum check`.
+
+fn main() {
+    process turning;        // axisymmetric => lathe-turnable (foreshadows M10)
+    emit flanged_bushing();
+}
+
+fn flanged_bushing() -> Solid {
+    // L-profile (u = radius, v = height), authored CCW. All u in [6, 14] mm, so the
+    // section sits entirely off the +Z axis: a flange (radius 14) for 4 mm, then a
+    // neck (radius 8) up to 20 mm, with a 6 mm-radius inner wall.
+    let profile = sketch(
+        start(6.0mm, 0.0mm),     // inner wall at the base
+        line(14.0mm, 0.0mm),     // out across the flange base
+        line(14.0mm, 4.0mm),     // up the flange rim
+        line(8.0mm, 4.0mm),      // in to the neck shoulder
+        line(8.0mm, 20.0mm),     // up the neck outer wall
+        line(6.0mm, 20.0mm),     // in to the top of the inner wall
+        // auto-closes down the inner wall back to start(6, 0)
+    );
+
+    return revolve(profile, 360deg);
+}

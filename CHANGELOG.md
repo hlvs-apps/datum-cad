@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+**2D sketches → extrude / revolve / loft (M9)**
+- A `.datum` solid can now be swept from a **2D profile**. Two first-class profile types:
+  `Sketch` (a closed 2D loop) and `Section` (a `Sketch` placed at a z-height), plus an
+  internal `Segment` produced by the path builders.
+- **Segment builders** (head-to-tail, ABSOLUTE `(x, y)` Length coords): `start(x, y)`
+  (a sketch must begin with exactly one), `line(to_x, to_y)`, `arc(via_x, via_y, to_x, to_y)`
+  (a 3-point arc; a collinear via is rejected), and `spline(x1, y1, ..., xn, yn)` (>= 2
+  points, x,y pairs).
+- **Profile builders:** `sketch(seg, ...)` folds the ordered segments into a closed,
+  CCW-canonical loop (auto-closed back to `start`); `circle(d)` is a full circle.
+  `extrude(circle(20mm), 12mm)` is exactly `cylinder(20mm, 12mm)`.
+- **Solid builders:** `extrude(profile, height [, twist])` (embeds `(u, v) -> (X, Y)` and
+  sweeps `+Z`; `twist` is an optional trailing positional `Angle`, default `0deg`, capped at
+  45°); `revolve(profile, angle)` (embeds `(u, v) -> (radius = u, height = v)` about `+Z`;
+  every `u >= 0`); `loft(section, ...)` (skins through `Section` values at strictly increasing
+  z). The OCCT exact-edge backend for these solids lands separately in M9b; the no-OCCT stub
+  validates the profile and records its tessellation.
+- New error codes: E0435 (spline odd coordinate count), E0436 (extrude twist > 45°), E0437
+  (loft section z not strictly increasing), E0438 (sketch assembly error), E0439 (a
+  Sketch/Section/Segment used where a Solid/Part is required). Assembly stack-height readers
+  account for extrude/revolve/loft axial extent, so a sketch part stacks correctly.
+- New examples: `examples/sketch_extrude_bracket.datum` (a rounded bracket footprint
+  extruded), `examples/turned_profile.datum` (an off-axis L-profile revolved into a turned
+  bushing, `process turning`), `examples/lofted_transition.datum` (two circles lofted into a
+  round-to-round reducer).
+
 ## [0.2.0.0] - 2026-06-05
 
 ### Added

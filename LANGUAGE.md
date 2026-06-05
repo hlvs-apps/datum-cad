@@ -105,6 +105,54 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0m
   types `Length`/`Angle`/`Count`/`Real`; fit classes (`H7`); norm builders (`cap_screw`,
   `hex_nut`, `ball_bearing`).
 
+## 2D sketches → 3D (extrude / revolve / loft)
+
+Build a solid by sweeping a **2D profile**. A profile is either a full `circle(d)` or a
+`sketch(...)` of head-to-tail segments.
+
+**Segment builders** (each returns a `Segment`, consumed only inside `sketch(...)`). All
+coordinates are **ABSOLUTE `(x, y)` Length** values in the profile's local plane:
+- `start(x, y)` — the path's start point. A sketch **must begin with `start`**, and it may
+  appear only once.
+- `line(to_x, to_y)` — a straight line from the previous point to `(to_x, to_y)`.
+- `arc(via_x, via_y, to_x, to_y)` — a 3-point circular arc from the previous point THROUGH
+  `(via_x, via_y)` to `(to_x, to_y)`. The via point fixes the radius and turn direction; if
+  the three points are collinear it is a hard error (it defines no circle).
+- `spline(x1, y1, ..., xn, yn)` — a B-spline through each `(x, y)` point (>= 2 points; an odd
+  coordinate count is rejected, E0435).
+
+**Profile builders** (each returns a `Sketch`):
+- `sketch(seg, ...)` — folds the ordered segments into a closed, CCW-canonical loop. The path
+  is always treated as CLOSED: the last point is connected back to `start` automatically. The
+  winding is normalized to CCW, so extrude/revolve/loft never receive an inside-out profile.
+- `circle(d)` — a full circle of diameter `d`, centred at the origin.
+
+**Section builder** (returns a `Section`, for `loft`):
+- `section(profile, z)` — a `Sketch` placed at height `z`.
+
+**Solid builders** (each returns a `Solid`):
+- `extrude(profile, height [, twist])` — embeds the profile `(u, v) -> (X, Y)` and sweeps it
+  `+Z` by `height` (a prism). `twist` is an **optional trailing positional `Angle`** arg
+  (default `0deg`, capped at 45° to avoid self-intersecting sweeps, E0436); a non-zero twist
+  spins the section as it rises (a twisted prism).
+  **`extrude(circle(20mm), 12mm)` is exactly `cylinder(20mm, 12mm)`.**
+- `revolve(profile, angle)` — embeds the profile `(u, v) -> (radius = u, height = v)` and
+  revolves it about the `+Z` axis. Every `u` must be `>= 0` (it is a radius from the axis). A
+  full `360deg` revolve may touch the axis (`u = 0`, e.g. a sphere); a **partial** revolve
+  needs a strictly off-axis profile (`u > 0`) or it makes a degenerate zero-radius edge.
+- `loft(section, ...)` — skins a solid through two or more `section`s. `loft` consumes
+  `Section` values (each carries its own `z`), not bare sketches, and the section z-values
+  must be **strictly increasing** in the order written.
+
+The plane convention: extrude/loft embed `(u, v) -> (X, Y)` and sweep `+Z`; revolve embeds
+`(u, v) -> (radius = u, height = v)` about `+Z`. A `Sketch`/`Section`/`Segment` is not a
+`Solid`: passing one where a solid/part is required (to `union`, `emit`, ...) is rejected
+(E0439).
+
+Examples: `examples/sketch_extrude_bracket.datum` (a rounded bracket footprint extruded),
+`examples/turned_profile.datum` (an off-axis L-profile revolved into a turned bushing),
+`examples/lofted_transition.datum` (two circles lofted into a round-to-round reducer).
+
 ## Removed from v1
 
 - Top-level `param NAME: T = v;` declarations → **function arguments with defaults**.
