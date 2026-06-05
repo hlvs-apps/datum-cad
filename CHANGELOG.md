@@ -20,6 +20,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   added backend Z-rotation (`GeometryBackend::rotate_z` + OCCT shim). Guards: gear module/
   width positivity (E0404), helix angle capped at 45° (E0421), bounded helical loft.
 
+**Real teeth in every gear example**
+- `connect(a, b, distance)` takes an optional 3rd argument: an explicit gear-mesh centre
+  distance overriding the nominal `m·(z1+z2)/2`. This lets a fixed-geometry real gear pair
+  sit apart (clearance) or close (interference). `spaced_gears`, `interference_demo`, and
+  `colliding_gears` now use REAL involute gears placed at a chosen distance (was cylinder
+  blanks). `optimize_clearance` keeps cylinder blanks deliberately — the optimizer rebuilds
+  geometry per probe and a toothed b-rep each time is slow; it demonstrates the search, not
+  the tooth form.
+
 **Cross-function sub-assemblies**
 - A composite `Part` exposes its members' still-open (unconnected) interfaces by name, so a
   sub-assembly built by one function can be mated into a larger assembly by another:

@@ -272,3 +272,34 @@ ambiguous, E0316 consumed/missing; plus the example). **310 core-unit tests; ful
 green; clippy clean; datum-core no-OCCT.** Remaining "things" (user wants all): real teeth
 in the clearance/interference/collision demos (center-distance override), 3-gear/idler
 trains (needs tooth-phase / layout decoupling), multi-value returns (tuple/list/map).
+
+---
+
+## Real teeth in every gear demo (center-distance override) ✅
+
+Continuing the "do the things" list (autonomous, user shopping). Goal: make the
+clearance/interference/collision demos use REAL involute gears, not cylinder blanks.
+Real gears are fixed-geometry (size from module/teeth), so the only way to get a
+controllable clear/overlap is to place them at a chosen centre distance.
+
+**What shipped:** `connect(a, b, distance)` — an optional 3rd argument to `connect` sets
+an EXPLICIT gear-mesh centre distance, overriding the nominal `m·(z1+z2)/2`. Stored as
+`Connector.cd_override: Option<f64>` (a field on the struct, so no `ConnectorKind` match
+explosion); `relative_transform` uses it when present. eval accepts 2-or-3 args (E0326 if
+the 3rd isn't a length); typeck allows the optional length. Migrated `spaced_gears`
+(56mm → ~4.5mm clearance, PASS), `interference_demo` (40mm → 745mm³ interference, FAIL),
+`colliding_gears` (40mm → collision, FAIL) to real `spur_gear`s + the override. Comments
+re-baselined to the real measured values.
+
+**`optimize_clearance` stays cylinders, deliberately:** the optimizer rebuilds geometry on
+every probe, and a full toothed b-rep per probe pushed the documented `datum optimize`
+command past a minute (each probe = recompile + build two toothed solids + a distance
+measurement). Cheap cylinders keep it ~0.8s; it demonstrates the parameter SEARCH, not the
+tooth form, with an explicit comment pointing to the real-gear examples.
+
+**Verified + tests:** spaced PASS / interference FAIL / colliding FAIL (real gears), the
+occt discharge test re-baselined to the ~4.5mm real clearance, +1 solver test (the override
+places g2 at 56mm not the nominal 48mm). **392 tests; build/test/clippy -D warnings clean;
+datum-core no-OCCT.** Remaining "things": 3-gear/idler trains (needs tooth-phase / layout
+decoupling — the middle gear's phase spin must not drag downstream gears; deferred as a
+focused refactor) and multi-value returns (tuple/list/map — large grammar work).

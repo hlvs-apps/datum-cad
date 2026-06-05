@@ -1,19 +1,17 @@
-// spaced_gears.datum — a clearance obligation that PASSES post-build.
+// spaced_gears.datum — a clearance obligation that PASSES post-build (REAL gears).
 //
-// A gear pair whose blanks are drawn SMALLER than their pitch circles (a real
-// gear blank's hub sits inside the pitch diameter). The mesh still places the two
-// gears at their true meshing center distance, module*(z1+z2)/2 = 48mm — derived
-// from the gear parameters, not the drawn blank — so the two blank surfaces end
-// up genuinely SEPARATED.
+// Two REAL involute gears (`spur_gear`, with teeth) placed at an explicit centre
+// distance BEYOND their nominal meshing distance, so their tip circles clear:
 //
-//   gear 1: module 2mm, z1 17  -> pitch d = 34mm, pitch r = 17mm
-//   gear 2: module 2mm, z2 31  -> pitch d = 62mm, pitch r = 31mm
-//   center distance           = 17 + 31 = 48mm
-//   blank radii (pitch - 6mm) = 14mm and 28mm  (sum 42mm)
-//   surface clearance         = 48 - 42 = 6mm   >=  0.2mm   =>  PASS
+//   gear 1: module 2mm, z1 17  -> tip radius r_a = m*(z+2)/2 = 19mm
+//   gear 2: module 2mm, z2 31  -> tip radius r_a = 33mm
+//   nominal meshing centre distance = m*(z1+z2)/2 = 48mm  (teeth would just touch)
+//   chosen centre distance          = 56mm               (connect's 3rd argument)
+//   surface clearance ~= 56 - 19 - 33 = 4mm  >= 0.2mm  =>  PASS
 //
-// Contrast with gear_pair (whose blanks ARE the pitch cylinders — tangent,
-// ~0mm clearance — and so FAIL the same obligation). Build + verify:
+// Contrast with gear_pair (real gears at the NOMINAL distance — teeth mesh, ~0mm
+// clearance). The `connect(a, b, distance)` 3rd argument is what lets a fixed-geometry
+// real gear pair sit at a chosen separation. Build + verify:
 //   datum verify examples/spaced_gears.datum   # PASS, exit 0
 //   datum build  examples/spaced_gears.datum -o /tmp/spaced.stl
 //
@@ -29,13 +27,11 @@ struct GearMesh { module: Length, pa: Angle, teeth: Count }
 
 fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
     require(teeth >= 8);
-    let pitch_d: Length = module * teeth;
     let axis: Axis = datum_z();
-    // A simple cylindrical BLANK (not involute teeth): real meshing gears contact
-    // conjugately, so a controllable clearance can't be drawn from real teeth — this
-    // exercises the clearance DISCHARGE. For real teeth see `gear_pair`/`helical_gear`.
-    // Drawn 6mm under the pitch diameter: a clearance-leaving hub.
-    let blank = cylinder(pitch_d - 6.0mm, 6.0mm, axis);
+    // REAL involute teeth (not a disk). At the NOMINAL centre distance two gears mesh
+    // (their teeth just touch), so to leave a measurable clearance we place them
+    // FARTHER apart with an explicit centre distance (the connect override below).
+    let blank = spur_gear(module, teeth, pa, 6.0mm);
     provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
     return blank;
 }
@@ -44,10 +40,11 @@ fn spaced_gears(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angl
     let g1 = gear(module, z1, pa);
     let g2 = gear(module, z2, pa);
 
-    connect(mesh(g1), mesh(g2));
-    ensure(center_distance(g1, g2) == module*(z1+z2)/2 - 6.0mm);
+    // Place the gears at 56mm — 8mm BEYOND the nominal meshing distance of 48mm — so
+    // the tip circles (r_a = 19mm + 33mm = 52mm) clear with room to spare.
+    connect(mesh(g1), mesh(g2), 56.0mm);
 
-    // Discharged post-build: measured ~6mm clearance satisfies >= 0.2mm => PASS.
+    // Discharged post-build: measured ~4.5mm clearance satisfies >= 0.2mm => PASS.
     obligation(clearance(g1, g2) >= 0.2mm, fdm);
-    return assembly(g1, g2);   // a placed Part (g2 at the derived centre distance), not a fused Solid
+    return assembly(g1, g2);   // a placed Part (g2 at the chosen centre distance), not a fused Solid
 }

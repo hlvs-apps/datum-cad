@@ -684,6 +684,12 @@ pub struct Connector {
     /// from a part's residual free DOF so an intentional freedom is never flagged
     /// "loose". Defaults per kind (see [`Connector::default_intended_free`]).
     pub intended_free: DofSet,
+    /// An EXPLICIT center-distance override (mm) for a gear mesh, set by an optional
+    /// 3rd argument to `connect(...)`. `None` uses the nominal meshing distance
+    /// `m·(z1+z2)/2`. A non-nominal value places the gears apart (positive clearance)
+    /// or closer (interference) — used to exercise the clearance/interference/collision
+    /// checks with REAL toothed gears (which, at the nominal distance, simply mesh).
+    pub cd_override: Option<f64>,
     /// The source span of the call that created this connector (`connect`/`bolt`).
     pub span: Span,
 }
@@ -712,8 +718,15 @@ impl Connector {
             a,
             b,
             intended_free: Connector::default_intended_free(kind),
+            cd_override: None,
             span,
         }
+    }
+
+    /// Set an explicit gear-mesh center-distance override (builder style).
+    pub fn with_cd_override(mut self, cd: Option<f64>) -> Connector {
+        self.cd_override = cd;
+        self
     }
 
     /// Classify the POSITIONING connector kind implied by the two joined interface

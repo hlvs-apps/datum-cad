@@ -1075,12 +1075,35 @@ impl Checker {
                 }
             }
             "connect" => {
-                self.expect_arity(name, 2, &arg_types, span);
-                for (t, s) in &arg_types {
+                if arg_types.len() != 2 && arg_types.len() != 3 {
+                    self.error(
+                        format!(
+                            "`connect` takes 2 or 3 arguments (the optional 3rd is a gear-mesh \
+                             center distance), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                    );
+                }
+                // The two operands are provided interfaces.
+                for (t, s) in arg_types.iter().take(2) {
                     if !matches!(t, Type::Face | Type::Error) {
                         self.error(
                             format!(
                                 "`connect` operands must be provided interfaces, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+                // The optional 3rd argument is an explicit center distance (a length).
+                if let Some((t, s)) = arg_types.get(2) {
+                    if !matches!(t, Type::Scalar(_) | Type::Error) {
+                        self.error(
+                            format!(
+                                "the 3rd argument of `connect` (center distance) must be a length, \
+                                 found `{}`",
                                 t.display()
                             ),
                             *s,

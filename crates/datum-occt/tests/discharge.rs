@@ -35,9 +35,10 @@ const INTERFERENCE_DEMO: &str = "interference_demo.datum";
 
 #[test]
 fn passing_clearance_obligation_discharges_to_pass_with_measured_value() {
-    // spaced_gears: blanks 6mm under pitch, meshed at 48mm => ~6mm clearance,
-    // which satisfies >= 0.2mm. Must PASS, with a measured value near 6mm
-    // (tolerance band — never bit-exact).
+    // spaced_gears: REAL involute gears (tip radii 19mm + 33mm) placed at an explicit
+    // 56mm centre distance — 8mm beyond the nominal 48mm meshing distance — so their
+    // tips clear with ~4.5mm of surface clearance, satisfying >= 0.2mm. Must PASS,
+    // with a comfortably-positive measured value (tolerance band — never bit-exact).
     let design = design_of(SPACED_GEARS);
     let mut backend = OcctBackend::new();
     let report = discharge(&design, &mut backend);
@@ -47,8 +48,8 @@ fn passing_clearance_obligation_discharges_to_pass_with_measured_value() {
     assert_eq!(r.status, Status::Pass, "spaced gears must pass: {}", r.detail);
     let measured = r.measured.expect("a measured clearance");
     assert!(
-        (measured - 6.0).abs() < 1e-3,
-        "expected ~6mm clearance, got {measured} (band, not exact)"
+        measured > 3.0 && measured < 6.0,
+        "expected ~4.5mm clearance (56mm centre distance, tips at 52mm), got {measured}"
     );
     assert!(report.is_all_pass());
     assert!(!report.has_hard_failure());

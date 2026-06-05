@@ -522,7 +522,12 @@ fn relative_transform(
     };
     match conn.kind {
         ConnectorKind::GearMesh => {
-            let cd = gear_center_distance(design, conn).unwrap_or(0.0);
+            // An explicit override (connect's 3rd arg) wins over the nominal meshing
+            // distance — lets a demo place real gears apart (clearance) or close
+            // (interference).
+            let cd = conn
+                .cd_override
+                .unwrap_or_else(|| gear_center_distance(design, conn).unwrap_or(0.0));
             // Phase the placed gear so a tooth GAP faces the driver along the line of
             // centres (+X) — a tooth interleaves into the mate's gap (conjugate mesh).
             // Without this, only fortuitous tooth-count parities avoid a head-on tooth
@@ -1158,6 +1163,38 @@ mod tests {
         assert_eq!(t1.trans[2], 0.0);
         assert!(s.disconnected.is_empty());
         assert!(s.redundant_connectors.is_empty());
+    }
+
+    #[test]
+    fn an_explicit_center_distance_overrides_the_nominal_gear_mesh() {
+        // `connect(mesh(g1), mesh(g2), 56mm)` places g2 at the OVERRIDE distance (56mm),
+        // not the nominal meshing distance m·(z1+z2)/2 = 48mm — what lets a real gear
+        // pair sit apart (clearance) or close (interference).
+        let src = r#"
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn gear(teeth: Count) -> Solid {
+                let axis: Axis = datum_z();
+                let b = spur_gear(2.0mm, teeth, 20deg, 6.0mm);
+                provide(b.axis, GearMesh { module: 2.0mm, pa: 20deg, teeth: teeth });
+                return b;
+            }
+            fn pair() -> Part {
+                let g1 = gear(17);
+                let g2 = gear(31);
+                connect(mesh(g1), mesh(g2), 56.0mm);
+                return assembly(g1, g2);
+            }
+            fn main() { process fdm; emit pair(); }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let t1 = s.placement(1).expect("g2 is positioned");
+        assert!(
+            (t1.trans[0] - 56.0).abs() < 1e-9,
+            "g2 must sit at the override distance 56mm, got {}",
+            t1.trans[0]
+        );
     }
 
     #[test]

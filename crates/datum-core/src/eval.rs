@@ -1836,9 +1836,13 @@ impl<'a> Evaluator<'a> {
 
     fn eval_connect(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("connect", args)?;
-        if exprs.len() != 2 {
+        if exprs.len() != 2 && exprs.len() != 3 {
             self.fatal(
-                format!("`connect` takes 2 arguments, found {}", exprs.len()),
+                format!(
+                    "`connect` takes 2 or 3 arguments (the optional 3rd is an explicit \
+                     gear-mesh center distance), found {}",
+                    exprs.len()
+                ),
                 span,
                 "E0325",
             );
@@ -1846,6 +1850,28 @@ impl<'a> Evaluator<'a> {
         }
         let lhs = self.resolve_connect_operand(exprs[0], scope)?;
         let rhs = self.resolve_connect_operand(exprs[1], scope)?;
+        // Optional explicit center-distance override (a Length): place a gear mesh at
+        // a chosen distance instead of the nominal m·(z1+z2)/2 — used to demonstrate
+        // clearance / interference / collision with REAL toothed gears.
+        let cd_override = if exprs.len() == 3 {
+            match self.eval_expr(exprs[2], scope)? {
+                Value::Number(q) => Some(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "the 3rd argument of `connect` (center distance) must be a length, \
+                             found {}",
+                            other.kind_name()
+                        ),
+                        exprs[2].span(),
+                        "E0326",
+                    );
+                    return Err(Abort);
+                }
+            }
+        } else {
+            None
+        };
         self.design.connections.push(Connection { lhs, rhs, span });
         if let (Some(a_if), Some(b_if)) = (
             self.design.interfaces.get(lhs),
@@ -1853,7 +1879,7 @@ impl<'a> Evaluator<'a> {
         ) {
             let kind = Connector::classify(&a_if.signature, &b_if.signature);
             self.design
-                .add_connector(Connector::new(kind, lhs, rhs, span));
+                .add_connector(Connector::new(kind, lhs, rhs, span).with_cd_override(cd_override));
         }
         Ok(Value::Unit)
     }

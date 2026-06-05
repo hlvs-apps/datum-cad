@@ -39,6 +39,10 @@ fn gear(module: Length, teeth: Count, pa: Angle, under: Length) -> Solid {
     require(teeth >= 8);
     let pitch_d: Length = module * teeth;
     let axis: Axis = datum_z();
+    // CYLINDRICAL blanks (not involute teeth) on purpose: the optimizer rebuilds the
+    // geometry on every probe, and a full toothed b-rep per probe makes the search
+    // slow. Cheap cylinders keep it snappy — the point here is the parameter SEARCH,
+    // not the tooth form (see `spaced_gears` / `gear_pair` for real involute teeth).
     // The blank is drawn `2*under` under the pitch DIAMETER (= `under` under the
     // pitch RADIUS): a clearance-leaving hub whose size the optimizer chooses.
     let blank = cylinder(pitch_d - 2.0*under, 6.0mm, axis);

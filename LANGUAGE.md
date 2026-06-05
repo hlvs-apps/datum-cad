@@ -95,7 +95,10 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0m
   is what `center_distance` / `mesh` read. A meshing pair's conjugate flanks contact
   (clearance ~0) without interpenetrating (`interference <= 0`).
 - Contracts/interfaces: `require(...)`, `ensure(...)`, `obligation(pred, process)`,
-  `provide(face, Signature{...})`, `connect(a, b)`, and the M4 connectors (`bolt(...)`, etc.).
+  `provide(face, Signature{...})`, `connect(a, b)` (an optional 3rd argument
+  `connect(a, b, distance)` sets an explicit gear-mesh centre distance, overriding the
+  nominal `m·(z1+z2)/2` — places real gears apart for clearance or close for interference),
+  and the M4 connectors (`bolt(...)`, etc.).
 - `struct` interface-signature declarations; unit-suffix literals (`2.0mm`, `20deg`); dimensioned
   types `Length`/`Angle`/`Count`/`Real`; fit classes (`H7`); norm builders (`cap_screw`,
   `hex_nut`, `ball_bearing`).
