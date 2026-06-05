@@ -403,3 +403,69 @@ fn assembly_multifile_module_via_entry_file_resolves_siblings() {
         "expected the fully-constrained verdict, got:\n{stdout}"
     );
 }
+
+// ---- M8/M-E/M-F: real involute teeth, sub-assemblies, gear trains, per-part process ---
+
+#[test]
+fn check_gear_train_compiles_and_all_meshes_are_interference_free() {
+    // A 3-gear idler train (M-F): input → idler → output, all with real involute
+    // teeth. The verify command exercises the idler-chain gear_train.datum and all
+    // three inter-gear interference obligations must PASS (conjugate teeth contact
+    // without interpenetrating).
+    let (ok, stdout) = run(&["verify", &example("gear_train.datum")]);
+    assert!(
+        ok,
+        "gear_train verify must exit 0 (all meshes interference-free), got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("PASS"),
+        "all interference obligations must pass, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn check_helical_gear_compiles_exit_zero() {
+    // A helical gear (M8): involute teeth cut along a helix. The check command must
+    // compile the example and exit 0 — geometry compiles, no constraint violations.
+    let (ok, stdout) = run(&["check", &example("helical_gear.datum")]);
+    assert!(
+        ok,
+        "helical_gear check must exit 0, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("helical_gear") || stdout.contains("spur") || stdout.contains("OK"),
+        "helical_gear must be reported as a deliverable, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn check_sub_assembly_exposes_open_interfaces_exit_zero() {
+    // Cross-function sub-assembly (M-E): bracket() builds a composite Part with
+    // exposed faces; product() mates a lid onto those exposed faces. check must
+    // resolve all connectors and exit 0 — no dangling interfaces.
+    let (ok, stdout) = run(&["check", &example("sub_assembly.datum")]);
+    assert!(
+        ok,
+        "sub_assembly check must exit 0 (all interfaces resolved), got:\n{stdout}"
+    );
+}
+
+#[test]
+fn check_per_part_process_reports_two_deliverables_with_distinct_processes() {
+    // Per-part process override: per_part_process.datum emits machined_housing
+    // [cnc_mill] and printed_cover [fdm]. check must report BOTH with their
+    // effective process labels — the override on one part must not affect the other.
+    let (ok, stdout) = run(&["check", &example("per_part_process.datum")]);
+    assert!(
+        ok,
+        "per_part_process check must exit 0, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("cnc_mill"),
+        "machined_housing must report process cnc_mill, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("fdm"),
+        "printed_cover must report process fdm, got:\n{stdout}"
+    );
+}

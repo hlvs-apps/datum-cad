@@ -227,4 +227,17 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn zero_teeth_silently_clamps_to_one_tooth_profile() {
+        // The pure-math layer clamps teeth=0 to 1 (the upper layer rejects it with
+        // E0404 before reaching here). Documenting the silent clamp explicitly.
+        let pts_zero = involute_profile(2.0, 0, PA);
+        let pts_one = involute_profile(2.0, 1, PA);
+        assert_eq!(
+            pts_zero.len(),
+            pts_one.len(),
+            "zero-tooth is clamped to 1-tooth profile by the math layer"
+        );
+    }
 }
