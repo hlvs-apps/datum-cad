@@ -1300,9 +1300,9 @@ impl<'a> Evaluator<'a> {
                     .iter()
                     .enumerate()
                     .filter(|(_, c)| {
-                        let sa = self.design.interfaces[c.a].face.shape;
-                        let sb = self.design.interfaces[c.b].face.shape;
-                        member_shapes.contains(&sa) && member_shapes.contains(&sb)
+                        let sa = self.design.interfaces.get(c.a).map(|i| i.face.shape);
+                        let sb = self.design.interfaces.get(c.b).map(|i| i.face.shape);
+                        matches!((sa, sb), (Some(a), Some(b)) if member_shapes.contains(&a) && member_shapes.contains(&b))
                     })
                     .map(|(i, _)| i)
                     .collect();

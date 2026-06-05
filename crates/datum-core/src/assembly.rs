@@ -133,13 +133,13 @@ impl Transform {
 
     /// Whether this transform's rotation is (within a tight tolerance) the
     /// identity — i.e. the placement is a PURE TRANSLATION. The connector solver
-    /// only ever emits pure-translation placements in the current surface, and
-    /// the downstream geometry lowering rejects a non-identity rotation outright
-    /// (the backend has no `rotate`). The M4 ACCESSIBILITY and INSERTION-ORDER
-    /// checks reason about a single straight `+Z` axis, which is only sound for a
-    /// pure translation; they use this to degrade to `Indeterminate` (never a
-    /// silent pass) if a future solver ever emits a rotated placement. Tolerance,
-    /// never exact float `==`.
+    /// emits pure-translation placements for most connectors; gear phasing uses a
+    /// Z-axis rotation (`GeometryBackend::rotate_z`) for tooth seating, but general
+    /// 3D rotations are still unsupported and rejected by the geometry lowering. The
+    /// M4 ACCESSIBILITY and INSERTION-ORDER checks reason about a single straight
+    /// `+Z` axis, which is only sound for a pure translation; they use this to
+    /// degrade to `Indeterminate` (never a silent pass) if a placement carries a
+    /// non-identity rotation. Tolerance, never exact float `==`.
     pub fn rotation_is_identity(&self) -> bool {
         const EPS: f64 = 1e-9;
         for (r, row) in self.rot.iter().enumerate() {

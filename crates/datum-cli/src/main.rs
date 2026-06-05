@@ -1089,12 +1089,6 @@ fn export(
     Err(vec![])
 }
 
-/// Discharge the design's deferred obligations against built OCCT geometry and
-/// report each PASS / FAIL / INDETERMINATE with a measured-vs-required caret.
-/// Returns [`ExitCode::FAILURE`] iff any obligation HARD-fails; an indeterminate
-/// result is a soft fail (reported distinctly, but does not on its own flip the
-/// exit code). STL/STEP export already happened; this only reports + sets status.
-#[cfg(feature = "occt")]
 /// Surface any TILTED gear-chain layout warning (W0420) from the solved assembly,
 /// so `build`/`verify` no longer SILENTLY emit a bent train when an even-tooth
 /// driven gear phases the closed-form layout off-axis (only `datum assembly`'s
@@ -1110,6 +1104,12 @@ fn emit_layout_warnings(design: &datum_core::ir::Design, filename: &str, source:
     }
 }
 
+/// Discharge the design's deferred obligations against built OCCT geometry and
+/// report each PASS / FAIL / INDETERMINATE with a measured-vs-required caret.
+/// Returns [`ExitCode::FAILURE`] iff any obligation HARD-fails; an indeterminate
+/// result is a soft fail (reported distinctly, but does not on its own flip the
+/// exit code). STL/STEP export already happened; this only reports + sets status.
+#[cfg(feature = "occt")]
 fn discharge_obligations(
     design: &datum_core::ir::Design,
     filename: &str,
