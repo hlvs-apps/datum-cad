@@ -59,7 +59,9 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0m
 - `Solid` is one atomic b-rep. A `Part` is EITHER a single `Solid` (a `Solid` auto-casts to a
   `Part`) OR a **composition of sub-parts joined by connectors**.
 - Build a composite part with **`assembly(a, b, ...) -> Part`**. Its members are sub-parts
-  (`Solid`s auto-cast); their relative positions are **DERIVED from the connector graph**
+  (a `Solid` auto-casts; a member may itself be a composite `Part` — **assemblies nest
+  recursively**, and the solver flattens the nested connector graph to place every leaf);
+  their relative positions are **DERIVED from the connector graph**
   (`connect` / `bolt` / `mesh` declared in the same scope), never written as coordinates. The
   result keeps each member a distinct sub-part — it is *not* fused. (Contrast `union`, which
   fuses solids into one anonymous `Solid`; `union` is **not** how parts are assembled.) A

@@ -1128,28 +1128,16 @@ impl<'a> Evaluator<'a> {
                 let mut children = Vec::with_capacity(argv.len());
                 for (i, (v, vspan)) in argv.iter().enumerate() {
                     let (sid, child) = match v {
-                        // A composite-Part member (a NESTED assembly) is not supported
-                        // yet: the positioning solver derives members from one level of
-                        // the union-root shape, so a nested assembly would silently
-                        // collapse its inner sub-parts into a single frame (overlapping
-                        // geometry, no error). Reject it clearly until the solver reads
-                        // the Part hierarchy directly (the M-D follow-up). Compose all
-                        // leaf parts in a single assembly(...) call instead.
-                        Value::Part { part: Some(_), .. } => {
-                            self.fatal(
-                                format!(
-                                    "argument {} of `assembly` is itself a composite assembly; \
-                                     nested assemblies are not supported yet (the positioning \
-                                     solver flattens one level, so nesting would collapse the \
-                                     inner parts). Compose all leaf parts in a single \
-                                     assembly(...) call.",
-                                    i + 1
-                                ),
-                                *vspan,
-                                "E0315",
-                            );
-                            return Err(Abort);
-                        }
+                        // A composite-Part member: a NESTED assembly. Its union shape
+                        // becomes an input of this assembly's union (the solver's
+                        // `top_level_members` recursively flattens nested unions to leaf
+                        // members, so the inner connectors place correctly), and its
+                        // PartId becomes a child here — the true recursive Part hierarchy.
+                        Value::Part {
+                            part: Some(pid),
+                            shape,
+                            ..
+                        } => (*shape, *pid),
                         // A solid-with-process leaf: record it as a leaf made part,
                         // carrying any per-part process override it acquired.
                         Value::Part {
@@ -2736,9 +2724,11 @@ mod tests {
     }
 
     #[test]
-    fn nested_assembly_is_rejected() {
-        // A composite-Part member (a nested assembly) is rejected with E0315 — the
-        // solver flattens one level, so nesting would silently collapse inner parts.
+    fn nested_assembly_builds_a_recursive_hierarchy() {
+        // A composite-Part member is a NESTED assembly: `Design::parts` records the
+        // recursive hierarchy (the outer assembly has the inner assembly as a child),
+        // and the solver's `top_level_members` flattens the nested unions to leaves so
+        // the inner connectors place correctly (M-D — lifts the former E0315).
         let src = r#"
             fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
             fn inner() -> Part { let a = plate(); let b = plate(); return assembly(a, b); }
@@ -2746,11 +2736,19 @@ mod tests {
             fn main() { process fdm; emit outer(); }
         "#;
         let r = eval(src);
-        assert!(r.has_errors(), "a nested assembly must be rejected");
+        assert!(!r.has_errors(), "a nested assembly now compiles: {:?}", r.diagnostics);
+        let pid = r.emits[0].part.expect("the deliverable is a composite part");
+        let outer = &r.design.parts[pid.0];
+        assert!(!outer.is_leaf(), "the outer deliverable is an assembly");
+        assert_eq!(outer.children().len(), 2, "outer = the inner assembly + plate c");
+        // At least one child is ITSELF an assembly — recursive nesting is recorded.
+        let has_nested_child = outer
+            .children()
+            .iter()
+            .any(|c| !r.design.parts[c.0].is_leaf());
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0315")),
-            "expected E0315, got: {:?}",
-            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+            has_nested_child,
+            "one child of the outer assembly is itself an assembly (nested)"
         );
     }
 

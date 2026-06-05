@@ -20,6 +20,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   added backend Z-rotation (`GeometryBackend::rotate_z` + OCCT shim). Guards: gear module/
   width positivity (E0404), helix angle capped at 45° (E0421), bounded helical loft.
 
+**Nested / recursive assemblies (M-D)**
+- `assembly(...)` members may themselves be composite `Part`s (a nested assembly). The
+  positioning solver recursively flattens nested `union` trees to leaf members, so the
+  inner connectors place correctly and a nested assembly stacks identically to its flat
+  equivalent. `Design::parts` records the true recursive hierarchy. (Lifts the former
+  E0315 nested-assembly rejection.)
+
 **Composite parts (M7)**
 - `assembly(a, b, ...) -> Part`: composes sub-parts joined by connectors into a real
   composite `Part` with positions **derived from the connector graph** — distinct from

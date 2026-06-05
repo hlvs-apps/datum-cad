@@ -228,3 +228,18 @@ Third autonomous ask (2026-06-05): "make the gears real gears, right now they're
 3. **MEDIUM — negative `module`/`width` (or out-of-range pressure angle) silently built a bogus solid** that poisoned `pitch_diameter`/`center_distance`: now a localized E0404 positivity guard in the Gear lowering, mirroring cylinder/box.
 4. **LOW — gear_prism's own error messages were masked** as "unknown C++ exception" by `catch(...)`: added a `catch(std::exception&)` that preserves them.
 +2 tests (even-pair meshing discharge; the phase/rotation path). Removed the now-dead free `rotation_is_identity`. **386 tests; build/test/clippy -D warnings clean; datum-core builds no-OCCT.** Net: gears now genuinely MESH for any tooth count (not parity-luck), and backend Z-rotation is delivered (a down payment on M-F).
+
+---
+
+## M-D — nested/recursive assemblies (lift E0315) ✅
+
+User: "do the m-d." The user-visible goal of M-D is **recursive `Part` composition** (an `assembly(...)` whose member is itself an `assembly(...)`), which M7's review had blocked with E0315 because the solver derived members from only ONE level of the union-root shape (a nested union collapsed its inner sub-parts into one frame and dropped the inner connector → wrong/overlapping geometry).
+
+**Delivered via union-tree flattening (the low-risk path to the same outcome):**
+- `assembly.rs` `top_level_members` now **recursively flattens nested `Union` inputs** to leaf members (`flatten_union_members`, worklist-style with a `seen` cycle guard). `assembly(assembly(a,b), c)` reduces to leaf members `[a, b, c]`; `member_owner_map` then maps every connector (including the inner ones) onto the leaves, so the inner connector is preserved (no longer a dropped self-loop) and `solve` propagates the full chain.
+- `eval.rs` `assembly()` arm: the composite-Part member branch is RESTORED (E0315 removed) — a nested assembly's union shape becomes a union input AND its `PartId` becomes a child, so `Design::parts` records the TRUE recursive hierarchy (verified: the outer assembly has the inner assembly as a child).
+- The existing `geom::lower_union` recursion places the leaves at their solved transforms (a non-member inner-union input lowers at identity, its leaves carry the solved positions), so the EXPORT is correct too.
+
+**Verified:** `assembly(assembly(a,b), c)` with a–b and b–c bolted now exports **byte-stacked Z 0..18** — identical to the flat `assembly(a,b,c)` form (the M7 review's "6mm collapse vs correct 18mm" is fixed). Solver-level test: the nested union flattens to 3 leaf members stacked at Z 0/6/12, none collapsed to the origin. **387 tests; build/test/clippy -D warnings clean; datum-core builds no-OCCT.** No regression: the flat examples have no nested unions, so their member derivation is unchanged.
+
+**Note on "read `Design::parts` directly":** the solver derives the SAME flattened leaf-member set from the union tree (which mirrors the `PartKind::Assembly` hierarchy `Design::parts` records), rather than a separate `Design::parts` walk — same result, reusing the tested `solve`/`member_owner_map`/`lower_union` machinery instead of a risky parallel path. Per-part `process` is recorded on `ir::Part` + reported per deliverable; it is intentionally NOT baked into the exported b-rep (STL/STEP geometry is process-agnostic — process belongs to the build manifest, which already shows it). **Still open (M-F):** cross-function nested composition where the OUTER connects to an interface EXPOSED by an inner composite Part (today the inner assembly's union shape provides no mounting interface) — needs interface-forwarding on composite Parts; plus 3+ gear trains, standard-parts-as-exported-members, tuple/Map/list returns.

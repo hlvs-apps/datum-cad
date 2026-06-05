@@ -259,22 +259,51 @@ pub fn build_graph(design: &Design) -> AssemblyGraph {
     }
 }
 
-/// The top-level assembly members, as shape ids in deterministic order.
+/// The assembly's LEAF members, as shape ids in deterministic order.
 ///
-/// If the design's deliverable root is a `union`, its inputs ARE the members. A
-/// single non-union root (e.g. a lone `bushing`) is itself the only member. A
-/// design with no shapes has no members.
+/// If the design's deliverable root is a `union` (an `assembly(...)`), its inputs
+/// are the members — and a member that is ITSELF a union (a NESTED `assembly(...)`)
+/// is RECURSIVELY FLATTENED to its own leaf members, so the whole nested tree
+/// reduces to a flat list of leaf shapes. The connector graph then maps every
+/// connector (including the inner ones) onto these leaves via [`member_owner_map`],
+/// so a nested assembly places correctly instead of collapsing one level. A single
+/// non-union root (e.g. a lone `bushing`) is itself the only member; a design with
+/// no shapes has no members.
 fn top_level_members(design: &Design) -> Vec<ShapeId> {
     let Some(root) = assembly_root(design) else {
         return Vec::new();
     };
-    match design.shapes.get(root.0).map(|s| &s.kind) {
-        Some(crate::ir::ShapeKind::Union) => design
-            .shapes
-            .get(root.0)
-            .map(|s| s.inputs.clone())
-            .unwrap_or_default(),
-        _ => vec![root],
+    let mut members = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    flatten_union_members(design, root, &mut members, &mut seen);
+    members
+}
+
+/// Append the leaf members reachable from `shape`: a `union` contributes its inputs
+/// (recursing into any nested `union`); any other shape is a leaf member. The
+/// `seen` set guards against a cyclic IR (acyclic by construction, but this runs
+/// before the checker's acyclicity guard) so it can never loop or stack-overflow.
+fn flatten_union_members(
+    design: &Design,
+    shape: ShapeId,
+    members: &mut Vec<ShapeId>,
+    seen: &mut std::collections::BTreeSet<ShapeId>,
+) {
+    if !seen.insert(shape) {
+        return;
+    }
+    match design.shapes.get(shape.0).map(|s| &s.kind) {
+        Some(crate::ir::ShapeKind::Union) => {
+            let inputs = design
+                .shapes
+                .get(shape.0)
+                .map(|s| s.inputs.clone())
+                .unwrap_or_default();
+            for input in inputs {
+                flatten_union_members(design, input, members, seen);
+            }
+        }
+        _ => members.push(shape),
     }
 }
 
@@ -1129,6 +1158,49 @@ mod tests {
         assert_eq!(t1.trans[2], 0.0);
         assert!(s.disconnected.is_empty());
         assert!(s.redundant_connectors.is_empty());
+    }
+
+    #[test]
+    fn nested_assembly_flattens_to_leaf_members_and_stacks() {
+        // `assembly(assembly(a, b), c)` with a-b and b-c bolted: the solver flattens
+        // the nested union to THREE leaf members and stacks them along +Z (M-D). The
+        // inner connector is no longer collapsed into a self-loop, so all three plates
+        // get distinct placements (a at 0, b at +6, c at +12; 6mm plates).
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn chain() -> Part {
+                let a = plate();
+                let b = plate();
+                let c = plate();
+                bolt(a.inner, b.inner, cap_screw(M8, 40));
+                bolt(b.left,  c.inner, cap_screw(M8, 40));
+                return assembly(assembly(a, b), c);
+            }
+            fn main() { process cnc_mill; emit chain(); }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        assert_eq!(g.parts.len(), 3, "the nested union flattens to 3 leaf members");
+        let s = solve(&d, &g);
+        let mut zs: Vec<f64> = (0..3)
+            .map(|i| s.placement(i).expect("each member is placed").trans[2])
+            .collect();
+        zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert!(
+            (zs[0] - 0.0).abs() < 1e-9 && (zs[1] - 6.0).abs() < 1e-9 && (zs[2] - 12.0).abs() < 1e-9,
+            "the three leaf plates stack at Z 0/6/12, got {zs:?}"
+        );
+        assert!(
+            s.disconnected.is_empty(),
+            "all three leaves are connected (none collapsed to the origin)"
+        );
     }
 
     // ---- FIX 2: gear-train placement guard ---------------------------------
