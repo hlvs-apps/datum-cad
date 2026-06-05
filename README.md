@@ -108,7 +108,7 @@ pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Part {
 1. **Dimensional consistency** — `Length + Angle` is a type error, localized to the operation.
 2. **Fuel-limited total evaluation** — the evaluator is bounded; a runaway is a compile error (not an infinite loop).
 3. **`require(expr)`** — statically checked from compile-time constants.
-4. **`connect(a, b)`** — interface signature unification: `GearMesh` pairs unify only if module and pressure angle match.
+4. **`connect(a, b[, distance])`** — interface signature unification: `GearMesh` pairs unify only if module and pressure angle match; the optional third argument overrides the nominal mesh centre distance.
 5. **Fit-class arithmetic** — ISO fit table lookup: `H7/g6` is valid; `H7/H7` is rejected.
 6. **`obligation(pred, process)`** — deferred to post-build discharge against real OCCT geometry.
 7. **Assembly invariants** — no loose parts (DOF), no collisions, human-assemblable (tool access + insertion order).
@@ -137,10 +137,10 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     material.rs fit.rs       material library + fit-class arithmetic
     check.rs diag.rs         static checks + ariadne diagnostics
     pipeline.rs process.rs   end-to-end driver + process annotations
-  (src/ unit tests)          288 unit tests across the modules above
-  tests/integration.rs       17 end-to-end integration tests
+  (src/ unit tests)          317 unit tests across the modules above
+  tests/integration.rs       22 end-to-end integration tests
 crates/datum-cli/     binary `datum`: CLI driver
-  tests/cli_build.rs         20 CLI pipeline tests
+  tests/cli_build.rs         26 CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   tests/                     discharge, export, optimize, assembly tests
 examples/             .datum example programs
@@ -156,7 +156,7 @@ Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate).
 
 ```sh
 cargo build --workspace
-cargo test --workspace    # 364 tests
+cargo test --workspace    # 407 tests
 cargo clippy --all-targets -D warnings
 ```
 
