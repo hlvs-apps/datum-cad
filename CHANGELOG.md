@@ -20,6 +20,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   added backend Z-rotation (`GeometryBackend::rotate_z` + OCCT shim). Guards: gear module/
   width positivity (E0404), helix angle capped at 45° (E0421), bounded helical loft.
 
+**Cross-function sub-assemblies**
+- A composite `Part` exposes its members' still-open (unconnected) interfaces by name, so a
+  sub-assembly built by one function can be mated into a larger assembly by another:
+  `bolt(sub.deck, lid.inner, screw)`. Errors on an unexposed (E0316) or ambiguous (E0317)
+  name. New `examples/sub_assembly.datum` (a bracket sub-assembly with a lid bolted on).
+
 **Nested / recursive assemblies (M-D)**
 - `assembly(...)` members may themselves be composite `Part`s (a nested assembly). The
   positioning solver recursively flattens nested `union` trees to leaf members, so the

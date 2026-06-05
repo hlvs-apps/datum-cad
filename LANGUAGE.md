@@ -69,6 +69,12 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0m
   a direct `assembly(...)` member. The solver places the members from a ground sub-part, the
   no-loose-parts check flags any member with no connector path to ground, and `datum assembly`
   prints the derived positions.
+- A composite `Part` **exposes its members' still-OPEN interfaces** by name: `sub.deck`
+  resolves to a member interface named `deck` that the sub-assembly did NOT consume with
+  an internal connector. This lets a sub-assembly built by one function be mated into a
+  larger assembly by another — `bolt(sub.deck, lid.inner, screw)`. The name must be
+  unambiguous (one open member interface) — else a localized error (E0316 none / E0317
+  ambiguous); a consumed (internally-bolted) interface is not exposed.
 - Every `Part` has a **`process` field**, `null` by default → resolves to `main`'s default.
 - Override per part by assigning the field: `part.process = cnc_mill;`. Because a part may
   contain sub-parts with different processes, the process lives on each `Part` value, not on the

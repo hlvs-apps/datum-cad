@@ -801,6 +801,15 @@ impl<'a> Evaluator<'a> {
                 }
             };
         }
+        // A COMPOSITE assembly (built by `assembly(...)`) EXPOSES its members'
+        // still-open (not-yet-connected) interfaces by name, so an OUTER assembly can
+        // mate to a sub-assembly returned by another function — `bolt(sub.deck, ...)`.
+        // (A leaf `Part` — a solid-with-process, `part: None` — falls through to the
+        // plain shape handling below.)
+        if let Value::Part { part: Some(pid), .. } = &base_v {
+            let pid = *pid;
+            return self.eval_part_interface(pid, field, span);
+        }
         let shape = match base_v {
             Value::Shape(id) => id,
             Value::Part { shape, .. } => shape,
@@ -825,6 +834,96 @@ impl<'a> Evaluator<'a> {
             return Ok(Value::Interface(idx));
         }
         Ok(Value::Face(face))
+    }
+
+    /// Resolve `name` to a COMPOSITE assembly's EXPOSED interface: a member interface
+    /// with that face name that is NOT consumed by an internal connector (so it is a
+    /// still-open mounting point an OUTER assembly can mate to). This is what makes a
+    /// sub-assembly returned from one function usable as a member of another. Errors
+    /// if no member exposes it (E0316) or more than one does (E0317, ambiguous).
+    fn eval_part_interface(&mut self, pid: PartId, name: &str, span: Span) -> EvalOut<Value> {
+        let mut leaves = Vec::new();
+        self.part_leaf_shapes(pid, &mut leaves);
+        let subtree = self.shape_subtrees(&leaves);
+        let mut consumed = std::collections::BTreeSet::new();
+        self.part_consumed_interfaces(pid, &mut consumed);
+        let matches: Vec<usize> = self
+            .design
+            .interfaces
+            .iter()
+            .enumerate()
+            .filter(|(i, iface)| {
+                iface.face.name == name
+                    && subtree.contains(&iface.face.shape)
+                    && !consumed.contains(i)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        match matches.as_slice() {
+            [one] => Ok(Value::Interface(*one)),
+            [] => {
+                self.fatal(
+                    format!(
+                        "this assembly exposes no open interface `{}`: none of its members \
+                         provide one with that name that isn't already connected internally",
+                        name
+                    ),
+                    span,
+                    "E0316",
+                );
+                Err(Abort)
+            }
+            many => {
+                self.fatal(
+                    format!(
+                        "ambiguous interface `{}`: {} of the assembly's members expose it; \
+                         expose a distinctly-named mounting interface on a single member",
+                        name,
+                        many.len()
+                    ),
+                    span,
+                    "E0317",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Collect the leaf (made-solid) member shapes of a part, descending nested
+    /// sub-assemblies. A purchased standard part has no made shape and is skipped.
+    fn part_leaf_shapes(&self, pid: PartId, out: &mut Vec<ShapeId>) {
+        match self.design.parts.get(pid.0).map(|p| &p.kind) {
+            Some(PartKind::Solid(s)) => out.push(*s),
+            Some(PartKind::Assembly { children, .. }) => {
+                let children = children.clone();
+                for c in children {
+                    self.part_leaf_shapes(c, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Collect the interface indices CONSUMED by a part's connectors (and its nested
+    /// children's), so an EXPOSED interface is one NOT used by an internal joint.
+    fn part_consumed_interfaces(&self, pid: PartId, out: &mut std::collections::BTreeSet<usize>) {
+        if let Some(PartKind::Assembly {
+            children,
+            connectors,
+        }) = self.design.parts.get(pid.0).map(|p| &p.kind)
+        {
+            let children = children.clone();
+            let connectors = connectors.clone();
+            for ci in connectors {
+                if let Some(c) = self.design.connectors.get(ci) {
+                    out.insert(c.a);
+                    out.insert(c.b);
+                }
+            }
+            for c in children {
+                self.part_consumed_interfaces(c, out);
+            }
+        }
     }
 
     fn eval_standard_part_field(
@@ -2749,6 +2848,114 @@ mod tests {
         assert!(
             has_nested_child,
             "one child of the outer assembly is itself an assembly (nested)"
+        );
+    }
+
+    #[test]
+    fn a_sub_assembly_exposes_its_open_member_interfaces() {
+        // An inner assembly's UNCONSUMED member interface is reachable by name on the
+        // returned Part, so an OUTER assembly can mate to a sub-assembly built by
+        // another function (cross-function composition).
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn bracket() -> Part {
+                let a = plate();
+                let b = plate();
+                bolt(a.inner, b.inner, cap_screw(M8, 40));
+                provide(b.deck, Bore { d: 8.0mm, fit: H12 });
+                return assembly(a, b);
+            }
+            fn product() -> Part {
+                let br = bracket();
+                let lid = plate();
+                bolt(br.deck, lid.inner, cap_screw(M8, 40));
+                return assembly(br, lid);
+            }
+            fn main() { process cnc_mill; emit product(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            !r.has_errors(),
+            "cross-function sub-assembly compiles: {:?}",
+            r.diagnostics
+        );
+        let pid = r.emits[0].part.expect("composite product");
+        let product = &r.design.parts[pid.0];
+        assert_eq!(product.children().len(), 2, "product = bracket + lid");
+        assert!(
+            product
+                .children()
+                .iter()
+                .any(|c| !r.design.parts[c.0].is_leaf()),
+            "one child (the bracket) is itself an assembly"
+        );
+    }
+
+    #[test]
+    fn exposing_an_ambiguous_member_interface_is_rejected() {
+        // Both bracket members expose `.deck` -> ambiguous on the assembly (E0317).
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = cylinder(40.0mm, 6.0mm, axis);
+                provide(body.deck, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn bracket() -> Part { let a = plate(); let b = plate(); return assembly(a, b); }
+            fn product() -> Part {
+                let br = bracket();
+                let lid = plate();
+                bolt(br.deck, lid.deck, cap_screw(M8, 40));
+                return assembly(br, lid);
+            }
+            fn main() { process fdm; emit product(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0317")),
+            "expected E0317 (ambiguous), got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn exposing_a_consumed_member_interface_is_rejected() {
+        // `.inner` is consumed by the bracket's internal bolt, so it is NOT an open
+        // mounting point — reaching it on the assembly is an error (E0316).
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn bracket() -> Part {
+                let a = plate();
+                let b = plate();
+                bolt(a.inner, b.inner, cap_screw(M8, 40));
+                return assembly(a, b);
+            }
+            fn product() -> Part {
+                let br = bracket();
+                let lid = plate();
+                bolt(br.inner, lid.inner, cap_screw(M8, 40));
+                return assembly(br, lid);
+            }
+            fn main() { process fdm; emit product(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0316")),
+            "expected E0316 (no open interface), got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
         );
     }
 

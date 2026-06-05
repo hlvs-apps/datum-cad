@@ -243,3 +243,32 @@ User: "do the m-d." The user-visible goal of M-D is **recursive `Part` compositi
 **Verified:** `assembly(assembly(a,b), c)` with a–b and b–c bolted now exports **byte-stacked Z 0..18** — identical to the flat `assembly(a,b,c)` form (the M7 review's "6mm collapse vs correct 18mm" is fixed). Solver-level test: the nested union flattens to 3 leaf members stacked at Z 0/6/12, none collapsed to the origin. **387 tests; build/test/clippy -D warnings clean; datum-core builds no-OCCT.** No regression: the flat examples have no nested unions, so their member derivation is unchanged.
 
 **Note on "read `Design::parts` directly":** the solver derives the SAME flattened leaf-member set from the union tree (which mirrors the `PartKind::Assembly` hierarchy `Design::parts` records), rather than a separate `Design::parts` walk — same result, reusing the tested `solve`/`member_owner_map`/`lower_union` machinery instead of a risky parallel path. Per-part `process` is recorded on `ir::Part` + reported per deliverable; it is intentionally NOT baked into the exported b-rep (STL/STEP geometry is process-agnostic — process belongs to the build manifest, which already shows it). **Still open (M-F):** cross-function nested composition where the OUTER connects to an interface EXPOSED by an inner composite Part (today the inner assembly's union shape provides no mounting interface) — needs interface-forwarding on composite Parts; plus 3+ gear trains, standard-parts-as-exported-members, tuple/Map/list returns.
+
+---
+
+## Cross-function sub-assemblies (interface exposure) ✅
+
+User priority (2026-06-05, "do the things", going shopping → auto-continue): make nested
+`Part`s usable across functions — a sub-assembly built by one function exposes mounting
+interfaces an OUTER assembly can mate to (the "reusable module" use case M-D enabled
+structurally but couldn't yet wire). Also noted: a future SIMULATION direction (kinematic
+motion); kept the connector/DOF model clean toward it (the gear-mesh already declares Rz an
+intended freedom — the seed of a motion model).
+
+**What shipped:** a composite `Part` now EXPOSES its members' still-OPEN (not-internally-
+connected) interfaces by name. `eval_field` on a `Value::Part { part: Some(pid) }` resolves
+`sub.deck` to the unique member interface named `deck` whose `face.shape` is in the
+assembly's member subtrees (`part_leaf_shapes` + `shape_subtrees`) and is NOT consumed by
+the assembly's connectors (`part_consumed_interfaces`). Exactly one → that interface; none →
+E0316; more than one → E0317 (ambiguous). The outer's `bolt(sub.deck, lid.inner, screw)`
+then references a leaf interface inside the sub-assembly; the flattening solver (M-D) maps
+it to the right leaf and places everything. No new keyword — just field access on a Part.
+
+**Verified:** `examples/sub_assembly.datum` — a `bracket()` (two plates bolted, exposing
+`b.deck` + `b.mount` on its top plate) with a `lid` bolted onto it by `product()`. `datum
+assembly` → no loose parts, all collision pairs PASS, ordered, exit 0; `build -o` exports
+the three leaves correctly stacked (Z 0/6/12/18). +4 tests (eval: exposure resolves, E0317
+ambiguous, E0316 consumed/missing; plus the example). **310 core-unit tests; full suite
+green; clippy clean; datum-core no-OCCT.** Remaining "things" (user wants all): real teeth
+in the clearance/interference/collision demos (center-distance override), 3-gear/idler
+trains (needs tooth-phase / layout decoupling), multi-value returns (tuple/list/map).
