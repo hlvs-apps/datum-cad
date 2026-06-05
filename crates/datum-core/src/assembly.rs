@@ -484,10 +484,9 @@ fn relative_transform(
     graph: &AssemblyGraph,
     edge: &AssemblyEdge,
     from: usize,
-    // `to` is the member being placed; its dimensions enter only through the
-    // connector signatures (e.g. the gear-mesh center distance reads both gears'
-    // module/teeth from the connector), so it is not needed directly here.
-    _to: usize,
+    // `to` is the member being PLACED; for a gear mesh it is phase-rotated so a tooth
+    // seats into the driver's gap (real conjugate meshing, not tip-to-tip).
+    to: usize,
 ) -> Transform {
     let Some(conn) = design.connectors.get(edge.connector) else {
         return Transform::IDENTITY;
@@ -495,7 +494,15 @@ fn relative_transform(
     match conn.kind {
         ConnectorKind::GearMesh => {
             let cd = gear_center_distance(design, conn).unwrap_or(0.0);
-            Transform::translation(cd, 0.0, 0.0)
+            // Phase the placed gear so a tooth GAP faces the driver along the line of
+            // centres (+X) — a tooth interleaves into the mate's gap (conjugate mesh).
+            // Without this, only fortuitous tooth-count parities avoid a head-on tooth
+            // collision; the phase makes ANY valid pair mesh (interference ~0).
+            let phase = gear_mesh_phase(design, edge, to, conn);
+            Transform {
+                rot: rot_z(phase),
+                trans: [cd, 0.0, 0.0],
+            }
         }
         ConnectorKind::Bolted { .. } | ConnectorKind::FaceMate => {
             // Stack `to` flush ON TOP of `from` along +Z by the from-part's height.
@@ -514,6 +521,38 @@ fn relative_transform(
         ConnectorKind::Coaxial => Transform::IDENTITY,
     }
     .also_finite()
+}
+
+/// The row-major Z-rotation matrix for `angle` radians.
+fn rot_z(angle: f64) -> [[f64; 3]; 3] {
+    let (s, c) = angle.sin_cos();
+    [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+}
+
+/// The angular phase (radians) to rotate the gear being PLACED (`to`) so a tooth
+/// GAP faces the driver along the line of centres (+X) — i.e. a tooth seats into the
+/// mate's gap (the real conjugate-mesh assembly position), not tip-to-tip. The driver
+/// (ground) has a tooth centred on +X; the placed gear sitting at +X needs a gap
+/// centred on its own −X (angle π). Gap centres are at `(k+0.5)·(2π/z)`; we rotate to
+/// bring the nearest one to π — ≈0 for an odd tooth count, ±π/z for an even one.
+/// Returns 0 when the placed gear's tooth count is not derivable.
+fn gear_mesh_phase(design: &Design, edge: &AssemblyEdge, to: usize, conn: &Connector) -> f64 {
+    use std::f64::consts::PI;
+    // `edge.a` was built from `conn.a`, so the placed gear's interface is whichever
+    // matches `to`.
+    let to_iface = if edge.a == to { conn.a } else { conn.b };
+    let Some(sig) = design.interfaces.get(to_iface).map(|i| &i.signature) else {
+        return 0.0;
+    };
+    let Some((_module, z)) = gear_params(sig) else {
+        return 0.0;
+    };
+    if z < 1.0 {
+        return 0.0;
+    }
+    let pitch = 2.0 * PI / z;
+    let k0 = (PI / pitch - 0.5).round();
+    PI - (k0 + 0.5) * pitch
 }
 
 /// DETECT gear trains the closed-form solver cannot place correctly, returning one

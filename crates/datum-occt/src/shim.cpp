@@ -146,7 +146,10 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
       // Helical gear: loft progressively rotated + raised copies of the profile.
       int sections = static_cast<int>(std::ceil(std::fabs(twist) / 0.12));
       if (sections < 2) sections = 2;
-      if (sections > 400) sections = 400; // bound the work on a pathological twist
+      // Bound the loft work: ~one section per 7° of twist is plenty smooth, and a
+      // hard cap keeps a large-twist / many-tooth gear from a runaway ThruSections.
+      // (The caller also limits the helix angle, so a sane gear stays well under 64.)
+      if (sections > 64) sections = 64;
       BRepOffsetAPI_ThruSections loft(/*isSolid=*/Standard_True,
                                       /*ruled=*/Standard_True);
       const gp_Ax1 zaxis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
@@ -174,6 +177,10 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT gear_prism: ") +
                              e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve gear_prism's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("gear_prism: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT gear_prism: unknown C++ exception");
   }
@@ -224,6 +231,26 @@ std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
                              e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT translate: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
+  try {
+    if (!std::isfinite(angle)) {
+      throw std::runtime_error("rotate_z: angle must be finite");
+    }
+    gp_Trsf t;
+    t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), angle);
+    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
+    shapes.push_back(s);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT rotate_z: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("rotate_z: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT rotate_z: unknown C++ exception");
   }
 }
 

@@ -175,6 +175,16 @@ pub trait GeometryBackend {
     /// A copy of `h` translated by `(dx, dy, dz)` mm.
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle>;
 
+    /// A copy of `h` rotated about the global Z axis (through the origin) by `angle`
+    /// radians. Used to PHASE a meshing gear so a tooth seats into the mate's gap
+    /// (a part built on the Z axis rotates about its own axis). The default errors so
+    /// a backend that cannot rotate need not implement it; the real backends do.
+    fn rotate_z(&mut self, _h: Handle, _angle: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support rotation (rotate_z unimplemented)",
+        ))
+    }
+
     /// A compound assembly of `parts` — a single shape grouping several solids
     /// without a boolean merge. Exports validly even when the parts are merely
     /// tangent (touching, not overlapping), which a boolean `fuse` is not robust
@@ -250,6 +260,8 @@ pub enum StubNode {
         dy: f64,
         dz: f64,
     },
+    /// `rotate_z(h, angle)`.
+    RotateZ { inner: Handle, angle: f64 },
     /// `compound(parts)`.
     Compound { parts: Vec<Handle> },
     /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
@@ -360,6 +372,11 @@ impl GeometryBackend for StubBackend {
             dy,
             dz,
         }))
+    }
+
+    fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::RotateZ { inner: h, angle }))
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -494,17 +511,29 @@ fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
 /// current surface, so this should always hold; lowering rejects a non-identity
 /// rotation explicitly rather than silently dropping it (the backend trait has no
 /// `rotate`). Tolerance, never exact float `==`.
-fn rotation_is_identity(rot: &[[f64; 3]; 3]) -> bool {
+/// If `rot` is a pure rotation about the Z axis, return its angle (radians);
+/// otherwise `None`. The identity returns `Some(0.0)`. A general (out-of-plane) 3D
+/// rotation returns `None` — the backend can only apply a Z rotation (gear phasing).
+fn z_rotation_angle(rot: &[[f64; 3]; 3]) -> Option<f64> {
     const EPS: f64 = 1e-9;
-    for (r, row) in rot.iter().enumerate() {
-        for (c, &v) in row.iter().enumerate() {
-            let expected = if r == c { 1.0 } else { 0.0 };
-            if (v - expected).abs() > EPS {
-                return false;
-            }
-        }
+    // The Z basis vector must be unchanged (no tilt out of the XY plane).
+    let z_fixed = (rot[2][2] - 1.0).abs() < EPS
+        && rot[0][2].abs() < EPS
+        && rot[1][2].abs() < EPS
+        && rot[2][0].abs() < EPS
+        && rot[2][1].abs() < EPS;
+    if !z_fixed {
+        return None;
     }
-    true
+    // The top-left 2×2 must be a proper rotation [[c, -s], [s, c]].
+    let (c, s) = (rot[0][0], rot[1][0]);
+    if (rot[1][1] - c).abs() > EPS
+        || (rot[0][1] + s).abs() > EPS
+        || (c * c + s * s - 1.0).abs() > EPS
+    {
+        return None;
+    }
+    Some(s.atan2(c))
 }
 
 /// Lower an evaluated [`Design`] into a single backend [`Handle`], issuing the
@@ -855,11 +884,38 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 finite_param(pressure_angle.value, "gear pressure angle", span)?;
                 finite_param(helix_angle.value, "gear helix angle", span)?;
                 if !teeth.value.is_finite() || teeth.value < 1.0 {
+                    return Err(Diagnostic::error("a gear needs at least one tooth", span)
+                        .with_code("E0404"));
+                }
+                // Positivity: a non-positive module/width (or an out-of-range pressure
+                // angle) would build a degenerate/inverted profile and silently poison
+                // pitch_diameter / center_distance. Reject it, like cylinder/box do.
+                if module.value <= 0.0 || width.value <= 0.0 {
                     return Err(Diagnostic::error(
-                        "a gear needs at least one tooth",
+                        "a gear's module and width must be positive",
                         span,
                     )
                     .with_code("E0404"));
+                }
+                // Pressure angle in (0°, 85°): at 0 the base = pitch (no involute), near
+                // 90° the base → 0 and the flank degenerates.
+                if pressure_angle.value <= 0.0 || pressure_angle.value >= 85.0_f64.to_radians() {
+                    return Err(Diagnostic::error(
+                        "a gear's pressure angle must be between 0° and 85°",
+                        span,
+                    )
+                    .with_code("E0404"));
+                }
+                // Cap the helix angle: twist = width·tan(β)/r grows without bound as
+                // β → 90°, and a steep helix makes the lofted sweep explosive. 45° is
+                // already beyond any practical helical gear.
+                if helix_angle.value.abs() > 45.0_f64.to_radians() {
+                    return Err(Diagnostic::error(
+                        "a gear's helix angle must be at most 45° (a steeper helix makes \
+                         the tooth sweep impractical and the loft prohibitively large)",
+                        span,
+                    )
+                    .with_code("E0421"));
                 }
                 let z = teeth.value.round() as u32;
                 let profile =
@@ -1040,14 +1096,25 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0409"));
         }
-        if !rotation_is_identity(&tf.rot) {
-            return Err(Diagnostic::error(
-                "assembly placement requires a rotation, which the geometry backend cannot \
-                 yet apply (only translations are supported)",
-                span,
-            )
-            .with_code("E0410"));
-        }
+        // Apply the rotation first (about the part's own axis = the origin), then the
+        // translation: p' = rot·p + trans. The solver only ever emits a rotation
+        // about Z (the gear-mesh phase that seats a tooth into the mate's gap); a
+        // general 3D rotation is not representable through the backend and is rejected.
+        let handle = match z_rotation_angle(&tf.rot) {
+            Some(theta) if theta.abs() > 1e-12 => self
+                .backend
+                .rotate_z(handle, theta)
+                .map_err(|e| e.into_diagnostic(span))?,
+            Some(_) => handle, // identity rotation: no-op
+            None => {
+                return Err(Diagnostic::error(
+                    "assembly placement requires a general 3D rotation, which the geometry \
+                     backend cannot yet apply (only a Z-rotation phase + translations are supported)",
+                    span,
+                )
+                .with_code("E0410"));
+            }
+        };
         let [dx, dy, dz] = tf.trans;
         if dx == 0.0 && dy == 0.0 && dz == 0.0 {
             return Ok(handle);
@@ -1329,6 +1396,7 @@ mod tests {
                 StubNode::Translate { .. } => "translate",
                 StubNode::Compound { .. } => "compound",
                 StubNode::GearPrism { .. } => "gear",
+                StubNode::RotateZ { .. } => "rotate_z",
             })
             .collect();
         assert_eq!(

@@ -39,6 +39,7 @@ mod ffi {
             dy: f64,
             dz: f64,
         ) -> Result<usize>;
+        fn rotate_z(self: Pin<&mut OcctCtx>, h: usize, angle: f64) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -130,6 +131,10 @@ impl GeometryBackend for OcctBackend {
             .translate(h.0, dx, dy, dz)
             .map(Handle)
             .map_err(err)
+    }
+
+    fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {

@@ -36,6 +36,9 @@ struct OcctCtx {
 
   // Placement.
   std::size_t translate(std::size_t h, double dx, double dy, double dz);
+  // Rotate a copy of `h` about the global Z axis (through the origin) by `angle`
+  // radians. Used to PHASE a meshing gear (seat a tooth into the mate's gap).
+  std::size_t rotate_z(std::size_t h, double angle);
 
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);

@@ -11,7 +11,7 @@
 //! bit-reproducible across platforms.
 
 use datum_core::discharge::{discharge, Status};
-use datum_core::pipeline::compile_path;
+use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
 use std::path::PathBuf;
 
@@ -78,6 +78,45 @@ fn real_gear_pair_meshes_without_interference() {
         "meshing-teeth interference should be ~0mm³, got {measured}"
     );
     assert!(!report.has_hard_failure());
+}
+
+#[test]
+fn an_even_tooth_count_pair_meshes_after_phasing() {
+    // The gear-mesh placement phase-rotates the driven gear so a tooth seats into the
+    // mate's GAP. Before phasing, an EVEN mated tooth count rammed teeth head-on
+    // (~100mm³ interference — a false FAIL on a valid design); now ANY valid pair
+    // meshes (interference ~0). Discharged against the real OCCT kernel.
+    let src = r#"
+        struct GearMesh { module: Length, pa: Angle, teeth: Count }
+        fn gear(teeth: Count) -> Solid {
+            let axis: Axis = datum_z();
+            let body = bore_hole(spur_gear(2.0mm, teeth, 20deg, 6.0mm), 8.0mm, axis);
+            provide(body.axis, GearMesh { module: 2.0mm, pa: 20deg, teeth: teeth });
+            return body;
+        }
+        fn pair() -> Part {
+            let g1 = gear(20);
+            let g2 = gear(20);
+            connect(mesh(g1), mesh(g2));
+            obligation(interference(g1, g2) <= 0.0, fdm);
+            return assembly(g1, g2);
+        }
+        fn main() { process fdm; emit pair(); }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "even pair compiles: {:?}", result.diagnostics);
+    let design = result.design.expect("a compiled program yields an IR");
+    let mut backend = OcctBackend::new();
+    let report = discharge(&design, &mut backend);
+    let r = &report.results[0];
+    assert_eq!(
+        r.status,
+        Status::Pass,
+        "an even (20,20) pair must mesh after phasing, got: {}",
+        r.detail
+    );
+    let measured = r.measured.expect("a measured interference volume");
+    assert!(measured.abs() < 1.0, "phased even pair interference ~0, got {measured}");
 }
 
 #[test]

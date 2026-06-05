@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (a straight prism for spur, a lofted progressively-rotated sweep for helical teeth).
 - New `examples/helical_gear.datum`; `gear_pair`/`gearbox` now build real toothed gears
   whose conjugate flanks mesh without interfering (`interference(g1, g2) <= 0` passes).
+- Gear meshing is correctly **phased** (the driven gear is rotated so a tooth seats into
+  the mate's gap) — meshing works for ANY tooth count, not just fortuitous parities. This
+  added backend Z-rotation (`GeometryBackend::rotate_z` + OCCT shim). Guards: gear module/
+  width positivity (E0404), helix angle capped at 45° (E0421), bounded helical loft.
 
 **Composite parts (M7)**
 - `assembly(a, b, ...) -> Part`: composes sub-parts joined by connectors into a real
