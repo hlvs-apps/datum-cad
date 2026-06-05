@@ -21,10 +21,10 @@ fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
     return blank;
 }
 
-fn gear_pair(pa: Angle = 20deg) -> Solid {
+fn gear_pair(pa: Angle = 20deg) -> Part {
     let g1 = gear(2.0mm, 17, pa);
     let g2 = gear(3.0mm, 31, pa);                       // mismatched module
 
     connect(mesh(g1), mesh(g2));                        // REJECT: modules do not unify
-    return union(g1, g2);
+    return assembly(g1, g2);
 }

@@ -133,13 +133,13 @@ impl Transform {
 
     /// Whether this transform's rotation is (within a tight tolerance) the
     /// identity — i.e. the placement is a PURE TRANSLATION. The connector solver
-    /// only ever emits pure-translation placements in the current surface, and
-    /// the downstream geometry lowering rejects a non-identity rotation outright
-    /// (the backend has no `rotate`). The M4 ACCESSIBILITY and INSERTION-ORDER
-    /// checks reason about a single straight `+Z` axis, which is only sound for a
-    /// pure translation; they use this to degrade to `Indeterminate` (never a
-    /// silent pass) if a future solver ever emits a rotated placement. Tolerance,
-    /// never exact float `==`.
+    /// emits pure-translation placements for most connectors; gear phasing uses a
+    /// Z-axis rotation (`GeometryBackend::rotate_z`) for tooth seating, but general
+    /// 3D rotations are still unsupported and rejected by the geometry lowering. The
+    /// M4 ACCESSIBILITY and INSERTION-ORDER checks reason about a single straight
+    /// `+Z` axis, which is only sound for a pure translation; they use this to
+    /// degrade to `Indeterminate` (never a silent pass) if a placement carries a
+    /// non-identity rotation. Tolerance, never exact float `==`.
     pub fn rotation_is_identity(&self) -> bool {
         const EPS: f64 = 1e-9;
         for (r, row) in self.rot.iter().enumerate() {
@@ -259,22 +259,51 @@ pub fn build_graph(design: &Design) -> AssemblyGraph {
     }
 }
 
-/// The top-level assembly members, as shape ids in deterministic order.
+/// The assembly's LEAF members, as shape ids in deterministic order.
 ///
-/// If the design's deliverable root is a `union`, its inputs ARE the members. A
-/// single non-union root (e.g. a lone `bushing`) is itself the only member. A
-/// design with no shapes has no members.
+/// If the design's deliverable root is a `union` (an `assembly(...)`), its inputs
+/// are the members — and a member that is ITSELF a union (a NESTED `assembly(...)`)
+/// is RECURSIVELY FLATTENED to its own leaf members, so the whole nested tree
+/// reduces to a flat list of leaf shapes. The connector graph then maps every
+/// connector (including the inner ones) onto these leaves via [`member_owner_map`],
+/// so a nested assembly places correctly instead of collapsing one level. A single
+/// non-union root (e.g. a lone `bushing`) is itself the only member; a design with
+/// no shapes has no members.
 fn top_level_members(design: &Design) -> Vec<ShapeId> {
     let Some(root) = assembly_root(design) else {
         return Vec::new();
     };
-    match design.shapes.get(root.0).map(|s| &s.kind) {
-        Some(crate::ir::ShapeKind::Union) => design
-            .shapes
-            .get(root.0)
-            .map(|s| s.inputs.clone())
-            .unwrap_or_default(),
-        _ => vec![root],
+    let mut members = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    flatten_union_members(design, root, &mut members, &mut seen);
+    members
+}
+
+/// Append the leaf members reachable from `shape`: a `union` contributes its inputs
+/// (recursing into any nested `union`); any other shape is a leaf member. The
+/// `seen` set guards against a cyclic IR (acyclic by construction, but this runs
+/// before the checker's acyclicity guard) so it can never loop or stack-overflow.
+fn flatten_union_members(
+    design: &Design,
+    shape: ShapeId,
+    members: &mut Vec<ShapeId>,
+    seen: &mut std::collections::BTreeSet<ShapeId>,
+) {
+    if !seen.insert(shape) {
+        return;
+    }
+    match design.shapes.get(shape.0).map(|s| &s.kind) {
+        Some(crate::ir::ShapeKind::Union) => {
+            let inputs = design
+                .shapes
+                .get(shape.0)
+                .map(|s| s.inputs.clone())
+                .unwrap_or_default();
+            for input in inputs {
+                flatten_union_members(design, input, members, seen);
+            }
+        }
+        _ => members.push(shape),
     }
 }
 
@@ -484,18 +513,30 @@ fn relative_transform(
     graph: &AssemblyGraph,
     edge: &AssemblyEdge,
     from: usize,
-    // `to` is the member being placed; its dimensions enter only through the
-    // connector signatures (e.g. the gear-mesh center distance reads both gears'
-    // module/teeth from the connector), so it is not needed directly here.
-    _to: usize,
+    // `to` is the member being PLACED; for a gear mesh it is phase-rotated so a tooth
+    // seats into the driver's gap (real conjugate meshing, not tip-to-tip).
+    to: usize,
 ) -> Transform {
     let Some(conn) = design.connectors.get(edge.connector) else {
         return Transform::IDENTITY;
     };
     match conn.kind {
         ConnectorKind::GearMesh => {
-            let cd = gear_center_distance(design, conn).unwrap_or(0.0);
-            Transform::translation(cd, 0.0, 0.0)
+            // An explicit override (connect's 3rd arg) wins over the nominal meshing
+            // distance — lets a demo place real gears apart (clearance) or close
+            // (interference).
+            let cd = conn
+                .cd_override
+                .unwrap_or_else(|| gear_center_distance(design, conn).unwrap_or(0.0));
+            // Phase the placed gear so a tooth GAP faces the driver along the line of
+            // centres (+X) — a tooth interleaves into the mate's gap (conjugate mesh).
+            // Without this, only fortuitous tooth-count parities avoid a head-on tooth
+            // collision; the phase makes ANY valid pair mesh (interference ~0).
+            let phase = gear_mesh_phase(design, edge, to, conn);
+            Transform {
+                rot: rot_z(phase),
+                trans: [cd, 0.0, 0.0],
+            }
         }
         ConnectorKind::Bolted { .. } | ConnectorKind::FaceMate => {
             // Stack `to` flush ON TOP of `from` along +Z by the from-part's height.
@@ -514,6 +555,38 @@ fn relative_transform(
         ConnectorKind::Coaxial => Transform::IDENTITY,
     }
     .also_finite()
+}
+
+/// The row-major Z-rotation matrix for `angle` radians.
+fn rot_z(angle: f64) -> [[f64; 3]; 3] {
+    let (s, c) = angle.sin_cos();
+    [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+}
+
+/// The angular phase (radians) to rotate the gear being PLACED (`to`) so a tooth
+/// GAP faces the driver along the line of centres (+X) — i.e. a tooth seats into the
+/// mate's gap (the real conjugate-mesh assembly position), not tip-to-tip. The driver
+/// (ground) has a tooth centred on +X; the placed gear sitting at +X needs a gap
+/// centred on its own −X (angle π). Gap centres are at `(k+0.5)·(2π/z)`; we rotate to
+/// bring the nearest one to π — ≈0 for an odd tooth count, ±π/z for an even one.
+/// Returns 0 when the placed gear's tooth count is not derivable.
+fn gear_mesh_phase(design: &Design, edge: &AssemblyEdge, to: usize, conn: &Connector) -> f64 {
+    use std::f64::consts::PI;
+    // `edge.a` was built from `conn.a`, so the placed gear's interface is whichever
+    // matches `to`.
+    let to_iface = if edge.a == to { conn.a } else { conn.b };
+    let Some(sig) = design.interfaces.get(to_iface).map(|i| &i.signature) else {
+        return 0.0;
+    };
+    let Some((_module, z)) = gear_params(sig) else {
+        return 0.0;
+    };
+    if z < 1.0 {
+        return 0.0;
+    }
+    let pitch = 2.0 * PI / z;
+    let k0 = (PI / pitch - 0.5).round();
+    PI - (k0 + 0.5) * pitch
 }
 
 /// DETECT gear trains the closed-form solver cannot place correctly, returning one
@@ -553,7 +626,13 @@ pub fn gear_train_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Dia
 
     let mut diags = Vec::new();
     for (member, &degree) in mesh_degree.iter().enumerate() {
-        if degree >= 2 {
+        // A CHAIN (idler train) — each gear meshing at most TWO neighbours, in a line
+        // — places correctly: the solver puts each driven gear one center distance
+        // along +X from its driver (the chain extends along the axis), and the per-mesh
+        // tooth phase meshes each joint. Only a HUB — one gear meshing THREE OR MORE
+        // others — needs an explicit bearing ANGLE per branch (the IR carries none), so
+        // its branches would otherwise stack collinearly. Reject only that.
+        if degree >= 3 {
             let shape = graph.parts[member].shape;
             // Localize on the shape's own span when available (the gear blank), else
             // a zero span — never panic.
@@ -565,13 +644,90 @@ pub fn gear_train_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Dia
             diags.push(
                 Diagnostic::error(
                     format!(
-                        "part #{member} meshes with {degree} gears, but gear trains with 3+ \
-                         meshing gears need an explicit mesh bearing angle, which is not yet \
-                         modeled (only a single gear-mesh pair can be placed)",
+                        "part #{member} meshes with {degree} gears, but a gear HUB (one gear \
+                         meshing 3+ others) needs an explicit bearing angle per branch, which \
+                         is not yet modeled. A gear CHAIN (each gear meshing at most two, in a \
+                         line) is supported.",
                     ),
                     span,
                 )
                 .with_code("E0420"),
+            );
+        }
+    }
+    diags
+}
+
+/// WARN about a SOLVED gear-mesh layout that drifted OFF the mesh axis (one warning
+/// per off-axis gear member, deterministic in member order).
+///
+/// The closed-form gear-mesh placement in [`relative_transform`] folds the meshing
+/// tooth PHASE into the placement frame (a Z-rotation). An *even*-tooth driven gear
+/// takes a half-tooth (±π/z) phase; when that gear is ALSO a driver further down the
+/// chain, its rotated frame rotates the next gear's `+X` center offset and pushes it
+/// off the axis (`dy ≠ 0`). The meshes stay interference-free (each pair keeps its
+/// center distance), but the exported pose is a BENT train, not the intended straight
+/// one. `build` and `verify` measure / emit that geometry, so without this warning
+/// they would ship the tilt SILENTLY — only `datum assembly`'s insertion check
+/// currently notices (it degrades to Indeterminate).
+///
+/// A single meshing PAIR's driven gear spins in place at `[cd,0,0]` (`dy = 0`), so it
+/// is never flagged — the warning fires only on the genuine downstream tilt. The real
+/// fix is to decouple the tooth phase from the layout transform (apply the phase as a
+/// per-gear spin at lowering, keep the placement a pure `+X` translation); until then
+/// this makes the limitation visible in EVERY command, not only `assembly`.
+/// Kernel-free and deterministic.
+pub fn layout_warnings(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+) -> Vec<Diagnostic> {
+    // A member carrying a gear-mesh joint is laid out ALONG the mesh axis (the solver
+    // extends a chain by `+X`, so `dy = dz = 0`). Any lateral offset beyond float
+    // noise is the downstream tilt of an even-tooth driven gear.
+    const OFF_AXIS_TOL: f64 = 1e-6;
+    let n = graph.parts.len();
+    let mut is_mesh_member = vec![false; n];
+    for e in &graph.edges {
+        let is_mesh = design
+            .connectors
+            .get(e.connector)
+            .map(|c| c.kind == ConnectorKind::GearMesh)
+            .unwrap_or(false);
+        if is_mesh {
+            if e.a < n {
+                is_mesh_member[e.a] = true;
+            }
+            if e.b < n {
+                is_mesh_member[e.b] = true;
+            }
+        }
+    }
+    let mut diags = Vec::new();
+    for (member, &is_mesh) in is_mesh_member.iter().enumerate() {
+        if !is_mesh {
+            continue;
+        }
+        let Some(tf) = solved.placement(member) else {
+            continue;
+        };
+        let [_dx, dy, dz] = tf.trans;
+        if dy.abs() > OFF_AXIS_TOL || dz.abs() > OFF_AXIS_TOL {
+            let shape = graph.parts[member].shape;
+            let span = design
+                .shapes
+                .get(shape.0)
+                .map(|s| s.span)
+                .unwrap_or(Span::new(0, 0));
+            diags.push(
+                Diagnostic::warning(format!(
+                    "gear part #{member} is placed {dy:.3}mm off the mesh axis: an even-tooth \
+                     driven gear earlier in the chain takes a half-tooth phase that tilts the \
+                     closed-form layout downstream. The meshes are still interference-free, but \
+                     the exported pose is a bent train, not a straight one — use odd-tooth driven \
+                     gears, or await per-branch bearing angles."
+                ), span)
+                .with_code("W0420"),
             );
         }
     }
@@ -639,6 +795,7 @@ fn shape_height(design: &Design, shape: ShapeId) -> Option<f64> {
         let s = design.shapes.get(cur.0)?;
         match &s.kind {
             crate::ir::ShapeKind::Cylinder { height, .. } => return Some(height.value),
+            crate::ir::ShapeKind::Gear { width, .. } => return Some(width.value),
             crate::ir::ShapeKind::BoreHole { .. } => {
                 cur = *s.inputs.first()?;
             }
@@ -1091,6 +1248,81 @@ mod tests {
         assert!(s.redundant_connectors.is_empty());
     }
 
+    #[test]
+    fn an_explicit_center_distance_overrides_the_nominal_gear_mesh() {
+        // `connect(mesh(g1), mesh(g2), 56mm)` places g2 at the OVERRIDE distance (56mm),
+        // not the nominal meshing distance m·(z1+z2)/2 = 48mm — what lets a real gear
+        // pair sit apart (clearance) or close (interference).
+        let src = r#"
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn gear(teeth: Count) -> Solid {
+                let axis: Axis = datum_z();
+                let b = spur_gear(2.0mm, teeth, 20deg, 6.0mm);
+                provide(b.axis, GearMesh { module: 2.0mm, pa: 20deg, teeth: teeth });
+                return b;
+            }
+            fn pair() -> Part {
+                let g1 = gear(17);
+                let g2 = gear(31);
+                connect(mesh(g1), mesh(g2), 56.0mm);
+                return assembly(g1, g2);
+            }
+            fn main() { process fdm; emit pair(); }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let t1 = s.placement(1).expect("g2 is positioned");
+        assert!(
+            (t1.trans[0] - 56.0).abs() < 1e-9,
+            "g2 must sit at the override distance 56mm, got {}",
+            t1.trans[0]
+        );
+    }
+
+    #[test]
+    fn nested_assembly_flattens_to_leaf_members_and_stacks() {
+        // `assembly(assembly(a, b), c)` with a-b and b-c bolted: the solver flattens
+        // the nested union to THREE leaf members and stacks them along +Z (M-D). The
+        // inner connector is no longer collapsed into a self-loop, so all three plates
+        // get distinct placements (a at 0, b at +6, c at +12; 6mm plates).
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn chain() -> Part {
+                let a = plate();
+                let b = plate();
+                let c = plate();
+                bolt(a.inner, b.inner, cap_screw(M8, 40));
+                bolt(b.left,  c.inner, cap_screw(M8, 40));
+                return assembly(assembly(a, b), c);
+            }
+            fn main() { process cnc_mill; emit chain(); }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        assert_eq!(g.parts.len(), 3, "the nested union flattens to 3 leaf members");
+        let s = solve(&d, &g);
+        let mut zs: Vec<f64> = (0..3)
+            .map(|i| s.placement(i).expect("each member is placed").trans[2])
+            .collect();
+        zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert!(
+            (zs[0] - 0.0).abs() < 1e-9 && (zs[1] - 6.0).abs() < 1e-9 && (zs[2] - 12.0).abs() < 1e-9,
+            "the three leaf plates stack at Z 0/6/12, got {zs:?}"
+        );
+        assert!(
+            s.disconnected.is_empty(),
+            "all three leaves are connected (none collapsed to the origin)"
+        );
+    }
+
     // ---- FIX 2: gear-train placement guard ---------------------------------
 
     #[test]
@@ -1105,12 +1337,12 @@ mod tests {
     }
 
     #[test]
-    fn a_three_gear_chain_is_rejected_with_a_clear_diagnostic() {
-        // g1 — g2 — g3: the middle gear g2 has TWO incident gear meshes. The IR has
-        // no mesh bearing angle, so the closed-form +X placement would stack g3 on
-        // top of g1 (collinear, geometrically wrong). It must be DETECTED and
-        // rejected with a localized diagnostic, never silently mis-placed.
-        let src = r#"
+    fn a_gear_chain_is_placeable_but_a_hub_is_rejected() {
+        // A CHAIN — g1—g2—g3, each gear meshing at most TWO neighbours in a line — is
+        // PLACEABLE (the chain extends along +X, each joint phased), so it is NOT
+        // flagged. A HUB — one gear meshing THREE+ others — needs a bearing angle per
+        // branch (the IR has none) and IS flagged (E0420), never silently mis-placed.
+        let chain = r#"
             struct GearMesh { module: Length, pa: Angle, teeth: Count }
             fn main() { emit train(); }
             fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
@@ -1120,30 +1352,146 @@ mod tests {
                 provide(blank.right, GearMesh { module: module, pa: pa, teeth: teeth });
                 return blank;
             }
-            fn train(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
+            fn train(module: Length = 2.0mm, pa: Angle = 20deg) -> Part {
                 let g1 = gear(module, 17, pa);
                 let g2 = gear(module, 31, pa);
                 let g3 = gear(module, 17, pa);
-                // g2 meshes BOTH g1 and g3 — a 3-gear chain.
                 connect(g1.left, g2.left);
                 connect(g2.right, g3.left);
-                return union(g1, g2, g3);
+                return assembly(g1, g2, g3);
+            }
+        "#;
+        let d = design_of(chain);
+        let g = build_graph(&d);
+        assert_eq!(g.len(), 3, "three gear members");
+        assert_eq!(g.edges.len(), 2, "two gear-mesh edges (a chain)");
+        assert!(
+            gear_train_diagnostics(&d, &g).is_empty(),
+            "a gear CHAIN (each gear meshing <= 2 in a line) is placeable, not flagged"
+        );
+
+        // A HUB: one gear meshing THREE others (degree 3) -> rejected with E0420.
+        let hub = r#"
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit train(); }
+            fn hub3(module: Length, teeth: Count, pa: Angle) -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(module * teeth, 6.0mm, axis);
+                provide(blank.a, GearMesh { module: module, pa: pa, teeth: teeth });
+                provide(blank.b, GearMesh { module: module, pa: pa, teeth: teeth });
+                provide(blank.c, GearMesh { module: module, pa: pa, teeth: teeth });
+                return blank;
+            }
+            fn planet(module: Length, teeth: Count, pa: Angle) -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(module * teeth, 6.0mm, axis);
+                provide(blank.m, GearMesh { module: module, pa: pa, teeth: teeth });
+                return blank;
+            }
+            fn train(module: Length = 2.0mm, pa: Angle = 20deg) -> Part {
+                let h  = hub3(module, 31, pa);
+                let p1 = planet(module, 17, pa);
+                let p2 = planet(module, 17, pa);
+                let p3 = planet(module, 17, pa);
+                connect(h.a, p1.m);
+                connect(h.b, p2.m);
+                connect(h.c, p3.m);
+                return assembly(h, p1, p2, p3);
+            }
+        "#;
+        let d = design_of(hub);
+        let g = build_graph(&d);
+        let diags = gear_train_diagnostics(&d, &g);
+        assert!(
+            diags.iter().any(|x| x.code.as_deref() == Some("E0420")),
+            "a gear HUB (one gear meshing 3+) must be rejected with E0420"
+        );
+    }
+
+    #[test]
+    fn an_even_driven_gear_chain_warns_about_an_off_axis_layout() {
+        // The closed-form gear-mesh placement folds the meshing tooth PHASE into the
+        // placement frame. An ODD driven gear has ~zero phase, so a chain stays on the
+        // +X axis and `layout_warnings` is silent. An EVEN driven gear that is ALSO a
+        // driver (mid-chain) takes a half-tooth phase whose rotated frame pushes the
+        // NEXT gear off-axis (dy != 0) — surfaced as W0420 so `build`/`verify` never
+        // ship that tilt SILENTLY. (The real fix is to decouple the phase from the
+        // layout transform; until then, warn. Kernel-free — the phase is read from the
+        // teeth count, not the geometry.)
+        let train = |z1: u32, z2: u32, z3: u32| -> String {
+            format!(
+                r#"
+                struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+                fn main() {{ emit train(); }}
+                fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {{
+                    let axis: Axis = datum_z();
+                    let blank = cylinder(module * teeth, 6.0mm, axis);
+                    provide(blank.left,  GearMesh {{ module: module, pa: pa, teeth: teeth }});
+                    provide(blank.right, GearMesh {{ module: module, pa: pa, teeth: teeth }});
+                    return blank;
+                }}
+                fn train(module: Length = 2.0mm, pa: Angle = 20deg) -> Part {{
+                    let g1 = gear(module, {z1}, pa);
+                    let g2 = gear(module, {z2}, pa);
+                    let g3 = gear(module, {z3}, pa);
+                    connect(g1.left,  g2.left);
+                    connect(g2.right, g3.left);
+                    return assembly(g1, g2, g3);
+                }}
+            "#
+            )
+        };
+
+        // ODD driven gears (g2=31, g3=17): ~zero phase, chain stays on-axis -> silent.
+        let d = design_of(&train(17, 31, 17));
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        assert!(
+            layout_warnings(&d, &g, &s).is_empty(),
+            "an odd-driven chain stays on the mesh axis — no tilt warning"
+        );
+
+        // EVEN driven gears (g2=18, g3=24): g2's half-tooth phase tilts g3 off-axis.
+        let d = design_of(&train(24, 18, 24));
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let warns = layout_warnings(&d, &g, &s);
+        assert!(
+            warns.iter().any(|w| w.code.as_deref() == Some("W0420")),
+            "an even-driven chain tilts the layout off-axis -> W0420, got: {:?}",
+            warns.iter().map(|w| &w.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_single_even_gear_pair_meshes_on_axis_without_a_tilt_warning() {
+        // A single meshing PAIR's driven gear spins IN PLACE at [cd, 0, 0] (dy = 0)
+        // even with an even tooth count — there is no downstream member to push
+        // off-axis — so `layout_warnings` must NOT flag it (the tilt is a chain-only
+        // artifact, not a property of an even gear per se).
+        let src = r#"
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit pair(); }
+            fn gear(teeth: Count) -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(2.0mm * teeth, 6.0mm, axis);
+                provide(blank.axis, GearMesh { module: 2.0mm, pa: 20deg, teeth: teeth });
+                return blank;
+            }
+            fn pair() -> Part {
+                let g1 = gear(20);
+                let g2 = gear(20);
+                connect(mesh(g1), mesh(g2));
+                return assembly(g1, g2);
             }
         "#;
         let d = design_of(src);
         let g = build_graph(&d);
-        assert_eq!(g.len(), 3, "three gear members");
-        assert_eq!(g.edges.len(), 2, "two gear-mesh edges");
-        let diags = gear_train_diagnostics(&d, &g);
+        let s = solve(&d, &g);
         assert!(
-            !diags.is_empty(),
-            "a 3-gear chain must be rejected, not silently placed"
+            layout_warnings(&d, &g, &s).is_empty(),
+            "a single even pair meshes on-axis (driven gear spins in place) — no warning"
         );
-        // The diagnostic is localized + clear about the missing mesh bearing angle.
-        assert!(diags
-            .iter()
-            .any(|x| x.message.contains("mesh bearing angle")));
-        assert!(diags.iter().any(|x| x.code.as_deref() == Some("E0420")));
     }
 
     #[test]

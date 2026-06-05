@@ -19,17 +19,27 @@ fn plate(plate_d: Length, plate_height: Length) -> Solid {
     return body;
 }
 
-pub fn bolted_assembly(plate_d: Length = 40.0mm, plate_height: Length = 6.0mm) -> Solid {
+// Returns a composite PART: two plates whose relative position is DERIVED from the
+// two bolted connectors (no absolute coordinates). `assembly(a, b)` composes them
+// into one placed Part — distinct from `union`, which would fuse them into a single
+// anonymous solid, discarding the part identities, the connector graph, and the
+// per-part processes. Each plate also carries its OWN fabrication process: the base
+// is machined, the cover 3D-printed (a "solid with FDM/CNC params set").
+pub fn bolted_assembly(plate_d: Length = 40.0mm, plate_height: Length = 6.0mm) -> Part {
     let a = plate(plate_d, plate_height); // GROUND (identity frame)
     let b = plate(plate_d, plate_height); // placed RELATIVE to a, through the bolts
+
+    a.process = cnc_mill;                 // the base plate is machined
+    b.process = fdm;                      // the cover plate is 3D-printed
 
     let screw1 = cap_screw(M8, 40);
     let screw2 = cap_screw(M8, 40);
 
     // Two bolted connectors: clearance holes coaxial + faces flush. Together they
-    // fully constrain plate `b` (no residual undeclared freedom).
+    // fully constrain plate `b` (no residual undeclared freedom), and they are what
+    // `assembly(...)` uses to DERIVE plate b's position relative to the ground plate.
     bolt(a.inner, b.inner, screw1);
     bolt(a.left,  b.left,  screw2);
 
-    return union(a, b);
+    return assembly(a, b);
 }

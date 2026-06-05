@@ -26,6 +26,7 @@ const TK_LIBS: &[&str] = &[
     "TKBRep",
     "TKTopAlgo",
     "TKPrim",
+    "TKOffset", // BRepOffsetAPI_ThruSections (helical gear loft)
     "TKBO",
     "TKBool",
     "TKShHealing",

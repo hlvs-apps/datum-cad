@@ -47,7 +47,7 @@ fn plate(plate_d: Length, plate_height: Length) -> Solid {
     return body;
 }
 
-fn blocked_screw(plate_d: Length = 40.0mm, plate_height: Length = 6.0mm) -> Solid {
+fn blocked_screw(plate_d: Length = 40.0mm, plate_height: Length = 6.0mm) -> Part {
     let a = plate(plate_d, plate_height); // GROUND  (z = 0..6)
     let b = plate(plate_d, plate_height); // middle  (z = 6..12), bolted onto a
     let c = plate(plate_d, plate_height); // top     (z = 12..18), bolted onto b
@@ -64,5 +64,5 @@ fn blocked_screw(plate_d: Length = 40.0mm, plate_height: Length = 6.0mm) -> Soli
     bolt(b.inner, c.inner, s3);
     bolt(b.left,  c.left,  s4);
 
-    return union(a, b, c);
+    return assembly(a, b, c);   // three plates placed by the bolted connectors
 }

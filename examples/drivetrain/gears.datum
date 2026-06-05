@@ -11,24 +11,29 @@
 struct Bore     { d: Length, fit: FitClass }
 struct GearMesh { module: Length, pa: Angle, teeth: Count }
 
-pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+// A composite PART (sub-parts placed by the gear-mesh connector), not a fused
+// Solid — `assembly(...)` keeps g1 and g2 distinct and positions g2 at the
+// derived meshing centre distance.
+pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Part {
     let g1 = gear(module, z1, pa, 8.0mm);
     let g2 = gear(module, z2, pa, 8.0mm);
 
     connect(mesh(g1), mesh(g2));
     ensure(center_distance(g1, g2) == module * (z1 + z2) / 2);
 
-    obligation(clearance(g1, g2) >= 0.2mm, fdm);
-    return union(g1, g2);
+    // Real involute teeth mesh conjugately — they contact but never interpenetrate.
+    obligation(interference(g1, g2) <= 0.0, fdm);
+    return assembly(g1, g2);
 }
 
+// A real involute gear (`spur_gear` extrudes the tooth profile, then the bore is drilled).
 fn gear(module: Length, teeth: Count, pa: Angle, bore: Length) -> Solid {
     require(teeth >= 8);
     let pitch_d: Length = module * teeth;
     require(bore < pitch_d - 4.0 * module);
 
     let axis: Axis = datum_z();
-    let body = bore_hole(cylinder(pitch_d, 6.0mm, axis), bore, axis);
+    let body = bore_hole(spur_gear(module, teeth, pa, 6.0mm), bore, axis);
 
     provide(body.inner, Bore { d: bore, fit: H7 });
     provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });

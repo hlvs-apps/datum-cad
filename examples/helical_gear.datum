@@ -1,0 +1,36 @@
+// helical_gear.datum — a REAL helical gear (LANGUAGE v2, Milestone 8).
+//
+// A helical gear carries involute teeth cut along a HELIX: each tooth spirals across
+// the face width instead of running straight (a spur gear). datum builds it by
+// extruding the involute tooth profile with a progressive twist
+//
+//   twist = face_width * tan(helix_angle) / pitch_radius   (radians, total over the face)
+//
+// so the top of the gear is rotated relative to the bottom — the teeth wind around
+// the axis. Helical gears run quieter and carry more load than spur gears; a meshing
+// pair uses OPPOSITE hands (one right-, one left-handed — `+helix` vs `-helix`) so
+// the spiraling flanks stay conjugate. (For a meshing pair with the interference
+// obligation, see `gear_pair`, which uses spur teeth; the faceted helical loft leaves
+// sub-millimetre contact-facet noise that a strict `interference <= 0` would trip.)
+//
+//   datum build examples/helical_gear.datum -o /tmp/helical.stl   # a toothed helical gear, exit 0
+//
+// Here: module 2mm, 23 teeth, 20° pressure angle, 12mm face, 20° right-hand helix.
+
+fn main() {
+    process fdm;
+    emit pinion(module: 2.0mm, teeth: 23, pa: 20deg, face: 12.0mm, helix: 20deg);
+}
+
+fn pinion(
+    module: Length = 2.0mm,
+    teeth: Count = 23,
+    pa: Angle = 20deg,
+    face: Length = 12.0mm,
+    helix: Angle = 20deg,
+) -> Solid {
+    require(teeth >= 8);
+    let axis: Axis = datum_z();
+    // The involute teeth spiral across the face at the helix angle; then the bore.
+    return bore_hole(helical_gear(module, teeth, pa, face, helix), 8.0mm, axis);
+}

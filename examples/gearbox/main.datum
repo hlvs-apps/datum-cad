@@ -9,8 +9,11 @@
 // visibility within one module (no import); this one exercises a real `import` + a
 // `module::name` path across a module boundary.
 //
-//   datum check examples/gearbox                  # resolves the import, compiles
-//   datum build examples/gearbox -o /tmp/box.stl  # exports the imported gear pair
+// The imported builder is the REAL involute gear pair (same as `gear_pair/`): its
+// teeth mesh conjugately, so the deferred `interference <= 0` obligation PASSES.
+//
+//   datum check examples/gearbox                  # resolves the import, compiles, exit 0
+//   datum build examples/gearbox -o /tmp/box.stl  # exports the imported toothed pair, exit 0
 
 import "../drivetrain";
 

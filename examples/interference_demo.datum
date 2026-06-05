@@ -1,22 +1,21 @@
 // interference_demo.datum — an interference obligation that is CORRECTLY CAUGHT.
 //
-// A gear pair whose blanks are drawn OVERSIZED (larger than their pitch circles).
-// Meshed at the true center distance module*(z1+z2)/2 = 48mm, the two blanks
-// interpenetrate, so the boolean-intersection volume is positive — a real
-// interference the discharge engine catches.
+// Two REAL involute gears (`spur_gear`) placed CLOSER than their nominal meshing
+// distance, so their teeth jam and the bodies interpenetrate — a real interference
+// the discharge engine catches.
 //
-//   gear 1: module 2mm, z1 17  -> pitch r = 17mm
-//   gear 2: module 2mm, z2 31  -> pitch r = 31mm
-//   center distance           = 48mm
-//   blank radii (pitch + 8mm) = 25mm and 39mm  (sum 64mm > 48mm)  => OVERLAP
-//   interference volume        > 0   =>   interference(g1, g2) <= 0   FAILS
+//   gear 1: module 2mm, z1 17  -> tip radius r_a = 19mm
+//   gear 2: module 2mm, z2 31  -> tip radius r_a = 33mm
+//   nominal meshing centre distance = m*(z1+z2)/2 = 48mm
+//   chosen centre distance          = 40mm   (8mm too close; tips overlap by ~12mm)
+//   interference volume > 0  =>  interference(g1, g2) <= 0  FAILS
 //
 // Build + verify shows the catch:
 //   datum verify examples/interference_demo.datum   # FAIL, exit 1
 //
-// This is the instructive counterpart to spaced_gears (which clears) and
-// gear_pair (tangent): here the parts genuinely overlap and the obligation is
-// hard-failed against measured geometry.
+// This is the instructive counterpart to spaced_gears (real gears placed apart, which
+// clear) and gear_pair (real gears at the nominal distance, which mesh): here the
+// gears are forced too close and the obligation is hard-failed against measured teeth.
 //
 // v2: the v1 top-level `param`s become `interference_demo` arguments with
 // defaults; `fn main` sets the process and emits the deliverable.
@@ -30,23 +29,21 @@ struct GearMesh { module: Length, pa: Angle, teeth: Count }
 
 fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
     require(teeth >= 8);
-    let pitch_d: Length = module * teeth;
     let axis: Axis = datum_z();
-    // Oversized blank: 8mm over the pitch diameter on each side -> the placed
-    // blanks overlap at the mesh center distance.
-    let blank = cylinder(pitch_d + 8.0mm, 6.0mm, axis);
+    let blank = spur_gear(module, teeth, pa, 6.0mm);   // REAL involute teeth
     provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
     return blank;
 }
 
-fn interference_demo(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Solid {
+fn interference_demo(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Part {
     let g1 = gear(module, z1, pa);
     let g2 = gear(module, z2, pa);
 
-    connect(mesh(g1), mesh(g2));
+    // Force the gears 8mm too close (40mm vs the nominal 48mm) so the teeth jam.
+    connect(mesh(g1), mesh(g2), 40.0mm);
 
-    // Discharged post-build: the oversized blanks interpenetrate, so the common
-    // volume is positive and this obligation FAILS — the interference is caught.
+    // Discharged post-build: the gears interpenetrate, so the common volume is
+    // positive and this obligation FAILS — the interference is caught.
     obligation(interference(g1, g2) <= 0.0, fdm);
-    return union(g1, g2);
+    return assembly(g1, g2);   // a placed Part (g2 at the chosen centre distance), not a fused Solid
 }

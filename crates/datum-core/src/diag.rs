@@ -124,14 +124,23 @@ impl Diagnostic {
     /// This never panics on malformed spans: out-of-range spans are clamped to
     /// the source length so a bad span can't crash the renderer.
     pub fn render(&self, filename: &str, source: &str) -> String {
-        let len = source.len();
         // ariadne's named-source span type is `(SourceId, Range<usize>)`. We use
         // an owned `String` SourceId so the report builder owns its identifiers
         // (no borrow juggling) and the cache key matches.
         let id = filename.to_string();
+        // Our spans are BYTE offsets (from logos / the parser), but ariadne's
+        // `Source` indexes by CHARACTER offset. On any source with a multibyte
+        // character before a span — e.g. an em-dash `—` in a comment — a byte span
+        // would render one column too far right per extra UTF-8 byte (and bleed past
+        // its true end). Convert byte → char so the caret lands exactly. Clamps to
+        // the source and floors a mid-char byte to a boundary; never panics.
+        let byte_to_char = |byte: usize| -> usize {
+            let byte = byte.min(source.len());
+            source.char_indices().take_while(|(i, _)| *i < byte).count()
+        };
         let clamp = |s: Span| -> (String, std::ops::Range<usize>) {
-            let start = s.start.min(len);
-            let end = s.end.min(len).max(start);
+            let start = byte_to_char(s.start);
+            let end = byte_to_char(s.end).max(start);
             (id.clone(), start..end)
         };
 
@@ -192,4 +201,48 @@ pub fn render_all(diags: &[Diagnostic], filename: &str, source: &str) -> String 
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Strip ANSI CSI sequences (ESC `[` … `m`) so a test can assert on plain text.
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                for n in chars.by_ref() {
+                    if n == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_caret_column_is_a_char_offset_not_a_byte_offset() {
+        // Spans are BYTE offsets; ariadne indexes by CHAR. An em-dash `—` (3 bytes,
+        // 1 char) before the span must not shift the reported column. In "x — yy zz"
+        // the second `zz` is at CHAR column 8; its BYTE offset is 10 (the em-dash adds
+        // 2 extra bytes), so without the byte→char conversion the caret would render
+        // at column 10.
+        let source = "x — yy zz";
+        let start = source.find("zz").expect("zz present"); // a BYTE offset
+        let d = Diagnostic::error("here", Span::new(start, start + 2));
+        let plain = strip_ansi(&d.render("t.datum", source));
+        assert!(
+            plain.contains("t.datum:1:8"),
+            "the caret should sit at CHAR column 8 (under `zz`), got:\n{plain}"
+        );
+        assert!(
+            !plain.contains("t.datum:1:10"),
+            "must not report the raw BYTE column, got:\n{plain}"
+        );
+    }
 }

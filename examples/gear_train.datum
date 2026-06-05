@@ -1,0 +1,55 @@
+// gear_train.datum — a 3-gear IDLER TRAIN of REAL involute gears (M-F).
+//
+// Three meshing gears in a line: an input gear, an IDLER, and an output gear. The
+// idler bridges the two and reverses the output's direction without changing the
+// ratio. Each gear meshes its neighbour; the solver places each driven gear one
+// centre distance along +X from its driver, so the train extends along the axis, and
+// the per-mesh tooth phase meshes each joint — all three pairs report zero
+// interference (the conjugate teeth contact without interpenetrating).
+//
+// The DRIVEN gears (idler + output) have ODD tooth counts, so their meshing phase is
+// exactly zero — the train stays straight along the axis with no per-gear spin. (An
+// even-tooth driven gear meshes fine but acquires a half-tooth phase rotation, which
+// tilts the layout downstream — a closed-form-placement artifact; a designer-chosen
+// bearing angle per branch, and gear HUBS where one gear meshes 3+ others, are future
+// work and are rejected up front with E0420.)
+//
+//   datum verify   examples/gear_train.datum   # all meshes interference-free, exit 0
+//   datum assembly examples/gear_train.datum   # places the chain along +X, exit 0
+//   datum build    examples/gear_train.datum -o /tmp/train.stl
+//
+//   input  z=23  -> centre 0mm
+//   idler  z=17  -> centre 40mm   (cd = m*(23+17)/2)
+//   output z=23  -> centre 80mm   (cd = m*(17+23)/2)
+
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+    require(teeth >= 8);
+    let axis: Axis = datum_z();
+    let body = bore_hole(spur_gear(module, teeth, pa, 6.0mm), 8.0mm, axis);
+    provide(body.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+    return body;
+}
+
+fn gear_train(module: Length = 2.0mm, pa: Angle = 20deg) -> Part {
+    let input  = gear(module, 23, pa);
+    let idler  = gear(module, 17, pa);   // ODD driven gears -> zero phase -> straight, no spin
+    let output = gear(module, 23, pa);
+
+    connect(mesh(input), mesh(idler));   // input drives the idler
+    connect(mesh(idler), mesh(output));  // the idler drives the output
+
+    // The conjugate teeth at each joint mesh without interfering, and the end gears
+    // (bridged by the idler) stay clear of each other.
+    obligation(interference(input, idler)  <= 0.0, fdm);
+    obligation(interference(idler, output) <= 0.0, fdm);
+    obligation(interference(input, output) <= 0.0, fdm);
+
+    return assembly(input, idler, output);
+}
+
+fn main() {
+    process fdm;
+    emit gear_train(module: 2.0mm, pa: 20deg);
+}

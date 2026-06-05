@@ -24,6 +24,12 @@ mod ffi {
 
         fn cylinder(self: Pin<&mut OcctCtx>, diameter: f64, height: f64) -> Result<usize>;
         fn box3(self: Pin<&mut OcctCtx>, dx: f64, dy: f64, dz: f64) -> Result<usize>;
+        fn gear_prism(
+            self: Pin<&mut OcctCtx>,
+            pts: &[f64],
+            height: f64,
+            twist: f64,
+        ) -> Result<usize>;
         fn cut(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn translate(
@@ -33,6 +39,7 @@ mod ffi {
             dy: f64,
             dz: f64,
         ) -> Result<usize>;
+        fn rotate_z(self: Pin<&mut OcctCtx>, h: usize, angle: f64) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -92,6 +99,24 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().box3(dx, dy, dz).map(Handle).map_err(err)
     }
 
+    fn gear_prism(
+        &mut self,
+        profile: &[(f64, f64)],
+        height: f64,
+        twist: f64,
+    ) -> GeometryResult<Handle> {
+        let mut flat = Vec::with_capacity(profile.len() * 2);
+        for (x, y) in profile {
+            flat.push(*x);
+            flat.push(*y);
+        }
+        self.ctx
+            .pin_mut()
+            .gear_prism(&flat, height, twist)
+            .map(Handle)
+            .map_err(err)
+    }
+
     fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
         self.ctx.pin_mut().cut(a.0, b.0).map(Handle).map_err(err)
     }
@@ -106,6 +131,10 @@ impl GeometryBackend for OcctBackend {
             .translate(h.0, dx, dy, dz)
             .map(Handle)
             .map_err(err)
+    }
+
+    fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -175,6 +204,46 @@ mod tests {
 
         let _ = std::fs::remove_file(&stl);
         let _ = std::fs::remove_file(&step);
+    }
+
+    #[test]
+    fn gear_prism_extrudes_a_profile_to_a_solid_with_volume() {
+        // A straight prism (zero twist) of a real involute gear profile is a solid
+        // with positive volume; a helical (twisted) extrude of the same profile is
+        // also a valid solid. Determinism caveat: assert structure, never bytes.
+        use datum_core::gear::involute_profile;
+        let profile = involute_profile(2.0, 12, 20.0_f64.to_radians());
+
+        let mut b = OcctBackend::new();
+        let spur = b.gear_prism(&profile, 6.0, 0.0).expect("spur prism");
+        let v_spur = b.volume(spur).expect("spur volume");
+        assert!(v_spur > 0.0, "a gear prism has positive volume, got {v_spur}");
+
+        let helical = b
+            .gear_prism(&profile, 10.0, 0.3)
+            .expect("helical loft (twist 0.3 rad)");
+        let v_hel = b.volume(helical).expect("helical volume");
+        assert!(v_hel > 0.0, "a helical gear has positive volume, got {v_hel}");
+
+        // The straight prism exports a valid STL with many triangles (teeth).
+        let stl = tmp("gear.stl");
+        let tris = b.write_stl(spur, &stl, 0.1).expect("write gear stl");
+        assert!(tris > 50, "a toothed gear has many triangles, got {tris}");
+        let bytes = std::fs::read(&stl).expect("read stl");
+        assert!(bytes.starts_with(b"solid"), "ascii STL starts with `solid`");
+        let _ = std::fs::remove_file(&stl);
+    }
+
+    #[test]
+    fn gear_prism_rejects_a_degenerate_profile_not_crashing() {
+        let mut b = OcctBackend::new();
+        // Too few points.
+        assert!(b.gear_prism(&[(0.0, 0.0), (1.0, 0.0)], 5.0, 0.0).is_err());
+        // Non-finite height / twist.
+        let sq = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert!(b.gear_prism(&sq, f64::INFINITY, 0.0).is_err());
+        assert!(b.gear_prism(&sq, 5.0, f64::NAN).is_err());
+        assert!(b.gear_prism(&sq, -1.0, 0.0).is_err());
     }
 
     #[test]

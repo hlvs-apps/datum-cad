@@ -6,18 +6,20 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M6 pipeline**:
+This repository contains the **complete M0→M8 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
 | **M0** | Compiler front-end: lex → parse → typeck → fuel-limited eval → IR → **static rejection** of malformed composition before any geometry |
 | **M1** | OpenCASCADE backend + **STL/STEP export** — `datum build -o part.stl` |
 | **M2** | Obligation discharge against real geometry (clearance, interference) with Pass/Fail/**Indeterminate** lattice |
-| **M3** | ISO/DIN norm std-lib: cap screws, hex nuts, ball bearings, bushings — purchased parts with mounting interfaces |
+| **M3** | ISO/DIN norm std-lib: cap screws, hex nuts, ball bearings — purchased parts with mounting interfaces |
 | **M4** | Assembly: connector-derived positioning, no-loose-parts DOF check, collision, assembly instructions |
 | **M4-checks** | Human assemblability: fastener tool-accessibility + collision-free insertion-order |
 | **M5** | Optimizers: constraint-driven parameter + material selection, using obligation-discharge as the feasibility oracle |
 | **M6** | Language v2: `fn main()` entry point, Go-style modules, `pub` visibility, per-part `process` |
+| **M7** | Composite **`Part`** via `assembly(...)` — sub-parts joined by connectors, positions derived (no `union` for parts) |
+| **M8** | **Real involute gears** — `spur_gear` / `helical_gear` extrude the involute tooth profile (teeth, not disks) |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
@@ -26,31 +28,46 @@ Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 ## Quick start
 
 ```sh
-# Build a gear pair and export STEP + STL:
-cargo run -p datum-cli -- build examples/gear_pair/main.datum
+# Build a clean parametric solid and export STL (add .step for STEP):
+cargo run -p datum-cli -- build examples/bushing.datum -o /tmp/bushing.stl
 
-# Build a bolted assembly and generate assembly instructions:
-cargo run -p datum-cli -- build examples/bolted_assembly/main.datum
+# Build a meshing pair of REAL involute gears (a directory module) and export it:
+cargo run -p datum-cli -- build examples/gear_pair -o /tmp/gear_pair.stl
 
-# Rejected: mismatched gear modules:
+# Build a helical gear (involute teeth cut along a helix):
+cargo run -p datum-cli -- build examples/helical_gear.datum -o /tmp/helical.stl
+
+# Generate assembly instructions for a bolted assembly:
+cargo run -p datum-cli -- assembly examples/bolted_assembly
+
+# Rejected at compile time: mismatched gear modules / H7/H7 fit class (two holes):
 cargo run -p datum-cli -- check examples/bad_module.datum
-
-# Rejected: H7/H7 fit class (two holes):
 cargo run -p datum-cli -- check examples/bad_fit.datum
 
 # Run all tests:
 cargo test
 ```
 
+> A **module is a directory** of `.datum` files that share one scope (the Go
+> package model). You may pass either the directory (`examples/gear_pair`) or its
+> entry file (`examples/gear_pair/main.datum`) — both load the whole module, so
+> sibling files see each other with no `import`. Single-file examples
+> (`examples/bushing.datum`) are self-contained modules passed as the file.
+
 ### The CLI (`datum`)
 
-| Command                    | What it does                                                                 |
-| -------------------------- | --------------------------------------------------------------------------- |
-| `datum check <FILE>`       | Parse, type-check, discharge obligations. Exit `0` accepted, `1` rejected.  |
-| `datum build <FILE> [-o <out>]` | Full pipeline: compile + OCCT build + STL/STEP export.               |
-| `datum lex <FILE>`         | Print the token stream (front-end debugging).                               |
+Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 
-Exit codes: `0` accepted, `1` rejected (hard errors), `2` usage / I/O error.
+| Command                          | What it does                                                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------- |
+| `datum check <PATH>`             | Parse, type-check, and discharge obligations. Exit `0` accepted, `1` rejected.        |
+| `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl`/`.step`); with no `-o` it behaves like `check`. |
+| `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs. |
+| `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Nonzero on a loose/colliding/obstructed part. |
+| `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
+| `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
+
+Exit codes: `0` accepted, `1` rejected (hard errors / failed obligation / loose-or-colliding assembly), `2` usage / I/O error.
 
 ---
 
@@ -59,37 +76,41 @@ Exit codes: `0` accepted, `1` rejected (hard errors), `2` usage / I/O error.
 A complete surface-language reference is in [`LANGUAGE.md`](LANGUAGE.md). The short version:
 
 ```rust
-// examples/gear_pair/main.datum
-import "gears";
-
+// examples/gear_pair/main.datum — the entry file of a directory module.
 fn main() {
     process fdm;                              // default process for all parts
-    let pair = gears::gear_pair(
-        module: 2.0mm, z1: 17, z2: 31, pa: 20deg
-    );
-    emit pair;
+    emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
 }
 ```
 
 ```rust
-// examples/gear_pair/gears.datum
+// examples/gear_pair/gears.datum — a SIBLING file in the same module.
+// No import: files in one directory share scope (the Go package model).
 pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Part {
     let g1 = gear(module, z1, pa, 8.0mm);
     let g2 = gear(module, z2, pa, 8.0mm);
-    connect(mesh(g1), mesh(g2));
-    obligation(clearance(g1, g2) >= 0.2mm);
-    return assembly(g1, g2);
+    connect(mesh(g1), mesh(g2));              // type-checks iff module & pressure angle unify;
+                                              // also DERIVES g2's position from the mesh
+    obligation(clearance(g1, g2) >= 0.2mm, fdm);   // discharged post-build (2 args: pred, process)
+    return assembly(g1, g2);                  // a composite Part — placed sub-parts, not a fused Solid
 }
 ```
+
+> A **`Part`** is either a single solid (with an optional fabrication `process`) or a
+> *composition of sub-parts joined by connectors*, built with **`assembly(...)`**.
+> Sub-part positions are **derived from the connector graph** (`connect`, `bolt`,
+> `mesh`, …) — never absolute coordinates. `union` is for fusing one solid; it is
+> *not* how parts are assembled. Each part may set its own process
+> (`part.process = cnc_mill;`); `datum assembly` prints the derived positions.
 
 **Built-in checks the compiler runs:**
 
 1. **Dimensional consistency** — `Length + Angle` is a type error, localized to the operation.
 2. **Fuel-limited total evaluation** — the evaluator is bounded; a runaway is a compile error (not an infinite loop).
 3. **`require(expr)`** — statically checked from compile-time constants.
-4. **`connect(a, b)`** — interface signature unification: `GearMesh` pairs unify only if module and pressure angle match.
+4. **`connect(a, b[, distance])`** — interface signature unification: `GearMesh` pairs unify only if module and pressure angle match; the optional third argument overrides the nominal mesh centre distance.
 5. **Fit-class arithmetic** — ISO fit table lookup: `H7/g6` is valid; `H7/H7` is rejected.
-6. **`obligation(pred)`** — deferred to post-build discharge against real OCCT geometry.
+6. **`obligation(pred, process)`** — deferred to post-build discharge against real OCCT geometry.
 7. **Assembly invariants** — no loose parts (DOF), no collisions, human-assemblable (tool access + insertion order).
 
 ---
@@ -116,9 +137,10 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     material.rs fit.rs       material library + fit-class arithmetic
     check.rs diag.rs         static checks + ariadne diagnostics
     pipeline.rs process.rs   end-to-end driver + process annotations
-  tests/integration.rs       288 integration tests
+  (src/ unit tests)          317 unit tests across the modules above
+  tests/integration.rs       22 end-to-end integration tests
 crates/datum-cli/     binary `datum`: CLI driver
-  tests/cli_build.rs         20 CLI pipeline tests
+  tests/cli_build.rs         26 CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   tests/                     discharge, export, optimize, assembly tests
 examples/             .datum example programs
@@ -134,7 +156,7 @@ Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate).
 
 ```sh
 cargo build --workspace
-cargo test --workspace    # 364 tests
+cargo test --workspace    # 407 tests
 cargo clippy --all-targets -D warnings
 ```
 

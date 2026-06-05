@@ -1075,12 +1075,38 @@ impl Checker {
                 }
             }
             "connect" => {
-                self.expect_arity(name, 2, &arg_types, span);
-                for (t, s) in &arg_types {
+                if arg_types.len() != 2 && arg_types.len() != 3 {
+                    self.error(
+                        format!(
+                            "`connect` takes 2 or 3 arguments (the optional 3rd is a gear-mesh \
+                             center distance), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                    );
+                }
+                // The two operands are provided interfaces.
+                for (t, s) in arg_types.iter().take(2) {
                     if !matches!(t, Type::Face | Type::Error) {
                         self.error(
                             format!(
                                 "`connect` operands must be provided interfaces, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+                // The optional 3rd argument is an explicit center distance — a
+                // LENGTH specifically. A bare scalar of any other dimension (an
+                // Angle, a Count) would be consumed verbatim as millimetres and
+                // silently mis-place the gear, so reject every non-Length here.
+                if let Some((t, s)) = arg_types.get(2) {
+                    if !matches!(t, Type::Scalar(Dimension::Length) | Type::Error) {
+                        self.error(
+                            format!(
+                                "the 3rd argument of `connect` (center distance) must be a length, \
+                                 found `{}`",
                                 t.display()
                             ),
                             *s,
@@ -1283,9 +1309,34 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Solid,
         ),
         "bore_hole" => b(vec![Type::Solid, Type::length(), Type::Axis], Type::Solid),
+        // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
+        // width); helical: + a helix angle. Both yield a Solid.
+        "spur_gear" => b(
+            vec![Type::length(), Type::count(), Type::angle(), Type::length()],
+            Type::Solid,
+        ),
+        "helical_gear" => b(
+            vec![
+                Type::length(),
+                Type::count(),
+                Type::angle(),
+                Type::length(),
+                Type::angle(),
+            ],
+            Type::Solid,
+        ),
         "union" => Builtin {
             params: vec![Type::Solid],
             ret: Type::Solid,
+            variadic_min: Some(1),
+        },
+        // `assembly(a, b, ...)` composes its members into a PART (a hierarchy of
+        // sub-parts joined by connectors), distinct from `union` which fuses into a
+        // Solid. Members are parts (a Solid auto-casts to Part), so the param type
+        // is `Part`; the result is a `Part`.
+        "assembly" => Builtin {
+            params: vec![Type::Part],
+            ret: Type::Part,
             variadic_min: Some(1),
         },
         // Measurement / interface accessors read the parametric IR.
@@ -1323,6 +1374,40 @@ mod tests {
             .filter(|d| d.severity == Severity::Error)
             .map(|d| d.message.clone())
             .collect()
+    }
+
+    #[test]
+    fn assembly_is_part_typed_and_accepts_solid_members() {
+        // `assembly(...)` returns `Part`; a `-> Part` builder may return it, and
+        // `Solid` members auto-cast to the `Part` param.
+        let ok = r#"
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn stack() -> Part { let a = plate(); let b = plate(); return assembly(a, b); }
+            fn main() { process fdm; emit stack(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "assembly(...) -> Part must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn assembly_result_is_not_a_solid() {
+        // `assembly(...)` is a Part, NOT a Solid: returning it from a `-> Solid`
+        // builder is a type error (Part does not auto-cast back to Solid). This is
+        // what makes `assembly` distinct from `union` at the type level.
+        let bad = r#"
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn stack() -> Solid { let a = plate(); let b = plate(); return assembly(a, b); }
+            fn main() { process fdm; emit stack(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "returning a Part (assembly) as a Solid must be rejected"
+        );
     }
 
     /// The v2 reference program (a single-module gear pair with a `fn main`).

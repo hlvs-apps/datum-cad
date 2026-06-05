@@ -1,7 +1,7 @@
 // loose_bracket.datum — an assembly with a LOOSE (under-constrained) part (M4).
 //
 // A meshed gear pair (g1 ground, g2 located by the gear-mesh connector) PLUS a
-// third part `idler` that is unioned into the deliverable but joined by NO
+// third part `idler` that is a member of the assembly but joined by NO
 // connector. With no connector path to the ground, the idler has no DERIVED
 // position — it floats free. The no-loose-parts (DOF) check flags it as loose and
 // the `datum assembly` command exits NONZERO.
@@ -10,6 +10,10 @@
 // is a real rattling part, and the check must NEVER report it as constrained.
 //
 //   datum assembly examples/loose_bracket.datum   # "LOOSE: part #2 (no path to ground)", exit 1
+//
+// (With no derived position the idler defaults to the origin, overlapping g1, so the
+// same run also reports a #0/#2 collision and no valid insertion order — all downstream
+// symptoms of the one loose part. The headline verdict is LOOSE; exit 1.)
 //
 // v2: the v1 top-level `param`s become `loose_bracket` arguments with defaults;
 // `fn main` emits the deliverable the assembly checker analyzes.
@@ -35,12 +39,13 @@ fn idler() -> Solid {
     return cylinder(10.0mm, 6.0mm, axis);
 }
 
-fn loose_bracket(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Solid {
+fn loose_bracket(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Part {
     let g1 = gear(module, z1, pa);     // GROUND
     let g2 = gear(module, z2, pa);     // located by the gear mesh
     let f  = idler();                  // LOOSE — no connector to ground
 
     connect(mesh(g1), mesh(g2));
-    // NOTE: `f` is deliberately left unconnected — the loose-part check must catch it.
-    return union(g1, g2, f);
+    // NOTE: `f` is deliberately left unconnected — with no connector to derive its
+    // position it is a loose member of the assembly; the loose-part check catches it.
+    return assembly(g1, g2, f);
 }

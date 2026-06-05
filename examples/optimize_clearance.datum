@@ -39,6 +39,10 @@ fn gear(module: Length, teeth: Count, pa: Angle, under: Length) -> Solid {
     require(teeth >= 8);
     let pitch_d: Length = module * teeth;
     let axis: Axis = datum_z();
+    // CYLINDRICAL blanks (not involute teeth) on purpose: the optimizer rebuilds the
+    // geometry on every probe, and a full toothed b-rep per probe makes the search
+    // slow. Cheap cylinders keep it snappy — the point here is the parameter SEARCH,
+    // not the tooth form (see `spaced_gears` / `gear_pair` for real involute teeth).
     // The blank is drawn `2*under` under the pitch DIAMETER (= `under` under the
     // pitch RADIUS): a clearance-leaving hub whose size the optimizer chooses.
     let blank = cylinder(pitch_d - 2.0*under, 6.0mm, axis);
@@ -46,7 +50,7 @@ fn gear(module: Length, teeth: Count, pa: Angle, under: Length) -> Solid {
     return blank;
 }
 
-fn spaced_gears(blank_under: Length = 1.0mm, module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Solid {
+fn spaced_gears(blank_under: Length = 1.0mm, module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Part {
     let g1 = gear(module, z1, pa, blank_under);
     let g2 = gear(module, z2, pa, blank_under);
 
@@ -55,5 +59,5 @@ fn spaced_gears(blank_under: Length = 1.0mm, module: Length = 2.0mm, z1: Count =
     // Discharged post-build: clearance = 2*blank_under, so this holds iff
     // blank_under >= 0.5mm. The optimizer finds that boundary.
     obligation(clearance(g1, g2) >= 1.0mm, fdm);
-    return union(g1, g2);
+    return assembly(g1, g2);   // a placed Part; the optimizer measures clearance on it
 }

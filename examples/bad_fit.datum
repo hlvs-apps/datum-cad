@@ -23,10 +23,10 @@ fn seat(d: Length) -> Solid {
     return body;
 }
 
-fn press_fit() -> Solid {
+fn press_fit() -> Part {
     let a = seat(8.0mm);
     let b = seat(8.0mm);
 
     connect(a.inner, b.inner);                          // REJECT: H7/H7 has no interference
-    return union(a, b);
+    return assembly(a, b);
 }

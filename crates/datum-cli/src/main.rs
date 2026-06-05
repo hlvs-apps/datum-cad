@@ -242,13 +242,38 @@ fn compile_input(file: &Path) -> CompileResult {
 ///   it — so we keep a defensive fallback to the filename).
 fn describe_deliverables(result: &CompileResult, filename: &str) -> String {
     let proc_of = |p: &Option<String>| p.as_deref().unwrap_or("(default)").to_string();
+    // A composite Part (built by `assembly(...)`) is annotated with its make-up so
+    // the connector-derived composition is visible at a glance; `datum assembly`
+    // prints the derived positions. A plain solid / standard part gets no suffix.
+    let compose_of = |e: &datum_core::eval::EmittedDeliverable| -> String {
+        match (result.design.as_ref(), e.part) {
+            (Some(design), Some(pid)) => {
+                let part = &design.parts[pid.0];
+                if part.is_leaf() {
+                    String::new()
+                } else {
+                    format!(
+                        " {{assembly: {} parts joined by {} connector(s); positions derived — see `datum assembly`}}",
+                        part.children().len(),
+                        part.connectors().len()
+                    )
+                }
+            }
+            _ => String::new(),
+        }
+    };
     match result.emits.as_slice() {
         [] => format!("OK: {} compiled", filename),
-        [one] => format!("OK: {} [{}] compiled", one.name, proc_of(&one.process)),
+        [one] => format!(
+            "OK: {} [{}]{} compiled",
+            one.name,
+            proc_of(&one.process),
+            compose_of(one)
+        ),
         many => {
             let list = many
                 .iter()
-                .map(|e| format!("{} [{}]", e.name, proc_of(&e.process)))
+                .map(|e| format!("{} [{}]{}", e.name, proc_of(&e.process), compose_of(e)))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("OK: compiled {} deliverables: {}", many.len(), list)
@@ -363,6 +388,12 @@ fn run_build(
         describe_default_process(&result)
     );
 
+    // The exported STL/STEP carries the solved poses; if an even-driven gear chain
+    // tilted the layout off-axis, warn BEFORE writing so the bent train isn't shipped
+    // silently (the meshes are still interference-free — this is a pose, not a mesh,
+    // defect).
+    emit_layout_warnings(design, &filename, &source);
+
     match export(design, output, deflection) {
         Ok(message) => {
             println!("{message}");
@@ -423,6 +454,9 @@ fn run_verify(file: &Path) -> ExitCode {
         eprintln!("error: internal: compile succeeded but produced no IR to verify");
         return ExitCode::from(2);
     };
+    // A tilted gear chain still discharges (meshes are interference-free), so warn
+    // about the off-axis layout here rather than let `verify` pass it silently.
+    emit_layout_warnings(design, &filename, &source);
     discharge_obligations(design, &filename, &source)
 }
 
@@ -1053,6 +1087,21 @@ fn export(
          `build -o` needs the `occt` feature"
     );
     Err(vec![])
+}
+
+/// Surface any TILTED gear-chain layout warning (W0420) from the solved assembly,
+/// so `build`/`verify` no longer SILENTLY emit a bent train when an even-tooth
+/// driven gear phases the closed-form layout off-axis (only `datum assembly`'s
+/// insertion check noticed it before). Kernel-free; never flips the exit code (a
+/// warning, not an error) — the meshes themselves stay interference-free.
+fn emit_layout_warnings(design: &datum_core::ir::Design, filename: &str, source: &str) {
+    use datum_core::assembly::{build_graph, layout_warnings, solve};
+    let graph = build_graph(design);
+    let solved = solve(design, &graph);
+    let diags = layout_warnings(design, &graph, &solved);
+    if !diags.is_empty() {
+        eprint!("{}", render_all(&diags, filename, source));
+    }
 }
 
 /// Discharge the design's deferred obligations against built OCCT geometry and

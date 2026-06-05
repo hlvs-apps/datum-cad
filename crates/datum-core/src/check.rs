@@ -659,7 +659,7 @@ mod tests {
         let src = r#"
             struct Bore  { d: Length, fit: FitClass }
             struct Shaft { d: Length, fit: FitClass }
-            fn main() { emit assembly(); }
+            fn main() { emit press_fit(); }
             fn bore_seat(d: Length) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(d, 6.0mm, axis);
@@ -673,7 +673,7 @@ mod tests {
                 provide(body.axis, Shaft { d: d, fit: g6 });
                 return body;
             }
-            fn assembly() -> Solid {
+            fn press_fit() -> Solid {
                 let a = bore_seat(8.0mm);
                 let b = shaft(8.0mm);
                 connect(a.inner, b.axis);
@@ -693,7 +693,7 @@ mod tests {
         let src = r#"
             struct Bore  { d: Length, fit: FitClass }
             struct Shaft { d: Length, fit: FitClass }
-            fn main() { emit assembly(); }
+            fn main() { emit press_fit(); }
             fn bore_seat(d: Length) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(d, 6.0mm, axis);
@@ -707,7 +707,7 @@ mod tests {
                 provide(body.axis, Shaft { d: d, fit: p6 });
                 return body;
             }
-            fn assembly() -> Solid {
+            fn press_fit() -> Solid {
                 let a = bore_seat(8.0mm);
                 let b = shaft(8.0mm);
                 connect(a.inner, b.axis);
@@ -728,7 +728,7 @@ mod tests {
         let src = r#"
             struct Bore  { d: Length, fit: FitClass }
             struct Shaft { d: Length, fit: FitClass }
-            fn main() { emit assembly(); }
+            fn main() { emit press_fit(); }
             fn bore_seat(d: Length) -> Solid {
                 let axis: Axis = datum_z();
                 let blank = cylinder(d, 6.0mm, axis);
@@ -742,7 +742,7 @@ mod tests {
                 provide(body.axis, Shaft { d: d, fit: g6 });
                 return body;
             }
-            fn assembly() -> Solid {
+            fn press_fit() -> Solid {
                 let a = bore_seat(8.0mm);
                 let b = shaft(10.0mm);
                 connect(a.inner, b.axis);

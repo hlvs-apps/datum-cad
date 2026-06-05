@@ -107,9 +107,10 @@ fn gear_pair_compiles_and_defers_the_clearance_obligation() {
 
 #[test]
 fn gear_pair_obligation_normalizes_into_a_dischargeable_predicate() {
-    // M2: the deferred clearance obligation is captured not just textually but as
-    // a STRUCTURED predicate (metric + two parts + op + threshold) the discharge
-    // engine can measure post-build.
+    // M2/M8: the deferred obligation is captured not just textually but as a
+    // STRUCTURED predicate (metric + two parts + op + threshold) the discharge engine
+    // can measure post-build. With REAL involute teeth, gear_pair asserts the meshing
+    // property `interference(g1, g2) <= 0` (conjugate teeth do not interpenetrate).
     use datum_core::ir::{CompareOp, Metric};
     let design = compile_example("gear_pair")
         .design
@@ -118,10 +119,10 @@ fn gear_pair_obligation_normalizes_into_a_dischargeable_predicate() {
     let p = o
         .predicate
         .as_ref()
-        .expect("the clearance obligation must carry a structured predicate");
-    assert_eq!(p.metric, Metric::Clearance);
-    assert_eq!(p.op, CompareOp::Ge);
-    assert!((p.threshold.value - 0.2).abs() < 1e-9, "threshold 0.2mm");
+        .expect("the interference obligation must carry a structured predicate");
+    assert_eq!(p.metric, Metric::Interference);
+    assert_eq!(p.op, CompareOp::Le);
+    assert!(p.threshold.value.abs() < 1e-9, "threshold 0mm³");
     assert_ne!(p.a, p.b, "the two referenced gears are distinct shapes");
 }
 
@@ -696,4 +697,146 @@ fn deeply_nested_input_is_bounded_not_a_hang() {
     // that the call completes without panicking or looping.
     let r = compile(&deep);
     let _ = r.accepted();
+}
+
+// ---------------------------------------------------------------------------
+// 9. Gear guard rejection paths (E0404, E0421) — fire at geometry lowering
+// ---------------------------------------------------------------------------
+
+#[test]
+fn spur_gear_with_zero_module_is_rejected_e0404() {
+    // E0404 fires in `lower()`, not `compile()`: a zero-module gear records a
+    // Gear IR node fine but the lowering pass rejects it before calling gear_prism.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return spur_gear(0.0mm, 17, 20deg, 6.0mm);
+        }
+    "#;
+    let r = compile(src);
+    // compile() accepts the program (the guard fires later in lower())
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // if compile itself rejected it, the guard is stricter than expected — also fine
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-module gear");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0404") || d.message.contains("positive")),
+        "expected E0404 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn spur_gear_with_zero_tooth_count_is_rejected_e0404() {
+    // E0404 fires in `lower()` for a zero-tooth gear.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return spur_gear(2.0mm, 0, 20deg, 6.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-tooth gear");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0404")
+            || d.message.contains("tooth")
+            || d.message.contains("positive")),
+        "expected E0404 or teeth/positive message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn helical_gear_with_steep_helix_angle_is_rejected_e0421() {
+    // E0421 fires in `lower()` when helix angle > 45°.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return helical_gear(2.0mm, 17, 20deg, 6.0mm, 60deg);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject helix angle > 45°");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0421")
+            || d.message.contains("helix")
+            || d.message.contains("45")),
+        "expected E0421 or helix/45 message, got: {:?}",
+        diags
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 10. Empty assembly() is rejected (E0313)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn empty_assembly_call_is_rejected_e0313() {
+    // `assembly()` with zero arguments has no members to position — E0313.
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Part {
+            return assembly();
+        }
+    "#;
+    let r = compile(src);
+    assert!(!r.accepted(), "assembly() with no args must be rejected");
+    assert!(
+        error_messages(&r).iter().any(|m| m.contains("E0313") || m.contains("argument") || m.contains("member")),
+        "expected E0313 or argument-count error, got: {:?}",
+        error_messages(&r)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 11. E0331 boundary: zero center distance is also rejected
+// ---------------------------------------------------------------------------
+
+#[test]
+fn zero_center_distance_override_is_rejected_e0331() {
+    // connect(a, b, distance) requires a POSITIVE (> 0) length; 0.0mm is also
+    // rejected by the `<= 0.0` guard, not just negative values.
+    let src = r#"
+        struct GearMesh { module: Length, pa: Angle, teeth: Count }
+        fn g(module: Length, teeth: Count) -> Solid {
+            let p: Length = module * teeth;
+            let ax = datum_z();
+            let blank = cylinder(p, 6.0mm, ax);
+            provide(blank.axis, GearMesh { module: module, pa: 20deg, teeth: teeth });
+            return blank;
+        }
+        fn main() {
+            let g1 = g(2.0mm, 17);
+            let g2 = g(2.0mm, 31);
+            connect(mesh(g1), mesh(g2), 0.0mm);
+        }
+    "#;
+    let r = compile(src);
+    assert!(!r.accepted(), "zero center distance must be rejected");
+    assert!(
+        error_messages(&r).iter().any(|m| m.contains("E0331") || m.contains("positive") || m.contains("distance")),
+        "expected E0331 or a positive-distance error, got: {:?}",
+        error_messages(&r)
+    );
 }

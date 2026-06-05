@@ -70,18 +70,18 @@ fn verify_passing_clearance_exits_zero_and_reports_pass() {
 }
 
 #[test]
-fn verify_tangent_gear_pair_exits_nonzero_and_does_not_pass() {
-    // gear_pair: tangent blanks measure ~0 clearance => hard FAIL, exit nonzero.
-    // It must NOT silently pass the >= 0.2mm obligation.
+fn verify_real_gear_pair_meshes_without_interference() {
+    // gear_pair now uses REAL involute teeth: meshed at the true centre distance the
+    // conjugate flanks contact but do NOT interpenetrate, so interference(g1, g2) <= 0
+    // PASSES and verify exits 0 — a genuine gear pair.
     let (ok, stdout) = run(&["verify", &example("gear_pair")]);
-    assert!(!ok, "a tangent gear pair must not exit 0 on >= 0.2mm clearance");
     assert!(
-        stdout.contains("FAIL: clearance"),
-        "expected a FAIL line, got:\n{stdout}"
+        ok,
+        "a real meshing gear pair must pass its interference obligation, got:\n{stdout}"
     );
     assert!(
-        !stdout.contains("PASS: clearance"),
-        "tangent blanks must never report PASS"
+        stdout.contains("PASS: interference"),
+        "expected a PASS interference line, got:\n{stdout}"
     );
 }
 
@@ -117,10 +117,11 @@ fn build_passing_example_discharges_and_keeps_the_export() {
 fn build_failing_obligation_exits_nonzero_but_still_exports() {
     // A hard-failing obligation flips the exit code, but the export still happens
     // (a real, built solid that violates the obligation — the instructive case).
-    let out = std::env::temp_dir().join("datum_cli_gearpair_fail.stl");
+    // interference_demo's oversized blanks overlap => a caught interference FAIL.
+    let out = std::env::temp_dir().join("datum_cli_interf_fail.stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["build", &example("gear_pair"), "-o", out.to_str().unwrap()])
+        .args(["build", &example("interference_demo.datum"), "-o", out.to_str().unwrap()])
         .status()
         .expect("run datum");
     assert!(!status.success(), "a hard-failing obligation must exit nonzero");
@@ -367,5 +368,104 @@ fn assembly_colliding_example_also_reports_no_insertion_order() {
     assert!(
         stdout.contains("NO-ORDER:"),
         "an interpenetrating assembly has no insertion order, got:\n{stdout}"
+    );
+}
+
+// ---- Multi-file module entry via the entry FILE (M7 Commit 2) ------------
+
+#[test]
+fn check_multifile_module_via_entry_file_resolves_siblings() {
+    // The README quick-start form: passing `<module>/main.datum` (the entry FILE)
+    // must load the sibling `gears.datum` so `gear_pair` resolves — previously this
+    // failed with E0100 unknown function. Equivalent to passing the directory.
+    let (ok, stdout) = run(&["check", &example("gear_pair/main.datum")]);
+    assert!(
+        ok,
+        "checking a multi-file module via its entry file must exit 0, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("gear_pair"),
+        "expected the gear_pair deliverable to be reported, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn assembly_multifile_module_via_entry_file_resolves_siblings() {
+    // `datum assembly examples/bolted_assembly/main.datum` (the entry FILE) must
+    // load the sibling `plates.datum` and solve the connector graph, exit 0.
+    let (ok, stdout) = run(&["assembly", &example("bolted_assembly/main.datum")]);
+    assert!(
+        ok,
+        "assembly via the entry file must exit 0 (siblings resolved), got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("no loose parts"),
+        "expected the fully-constrained verdict, got:\n{stdout}"
+    );
+}
+
+// ---- M8/M-E/M-F: real involute teeth, sub-assemblies, gear trains, per-part process ---
+
+#[test]
+fn check_gear_train_compiles_and_all_meshes_are_interference_free() {
+    // A 3-gear idler train (M-F): input → idler → output, all with real involute
+    // teeth. The verify command exercises the idler-chain gear_train.datum and all
+    // three inter-gear interference obligations must PASS (conjugate teeth contact
+    // without interpenetrating).
+    let (ok, stdout) = run(&["verify", &example("gear_train.datum")]);
+    assert!(
+        ok,
+        "gear_train verify must exit 0 (all meshes interference-free), got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("PASS"),
+        "all interference obligations must pass, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn check_helical_gear_compiles_exit_zero() {
+    // A helical gear (M8): involute teeth cut along a helix. The check command must
+    // compile the example and exit 0 — geometry compiles, no constraint violations.
+    let (ok, stdout) = run(&["check", &example("helical_gear.datum")]);
+    assert!(
+        ok,
+        "helical_gear check must exit 0, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("helical_gear") || stdout.contains("spur") || stdout.contains("OK"),
+        "helical_gear must be reported as a deliverable, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn check_sub_assembly_exposes_open_interfaces_exit_zero() {
+    // Cross-function sub-assembly (M-E): bracket() builds a composite Part with
+    // exposed faces; product() mates a lid onto those exposed faces. check must
+    // resolve all connectors and exit 0 — no dangling interfaces.
+    let (ok, stdout) = run(&["check", &example("sub_assembly.datum")]);
+    assert!(
+        ok,
+        "sub_assembly check must exit 0 (all interfaces resolved), got:\n{stdout}"
+    );
+}
+
+#[test]
+fn check_per_part_process_reports_two_deliverables_with_distinct_processes() {
+    // Per-part process override: per_part_process.datum emits machined_housing
+    // [cnc_mill] and printed_cover [fdm]. check must report BOTH with their
+    // effective process labels — the override on one part must not affect the other.
+    let (ok, stdout) = run(&["check", &example("per_part_process.datum")]);
+    assert!(
+        ok,
+        "per_part_process check must exit 0, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("cnc_mill"),
+        "machined_housing must report process cnc_mill, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("fdm"),
+        "printed_cover must report process fdm, got:\n{stdout}"
     );
 }

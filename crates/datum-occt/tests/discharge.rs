@@ -11,7 +11,7 @@
 //! bit-reproducible across platforms.
 
 use datum_core::discharge::{discharge, Status};
-use datum_core::pipeline::compile_path;
+use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
 use std::path::PathBuf;
 
@@ -35,9 +35,10 @@ const INTERFERENCE_DEMO: &str = "interference_demo.datum";
 
 #[test]
 fn passing_clearance_obligation_discharges_to_pass_with_measured_value() {
-    // spaced_gears: blanks 6mm under pitch, meshed at 48mm => ~6mm clearance,
-    // which satisfies >= 0.2mm. Must PASS, with a measured value near 6mm
-    // (tolerance band — never bit-exact).
+    // spaced_gears: REAL involute gears (tip radii 19mm + 33mm) placed at an explicit
+    // 56mm centre distance — 8mm beyond the nominal 48mm meshing distance — so their
+    // tips clear with ~4.5mm of surface clearance, satisfying >= 0.2mm. Must PASS,
+    // with a comfortably-positive measured value (tolerance band — never bit-exact).
     let design = design_of(SPACED_GEARS);
     let mut backend = OcctBackend::new();
     let report = discharge(&design, &mut backend);
@@ -47,43 +48,76 @@ fn passing_clearance_obligation_discharges_to_pass_with_measured_value() {
     assert_eq!(r.status, Status::Pass, "spaced gears must pass: {}", r.detail);
     let measured = r.measured.expect("a measured clearance");
     assert!(
-        (measured - 6.0).abs() < 1e-3,
-        "expected ~6mm clearance, got {measured} (band, not exact)"
+        measured > 3.0 && measured < 6.0,
+        "expected ~4.5mm clearance (56mm centre distance, tips at 52mm), got {measured}"
     );
     assert!(report.is_all_pass());
     assert!(!report.has_hard_failure());
 }
 
 #[test]
-fn near_tangent_gear_pair_does_not_silently_pass() {
-    // gear_pair: the blanks ARE the pitch cylinders => tangent => measured
-    // clearance ~0, well below the 0.2mm floor. The verdict MUST NOT be a silent
-    // pass — it is a hard FAIL (measured 0 is far below 0.2mm, outside the
-    // near-boundary band). The instructive, correct demonstration.
+fn real_gear_pair_meshes_without_interference() {
+    // gear_pair now uses REAL involute teeth (Milestone 8). Meshed at the true centre
+    // distance the conjugate flanks CONTACT along the line of action but do NOT
+    // interpenetrate, so the deferred obligation `interference(g1, g2) <= 0` measures
+    // ~0mm³ against the real toothed geometry => PASS. (The discretized involute
+    // polygon leaves only kernel-float noise, far below any real interference.)
     let design = design_of(GEAR_PAIR);
     let mut backend = OcctBackend::new();
     let report = discharge(&design, &mut backend);
 
     let r = &report.results[0];
-    assert_ne!(
-        r.status,
-        Status::Pass,
-        "tangent blanks must never silently pass a >= 0.2mm clearance"
-    );
     assert_eq!(
         r.status,
-        Status::Fail,
-        "0mm clearance vs 0.2mm floor is a confident fail, got {}",
+        Status::Pass,
+        "real meshing involute teeth must not interfere, got {}",
         r.detail
     );
-    // The measured value is ~0 (within a tolerance band of zero, never asserted
-    // bit-exact — kernel float-noise puts it at ~1e-15).
-    let measured = r.measured.expect("a measured clearance");
+    let measured = r.measured.expect("a measured interference volume");
     assert!(
-        measured.abs() < 1e-6,
-        "tangent clearance should measure ~0, got {measured}"
+        measured.abs() < 1.0,
+        "meshing-teeth interference should be ~0mm³, got {measured}"
     );
-    assert!(report.has_hard_failure());
+    assert!(!report.has_hard_failure());
+}
+
+#[test]
+fn an_even_tooth_count_pair_meshes_after_phasing() {
+    // The gear-mesh placement phase-rotates the driven gear so a tooth seats into the
+    // mate's GAP. Before phasing, an EVEN mated tooth count rammed teeth head-on
+    // (~100mm³ interference — a false FAIL on a valid design); now ANY valid pair
+    // meshes (interference ~0). Discharged against the real OCCT kernel.
+    let src = r#"
+        struct GearMesh { module: Length, pa: Angle, teeth: Count }
+        fn gear(teeth: Count) -> Solid {
+            let axis: Axis = datum_z();
+            let body = bore_hole(spur_gear(2.0mm, teeth, 20deg, 6.0mm), 8.0mm, axis);
+            provide(body.axis, GearMesh { module: 2.0mm, pa: 20deg, teeth: teeth });
+            return body;
+        }
+        fn pair() -> Part {
+            let g1 = gear(20);
+            let g2 = gear(20);
+            connect(mesh(g1), mesh(g2));
+            obligation(interference(g1, g2) <= 0.0, fdm);
+            return assembly(g1, g2);
+        }
+        fn main() { process fdm; emit pair(); }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "even pair compiles: {:?}", result.diagnostics);
+    let design = result.design.expect("a compiled program yields an IR");
+    let mut backend = OcctBackend::new();
+    let report = discharge(&design, &mut backend);
+    let r = &report.results[0];
+    assert_eq!(
+        r.status,
+        Status::Pass,
+        "an even (20,20) pair must mesh after phasing, got: {}",
+        r.detail
+    );
+    let measured = r.measured.expect("a measured interference volume");
+    assert!(measured.abs() < 1.0, "phased even pair interference ~0, got {measured}");
 }
 
 #[test]

@@ -1,0 +1,70 @@
+// sub_assembly.datum — a reusable SUB-ASSEMBLY mated into a larger PART (M-E).
+//
+// `bracket()` builds a composite Part (two plates bolted together) and EXPOSES two
+// open mounting faces, `deck` and `mount`, on its top plate. Those faces are not
+// consumed by the bracket's own internal bolts, so the composite Part presents them
+// for an OUTER assembly to mate to — a sub-assembly used as a reusable module.
+//
+// `product()` then takes the bracket as a black-box Part and bolts a `lid` onto its
+// exposed `deck` + `mount` (two separated bolts fully locate the lid). The position
+// of every leaf — both bracket plates AND the lid — is DERIVED from the connector
+// graph: `datum assembly` flattens the nested composition and places all of them.
+//
+//   datum check    examples/sub_assembly.datum                   # exposure resolves, exit 0
+//   datum build    examples/sub_assembly.datum -o /tmp/prod.stl  # flattened STL, exit 0
+//   datum assembly examples/sub_assembly.datum                   # places every leaf — exit 1, see below
+//
+// `datum assembly` derives a position for EVERY leaf (no loose parts, and a valid
+// insertion order exists) — the cross-function placement is sound. It additionally
+// runs the accessibility check and correctly flags the bracket's two INNER bolts as
+// OBSTRUCTED: once the lid is stacked coaxially over the bracket it covers those bolt
+// heads, so a tool cannot reach them in the fully-assembled state (you would torque the
+// bracket BEFORE fitting the lid). That real assemblability finding is a hard fail, so
+// `assembly` exits 1 — not a defect in the composition, but the checker doing its job.
+//
+// A member interface is reached on a sub-assembly by name (`br.deck`); only an OPEN
+// (not-internally-connected) interface is exposed, and the name must be unambiguous.
+
+struct Bore { d: Length, fit: FitClass }
+
+fn plate() -> Solid {
+    let axis:  Axis = datum_z();
+    let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+    provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+    provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+    return body;
+}
+
+fn bracket() -> Part {
+    let a = plate();                          // base plate (the ground of the assembly)
+    let b = plate();                          // top plate (carries the exposed mounts)
+    bolt(a.inner, b.inner, cap_screw(M8, 40)); // internal joint #1 (b stacks onto a)
+    bolt(a.left,  b.left,  cap_screw(M8, 40)); // internal joint #2
+    // Two OPEN mounting faces on the TOP plate `b`, exposed for an outer assembly so
+    // whatever mounts here stacks ABOVE the bracket (not alongside the base plate):
+    provide(b.deck,  Bore { d: 8.0mm, fit: H12 });
+    provide(b.mount, Bore { d: 8.0mm, fit: H12 });
+    return assembly(a, b);
+}
+
+fn lid() -> Solid {
+    let axis:  Axis = datum_z();
+    let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+    provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+    provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+    return body;
+}
+
+fn product(plate_d: Length = 40.0mm) -> Part {
+    let br    = bracket();                    // a reusable sub-assembly (a Part)
+    let cover = lid();
+    // Mate the lid onto the bracket's EXPOSED faces (cross-function composition).
+    bolt(br.deck,  cover.inner, cap_screw(M8, 40));
+    bolt(br.mount, cover.left,  cap_screw(M8, 40));
+    return assembly(br, cover);
+}
+
+fn main() {
+    process cnc_mill;
+    emit product(plate_d: 40.0mm);
+}

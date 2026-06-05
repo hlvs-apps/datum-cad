@@ -16,8 +16,12 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -41,6 +45,8 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
@@ -99,6 +105,87 @@ std::size_t OcctCtx::box3(double dx, double dy, double dz) {
   }
 }
 
+std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
+                                double twist) {
+  try {
+    if (pts.size() < 6 || (pts.size() % 2) != 0) {
+      throw std::runtime_error(
+          "gear_prism: profile needs at least 3 (x, y) points");
+    }
+    if (!std::isfinite(height) || height <= 0.0 || !std::isfinite(twist)) {
+      throw std::runtime_error(
+          "gear_prism: height must be positive and finite, twist finite");
+    }
+    // Build the closed profile polygon as a wire in the z = 0 plane.
+    BRepBuilderAPI_MakePolygon poly;
+    const std::size_t npts = pts.size() / 2;
+    for (std::size_t i = 0; i < npts; ++i) {
+      const double x = pts[2 * i];
+      const double y = pts[2 * i + 1];
+      if (!std::isfinite(x) || !std::isfinite(y)) {
+        throw std::runtime_error("gear_prism: non-finite profile point");
+      }
+      poly.Add(gp_Pnt(x, y, 0.0));
+    }
+    poly.Close();
+    if (!poly.IsDone()) {
+      throw std::runtime_error("gear_prism: could not build the profile wire");
+    }
+    const TopoDS_Wire base = poly.Wire();
+
+    TopoDS_Shape solid;
+    if (std::fabs(twist) < 1e-9) {
+      // Spur gear: a straight prism of the profile face along +Z.
+      BRepBuilderAPI_MakeFace face(base, /*OnlyPlane=*/true);
+      if (!face.IsDone()) {
+        throw std::runtime_error("gear_prism: could not build the profile face");
+      }
+      solid =
+          BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0.0, 0.0, height)).Shape();
+    } else {
+      // Helical gear: loft progressively rotated + raised copies of the profile.
+      int sections = static_cast<int>(std::ceil(std::fabs(twist) / 0.12));
+      if (sections < 2) sections = 2;
+      // Bound the loft work: ~one section per 7° of twist is plenty smooth, and a
+      // hard cap keeps a large-twist / many-tooth gear from a runaway ThruSections.
+      // (The caller also limits the helix angle, so a sane gear stays well under 64.)
+      if (sections > 64) sections = 64;
+      BRepOffsetAPI_ThruSections loft(/*isSolid=*/Standard_True,
+                                      /*ruled=*/Standard_True);
+      const gp_Ax1 zaxis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
+      for (int i = 0; i <= sections; ++i) {
+        const double f = static_cast<double>(i) / static_cast<double>(sections);
+        gp_Trsf rot;
+        rot.SetRotation(zaxis, twist * f);
+        gp_Trsf rise;
+        rise.SetTranslation(gp_Vec(0.0, 0.0, height * f));
+        const TopoDS_Shape w =
+            BRepBuilderAPI_Transform(base, rise * rot, true).Shape();
+        loft.AddWire(TopoDS::Wire(w));
+      }
+      loft.Build();
+      if (!loft.IsDone()) {
+        throw std::runtime_error("gear_prism: helical loft failed");
+      }
+      solid = loft.Shape();
+    }
+    if (solid.IsNull()) {
+      throw std::runtime_error("gear_prism: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT gear_prism: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve gear_prism's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("gear_prism: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT gear_prism: unknown C++ exception");
+  }
+}
+
 std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
   try {
     TopoDS_Shape s = BRepAlgoAPI_Cut(at(a), at(b)).Shape();
@@ -144,6 +231,26 @@ std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
                              e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT translate: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
+  try {
+    if (!std::isfinite(angle)) {
+      throw std::runtime_error("rotate_z: angle must be finite");
+    }
+    gp_Trsf t;
+    t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), angle);
+    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
+    shapes.push_back(s);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT rotate_z: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("rotate_z: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT rotate_z: unknown C++ exception");
   }
 }
 

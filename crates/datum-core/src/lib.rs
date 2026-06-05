@@ -83,6 +83,11 @@ pub mod geom;
 pub mod geom_stub;
 pub mod typeck;
 
+// Milestone 8: involute gear tooth-profile generation. Pure f64 math (no kernel) —
+// the 2D cross-section polygon of a standard full-depth involute gear, which the
+// geometry backend extrudes (straight for a spur gear, twisted for a helical gear).
+pub mod gear;
+
 // Milestone 2: the obligation discharge engine (detail checkers). Kernel-agnostic
 // — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.
 pub mod discharge;

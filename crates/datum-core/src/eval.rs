@@ -33,7 +33,7 @@ use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
     CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface, Metric,
-    Obligation, ObligationPredicate, ShapeId, Signature,
+    Obligation, ObligationPredicate, PartId, PartKind, Process, ShapeId, Signature,
 };
 use crate::process::{is_process, seed_targets};
 use crate::span::Span;
@@ -71,6 +71,10 @@ pub struct EmittedDeliverable {
     /// The effective fabrication process for this deliverable: the per-part
     /// override if one was assigned, else the build default, else `None`.
     pub process: Option<String>,
+    /// The [`crate::ir::PartId`] into [`Design::parts`] when this deliverable is a
+    /// composite assembly (built by `assembly(...)`); `None` for a plain solid /
+    /// standard part. Lets the CLI report the part's composition.
+    pub part: Option<PartId>,
     /// The source span of the `emit` statement (for diagnostics).
     pub span: Span,
 }
@@ -178,9 +182,16 @@ enum Value {
     /// process. A bare [`Value::Shape`] auto-casts into this when its `.process`
     /// field is assigned or when a part is required. `process` is the process
     /// ident (`"cnc_mill"`), `None` => the build default.
+    ///
+    /// `shape` is the part's geometry handle — a leaf solid, or (for a composite
+    /// built by `assembly(...)`) the placed compound of its members. `part` is the
+    /// [`PartId`] into [`Design::parts`] when this value is a recorded composite
+    /// assembly (sub-parts joined by connectors); `None` for a plain
+    /// solid-with-process leaf.
     Part {
         shape: ShapeId,
         process: Option<String>,
+        part: Option<PartId>,
     },
     /// A reference to a symbolic named face/axis on a shape.
     Face(FaceRef),
@@ -302,6 +313,25 @@ impl<'a> Evaluator<'a> {
             require_entry_main: false,
             aborted: false,
         }
+    }
+
+    /// Collect every shape in the construction-history SUBTREES rooted at `roots`
+    /// (each root plus, transitively, its inputs). Used to attribute a connector to
+    /// an assembly by membership: a connector joins this assembly iff both of its
+    /// interface endpoints sit on a shape in this set. Worklist + visited set — no
+    /// recursion, so a deep construction history cannot overflow the stack.
+    fn shape_subtrees(&self, roots: &[ShapeId]) -> std::collections::BTreeSet<ShapeId> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut work: Vec<ShapeId> = roots.to_vec();
+        while let Some(id) = work.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(s) = self.design.shapes.get(id.0) {
+                work.extend(s.inputs.iter().copied());
+            }
+        }
+        seen
     }
 
     /// The driver: find and evaluate `fn main` (the v2 entry point).
@@ -451,10 +481,13 @@ impl<'a> Evaluator<'a> {
         let v = self.eval_expr(value, scope)?;
         // The emitted value must be a deliverable (a solid/part). A non-deliverable
         // emit is rejected (the type checker also catches it).
-        let process = match &v {
-            Value::Part { process, .. } => process.clone().or_else(|| self.default_process.clone()),
-            Value::Shape(_) => self.default_process.clone(),
-            Value::StandardPart(_) => Some("purchased".to_string()),
+        let (process, part) = match &v {
+            Value::Part { process, part, .. } => (
+                process.clone().or_else(|| self.default_process.clone()),
+                *part,
+            ),
+            Value::Shape(_) => (self.default_process.clone(), None),
+            Value::StandardPart(_) => (Some("purchased".to_string()), None),
             other => {
                 self.fatal(
                     format!(
@@ -471,6 +504,7 @@ impl<'a> Evaluator<'a> {
             self.emits.push(EmittedDeliverable {
                 name,
                 process,
+                part,
                 span,
             });
         }
@@ -536,10 +570,25 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         };
         let new_value = match current {
-            Value::Shape(shape) | Value::Part { shape, .. } => Value::Part {
+            Value::Shape(shape) => Value::Part {
                 shape,
                 process: Some(process),
+                part: None,
             },
+            Value::Part { shape, part, .. } => {
+                // A composite assembly keeps its identity; mirror the override onto
+                // the IR record so `Design::parts` carries the per-part process too.
+                if let Some(pid) = part {
+                    self.design.parts[pid.0].process = Some(Process::Fabricated {
+                        target: process.clone(),
+                    });
+                }
+                Value::Part {
+                    shape,
+                    process: Some(process),
+                    part,
+                }
+            }
             other => {
                 self.fatal(
                     format!(
@@ -752,6 +801,15 @@ impl<'a> Evaluator<'a> {
                 }
             };
         }
+        // A COMPOSITE assembly (built by `assembly(...)`) EXPOSES its members'
+        // still-open (not-yet-connected) interfaces by name, so an OUTER assembly can
+        // mate to a sub-assembly returned by another function — `bolt(sub.deck, ...)`.
+        // (A leaf `Part` — a solid-with-process, `part: None` — falls through to the
+        // plain shape handling below.)
+        if let Value::Part { part: Some(pid), .. } = &base_v {
+            let pid = *pid;
+            return self.eval_part_interface(pid, field, span);
+        }
         let shape = match base_v {
             Value::Shape(id) => id,
             Value::Part { shape, .. } => shape,
@@ -776,6 +834,97 @@ impl<'a> Evaluator<'a> {
             return Ok(Value::Interface(idx));
         }
         Ok(Value::Face(face))
+    }
+
+    /// Resolve `name` to a COMPOSITE assembly's EXPOSED interface: a member interface
+    /// with that face name that is NOT consumed by an internal connector (so it is a
+    /// still-open mounting point an OUTER assembly can mate to). This is what makes a
+    /// sub-assembly returned from one function usable as a member of another. Errors
+    /// if no member exposes it (E0316) or more than one does (E0317, ambiguous).
+    fn eval_part_interface(&mut self, pid: PartId, name: &str, span: Span) -> EvalOut<Value> {
+        let mut leaves = Vec::new();
+        self.part_leaf_shapes(pid, &mut leaves);
+        let subtree = self.shape_subtrees(&leaves);
+        let mut consumed = std::collections::BTreeSet::new();
+        self.part_consumed_interfaces(pid, &mut consumed);
+        let matches: Vec<usize> = self
+            .design
+            .interfaces
+            .iter()
+            .enumerate()
+            .filter(|(i, iface)| {
+                iface.face.name == name
+                    && subtree.contains(&iface.face.shape)
+                    && !consumed.contains(i)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        match matches.as_slice() {
+            [one] => Ok(Value::Interface(*one)),
+            [] => {
+                self.fatal(
+                    format!(
+                        "this assembly exposes no open interface `{}`: none of its members \
+                         provide one with that name that isn't already connected internally",
+                        name
+                    ),
+                    span,
+                    "E0316",
+                );
+                Err(Abort)
+            }
+            many => {
+                self.fatal(
+                    format!(
+                        "ambiguous interface `{}`: {} open interfaces with that name are exposed \
+                         across the assembly's members; expose a distinctly-named mounting \
+                         interface on a single member",
+                        name,
+                        many.len()
+                    ),
+                    span,
+                    "E0317",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Collect the leaf (made-solid) member shapes of a part, descending nested
+    /// sub-assemblies. A purchased standard part has no made shape and is skipped.
+    fn part_leaf_shapes(&self, pid: PartId, out: &mut Vec<ShapeId>) {
+        match self.design.parts.get(pid.0).map(|p| &p.kind) {
+            Some(PartKind::Solid(s)) => out.push(*s),
+            Some(PartKind::Assembly { children, .. }) => {
+                let children = children.clone();
+                for c in children {
+                    self.part_leaf_shapes(c, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Collect the interface indices CONSUMED by a part's connectors (and its nested
+    /// children's), so an EXPOSED interface is one NOT used by an internal joint.
+    fn part_consumed_interfaces(&self, pid: PartId, out: &mut std::collections::BTreeSet<usize>) {
+        if let Some(PartKind::Assembly {
+            children,
+            connectors,
+        }) = self.design.parts.get(pid.0).map(|p| &p.kind)
+        {
+            let children = children.clone();
+            let connectors = connectors.clone();
+            for ci in connectors {
+                if let Some(c) = self.design.connectors.get(ci) {
+                    out.insert(c.a);
+                    out.insert(c.b);
+                }
+            }
+            for c in children {
+                self.part_consumed_interfaces(c, out);
+            }
+        }
     }
 
     fn eval_standard_part_field(
@@ -1028,6 +1177,27 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::bore_hole(&mut self.design, blank, bore, axis, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // A real involute gear blank (teeth, not a plain disk). `spur_gear` has
+            // a zero helix angle; `helical_gear` takes one. The backend extrudes the
+            // tooth profile derived from (module, teeth, pressure angle).
+            "spur_gear" => {
+                let module = self.arg_number(name, argv, 0, span)?;
+                let teeth = self.arg_number(name, argv, 1, span)?;
+                let pa = self.arg_number(name, argv, 2, span)?;
+                let width = self.arg_number(name, argv, 3, span)?;
+                let helix = Quantity::new(0.0, crate::units::Dimension::Angle);
+                let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "helical_gear" => {
+                let module = self.arg_number(name, argv, 0, span)?;
+                let teeth = self.arg_number(name, argv, 1, span)?;
+                let pa = self.arg_number(name, argv, 2, span)?;
+                let width = self.arg_number(name, argv, 3, span)?;
+                let helix = self.arg_number(name, argv, 4, span)?;
+                let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                Ok(Some(Value::Shape(id)))
+            }
             "union" => {
                 let mut ids = Vec::with_capacity(argv.len());
                 for i in 0..argv.len() {
@@ -1035,6 +1205,115 @@ impl<'a> Evaluator<'a> {
                 }
                 let id = geom_stub::union(&mut self.design, &ids, span);
                 Ok(Some(Value::Shape(id)))
+            }
+            // `assembly(a, b, ...)` composes its members into a real PART: a
+            // hierarchy of sub-parts joined by the connectors declared in this
+            // scope, with positions DERIVED from the connector graph (never an
+            // absolute coordinate). This is what an assembled product is — distinct
+            // from `union`, which fuses anonymous geometry into one Solid. The
+            // members are recorded as sub-parts in `Design::parts`, and the result
+            // is a `Part` (not a Solid). Its placed compound geometry lowers exactly
+            // like `union` (members positioned by the solver on export), so the
+            // geometry/assembly/collision machinery is unchanged.
+            "assembly" => {
+                if argv.is_empty() {
+                    self.fatal(
+                        "assembly(...) needs at least one part to compose",
+                        span,
+                        "E0313",
+                    );
+                    return Err(Abort);
+                }
+                let mut ids = Vec::with_capacity(argv.len());
+                let mut children = Vec::with_capacity(argv.len());
+                for (i, (v, vspan)) in argv.iter().enumerate() {
+                    let (sid, child) = match v {
+                        // A composite-Part member: a NESTED assembly. Its union shape
+                        // becomes an input of this assembly's union (the solver's
+                        // `top_level_members` recursively flattens nested unions to leaf
+                        // members, so the inner connectors place correctly), and its
+                        // PartId becomes a child here — the true recursive Part hierarchy.
+                        Value::Part {
+                            part: Some(pid),
+                            shape,
+                            ..
+                        } => (*shape, *pid),
+                        // A solid-with-process leaf: record it as a leaf made part,
+                        // carrying any per-part process override it acquired.
+                        Value::Part {
+                            shape,
+                            process,
+                            part: None,
+                        } => {
+                            let p = process
+                                .as_ref()
+                                .map(|t| Process::Fabricated { target: t.clone() });
+                            (*shape, self.design.add_part(PartKind::Solid(*shape), p, *vspan))
+                        }
+                        // A bare solid: record it as a leaf made part.
+                        Value::Shape(s) => {
+                            (*s, self.design.add_part(PartKind::Solid(*s), None, *vspan))
+                        }
+                        // A purchased part joins through a connector, not as a member.
+                        Value::StandardPart(_) => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `assembly` is a standard (purchased) part; a \
+                                     standard part joins an assembly through a connector (e.g. \
+                                     `bolt(a, b, screw)`), not as a direct member",
+                                    i + 1
+                                ),
+                                *vspan,
+                                "E0314",
+                            );
+                            return Err(Abort);
+                        }
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `assembly` must be a solid or part, found {}",
+                                    i + 1,
+                                    other.kind_name()
+                                ),
+                                *vspan,
+                                "E0329",
+                            );
+                            return Err(Abort);
+                        }
+                    };
+                    ids.push(sid);
+                    children.push(child);
+                }
+                // The placed compound geometry (same lowering as `union`: members
+                // positioned by the connector solver on export, emitted as a
+                // compound — never a boolean fuse).
+                let shape = geom_stub::union(&mut self.design, &ids, span);
+                // Attribute the connectors joining THIS assembly's members by
+                // MEMBERSHIP, not creation order: a connector belongs here iff BOTH
+                // of its interface endpoints sit on a shape inside some member's
+                // construction-history subtree. Order-independent — it never steals
+                // another assembly's connectors nor sweeps in an unrelated one.
+                let member_shapes = self.shape_subtrees(&ids);
+                let connectors: Vec<usize> = self
+                    .design
+                    .connectors
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| {
+                        let sa = self.design.interfaces.get(c.a).map(|i| i.face.shape);
+                        let sb = self.design.interfaces.get(c.b).map(|i| i.face.shape);
+                        matches!((sa, sb), (Some(a), Some(b)) if member_shapes.contains(&a) && member_shapes.contains(&b))
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                let part =
+                    self.design
+                        .add_part(PartKind::Assembly { children, connectors }, None, span);
+                Ok(Some(Value::Part {
+                    shape,
+                    process: None,
+                    part: Some(part),
+                }))
             }
             "mesh" => {
                 let part = self.arg_shape(name, argv, 0, span)?;
@@ -1548,6 +1827,26 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        // A physical face carries AT MOST ONE interface. Member-interface exposure
+        // (eval_part_interface) and connector consumption (part_consumed_interfaces)
+        // are tracked by interface INDEX; a duplicate `provide` of the same face
+        // would create two indices with an identical `FaceRef`, so an internal
+        // connector consuming one index would leave its twin still EXPOSED (breaking
+        // the only-open-interfaces invariant) and miscount ambiguity (a spurious
+        // E0317). Reject the duplicate at the source so the index ⇔ face mapping
+        // stays one-to-one everywhere downstream.
+        if self.design.interfaces.iter().any(|i| i.face == face) {
+            self.fatal(
+                format!(
+                    "face `{}` already has an interface; a physical face carries at most one \
+                     interface — provide it once",
+                    face.name
+                ),
+                span,
+                "E0332",
+            );
+            return Err(Abort);
+        }
         self.design.interfaces.push(Interface {
             face,
             signature,
@@ -1558,9 +1857,13 @@ impl<'a> Evaluator<'a> {
 
     fn eval_connect(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("connect", args)?;
-        if exprs.len() != 2 {
+        if exprs.len() != 2 && exprs.len() != 3 {
             self.fatal(
-                format!("`connect` takes 2 arguments, found {}", exprs.len()),
+                format!(
+                    "`connect` takes 2 or 3 arguments (the optional 3rd is an explicit \
+                     gear-mesh center distance), found {}",
+                    exprs.len()
+                ),
                 span,
                 "E0325",
             );
@@ -1568,6 +1871,62 @@ impl<'a> Evaluator<'a> {
         }
         let lhs = self.resolve_connect_operand(exprs[0], scope)?;
         let rhs = self.resolve_connect_operand(exprs[1], scope)?;
+        // Optional explicit center-distance override (a Length): place a gear mesh at
+        // a chosen distance instead of the nominal m·(z1+z2)/2 — used to demonstrate
+        // clearance / interference / collision with REAL toothed gears.
+        let cd_override = if exprs.len() == 3 {
+            match self.eval_expr(exprs[2], scope)? {
+                // Must be a LENGTH. The base magnitude is consumed verbatim as the
+                // millimetre center distance, so an Angle (stored in radians) or a
+                // bare Count would silently mis-place the gear — reject any other
+                // dimension here, making E0326 reachable for a wrong-dimension value.
+                Value::Number(q) if q.dim == crate::units::Dimension::Length => {
+                    // A center distance is a strictly positive, finite separation; a
+                    // non-positive value would place the gear coincident with (0) or
+                    // behind (<0) its mate — never a valid mesh, and a negative value
+                    // otherwise passes clearance against the |distance| magnitude. The
+                    // `is_finite` guard also rejects a NaN/Inf that somehow reached here.
+                    if q.value <= 0.0 || !q.value.is_finite() {
+                        self.fatal(
+                            format!(
+                                "the gear-mesh center distance must be positive, found {}mm",
+                                q.value
+                            ),
+                            exprs[2].span(),
+                            "E0331",
+                        );
+                        return Err(Abort);
+                    }
+                    Some(q.value)
+                }
+                Value::Number(q) => {
+                    self.fatal(
+                        format!(
+                            "the 3rd argument of `connect` (center distance) must be a length, \
+                             found a {}",
+                            q.dim.type_name()
+                        ),
+                        exprs[2].span(),
+                        "E0326",
+                    );
+                    return Err(Abort);
+                }
+                other => {
+                    self.fatal(
+                        format!(
+                            "the 3rd argument of `connect` (center distance) must be a length, \
+                             found {}",
+                            other.kind_name()
+                        ),
+                        exprs[2].span(),
+                        "E0326",
+                    );
+                    return Err(Abort);
+                }
+            }
+        } else {
+            None
+        };
         self.design.connections.push(Connection { lhs, rhs, span });
         if let (Some(a_if), Some(b_if)) = (
             self.design.interfaces.get(lhs),
@@ -1575,7 +1934,7 @@ impl<'a> Evaluator<'a> {
         ) {
             let kind = Connector::classify(&a_if.signature, &b_if.signature);
             self.design
-                .add_connector(Connector::new(kind, lhs, rhs, span));
+                .add_connector(Connector::new(kind, lhs, rhs, span).with_cd_override(cd_override));
         }
         Ok(Value::Unit)
     }
@@ -1883,7 +2242,10 @@ fn is_builtin(name: &str) -> bool {
         "datum_z"
             | "cylinder"
             | "bore_hole"
+            | "spur_gear"
+            | "helical_gear"
             | "union"
+            | "assembly"
             | "mesh"
             | "center_distance"
             | "clearance"
@@ -2428,6 +2790,432 @@ mod tests {
         assert_eq!(r.default_process.as_deref(), Some("fdm"));
         // The emitted deliverable's effective process is the override, not default.
         assert_eq!(r.emits[0].process.as_deref(), Some("cnc_mill"));
+    }
+
+    #[test]
+    fn assembly_builds_a_composite_part_in_design_parts() {
+        // `assembly(a, b)` returns a real composite Part and populates Design::parts
+        // (previously always empty — the ir::Part model was dead code).
+        let src = r#"
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(20.0mm, 6.0mm, axis);
+            }
+            fn stack() -> Part {
+                let a = plate();
+                let b = plate();
+                return assembly(a, b);
+            }
+            fn main() {
+                process cnc_mill;
+                emit stack();
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "assembly compiles: {:?}", r.diagnostics);
+        // Two leaf parts + one assembly = three recorded parts.
+        assert_eq!(r.design.parts.len(), 3, "two leaf parts + one assembly");
+        let pid = r.emits[0]
+            .part
+            .expect("the emitted deliverable is a composite part");
+        let root = &r.design.parts[pid.0];
+        assert!(!root.is_leaf(), "the root is an assembly");
+        assert_eq!(root.children().len(), 2, "two sub-parts");
+        for c in root.children() {
+            assert!(
+                r.design.parts[c.0].is_leaf(),
+                "each member is a leaf made part"
+            );
+        }
+    }
+
+    #[test]
+    fn assembly_records_the_connectors_joining_its_members() {
+        // The bolts that join the members are recorded ON the assembly part, not just
+        // in the global connector list — connectors become first-class composition.
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn stack() -> Part {
+                let a = plate();
+                let b = plate();
+                let s1 = cap_screw(M8, 40);
+                let s2 = cap_screw(M8, 40);
+                bolt(a.inner, b.inner, s1);
+                bolt(a.left,  b.left,  s2);
+                return assembly(a, b);
+            }
+            fn main() { process cnc_mill; emit stack(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "assembly with bolts compiles: {:?}", r.diagnostics);
+        let pid = r.emits[0].part.expect("composite");
+        let root = &r.design.parts[pid.0];
+        assert_eq!(
+            root.connectors().len(),
+            2,
+            "both bolt connectors are recorded on the assembly"
+        );
+        for &ci in root.connectors() {
+            assert!(ci < r.design.connectors.len(), "connector index is in range");
+        }
+    }
+
+    #[test]
+    fn union_stays_a_solid_not_a_composite_part() {
+        // `union` is for single-solid fusion, NOT for assembling parts: it must not
+        // create a composite Part (no Design::parts, deliverable has no part id).
+        let src = r#"
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn fused() -> Solid { let a = plate(); let b = plate(); return union(a, b); }
+            fn main() { process fdm; emit fused(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "union compiles: {:?}", r.diagnostics);
+        assert!(r.design.parts.is_empty(), "union must not populate Design::parts");
+        assert!(
+            r.emits[0].part.is_none(),
+            "a union deliverable is a Solid, not a composite part"
+        );
+    }
+
+    #[test]
+    fn a_standard_part_cannot_be_a_direct_assembly_member() {
+        // A purchased part joins via a connector (bolt/...), never as an assembly
+        // member directly — it has no made geometry to place in the compound.
+        let src = r#"
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn bad() -> Part { let a = plate(); let s = cap_screw(M8, 20); return assembly(a, s); }
+            fn main() { process fdm; emit bad(); }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors(), "a standard part as a direct member must be rejected");
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0314")),
+            "expected E0314, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn nested_assembly_builds_a_recursive_hierarchy() {
+        // A composite-Part member is a NESTED assembly: `Design::parts` records the
+        // recursive hierarchy (the outer assembly has the inner assembly as a child),
+        // and the solver's `top_level_members` flattens the nested unions to leaves so
+        // the inner connectors place correctly (M-D — lifts the former E0315).
+        let src = r#"
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn inner() -> Part { let a = plate(); let b = plate(); return assembly(a, b); }
+            fn outer() -> Part { let i = inner(); let c = plate(); return assembly(i, c); }
+            fn main() { process fdm; emit outer(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "a nested assembly now compiles: {:?}", r.diagnostics);
+        let pid = r.emits[0].part.expect("the deliverable is a composite part");
+        let outer = &r.design.parts[pid.0];
+        assert!(!outer.is_leaf(), "the outer deliverable is an assembly");
+        assert_eq!(outer.children().len(), 2, "outer = the inner assembly + plate c");
+        // At least one child is ITSELF an assembly — recursive nesting is recorded.
+        let has_nested_child = outer
+            .children()
+            .iter()
+            .any(|c| !r.design.parts[c.0].is_leaf());
+        assert!(
+            has_nested_child,
+            "one child of the outer assembly is itself an assembly (nested)"
+        );
+    }
+
+    #[test]
+    fn a_sub_assembly_exposes_its_open_member_interfaces() {
+        // An inner assembly's UNCONSUMED member interface is reachable by name on the
+        // returned Part, so an OUTER assembly can mate to a sub-assembly built by
+        // another function (cross-function composition).
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn bracket() -> Part {
+                let a = plate();
+                let b = plate();
+                bolt(a.inner, b.inner, cap_screw(M8, 40));
+                provide(b.deck, Bore { d: 8.0mm, fit: H12 });
+                return assembly(a, b);
+            }
+            fn product() -> Part {
+                let br = bracket();
+                let lid = plate();
+                bolt(br.deck, lid.inner, cap_screw(M8, 40));
+                return assembly(br, lid);
+            }
+            fn main() { process cnc_mill; emit product(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            !r.has_errors(),
+            "cross-function sub-assembly compiles: {:?}",
+            r.diagnostics
+        );
+        let pid = r.emits[0].part.expect("composite product");
+        let product = &r.design.parts[pid.0];
+        assert_eq!(product.children().len(), 2, "product = bracket + lid");
+        assert!(
+            product
+                .children()
+                .iter()
+                .any(|c| !r.design.parts[c.0].is_leaf()),
+            "one child (the bracket) is itself an assembly"
+        );
+    }
+
+    #[test]
+    fn exposing_an_ambiguous_member_interface_is_rejected() {
+        // Both bracket members expose `.deck` -> ambiguous on the assembly (E0317).
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = cylinder(40.0mm, 6.0mm, axis);
+                provide(body.deck, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn bracket() -> Part { let a = plate(); let b = plate(); return assembly(a, b); }
+            fn product() -> Part {
+                let br = bracket();
+                let lid = plate();
+                bolt(br.deck, lid.deck, cap_screw(M8, 40));
+                return assembly(br, lid);
+            }
+            fn main() { process fdm; emit product(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0317")),
+            "expected E0317 (ambiguous), got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn exposing_a_consumed_member_interface_is_rejected() {
+        // `.inner` is consumed by the bracket's internal bolt, so it is NOT an open
+        // mounting point — reaching it on the assembly is an error (E0316).
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn bracket() -> Part {
+                let a = plate();
+                let b = plate();
+                bolt(a.inner, b.inner, cap_screw(M8, 40));
+                return assembly(a, b);
+            }
+            fn product() -> Part {
+                let br = bracket();
+                let lid = plate();
+                bolt(br.inner, lid.inner, cap_screw(M8, 40));
+                return assembly(br, lid);
+            }
+            fn main() { process fdm; emit product(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0316")),
+            "expected E0316 (no open interface), got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn providing_the_same_face_twice_is_rejected() {
+        // A physical face carries AT MOST ONE interface. A duplicate `provide` of the
+        // identical face used to create two interface entries with the same FaceRef —
+        // and because member-interface exposure / connector consumption are tracked by
+        // interface INDEX, that (a) miscounted ambiguity into a spurious E0317 and
+        // (b) let an internally-consumed interface stay EXPOSED (one index consumed,
+        // its twin still open). Reject the duplicate at the source (E0332) so the
+        // index <-> face map is one-to-one everywhere downstream.
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });   // SAME face again
+                return body;
+            }
+            fn main() { process fdm; emit plate(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            "a duplicate provide of one face must be rejected (E0332), got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_duplicate_provide_cannot_smuggle_a_consumed_interface_back_open() {
+        // The high-severity cross-function hole: providing `inner` TWICE, then
+        // consuming it with an internal bolt, used to leave the duplicate index
+        // EXPOSED — the only-open-interfaces invariant silently broken, an
+        // internally-bolted face externally mateable with NO diagnostic. With E0332
+        // the second provide is rejected up front, so the hole cannot arise.
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn top() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn bracket() -> Part {
+                let a = top();
+                let b = top();
+                bolt(a.inner, b.inner, cap_screw(M8, 40));
+                return assembly(a, b);
+            }
+            fn product() -> Part {
+                let br  = bracket();
+                let lid = top();
+                bolt(br.inner, lid.inner, cap_screw(M8, 40));
+                return assembly(br, lid);
+            }
+            fn main() { process fdm; emit product(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            "the duplicate provide is rejected at the source (E0332), closing the \
+             silent-exposure hole; got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_center_distance_override_must_be_a_positive_length() {
+        // connect's optional 3rd arg is consumed VERBATIM as a millimetre center
+        // distance. A non-LENGTH (an Angle's radian magnitude, a bare Count) would
+        // silently mis-place the gear -> E0326; a non-POSITIVE length places the gear
+        // on/behind its mate yet still passes clearance against |distance| -> E0331.
+        // (The full pipeline's typeck rejects a wrong dimension even earlier; this
+        // exercises the eval-layer guards directly, since `eval` skips typeck.)
+        let base = |third: &str| -> String {
+            format!(
+                r#"
+                struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+                fn gear(teeth: Count) -> Solid {{
+                    let axis: Axis = datum_z();
+                    let b = cylinder(2.0mm * teeth, 6.0mm, axis);
+                    provide(b.axis, GearMesh {{ module: 2.0mm, pa: 20deg, teeth: teeth }});
+                    return b;
+                }}
+                fn pair() -> Part {{
+                    let g1 = gear(17);
+                    let g2 = gear(31);
+                    connect(mesh(g1), mesh(g2), {third});
+                    return assembly(g1, g2);
+                }}
+                fn main() {{ process fdm; emit pair(); }}
+            "#
+            )
+        };
+        let codes = |r: &EvalResult| -> Vec<Option<String>> {
+            r.diagnostics.iter().map(|d| d.code.clone()).collect()
+        };
+
+        // An ANGLE (wrong dimension) -> E0326.
+        let r = eval(&base("30deg"));
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0326")),
+            "an Angle center distance must be rejected (E0326), got: {:?}",
+            codes(&r)
+        );
+
+        // A NEGATIVE length -> E0331 (positivity).
+        let r = eval(&base("-56.0mm"));
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0331")),
+            "a negative center distance must be rejected (E0331), got: {:?}",
+            codes(&r)
+        );
+
+        // A POSITIVE length is the legitimate override path — accepted cleanly.
+        let r = eval(&base("56.0mm"));
+        assert!(
+            !r.diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_deref(), Some("E0326") | Some("E0331"))),
+            "a positive length override is accepted, got: {:?}",
+            codes(&r)
+        );
+    }
+
+    #[test]
+    fn connector_attribution_is_by_membership_not_creation_order() {
+        // An assembly records ONLY the connectors joining its OWN members — not
+        // connectors created earlier by an unrelated deliverable (the bug the
+        // high-water-mark had: it swept in by creation order).
+        let src = r#"
+            struct Bore     { d: Length, fit: FitClass }
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn gpart() -> Solid {
+                let axis: Axis = datum_z();
+                let b = cylinder(34.0mm, 6.0mm, axis);
+                provide(b.axis, GearMesh { module: 2.0mm, pa: 20deg, teeth: 17 });
+                return b;
+            }
+            fn orphan() -> Solid {
+                let g1 = gpart();
+                let g2 = gpart();
+                connect(mesh(g1), mesh(g2));   // an UNRELATED connector, created first
+                return union(g1, g2);
+            }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn stack() -> Part {
+                let a = plate();
+                let b = plate();
+                let s = cap_screw(M8, 40);
+                bolt(a.inner, b.inner, s);     // the only connector joining a & b
+                return assembly(a, b);
+            }
+            fn main() {
+                process cnc_mill;
+                emit orphan();   // orphan connector created FIRST
+                emit stack();    // assembly built SECOND — must NOT claim the orphan
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "compiles: {:?}", r.diagnostics);
+        // Both connectors exist globally (the orphan gear-mesh + the bolt).
+        assert_eq!(r.design.connectors.len(), 2, "two connectors total");
+        // The stack assembly claims ONLY its own bolt, not the earlier orphan.
+        let pid = r.emits[1].part.expect("stack is a composite part");
+        assert_eq!(
+            r.design.parts[pid.0].connectors().len(),
+            1,
+            "membership attribution claims only the connector joining this assembly's members"
+        );
     }
 
     #[test]
