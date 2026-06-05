@@ -41,6 +41,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   not only its directory — sibling files resolve (was `E0100 unknown function`).
 
 ### Fixed
+- **Diagnostic carets now land on the right source.** Spans are byte offsets but ariadne
+  indexes by character, so any multibyte char (e.g. an `—` em-dash in a comment) before a
+  span shifted the underline one column per extra UTF-8 byte and made it bleed past its end.
+  `Diagnostic::render` now converts byte → char offsets. Carets/labels are exact.
 - Documentation honesty pass: README/LANGUAGE/CHANGELOG and every example comment now match
   the implemented language and run with their stated exit codes. Removed references to
   non-existent builtins (`box`, `assemble`), a never-implemented `#[test]` feature, and an
