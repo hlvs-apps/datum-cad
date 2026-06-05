@@ -658,6 +658,82 @@ pub fn gear_train_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Dia
     diags
 }
 
+/// WARN about a SOLVED gear-mesh layout that drifted OFF the mesh axis (one warning
+/// per off-axis gear member, deterministic in member order).
+///
+/// The closed-form gear-mesh placement in [`relative_transform`] folds the meshing
+/// tooth PHASE into the placement frame (a Z-rotation). An *even*-tooth driven gear
+/// takes a half-tooth (±π/z) phase; when that gear is ALSO a driver further down the
+/// chain, its rotated frame rotates the next gear's `+X` center offset and pushes it
+/// off the axis (`dy ≠ 0`). The meshes stay interference-free (each pair keeps its
+/// center distance), but the exported pose is a BENT train, not the intended straight
+/// one. `build` and `verify` measure / emit that geometry, so without this warning
+/// they would ship the tilt SILENTLY — only `datum assembly`'s insertion check
+/// currently notices (it degrades to Indeterminate).
+///
+/// A single meshing PAIR's driven gear spins in place at `[cd,0,0]` (`dy = 0`), so it
+/// is never flagged — the warning fires only on the genuine downstream tilt. The real
+/// fix is to decouple the tooth phase from the layout transform (apply the phase as a
+/// per-gear spin at lowering, keep the placement a pure `+X` translation); until then
+/// this makes the limitation visible in EVERY command, not only `assembly`.
+/// Kernel-free and deterministic.
+pub fn layout_warnings(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+) -> Vec<Diagnostic> {
+    // A member carrying a gear-mesh joint is laid out ALONG the mesh axis (the solver
+    // extends a chain by `+X`, so `dy = dz = 0`). Any lateral offset beyond float
+    // noise is the downstream tilt of an even-tooth driven gear.
+    const OFF_AXIS_TOL: f64 = 1e-6;
+    let n = graph.parts.len();
+    let mut is_mesh_member = vec![false; n];
+    for e in &graph.edges {
+        let is_mesh = design
+            .connectors
+            .get(e.connector)
+            .map(|c| c.kind == ConnectorKind::GearMesh)
+            .unwrap_or(false);
+        if is_mesh {
+            if e.a < n {
+                is_mesh_member[e.a] = true;
+            }
+            if e.b < n {
+                is_mesh_member[e.b] = true;
+            }
+        }
+    }
+    let mut diags = Vec::new();
+    for (member, &is_mesh) in is_mesh_member.iter().enumerate() {
+        if !is_mesh {
+            continue;
+        }
+        let Some(tf) = solved.placement(member) else {
+            continue;
+        };
+        let [_dx, dy, dz] = tf.trans;
+        if dy.abs() > OFF_AXIS_TOL || dz.abs() > OFF_AXIS_TOL {
+            let shape = graph.parts[member].shape;
+            let span = design
+                .shapes
+                .get(shape.0)
+                .map(|s| s.span)
+                .unwrap_or(Span::new(0, 0));
+            diags.push(
+                Diagnostic::warning(format!(
+                    "gear part #{member} is placed {dy:.3}mm off the mesh axis: an even-tooth \
+                     driven gear earlier in the chain takes a half-tooth phase that tilts the \
+                     closed-form layout downstream. The meshes are still interference-free, but \
+                     the exported pose is a bent train, not a straight one — use odd-tooth driven \
+                     gears, or await per-branch bearing angles."
+                ), span)
+                .with_code("W0420"),
+            );
+        }
+    }
+    diags
+}
+
 /// Small extension to clamp a non-finite transform back to identity. A non-finite
 /// IR dimension should be impossible (the units layer keeps values finite), but a
 /// non-finite transform must NEVER propagate — it would FAULT OCCT in the collision
@@ -1329,6 +1405,92 @@ mod tests {
         assert!(
             diags.iter().any(|x| x.code.as_deref() == Some("E0420")),
             "a gear HUB (one gear meshing 3+) must be rejected with E0420"
+        );
+    }
+
+    #[test]
+    fn an_even_driven_gear_chain_warns_about_an_off_axis_layout() {
+        // The closed-form gear-mesh placement folds the meshing tooth PHASE into the
+        // placement frame. An ODD driven gear has ~zero phase, so a chain stays on the
+        // +X axis and `layout_warnings` is silent. An EVEN driven gear that is ALSO a
+        // driver (mid-chain) takes a half-tooth phase whose rotated frame pushes the
+        // NEXT gear off-axis (dy != 0) — surfaced as W0420 so `build`/`verify` never
+        // ship that tilt SILENTLY. (The real fix is to decouple the phase from the
+        // layout transform; until then, warn. Kernel-free — the phase is read from the
+        // teeth count, not the geometry.)
+        let train = |z1: u32, z2: u32, z3: u32| -> String {
+            format!(
+                r#"
+                struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+                fn main() {{ emit train(); }}
+                fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {{
+                    let axis: Axis = datum_z();
+                    let blank = cylinder(module * teeth, 6.0mm, axis);
+                    provide(blank.left,  GearMesh {{ module: module, pa: pa, teeth: teeth }});
+                    provide(blank.right, GearMesh {{ module: module, pa: pa, teeth: teeth }});
+                    return blank;
+                }}
+                fn train(module: Length = 2.0mm, pa: Angle = 20deg) -> Part {{
+                    let g1 = gear(module, {z1}, pa);
+                    let g2 = gear(module, {z2}, pa);
+                    let g3 = gear(module, {z3}, pa);
+                    connect(g1.left,  g2.left);
+                    connect(g2.right, g3.left);
+                    return assembly(g1, g2, g3);
+                }}
+            "#
+            )
+        };
+
+        // ODD driven gears (g2=31, g3=17): ~zero phase, chain stays on-axis -> silent.
+        let d = design_of(&train(17, 31, 17));
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        assert!(
+            layout_warnings(&d, &g, &s).is_empty(),
+            "an odd-driven chain stays on the mesh axis — no tilt warning"
+        );
+
+        // EVEN driven gears (g2=18, g3=24): g2's half-tooth phase tilts g3 off-axis.
+        let d = design_of(&train(24, 18, 24));
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let warns = layout_warnings(&d, &g, &s);
+        assert!(
+            warns.iter().any(|w| w.code.as_deref() == Some("W0420")),
+            "an even-driven chain tilts the layout off-axis -> W0420, got: {:?}",
+            warns.iter().map(|w| &w.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_single_even_gear_pair_meshes_on_axis_without_a_tilt_warning() {
+        // A single meshing PAIR's driven gear spins IN PLACE at [cd, 0, 0] (dy = 0)
+        // even with an even tooth count — there is no downstream member to push
+        // off-axis — so `layout_warnings` must NOT flag it (the tilt is a chain-only
+        // artifact, not a property of an even gear per se).
+        let src = r#"
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit pair(); }
+            fn gear(teeth: Count) -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(2.0mm * teeth, 6.0mm, axis);
+                provide(blank.axis, GearMesh { module: 2.0mm, pa: 20deg, teeth: teeth });
+                return blank;
+            }
+            fn pair() -> Part {
+                let g1 = gear(20);
+                let g2 = gear(20);
+                connect(mesh(g1), mesh(g2));
+                return assembly(g1, g2);
+            }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        assert!(
+            layout_warnings(&d, &g, &s).is_empty(),
+            "a single even pair meshes on-axis (driven gear spins in place) — no warning"
         );
     }
 

@@ -876,8 +876,9 @@ impl<'a> Evaluator<'a> {
             many => {
                 self.fatal(
                     format!(
-                        "ambiguous interface `{}`: {} of the assembly's members expose it; \
-                         expose a distinctly-named mounting interface on a single member",
+                        "ambiguous interface `{}`: {} open interfaces with that name are exposed \
+                         across the assembly's members; expose a distinctly-named mounting \
+                         interface on a single member",
                         name,
                         many.len()
                     ),
@@ -1826,6 +1827,26 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        // A physical face carries AT MOST ONE interface. Member-interface exposure
+        // (eval_part_interface) and connector consumption (part_consumed_interfaces)
+        // are tracked by interface INDEX; a duplicate `provide` of the same face
+        // would create two indices with an identical `FaceRef`, so an internal
+        // connector consuming one index would leave its twin still EXPOSED (breaking
+        // the only-open-interfaces invariant) and miscount ambiguity (a spurious
+        // E0317). Reject the duplicate at the source so the index ⇔ face mapping
+        // stays one-to-one everywhere downstream.
+        if self.design.interfaces.iter().any(|i| i.face == face) {
+            self.fatal(
+                format!(
+                    "face `{}` already has an interface; a physical face carries at most one \
+                     interface — provide it once",
+                    face.name
+                ),
+                span,
+                "E0332",
+            );
+            return Err(Abort);
+        }
         self.design.interfaces.push(Interface {
             face,
             signature,
@@ -1855,7 +1876,41 @@ impl<'a> Evaluator<'a> {
         // clearance / interference / collision with REAL toothed gears.
         let cd_override = if exprs.len() == 3 {
             match self.eval_expr(exprs[2], scope)? {
-                Value::Number(q) => Some(q.value),
+                // Must be a LENGTH. The base magnitude is consumed verbatim as the
+                // millimetre center distance, so an Angle (stored in radians) or a
+                // bare Count would silently mis-place the gear — reject any other
+                // dimension here, making E0326 reachable for a wrong-dimension value.
+                Value::Number(q) if q.dim == crate::units::Dimension::Length => {
+                    // A center distance is a strictly positive, finite separation; a
+                    // non-positive value would place the gear coincident with (0) or
+                    // behind (<0) its mate — never a valid mesh, and a negative value
+                    // otherwise passes clearance against the |distance| magnitude. The
+                    // `is_finite` guard also rejects a NaN/Inf that somehow reached here.
+                    if q.value <= 0.0 || !q.value.is_finite() {
+                        self.fatal(
+                            format!(
+                                "the gear-mesh center distance must be positive, found {}mm",
+                                q.value
+                            ),
+                            exprs[2].span(),
+                            "E0331",
+                        );
+                        return Err(Abort);
+                    }
+                    Some(q.value)
+                }
+                Value::Number(q) => {
+                    self.fatal(
+                        format!(
+                            "the 3rd argument of `connect` (center distance) must be a length, \
+                             found a {}",
+                            q.dim.type_name()
+                        ),
+                        exprs[2].span(),
+                        "E0326",
+                    );
+                    return Err(Abort);
+                }
                 other => {
                     self.fatal(
                         format!(
@@ -2982,6 +3037,132 @@ mod tests {
             r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0316")),
             "expected E0316 (no open interface), got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn providing_the_same_face_twice_is_rejected() {
+        // A physical face carries AT MOST ONE interface. A duplicate `provide` of the
+        // identical face used to create two interface entries with the same FaceRef —
+        // and because member-interface exposure / connector consumption are tracked by
+        // interface INDEX, that (a) miscounted ambiguity into a spurious E0317 and
+        // (b) let an internally-consumed interface stay EXPOSED (one index consumed,
+        // its twin still open). Reject the duplicate at the source (E0332) so the
+        // index <-> face map is one-to-one everywhere downstream.
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });   // SAME face again
+                return body;
+            }
+            fn main() { process fdm; emit plate(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            "a duplicate provide of one face must be rejected (E0332), got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_duplicate_provide_cannot_smuggle_a_consumed_interface_back_open() {
+        // The high-severity cross-function hole: providing `inner` TWICE, then
+        // consuming it with an internal bolt, used to leave the duplicate index
+        // EXPOSED — the only-open-interfaces invariant silently broken, an
+        // internally-bolted face externally mateable with NO diagnostic. With E0332
+        // the second provide is rejected up front, so the hole cannot arise.
+        let src = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn top() -> Solid {
+                let axis: Axis = datum_z();
+                let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn bracket() -> Part {
+                let a = top();
+                let b = top();
+                bolt(a.inner, b.inner, cap_screw(M8, 40));
+                return assembly(a, b);
+            }
+            fn product() -> Part {
+                let br  = bracket();
+                let lid = top();
+                bolt(br.inner, lid.inner, cap_screw(M8, 40));
+                return assembly(br, lid);
+            }
+            fn main() { process fdm; emit product(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            "the duplicate provide is rejected at the source (E0332), closing the \
+             silent-exposure hole; got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_center_distance_override_must_be_a_positive_length() {
+        // connect's optional 3rd arg is consumed VERBATIM as a millimetre center
+        // distance. A non-LENGTH (an Angle's radian magnitude, a bare Count) would
+        // silently mis-place the gear -> E0326; a non-POSITIVE length places the gear
+        // on/behind its mate yet still passes clearance against |distance| -> E0331.
+        // (The full pipeline's typeck rejects a wrong dimension even earlier; this
+        // exercises the eval-layer guards directly, since `eval` skips typeck.)
+        let base = |third: &str| -> String {
+            format!(
+                r#"
+                struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+                fn gear(teeth: Count) -> Solid {{
+                    let axis: Axis = datum_z();
+                    let b = cylinder(2.0mm * teeth, 6.0mm, axis);
+                    provide(b.axis, GearMesh {{ module: 2.0mm, pa: 20deg, teeth: teeth }});
+                    return b;
+                }}
+                fn pair() -> Part {{
+                    let g1 = gear(17);
+                    let g2 = gear(31);
+                    connect(mesh(g1), mesh(g2), {third});
+                    return assembly(g1, g2);
+                }}
+                fn main() {{ process fdm; emit pair(); }}
+            "#
+            )
+        };
+        let codes = |r: &EvalResult| -> Vec<Option<String>> {
+            r.diagnostics.iter().map(|d| d.code.clone()).collect()
+        };
+
+        // An ANGLE (wrong dimension) -> E0326.
+        let r = eval(&base("30deg"));
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0326")),
+            "an Angle center distance must be rejected (E0326), got: {:?}",
+            codes(&r)
+        );
+
+        // A NEGATIVE length -> E0331 (positivity).
+        let r = eval(&base("-56.0mm"));
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0331")),
+            "a negative center distance must be rejected (E0331), got: {:?}",
+            codes(&r)
+        );
+
+        // A POSITIVE length is the legitimate override path — accepted cleanly.
+        let r = eval(&base("56.0mm"));
+        assert!(
+            !r.diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_deref(), Some("E0326") | Some("E0331"))),
+            "a positive length override is accepted, got: {:?}",
+            codes(&r)
         );
     }
 

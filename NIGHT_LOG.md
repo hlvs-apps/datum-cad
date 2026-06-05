@@ -333,3 +333,43 @@ clean. Fully general gear trains (arbitrary parities + designer bearing angles) 
 phase decoupled from the layout transform (a per-gear spin applied at lowering, not propagated)
 — the focused refactor noted earlier; deferred. **392 tests; build/test/clippy -D warnings
 clean; datum-core no-OCCT.** Remaining "thing": multi-value returns (tuple/list/map).
+
+---
+
+## Adversarial review of the 3 new features → 5 real fixes ✅
+
+Ran a multi-lens workflow review (cross-function / cd-override / gear-chains, with a verify
+phase) over the three just-shipped features — same discipline that caught real bugs in the
+M7/M8 reviews. It confirmed **5 live defects** (no false alarms), all now fixed with regression
+tests:
+
+1. **[high] cd-override was dimension-blind.** `connect(a, b, 30deg)` was accepted and the
+   0.5236 rad magnitude consumed as mm; the documented E0326 was unreachable. Now the 3rd arg
+   must be a **Length** — typeck rejects a wrong dimension (the user-facing path), eval
+   re-checks (defense-in-depth, `eval` skips typeck).
+2. **[med] cd-override accepted ≤0.** A negative centre distance placed the gear on −X and
+   still PASSED clearance (measured against `|distance|`). Now rejected with **E0331**.
+3. **[med] duplicate `provide` of one face → spurious E0317.** Index-vs-face mismatch counted
+   two entries on one face as "2 members".
+4. **[med→the real hole] duplicate `provide` silently re-exposed a consumed interface.** One
+   index consumed by an internal bolt, its twin left open and externally mateable with no
+   diagnostic — breaking the only-open-interfaces invariant. Both (3) and (4) are killed at the
+   source: a face carries at most one interface (**E0332**), so the index⇔face map is 1:1. The
+   E0317 message now counts open interfaces, not "members".
+5. **[med] even-driven gear chain exported a tilted layout silently from build/verify.** Only
+   `datum assembly`'s insertion guard noticed. Added `assembly::layout_warnings` (off-axis gear
+   member detection — `dy/dz ≠ 0` on a gear-mesh member) and wired it into `run_build`/
+   `run_verify` → **W0420**. A single even PAIR (driven gear spins in place at [cd,0,0]) is NOT
+   flagged — only the genuine downstream chain tilt. The proper fix remains the phase/layout
+   decoupling refactor; this stops the SILENT bad export in the meantime.
+
+Plus an example-honesty fix: `sub_assembly.datum` documented `datum assembly` exit 0 but it
+exits 1 (the coaxial lid obstructs the tool reaching the bracket's inner bolts — a correct
+accessibility finding); the header now explains it and points to check/build (exit 0).
+
+**+5 regression tests (397 total); build/test/clippy -D warnings clean; datum-core no-OCCT.**
+Reproduced every fix against the CLI (angle→reject, −56mm→E0331, dup provide→E0332, even chain
+→W0420 in both build & verify with the reviewer's −7.293mm tilt; odd-driven control clean,
+exit 0). Remaining "thing": multi-value returns (tuple/list/map — large grammar work, and
+partly subsumed by `assembly(...)` now returning a multi-part composite); and the still-deferred
+general-gear-train phase/layout decoupling (now WARNED, not silent).

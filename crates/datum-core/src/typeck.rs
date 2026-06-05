@@ -1097,9 +1097,12 @@ impl Checker {
                         );
                     }
                 }
-                // The optional 3rd argument is an explicit center distance (a length).
+                // The optional 3rd argument is an explicit center distance — a
+                // LENGTH specifically. A bare scalar of any other dimension (an
+                // Angle, a Count) would be consumed verbatim as millimetres and
+                // silently mis-place the gear, so reject every non-Length here.
                 if let Some((t, s)) = arg_types.get(2) {
-                    if !matches!(t, Type::Scalar(_) | Type::Error) {
+                    if !matches!(t, Type::Scalar(Dimension::Length) | Type::Error) {
                         self.error(
                             format!(
                                 "the 3rd argument of `connect` (center distance) must be a length, \

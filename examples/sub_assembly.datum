@@ -10,8 +10,17 @@
 // of every leaf — both bracket plates AND the lid — is DERIVED from the connector
 // graph: `datum assembly` flattens the nested composition and places all of them.
 //
-//   datum assembly examples/sub_assembly.datum   # no loose parts, exit 0
-//   datum build    examples/sub_assembly.datum -o /tmp/prod.stl
+//   datum check    examples/sub_assembly.datum                   # exposure resolves, exit 0
+//   datum build    examples/sub_assembly.datum -o /tmp/prod.stl  # flattened STL, exit 0
+//   datum assembly examples/sub_assembly.datum                   # places every leaf — exit 1, see below
+//
+// `datum assembly` derives a position for EVERY leaf (no loose parts, and a valid
+// insertion order exists) — the cross-function placement is sound. It additionally
+// runs the accessibility check and correctly flags the bracket's two INNER bolts as
+// OBSTRUCTED: once the lid is stacked coaxially over the bracket it covers those bolt
+// heads, so a tool cannot reach them in the fully-assembled state (you would torque the
+// bracket BEFORE fitting the lid). That real assemblability finding is a hard fail, so
+// `assembly` exits 1 — not a defect in the composition, but the checker doing its job.
 //
 // A member interface is reached on a sub-assembly by name (`br.deck`); only an OPEN
 // (not-internally-connected) interface is exposed, and the name must be unambiguous.

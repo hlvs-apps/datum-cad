@@ -64,6 +64,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   not only its directory — sibling files resolve (was `E0100 unknown function`).
 
 ### Fixed
+- **Adversarial-review fixes (cross-function / cd-override / gear chains).** A multi-lens
+  review of the three features above surfaced (and these fix) five real defects:
+  - *Dimension-blind center distance.* `connect(a, b, <3rd>)` accepted ANY scalar and used
+    its base magnitude as millimetres, so `connect(a, b, 30deg)` silently placed the gears at
+    0.5236 mm (the radian value). The 3rd argument is now required to be a **Length** (rejected
+    at type-check; eval re-checks as defense-in-depth), and a non-positive center distance is
+    rejected (**E0331**) — a negative value used to pass clearance against `|distance|`.
+  - *Duplicate `provide` of one face.* Providing the same physical face twice created two
+    interface entries with an identical `FaceRef`; since exposure/consumption are tracked by
+    interface index, that produced a spurious-and-false `E0317` ambiguity AND (worse) left an
+    internally-consumed interface silently EXPOSED. A face now carries at most one interface —
+    a duplicate `provide` is rejected at the source (**E0332**), keeping the index⇔face map 1:1.
+    The `E0317` message now counts open interfaces, not "members".
+  - *Silently-tilted gear chain.* An even-tooth driven gear takes a half-tooth mesh phase that,
+    mid-chain, tilts the closed-form layout off-axis. `build`/`verify` exported that bent train
+    with no indication (only `datum assembly` hinted at it). They now emit a **W0420** warning
+    naming the off-axis offset; the meshes remain interference-free (this is a pose, not a mesh,
+    limitation — the real fix is to decouple the tooth phase from the layout transform).
+  - *Example honesty.* `sub_assembly.datum`'s header claimed `datum assembly` exits 0; it exits
+    1 because the lid, stacked coaxially over the bracket, obstructs the tool reaching the
+    bracket's inner bolts (a correct accessibility finding). The header now documents this.
 - **Diagnostic carets now land on the right source.** Spans are byte offsets but ariadne
   indexes by character, so any multibyte char (e.g. an `—` em-dash in a comment) before a
   span shifted the underline one column per extra UTF-8 byte and made it bleed past its end.

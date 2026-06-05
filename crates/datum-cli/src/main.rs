@@ -388,6 +388,12 @@ fn run_build(
         describe_default_process(&result)
     );
 
+    // The exported STL/STEP carries the solved poses; if an even-driven gear chain
+    // tilted the layout off-axis, warn BEFORE writing so the bent train isn't shipped
+    // silently (the meshes are still interference-free — this is a pose, not a mesh,
+    // defect).
+    emit_layout_warnings(design, &filename, &source);
+
     match export(design, output, deflection) {
         Ok(message) => {
             println!("{message}");
@@ -448,6 +454,9 @@ fn run_verify(file: &Path) -> ExitCode {
         eprintln!("error: internal: compile succeeded but produced no IR to verify");
         return ExitCode::from(2);
     };
+    // A tilted gear chain still discharges (meshes are interference-free), so warn
+    // about the off-axis layout here rather than let `verify` pass it silently.
+    emit_layout_warnings(design, &filename, &source);
     discharge_obligations(design, &filename, &source)
 }
 
@@ -1086,6 +1095,21 @@ fn export(
 /// result is a soft fail (reported distinctly, but does not on its own flip the
 /// exit code). STL/STEP export already happened; this only reports + sets status.
 #[cfg(feature = "occt")]
+/// Surface any TILTED gear-chain layout warning (W0420) from the solved assembly,
+/// so `build`/`verify` no longer SILENTLY emit a bent train when an even-tooth
+/// driven gear phases the closed-form layout off-axis (only `datum assembly`'s
+/// insertion check noticed it before). Kernel-free; never flips the exit code (a
+/// warning, not an error) — the meshes themselves stay interference-free.
+fn emit_layout_warnings(design: &datum_core::ir::Design, filename: &str, source: &str) {
+    use datum_core::assembly::{build_graph, layout_warnings, solve};
+    let graph = build_graph(design);
+    let solved = solve(design, &graph);
+    let diags = layout_warnings(design, &graph, &solved);
+    if !diags.is_empty() {
+        eprint!("{}", render_all(&diags, filename, source));
+    }
+}
+
 fn discharge_obligations(
     design: &datum_core::ir::Design,
     filename: &str,
