@@ -626,7 +626,13 @@ pub fn gear_train_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Dia
 
     let mut diags = Vec::new();
     for (member, &degree) in mesh_degree.iter().enumerate() {
-        if degree >= 2 {
+        // A CHAIN (idler train) — each gear meshing at most TWO neighbours, in a line
+        // — places correctly: the solver puts each driven gear one center distance
+        // along +X from its driver (the chain extends along the axis), and the per-mesh
+        // tooth phase meshes each joint. Only a HUB — one gear meshing THREE OR MORE
+        // others — needs an explicit bearing ANGLE per branch (the IR carries none), so
+        // its branches would otherwise stack collinearly. Reject only that.
+        if degree >= 3 {
             let shape = graph.parts[member].shape;
             // Localize on the shape's own span when available (the gear blank), else
             // a zero span — never panic.
@@ -638,9 +644,10 @@ pub fn gear_train_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Dia
             diags.push(
                 Diagnostic::error(
                     format!(
-                        "part #{member} meshes with {degree} gears, but gear trains with 3+ \
-                         meshing gears need an explicit mesh bearing angle, which is not yet \
-                         modeled (only a single gear-mesh pair can be placed)",
+                        "part #{member} meshes with {degree} gears, but a gear HUB (one gear \
+                         meshing 3+ others) needs an explicit bearing angle per branch, which \
+                         is not yet modeled. A gear CHAIN (each gear meshing at most two, in a \
+                         line) is supported.",
                     ),
                     span,
                 )
@@ -1254,12 +1261,12 @@ mod tests {
     }
 
     #[test]
-    fn a_three_gear_chain_is_rejected_with_a_clear_diagnostic() {
-        // g1 — g2 — g3: the middle gear g2 has TWO incident gear meshes. The IR has
-        // no mesh bearing angle, so the closed-form +X placement would stack g3 on
-        // top of g1 (collinear, geometrically wrong). It must be DETECTED and
-        // rejected with a localized diagnostic, never silently mis-placed.
-        let src = r#"
+    fn a_gear_chain_is_placeable_but_a_hub_is_rejected() {
+        // A CHAIN — g1—g2—g3, each gear meshing at most TWO neighbours in a line — is
+        // PLACEABLE (the chain extends along +X, each joint phased), so it is NOT
+        // flagged. A HUB — one gear meshing THREE+ others — needs a bearing angle per
+        // branch (the IR has none) and IS flagged (E0420), never silently mis-placed.
+        let chain = r#"
             struct GearMesh { module: Length, pa: Angle, teeth: Count }
             fn main() { emit train(); }
             fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
@@ -1269,30 +1276,60 @@ mod tests {
                 provide(blank.right, GearMesh { module: module, pa: pa, teeth: teeth });
                 return blank;
             }
-            fn train(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
+            fn train(module: Length = 2.0mm, pa: Angle = 20deg) -> Part {
                 let g1 = gear(module, 17, pa);
                 let g2 = gear(module, 31, pa);
                 let g3 = gear(module, 17, pa);
-                // g2 meshes BOTH g1 and g3 — a 3-gear chain.
                 connect(g1.left, g2.left);
                 connect(g2.right, g3.left);
-                return union(g1, g2, g3);
+                return assembly(g1, g2, g3);
             }
         "#;
-        let d = design_of(src);
+        let d = design_of(chain);
         let g = build_graph(&d);
         assert_eq!(g.len(), 3, "three gear members");
-        assert_eq!(g.edges.len(), 2, "two gear-mesh edges");
+        assert_eq!(g.edges.len(), 2, "two gear-mesh edges (a chain)");
+        assert!(
+            gear_train_diagnostics(&d, &g).is_empty(),
+            "a gear CHAIN (each gear meshing <= 2 in a line) is placeable, not flagged"
+        );
+
+        // A HUB: one gear meshing THREE others (degree 3) -> rejected with E0420.
+        let hub = r#"
+            struct GearMesh { module: Length, pa: Angle, teeth: Count }
+            fn main() { emit train(); }
+            fn hub3(module: Length, teeth: Count, pa: Angle) -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(module * teeth, 6.0mm, axis);
+                provide(blank.a, GearMesh { module: module, pa: pa, teeth: teeth });
+                provide(blank.b, GearMesh { module: module, pa: pa, teeth: teeth });
+                provide(blank.c, GearMesh { module: module, pa: pa, teeth: teeth });
+                return blank;
+            }
+            fn planet(module: Length, teeth: Count, pa: Angle) -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(module * teeth, 6.0mm, axis);
+                provide(blank.m, GearMesh { module: module, pa: pa, teeth: teeth });
+                return blank;
+            }
+            fn train(module: Length = 2.0mm, pa: Angle = 20deg) -> Part {
+                let h  = hub3(module, 31, pa);
+                let p1 = planet(module, 17, pa);
+                let p2 = planet(module, 17, pa);
+                let p3 = planet(module, 17, pa);
+                connect(h.a, p1.m);
+                connect(h.b, p2.m);
+                connect(h.c, p3.m);
+                return assembly(h, p1, p2, p3);
+            }
+        "#;
+        let d = design_of(hub);
+        let g = build_graph(&d);
         let diags = gear_train_diagnostics(&d, &g);
         assert!(
-            !diags.is_empty(),
-            "a 3-gear chain must be rejected, not silently placed"
+            diags.iter().any(|x| x.code.as_deref() == Some("E0420")),
+            "a gear HUB (one gear meshing 3+) must be rejected with E0420"
         );
-        // The diagnostic is localized + clear about the missing mesh bearing angle.
-        assert!(diags
-            .iter()
-            .any(|x| x.message.contains("mesh bearing angle")));
-        assert!(diags.iter().any(|x| x.code.as_deref() == Some("E0420")));
     }
 
     #[test]

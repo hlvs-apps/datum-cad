@@ -93,7 +93,9 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0m
   into helical teeth (twist = width·tan(helix)/pitch_radius; a meshing pair uses
   opposite hands). Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
   is what `center_distance` / `mesh` read. A meshing pair's conjugate flanks contact
-  (clearance ~0) without interpenetrating (`interference <= 0`).
+  (clearance ~0) without interpenetrating (`interference <= 0`). A gear CHAIN (an idler
+  train — each gear meshing at most two neighbours in a line) places and meshes; a gear
+  HUB (one gear meshing 3+ others) needs a per-branch bearing angle and is rejected (E0420).
 - Contracts/interfaces: `require(...)`, `ensure(...)`, `obligation(pred, process)`,
   `provide(face, Signature{...})`, `connect(a, b)` (an optional 3rd argument
   `connect(a, b, distance)` sets an explicit gear-mesh centre distance, overriding the

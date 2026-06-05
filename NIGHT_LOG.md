@@ -303,3 +303,33 @@ places g2 at 56mm not the nominal 48mm). **392 tests; build/test/clippy -D warni
 datum-core no-OCCT.** Remaining "things": 3-gear/idler trains (needs tooth-phase / layout
 decoupling — the middle gear's phase spin must not drag downstream gears; deferred as a
 focused refactor) and multi-value returns (tuple/list/map — large grammar work).
+
+---
+
+## Gear trains — idler chains (lift E0420 for chains) ✅
+
+Continuing "the things" (autonomous). Goal: a 3+ gear train. Insight: the existing model
+ALREADY places a CHAIN (g1—g2—g3, each gear meshing ≤2, in a line) correctly — the solver
+puts each driven gear one centre distance along +X from its driver, and the per-mesh tooth
+phase meshes each joint. Only a HUB (one gear meshing 3+ others) genuinely needs a per-branch
+bearing angle (the branches would otherwise stack collinearly). So this was a LOW-risk change,
+not the feared solver refactor.
+
+**What shipped:** `gear_train_diagnostics`' E0420 threshold moved from `degree >= 2` to
+`degree >= 3` — a chain link (degree 2: one driver + one driven) is allowed; a hub (degree 3+)
+is still rejected with a clear message. New `examples/gear_train.datum` (input z=23 → idler
+z=17 → output z=23): `verify` PASSES all three interference obligations (both meshes + the
+end-to-end pair, 0mm³), `assembly` reports no loose parts, no collisions, an insertion order,
+exit 0; `build` exports a straight 3-gear train (X −25..105, Y ±25 = tip radius → centres on
+the axis). Updated the former "3-gear chain is rejected" test to "a chain is placeable but a
+hub is rejected" (+ a hub fixture → E0420).
+
+**Straightness caveat (documented):** the tooth phase of an ODD driven gear is exactly 0, so
+an odd-driven chain is straight with no per-gear spin. An EVEN driven gear meshes fine but
+acquires a half-tooth phase ROTATION; because the phase currently lives in the placement
+transform, that rotation tilts the layout downstream (and trips the insertion check's
+pure-translation guard → Indeterminate). The showcase uses odd driven gears (23/17/23) to stay
+clean. Fully general gear trains (arbitrary parities + designer bearing angles) want the
+phase decoupled from the layout transform (a per-gear spin applied at lowering, not propagated)
+— the focused refactor noted earlier; deferred. **392 tests; build/test/clippy -D warnings
+clean; datum-core no-OCCT.** Remaining "thing": multi-value returns (tuple/list/map).

@@ -20,6 +20,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   added backend Z-rotation (`GeometryBackend::rotate_z` + OCCT shim). Guards: gear module/
   width positivity (E0404), helix angle capped at 45° (E0421), bounded helical loft.
 
+**Gear trains (idler chains)**
+- A gear CHAIN — each gear meshing at most two neighbours, in a line — now places and
+  meshes (the E0420 rejection now fires only on a HUB: one gear meshing 3+ others, which
+  needs a per-branch bearing angle). New `examples/gear_train.datum` (input → idler →
+  output, all meshes interference-free). With odd-tooth driven gears the train is straight;
+  an even driven gear meshes but acquires a half-tooth phase rotation that tilts the layout
+  (documented limitation; designer-chosen bearing angles are future work).
+
 **Real teeth in every gear example**
 - `connect(a, b, distance)` takes an optional 3rd argument: an explicit gear-mesh centre
   distance overriding the nominal `m·(z1+z2)/2`. This lets a fixed-geometry real gear pair
