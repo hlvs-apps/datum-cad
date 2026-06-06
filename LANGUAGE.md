@@ -1,158 +1,987 @@
-# datum language — v2 surface specification
+# datum CAD DSL — Language Reference (v2)
 
-v2 replaces v1's top-level `param`/`target` header with a `main` entry point, function
-arguments, Go-style modules, `pub` visibility, and a per-part `process` field. **v2 lowers
-to the SAME IR as v1** — the geometry kernel, obligation discharge, norm parts, assembly
-solver, and optimizer (M1–M5) are unchanged. v2 is a front-end + entrypoint + module-loader
-+ process change only.
+This is the **authoritative specification** of the datum CAD DSL as implemented by the Rust
+compiler in `crates/datum-core/`. Every signature, type rule, error code, and example below is
+ground-truth: read from source (`token.rs`, `lexer.rs`, `ast.rs`, `parser.rs`, `typeck.rs`,
+`types.rs`, `units.rs`, `eval.rs`, `process.rs`, `material.rs`, `fit.rs`, `norms.rs`,
+`standard.rs`, `module.rs`) and cross-checked by compiling against the `datum` binary.
 
-## Modules
+It is written for an author (human or AI) running a **generate → `datum check` → repair** loop.
+If you generate a form this document marks as unsupported, the compiler rejects it — see
+[§13 Error codes](#13-error-codes). When in doubt, prefer the patterns in the worked examples.
 
-- A **module is a directory** of `.datum` files. All files in the same directory share one
-  scope — sibling files see each other's top-level items with no import (Go package model).
-- `import "relative/path"` pulls in another module (directory). Imported **`pub`** names are
-  used qualified with `::` — `drivetrain::gearbox(...)`.
-- Imports are **project-relative and sandboxed**: the resolved path must stay inside the
-  project root (the entry module's parent directory). An **absolute** path, a `../..` that
-  climbs out of the tree, or a symlink pointing outside is rejected with `E0389` — no file
-  outside the project can be read as a module.
-- The **entry module** is the one containing `fn main`. The CLI accepts either a single
-  `.datum` file or a directory (module).
+> **Quick orientation.** A datum program builds mechanical parts. You write a `fn main` that
+> selects a fabrication `process` and `emit`s deliverables; helper functions build `Solid`
+> geometry, declare interface `provide`s, join them with `connect`/`bolt`, and assert
+> `require`/`ensure`/`obligation` contracts. Types are dimensioned (`Length`, `Angle`,
+> `Count`) so unit errors are caught statically.
 
-## Visibility
+---
 
-- `pub fn` / `pub struct` are exported (visible to importing modules). Default is **private**
-  (visible only within the module). No Go-style capitalization rules.
+## 0. Limits — forms that DO NOT exist (read this first)
 
-## Entry point
+Generating any of these is a compile error. They are called out here so you never emit them.
 
-```rust
-fn main() {
-    process fdm;                              // sets the DEFAULT process for every part
-    emit bushing(outer_d: 20.0mm);            // each `emit` is a build deliverable
-}
+- **No `if`-expression.** `if` is a **statement only**; it yields no value.
+  `let x = if c { 1 } else { 2 };` does **not** parse (`E0002`). To choose a value, assign in
+  both branches of an `if` statement to a variable that is `let`-bound *after* the `if`… no —
+  there is no such pattern either, because `let` requires an initializer and bindings do not
+  reassign. Compute the value with a helper function or arithmetic instead.
+- **No `while`, no `loop`, no `match`, no `break`/`continue`.** The only loop is the bounded
+  `for` over a range or a list ([§7.2](#72-for--bounded-loop)). `while true {}` → `E0002`.
+- **No boolean operators or extra arithmetic operators.** The complete operator set is
+  `+  -  *  /  >=  >  <=  <  ==  =`. There is **no** `!=`, `&&`, `||`, `!`, `%`, exponent,
+  bitwise op, or ternary. `1 != 2` fails to lex (`E0001`) because `!` is not a token.
+  Booleans come **only** from the comparison operators `>= > <= < ==`.
+- **No maps / dicts / sets.** The only collections are the homogeneous list `[T]` and the
+  fixed tuple `(T, U, …)`.
+- **No user-defined types beyond `struct`.** No enums, type aliases, unions, traits, generics,
+  or function types.
+- **No general string type.** A string literal is legal **only** as an `import` path
+  (`import "lib/parts";`). There are no string escapes and no block comments (`/* */`).
+- **No boolean literals.** `true` / `false` are not keywords; they lex as identifiers and
+  resolve to "unknown name" (`E0100`). Get a `Bool` from a comparison.
+- **Tuple arity is ≥ 2.** `(a)` is grouping (collapses to `a`), not a 1-tuple. `()` parses but
+  is rejected by typeck (`E0114`). Never write `()`.
+- **`..` spread is only an argument.** `let x = ..xs;` and `[..xs]` are parse errors (`E0002`).
+  A spread is legal only in a call's argument list, into a variadic builtin.
+- **Assignment `=` is a statement, not an expression**, and the **only** assignable place is
+  `part.process` ([§7.4](#74-per-part-process-override)). `xs[i] = v;` parses but is rejected.
+- **`let` requires an initializer.** No uninitialized or top-level `let`.
+- **A non-unit function must contain a `return`.** Bodies are flat (no implicit
+  last-expression return). A `fn` declaring a return type but with no `return` is `E0100`.
+- **`fn main` takes no parameters and returns unit.** Only `main` may contain `process` and
+  `emit` statements.
+
+---
+
+## 1. Program structure and lexical basics
+
+A program is a sequence of **items** (in any order): `import`, `struct`, `fn`. There is no
+top-level header and no top-level statements or `let`.
+
+```ebnf
+program := item*
+item    := import | struct | fn
 ```
 
-- `fn main()` is the entry point (replaces v1's "last zero-arg fn" rule).
-- `process <ident>;` at the top of `main` sets the **default** process for the whole build.
-- `emit <expr>;` declares a deliverable (a `Solid` or `Part`); `main` may emit several.
+### 1.1 Whitespace and comments
 
-## Functions
+Whitespace (space, tab, CR, LF, form-feed) separates tokens and is otherwise insignificant.
+Line comments are `//` to end of line. **There are no block comments**: a `/* */` sequence
+lexes `/` and `*` as the division and multiplication operators.
 
-```rust
-pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length = 8.0mm) -> Solid {
+### 1.2 Reserved words
+
+These cannot be used as identifiers:
+
+```
+import   pub   struct   fn   let   return   process   emit
+if   else   for   in
+```
+
+`process` is a **soft keyword**: it doubles as the field name in `part.process` (the only
+keyword usable after `.`). No other reserved word may be a field name.
+
+The contract callees `require`, `ensure`, `obligation`, `provide`, `connect`, `bolt` and the
+builders are **not** reserved — they are ordinary identifiers the checker interprets by name.
+
+### 1.3 Identifiers
+
+```ebnf
+Ident := [A-Za-z_][A-Za-z0-9_]*
+```
+
+Identifiers name variables, parameters, functions, structs, types, fit classes (`H7`, `g6`),
+and process idents (`fdm`, `cnc_mill`).
+
+### 1.4 Number literals and units
+
+There are **two** numeric token kinds:
+
+- **`Int`** — a bare integer with no dot and no unit: `17`, `0`, `608`. This is the `Count`
+  literal form (`Type::Scalar(Count)`).
+- **`Number`** — `[0-9]+(\.[0-9]+)?(mm|deg|rad)?` lexed as one token: `2.0`, `2.0mm`, `0.2mm`,
+  `20deg`, `1.5rad`, `3.14`. The **only** unit suffixes are `mm` (Length), `deg` (Angle,
+  written in degrees, stored as radians), and `rad` (Angle). A `Number` with **no dot and no
+  unit** is reclassified to `Int`; otherwise it is a `Number`. A unit-less `Number` like `2.0`
+  is a `Count`.
+
+So: `17` is `Count`; `2.0` is `Count`; `2.0mm` is `Length`; `20deg` and `1.5rad` are `Angle`.
+
+A literal whose magnitude overflows `f64` (`Number`) or `i64` (`Int`) is a lex error `E0004`.
+
+`0..3` lexes as `Int(0) .. Int(3)` (the `..` token wins; the fraction group after `0.` fails on
+the second `.`). A float range `1.5..2.5` lexes fine and type-checks (a unit-less `Number` is a
+`Count`), but is rejected at eval (`E0394`, a range bound must be a non-negative **whole** Count).
+A **dimensioned** bound like `0mm..3mm` is the case typeck rejects (`E0111`, range bound must be
+an integer Count).
+
+### 1.5 String literals
+
+```ebnf
+Str := "[^"\n]*"
+```
+
+Double-quoted, **no escapes**, may not contain `"` or a newline. Used **only** by
+`import "path";`. There is no general string value in the language.
+
+### 1.6 Operators and punctuation (longest match)
+
+```
+{ } ( ) [ ]      ::  :  ;  ,  .  ..  ->
++  -  *  /        >=  >  <=  <  ==  =
+```
+
+Two-char tokens beat their prefixes: `::` > `:`, `..` > `.`, `>=` > `>`, `<=` > `<`,
+`==` > `=`, and `->` is its own token. **No** `!=`, `&&`, `||`, `!`, `%`, `&`, `|`, `^`,
+`<<`, `>>`, `=>`.
+
+Any byte matching no rule (e.g. `@`, `!`) is lex error `E0001`; the lexer never panics.
+
+---
+
+## 2. Types
+
+```ebnf
+type := Ident                              ; a named type
+      | '[' type ']'                       ; homogeneous list, nestable: [Solid], [[Count]]
+      | '(' type ( ',' type )+ ','? ')'    ; tuple, ARITY >= 2: (Solid, Solid)
+```
+
+### 2.1 The type table
+
+| Type | Source spelling (as annotation) | Where it comes from |
+|---|---|---|
+| Length | `Length` | `2.0mm`; length arithmetic |
+| Angle | `Angle` | `20deg`, `1.5rad` |
+| Count | `Count` | bare int `17`; bare real `2.0` (no unit) |
+| Dimensionless | `Dimensionless` | result of `Length/Length`, `Angle/Angle` |
+| Bool | `Bool` | a comparison result; arg to `require`/`ensure`/`obligation` |
+| Solid | `Solid` | geometry builders, `union`, fn returns |
+| Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
+| Axis | `Axis` | `datum_z()` |
+| Face | *(not writable as an annotation)* | field access on a Solid/Part (`body.inner`); `mesh(...)` |
+| FitClass | `FitClass` | a fit symbol ident (`H7`, `g6`) |
+| Struct(Name) | the struct's name (e.g. `Bore`) | a struct literal |
+| Target | *(not writable as an annotation)* | a process ident (`fdm`, `cnc_mill`, …) |
+| StandardPart | `StandardPart` | `cap_screw` / `hex_nut` / `ball_bearing` |
+| List | `[T]` | a list literal `[ … ]` |
+| Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
+| Unit | *(shown as `()` in diagnostics)* | statement / void fn; `provide`/`connect`/`bolt`/`require`/`ensure`/`obligation` all return Unit |
+
+**Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
+return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Bool`, `Solid`, `Part`, `Axis`,
+`FitClass`, `StandardPart`, any declared struct name, plus `[T]` and `(T, U, …)` built from
+those. **`Face` and `Target` are NOT writable as annotations** — they only arise from
+expressions.
+
+Tuple types require **≥ 2** elements; `(T)` is not a tuple type. List elements may nest:
+`[[Count]]`. There are no generics, function types, optional/nullable types, or map types.
+
+### 2.2 Assignability (`Type::assignable_to`)
+
+A value of type `S` is usable where `E` is expected iff one of:
+
+1. `S == E` (identical), or
+2. both are scalar and both are **scalar-like** — i.e. `Count` ⇄ `Dimensionless` are mutually
+   interchangeable (a bare count and a bare ratio are both unit-less), or
+3. **`Solid → Part`** (auto-cast), or
+4. **`StandardPart → Part`** (auto-cast), or
+5. **lists are covariant**: `[S] → [E]` iff `S → E` (so `[Solid] → [Part]`,
+   `[Count] → [Dimensionless]`), or
+6. **tuples are pointwise**: `(S1,…,Sn) → (E1,…,En)` iff same arity and each `Si → Ei`.
+
+Consequences:
+
+- `Length` and `Angle` are **not** interchangeable. Assigning one to the other is an error.
+- `Part` does **not** cast back to `Solid`. So `assembly(...)` (a `Part`) cannot be returned
+  from a `-> Solid` function — this is what distinguishes `assembly` (composes a Part) from
+  `union` (fuses a Solid).
+- A list is not assignable to its element type; a tuple is not assignable to a non-tuple.
+
+### 2.3 Dimensioned arithmetic (`units.rs`)
+
+Base units: Length = mm, Angle = radians (`deg` converts ×π/180), Count/Dimensionless = the raw
+number. `Count` (a bare multiplier) preserves the other operand's dimension under `*`;
+`Dimensionless` is the result of a dimension cancelling against itself. They form one additive
+group.
+
+**Add / Sub (`+`, `-`)** — both operands must share a dimension (Count and Dimensionless count
+as one group):
+
+- `Length + Length → Length`; `Angle + Angle → Angle`; `Count + Dimensionless → Count`.
+- `Length + Angle` → **error** (`E0100`, "incompatible dimensions").
+
+**Mul (`*`)**:
+
+- `Length * Count → Length`; `Count * Angle → Angle`; `Count * Count → Count`.
+- `Length * Length` → **error** (no area dimension); `Length * Angle` → error.
+
+**Div (`/`)**:
+
+- `X / Count → X` (e.g. `Length / Count → Length`).
+- `Length / Length → Dimensionless`; `Angle / Angle → Dimensionless`; `Count / Count → Count`.
+- `Count / Length` → error; `Length / Angle` → error.
+
+**Comparisons (`>= > <= < ==`)** — operands must share an additive group (the `+` rule); the
+result is always `Bool`. A cross-dimension comparison is a dimension error.
+
+**Unary `-`** negates a scalar of any dimension (preserving it); negating a non-scalar is an
+error. There is no unary `+`.
+
+At eval time, division by zero and overflow to a non-finite value are hard errors
+(`E0305` / `E0301`), never silent `inf`/`NaN`.
+
+---
+
+## 3. Items
+
+### 3.1 `import`
+
+```ebnf
+import := 'import' Str ';'
+```
+
+```datum
+import "gears/drivetrain";   // alias = drivetrain  → use as  drivetrain::gear_pair(...)
+import "lib/parts.datum";    // alias = parts       (trailing .datum stripped)
+```
+
+The **alias** is the path's last `/`-segment with a trailing `.datum` stripped. Qualify
+imported `pub` names with `::`. `import` binds nothing exportable (always private).
+
+**Sandbox.** Imports are project-relative. A resolved path that leaves the project root — an
+absolute path, a `../..` that climbs out, or a symlink pointing outside — is rejected with
+`E0389`. Import cycles are `E0387`; an ambiguous alias is `E0388`.
+
+**Modules are directories.** All `.datum` files in one directory share a scope (sibling files
+see each other's top-level items with no import — the Go package model). The **entry module**
+is the one containing `fn main`. The CLI accepts a single `.datum` file or a directory.
+
+### 3.2 `struct`
+
+```ebnf
+struct       := 'pub'? 'struct' Ident '{' struct_fields '}'
+struct_fields:= ( struct_field ( ',' struct_field )* ','? )?
+struct_field := Ident ':' type
+```
+
+```datum
+struct Bore     { d: Length, fit: FitClass }
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+struct Empty    {}
+```
+
+Fields are comma-separated with an optional trailing comma; the list may be empty. A struct is
+the **only** user-defined type form. Structs are used both as plain records and as **interface
+signatures** passed to `provide(face, Signature { … })`.
+
+### 3.3 `fn`
+
+```ebnf
+fn       := 'pub'? 'fn' Ident '(' fn_params ')' ( '->' type )? block
+fn_params:= ( fn_param ( ',' fn_param )* ','? )?
+fn_param := Ident ':' type ( '=' expr )?
+```
+
+```datum
+pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> Solid {
     require(teeth >= 8);
-    return bore_hole(cylinder(module * teeth, 6.0mm, datum_z()), bore, datum_z());
+    let axis: Axis = datum_z();
+    return bore_hole(cylinder(module * teeth, 6.0mm, axis), bore, axis);
 }
 ```
 
-- `pub? fn name(arg: Type [= default], ...) -> RetType { ... }`.
-- **Arguments may have default values** (replacing v1 `param` defaults); omitted at the call site.
-- **Calls accept positional and/or named arguments**: `gear(module: 2.0mm, teeth: 17)` or
-  `gear(2.0mm, 17)`. Named args may be reordered; defaults fill omitted args.
-- Return types (implemented): `Solid`, `Part`, `StandardPart`, or a scalar (`Length`, `Count`,
-  `Angle`, `Real`, ...). A `Solid` **auto-casts to `Part`** when a `Part` is expected (e.g.
-  `-> Part { return some_solid; }`). The grammar parses only `type := ident`, so a return type is
-  always a single named type.
-- **PLANNED / not yet implemented** (a future milestone): a tuple return `(Solid, Solid)`, a
-  `Map<K, V>` of solids/parts, and a function returning a *list* of parts. The grammar does not yet
-  parse tuple or generic (`Map<…>`) types, so these forms are not available today.
+- A parameter may have a **default** (`= expr`); it may then be omitted at the call site. The
+  default must be assignable to the parameter's type.
+- **There is no "defaults last" rule** — because calls accept named arguments, a defaulted
+  parameter may precede a required one (as `pa` precedes `bore` above).
+- The return type is optional; absence means **unit**. It is a single named/list type **or** a
+  tuple type.
+- A non-unit function **must contain a `return`** (bodies are flat). Unit functions need none.
+- `pub` exports the function to importing modules; the default is private (module-local).
 
-## Parts and the per-part process
+### 3.4 Visibility and the entry point
 
-- `Solid` is one atomic b-rep. A `Part` is EITHER a single `Solid` (a `Solid` auto-casts to a
-  `Part`) OR a **composition of sub-parts joined by connectors**.
-- Build a composite part with **`assembly(a, b, ...) -> Part`**. Its members are sub-parts
-  (a `Solid` auto-casts; a member may itself be a composite `Part` — **assemblies nest
-  recursively**, and the solver flattens the nested connector graph to place every leaf);
-  their relative positions are **DERIVED from the connector graph**
-  (`connect` / `bolt` / `mesh` declared in the same scope), never written as coordinates. The
-  result keeps each member a distinct sub-part — it is *not* fused. (Contrast `union`, which
-  fuses solids into one anonymous `Solid`; `union` is **not** how parts are assembled.) A
-  purchased norm part joins a composition through a connector (e.g. `bolt(a, b, screw)`), not as
-  a direct `assembly(...)` member. The solver places the members from a ground sub-part, the
-  no-loose-parts check flags any member with no connector path to ground, and `datum assembly`
-  prints the derived positions.
-- A composite `Part` **exposes its members' still-OPEN interfaces** by name: `sub.deck`
-  resolves to a member interface named `deck` that the sub-assembly did NOT consume with
-  an internal connector. This lets a sub-assembly built by one function be mated into a
-  larger assembly by another — `bolt(sub.deck, lid.inner, screw)`. The name must be
-  unambiguous (one open member interface) — else a localized error (E0316 none / E0317
-  ambiguous); a consumed (internally-bolted) interface is not exposed.
-- Every `Part` has a **`process` field**, `null` by default → resolves to `main`'s default.
-- Override per part by assigning the field: `part.process = cnc_mill;`. Because a part may
-  contain sub-parts with different processes, the process lives on each `Part` value, not on the
-  function. (Assign it on a let-bound part before `emit`-ing/`assembly`-ing it.)
-- Built-in process idents: `fdm`, `sla`, `cnc_mill`, `turning`, `casting` (their parameters —
-  min wall, draft, tool radius — live in the Rust process table, replacing v1's `target ... {}`).
+`pub fn` / `pub struct` are exported. `fn main` is the entry point (detected by name). `main`
+takes no parameters, returns unit, and is the **only** function that may contain `process` /
+`emit` statements.
 
-## Preserved from v1 (unchanged semantics, lower to the same IR)
+---
 
-- Builders: `cylinder`, `bore_hole`, `union`, `datum_z`, accessors `mesh` /
-  `center_distance` / `clearance` / `interference`.
-- **Gears (real involute teeth):** `spur_gear(module, teeth, pa, width) -> Solid` and
-  `helical_gear(module, teeth, pa, width, helix) -> Solid` extrude the involute tooth
-  profile (ISO 53 full-depth: addendum = module, dedendum = 1.25·module, tip radius =
-  module·(teeth+2)/2) — NOT a plain disk. A non-zero helix angle twists the extrusion
-  into helical teeth (twist = width·tan(helix)/pitch_radius; a meshing pair uses
-  opposite hands). Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
-  is what `center_distance` / `mesh` read. A meshing pair's conjugate flanks contact
-  (clearance ~0) without interpenetrating (`interference <= 0`). A gear CHAIN (an idler
-  train — each gear meshing at most two neighbours in a line) places and meshes; a gear
-  HUB (one gear meshing 3+ others) needs a per-branch bearing angle and is rejected (E0420).
-- Contracts/interfaces: `require(...)`, `ensure(...)`, `obligation(pred, process)`,
-  `provide(face, Signature{...})`, `connect(a, b)` (an optional 3rd argument
-  `connect(a, b, distance)` sets an explicit gear-mesh centre distance, overriding the
-  nominal `m·(z1+z2)/2` — places real gears apart for clearance or close for interference),
-  and the M4 connectors (`bolt(...)`, etc.).
-- `struct` interface-signature declarations; unit-suffix literals (`2.0mm`, `20deg`); dimensioned
-  types `Length`/`Angle`/`Count`/`Real`; fit classes (`H7`); norm builders (`cap_screw`,
-  `hex_nut`, `ball_bearing`).
+## 4. Calls and arguments
 
-## Removed from v1
+```ebnf
+call := callee '(' args ')'
+args := ( arg ( ',' arg )* ','? )?
+arg  := '..' expr            ; spread (only here)
+      | Ident ':' expr       ; named argument
+      | expr                 ; positional argument
+```
 
-- Top-level `param NAME: T = v;` declarations → **function arguments with defaults**.
-- Top-level `target NAME = PROCESS { ... };` declarations → **built-in process idents** + the
-  `process` default in `main` + the per-part `process` field.
+- The **callee** is normally a bare identifier (`cylinder(...)`, `require(...)`) or a path
+  (`drivetrain::gear(...)`).
+- **User functions** accept positional and/or named arguments; defaults fill omitted ones.
+  Named args may be reordered. **A positional argument may not follow a named one.**
+  ```datum
+  gear(2.0mm, 17)                       // positional
+  gear(module: 2.0mm, teeth: 17)        // named, reorderable
+  gear(2.0mm, teeth: 17, bore: 8.0mm)   // mixed (positional first)
+  ```
+- **Builtins and contract forms take positional arguments only**; a named argument to a builtin
+  is an error.
+- A **spread** `..xs` is legal only here, only into a variadic builtin (`union`, `assembly`);
+  see [§6.3](#63-the--spread).
 
-## Worked example — `examples/gear_pair/` (a module)
+---
 
-`examples/gear_pair/main.datum`:
-```rust
+## 5. Expressions
+
+Precedence, lowest binding to tightest:
+
+```ebnf
+expr       := comparison
+comparison := sum  ( ( '>=' | '>' | '<=' | '<' | '==' ) sum )*
+sum        := product ( ( '+' | '-' ) product )*
+product    := unary  ( ( '*' | '/' ) unary )*
+unary      := '-'* postfix
+postfix    := atom ( '.' field | '(' args ')' | '[' expr ']' )*
+atom       := number | int | list_lit | paren_or_tuple | path | struct_lit | ident
+```
+
+So `module*(z1+z2)/2` parses as `((module*(z1+z2))/2)`. Comparisons fold left but chaining
+(`a < b < c`) is meaningless and rejected by typeck. Unary `-` is the only prefix operator
+(multiple allowed: `--x`). Postfix `.field`, `(args)`, `[index]` bind tightest and chain
+left-to-right: `xs[i].field`, `f(xs)[0]`, `m[i][j]`, `body.inner`.
+
+### 5.1 Atoms
+
+| Form | Example | Notes |
+|---|---|---|
+| number | `2.0mm`, `20deg`, `3.14` | unit ∈ {``, `mm`, `deg`, `rad`} |
+| int | `17` | a `Count` literal |
+| ident | `bore`, `H7`, `fdm` | variable / fn / fit class / process ident |
+| path | `drivetrain::gear` | qualified import reference |
+| struct literal | `Bore { d: 8.0mm, fit: H7 }` | see §5.2 |
+| list literal | `[a, b, c]`, `[]` | see §6.1 |
+| paren / tuple | `(a)` grouping, `(a, b)` tuple | see §5.3 |
+
+### 5.2 Struct literals
+
+```ebnf
+struct_lit := Ident '{' ( field_init ( ',' field_init )* ','? )? '}'
+field_init := Ident ':' expr
+```
+
+```datum
+Bore { d: bore, fit: H7 }
+GearMesh { module: module, pa: pa, teeth: teeth }
+```
+
+Every declared field must be set exactly once with an assignable value; extra or mistyped fields
+are errors (all `E0100`). **Struct literals are suppressed at the top level of an `if`-condition
+or `for`-iterable** (so the trailing `{` opens the control-flow body); parenthesize to use one
+there: `if (Foo { x: 1 }).flag { … }`.
+
+### 5.3 Parentheses and tuples
+
+```ebnf
+paren_or_tuple := '(' ( expr ( ',' expr )* ','? )? ')'
+```
+
+- `(a)` → **grouping**, collapses to `a` (never a 1-tuple).
+- `(a, b)` and longer → a **tuple literal** (`Expr::Tuple`), arity ≥ 2.
+- `()` → parses to an empty tuple but is **rejected by typeck (`E0114`)**. Never generate it.
+
+A tuple element must be a value; a `Unit`-typed element (e.g. `provide(...)`) is rejected
+(`E0114`).
+
+### 5.4 Field access
+
+```datum
+body.inner        // a named Face on a Solid/Part
+body.axis         // ditto
+part.process      // the per-part process field (also assignable)
+screw.nominal     // a named nominal dimension (Length) on a StandardPart
+```
+
+Field access on a `Solid`/`Part`/`Face` yields a `Face` (an opaque construction-history name —
+any name is accepted, resolved pre-kernel). Field access on a `StandardPart` yields a `Length`
+(a named nominal dimension; the name is validated at eval against the norm tables). `.process`
+is the soft-keyword field used for the per-part process.
+
+---
+
+## 6. Collections, tuples, and spread
+
+### 6.1 Lists `[T]`
+
+```ebnf
+list_lit := '[' ( expr ( ',' expr )* ','? )? ']'
+```
+
+A list is **homogeneous**: all elements must **join** to one element type (using assignability,
+so `[Solid, Part]` joins to `[Part]`). Rules:
+
+- An **empty literal `[]` is rejected** (`E0114`) — it has no element type to infer. (A typed
+  empty list is not expressible in v2; produce at least one element, or build the list from a
+  function whose return type is `[T]`.)
+- Elements that don't join (e.g. `[2.0mm, 20deg]`) → `E0114`.
+- A `Unit` element (e.g. `[provide(...)]`) → `E0114`.
+
+```datum
+let lengths: [Length] = [2.0mm, 3.0mm, 4.0mm];
+let parts:   [Part]   = [a, b];          // a: Solid, b: Part  → joins to [Part]
+```
+
+**Indexing** `base[i]` requires `base : [T]` (→ `T`) and `i : Count`:
+
+- index not `Count` → `E0116`; indexing a tuple → `E0117` (destructure instead); indexing a
+  non-list → `E0118`. At eval, an out-of-bounds index is a bounds-checked error (`E0396`–`E0398`
+  band); there is no silent wraparound.
+
+**`len(list)`** takes exactly one positional list argument and returns `Count`. `len` is a
+builtin and wins over any user `fn len`. Wrong arity or a non-list argument → `E0118`.
+
+```datum
+let n: Count = len(lengths);
+let first: Length = lengths[0];
+```
+
+### 6.2 Tuples and multi-value return
+
+A tuple literal `(a, b, …)` (arity ≥ 2) has type `(T1, T2, …)`. Tuples are the multi-value
+return mechanism. **Tuples cannot be indexed — destructure them.**
+
+```datum
+fn two_solids() -> (Solid, Solid) {
+    let axis: Axis = datum_z();
+    return (cylinder(4.0mm, 1.0mm, axis), cylinder(6.0mm, 1.0mm, axis));
+}
+
+fn use_it() {
+    let (a, b) = two_solids();                  // destructuring
+    let (c, d): (Solid, Solid) = two_solids();  // with optional tuple-type annotation
+}
+```
+
+Destructuring rules (`let (a, b, …) = e;`):
+
+- The pattern needs **≥ 2 names**. `let (a) = e;` is a targeted parse error `E0002`
+  ("tuple destructuring needs at least two names; write `let a = ...` for one binding").
+- `e` must be a tuple whose arity matches the pattern, else `E0113` (arity mismatch, or
+  destructuring a non-tuple).
+- An optional annotation `: (T, U, …)` must be a tuple type, else `E0113`.
+
+### 6.3 The `..` spread
+
+```ebnf
+spread := '..' expr        ; ONLY inside a call's argument list
+```
+
+`..xs` flattens a list's elements into a **variadic** builtin's argument vector, in order. The
+only variadic builtins are `union` (over `Solid`) and `assembly` (over `Part`).
+
+```datum
+return union(..solids);      // solids : [Solid]
+return assembly(..parts);    // parts  : [Part]
+```
+
+- A spread outside an argument list (`let x = ..xs;`, `[..xs]`) is a parse error `E0002`.
+- A spread into a non-variadic builtin, or of a non-list, → `E0119` (typeck) / `E0395` (eval).
+- The spread element type must be assignable to the variadic parameter, else `E0119`.
+
+---
+
+## 7. Statements
+
+```ebnf
+block := '{' stmt* '}'
+stmt  := let_tuple | let | return | process | emit | if | for | expr_or_assign
+```
+
+`let (…)` (destructuring) is tried before `let name`; `if`/`for`/`return`/`process`/`emit` key
+off their leading keyword; `expr_or_assign` is the fallthrough.
+
+### 7.1 `let`, `return`
+
+```ebnf
+let       := 'let' Ident ( ':' type )? '=' expr ';'
+let_tuple := 'let' '(' Ident ( ',' Ident )* ','? ')' ( ':' type )? '=' expr ';'
+return    := 'return' expr ';'
+```
+
+`let` always has an initializer; the type annotation is optional. With an annotation, the
+binding takes the **declared** type even if the value mismatched (so later uses see intent).
+`return` always carries a value (no bare `return;`); for a tuple-returning function the value is
+a tuple literal `(a, b)`.
+
+### 7.2 `if` / `else` — a **statement**
+
+```ebnf
+if := 'if' cond block ( 'else' block )?
+```
+
+```datum
+if teeth >= 8 {
+    require(bore < pitch_d);
+} else {
+    require(teeth >= 4);
+}
+```
+
+- `if` yields **no value** (there is no if-expression). The condition must be `Bool`
+  (`E0110` typeck / `E0392` eval).
+- `else` is optional and is followed by a **braced block** only. There is no `else if` chain;
+  nest it: `else { if … { … } }`.
+- The condition uses the **no-struct** grammar — a trailing `{` opens the THEN body, not a
+  struct literal. Parenthesize a struct literal to use it there.
+- Each branch is a child scope; block-local `let`s do not leak. `emit` / `process` are illegal
+  inside a branch.
+
+### 7.3 `for` — bounded loop
+
+```ebnf
+for      := 'for' Ident 'in' for_iter block
+for_iter := expr ( '..' expr )?       ; (no-struct grammar)
+```
+
+Two forms:
+
+- **Range** `lo..hi` — half-open (`lo` inclusive, `hi` exclusive); both bounds must be
+  integer `Count` (`E0111` if not).
+- **List** — a lone expression iterating a list's elements in order (`E0112` if it is neither a
+  list nor a range).
+
+```datum
+for i in 0..n {
+    require(i >= 0);
+}
+for d in [2.0mm, 3.0mm, 4.0mm] {
+    require(d > 0.0mm);
+}
+```
+
+The loop variable is visible in the body only. There is **no `while`/`loop`/`break`/`continue`**.
+Loops are fuel-bounded at eval, so even a huge range terminates with `E0300` (fuel) rather than
+hanging. A range bound that is negative, non-whole, or above 2^53 is `E0394` (a bound large
+enough to outrun the loop's fuel surfaces as `E0300` first). Like `if`, `for` uses the no-struct
+grammar for its bound(s)/iterable, and `emit`/`process` are illegal in the body.
+
+### 7.4 `process`, `emit`, and the per-part process
+
+```ebnf
+process        := 'process' Ident ';'
+emit           := 'emit' expr ';'
+expr_or_assign := expr ( '=' expr )? ';'
+```
+
+- **`process <ident>;`** sets the build's default process. Only valid in `fn main`; `<ident>`
+  must be a builtin process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+- **`emit <expr>;`** declares a deliverable. Only valid in `fn main`; `<expr>` must be
+  assignable to `Part` (a `Solid`, `Part`, or `StandardPart`). Emitting a list or tuple is
+  rejected. `main` may `emit` several times. **`emit` controls export** — only emitted parts are
+  written to output.
+- **Per-part process override** `part.process = <process_ident>;` is the **only** assignable
+  form. The base must be `Solid`/`Part`; the value must be a builtin process. Any other
+  assignment target → `E0100`. Assign it on a `let`-bound part before `emit`-ing it.
+
+```datum
+fn main() {
+    process fdm;                 // build default
+    let plate = bracket();
+    plate.process = cnc_mill;    // per-part override
+    emit plate;
+}
+```
+
+A bare expression statement is the fallthrough — this is how contract calls and connectors are
+written as statements: `require(...);`, `connect(...);`, `provide(...);`, `bolt(...);`.
+
+Statements nest arbitrarily: `if c { for i in 0..3 { … } }`.
+
+---
+
+## 8. Builders and accessors
+
+All take **positional arguments only**.
+
+### 8.1 Geometry builders
+
+| Builtin | Signature | Returns |
+|---|---|---|
+| `datum_z()` | `()` | `Axis` |
+| `cylinder(diameter, height, axis)` | `(Length, Length, Axis)` | `Solid` |
+| `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
+| `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
+| `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
+| `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
+| `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
+
+- `cylinder`'s first argument is a **diameter**, not a radius.
+- `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
+  addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
+  angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
+  is what `center_distance`/`mesh` read.
+- **`union` fuses** solids into one anonymous `Solid`. **`assembly` composes** members into a
+  hierarchical `Part` whose member positions are **derived from the connector graph**
+  (`connect`/`bolt`/`mesh` declared in the same scope), never written as coordinates. Members
+  stay distinct (not fused). A purchased `StandardPart` joins via `bolt`/`connect`, not as a
+  direct `assembly` member (a direct `StandardPart` member is `E0314`).
+- Both `union` and `assembly` accept the `..list` spread for their variadic slot.
+
+### 8.2 Measurement / interface accessors
+
+| Builtin | Signature | Returns | Notes |
+|---|---|---|---|
+| `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
+| `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
+| `clearance(a, b)` | `(Solid, Solid)` | `Length` | **only inside `obligation(...)`** — direct use is `E0313` |
+| `interference(a, b)` | `(Solid, Solid)` | `Count` | same restriction as `clearance` (`E0313`) |
+
+`mesh`'s `Face` result is what `connect` consumes.
+
+---
+
+## 9. Contracts and connectors
+
+Reserved callee names, parsed as ordinary calls; **positional args only**; all return `Unit`
+(so they are written as statements).
+
+| Form | Arity | Argument types | Notes |
+|---|---|---|---|
+| `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
+| `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process` |
+| `provide(face, signature)` | 2 | `Face`, `Struct(_)` | registers an interface on a face (one per face; duplicate → `E0332`) |
+| `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
+| `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
+
+Key semantics:
+
+- `obligation`'s predicate is a comparison whose LHS or RHS is a metric call
+  (`clearance`/`interference`/`center_distance`) against a constant threshold, e.g.
+  `obligation(clearance(g1, g2) >= 0.2mm, fdm)`. The 2nd argument names the process the
+  obligation is checked under. This is the **only** legal context for `clearance`/`interference`.
+- The two `connect`/`bolt` operands must each be a **face with a `provide`d interface**
+  (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
+  rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
+  (a non-Length there is rejected; a non-positive value is `E0331`).
+- `require`/`ensure` predicates are `Bool` — i.e. comparison expressions
+  (`teeth >= 8`, `center_distance(g1,g2) == module*(z1+z2)/2`).
+
+---
+
+## 10. Standard (norm) parts
+
+Three builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
+like `608` / `20`) — **not** ordinary expressions. A dimensioned number, an expression, or a
+fractional/negative number is rejected (`E0344`/`E0345`). They return `StandardPart`.
+
+| Builder | Arity | Example | Norm |
+|---|---|---|---|
+| `cap_screw(size, length)` | 2 | `cap_screw(M8, 20)` → M8×20 | ISO 4762 socket-head cap screw |
+| `hex_nut(size)` | 1 | `hex_nut(M8)` | ISO 4032 hex nut |
+| `ball_bearing(designation)` | 1 | `ball_bearing(608)` | ISO 15 / DIN 625 deep-groove bearing |
+
+Only the modeled subsets exist; outside them is `E0343` at eval/check.
+
+- **Cap screws (ISO 4762), M3–M12.** Each size has a stocked set of standard lengths; an
+  unlisted length is rejected (e.g. `M8x20` is valid, `M8x23` is not). `cap_screw` requires a
+  length. Sizes and standard lengths (mm):
+
+  | M | dk | k | s | pitch | standard lengths |
+  |---|---|---|---|---|---|
+  | 3 | 5.5 | 3 | 2.5 | 0.5 | 6,8,10,12,16,20,25,30 |
+  | 4 | 7.0 | 4 | 3.0 | 0.7 | 6,8,10,12,16,20,25,30,35,40 |
+  | 5 | 8.5 | 5 | 4.0 | 0.8 | 8,10,12,16,20,25,30,35,40,50 |
+  | 6 | 10.0 | 6 | 5.0 | 1.0 | 10,12,16,20,25,30,35,40,50,60 |
+  | 8 | 13.0 | 8 | 6.0 | 1.25 | 12,16,20,25,30,35,40,50,60,70,80 |
+  | 10 | 16.0 | 10 | 8.0 | 1.5 | 16,20,25,30,35,40,50,60,70,80,100 |
+  | 12 | 18.0 | 12 | 10.0 | 1.75 | 20,25,30,35,40,50,60,70,80,100,120 |
+
+- **Hex nuts (ISO 4032), M3–M12.** A nut must **not** carry a length.
+
+  | M | s (AF) | m (thickness) | pitch |
+  |---|---|---|---|
+  | 3 | 5.5 | 2.4 | 0.5 |
+  | 4 | 7.0 | 3.2 | 0.7 |
+  | 5 | 8.0 | 4.7 | 0.8 |
+  | 6 | 10.0 | 5.2 | 1.0 |
+  | 8 | 13.0 | 6.8 | 1.25 |
+  | 10 | 16.0 | 8.4 | 1.5 |
+  | 12 | 18.0 | 10.8 | 1.75 |
+
+- **Ball bearings (ISO 15 / DIN 625) — exact designations only:** `623`, `625`, `608`, `6000`,
+  `6200`, `6201` (bore × OD × width):
+
+  | desig | bore | OD | width |
+  |---|---|---|---|
+  | 623 | 3 | 10 | 4 |
+  | 625 | 5 | 16 | 5 |
+  | 608 | 8 | 22 | 7 |
+  | 6000 | 10 | 26 | 8 |
+  | 6200 | 10 | 30 | 9 |
+  | 6201 | 12 | 32 | 10 |
+
+A `StandardPart` exposes its nominal dimensions via field access as a `Length`: a cap screw
+exposes `nominal`, `length`, `head_diameter`, `head_height`, `key_size`, `pitch`; a nut exposes
+`nominal`, `width_across_flats`, `thickness`, `pitch`; a bearing exposes `bore`,
+`outer_diameter`, `width`.
+
+Each norm part carries its own mounting interface requirements (a cap screw provides a `clamp`
+and requires an H12 clearance hole; a nut provides a `thread`; a bearing provides `rotation` and
+requires a k6 shaft seat + H7 housing bore). These are joined with `bolt`/`connect`.
+
+---
+
+## 11. Processes
+
+Five built-in process idents (plain identifiers). Used in `process <id>;`,
+`part.process = <id>;`, and as the 2nd arg of `obligation(pred, <id>)`. Each carries fixed
+parameters (mm / radians):
+
+| ident | kind | parameters |
+|---|---|---|
+| `fdm` | FDM | min_wall = 1.2mm, max_overhang = 45deg |
+| `sla` | SLA | min_wall = 0.6mm, max_overhang = 30deg |
+| `cnc_mill` | CNC_MILL | min_wall = 0.8mm, tool_radius = 1.0mm |
+| `turning` | TURNING | min_wall = 0.8mm, tool_radius = 0.4mm |
+| `casting` | CASTING | min_wall = 3.0mm, draft = 2deg |
+
+Any other ident in a `process` statement is rejected ("expected one of fdm, sla, cnc_mill,
+turning, casting").
+
+---
+
+## 12. ISO fit classes
+
+A fit-class ident lexes as a normal identifier and resolves to `FitClass` when it is not a bound
+name. The recognizer accepts 1–2 ASCII letters then 1–2 digits (length 2–4). An **uppercase**
+leading letter is a hole; **lowercase** is a shaft. Modeled symbols (reference band >6..10 mm),
+with (lower, upper) deviation in µm:
+
+| symbol | role | (lower, upper) µm |
+|---|---|---|
+| `H7` | hole | (0, +15) |
+| `H6` | hole | (0, +9) |
+| `g6` | shaft | (−14, −5) |
+| `f7` | shaft | (−28, −13) |
+| `h6` | shaft | (−9, 0) |
+| `k6` | shaft | (+1, +10) |
+| `p6` | shaft | (+15, +24) |
+| `s6` | shaft | (+19, +32) |
+
+A fit pair classifies as Interference / Clearance / Transition from exactly one hole + one
+shaft. Two holes or two shafts (e.g. `H7/H7`) is **Invalid**. An unmodeled symbol (`z9`) is
+"unknown fit class". A fit class is used as the `fit: FitClass` field of a `Bore`/`Shaft`
+interface struct, e.g. `Bore { d: 8.0mm, fit: H7 }`.
+
+---
+
+## 13. Error codes
+
+**Front-end.** `E0001` lex (illegal character, e.g. `!`, `@`); `E0004` lex (numeric literal out
+of range); `E0002` parse (generic syntax error, plus targeted messages like the one-name
+`let (a)`). `N0001` is an advisory note (obligations deferred — not an error).
+
+**Type checker.** The generic catch-all is **`E0100`** (dimension mismatch, annotation mismatch,
+unknown name/type, struct/field errors, argument arity/type, illegal assignment target). The
+collection / control-flow band carries precise codes:
+
+| code | meaning |
+|---|---|
+| `E0110` | non-`Bool` `if` condition |
+| `E0111` | non-`Count` range bound |
+| `E0112` | `for` over a non-list / non-range |
+| `E0113` | destructuring arity mismatch / non-tuple value or annotation |
+| `E0114` | bad list/tuple literal (empty list, `Unit` element, non-joining, arity < 2, `()`) |
+| `E0116` | non-`Count` index |
+| `E0117` | indexing a tuple (destructure instead) |
+| `E0118` | `len` misuse / indexing a non-list |
+| `E0119` | bad spread (non-variadic target, non-list, or outside arg position) |
+
+**Evaluator (`E03xx`)** — notable: `E0300` fuel exhausted, `E0301` arithmetic, `E0302` unbound
+name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` builder/accessor,
+`E0315` recursion depth, `E0316`–`E0332` contract forms, `E0331` non-positive center distance,
+`E0332` duplicate interface on a face, `E0340`–`E0345` standard-part builders (`E0343` =
+unknown size/designation), `E0350`/`E0351` `bolt`, `E0372`–`E0378` assignment / named-arg,
+`E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0390` no
+`fn main`, `E0391` `main` emits nothing, `E0392`/`E0393`/`E0394` `if`/`for` eval,
+`E0395` bad spread, `E0396`–`E0398` index/list eval, `E0399` empty tuple.
+
+---
+
+## 14. CLI and exit codes
+
+Subcommands (each accepts a `.datum` file or a module directory):
+
+- `datum check FILE` — compile + static checks (runs typeck and eval; no output written).
+- `datum build FILE -o out.stl|.step` — compile, lower, export, discharge obligations.
+- `datum verify FILE` — compile + measure obligations (no export).
+- `datum assembly FILE` — solve the assembly and print derived member positions.
+- `datum lex FILE` — token dump.
+
+Exit codes:
+
+- **`0`** — accepted (and every dischargeable obligation measured with no hard fail).
+- **`1`** — rejected with hard errors, **or** a measured obligation hard-fails against the built
+  geometry.
+- **`2`** — usage / I/O (file not found, bad output extension).
+- **`3`** — **indeterminate**: an obligation/collision/accessibility result could not be measured
+  (geometry build failed, or the kernel-free path cannot measure it). Distinct from `1` so CI
+  never green-lights an unverified design.
+
+Malformed input never panics — it is always rendered as diagnostics.
+
+---
+
+## 15. Worked examples (each is a complete, compiling program)
+
+### 15.1 Canonical gear pair (`datum check` → exit 0)
+
+```datum
+struct Bore     { d: Length, fit: FitClass }
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
 fn main() {
     process fdm;
     emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
 }
-```
 
-`examples/gear_pair/gears.datum` (same module — visible to `main.datum` with no import):
-```rust
-struct Bore     { d: Length, fit: FitClass }
-struct GearMesh { module: Length, pa: Angle, teeth: Count }
-
-pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Part {
+pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
     let g1 = gear(module, z1, pa, 8.0mm);
     let g2 = gear(module, z2, pa, 8.0mm);
-    connect(mesh(g1), mesh(g2));        // unifies the meshes AND derives g2's position
-    ensure(center_distance(g1, g2) == module * (z1 + z2) / 2);
+    connect(mesh(g1), mesh(g2));
+    ensure(center_distance(g1, g2) == module*(z1+z2)/2);
     obligation(clearance(g1, g2) >= 0.2mm, fdm);
-    return assembly(g1, g2);            // a composite Part: two placed gears, not a fused Solid
+    return union(g1, g2);
 }
 
 fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> Solid {
     require(teeth >= 8);
     let pitch_d: Length = module * teeth;
-    require(bore < pitch_d - 4.0 * module);
+    require(bore < pitch_d - 4.0*module);
     let axis: Axis = datum_z();
-    let body = bore_hole(cylinder(pitch_d, 6.0mm, axis), bore, axis);
+    let blank = cylinder(pitch_d, 6.0mm, axis);
+    let body  = bore_hole(blank, bore, axis);
     provide(body.inner, Bore { d: bore, fit: H7 });
     provide(body.axis,  GearMesh { module: module, pa: pa, teeth: teeth });
     return body;
 }
 ```
 
-## CLI under v2
+Note the named call args (`module: 2.0mm`), the defaulted parameter (`pa: Angle = 20deg`) that
+precedes a required one, the `connect` deriving `g2`'s position, the tolerance-band `ensure`,
+and the deferred `obligation`.
 
-`datum build <FILE-or-DIR> -o out.stl`, `datum check`, `datum verify`, `datum assembly`,
-`datum optimize` all take a `.datum` file or a module directory; the deliverable is whatever
-`main` emits (a single emit is the default deliverable; multiple emits are named by index/fn).
+### 15.2 Control flow, lists, tuples, and spread (`datum check` → exit 0)
+
+```datum
+fn main() {
+    process fdm;
+    emit stack(3);
+}
+
+fn stack(n: Count) -> Solid {
+    let axis: Axis = datum_z();
+
+    // if/else as a STATEMENT (no value)
+    if n >= 3 {
+        require(n >= 1);
+    } else {
+        require(n >= 0);
+    }
+
+    // bounded for over a range
+    for i in 0..3 {
+        require(i >= 0);
+    }
+    // bounded for over a list
+    for d in [2.0mm, 3.0mm] {
+        require(d > 0.0mm);
+    }
+
+    // list, len, indexing
+    let parts: [Solid] = make(axis);
+    let count: Count   = len(parts);
+    let first: Solid   = parts[0];
+
+    // multi-value return + destructuring
+    let (a, b) = two(axis);
+
+    // spread a list into the variadic union
+    return union(..make(axis));
+}
+
+fn make(axis: Axis) -> [Solid] {
+    return [cylinder(10.0mm, 1.0mm, axis), cylinder(8.0mm, 1.0mm, axis)];
+}
+
+fn two(axis: Axis) -> (Solid, Solid) {
+    return (cylinder(4.0mm, 1.0mm, axis), cylinder(6.0mm, 1.0mm, axis));
+}
+```
+
+### 15.3 Standard parts, per-part process, and `bolt` (`datum check` → exit 0)
+
+```datum
+struct Bore  { d: Length, fit: FitClass }
+struct Clamp { d: Length }
+
+fn main() {
+    process fdm;
+    let plate = bracket();
+    plate.process = cnc_mill;     // per-part override (the ONLY assignable form)
+    emit plate;
+}
+
+fn bracket() -> Part {
+    let axis: Axis = datum_z();
+    let blank = cylinder(30.0mm, 5.0mm, axis);
+    let body  = bore_hole(blank, 8.0mm, axis);
+
+    // both bolt operands must be faces with a provided interface
+    provide(body.inner, Bore  { d: 8.0mm, fit: H12 });
+    provide(body.axis,  Clamp { d: 8.0mm });
+
+    let screw = cap_screw(M8, 20);     // a StandardPart (bare M8, integer 20)
+    bolt(body.inner, body.axis, screw);
+
+    return assembly(body);
+}
+```
+
+### 15.4 Multi-file module
+
+`gearbox/main.datum`:
+
+```datum
+fn main() {
+    process fdm;
+    emit gear_pair(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+}
+```
+
+`gearbox/gears.datum` (same directory — visible to `main.datum` with no import):
+
+```datum
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Solid {
+    let g1 = mk(module, z1, pa);
+    let g2 = mk(module, z2, pa);
+    connect(mesh(g1), mesh(g2));
+    return union(g1, g2);
+}
+
+fn mk(module: Length, teeth: Count, pa: Angle) -> Solid {
+    let axis: Axis = datum_z();
+    let body = cylinder(module * teeth, 6.0mm, axis);
+    provide(body.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+    return body;
+}
+```
+
+Build the whole module with `datum check gearbox` or `datum build gearbox -o out.stl`.

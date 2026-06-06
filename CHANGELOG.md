@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.3.0.0] - 2026-06-06
+
+This release pairs a **hardening pass (D)** — closing three silent CI-green-light leaks
+and sandboxing module imports — with a **language-depth pass (M9)** that adds control
+flow, collections, tuples, and the `..` spread, all as a front-end change
+with **no IR change** (a loop emits byte-for-byte the same flat IR as the hand-unrolled
+calls). The std-lib is now writable in datum itself.
+
+### Added
+
+**Language depth (M9) — control flow, collections, tuples, spread**
+- **Control flow.** `if cond { … } else { … }` and bounded `for x in <range|list> { … }`.
+  Both are **statements, not expressions** (no `let x = if …`). A range is `a..b`
+  (`i64`, ascending, half-open); a `for` body may `return`, propagating the function
+  return. Loops are governed by the existing fuel limit, so a runaway is a compile error
+  (`E0300`), not an infinite loop.
+- **Collections.** `[T]` list types, list literals `[a, b, c]`, indexing `xs[i]`,
+  `len(xs)`, and iteration via `for`. Lists are eval-time values only — they never reach
+  the IR; a `[Solid]` is just a vector of shapes whose ids are already in the design.
+- **Multi-value returns.** A function may return a tuple `(T, U)`; bind it with
+  `let (a, b) = f();`. A return type is a single named type **or** a tuple.
+- **Spread.** `..xs` flattens a list into a variadic builtin (`assembly(..gears)`,
+  `union(..solids)`, …).
+- **Std-lib-in-datum proof.** Two new examples prove the std-lib is now authorable in
+  datum: `examples/bolt_circle.datum` (a `for i in 0..holes` loop fastening N ISO 4762
+  cap screws round a flange) and `examples/gear_chain.datum` (a `[Solid]` list + `len` +
+  `for i in 1..n` indexed meshing + `assembly(..gears)` spread — the loop analogue of the
+  hand-unrolled `gear_train.datum`, lowering to the same two connectors and the same
+  derived centre distances).
+
+### Changed
+- New language docs: `docs/AUTHORING.md` (authoring datum source in a generate →
+  compile-check → repair loop, with the grammar's hard limits) and `docs/ERRORS.md`
+  (every diagnostic code with its trigger and fix), linked from the README. The README
+  pipeline table gains milestones **D** (hardening) and **M9** (language depth); test
+  counts updated to 528.
+
 ### Security
 
 - **Module import sandbox (path traversal, P1).** `import` is now project-relative and

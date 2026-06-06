@@ -6,7 +6,7 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M8 pipeline**:
+This repository contains the **complete M0→M9 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
@@ -20,6 +20,8 @@ This repository contains the **complete M0→M8 pipeline**:
 | **M6** | Language v2: `fn main()` entry point, Go-style modules, `pub` visibility, per-part `process` |
 | **M7** | Composite **`Part`** via `assembly(...)` — sub-parts joined by connectors, positions derived (no `union` for parts) |
 | **M8** | **Real involute gears** — `spur_gear` / `helical_gear` extrude the involute tooth profile (teeth, not disks) |
+| **D** | **Hardening: no silent CI green-lights.** Exit code **`3`** for indeterminate (unmeasured) results; project-relative `import` **sandbox** (**`E0389`**, path traversal rejected); `emit` controls what `build -o` exports |
+| **M9** | **Language depth (front-end only, no IR change):** control flow (`if`/`else`, bounded `for` over a range or list), collections (`[T]` lists, literals, indexing, `len`, iteration), multi-value returns (`(T, U)` tuples, `let (a, b) = …` destructuring), and the `..` spread into variadic builtins — the std-lib (bolt circles, gear chains) is now writable in datum itself |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
@@ -80,7 +82,15 @@ Exit codes:
 
 ## The language (v2)
 
-A complete surface-language reference is in [`LANGUAGE.md`](LANGUAGE.md). The short version:
+**Documentation set:**
+
+| Doc | For |
+| --- | --- |
+| [`LANGUAGE.md`](LANGUAGE.md) | The complete surface-language reference: grammar, types, every builtin signature. |
+| [`docs/AUTHORING.md`](docs/AUTHORING.md) | A guide for authoring datum source in a generate → compile-check → repair loop: idioms, the grammar's hard limits, and patterns that compile. |
+| [`docs/ERRORS.md`](docs/ERRORS.md) | Every diagnostic code (`E0xxx` / `W0xxx`) the compiler emits, with the condition that fires it and the fix. |
+
+The short version:
 
 ```rust
 // examples/gear_pair/main.datum — the entry file of a directory module.
@@ -109,6 +119,34 @@ pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Part {
 > `mesh`, …) — never absolute coordinates. `union` is for fusing one solid; it is
 > *not* how parts are assembled. Each part may set its own process
 > (`part.process = cnc_mill;`); `datum assembly` prints the derived positions.
+
+### Language depth (M9): control flow, collections, tuples, spread
+
+The std-lib is now writable in datum itself — a bolt circle is a `for`-loop, a gear
+chain is a `[Solid]` list spread into `assembly(..gears)`. These are front-end
+constructs only: a loop emits the same flat IR as the hand-unrolled calls.
+
+```rust
+// examples/gear_chain.datum — a list + indexing + a bounded loop + the `..` spread.
+let gears: [Solid] = [gear(m, 23, pa), gear(m, 17, pa), gear(m, 23, pa)];
+let n: Count = len(gears);
+for i in 1..n {                               // bounded for over a range (i64, ascending)
+    connect(mesh(gears[i - 1]), mesh(gears[i]));   // [T] indexing with `[..]`
+    obligation(interference(gears[i - 1], gears[i]) <= 0.0, fdm);
+}
+return assembly(..gears);                     // spread a list into a variadic builtin
+```
+
+- **Control flow** — `if cond { … } else { … }` and `for x in <range|list> { … }`. `if`
+  is a **statement, not an expression** (`for` likewise): there is **no** `let x = if …`.
+- **Collections** — `[T]` lists, list literals `[a, b, c]`, indexing `xs[i]`, `len(xs)`,
+  and iteration via `for`. There are **no maps**.
+- **Multi-value returns** — a function may return a tuple `(T, U)`; bind it with
+  `let (a, b) = f();`. A return type is a single named type **or** a tuple.
+- **Spread** — `..xs` flattens a list into a variadic builtin (`assembly`, `union`, …).
+- **Hard limits (so you never generate unsupported forms):** no `if`-expression, no
+  `while`, no maps, and no user-defined types beyond `struct` interface-signatures.
+  See [`docs/AUTHORING.md`](docs/AUTHORING.md) for the full grammar boundary.
 
 **Built-in checks the compiler runs:**
 
@@ -144,13 +182,13 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     material.rs fit.rs       material library + fit-class arithmetic
     check.rs diag.rs         static checks + ariadne diagnostics
     pipeline.rs process.rs   end-to-end driver + process annotations
-  (src/ unit tests)          317 unit tests across the modules above
-  tests/integration.rs       22 end-to-end integration tests
+  (src/ unit tests)          424 unit tests across the modules above
+  tests/integration.rs       28 end-to-end integration tests
 crates/datum-cli/     binary `datum`: CLI driver
-  tests/cli_build.rs         26 CLI pipeline tests
+  tests/cli_build.rs         34 CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
-  tests/                     discharge, export, optimize, assembly tests
-examples/             .datum example programs
+  tests/                     42 discharge, export, optimize, assembly tests
+examples/             24 example programs (20 single-file + 4 directory modules; 26 .datum files)
 artifacts/            built STL + STEP outputs committed for reference
 ```
 
@@ -163,7 +201,7 @@ Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate).
 
 ```sh
 cargo build --workspace
-cargo test --workspace    # 407 tests
+cargo test --workspace    # 528 tests
 cargo clippy --all-targets -D warnings
 ```
 
