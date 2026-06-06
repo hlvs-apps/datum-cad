@@ -264,4 +264,44 @@ mod tests {
         assert_eq!(list(Type::Solid).display(), "[Solid]");
         assert_eq!(list(list(Type::count())).display(), "[[Count]]");
     }
+
+    fn tuple(ts: Vec<Type>) -> Type {
+        Type::Tuple(ts)
+    }
+
+    #[test]
+    fn tuple_assignable_pointwise() {
+        // Same arity + each element assignable element-wise:
+        // `(Solid, Solid)` -> `(Part, Part)` (Solid auto-casts to Part).
+        assert!(tuple(vec![Type::Solid, Type::Solid])
+            .assignable_to(&tuple(vec![Type::Part, Type::Part])));
+        // `(Count, Length)` -> `(Dimensionless, Length)` (scalar-like interchange).
+        assert!(tuple(vec![Type::count(), Type::length()])
+            .assignable_to(&tuple(vec![Type::dimensionless(), Type::length()])));
+        // identical tuples are assignable.
+        assert!(tuple(vec![Type::Solid, Type::Part])
+            .assignable_to(&tuple(vec![Type::Solid, Type::Part])));
+        // a single mismatched element breaks the whole tuple.
+        assert!(!tuple(vec![Type::length(), Type::Solid])
+            .assignable_to(&tuple(vec![Type::angle(), Type::Solid])));
+        // ARITY mismatch fails: a 2-tuple is not assignable to a 3-tuple (or 1).
+        assert!(!tuple(vec![Type::Solid, Type::Solid])
+            .assignable_to(&tuple(vec![Type::Solid, Type::Solid, Type::Solid])));
+        // a tuple is not assignable to a non-tuple.
+        assert!(!tuple(vec![Type::Solid, Type::Solid]).assignable_to(&Type::Solid));
+    }
+
+    #[test]
+    fn display_list_and_tuple() {
+        assert_eq!(list(Type::Part).display(), "[Part]");
+        assert_eq!(
+            tuple(vec![Type::Solid, Type::Solid]).display(),
+            "(Solid, Solid)"
+        );
+        // A nested mix renders recursively.
+        assert_eq!(
+            tuple(vec![list(Type::Solid), Type::Part]).display(),
+            "([Solid], Part)"
+        );
+    }
 }

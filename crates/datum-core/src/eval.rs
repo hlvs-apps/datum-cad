@@ -914,6 +914,17 @@ impl<'a> Evaluator<'a> {
                 Ok(Value::Tuple(out))
             }
             Expr::Index { base, index, span } => self.eval_index(base, index, *span, scope),
+            Expr::Spread { span, .. } => {
+                // A spread is flattened in `eval_positional_args` and never evaluated
+                // as a standalone value. Reaching here means a spread escaped an arg
+                // list (the parser forbids it syntactically); defensive E0395.
+                self.fatal(
+                    "`..` spread is only valid in a call-argument position",
+                    *span,
+                    "E0395",
+                );
+                Err(Abort)
+            }
         };
         self.expr_depth -= 1;
         result
@@ -1458,6 +1469,28 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<Vec<(Value, Span)>> {
         let mut argv = Vec::with_capacity(args.len());
         for a in args {
+            // A spread `..xs` flattens its list operand's elements into argv, in Vec
+            // order (determinism preserved). A non-list spread is a clean E0395. This
+            // gives every variadic builtin spread for free and reuses each builtin's
+            // existing per-element E-codes (E0313/E0314/E0329).
+            if let Expr::Spread { list, span } = &a.value {
+                match self.eval_expr(list, scope)? {
+                    Value::List(items) => {
+                        for v in items {
+                            argv.push((v, *span));
+                        }
+                    }
+                    other => {
+                        self.fatal(
+                            format!("`..` can only spread a list, found {}", other.kind_name()),
+                            *span,
+                            "E0395",
+                        );
+                        return Err(Abort);
+                    }
+                }
+                continue;
+            }
             if let Some(n) = &a.name {
                 self.fatal(
                     format!("`{}` does not take named arguments", name),
@@ -2099,7 +2132,46 @@ impl<'a> Evaluator<'a> {
                 _ => None,
             },
             Expr::Field { base, .. } => self.const_shape(base, scope),
+            // `xs[i]` in a metric call (e.g. `interference(gears[i-1], gears[i])`):
+            // resolve it statically so an indexed obligation predicate is MEASURABLE,
+            // not indeterminate. A list literal/binding and a constant integer index
+            // (the loop var + const arithmetic) both resolve in the live scope; the
+            // element's shape is read out. This is a pure, fuel-free const read —
+            // no Design mutation — that keeps a looped train's obligations as
+            // dischargeable as the hand-unrolled form's.
+            Expr::Index { base, index, .. } => {
+                let items = self.const_list(base, scope)?;
+                let i = self.const_index(index, scope)?;
+                match items.get(i)? {
+                    Value::Face(fr) => Some(fr.shape),
+                    other => other.as_shape(),
+                }
+            }
             _ => None,
+        }
+    }
+
+    /// Resolve an expression to a constant list value (a `let`-bound or literal
+    /// `[Solid]`) for static metric resolution. Pure, fuel-free; `None` if it is not
+    /// a statically-knowable list.
+    fn const_list<'b>(&self, expr: &Expr, scope: &'b Scope) -> Option<&'b [Value]> {
+        match expr {
+            Expr::Ident { name, .. } => match scope.lookup(name) {
+                Some(Value::List(xs)) => Some(xs.as_slice()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Resolve an expression to a constant non-negative `usize` index (a loop var
+    /// plus integer arithmetic), for static metric resolution. Pure, fuel-free.
+    fn const_index(&self, expr: &Expr, scope: &Scope) -> Option<usize> {
+        let q = self.const_quantity(expr, scope)?;
+        if q.dim.is_scalar_like() && q.value.fract() == 0.0 && q.value >= 0.0 {
+            Some(q.value as usize)
+        } else {
+            None
         }
     }
 
@@ -2712,6 +2784,7 @@ fn describe_expr(expr: &Expr) -> String {
             let parts: Vec<String> = elems.iter().map(describe_expr).collect();
             format!("({})", parts.join(", "))
         }
+        Expr::Spread { list, .. } => format!("..{}", describe_expr(list)),
     }
 }
 
@@ -4066,6 +4139,31 @@ mod tests {
     }
 
     #[test]
+    fn empty_body_for_over_ident_bound_terminates() {
+        // REGRESSION: an EMPTY-body loop whose upper bound is an IDENTIFIER
+        // (`for i in 0..n { }`) must (a) parse — previously the empty `{ }` was
+        // swallowed as a struct literal `n {}` — and (b) still terminate via the
+        // per-iteration fuel spend. We bind `n` to a huge count so the loop drains
+        // fuel and aborts with E0300 rather than running to completion.
+        let src = r#"
+            fn loopy() -> Solid {
+                let axis: Axis = datum_z();
+                let n: Count = 100000000;
+                for i in 0..n {
+                }
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit loopy(); }
+        "#;
+        let r = eval_fuel(src, 5_000);
+        assert!(
+            has_code(&r, "E0300"),
+            "expected E0300 (no spurious parse error, fuel-bounded), got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
     fn range_bound_above_2_53_is_rejected() {
         // A bound above 2^53 (~9.007e15) cannot round-trip through f64; `eval_count`
         // rejects it with E0394 up front (not a silently-wrong count). We use 9e16,
@@ -4143,6 +4241,86 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(r.has_errors(), "the loop var must not leak after the loop");
+    }
+
+    #[test]
+    fn let_tuple_binds() {
+        // `let (a, b) = (c1, c2);` binds both names to the tuple's values; using `a`
+        // (the first cylinder) as the emitted shape evaluates cleanly.
+        let src = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let c1 = cylinder(2.0mm, 1.0mm, axis);
+                let c2 = cylinder(4.0mm, 1.0mm, axis);
+                let (a, b) = (c1, c2);
+                return a;
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "let-tuple binding should evaluate: {:?}", r.diagnostics);
+        assert_eq!(r.emits.len(), 1);
+    }
+
+    #[test]
+    fn destructure_arity_mismatch_runtime() {
+        // A 2-tuple destructured into a 3-name pattern is a runtime destructuring
+        // arity mismatch -> E0399. (Typeck also flags it statically as E0113, but
+        // eval runs regardless and the runtime guard must fire.)
+        let src = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let c1 = cylinder(2.0mm, 1.0mm, axis);
+                let c2 = cylinder(4.0mm, 1.0mm, axis);
+                let (a, b, c) = (c1, c2);
+                return c1;
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let r = eval(src);
+        assert!(has_code(&r, "E0399"), "expected E0399, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn degenerate_tuple_eval_guard() {
+        // A `< 2`-element `Expr::Tuple` reaching eval hits the defensive `< 2` guard
+        // -> E0399, honoring the "a 0/1-tuple never reaches the IR" invariant. The
+        // parser never produces such a node (a 1-paren is grouping), so we forge one
+        // by parsing a valid 2-tuple return and truncating its elements to one.
+        let src = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let c1 = cylinder(2.0mm, 1.0mm, axis);
+                let c2 = cylinder(4.0mm, 1.0mm, axis);
+                return (c1, c2);
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let mut parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        // Locate `build`'s trailing `return (c1, c2);` and truncate the tuple to 1.
+        let mut forged = false;
+        for item in parsed.program.iter_mut() {
+            if let Item::Fn(f) = item {
+                if f.name.node == "build" {
+                    for stmt in f.body.stmts.iter_mut() {
+                        if let Stmt::Return {
+                            value: Expr::Tuple { elems, .. },
+                            ..
+                        } = stmt
+                        {
+                            elems.truncate(1);
+                            forged = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(forged, "test setup: expected a tuple return to truncate");
+        let r = evaluate(&parsed.program);
+        assert!(has_code(&r, "E0399"), "expected E0399, got: {:?}", r.diagnostics);
     }
 
     #[test]
@@ -4410,5 +4588,89 @@ mod tests {
             "a 3-iteration loop builds the same shape count as 3 unrolled calls"
         );
         assert_eq!(rl.emits[0].shape, ru.emits[0].shape);
+    }
+
+    #[test]
+    fn spread_flattens_into_argv() {
+        // `assembly(..gears)` spreads a `[Solid]` into the variadic part. The flattened
+        // call composes the SAME part as the hand-written `assembly(g0, g1, g2)` —
+        // identical member (part) count.
+        let spread = r#"
+            fn build() -> Part {
+                let axis: Axis = datum_z();
+                let gears: [Solid] = [
+                    cylinder(2.0mm, 1.0mm, axis),
+                    cylinder(4.0mm, 1.0mm, axis),
+                    cylinder(6.0mm, 1.0mm, axis),
+                ];
+                return assembly(..gears);
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let unrolled = r#"
+            fn build() -> Part {
+                let axis: Axis = datum_z();
+                let g0 = cylinder(2.0mm, 1.0mm, axis);
+                let g1 = cylinder(4.0mm, 1.0mm, axis);
+                let g2 = cylinder(6.0mm, 1.0mm, axis);
+                return assembly(g0, g1, g2);
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let rs = eval(spread);
+        let ru = eval(unrolled);
+        assert!(
+            !rs.has_errors() && !ru.has_errors(),
+            "{:?} {:?}",
+            rs.diagnostics,
+            ru.diagnostics
+        );
+        // Both compose a 3-member assembly: the spread flattened to 3 positional args.
+        assert_eq!(
+            rs.design.parts.len(),
+            ru.design.parts.len(),
+            "the spread must flatten to the same member (part) count as the unrolled \
+             assembly call"
+        );
+        assert_eq!(rs.emits.len(), 1);
+    }
+
+    #[test]
+    fn spread_non_list_is_e0395() {
+        // `..x` where `x` is not a list is a clean E0395 at eval, never a swallow.
+        let src = r#"
+            fn build() -> Part {
+                let axis: Axis = datum_z();
+                let x = cylinder(2.0mm, 1.0mm, axis);
+                return assembly(..x);
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let r = eval(src);
+        assert!(has_code(&r, "E0395"), "expected E0395, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn empty_spread_into_assembly_is_e0313() {
+        // Spreading an EMPTY list into `assembly` flattens to zero positional args,
+        // which trips the EXISTING `assembly(...) needs at least one part` (E0313).
+        // The empty list literal is typeck-rejected, so we build the empty `[Solid]`
+        // by filtering a non-empty one to nothing via the loop is overkill — instead
+        // bind an empty list through a tail-less slice: a `for` that pushes nothing.
+        // Simpler: use `len`-driven emptiness is not needed — an annotated empty list
+        // reaches eval (typeck rejects it, but eval still runs and must give E0313).
+        let src = r#"
+            fn build() -> Part {
+                let gears: [Solid] = [];
+                return assembly(..gears);
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let r = eval(src);
+        assert!(
+            has_code(&r, "E0313"),
+            "an empty spread into assembly must trip the existing E0313, got: {:?}",
+            r.diagnostics
+        );
     }
 }

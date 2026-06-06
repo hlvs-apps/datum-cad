@@ -673,6 +673,21 @@ impl Checker {
             Expr::List { elems, span } => self.infer_list_lit(elems, *span, scope),
             Expr::Index { base, index, span } => self.infer_index(base, index, *span, scope),
             Expr::Tuple { elems, span } => self.infer_tuple_lit(elems, *span, scope),
+            Expr::Spread { span, .. } => {
+                // A spread is typed EXCLUSIVELY inside `check_builtin_args` (which maps
+                // a spread arg to `Type::Error` BEFORE calling `infer_expr`, so the
+                // generic per-index loop never mis-fires). Reaching this arm means a
+                // spread escaped a builtin arg list — a genuinely stray spread (the
+                // parser forbids it syntactically). Defensive E0119. We deliberately do
+                // NOT return `Type::List(..)` here: that would make `assembly(..gears)`
+                // spuriously fail with "expects `Solid`, found `[Solid]`".
+                self.error_code(
+                    "`..` spread is only valid in a call-argument position",
+                    *span,
+                    "E0119",
+                );
+                Type::Error
+            }
         }
     }
 
@@ -1257,7 +1272,17 @@ impl Checker {
     ) {
         let arg_types: Vec<(Type, Span)> = args
             .iter()
-            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .map(|a| match &a.value {
+                // A spread is typed by the dedicated loop below, NOT here. Mapping it
+                // to `Type::Error` keeps the generic per-index loop silent
+                // (`Error.assignable_to` is always true) AND avoids the defensive
+                // `Expr::Spread` arm in `infer_expr` firing a second E0119 for a
+                // legitimate in-arg spread. WITHOUT this, the per-index loop would
+                // compute `List(Solid).assignable_to(Solid)` → false → a spurious
+                // "expects `Solid`, found `[Solid]`" on every `assembly(..gears)`.
+                Expr::Spread { span, .. } => (Type::Error, *span),
+                _ => (self.infer_expr(&a.value, scope), a.value.span()),
+            })
             .collect();
 
         for a in args {
@@ -1266,6 +1291,46 @@ impl Checker {
                     format!("built-in `{}` does not take named arguments", name),
                     n.span,
                 );
+            }
+        }
+
+        // Spread checking — the ONLY place a spread is typed. `arg_types` above
+        // already mapped each spread to `Type::Error` (so the generic per-index loop
+        // ignores it); here we do the real variadic-element check, inferring the
+        // spread's BODY (the list) so the defensive `Expr::Spread` arm is never hit.
+        for a in args {
+            if let Expr::Spread { list, span } = &a.value {
+                if b.variadic_min.is_none() {
+                    self.error_code(
+                        "`..` spread is only valid for a variadic builtin",
+                        *span,
+                        "E0119",
+                    );
+                    continue;
+                }
+                match self.infer_expr(list, scope) {
+                    Type::List(e) => {
+                        if let Some(param) = b.params.last() {
+                            if !e.assignable_to(param) && !matches!(*e, Type::Error) {
+                                self.error_code(
+                                    format!(
+                                        "spread element `{}` not assignable to variadic param `{}`",
+                                        e.display(),
+                                        param.display()
+                                    ),
+                                    *span,
+                                    "E0119",
+                                );
+                            }
+                        }
+                    }
+                    Type::Error => {}
+                    other => self.error_code(
+                        format!("`..` can only spread a list, found `{}`", other.display()),
+                        *span,
+                        "E0119",
+                    ),
+                }
             }
         }
 
@@ -1625,6 +1690,7 @@ fn describe_arg_shape(expr: &Expr) -> &'static str {
         Expr::List { .. } => "a list literal",
         Expr::Index { .. } => "an index expression",
         Expr::Tuple { .. } => "a tuple",
+        Expr::Spread { .. } => "a spread",
         Expr::Ident { .. } | Expr::Int { .. } => "a designation token",
     }
 }
@@ -1848,6 +1914,160 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "emitting a list must be rejected"
+        );
+    }
+
+    #[test]
+    fn tuple_literal_needs_two() {
+        // A 1-element paren is grouping, never a tuple; but a degenerate tuple
+        // literal reaching `infer_tuple_lit` with `< 2` elements is E0114. We force
+        // it via a trailing comma, which the parser keeps as a 1-elem tuple shape.
+        // (The cleaner path: typeck of an empty `()` literal.)
+        let bad = "fn f() { let z = (); }";
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0114"), "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn tuple_of_unit_rejected() {
+        // `(provide(...), x)` — a tuple element that types as Unit is E0114
+        // ("a tuple element must be a value, found `()`").
+        let bad = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn f() {
+                let axis: Axis = datum_z();
+                let body = cylinder(2.0mm, 1.0mm, axis);
+                let t = (provide(body.inner, Bore { d: 2.0mm, fit: H7 }), body);
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0114"), "{:?}", r.diagnostics);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("a tuple element must be a value")),
+            "{:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn tuple_index_rejected() {
+        // A tuple is heterogeneous and has no static element type — indexing one is
+        // E0117 ("a tuple cannot be indexed; destructure it ...").
+        let bad = r#"
+            fn f() {
+                let axis: Axis = datum_z();
+                let a = cylinder(2.0mm, 1.0mm, axis);
+                let b = cylinder(4.0mm, 1.0mm, axis);
+                let t = (a, b);
+                let x = t[0];
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0117"), "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn tuple_return_typechecks() {
+        // `-> (Solid, Solid)` with `return (a, b);` where both are Solid type-checks.
+        let ok = r#"
+            fn pair() -> (Solid, Solid) {
+                let axis: Axis = datum_z();
+                let a = cylinder(2.0mm, 1.0mm, axis);
+                let b = cylinder(4.0mm, 1.0mm, axis);
+                return (a, b);
+            }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "a (Solid, Solid) tuple return should type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn tuple_return_wrong_arity_errors() {
+        // `-> (Solid, Solid)` but returning a single grouped `(a)` (which collapses
+        // to a Solid, not a 2-tuple) is a return-type mismatch.
+        let bad = r#"
+            fn pair() -> (Solid, Solid) {
+                let axis: Axis = datum_z();
+                let a = cylinder(2.0mm, 1.0mm, axis);
+                return (a);
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            r.has_errors(),
+            "returning a non-tuple from a (Solid, Solid) fn must be rejected"
+        );
+    }
+
+    #[test]
+    fn let_tuple_arity_mismatch() {
+        // `let (a, b, c) = (x, y);` binds 3 names but the value is a 2-tuple -> E0113.
+        let bad = r#"
+            fn f() {
+                let axis: Axis = datum_z();
+                let x = cylinder(2.0mm, 1.0mm, axis);
+                let y = cylinder(4.0mm, 1.0mm, axis);
+                let (a, b, c) = (x, y);
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0113"), "{:?}", r.diagnostics);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("arity mismatch")),
+            "{:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn destructure_non_tuple() {
+        // Destructuring a non-tuple value (a single Solid) into a tuple pattern
+        // is E0113 ("cannot destructure a non-tuple value ...").
+        let bad = r#"
+            fn f() {
+                let axis: Axis = datum_z();
+                let s = cylinder(2.0mm, 1.0mm, axis);
+                let (a, b) = s;
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0113"), "{:?}", r.diagnostics);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("cannot destructure a non-tuple")),
+            "{:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn emit_tuple_rejected() {
+        // A tuple value is not assignable to Part, so `emit` of a tuple is rejected.
+        let bad = r#"
+            fn pair() -> (Solid, Solid) {
+                let axis: Axis = datum_z();
+                let a = cylinder(2.0mm, 1.0mm, axis);
+                let b = cylinder(4.0mm, 1.0mm, axis);
+                return (a, b);
+            }
+            fn main() {
+                process fdm;
+                emit pair();
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "emitting a tuple must be rejected"
         );
     }
 
@@ -2631,6 +2851,74 @@ mod tests {
             error_messages(&r).is_empty(),
             "a return inside an if (plus a top-level return) must type-check, got: {:?}",
             error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn spread_into_assembly_ok() {
+        // `assembly(..gears)` with `gears: [Solid]` type-checks with NO "expects
+        // `Solid`, found `[Solid]`": the spread is typed ONLY in `check_builtin_args`,
+        // never through the generic per-index loop. This is the load-bearing
+        // verification that the spec's DELETED `infer_expr(Spread) -> List` path stays
+        // deleted.
+        let ok = r#"
+            fn s() -> Solid { let a: Axis = datum_z(); return cylinder(2.0mm, 1.0mm, a); }
+            fn f() -> Part {
+                let gears: [Solid] = [s(), s(), s()];
+                return assembly(..gears);
+            }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "assembly(..gears) over [Solid] must type-check, got: {:?}",
+            error_messages(&r)
+        );
+        assert!(
+            !error_messages(&r)
+                .iter()
+                .any(|m| m.contains("Solid") && m.contains("[Solid]")),
+            "no spurious `expects Solid, found [Solid]` may fire, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn spread_on_fixed_builtin_rejected() {
+        // A spread into a NON-variadic builtin (`cylinder` is fixed-arity) is E0119:
+        // a spread is only valid for a variadic builtin.
+        let bad = r#"
+            fn f() -> Solid {
+                let xs: [Length] = [2.0mm, 1.0mm];
+                let a: Axis = datum_z();
+                return cylinder(..xs, a);
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            error_codes(&r).iter().any(|c| c == "E0119"),
+            "a spread into a fixed-arity builtin must be E0119, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn spread_element_type_checked() {
+        // The spread's ELEMENT type is checked against the variadic param: spreading
+        // a `[Length]` into `assembly` (which wants `Part`) is E0119 — a Length is not
+        // assignable to Part.
+        let bad = r#"
+            fn f() -> Part {
+                let lengths: [Length] = [2.0mm, 3.0mm];
+                return assembly(..lengths);
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            error_codes(&r).iter().any(|c| c == "E0119"),
+            "a spread whose element is not assignable to the variadic param must be \
+             E0119, got: {:?}",
+            r.diagnostics
         );
     }
 }

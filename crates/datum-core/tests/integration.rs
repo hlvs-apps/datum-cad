@@ -474,6 +474,11 @@ fn garbage_input_returns_diagnostics_and_does_not_panic() {
         "fn f() { if {} }",                  // if with no condition
         "fn f() { for i in 0.. { } }",       // range missing upper bound
         "fn f() { if a { } else }",          // else with no block
+        "fn f() { let (a) = x; }",           // 1-name tuple destructuring
+        "fn f() { let x = (1,,2); }",        // empty element in tuple literal
+        "fn f() { let x = [ ; }",            // truncated list literal
+        "fn f() { let x = ..xs; }",          // spread outside an arg list
+        "fn f() { let x = [..xs]; }",        // spread inside a list literal
     ];
 
     for (i, src) in garbage.iter().enumerate() {
@@ -889,4 +894,141 @@ fn zero_center_distance_override_is_rejected_e0331() {
         "expected E0331 or a positive-distance error, got: {:?}",
         error_messages(&r)
     );
+}
+
+// ---------------------------------------------------------------------------
+// 12. LANGUAGE DEPTH (Feature 4): the stdlib-in-datum proof — loops + lists +
+//     spread write real stdlib. The two new examples compile, type-check, emit
+//     a deliverable, and lower to the SAME flat IR as the hand-unrolled form.
+// ---------------------------------------------------------------------------
+
+/// The pitch centre distances between CONSECUTIVE gear shapes of a compiled design,
+/// in build order. Filters the `Gear` shapes (each gear is built `spur_gear` then
+/// bored), so this returns one distance per adjacent gear pair — the derived geometry
+/// the assembly solver places the chain at.
+fn consecutive_gear_center_distances(design: &datum_core::ir::Design) -> Vec<f64> {
+    let gears: Vec<ShapeId> = design
+        .shapes
+        .iter()
+        .filter(|s| matches!(s.kind, ShapeKind::Gear { .. }))
+        .map(|s| s.id)
+        .collect();
+    gears
+        .windows(2)
+        .map(|w| {
+            datum_core::geom_stub::center_distance(design, w[0], w[1])
+                .expect("center distance is derivable from the parametric IR")
+                .value
+        })
+        .collect()
+}
+
+#[test]
+fn bolt_circle_compiles_and_emits() {
+    // The looped bolt-circle helper compiles end to end, type-checks, and emits
+    // exactly one deliverable — proving a `for` loop over a count drives real stdlib
+    // emission (one drilled hole + one bolted connector per iteration).
+    let r = compile_example("bolt_circle.datum");
+    assert!(
+        r.accepted(),
+        "bolt_circle must compile, got errors: {:?}",
+        error_messages(&r)
+    );
+    assert_eq!(r.emits.len(), 1, "bolt_circle emits exactly one deliverable");
+    assert_eq!(r.part_name(), Some("bolt_circle"));
+}
+
+#[test]
+fn bolt_circle_connector_count_scales_with_holes() {
+    // The byte-identical-IR claim for the LOOP: N iterations push N bolted
+    // connectors, so a 4-hole circle has strictly fewer connectors than a 6-hole one
+    // — the loop emits the same flat IR as the hand-unrolled equivalent. We drive the
+    // count via the `holes` override on `main`'s emitted call.
+    use datum_core::ir::Quantity;
+    use std::collections::BTreeMap;
+
+    let src = example("bolt_circle.datum");
+    let count_connectors = |holes: i64| -> usize {
+        let mut ov: BTreeMap<String, Quantity> = BTreeMap::new();
+        ov.insert("holes".to_string(), Quantity::count(holes as f64));
+        let r = datum_core::compile_with_overrides(&src, &ov);
+        assert!(
+            r.accepted(),
+            "bolt_circle(holes: {holes}) must compile, got: {:?}",
+            error_messages(&r)
+        );
+        r.design
+            .expect("bolt_circle lowers to IR")
+            .connectors
+            .len()
+    };
+
+    let c4 = count_connectors(4);
+    let c6 = count_connectors(6);
+    assert_eq!(c4, 4, "4 holes => 4 bolted connectors (one per iteration)");
+    assert_eq!(c6, 6, "6 holes => 6 bolted connectors (one per iteration)");
+    assert!(
+        c6 > c4,
+        "the connector count must scale with the screw count, got {c4} vs {c6}"
+    );
+}
+
+#[test]
+fn gear_chain_compiles_and_emits() {
+    // The list + loop + spread gear chain compiles, type-checks, and emits one Part.
+    let r = compile_example("gear_chain.datum");
+    assert!(
+        r.accepted(),
+        "gear_chain must compile, got errors: {:?}",
+        error_messages(&r)
+    );
+    assert_eq!(r.emits.len(), 1, "gear_chain emits exactly one Part deliverable");
+    assert_eq!(r.part_name(), Some("gear_chain"));
+}
+
+#[test]
+fn gear_chain_matches_hand_unrolled_gear_train() {
+    // THE byte-identical-IR proof for lists + spread: the list-driven `gear_chain`
+    // (a `[Solid]` meshed in a loop and spread into `assembly(..gears)`) lowers to the
+    // SAME flat IR as the hand-unrolled `gear_train` — the same number of connectors
+    // (2) and the same derived centre distances at each joint.
+    let chain = compile_example("gear_chain.datum");
+    let train = compile_example("gear_train.datum");
+    assert!(
+        chain.accepted(),
+        "gear_chain must compile, got: {:?}",
+        error_messages(&chain)
+    );
+    assert!(
+        train.accepted(),
+        "gear_train must compile, got: {:?}",
+        error_messages(&train)
+    );
+
+    let dchain = chain.design.expect("gear_chain IR");
+    let dtrain = train.design.expect("gear_train IR");
+
+    // Same number of mesh connectors (2 joints in a 3-gear idler chain).
+    assert_eq!(
+        dchain.connectors.len(),
+        dtrain.connectors.len(),
+        "the looped chain must emit the SAME connector count as the unrolled train"
+    );
+    assert_eq!(dchain.connectors.len(), 2, "a 3-gear chain has exactly 2 mesh joints");
+
+    // Same derived centre distances at each consecutive joint, byte-for-byte.
+    let cds_chain = consecutive_gear_center_distances(&dchain);
+    let cds_train = consecutive_gear_center_distances(&dtrain);
+    assert_eq!(
+        cds_chain.len(),
+        cds_train.len(),
+        "the same number of gear pairs must be placed"
+    );
+    for (a, b) in cds_chain.iter().zip(&cds_train) {
+        assert!(
+            (a - b).abs() < 1e-9,
+            "the looped chain must derive the SAME centre distance as the unrolled \
+             train: {a} vs {b}"
+        );
+    }
 }

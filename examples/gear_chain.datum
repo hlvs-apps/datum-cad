@@ -1,0 +1,52 @@
+// gear_chain.datum — an N-gear IDLER TRAIN built from a LIST + a SPREAD.
+//
+// The hand-unrolled `gear_train.datum` names three gears and writes each mesh out by
+// hand. Here the chain is a LIST and the meshes are a LOOP: the gears are collected
+// into `[Solid]`, consecutive gears are meshed with `connect(mesh(gears[i-1]),
+// mesh(gears[i]))` over `for i in 1..n`, and the whole list is composed by spreading
+// it into the variadic `assembly(..gears)`. This proves the stdlib is writable in
+// datum with loops + lists + indexing + spread — it lowers to the SAME flat IR as the
+// unrolled train: the same number of connectors (2) and the same derived centre
+// distances (m*(z1+z2)/2 at each joint).
+//
+//   datum verify   examples/gear_chain.datum   # all meshes interference-free, exit 0
+//   datum assembly examples/gear_chain.datum   # places the chain along +X, exit 0
+//   datum build    examples/gear_chain.datum -o /tmp/chain.stl
+//
+//   input  z=23  -> centre 0mm
+//   idler  z=17  -> centre 40mm   (cd = m*(23+17)/2)
+//   output z=23  -> centre 80mm   (cd = m*(17+23)/2)
+
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+    require(teeth >= 8);
+    let axis: Axis = datum_z();
+    let body = bore_hole(spur_gear(module, teeth, pa, 6.0mm), 8.0mm, axis);
+    provide(body.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+    return body;
+}
+
+fn gear_chain(module: Length = 2.0mm, pa: Angle = 20deg) -> Part {
+    // Odd driven tooth counts -> zero mesh phase -> straight train (see gear_train).
+    let gears: [Solid] = [
+        gear(module, 23, pa),
+        gear(module, 17, pa),
+        gear(module, 23, pa),
+    ];
+    let n: Count = len(gears);
+
+    // Mesh each gear to its predecessor — the loop analogue of the two hand-written
+    // `connect` lines in gear_train.datum.
+    for i in 1..n {
+        connect(mesh(gears[i - 1]), mesh(gears[i]));
+        obligation(interference(gears[i - 1], gears[i]) <= 0.0, fdm);
+    }
+
+    return assembly(..gears);              // spread the list into the variadic part
+}
+
+fn main() {
+    process fdm;
+    emit gear_chain(module: 2.0mm, pa: 20deg);
+}

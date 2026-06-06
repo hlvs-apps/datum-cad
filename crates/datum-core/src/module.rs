@@ -1175,6 +1175,10 @@ impl Rewriter<'_> {
                 elems: elems.into_iter().map(|e| self.rewrite_expr(e)).collect(),
                 span: self.sp(span),
             },
+            Expr::Spread { list, span } => Expr::Spread {
+                list: Box::new(self.rewrite_expr(*list)),
+                span: self.sp(span),
+            },
         }
     }
 

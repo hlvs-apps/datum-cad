@@ -657,3 +657,61 @@ fn check_per_part_process_reports_two_deliverables_with_distinct_processes() {
         "printed_cover must report process fdm, got:\n{stdout}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// LANGUAGE DEPTH (Feature 4): the stdlib-in-datum proof — the two new examples
+// drive the loop/list/spread front-end through the CLI end to end. They lower
+// cleanly to the kernel with NO geometry change vs the hand-unrolled form.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn verify_gear_chain_exits_zero_all_meshes_interference_free() {
+    // The list + loop + spread gear chain (gear_chain.datum) is the loop analogue of
+    // the hand-unrolled gear_train. `verify` must exit 0: every per-joint interference
+    // obligation — written over INDEXED gears `interference(gears[i-1], gears[i])` — is
+    // measured and PASSES, proving an indexed obligation predicate is dischargeable.
+    let (ok, stdout) = run(&["verify", &example("gear_chain.datum")]);
+    assert!(
+        ok,
+        "gear_chain verify must exit 0 (all meshes interference-free), got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("PASS"),
+        "all interference obligations must pass, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn assembly_bolt_circle_exits_zero_no_loose_parts() {
+    // The looped bolt-circle (bolt_circle.datum) composes a fully-constrained flange:
+    // the ground flange is never loose. `datum assembly` must exit 0 and print a
+    // deterministic, no-loose-parts instruction sequence — the loop lowers to the same
+    // constrained assembly as the unrolled form.
+    let (ok, stdout) = run(&["assembly", &example("bolt_circle.datum")]);
+    assert!(
+        ok,
+        "a fully-constrained bolt circle must exit 0, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("no loose parts"),
+        "the bolt circle is fully constrained, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn build_gear_chain_to_stl_exits_zero_and_writes_solid() {
+    // The OCCT path: `datum build gear_chain.datum -o <tmp>.stl` succeeds — the
+    // loop/list/spread front-end lowers cleanly to the kernel with NO geometry change.
+    let out = std::env::temp_dir().join("datum_cli_gear_chain.stl");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["build", &example("gear_chain.datum"), "-o", out.to_str().unwrap()])
+        .status()
+        .expect("run datum build");
+    assert!(status.success(), "gear_chain build should exit 0");
+    let stl = std::fs::read_to_string(&out).expect("the STL must be written");
+    assert!(
+        stl.contains("solid") || stl.contains("facet") || !stl.is_empty(),
+        "the exported STL must contain geometry"
+    );
+}

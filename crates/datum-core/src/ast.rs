@@ -335,6 +335,11 @@ pub enum Expr {
         index: Box<Expr>,
         span: Span,
     },
+    /// A list spread `..xs`, valid ONLY in call-argument position. It flattens its
+    /// list operand's elements into the surrounding variadic call (`assembly(..gears)`).
+    /// Produced exclusively by the parser's `spread_arg` alternative inside an arg
+    /// list; any other position is a parse error.
+    Spread { list: Box<Expr>, span: Span },
 }
 
 impl Expr {
@@ -353,6 +358,7 @@ impl Expr {
             Expr::List { span, .. } => *span,
             Expr::Tuple { span, .. } => *span,
             Expr::Index { span, .. } => *span,
+            Expr::Spread { span, .. } => *span,
         }
     }
 }
