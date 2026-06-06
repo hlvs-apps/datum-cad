@@ -74,8 +74,8 @@ Exit codes:
 | Code | Meaning |
 | ---- | ------- |
 | `0`  | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
-| `1`  | Rejected with hard errors, a hard-FAILing obligation (a measured violation), or a loose/colliding/obstructed assembly. |
-| `2`  | Usage / I/O error (file not found, bad output extension, ambiguous `-o` over multiple emits). |
+| `1`  | Rejected with hard errors, a hard-FAILing obligation (a measured violation), a loose/colliding/obstructed assembly, a geometry build failure (including an unsupported `-o` extension), or a missing entry file (`E0380`) for `check`/`build`/`verify`/`assembly`. |
+| `2`  | Usage error in the invocation: ambiguous `-o` over multiple emits, optimizer argument errors, or a missing file passed to `lex`. |
 | `3`  | INDETERMINATE — a check could not be MEASURED (geometry build failed, or this `datum` was built without OCCT), so the design was never verified. Distinct from `1` so CI never green-lights an unmeasured design and can tell a violation (`1`) apart from an unmeasured result (`3`). Applies to `verify`, `build` (obligations) and `assembly` (collision / accessibility / insertion). |
 
 ---
