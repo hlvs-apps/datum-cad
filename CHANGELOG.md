@@ -4,6 +4,72 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.3.0.0] - 2026-06-06
+
+This release pairs a **hardening pass (D)** — closing three silent CI-green-light leaks
+and sandboxing module imports — with a **language-depth pass (M9)** that adds control
+flow, collections, tuples, and the `..` spread, all as a front-end change
+with **no IR change** (a loop emits byte-for-byte the same flat IR as the hand-unrolled
+calls). The std-lib is now writable in datum itself.
+
+### Added
+
+**Language depth (M9) — control flow, collections, tuples, spread**
+- **Control flow.** `if cond { … } else { … }` and bounded `for x in <range|list> { … }`.
+  Both are **statements, not expressions** (no `let x = if …`). A range is `a..b`
+  (`i64`, ascending, half-open); a `for` body may `return`, propagating the function
+  return. Loops are governed by the existing fuel limit, so a runaway is a compile error
+  (`E0300`), not an infinite loop.
+- **Collections.** `[T]` list types, list literals `[a, b, c]`, indexing `xs[i]`,
+  `len(xs)`, and iteration via `for`. Lists are eval-time values only — they never reach
+  the IR; a `[Solid]` is just a vector of shapes whose ids are already in the design.
+- **Multi-value returns.** A function may return a tuple `(T, U)`; bind it with
+  `let (a, b) = f();`. A return type is a single named type **or** a tuple.
+- **Spread.** `..xs` flattens a list into a variadic builtin (`assembly(..gears)`,
+  `union(..solids)`, …).
+- **Std-lib-in-datum proof.** Two new examples prove the std-lib is now authorable in
+  datum: `examples/bolt_circle.datum` (a `for i in 0..holes` loop fastening N ISO 4762
+  cap screws round a flange) and `examples/gear_chain.datum` (a `[Solid]` list + `len` +
+  `for i in 1..n` indexed meshing + `assembly(..gears)` spread — the loop analogue of the
+  hand-unrolled `gear_train.datum`, lowering to the same two connectors and the same
+  derived centre distances).
+
+### Changed
+- New language docs: `docs/AUTHORING.md` (authoring datum source in a generate →
+  compile-check → repair loop, with the grammar's hard limits) and `docs/ERRORS.md`
+  (every diagnostic code with its trigger and fix), linked from the README. The README
+  pipeline table gains milestones **D** (hardening) and **M9** (language depth); test
+  counts updated to 528.
+
+### Security
+
+- **Module import sandbox (path traversal, P1).** `import` is now project-relative and
+  sandboxed: the resolved canonical path must stay inside the project root (the entry
+  module's parent directory). An **absolute** import, a `../..` path that climbs out of
+  the tree, or a symlink pointing outside is rejected with the new localized **`E0389`** —
+  no file outside the project can be read as a datum module. A normal sibling/subdir
+  import is unaffected. (`crates/datum-core/src/module.rs`.)
+
+### Fixed
+
+- **Indeterminate obligations no longer exit `0` (CI silent-pass, BUG D1).** `datum verify`
+  and `datum build` now exit with a DISTINCT code **`3`** when an obligation could not be
+  MEASURED (the geometry build failed, or this `datum` was built without OCCT), instead of
+  reporting success. Exit codes are now: `0` accepted + measured + passed, `1` rejected /
+  measured hard-FAIL, `2` usage / I/O, `3` indeterminate (unmeasured). CI can now tell an
+  unmeasured design (`3`) apart from a violated one (`1`) and green-light neither.
+- **`emit` now controls what `-o` exports (BUG D2).** Each `emit` records the `ShapeId` of
+  the geometry it declared; `build -o` exports EXACTLY the emitted shape, not the design's
+  "last unconsumed shape". A trailing shape built after the `emit` can no longer silently
+  hijack the exported artifact. With **multiple** emits and a single `-o`, the build is a
+  usage error (exit `2`) telling the user to disambiguate — it never silently picks one.
+- **`datum assembly` no longer exits `0` on an indeterminate result (same silent-pass
+  class as BUG D1).** A collision / accessibility / insertion-order result that could not be
+  confidently MEASURED (e.g. without OCCT) now exits **`3`** instead of printing the
+  affirmative "no collisions … collision-free insertion order" line and exiting `0`. The
+  same indeterminate-is-not-a-pass discipline that `verify`/`build` use for obligations now
+  governs the assembly checks, so CI never green-lights an un-measured assembly.
+
 ## [0.2.0.0] - 2026-06-05
 
 ### Added

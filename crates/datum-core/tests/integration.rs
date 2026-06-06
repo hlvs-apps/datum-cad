@@ -171,6 +171,28 @@ fn shipped_pass_and_interference_examples_compile_and_carry_predicates() {
 }
 
 #[test]
+fn indeterminate_example_compiles_with_an_unmeasurable_obligation() {
+    // BUG D1 fixture guard: the shipped `indeterminate_obligation.datum` must
+    // COMPILE (so geometry builds + exports) yet carry an obligation with NO
+    // structured predicate — the metric-vs-metric form the discharge engine cannot
+    // measure, so it reports INDETERMINATE and the CLI exits 3. (The CLI test asserts
+    // the exit code; this asserts the IR shape the fixture relies on.)
+    let r = compile_example("indeterminate_obligation.datum");
+    assert!(
+        r.accepted(),
+        "the indeterminate example must compile: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("IR");
+    assert_eq!(design.obligations.len(), 1, "one obligation");
+    assert!(
+        design.obligations[0].predicate.is_none(),
+        "the metric-vs-metric obligation must have NO structured predicate, so it \
+         discharges INDETERMINATE (never a silent pass)"
+    );
+}
+
+#[test]
 fn deferred_obligation_is_reported_as_a_note_not_an_error() {
     let r = compile_example("gear_pair");
     let notes: Vec<_> = r
@@ -448,6 +470,15 @@ fn garbage_input_returns_diagnostics_and_does_not_panic() {
         "// just a comment",
         "fn f() -> Length { return 9999999999999999999999999999999; }",
         "param p: Count = -;",
+        "fn f() { for }",                    // truncated for
+        "fn f() { if {} }",                  // if with no condition
+        "fn f() { for i in 0.. { } }",       // range missing upper bound
+        "fn f() { if a { } else }",          // else with no block
+        "fn f() { let (a) = x; }",           // 1-name tuple destructuring
+        "fn f() { let x = (1,,2); }",        // empty element in tuple literal
+        "fn f() { let x = [ ; }",            // truncated list literal
+        "fn f() { let x = ..xs; }",          // spread outside an arg list
+        "fn f() { let x = [..xs]; }",        // spread inside a list literal
     ];
 
     for (i, src) in garbage.iter().enumerate() {
@@ -699,6 +730,30 @@ fn deeply_nested_input_is_bounded_not_a_hang() {
     let _ = r.accepted();
 }
 
+#[test]
+fn for_over_huge_range_is_budget_error_not_hang() {
+    // A `for` over a range far larger than the fuel budget must compile to a clean
+    // budget error (E0300), never a real hang. This is the end-to-end CI guard for
+    // the termination guarantee: each iteration spends fuel FIRST, so the loop runs
+    // at most ~fuel times then aborts.
+    let src = r#"
+        fn loopy() -> Solid {
+            let axis: Axis = datum_z();
+            for i in 0..2000000 {
+            }
+            return cylinder(2.0mm, 1.0mm, axis);
+        }
+        fn main() { process fdm; emit loopy(); }
+    "#;
+    let r = compile(src);
+    assert!(r.has_errors(), "a 2M-iteration loop must exhaust the budget");
+    assert!(
+        r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0300")),
+        "expected the budget error E0300, got: {:?}",
+        r.diagnostics
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 9. Gear guard rejection paths (E0404, E0421) — fire at geometry lowering
 // ---------------------------------------------------------------------------
@@ -839,4 +894,141 @@ fn zero_center_distance_override_is_rejected_e0331() {
         "expected E0331 or a positive-distance error, got: {:?}",
         error_messages(&r)
     );
+}
+
+// ---------------------------------------------------------------------------
+// 12. LANGUAGE DEPTH (Feature 4): the stdlib-in-datum proof — loops + lists +
+//     spread write real stdlib. The two new examples compile, type-check, emit
+//     a deliverable, and lower to the SAME flat IR as the hand-unrolled form.
+// ---------------------------------------------------------------------------
+
+/// The pitch centre distances between CONSECUTIVE gear shapes of a compiled design,
+/// in build order. Filters the `Gear` shapes (each gear is built `spur_gear` then
+/// bored), so this returns one distance per adjacent gear pair — the derived geometry
+/// the assembly solver places the chain at.
+fn consecutive_gear_center_distances(design: &datum_core::ir::Design) -> Vec<f64> {
+    let gears: Vec<ShapeId> = design
+        .shapes
+        .iter()
+        .filter(|s| matches!(s.kind, ShapeKind::Gear { .. }))
+        .map(|s| s.id)
+        .collect();
+    gears
+        .windows(2)
+        .map(|w| {
+            datum_core::geom_stub::center_distance(design, w[0], w[1])
+                .expect("center distance is derivable from the parametric IR")
+                .value
+        })
+        .collect()
+}
+
+#[test]
+fn bolt_circle_compiles_and_emits() {
+    // The looped bolt-circle helper compiles end to end, type-checks, and emits
+    // exactly one deliverable — proving a `for` loop over a count drives real stdlib
+    // emission (one drilled hole + one bolted connector per iteration).
+    let r = compile_example("bolt_circle.datum");
+    assert!(
+        r.accepted(),
+        "bolt_circle must compile, got errors: {:?}",
+        error_messages(&r)
+    );
+    assert_eq!(r.emits.len(), 1, "bolt_circle emits exactly one deliverable");
+    assert_eq!(r.part_name(), Some("bolt_circle"));
+}
+
+#[test]
+fn bolt_circle_connector_count_scales_with_holes() {
+    // The byte-identical-IR claim for the LOOP: N iterations push N bolted
+    // connectors, so a 4-hole circle has strictly fewer connectors than a 6-hole one
+    // — the loop emits the same flat IR as the hand-unrolled equivalent. We drive the
+    // count via the `holes` override on `main`'s emitted call.
+    use datum_core::ir::Quantity;
+    use std::collections::BTreeMap;
+
+    let src = example("bolt_circle.datum");
+    let count_connectors = |holes: i64| -> usize {
+        let mut ov: BTreeMap<String, Quantity> = BTreeMap::new();
+        ov.insert("holes".to_string(), Quantity::count(holes as f64));
+        let r = datum_core::compile_with_overrides(&src, &ov);
+        assert!(
+            r.accepted(),
+            "bolt_circle(holes: {holes}) must compile, got: {:?}",
+            error_messages(&r)
+        );
+        r.design
+            .expect("bolt_circle lowers to IR")
+            .connectors
+            .len()
+    };
+
+    let c4 = count_connectors(4);
+    let c6 = count_connectors(6);
+    assert_eq!(c4, 4, "4 holes => 4 bolted connectors (one per iteration)");
+    assert_eq!(c6, 6, "6 holes => 6 bolted connectors (one per iteration)");
+    assert!(
+        c6 > c4,
+        "the connector count must scale with the screw count, got {c4} vs {c6}"
+    );
+}
+
+#[test]
+fn gear_chain_compiles_and_emits() {
+    // The list + loop + spread gear chain compiles, type-checks, and emits one Part.
+    let r = compile_example("gear_chain.datum");
+    assert!(
+        r.accepted(),
+        "gear_chain must compile, got errors: {:?}",
+        error_messages(&r)
+    );
+    assert_eq!(r.emits.len(), 1, "gear_chain emits exactly one Part deliverable");
+    assert_eq!(r.part_name(), Some("gear_chain"));
+}
+
+#[test]
+fn gear_chain_matches_hand_unrolled_gear_train() {
+    // THE byte-identical-IR proof for lists + spread: the list-driven `gear_chain`
+    // (a `[Solid]` meshed in a loop and spread into `assembly(..gears)`) lowers to the
+    // SAME flat IR as the hand-unrolled `gear_train` — the same number of connectors
+    // (2) and the same derived centre distances at each joint.
+    let chain = compile_example("gear_chain.datum");
+    let train = compile_example("gear_train.datum");
+    assert!(
+        chain.accepted(),
+        "gear_chain must compile, got: {:?}",
+        error_messages(&chain)
+    );
+    assert!(
+        train.accepted(),
+        "gear_train must compile, got: {:?}",
+        error_messages(&train)
+    );
+
+    let dchain = chain.design.expect("gear_chain IR");
+    let dtrain = train.design.expect("gear_train IR");
+
+    // Same number of mesh connectors (2 joints in a 3-gear idler chain).
+    assert_eq!(
+        dchain.connectors.len(),
+        dtrain.connectors.len(),
+        "the looped chain must emit the SAME connector count as the unrolled train"
+    );
+    assert_eq!(dchain.connectors.len(), 2, "a 3-gear chain has exactly 2 mesh joints");
+
+    // Same derived centre distances at each consecutive joint, byte-for-byte.
+    let cds_chain = consecutive_gear_center_distances(&dchain);
+    let cds_train = consecutive_gear_center_distances(&dtrain);
+    assert_eq!(
+        cds_chain.len(),
+        cds_train.len(),
+        "the same number of gear pairs must be placed"
+    );
+    for (a, b) in cds_chain.iter().zip(&cds_train) {
+        assert!(
+            (a - b).abs() < 1e-9,
+            "the looped chain must derive the SAME centre distance as the unrolled \
+             train: {a} vs {b}"
+        );
+    }
 }

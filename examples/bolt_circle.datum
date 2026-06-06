@@ -1,0 +1,48 @@
+// bolt_circle.datum — N cap screws bolted round a made flange (a FOR-LOOP).
+//
+// A circular flange tapped for N ISO 4762 cap screws on a bolt circle. The
+// bolt-circle helper is a FOR-LOOP over the screw count: each iteration drills a
+// fresh clearance hole, provides the paired bolt-seat interfaces, and fastens one cap
+// screw to the flange. The flange is the GROUND part (member 0 of the assembly), so
+// it is never loose; each screw is a purchased fastener joined through its bolted
+// connector.
+//
+// Proves the stdlib is writable in datum: a bolt circle is just a loop that emits one
+// drilled-hole + one bolted connector per iteration, so the connector count scales
+// with the screw count — byte-for-byte the same flat IR as the hand-unrolled
+// equivalent.
+//
+//   datum check    examples/bolt_circle.datum
+//   datum assembly examples/bolt_circle.datum   # fully constrained, no loose parts
+
+struct BoltSeat { d: Length, fit: FitClass }
+
+fn flange(outer_d: Length, height: Length) -> Solid {
+    let axis: Axis = datum_z();
+    return cylinder(outer_d, height, axis);
+}
+
+fn bolt_circle(holes: Count = 6, flange_d: Length = 60.0mm) -> Part {
+    let axis: Axis = datum_z();
+    require(holes >= 2);
+    require(holes <= 24);                 // static sanity; keeps the loop tiny
+
+    let body = flange(flange_d, 8.0mm);   // the GROUND flange
+
+    for i in 0..holes {
+        let screw = cap_screw(M8, 20);
+        // A fresh clearance hole each iteration -> a fresh shape -> distinct bolt
+        // seats, so each `provide` is a fresh interface (no face is ever reused).
+        let seat = bore_hole(body, screw.nominal, axis);
+        provide(seat.head, BoltSeat { d: screw.nominal, fit: H12 });
+        provide(seat.land, BoltSeat { d: screw.nominal, fit: H12 });
+        bolt(seat.head, seat.land, screw); // one fastener seated per iteration
+    }
+
+    return assembly(body);                // the flange is the single ground part
+}
+
+fn main() {
+    process cnc_mill;
+    emit bolt_circle(holes: 6, flange_d: 60.0mm);
+}

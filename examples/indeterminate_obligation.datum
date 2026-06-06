@@ -1,0 +1,46 @@
+// indeterminate_obligation.datum — an obligation the kernel CANNOT MEASURE, so it
+// discharges to INDETERMINATE and `datum verify` / `datum build` exit 3 (NOT 0).
+//
+// The obligation compares one METRIC to ANOTHER metric (`clearance >= clearance`)
+// rather than a metric to a constant threshold. That is a well-typed boolean the
+// front end accepts, but it has no structured measurement form (no fixed
+// threshold), so the post-build discharge engine cannot deliver a confident
+// pass/fail and reports it INDETERMINATE — never a silent pass.
+//
+// This exercises BUG D1: an indeterminate obligation must surface NON-ZERO (exit 3,
+// distinct from 1 = a measured violation and 0 = measured + passed) so CI can never
+// green-light a design whose obligations were never actually measured.
+//
+//   datum verify examples/indeterminate_obligation.datum   # INDETERMINATE, exit 3
+//
+// (The GEOMETRY itself builds and exports fine — two clearly-separated gears — so a
+// `build -o` still writes the STL; only the obligation is unmeasured.)
+
+fn main() {
+    process fdm;
+    emit spaced(module: 2.0mm, z1: 17, z2: 31, pa: 20deg);
+}
+
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+    require(teeth >= 8);
+    let blank = spur_gear(module, teeth, pa, 6.0mm);
+    provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+    return blank;
+}
+
+fn spaced(module: Length = 2.0mm, z1: Count = 17, z2: Count = 31, pa: Angle = 20deg) -> Part {
+    let g1 = gear(module, z1, pa);
+    let g2 = gear(module, z2, pa);
+
+    // Place the gears well clear (56mm > nominal 48mm) so the geometry is valid and
+    // exportable.
+    connect(mesh(g1), mesh(g2), 56.0mm);
+
+    // An UNMEASURABLE obligation: a metric compared to another metric, not to a
+    // fixed threshold. Well-typed, but the discharge engine has no structured form
+    // to measure against, so it is reported INDETERMINATE (never silently passed).
+    obligation(clearance(g1, g2) >= clearance(g1, g2), fdm);
+    return assembly(g1, g2);
+}

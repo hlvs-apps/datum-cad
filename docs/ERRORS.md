@@ -1,0 +1,748 @@
+# datum CAD — Diagnostic Reference (AI generate→check→repair loop)
+
+This is the **primary diagnostic reference** for an AI author generating datum source in a
+`generate → compile-check → repair` loop. Every code, message, and exit code below was read
+directly from the compiler source under `crates/datum-core/src/` and `crates/datum-cli/src/`,
+and **every snippet was run against the real `datum` binary** to confirm the code it fires.
+
+The binary used for verification was built **with the `occt` feature** (the default), so
+geometry actually lowers and obligations are actually measured. Notes call out where a
+`--no-default-features` (no-OCCT) build would differ.
+
+---
+
+## 0. How to read a diagnostic (read this first)
+
+A diagnostic is printed as `[CODE] Severity: message` with a source caret. To repair, **read the
+message text, not just the code.** Three rules govern the whole catalog:
+
+1. **The pipeline short-circuits per phase.** Order is `lex → parse → typeck → eval → check`.
+   A phase only runs if every earlier phase produced **zero** error-severity diagnostics. So a
+   program with a type error never reaches evaluation, and a program with an eval error never
+   reaches the static composition check. **You almost always see the *earliest* failure first.**
+
+2. **The type checker (`E0100`) front-runs many runtime checks.** A large set of conditions that
+   *also* have a dedicated evaluator code (`E03xx`) are caught earlier by typeck and reported as
+   the generic **`E0100`**. Examples confirmed by running the compiler: an unbound name
+   (`E0302` site) → `E0100 unknown name`; a bad `process` ident (`E0370` site) → `E0100 ... is not
+   a built-in process`; a wrong-arity contract/builtin call (`E0316`/`E0340` sites) → `E0100 ...
+   takes N argument(s)`; a non-deliverable `emit` (`E0371` site) → `E0100 ... expects a deliverable`.
+   **When you generate ordinary source, expect `E0100` for these — the `E03xx` form only surfaces
+   for code that is type-clean but fails at run time.** Each entry below marks whether typeck
+   pre-empts it (`typeck pre-empts → E0100`) or it genuinely fires.
+
+3. **The `E04xx` code space is overloaded across three phases** (`check`, `geom-lower`, CLI export).
+   The same number means different things in different phases. **For any `E04xx`, the message text
+   is authoritative, not the number.** See §6.
+
+Severity legend: **E** error (rejects the program), **W** warning (non-fatal), **N** note
+(informational), **D** discharge result (attached by the CLI when measuring obligations).
+
+---
+
+## 1. Phase: lex (`lexer.rs`)
+
+### E0001 — unexpected character
+A byte/slice matches no lexer rule. The operator set is exactly `+ - * / >= > <= < == =` plus
+`( ) { } [ ] , : ; . ..` — anything else (`! % & | ^ ~ @ # ? $ \`) is illegal.
+Message: `` unexpected character `X` ``.
+
+Fires:
+```
+fn main() { let x = 1 != 2; emit x; }   // the `!` is not a token → [E0001]
+```
+**Fix:** there is no `!=`, `&&`, `||`, `!`, `%`. The only equality is `==` (a tolerance band, never
+exact). Booleans come only from comparisons. Rewrite the predicate using `== > >= < <=`. For "not
+equal" you must restructure the logic (e.g. assert the equality you want with `ensure(a == b)`).
+
+### E0004 — numeric literal out of range
+A `Number` magnitude overflows `f64`, or an integer literal overflows `i64`.
+Message: `` numeric literal `X` is out of range `` / `` integer literal `X` is out of range ``.
+**Fix:** use a representable magnitude. Real-world CAD dimensions never approach this; if you hit
+it, a value was generated with far too many digits.
+
+---
+
+## 2. Phase: parse (`parser.rs`)
+
+### E0002 — parse error
+**Every** parse failure carries `E0002`. The message is either chumsky's `expected A or B, found C` /
+`unexpected C`, or a custom validated message. This is the code you get for any unsupported syntactic
+form. Confirmed-firing examples and the form they forbid:
+
+```
+fn main() { let x = if true {1} else {2}; emit x; }   // [E0002] — NO if-expression
+```
+```
+fn main() { while true {} emit datum_z(); }           // [E0002] — NO while/loop/match
+```
+```
+fn main() { let (a) = foo(); emit a; }
+// [E0002] tuple destructuring needs at least two names; write `let a = ...` for one binding
+```
+
+**Fix — the grammar is intentionally small. Do NOT generate any of these:**
+- No `if`-expression. `if` is a **statement** only; `let x = if c {..} else {..};` does not parse.
+  Compute both candidate values, or restructure so the value is produced inside each branch via a
+  side effect you can observe (but note `let`s inside a branch do not leak out). In practice, push
+  the conditional into a helper `fn` that `return`s, and call it.
+- No `while`, `loop`, `match`. The only loop is the bounded `for` (§5).
+- No maps/dicts/sets. Collections are homogeneous lists `[T]` and fixed tuples `(T, U, …)`.
+- No user types beyond `struct`. No enums, type aliases, or generics.
+- No general strings. The only string literal is an `import "…";` path.
+- No `true`/`false` literals (they lex as identifiers → "unknown name"). Booleans come from `==
+  > >= < <=` only.
+- `let (a) = …` needs ≥ 2 names; for one binding write `let a = …`.
+
+---
+
+## 3. Phase: typeck (`typeck.rs`)
+
+The type checker has one **generic catch-all, `E0100`**, plus a precise band `E0110`–`E0119` for
+control-flow and collections. `E0100` covers: dimension mismatch, annotation mismatch, unknown
+name/type, unknown function, struct/field errors, argument arity/type/name mismatches for user fns
+and builtins, named-arg-to-positional-callee, illegal assignment target, `emit`/`process` outside
+`fn main`, bad `process` ident, non-deliverable `emit`, field access on a non-shape, and "expression
+nested too deeply". **Read the message** to know which.
+
+### E0100 — type error (generic, catch-all)
+Message varies by site. High-frequency cases you will hit, each verified to fire `E0100`:
+
+| Generated mistake | Message (verbatim) | Fix |
+|---|---|---|
+| `1mm + 20deg` | `... incompatible dimensions` | `Length` and `Angle` never mix. Keep dimensions consistent. |
+| `emit datum_z()` (an `Axis`) | `` `emit` expects a deliverable (a Solid or Part), found `Axis` `` | `emit` only a `Solid`, `Part`, or `StandardPart`. |
+| `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting) `` | Use one of the five processes (§ language ref). |
+| `emit nope;` (undeclared) | `` unknown name `nope` `` | Declare/bind the name, or call a real `fn`/builtin. |
+| `require()` | `` `require` takes 1 argument(s), found 0 `` | Give the exact arity (see contract table §lang). |
+| `cap_screw(M8)` | `` `cap_screw` takes 2 argument(s), found 1 `` | `cap_screw(size, length)` needs both. |
+| `cylinder(d: 2mm, ...)` | `` built-in `cylinder` does not take named arguments `` | Builtins/contracts are **positional only**. Drop the names. |
+| `x.inner` where `x: Length` | `` cannot access a field of `Length` `` | Only a `Solid`/`Part`/`StandardPart` has fields. |
+| `emit`/`process` inside `if`/`for` | `` `emit`/`process` may only declare a deliverable inside `fn main` `` | `emit` and `process` are **only** valid at the top level of `fn main` — not inside any `for` or `if` block, and not in other functions. Move them out. |
+| user `fn` arg type/arity/name wrong | `` `f` takes N argument(s)… `` / `` `f` has no parameter `x` `` / type-mismatch text | Match the declared signature; use named args to disambiguate. |
+
+Example (dimension mismatch):
+```
+fn main() { let x = 1mm + 20deg; emit datum_z(); }   // [E0100] incompatible dimensions
+```
+**General fix strategy:** the message names the offending value, type, and expectation. Make the
+value's type match the expectation per the assignability rules: scalars only combine within one
+dimension group; `Length`↔`Angle` never mix; `Count`↔`Dimensionless` are interchangeable;
+`Solid`→`Part` and `StandardPart`→`Part` auto-cast but **not** the reverse (so an `assembly(...)`
+`Part` cannot be returned from a `-> Solid` fn).
+
+### E0110 — `if` condition is not `Bool`
+The condition of an `if` statement must type as `Bool` (i.e. be a comparison).
+Message: `` `if` condition must be a Bool, found `T` ``.
+```
+fn main() { if 1mm { } emit datum_z(); }   // [E0110]
+```
+**Fix:** make the condition a comparison: `if 1mm > 0mm { }`. There are no boolean literals or
+boolean variables other than comparison results.
+
+### E0111 — `for` range bound is not an integer `Count`
+A `for` range `lo..hi` requires both bounds to be `Count` (a bare integer).
+Message: `` range bound must be an integer Count, found `T` ``.
+```
+fn main() { for i in 0mm..3mm { } emit datum_z(); }   // [E0111]
+```
+**Fix:** use bare integers for range bounds: `for i in 0..3 { }`. Dimensioned values cannot be range
+bounds. To iterate dimensioned values, build a `[Length]` list and iterate that (`for x in xs`).
+
+### E0112 — `for` iterates something that is neither a list nor a range
+`for x in <e>` requires `<e>` to be a list `[T]` or an integer range `lo..hi`.
+Message: `` `for` can only iterate a list or an integer range, found `T` ``.
+```
+fn main() { for i in 5 { } emit datum_z(); }   // [E0112] — `5` is a scalar, not a range/list
+```
+**Fix:** iterate a real list (`for x in [a, b, c]`) or a range (`for i in 0..5`).
+
+### E0113 — tuple destructuring error
+`let (a, b) = e;` where the annotation isn't a tuple type, the arity doesn't match, or `e` is not a
+tuple. Messages: `destructuring annotation must be a tuple type…` / `tuple destructuring arity
+mismatch: pattern binds N name(s) but value is a M-tuple` / `` cannot destructure a non-tuple value
+of type `T` ``.
+```
+fn pair() -> (Length, Length) { return (1.0mm, 2.0mm); }
+fn main() { let (a, b, c) = pair(); emit cylinder(a, b, datum_z()); }   // [E0113] arity
+```
+**Fix:** bind exactly as many names as the tuple has elements. `let (a, b) = pair();` for a 2-tuple.
+Only destructure values whose type is actually a tuple.
+
+### E0114 — list/tuple literal error
+Bad list or tuple literal. Messages: `` a tuple element must be a value, found `()` `` / `a tuple
+needs at least two elements` / `` a list element must be a value, found `()` `` / `empty list
+literal has no element type; bind it with an annotation or give at least one element` / `` list
+elements disagree: `A` vs `B` ``.
+```
+fn main() { let xs = [1mm, 20deg]; emit datum_z(); }   // [E0114] elements disagree
+fn main() { let xs = []; emit datum_z(); }             // [E0114] empty list, no element type
+```
+**Fix:** lists are homogeneous — all elements must join to one type (`[Solid, Part]` joins to
+`[Part]` by covariance; `[Length, Angle]` does not join). A tuple needs ≥ 2 elements and no
+`()`-typed element (so never put a `provide(...)`/`connect(...)` call, which returns `()`, in a
+list/tuple). For an empty list, give a type annotation: `let xs: [Solid] = [];`.
+
+### E0116 — index is not a `Count`
+`base[idx]` where `idx` doesn't type as `Count`.
+Message: `` index must be a Count, found `T` ``.
+```
+fn main() { let xs = [1mm]; let y = xs[1mm]; emit datum_z(); }   // [E0116]
+```
+**Fix:** index with a bare integer: `xs[0]`.
+
+### E0117 — indexing a tuple
+Tuples are heterogeneous and cannot be indexed.
+Message: `` a tuple cannot be indexed; destructure it with `let (a, b) = ...` ``.
+```
+fn pair() -> (Length, Length) { return (1.0mm, 2.0mm); }
+fn main() { let t = pair(); let x = t[0]; emit cylinder(1.0mm, 2.0mm, datum_z()); }   // [E0117]
+```
+**Fix:** destructure: `let (a, b) = pair();` then use `a`/`b`.
+
+### E0118 — indexing a non-list, or `len` misuse
+Indexing a non-list base, OR calling `len` other than with exactly one positional list argument.
+Messages: `` cannot index a value of type `T` `` / `` `len` takes exactly one positional list
+argument `` / `` `len` expects a list, found `T` ``.
+```
+fn main() { let x = len(5); emit cylinder(1.0mm, 2.0mm, datum_z()); }   // [E0118]
+```
+**Fix:** `len(xs)` where `xs` is a list; index only lists. `len` is a builtin and wins over any
+user `fn len`.
+
+### E0119 — bad `..` spread
+A spread used wrongly. Messages: `` `..` spread is only valid for a variadic builtin `` / `` spread
+element `E` not assignable to variadic param `P` `` / `` `..` can only spread a list, found `T` `` /
+`` `..` spread is only valid in a call-argument position ``.
+```
+fn main() { let x = cylinder(..[1.0mm], 2.0mm, datum_z()); emit x; }   // [E0119] cylinder is not variadic
+```
+**Fix:** `..list` is valid **only** in a call-argument slot of a **variadic** builtin — that means
+`union(..solids)` or `assembly(..parts)` only. The spread element type must match the variadic param
+(`[Solid]` for `union`, `[Part]` for `assembly`). Spreading into a fixed-arity builtin (`cylinder`,
+`bore_hole`, etc.) is illegal.
+
+---
+
+## 4. Phase: eval (`eval.rs`) — the `E03xx` band
+
+These fire only for **type-clean** programs that fail at evaluation. Many `E03xx` conditions are
+**pre-empted by typeck → `E0100`** (see §0 rule 2); those are marked. The ones that genuinely surface
+are the runtime-semantic ones typeck cannot see.
+
+### Budget / arithmetic / names
+
+#### E0300 — evaluation budget exceeded (genuinely fires)
+Fuel ran out (per-step + per-`for`-iteration). Even a huge `for` range terminates here rather than
+hanging. Message: `evaluation budget exceeded: the design did not reduce within the step limit`.
+```
+fn main() { for i in 0..1000000000 { } emit cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0300]
+```
+**Fix:** shrink the loop bound / nesting. A design should not need billions of iterations; if you
+generated a giant range, reduce it to the count you actually need.
+
+#### E0301 — bad numeric literal at eval
+`quantity_from_literal` failed (e.g. an impossible unit conversion). Message comes from the units
+layer. **Fix:** use a valid unit suffix (`mm`, `deg`, `rad`) or a bare number.
+
+#### E0302 — unbound name *(typeck pre-empts → `E0100 unknown name`)*
+An identifier resolves to no binding/process/fit class. You will almost always see `E0100`.
+**Fix:** declare the binding, import the module, or use a real builtin.
+
+#### E0303 — cannot negate a non-number
+Unary `-` on a non-scalar. Message: `cannot negate a T`. **Fix:** only negate scalars.
+
+#### E0304 — non-numeric binary operands *(usually typeck `E0100` first)*
+`a OP b` where a side isn't a Number. **Fix:** operate on scalars.
+
+#### E0305 — arithmetic dimension error / division by zero (genuinely fires)
+`checked_add/sub/mul/div` failed: incompatible dimensions, overflow to non-finite, or division by
+zero. Message from the units layer (e.g. `division by zero`, `Length + Angle`).
+```
+fn main() { let x = 1.0mm / 0.0; emit cylinder(x, 3.0mm, datum_z()); }   // [E0305] division by zero
+```
+**Fix:** never divide by a literal/derived zero; keep dimensions compatible. Division by zero and
+overflow are hard errors, never silent `inf`/`NaN`.
+
+#### E0306 — incompatible comparison *(usually typeck `E0100` first)*
+Comparing two incompatible dimensions. **Fix:** compare same-dimension values.
+
+### Faces / structs / calls
+
+#### E0307 — cannot take a face *(typeck pre-empts → `E0100 cannot access a field`)*
+Field/face access on a value that isn't a shape/part/face/standard-part. You will see `E0100`.
+**Fix:** only access fields on a `Solid`/`Part`/`StandardPart`.
+
+#### E0308 — struct-literal field error (genuinely fires)
+A struct literal has a missing field, or a field of the wrong kind (number vs fit class). Messages:
+`` field `k` must be a number, found T `` / `` field `k` must be a fit class, found T `` / ``
+missing field `k` ``.
+**Fix:** supply every declared field with the right kind. A `fit: FitClass` field needs a fit symbol
+(`H7`, `g6`), a `Length` field needs a dimensioned number.
+
+#### E0309 — expression is not callable
+Calling a non-ident/non-path expression. **Fix:** call a named function/builtin only.
+
+#### E0310 — unknown function *(typeck pre-empts → `E0100 unknown function`)*
+**Fix:** call a real builtin/contract/user-fn/module item.
+
+### Accessors and metrics
+
+#### E0311 — `mesh()` finds no GearMesh interface (genuinely fires)
+`mesh(part)` where no `GearMesh` interface was `provide`d on that part **before** the `mesh` call.
+Message: `mesh(...): no GearMesh interface is provided on this part`.
+```
+fn main() { let g = spur_gear(2.0mm, 17, 20deg, 8.0mm); connect(mesh(g), mesh(g)); emit g; }  // [E0311]
+```
+**Fix:** a gear blank does **not** auto-provide a mesh. You must `provide(g.axis, GearMesh{ … })`
+first, then call `mesh(g)`. Note: `provide(mesh(g), …)` does **not** work — `mesh()` runs before the
+provide and finds nothing. Provide on a **named face** like `g.axis`, then connect via `mesh`:
+```
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+fn main() {
+  let a = spur_gear(2.0mm, 17, 20deg, 8.0mm);
+  let b = spur_gear(2.0mm, 31, 20deg, 8.0mm);
+  provide(a.axis, GearMesh{ module: 2.0mm, pa: 20deg, teeth: 17 });
+  provide(b.axis, GearMesh{ module: 2.0mm, pa: 20deg, teeth: 31 });
+  connect(mesh(a), mesh(b));
+  emit union(a, b);
+}
+```
+
+#### E0312 — `center_distance()` has no derivable pitch diameter
+`center_distance(a, b)` where neither part carries a derivable pitch diameter.
+Message: `center_distance(...): the parts have no derivable pitch diameter`. (Inside an
+`obligation(...)` this is deferred to post-build, so `check` may still pass.)
+**Fix:** call `center_distance` only on parts that are gears (carry a `GearMesh`), or whose pitch is
+derivable.
+
+#### E0313 — `clearance`/`interference` used outside `obligation`, or empty `assembly` (genuinely fires)
+`clearance(...)`/`interference(...)` are **measurement-only**: they may appear **only inside the
+predicate of `obligation(...)`**. Also covers `assembly()` with no members. Messages: `assembly(...)
+needs at least one part to compose` / `clearance(...) cannot be evaluated without geometry; it may
+only appear inside obligation(...)` / `interference(...) …`.
+```
+fn main() { let g = cylinder(2.0mm, 3.0mm, datum_z()); let c = clearance(g, g); emit g; }   // [E0313]
+```
+**Fix:** wrap the metric in an obligation: `obligation(clearance(a, b) >= 0.2mm, fdm);`. Never bind
+`clearance`/`interference` to a `let` or use them anywhere else.
+
+### `assembly` membership and recursion
+
+#### E0314 — bad `assembly` member / user-fn call binding (genuinely fires for the assembly case)
+A `StandardPart` passed as a **direct** `assembly` member, OR user-fn call binding errors (positional
+after named, too many args, given twice, no such param, missing). Messages: `argument N of `assembly`
+is a standard (purchased) part; a standard part joins an assembly through a connector (e.g. `bolt(a,
+b, screw)`), not as a direct member` / `a positional argument cannot follow a named argument` / `` `f`
+takes N argument(s), but more were given `` / `` argument `x` is given more than once `` / `` `f` has
+no parameter `x` `` / `` `f` is missing argument `x` ``.
+```
+fn main() { let s = cap_screw(M8, 20); let a = cylinder(2.0mm, 3.0mm, datum_z()); emit assembly(a, s); }  // [E0314]
+```
+**Fix:** never put a purchased part directly in `assembly(...)`. Join it with `bolt(face_a, face_b,
+screw)` (or `connect`). For user-fn calls, supply each parameter once, put positional args before
+named, and don't exceed the declared arity.
+
+#### E0315 — recursion too deep
+User-fn call depth exceeded the limit. Message: `recursion too deep: call depth limit exceeded`.
+**Fix:** there is no real recursion in this language's intended use — remove the self-recursive call;
+use a bounded `for` loop instead.
+
+### Contract forms (`require`/`ensure`/`obligation`/`provide`/`connect`/`bolt`)
+
+Most arity/type errors on these are **typeck-pre-empted → `E0100`** (e.g. `require()` → `E0100 …
+takes 1 argument(s)`). The eval codes below are the authoritative semantics; you will usually see
+`E0100` for the arity/type cases and the listed `E03xx` only for the runtime-semantic cases.
+
+| Code | Form | Condition | Typeck pre-empts? |
+|---|---|---|---|
+| E0316 | `require` | 0 args, or assembly exposes no such open interface | arity → `E0100` |
+| E0317 | `require` | argument is not `Bool` | usually `E0100` |
+| E0318 | `ensure` | 0 args | arity → `E0100` |
+| E0319 | `ensure` | argument is not `Bool` | usually `E0100` |
+| E0320 | `obligation` | not exactly 2 args | arity → `E0100` |
+| E0321 | `obligation` | 2nd arg is not a process | usually `E0100` |
+| E0322 | `provide` | not exactly 2 args | arity → `E0100` |
+| E0323 | `provide` | 1st arg is not a named face | usually `E0100` |
+| E0324 | `provide` | 2nd arg is not an interface signature (struct literal) | usually `E0100` |
+| E0325 | `connect` | not 2 or 3 args | arity → `E0100` |
+| E0326 | `connect` | 3rd arg not a `Length`; OR an operand names a face with no provided interface | mixed |
+| E0327 | `connect`/`bolt` | an operand is not a provided interface (and not a `Face`) | mixed |
+| E0331 | `connect` | explicit center distance `<= 0` or non-finite — **genuinely fires** | no |
+| E0332 | `provide` | the face already has an interface (provided twice) — **genuinely fires** | no |
+
+**`E0331` example (genuinely fires):**
+```
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+fn main() {
+  let a = spur_gear(2.0mm, 17, 20deg, 8.0mm);
+  let b = spur_gear(2.0mm, 31, 20deg, 8.0mm);
+  provide(a.axis, GearMesh{ module: 2.0mm, pa: 20deg, teeth: 17 });
+  provide(b.axis, GearMesh{ module: 2.0mm, pa: 20deg, teeth: 31 });
+  connect(mesh(a), mesh(b), -1.0mm);   // [E0331] center distance must be positive
+  emit union(a, b);
+}
+```
+**Fix (E0331):** an explicit `connect` center distance must be a **positive** `Length`. Drop the 3rd
+arg to use the nominal `m·(z1+z2)/2`, or supply a positive value.
+
+**`E0332` example (genuinely fires):**
+```
+struct I { d: Length, fit: FitClass }
+fn main() {
+  let a = cylinder(2.0mm, 3.0mm, datum_z());
+  provide(a.top, I{ d: 2.0mm, fit: H7 });
+  provide(a.top, I{ d: 2.0mm, fit: H7 });   // [E0332] face already has an interface
+  emit a;
+}
+```
+**Fix (E0332):** a physical face carries **at most one** interface. Provide each face once; use a
+different face for a second interface.
+
+**General contract fixes:** `require(pred)` / `ensure(pred)` take exactly one `Bool`.
+`obligation(pred, process)` takes a comparison predicate and a process ident.
+`provide(face, Struct{…})` takes a named face and a struct-literal signature.
+`connect(a, b[, cd])` joins two provided interfaces (3rd arg optional positive `Length`).
+`bolt(a, b, fastener)` joins two interfaces through a `StandardPart`. All are **positional only**.
+
+#### E0328 / E0329 — builtin argument is not a number / not a shape *(usually typeck `E0100` first)*
+`arg_number`/`arg_shape` failed, or an `assembly` member is neither solid nor part. **Fix:** pass the
+declared type for each positional argument.
+
+#### E0330 — expression nested too deeply *(typeck pre-empts → `E0100`)*
+**Fix:** break a giant nested expression into intermediate `let` bindings.
+
+### Standard-part builders
+
+Arity and designation-token errors here are **typeck-pre-empted → `E0100`**; only the
+**build-failure `E0343`** genuinely surfaces (it depends on the modeled subset, which typeck doesn't
+know).
+
+#### E0343 — standard part build failure (genuinely fires)
+The norm factory rejected the designation: an unknown/unmodeled size, an unstocked length, a nut
+given a length, etc. Message comes from the standard-part layer, e.g. `cap screw size M7 is not in the
+modeled ISO 4762 subset (M3..M12)`.
+```
+fn main() { let s = cap_screw(M7, 20); emit s; }   // [E0343] M7 not in the modeled subset
+```
+**Fix:** stay inside the modeled subsets:
+- **`cap_screw(size, length)`** — sizes **M3–M12**, and `length` must be a **stocked** standard
+  length for that size (e.g. `M8x20` valid; `M8x23` rejected). A cap screw **requires** a length.
+- **`hex_nut(size)`** — sizes **M3–M12**, **no** length.
+- **`ball_bearing(designation)`** — exactly one of `623 625 608 6000 6200 6201`.
+
+Other standard-part codes (`E0340` `cap_screw` arity, `E0341` `hex_nut` arity, `E0342`
+`ball_bearing` arity, `E0344` bad designation length, `E0345` bad designation token, `E0346`
+internal, `E0347` no such dimension) are mostly typeck-pre-empted to `E0100`. Designation tokens must
+be a bare identifier (`M8`) or a bare integer (`608`, `20`) — never a dimensioned number (`8.0mm`),
+expression, or fraction.
+
+#### E0350 / E0351 — `bolt` arity / 3rd arg not a fastener *(typeck pre-empts → `E0100`)*
+**Fix:** `bolt(face_a, face_b, fastener)` — exactly 3 args; the 3rd must be a `StandardPart`
+(`cap_screw`/`hex_nut`/`ball_bearing`).
+
+### Overrides / processes / emit / assignment (optimizer + main-body rules)
+
+| Code | Condition | Message / fix |
+|---|---|---|
+| E0360 | optimizer/CLI override names no argument of `main`'s emitted calls | match an override name to a real argument |
+| E0362 | override dimension incompatible with the argument it replaces | give a same-dimension override value |
+| E0363 | override value is non-finite | give a finite value |
+| E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting` |
+| E0371 | `emit <e>;` where `e` is not a Solid/Part/StandardPart *(typeck → `E0100`)* | emit only a deliverable |
+| E0372 | assignment target is not `part.process` *(typeck → `E0100`)* | the only assignable place is `part.process` |
+| E0373 | `part.process = …` LHS base isn't a bare name | name the part on the left |
+| E0374 | RHS of `part.process = …` isn't a process | assign a built-in process ident |
+| E0375 | `.process` assigned on a non-part | assign `.process` only on a part |
+| E0377 | reading `.process` of a non-shape/part | only parts have `.process` |
+| E0378 | a named arg passed to a positional callee *(typeck → `E0100`)* | builtins/contracts are positional only |
+
+#### E0390 — entry declares no `fn main` (genuinely fires)
+The entry module has no `fn main`. Message: `entry module declares no `fn main`: a `.datum` entry …
+must declare `fn main` and `emit` at least one deliverable`.
+```
+fn helper() -> Solid { return cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0390] no fn main
+```
+**Fix:** add `fn main() { … emit …; }`.
+
+#### E0391 — `fn main` emits nothing (genuinely fires)
+`fn main` runs but never `emit`s. Message: `` `fn main` emits no deliverable: add at least one `emit
+<expr>;` ``.
+```
+fn main() { process fdm; }   // [E0391]
+```
+**Fix:** add at least one `emit <deliverable>;` to `fn main`.
+
+#### E0392 / E0393 / E0394 — defensive `if`/`for`/range checks at eval
+Mirror the typeck `E0110`/`E0112`/`E0111` checks; you'll normally see the typeck code first. `E0394`:
+a range bound exceeding 2^53, negative, or non-whole. **Fix:** keep ranges as small non-negative
+whole `Count`s.
+
+### Collections at eval
+
+#### E0395 — bad `..` spread at eval *(usually typeck `E0119` first)*
+Spread of a non-list, or a stray spread. **Fix:** spread only a list into a variadic builtin.
+
+#### E0396 — non-`Count` list index at eval *(usually typeck `E0116` first)*
+**Fix:** index with a non-negative whole `Count`.
+
+#### E0397 — index/`len` on a non-list at eval *(usually typeck `E0118` first)*
+**Fix:** index/`len` only lists.
+
+#### E0398 — list index out of bounds (genuinely fires — runtime-only)
+`list[i]` with `i >= len`. Typeck cannot know the index value, so this is a genuine runtime error.
+Message: `index N out of bounds (length L)`.
+```
+fn main() { let xs = [cylinder(2.0mm, 3.0mm, datum_z())]; emit xs[5]; }   // [E0398] index 5 out of bounds (length 1)
+```
+**Fix:** index within `0..len(xs)`. Guard the index, or iterate with `for x in xs` instead of manual
+indexing.
+
+#### E0399 — tuple destructuring/arity at eval *(usually typeck `E0113`/`E0114` first)*
+**Fix:** destructure tuples with the matching arity.
+
+---
+
+## 5. Phase: module loader (`module.rs`) — imports & the sandbox
+
+These fire when resolving `import "…";` and `module::name` references. Note: a **missing entry file**
+for `check`/`build`/`verify`/`assembly` is reported here as **`E0380`** (exit 1), not as a usage
+error — see §8.
+
+### E0380 — I/O error reading a module
+Cannot read a file/dir (metadata/read/read_dir error). Message: `` cannot read module `P`: E `` /
+`` cannot read `P`: E `` / `` cannot read module directory `P`: E ``.
+```
+$ datum check /tmp/does-not-exist.datum
+[E0380] cannot read module `/tmp/does-not-exist.datum`: No such file or directory (os error 2)
+```
+**Fix:** point at a real file or module directory.
+
+### E0381 — cannot load an imported module
+An import resolved but `read_module` returned None. Message: `` cannot load imported module `X` ``.
+**Fix:** ensure the imported path exists and contains `.datum` files.
+
+### E0382 — empty module directory
+A directory module has no `.datum` files. Message: `` module directory `P` contains no `.datum`
+files ``. **Fix:** put at least one `.datum` file in the directory, or import a different path.
+
+### E0383 — duplicate declaration
+A name is declared more than once across a module's sibling files. Message: `` `X` is declared more
+than once in this module `` (with a "first declared here" label). **Fix:** rename or remove one of the
+duplicate `fn`/`struct` declarations.
+
+### E0384 — unknown module alias
+`m::n` where `m` was never imported. Message: `` unknown module `m` (did you forget to `import`
+it?) ``.
+```
+fn main() { let x = nomod::thing(); emit x; }   // [E0384]
+```
+**Fix:** add `import "…";` so the alias `m` resolves, or fix the alias.
+
+### E0385 — private cross-module item
+`m::n` where `n` exists but isn't `pub`. Message: `` `n` is private to module `m`; only `pub` items
+are visible across a module boundary ``. **Fix:** mark the item `pub` in its module, or stop
+referencing it across the boundary.
+
+### E0386 — no such cross-module item
+`m::n` where `n` doesn't exist in `m`. Message: `` module `m` has no item named `n` ``.
+**Fix:** reference an item that exists in that module.
+
+### E0387 — cyclic import graph
+A back-edge in the import DFS. Message: `cyclic `import` graph: this import closes a module cycle (a
+module cannot transitively import itself)`. **Fix:** break the cycle — restructure so imports form a
+DAG.
+
+### E0388 — ambiguous import alias
+Two imports resolve to the same alias but different modules. Message: `` ambiguous import alias `a`:
+two imports resolve to this same alias but DIFFERENT modules; rename one import path's last segment
+… ``. **Fix:** rename one of the import paths so its last segment (the alias) is unique.
+
+### E0389 — import escapes the project root (the SANDBOX)
+An import resolves outside the project tree — an absolute path, a `..` that climbs out, or a symlink
+out. The module is **not** loaded and the edge is **not** recorded. Message: `` import `X` escapes the
+project root: imports must resolve to a file or directory INSIDE the project tree (no absolute paths,
+no `..` that climbs out, no symlink out of the tree) ``.
+```
+import "../outside";
+fn main() { emit cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0389]
+```
+**Fix:** import only paths **inside** the project tree. Use a relative path that stays within the
+project; never an absolute path or `..` that escapes the root.
+
+---
+
+## 6. Phase: check / geom-lower / CLI export — the overloaded `E04xx` band
+
+**The number alone is NOT unique here.** `E0400`–`E0412` + `E0420`/`E0421` are reused by the static
+composition **`check`** phase, the geometry **`geom-lower`** phase, and the CLI **export** path, with
+different meanings. **Always repair by the message text.** These fire only on programs that already
+pass lex/parse/typeck/eval, so an AI generating sensible source rarely hits them — but here is the
+disambiguation.
+
+| code | meaning in **check** | meaning in **geom-lower** / **CLI export** |
+|---|---|---|
+| E0400 | `shape #a references non-existent shape #b` (dangling ref) | `no geometry to build: the design produced no solid shape` |
+| E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
+| E0402 | `requirement `X` does not hold` (a `require(...)` is false) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
+| E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
+| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify` | a gear has `< 1` tooth / module or width `<= 0` / pressure angle not in (0°, 85°) / `bore_hole has no blank to drill into` |
+| E0405 | gear meshes don't unify: `module A ≠ B` | `bore_hole's blank is a construction datum, not a solid` |
+| E0406 | gear meshes don't unify: pressure angle `A ≠ B` | `union has no members to combine` |
+| E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
+| E0408 | ISO fit pair has no defined interference (e.g. `H7/H7`) | `non-finite <what> (V); cannot build geometry` |
+| E0409 | `cannot connect `A` to `B`: different interfaces` | `non-finite assembly placement transform; cannot build geometry` |
+| E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | unsupported general 3D rotation; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
+| E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
+| E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
+| E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
+| E0421 | — | `a gear's helix angle must be at most 45°` |
+
+**The most common real `E04xx` you'll trigger and how to fix it:**
+
+- **`E0402` (check): a `require(...)` is false.** A build-time predicate did not hold. **Fix:** make
+  the design satisfy the requirement (e.g. if `require(teeth >= 8)` fires, give the gear ≥ 8 teeth).
+- **`E0403` (check): an `ensure(...)` is false.** A build-time invariant (tolerance-band `==`) did
+  not hold. **Fix:** correct the values so the equality holds (e.g. `ensure(center_distance(a,b) ==
+  module*(z1+z2)/2)` requires consistent module/teeth).
+- **`E0404` (check): two connected interfaces don't unify.** You connected interfaces whose
+  signatures disagree. **Fix:** connect matching interface kinds (a `GearMesh` to a `GearMesh`, a
+  `Bore` to the mating `Shaft`, etc.) with consistent parameters.
+- **`E0405`/`E0406` (check): gear meshes disagree on module / pressure angle.** **Fix:** mating
+  gears must share the same `module` and pressure angle.
+- **`E0408` (check): an ISO fit pair is invalid.** A fit pair like `H7/H7` (two holes) or `g6/g6`
+  (two shafts) has no defined interference. **Fix:** pair exactly one hole (uppercase, e.g. `H7`)
+  with one shaft (lowercase, e.g. `g6`/`p6`/`s6`).
+- **`E0404` (geom): degenerate gear.** A gear with `< 1` tooth, non-positive module/width, or a
+  pressure angle outside `(0°, 85°)`. **Fix:** give a real tooth count (≥ 1; ≥ 8 is the usual
+  `require`), positive module/width, and a pressure angle like `20deg`.
+- **`E0421` (geom): helix angle too steep.** A helical gear's helix angle exceeds 45°. **Fix:** keep
+  the helix angle ≤ 45°.
+- **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
+  as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
+- **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build
+  **without** the `occt` feature. **They are not source bugs** — see §8's invariant.
+
+---
+
+## 7. Notes, warnings, and discharge results
+
+### N0001 — obligations deferred (informational, NOT an error)
+A note printed when obligations were recorded for post-build discharge. Message: `N obligation(s)
+deferred to post-build`. **This does not affect the exit code of `check`** — a `check` that prints
+`N0001` still exits 0. Do not treat it as a failure.
+
+### W0420 — gear chain tilted off-axis (warning, non-fatal)
+A solved gear member sits off the mesh axis (an even-tooth driven-gear phase tilt). The meshes stay
+interference-free; only the pose is bent. Message: `gear part #N is placed Xmm off the mesh axis …`.
+**Fix (optional):** adjust tooth counts to avoid the even-driven phase tilt if a perfectly on-axis
+layout matters; otherwise it's safe to ship.
+
+### D0001 / D0002 / D0003 — obligation discharge results (attached by the CLI)
+After geometry is built, the CLI measures each `obligation(...)` and attaches a discharge diagnostic:
+- **D0001** (error) — the obligation **FAILED** against built geometry. Message is the obligation
+  detail, e.g. `measured clearance 0mm violates required >= 0.2mm`. Drives exit **1**.
+- **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured). Drives exit
+  **3**.
+- **D0003** (note) — the obligation **PASSED**.
+
+**Fix for D0001:** the design genuinely violates the obligation as built. Change the design so the
+measured predicate holds (e.g. increase the gap so `clearance >= 0.2mm`). A `D0001` is a real,
+measured failure — not a false alarm.
+
+---
+
+## 8. CLI exit codes (verified by running the binary)
+
+| exit | constant | meaning |
+|---|---|---|
+| **0** | `ExitCode::SUCCESS` | Accepted / verified: compiled, and (for verify/build/assembly) every obligation/check was **measured and PASSED**. |
+| **1** | `ExitCode::FAILURE` | Rejected (**any** compile diagnostic of severity Error), OR a measured **hard FAIL**: a failed obligation discharge (D0001), a loose part / collision / obstructed fastener / no insertion order, OR a geometry build failure (including an unsupported `-o` extension). |
+| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: `lex` on an unreadable file; the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
+| **3** | `EXIT_INDETERMINATE` | **INDETERMINATE — unmeasured**: no hard fail, but one or more obligations/checks could not be confidently measured (geometry build failed to measure, a kernel-free build, or a near-boundary result). Distinct from 1 so CI never green-lights an unmeasured design. |
+
+### Per-command behavior (verified)
+
+- **`datum check FILE`** — compile + static checks, no output. **0** accepted, **1** rejected. (A
+  missing/unreadable entry file is reported as a compile diagnostic `E0380` → exit **1**, *not* 2.)
+  The `N0001` deferral note does not change a 0.
+- **`datum lex FILE`** — token dump. **0** no lex errors, **1** lex errors present. A missing file
+  uses `read_source` → exit **2** (this is the one command where a missing file is exit 2).
+- **`datum build FILE -o out.stl|.step|.stp`** — compile + lower + export + discharge.
+  - With **no** `-o`: behaves exactly like `check` (0/1).
+  - Rejected program → **1**. No-IR internal guard → **2**. Multiple `emit`s + one `-o` → **2**
+    (ambiguous: "one output path cannot name which deliverable to write").
+  - Export failure — including an **unsupported `-o` extension** (`.xyz`) — prints "geometry build
+    failed" → exit **1** (verified; *not* 2).
+  - After a successful export it discharges obligations (unless `--no-check-obligations`): **0** all
+    pass, **1** any hard fail (D0001), **3** any indeterminate (D0002). Without the `occt` feature, a
+    design **with** obligations cannot be measured → **3**; with none → **0**.
+- **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
+  discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
+  obligations verifies at **0**.
+- **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
+  obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
+  is indeterminate; **0** only when fully measured and all-clear.
+- **`datum optimize …`** — **2** on argument-spec errors; otherwise success/failure per the search
+  outcome.
+
+### Key invariant for the repair loop
+
+**Source-level repair targets are the E-codes (compile time) and exit 1 (measured failures).** An
+**INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0412` "unmeasurable" messages) is
+**not** a source bug — it means the binary was built without OCCT or the geometry could not be
+measured. Do **not** rewrite the source in response to an exit-3/indeterminate result. Exit **2**
+means a **malformed CLI invocation**, not malformed datum source — fix the command, not the file.
+
+Concretely, when you observe a measured hard fail under the default OCCT build (e.g.
+`[D0001] measured clearance 0mm violates required >= 0.2mm`, exit 1), that **is** a source target:
+change the design so the obligation's measured predicate holds.
+
+---
+
+## 9. Non-codes and gaps (do NOT document these as emittable)
+
+- **`E0007`** is **not** a real code — it appears only in a doc-comment example in `diag.rs`.
+- **`E0115`** does not exist (gap in the E011x band).
+- **`E0361`**, **`E0333`–`E0339`**, **`E0348`/`E0349`**, **`E0352`–`E0359`**, **`E0379`** are unused
+  gaps.
+- `discharge.rs` emits no `E`-codes; it produces a `Status` (Pass/Fail/Indeterminate) that the CLI
+  renders as `D0001`/`D0002`/`D0003`.
+
+---
+
+## 10. One-line repair cheatsheet (most frequent generation mistakes)
+
+| You generated | Code | One-line fix |
+|---|---|---|
+| `a != b`, `a && b`, `!x`, `a % b` | E0001 | only `+ - * / >= > <= < == =` exist; restructure with `==`/comparisons |
+| `let x = if c {…} else {…};` | E0002 | `if` is a statement; move the value into a helper `fn` that `return`s |
+| `while …`, `match …` | E0002 | only the bounded `for` loop exists |
+| `let (a) = …` | E0002 | one binding is `let a = …`; tuples need ≥ 2 names |
+| `true` / `false` | E0100 (unknown name) | booleans come only from comparisons |
+| `1mm + 20deg` | E0100 | never mix `Length` and `Angle` |
+| `cylinder(d: 2mm, …)` | E0100 | builtins are positional-only; drop arg names |
+| `emit datum_z()` | E0100 | `emit` only a Solid/Part/StandardPart |
+| `emit`/`process` inside `if`/`for` | E0100 | only at the top level of `fn main` |
+| `if 1mm { }` | E0110 | condition must be a comparison: `if 1mm > 0mm` |
+| `for i in 0mm..3mm` | E0111 | range bounds are bare integers: `for i in 0..3` |
+| `for i in 5` | E0112 | iterate a list or a range only |
+| `let (a,b,c) = pair()` (2-tuple) | E0113 | bind exactly the tuple's arity |
+| `[1mm, 20deg]` / `[]` | E0114 | lists are homogeneous; annotate empty lists |
+| `xs[1mm]` | E0116 | index with a bare integer |
+| `tuple[0]` | E0117 | destructure: `let (a,b) = tuple;` |
+| `len(5)` | E0118 | `len` takes a list |
+| `cylinder(..xs, …)` | E0119 | spread only into `union`/`assembly` |
+| `mesh(g)` with no provided GearMesh | E0311 | `provide(g.axis, GearMesh{…})` first |
+| `clearance(a,b)` bound to a `let` | E0313 | use it only inside `obligation(pred, proc)` |
+| `assembly(a, screw)` | E0314 | join purchased parts via `bolt(…)`, not directly |
+| `provide(f, …)` twice on the same face | E0332 | one interface per face |
+| `cap_screw(M7, 20)` / `M8x23` | E0343 | use the modeled subset (M3–M12; stocked lengths) |
+| no `fn main` | E0390 | add `fn main() { … emit …; }` |
+| `fn main` with no `emit` | E0391 | add at least one `emit <deliverable>;` |
+| `import "../x"` / absolute path | E0389 | import only inside the project tree |
+| `require(teeth >= 8)` with too few teeth | E0402 (check) | satisfy the requirement |
+| `ensure(a == b)` that doesn't hold | E0403 (check) | make the equality hold |
+| connect mismatched interfaces | E0404 (check) | connect matching interface kinds/params |
+| `H7/H7` fit pair | E0408 (check) | pair one hole (UPPER) with one shaft (lower) |
+| measured `clearance 0mm` vs `>= 0.2mm` | D0001 / exit 1 | widen the gap so the obligation holds |

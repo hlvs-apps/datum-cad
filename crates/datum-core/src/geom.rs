@@ -623,6 +623,39 @@ pub fn lower_with_placements(
             .with_code("E0400")]);
         }
     };
+    lower_root(design, backend, root)
+}
+
+/// Lower a SPECIFIC deliverable shape — the one an `emit <expr>;` declared — to a
+/// backend handle and its [`Placements`]. This is what `build -o` exports: the
+/// EMITTED shape, never the design's last unconsumed shape, so a trailing extra
+/// shape after the `emit` cannot change the exported artifact (BUG D2). The
+/// caller passes the [`crate::eval::EmittedDeliverable::shape`] it recorded; an
+/// out-of-range id is a localized error, never a panic.
+pub fn lower_shape_to(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+) -> Result<(Handle, Placements), Vec<Diagnostic>> {
+    if root.0 >= design.shapes.len() {
+        return Err(vec![Diagnostic::error(
+            "internal: the emitted deliverable references a shape that was never built",
+            Span::new(0, 0),
+        )
+        .with_code("E0402")]);
+    }
+    lower_root(design, backend, root)
+}
+
+/// Lower a given `root` shape (and its dependency graph) to a backend handle,
+/// recording each placed member. Shared by [`lower_with_placements`] (the inferred
+/// assembly root, used by the discharge engine) and [`lower_shape_to`] (the
+/// explicit emitted deliverable, used by `build -o`).
+fn lower_root(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+) -> Result<(Handle, Placements), Vec<Diagnostic>> {
     let mut lowerer = Lowerer {
         design,
         backend,

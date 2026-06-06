@@ -177,6 +177,15 @@ pub struct Block {
     pub span: Span,
 }
 
+/// The iterable in a `for` loop: an integer range or a list expression.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ForIter {
+    /// `lo..hi` — a half-open integer range (lo inclusive, hi exclusive).
+    Range { start: Expr, end: Expr },
+    /// `some_list` — iterate a list value's elements in order.
+    List(Expr),
+}
+
 /// A statement inside a function body.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stmt {
@@ -209,6 +218,33 @@ pub enum Stmt {
     },
     /// A bare expression statement, e.g. `require(...);`, `connect(...);`.
     Expr { expr: Expr, span: Span },
+    /// `if cond { .. } else { .. }` — a statement (NOT an expression; mirrors how
+    /// `=` is statement-level). `else` is optional. A statement-`if` produces no
+    /// value, so `let x = if c {..} else {..};` is intentionally NOT supported.
+    If {
+        cond: Expr,
+        then_block: Block,
+        else_block: Option<Block>,
+        span: Span,
+    },
+    /// `for v in <iter> { .. }` — a bounded loop. Runs at eval time and emits the
+    /// same IR as the hand-unrolled equivalent. Fuel-bounded: every iteration
+    /// spends fuel FIRST, so even an empty body over a huge range terminates.
+    For {
+        var: Spanned<String>,
+        iter: ForIter,
+        body: Block,
+        span: Span,
+    },
+    /// `let (a, b, ...) = expr;` — tuple destructuring (arity >= 2). A separate
+    /// statement from the single-name `Let` so the two stay grammatically
+    /// distinct (a one-name `let (a)` is a targeted parse error, not sugar).
+    LetTuple {
+        names: Vec<Spanned<String>>,
+        ty: Option<TypeExpr>,
+        value: Expr,
+        span: Span,
+    },
 }
 
 impl Stmt {
@@ -220,6 +256,9 @@ impl Stmt {
             Stmt::Emit { span, .. } => *span,
             Stmt::Assign { span, .. } => *span,
             Stmt::Expr { span, .. } => *span,
+            Stmt::If { span, .. } => *span,
+            Stmt::For { span, .. } => *span,
+            Stmt::LetTuple { span, .. } => *span,
         }
     }
 }
@@ -286,6 +325,21 @@ pub enum Expr {
         fields: Vec<FieldInit>,
         span: Span,
     },
+    /// A list literal: `[a, b, c]` (possibly empty `[]`).
+    List { elems: Vec<Expr>, span: Span },
+    /// A tuple literal: `(a, b)` — arity >= 2 (a 1-paren is just grouping).
+    Tuple { elems: Vec<Expr>, span: Span },
+    /// Indexing: `base[index]`.
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+        span: Span,
+    },
+    /// A list spread `..xs`, valid ONLY in call-argument position. It flattens its
+    /// list operand's elements into the surrounding variadic call (`assembly(..gears)`).
+    /// Produced exclusively by the parser's `spread_arg` alternative inside an arg
+    /// list; any other position is a parse error.
+    Spread { list: Box<Expr>, span: Span },
 }
 
 impl Expr {
@@ -301,6 +355,10 @@ impl Expr {
             Expr::Call { span, .. } => *span,
             Expr::Field { span, .. } => *span,
             Expr::StructLit { span, .. } => *span,
+            Expr::List { span, .. } => *span,
+            Expr::Tuple { span, .. } => *span,
+            Expr::Index { span, .. } => *span,
+            Expr::Spread { span, .. } => *span,
         }
     }
 }
@@ -356,18 +414,30 @@ pub struct FieldInit {
 pub enum TypeExpr {
     /// A named type: the identifier and its span.
     Named { name: String, span: Span },
+    /// A homogeneous list type `[T]`.
+    List { elem: Box<TypeExpr>, span: Span },
+    /// A heterogeneous, fixed-arity tuple type `(T, U, ...)` — arity >= 2.
+    Tuple { elems: Vec<TypeExpr>, span: Span },
 }
 
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
             TypeExpr::Named { span, .. } => *span,
+            TypeExpr::List { span, .. } => *span,
+            TypeExpr::Tuple { span, .. } => *span,
         }
     }
 
+    /// A synthetic name for diagnostics / legacy test call-sites. This is NOT
+    /// load-bearing for resolution — [`crate::typeck`] matches on the node
+    /// directly (see `resolve_type_expr`), so a `List`/`Tuple` type never
+    /// resolves through this synthetic.
     pub fn name(&self) -> &str {
         match self {
             TypeExpr::Named { name, .. } => name,
+            TypeExpr::List { .. } => "[..]",
+            TypeExpr::Tuple { .. } => "(..)",
         }
     }
 }
