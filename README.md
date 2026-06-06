@@ -79,14 +79,20 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | Command                          | What it does                                                                          |
 | -------------------------------- | ------------------------------------------------------------------------------------- |
 | `datum check <PATH>`             | Parse, type-check, and discharge obligations. Exit `0` accepted, `1` rejected.        |
-| `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl`/`.step`); with no `-o` it behaves like `check`. |
-| `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs. Also prints a non-fatal manufacturability block (`--fail-on-unmanufacturable` to gate). |
+| `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. Exports the FIRST emit (the default deliverable) only with `-o` (`.stl`/`.step`/`.stp`); with no `-o` it behaves like `check`. `--strict` escalates any INDETERMINATE obligation to exit `2`. |
+| `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs. Also prints a non-fatal manufacturability block (`--fail-on-unmanufacturable` to gate). `--strict` escalates any INDETERMINATE obligation to exit `2`. |
 | `datum manufacture <PATH>`       | Static manufacturability by process (kernel-free): classify each part + report Manufacturable / Not (with a fix) / Indeterminate. Nonzero iff any part is NOT MANUFACTURABLE. |
 | `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Nonzero on a loose/colliding/obstructed part. |
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
 
-Exit codes: `0` accepted, `1` rejected (hard errors / failed obligation / loose-or-colliding assembly), `2` usage / I/O error.
+Exit codes:
+
+| Code | Meaning |
+| ---- | ------- |
+| `0`  | Accepted. (An INDETERMINATE obligation is a SOFT fail: reported loudly, but still `0` by default — the export succeeded, nothing confidently violated.) |
+| `1`  | Rejected (hard errors), OR an obligation HARD-fails, OR a loose / colliding / obstructed assembly. |
+| `2`  | A usage / I/O error (file not found; an unknown `-o` extension — must be `.stl` / `.step` / `.stp`, E0560), OR — with `build`/`verify` `--strict` — an INDETERMINATE obligation (a DISTINCT code from the hard-fail `1`, so CI can tell "unmeasured" from "violated"). |
 
 ---
 

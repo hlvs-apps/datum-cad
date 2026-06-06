@@ -8,6 +8,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+**Spec-gap cleanup — four independent correctness/security fixes (M13)**
+- **`--strict` exit code for INDETERMINATE obligations (CLI).** `datum build`/`datum verify` now
+  accept `--strict`: an INDETERMINATE obligation result (the build succeeded but a measurement was
+  unavailable / near-boundary) escalates to exit `2` — a **distinct** code from a hard-FAIL's exit
+  `1`, so CI can tell "unmeasured" from "violated". Default behavior is **unchanged**: a hard FAIL
+  is exit `1`; an indeterminate is a soft fail at exit `0` (the export still succeeded). A clear
+  note is printed when `--strict` escalates. New example `examples/near_boundary_clearance.datum`
+  (a tangent gear pair vs a sub-band threshold) reproduces a deterministic indeterminate.
+
+### Fixed
+
+**Spec-gap cleanup (M13), continued**
+- **`bore_hole` cutter-height fallback (E0540).** `lower_bore_hole` previously did
+  `blank_height(blank).unwrap_or(0.0)`, which silently produced a ~2mm cutter (a shallow pocket,
+  not a through-bore) when the blank had no directly-readable height (e.g. a revolve / loft / union
+  blank). It now falls back to the blank's symbolic bounding-box **Z-extent** (the kernel-agnostic
+  `shape_aabb`, which covers cylinder/extrude/revolve/bore_hole/gear/union/loft/pocket); only when
+  even that is unavailable does it emit a localized **E0540** rather than drill a silently-shallow
+  hole.
+- **Emit export control (emit/-o, M13).** `build -o` now exports the **FIRST emit's** shape (the
+  documented default deliverable) via the new `geom::lower_root`, using `EmittedDeliverable::shape`
+  recorded in M10 — falling back to the `assembly_root` heuristic (last un-consumed shape) only
+  when no emit shape is recorded (a pure purchased part). This fixes exporting the WRONG artifact
+  when a program has multiple emits or a trailing un-consumed shape.
+- **`-o` extension validation (E0560).** An unknown `-o` extension (anything other than
+  `.stl` / `.step` / `.stp`, or a missing extension) is now a clean **usage error** (exit `2`,
+  E0560) caught BEFORE building — never a confusing kernel error after a full build, and no file is
+  written.
+
+### Security
+
+**Spec-gap cleanup (M13)**
+- **Import path-traversal hardening (E0550).** The module loader now rejects an `import` whose
+  resolved path escapes the project root: an **absolute** path, or a `../../…` escape that climbs
+  above the entry module's directory, is a localized **E0550** error (rejected before any I/O).
+  The root is the parent of the entry module's directory, so legitimate **sibling** (`../lib`) and
+  subdirectory imports — the established module model — keep working.
+
+### Added
+
 **Multi-step manufacturing — process plans (M11)**
 - New `route(...)` builtin: a **variadic** routing of `>= 1` built-in process idents returning a
   new `ProcessPlan` value, assignable to a part's process — `part.process = route(turning,

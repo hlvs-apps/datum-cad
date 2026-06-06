@@ -102,8 +102,41 @@ impl LoadedModule {
 pub fn load(entry: &Path) -> LoadedModule {
     let mut loader = Loader::new();
     let resolved = resolve_entry(entry);
+    loader.root = project_root(&resolved);
     loader.load_entry(&resolved);
     loader.finish()
+}
+
+/// The PROJECT ROOT every `import` must stay within (security: path-traversal
+/// hardening, E0550).
+///
+/// The established import model (see the loader tests) resolves an import relative to
+/// the importing module's directory and reaches SIBLING packages with a single `..`
+/// — e.g. an `entry/` module legitimately does `import "../shared"`. So the root that
+/// bounds imports is the PARENT of the entry MODULE's directory: that contains the
+/// entry and its siblings, while still rejecting an escape that climbs ABOVE the
+/// project (`../../etc`) or an absolute path.
+///
+///  - directory entry `<proj>/entry`  -> root `<proj>`  (sibling `../a` stays in)
+///  - file entry `<proj>/entry/main.datum` (loaded alone) -> module dir is
+///    `<proj>/entry`, so root is `<proj>` too.
+///
+/// Canonicalized so the descendant check compares real paths; falls back to a lexical
+/// cleanup when the path cannot be stat'd (we never panic).
+fn project_root(resolved_entry: &Path) -> PathBuf {
+    // The entry MODULE's directory: the directory itself, or a file's parent.
+    let module_dir = if resolved_entry.is_dir() {
+        resolved_entry.to_path_buf()
+    } else {
+        resolved_entry
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    let canon = canonicalize(&module_dir);
+    // The bound is the module dir's PARENT (so a one-`..` sibling import is allowed);
+    // a module dir with no parent (a filesystem root) bounds at itself.
+    canon.parent().map(Path::to_path_buf).unwrap_or(canon)
 }
 
 /// Resolve a CLI entry path to the module that should actually be loaded.
@@ -189,6 +222,10 @@ struct ModuleUnit {
 }
 
 struct Loader {
+    /// The canonical PROJECT ROOT: every `import` must resolve to a descendant of
+    /// this directory (path-traversal hardening, E0550). Set by [`load`] from the
+    /// resolved entry; empty (no root) only on a default-constructed loader.
+    root: PathBuf,
     /// Discovered modules, keyed by canonical path, in discovery order.
     modules: Vec<ModuleUnit>,
     /// Canonical keys already discovered (dedupe + cycle membership).
@@ -207,6 +244,7 @@ struct Loader {
 impl Loader {
     fn new() -> Self {
         Loader {
+            root: PathBuf::new(),
             modules: Vec::new(),
             seen: BTreeSet::new(),
             diagnostics: Vec::new(),
@@ -239,6 +277,25 @@ impl Loader {
                 let dir = self.modules[midx].dir.clone();
                 let resolved = dir.join(&import_path);
                 let canonical = canonicalize(&resolved);
+                // SECURITY (E0550): an `import` must stay inside the project root. An
+                // absolute path, a `../../etc` escape, or a symlink that resolves out
+                // of the root would let any accessible file be read as a datum module.
+                // Reject it with a localized error BEFORE recording an edge or
+                // attempting any I/O — a rejected import never loads.
+                if !self.import_within_root(&import_path, &canonical) {
+                    self.error(
+                        format!(
+                            "import `{}` escapes the project root `{}`; an `import` must be a \
+                             relative path that stays inside the entry's directory (no absolute \
+                             paths, no `..` escapes)",
+                            import_path,
+                            self.root.display()
+                        ),
+                        span,
+                        "E0550",
+                    );
+                    continue;
+                }
                 // Record the directed import EDGE for cycle detection (a back-edge to
                 // an already-seen module must still be recorded — that IS the cycle).
                 self.import_edges.push((midx, canonical.clone(), span));
@@ -352,6 +409,24 @@ impl Loader {
             }
         }
         false
+    }
+
+    /// Whether an `import` is allowed: its written path must be RELATIVE (never an
+    /// absolute path — `/etc/passwd` or `C:\...`), and its CANONICAL resolved path
+    /// must be a descendant of (or equal to) the project [`root`](Loader::root). This
+    /// rejects `../../etc`-style escapes and symlinks that resolve out of the root,
+    /// while keeping legitimate sibling/subdir imports working. When no root was set
+    /// (a default-constructed loader, only in unit tests calling the loader directly),
+    /// the check is permissive — the public [`load`] entry point always sets it.
+    fn import_within_root(&self, import_path: &str, canonical: &Path) -> bool {
+        // An absolute written path is always rejected (it ignores the root entirely).
+        if Path::new(import_path).is_absolute() {
+            return false;
+        }
+        if self.root.as_os_str().is_empty() {
+            return true;
+        }
+        canonical.starts_with(&self.root)
     }
 
     /// A fresh, unique mangling prefix for an imported module. We base it on the
@@ -1324,6 +1399,91 @@ mod tests {
                 .iter()
                 .any(|m| m.contains("ambiguous import alias `util`")),
             "expected the ambiguous-alias message, got: {:?}",
+            error_messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn a_legitimate_sibling_import_still_loads() {
+        // The bread-and-butter case the hardening must NOT break: an `entry/` module
+        // importing a sibling `../lib` package (one `..`, stays inside the project
+        // root = the temp tree). It must load cleanly with NO E0550.
+        let t = TempTree::new();
+        t.write(
+            "entry/main.datum",
+            "import \"../lib\";\nfn main() { emit lib::widget(); }\n",
+        );
+        t.write(
+            "lib/l.datum",
+            "pub fn widget() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        let loaded = load(&t.path("entry"));
+        assert!(
+            !loaded.has_errors(),
+            "a legitimate sibling import must still load, got: {:?}",
+            error_messages(&loaded)
+        );
+        assert!(
+            !error_codes(&loaded).iter().any(|c| c == "E0550"),
+            "a sibling import must NOT be flagged as a traversal escape"
+        );
+    }
+
+    #[test]
+    fn a_relative_escape_above_the_project_root_is_e0550() {
+        // `../../escape` climbs ABOVE the project root (the temp tree) — exactly the
+        // `../../etc`-style traversal the hardening must reject. Even though a real
+        // module sits there, it must be rejected with a localized E0550, never loaded.
+        let t = TempTree::new();
+        t.write(
+            "proj/entry/main.datum",
+            "import \"../../escape\";\nfn main() { emit escape::widget(); }\n",
+        );
+        // A real module one level ABOVE proj/ (a sibling of proj, outside the root).
+        t.write(
+            "escape/e.datum",
+            "pub fn widget() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        let loaded = load(&t.path("proj/entry"));
+        assert!(loaded.has_errors(), "a traversal escape must be rejected");
+        assert!(
+            error_codes(&loaded).iter().any(|c| c == "E0550"),
+            "expected a path-traversal error E0550, got: {:?}",
+            error_messages(&loaded)
+        );
+        assert!(
+            error_messages(&loaded)
+                .iter()
+                .any(|m| m.contains("escapes the project root")),
+            "expected the escape message, got: {:?}",
+            error_messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn an_absolute_import_path_is_e0550() {
+        // An absolute import path ignores the project root entirely (the
+        // `/etc/passwd` threat). It must be rejected with E0550 regardless of whether
+        // the target exists.
+        let t = TempTree::new();
+        // Write a real absolute target so the only thing rejecting it is the guard.
+        let abs_target = t.write(
+            "abs/a.datum",
+            "pub fn widget() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        let abs_dir = abs_target.parent().unwrap().to_path_buf();
+        t.write(
+            "proj/main.datum",
+            &format!(
+                "import \"{}\";\nfn main() {{ emit abs::widget(); }}\n",
+                abs_dir.display()
+            ),
+        );
+        let loaded = load(&t.path("proj/main.datum"));
+        assert!(loaded.has_errors(), "an absolute import must be rejected");
+        assert!(
+            error_codes(&loaded).iter().any(|c| c == "E0550"),
+            "expected a path-traversal error E0550 for an absolute import, got: {:?}",
             error_messages(&loaded)
         );
     }

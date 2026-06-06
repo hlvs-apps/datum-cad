@@ -629,3 +629,59 @@ Value/Process/ShapeKind/Type match.
 `2. cnc_mill: mill the prismatic feature (clamp on the turned OD 20mm) — OK`, exit 0.
 REGRESSION verified: `datum manufacture examples/turned_profile.datum` still prints the
 single-process MANUFACTURABLE turning block, exit 0.
+
+---
+
+## M13 — spec-gap cleanup (4 independent fixes) ✅
+
+**Status:** DONE, green (no-OCCT core + OCCT CLI + clippy ×2). Not committed (parent verifies +
+commits). Four independent hygiene/correctness fixes from TODOS.md, done in priority order 1>2>3>4.
+
+**1) `--strict` exit code for INDETERMINATE obligations (CLI-only, highest value).** Added a
+`--strict` flag to `build` and `verify`. Default behavior is **unchanged**: a hard obligation FAIL
+⇒ exit 1; an INDETERMINATE (build succeeded, measurement unavailable / near-boundary) ⇒ exit 0
+(the export succeeded). With `--strict`: any INDETERMINATE ⇒ exit **2** — a DISTINCT code from the
+hard-fail 1 — with a clear "escalated to a failure (exit 2)" note. Threaded `strict` through
+`run_build`/`run_verify` → both cfg variants of `discharge_obligations`; a shared
+`strict_indeterminate_exit(strict, count)` chooses 0-vs-2 (also used by the no-OCCT path, where
+every obligation is indeterminate). New example `examples/near_boundary_clearance.datum`: a tangent
+gear pair whose clearance measures ~0mm against a `0.00005mm` threshold (inside
+`NEAR_BOUNDARY_EPSILON`) ⇒ a deterministic INDETERMINATE.
+
+**2) `bore_hole` cutter-height fallback (E0540).** `lower_bore_hole` did
+`blank_height(blank).unwrap_or(0.0)` ⇒ a ~2mm cutter (a shallow pocket, not a through-bore) for any
+blank `blank_height` returns `None` for (revolve / loft / union; the `_ => None` arm). FIX: on
+`None`, fall back to the blank's symbolic bounding-box Z-extent (`shape_aabb`, the M12 kernel-
+agnostic helper — covers cylinder/extrude/revolve/bore_hole/gear/union/loft/pocket); only when even
+that is unavailable (a truly unknown envelope) emit a localized **E0540** rather than drill a
+silently-shallow hole.
+
+**3) Import path-traversal hardening (E0550, security/TODOS P1).** The module loader resolved
+`import` paths with no restriction (absolute, `../../..`, symlinks → any accessible file readable as
+a module). FIX: a new `Loader::root` (the **parent of the entry module's directory**, canonicalized)
+plus an `import_within_root` guard in `load_entry`: reject an **absolute** written path, and require
+the canonical resolved path to be a **descendant** of the root — else a localized **E0550**,
+rejected before any I/O. The root is the entry dir's PARENT so the established one-`..` **sibling**
+import model (`import "../lib"`, used throughout the loader tests) keeps working; only an escape
+ABOVE the project (`../../etc`) or an absolute path is rejected.
+
+**4) Emit export correctness + `-o` extension validation (E0560, TODOS P2, lowest priority).**
+- `build -o` exported `assembly_root(design)` (the last un-consumed shape) — the WRONG artifact with
+  multiple emits / a trailing shape. Now exports the **FIRST emit's** shape (the documented default
+  deliverable) via a new `geom::lower_root(design, ShapeId, backend)`, reading
+  `EmittedDeliverable::shape` (added in M10); falls back to `assembly_root`/`lower` only when no
+  emit shape is recorded (a pure purchased part). Verified: a two-emit program now exports the first
+  (small) cylinder, byte-for-byte equal to building it alone.
+- The `-o` extension is validated (`validate_output_extension`) BEFORE building: anything other than
+  `.stl` / `.step` / `.stp` (or a missing extension) ⇒ a clean usage error **E0560** (plain stderr,
+  exit 2), no file written — never a confusing kernel error after a full build.
+
+**Tests:** core `--no-default-features` **405 lib + 28 integration** (was 400+28): +2 bore_hole
+(extrude blank spans full height; revolve blank uses the bbox fallback), +3 module loader (sibling
+import still loads; `../../escape` ⇒ E0550; absolute import ⇒ E0550). CLI **36** (was 30): +5 (verify
+indeterminate ⇒ 0; verify --strict ⇒ 2; hard fail ⇒ 1 with/without --strict; build --strict ⇒ 2 but
+still exports; bogus -o extension ⇒ 2 + E0560 + no file; build exports the first emit). Clippy clean
+(both feature sets); no `_` swallow added to any exhaustive match.
+
+**Error codes:** **E0540** (bore_hole cutter fallback), **E0550** (import path traversal), **E0560**
+(emit/-o extension; a CLI usage error).

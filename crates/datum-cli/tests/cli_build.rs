@@ -529,3 +529,152 @@ fn verify_fail_on_unmanufacturable_flips_the_exit_code() {
         "--fail-on-unmanufacturable must flip the exit code, got:\n{stdout}"
     );
 }
+
+// ---- Milestone 13: --strict exit code for INDETERMINATE obligations -------
+
+/// Run `datum <args...>` and return its EXIT CODE (None if killed by a signal).
+fn run_code(args: &[&str]) -> Option<i32> {
+    Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(args)
+        .output()
+        .expect("run datum")
+        .status
+        .code()
+}
+
+#[test]
+fn verify_indeterminate_exits_zero_by_default() {
+    // near_boundary_clearance: a tangent gear pair whose clearance measures ~0mm
+    // against a 0.00005mm threshold (inside the determinism band) => INDETERMINATE.
+    // By default that is a SOFT fail: reported loudly, but exit 0 (export succeeded,
+    // nothing confidently violated).
+    let (ok, stdout) = run(&["verify", &example("near_boundary_clearance.datum")]);
+    assert!(
+        ok,
+        "an indeterminate obligation is a soft fail; default exit must be 0, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("INDETERMINATE: clearance"),
+        "expected an INDETERMINATE line, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn verify_strict_escalates_indeterminate_to_exit_two() {
+    // The SAME indeterminate obligation, with --strict, must exit 2 — a DISTINCT
+    // code from a hard FAIL (exit 1) — so CI can tell "unmeasured" from "violated".
+    let code = run_code(&["verify", &example("near_boundary_clearance.datum"), "--strict"]);
+    assert_eq!(
+        code,
+        Some(2),
+        "--strict must escalate an indeterminate obligation to exit 2, got {code:?}"
+    );
+}
+
+#[test]
+fn verify_hard_fail_is_exit_one_with_or_without_strict() {
+    // A hard FAIL (interference_demo's overlapping blanks) is exit 1 in BOTH modes:
+    // --strict only changes the INDETERMINATE outcome, never the hard-fail code.
+    let plain = run_code(&["verify", &example("interference_demo.datum")]);
+    let strict = run_code(&["verify", &example("interference_demo.datum"), "--strict"]);
+    assert_eq!(plain, Some(1), "a hard fail is exit 1 by default, got {plain:?}");
+    assert_eq!(
+        strict,
+        Some(1),
+        "a hard fail stays exit 1 under --strict (distinct from indeterminate's 2), got {strict:?}"
+    );
+}
+
+#[test]
+fn build_strict_escalates_indeterminate_to_exit_two_but_still_exports() {
+    // `build --strict` on the indeterminate example: the STL is still written (the
+    // export succeeded), but the exit code escalates to 2.
+    let out = std::env::temp_dir().join("datum_cli_m13_strict.stl");
+    let _ = std::fs::remove_file(&out);
+    let code = run_code(&[
+        "build",
+        &example("near_boundary_clearance.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--strict",
+    ]);
+    assert_eq!(code, Some(2), "build --strict must exit 2 on indeterminate, got {code:?}");
+    let bytes = std::fs::read(&out).expect("the STL is still exported under --strict");
+    assert!(bytes.starts_with(b"solid"), "the export still happens under --strict");
+    let _ = std::fs::remove_file(&out);
+}
+
+// ---- Milestone 13: -o extension validation (E0560) -----------------------
+
+#[test]
+fn build_with_a_bogus_output_extension_is_a_usage_error_exit_two() {
+    // An unknown `-o` extension must be a clean USAGE error (exit 2, E0560) caught
+    // BEFORE building — never a confusing kernel error and never a written file.
+    let out = std::env::temp_dir().join("datum_cli_m13_bogus.xyz");
+    let _ = std::fs::remove_file(&out);
+    let result = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["build", &example("bushing.datum"), "-o", out.to_str().unwrap()])
+        .output()
+        .expect("run datum");
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "a bogus -o extension must be a usage error (exit 2)"
+    );
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("E0560"),
+        "the usage error must carry code E0560, got:\n{stderr}"
+    );
+    assert!(!out.exists(), "no file should be written for a bogus extension");
+}
+
+// ---- Milestone 13: emit export control (first emit is the deliverable) ----
+
+#[test]
+fn build_exports_the_first_emit_not_the_trailing_shape() {
+    // A two-emit program: the FIRST emit is the small (8mm/4mm) cylinder, the second
+    // a much larger one. `build -o` must export the FIRST emit's shape (the
+    // documented default deliverable) — NOT the last un-consumed shape the old
+    // assembly-root heuristic picked. We assert by matching the exported STL against
+    // a build of the small cylinder ALONE (same triangle count / size).
+    let dir = std::env::temp_dir();
+    let two = dir.join("datum_cli_m13_two_emit.datum");
+    std::fs::write(
+        &two,
+        "fn small() -> Solid { let axis: Axis = datum_z(); return cylinder(8.0mm, 4.0mm, axis); }\n\
+         fn big() -> Solid { let axis: Axis = datum_z(); return cylinder(40.0mm, 30.0mm, axis); }\n\
+         fn main() { process fdm; emit small(); emit big(); }\n",
+    )
+    .expect("write two-emit fixture");
+    let small = dir.join("datum_cli_m13_small_only.datum");
+    std::fs::write(
+        &small,
+        "fn small() -> Solid { let axis: Axis = datum_z(); return cylinder(8.0mm, 4.0mm, axis); }\n\
+         fn main() { process fdm; emit small(); }\n",
+    )
+    .expect("write small-only fixture");
+
+    let two_out = dir.join("datum_cli_m13_two_emit.stl");
+    let small_out = dir.join("datum_cli_m13_small_only.stl");
+    let _ = std::fs::remove_file(&two_out);
+    let _ = std::fs::remove_file(&small_out);
+
+    let (ok1, _) = run(&["build", two.to_str().unwrap(), "-o", two_out.to_str().unwrap()]);
+    let (ok2, _) = run(&["build", small.to_str().unwrap(), "-o", small_out.to_str().unwrap()]);
+    assert!(ok1 && ok2, "both builds must succeed");
+
+    let two_bytes = std::fs::read(&two_out).expect("two-emit STL written");
+    let small_bytes = std::fs::read(&small_out).expect("small-only STL written");
+    // The first emit (small) is exported, so the two-emit export equals the small
+    // cylinder built alone (same mesh), NOT the larger trailing shape.
+    assert_eq!(
+        two_bytes.len(),
+        small_bytes.len(),
+        "the two-emit build must export the FIRST emit (small cylinder), not the trailing big one"
+    );
+
+    for p in [&two, &small, &two_out, &small_out] {
+        let _ = std::fs::remove_file(p);
+    }
+}

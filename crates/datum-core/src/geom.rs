@@ -663,6 +663,48 @@ pub fn lower(
     lower_with_placements(design, backend).map(|(root, _)| root)
 }
 
+/// Lower a SPECIFIC root shape (rather than the heuristic [`assembly_root`]).
+///
+/// `build -o` exports the FIRST emitted deliverable's shape (the documented default
+/// deliverable), which [`crate::eval::EmittedDeliverable::shape`] records. When there
+/// are multiple emits or a trailing un-consumed shape, the `assembly_root` heuristic
+/// (last un-consumed shape) can pick the WRONG artifact; pinning the export to the
+/// recorded emit shape fixes that. Falls back to [`lower`] when the caller has no
+/// recorded shape (e.g. a pure purchased part). Returns the root [`Handle`] or
+/// localized diagnostics — never a panic; an out-of-range id is E0401.
+pub fn lower_root(
+    design: &Design,
+    root: ShapeId,
+    backend: &mut impl GeometryBackend,
+) -> Result<Handle, Vec<Diagnostic>> {
+    if design.shapes.get(root.0).is_none() {
+        return Err(vec![Diagnostic::error(
+            "the emitted deliverable refers to a shape that is not in the built design",
+            Span::new(0, 0),
+        )
+        .with_code("E0401")]);
+    }
+    let mut lowerer = Lowerer {
+        design,
+        backend,
+        cache: vec![None; design.shapes.len()],
+        placements: Vec::new(),
+    };
+    match lowerer.lower_shape(root) {
+        Ok(Some(h)) => Ok(h),
+        Ok(None) => Err(vec![Diagnostic::error(
+            "the emitted deliverable's shape is a construction datum, not a solid",
+            design
+                .shapes
+                .get(root.0)
+                .map(|s| s.span)
+                .unwrap_or(Span::new(0, 0)),
+        )
+        .with_code("E0401")]),
+        Err(d) => Err(vec![d]),
+    }
+}
+
 /// The placed backend handle of each top-level assembly member, by the IR
 /// [`ShapeId`] the member was built from.
 ///
@@ -1488,7 +1530,31 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // The cutter must be at least as tall as the blank to punch through. Read
         // the blank's height from the IR; add a margin on each end so the boolean
         // produces clean through-faces rather than a coincident-face sliver.
-        let blank_height = self.blank_height(blank_id).unwrap_or(0.0);
+        //
+        // `blank_height` reads a few primitive heights directly (cylinder / gear /
+        // extrude / pocket / a drilled blank). For ANY OTHER blank (e.g. a revolve,
+        // a loft, a union) it returns `None`. Silently substituting `0.0` there made
+        // a ~2mm cutter — a SHALLOW POCKET, not a through-bore (E0540 root cause). So
+        // we fall back to the blank's symbolic bounding-box Z-extent (kernel-agnostic,
+        // reads the IR; `shape_aabb` covers cylinder/extrude/revolve/bore_hole/gear/
+        // union/loft/pocket). Only when even THAT is unavailable — a truly unknown
+        // blank envelope — do we refuse, with a localized E0540, rather than drill a
+        // silently-wrong shallow hole.
+        let blank_height = match self.blank_height(blank_id) {
+            Some(h) => h,
+            None => match shape_aabb(self.design, blank_id).map(|a| a.extents()[2]) {
+                Some(z) if z.is_finite() && z > 0.0 => z,
+                _ => {
+                    return Err(Diagnostic::error(
+                        "cannot determine the blank's height to size a through-bore cutter \
+                         (the blank has no readable height and no derivable bounding-box \
+                         Z-extent); refusing to drill a silently-shallow hole",
+                        span,
+                    )
+                    .with_code("E0540"))
+                }
+            },
+        };
         let margin = 1.0_f64.max(blank_height * 0.1);
         let cutter_height = blank_height + 2.0 * margin;
         finite_param(bore, "bore diameter", span)?;
@@ -2037,6 +2103,73 @@ mod tests {
             matches!(b.node(*a), Some(StubNode::GearPrism { twist, .. }) if *twist > 0.0),
             "the helical gear blank has a positive twist, got {:?}",
             b.node(*a)
+        );
+    }
+
+    // ---- Lowering: bore_hole cutter-height fallback (E0540) ---------------
+
+    /// Extract the bore CUTTER's cylinder height from a lowered `bore_hole` root —
+    /// the cut's second operand is a `Translate` wrapping the cutter `Cylinder`.
+    fn bore_cutter_height(b: &StubBackend, root: Handle) -> f64 {
+        let Some(StubNode::Cut { b: cutter, .. }) = b.node(root) else {
+            panic!("bore_hole root should be a cut, got {:?}", b.node(root));
+        };
+        let Some(StubNode::Translate { inner, .. }) = b.node(*cutter) else {
+            panic!("the cutter should be translated, got {:?}", b.node(*cutter));
+        };
+        match b.node(*inner) {
+            Some(StubNode::Cylinder { height, .. }) => *height,
+            other => panic!("the cutter should be a cylinder, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bore_hole_through_an_extruded_blank_spans_the_full_height() {
+        // A non-circular EXTRUDE blank (a square section) drilled through: the
+        // cutter must span the blank's full 8mm height plus a margin on each end —
+        // NOT the old silent 2mm pocket. blank_height reads Extrude::height directly.
+        let src = r#"
+            fn main() { process fdm; emit p(); }
+            fn p() -> Solid {
+                let axis: Axis = datum_z();
+                let s = sketch(start(0.0mm, 0.0mm), line(10.0mm, 0.0mm),
+                               line(10.0mm, 10.0mm), line(0.0mm, 10.0mm));
+                return bore_hole(extrude(s, 8.0mm), 4.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("bored extrude lowers");
+        let h = bore_cutter_height(&b, root);
+        // 8mm blank + 2*margin (margin = max(1, 0.8) = 1mm) = 10mm, far above 2mm.
+        assert!(
+            h >= 8.0,
+            "the cutter must span the blank's full 8mm height (a through-bore), got {h}mm"
+        );
+    }
+
+    #[test]
+    fn bore_hole_through_a_revolve_blank_uses_the_bbox_fallback() {
+        // A REVOLVE blank has no `blank_height` arm (it hits `_ => None`), so this
+        // exercises the NEW shape_aabb Z-extent fallback. The revolved profile spans
+        // v ∈ [0, 8], so the solid is ~8mm tall; the cutter must span that, not 2mm.
+        let src = r#"
+            fn main() { process fdm; emit p(); }
+            fn p() -> Solid {
+                let axis: Axis = datum_z();
+                let s = sketch(start(5.0mm, 0.0mm), line(15.0mm, 0.0mm),
+                               line(15.0mm, 8.0mm), line(5.0mm, 8.0mm));
+                return bore_hole(revolve(s, 360.0deg), 4.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("bored revolve lowers");
+        let h = bore_cutter_height(&b, root);
+        assert!(
+            h >= 8.0,
+            "the cutter must span the revolve blank's ~8mm bbox Z-extent (a through-bore, \
+             via the shape_aabb fallback), got {h}mm"
         );
     }
 

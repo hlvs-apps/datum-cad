@@ -1,0 +1,30 @@
+// A meshing gear pair whose clearance obligation lands INSIDE the determinism band:
+// the two blanks are tangent (measured clearance ~0mm) while the obligation requires
+// `>= 0.00005mm` — a threshold within NEAR_BOUNDARY_EPSILON of the measurement. OCCT
+// geometry is not bit-reproducible across platforms, so a knife-edge result like this
+// cannot be confidently called PASS or FAIL: it discharges to INDETERMINATE.
+//
+// Used to exercise the `--strict` flag: `verify`/`build` exit 0 by default (export
+// succeeded, nothing confidently violated), but exit 2 with `--strict` (CI must not
+// green-light an obligation that was never confidently measured).
+struct GearMesh { module: Length, pa: Angle, teeth: Count }
+
+fn main() {
+    process fdm;
+    emit pair();
+}
+
+fn gear(module: Length, teeth: Count, pa: Angle) -> Solid {
+    let axis: Axis = datum_z();
+    let blank = cylinder(module * teeth, 6.0mm, axis);
+    provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+    return blank;
+}
+
+fn pair(module: Length = 2.0mm, pa: Angle = 20deg) -> Solid {
+    let g1 = gear(module, 17, pa);
+    let g2 = gear(module, 31, pa);
+    connect(mesh(g1), mesh(g2));
+    obligation(clearance(g1, g2) >= 0.00005mm, fdm);
+    return union(g1, g2);
+}

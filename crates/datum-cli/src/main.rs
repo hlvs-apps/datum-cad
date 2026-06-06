@@ -18,9 +18,15 @@
 //!   FAIL.
 //! - `datum lex <FILE>` — print the token stream (front-end debugging).
 //!
-//! Exit codes: `0` if the program is accepted (and, where obligations are
-//! discharged, none hard-fails), `1` if it is rejected with hard errors OR an
-//! obligation hard-fails, `2` for usage / I/O problems (e.g. file not found).
+//! Exit codes:
+//!  - `0` — the program is accepted (and, where obligations are discharged, none
+//!    hard-fails). An INDETERMINATE obligation is a SOFT fail: reported loudly, but
+//!    still exit `0` by default (the export succeeded, nothing confidently violated).
+//!  - `1` — the program is rejected with hard errors, OR an obligation HARD-fails.
+//!  - `2` — a usage / I/O problem (file not found, an unknown `-o` extension), OR —
+//!    with `build/verify --strict` — an INDETERMINATE obligation (a DISTINCT code
+//!    from the hard-fail `1`, so CI can tell "unmeasured" from "violated").
+//!
 //! Malformed *input* never panics — it is always reported as diagnostics.
 
 use clap::{Parser, Subcommand};
@@ -91,6 +97,14 @@ enum Command {
         /// manufacturability block is a non-fatal report).
         #[arg(long)]
         fail_on_unmanufacturable: bool,
+
+        /// Treat an INDETERMINATE obligation as a failure: exit 2 (distinct from a
+        /// hard-FAIL's exit 1) when any obligation could not be confidently measured.
+        /// By default an indeterminate is a SOFT fail (reported loudly, exit 0 — the
+        /// export still succeeded). Use this in CI so an unmeasured obligation cannot
+        /// be silently green-lit.
+        #[arg(long)]
+        strict: bool,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -116,6 +130,13 @@ enum Command {
         /// manufacturability block is a non-fatal report).
         #[arg(long)]
         fail_on_unmanufacturable: bool,
+
+        /// Treat an INDETERMINATE obligation as a failure: exit 2 (distinct from a
+        /// hard-FAIL's exit 1) when any obligation could not be confidently measured.
+        /// By default an indeterminate is a SOFT fail (reported loudly, exit 0). Use
+        /// this in CI so an unmeasured obligation cannot be silently green-lit.
+        #[arg(long)]
+        strict: bool,
     },
 
     /// Statically analyze each emitted part's MANUFACTURABILITY by its process (M10).
@@ -224,18 +245,21 @@ fn main() -> ExitCode {
             target: _,
             no_check_obligations,
             fail_on_unmanufacturable,
+            strict,
         } => run_build(
             &file,
             output.as_deref(),
             deflection,
             !no_check_obligations,
             fail_on_unmanufacturable,
+            strict,
         ),
         Command::Verify {
             file,
             target: _,
             fail_on_unmanufacturable,
-        } => run_verify(&file, fail_on_unmanufacturable),
+            strict,
+        } => run_verify(&file, fail_on_unmanufacturable, strict),
         Command::Manufacture { file } => run_manufacture(&file),
         Command::Assembly { file } => run_assembly(&file),
         Command::Optimize {
@@ -399,10 +423,18 @@ fn run_build(
     deflection: f64,
     check_obligations: bool,
     fail_on_unmanufacturable: bool,
+    strict: bool,
 ) -> ExitCode {
     let Some(output) = output else {
         return run_compile(file);
     };
+
+    // Validate the `-o` extension BEFORE compiling/building so an unknown extension
+    // is a clean USAGE error (exit 2), not a confusing kernel error after a full
+    // build. (E0560 — a plain stderr usage message, no source span.)
+    if let Err(code) = validate_output_extension(output) {
+        return code;
+    }
 
     let filename = file.display().to_string();
     let result = compile_input(file);
@@ -443,13 +475,20 @@ fn run_build(
     // defect).
     emit_layout_warnings(design, &filename, &source);
 
-    let build_exit = match export(design, output, deflection) {
+    // Pin the export to the FIRST emitted deliverable's shape when one is recorded
+    // (the documented "first emit is the default deliverable"). The `assembly_root`
+    // heuristic (last un-consumed shape) can pick the WRONG artifact when there are
+    // multiple emits or a trailing shape, so we prefer the emit's recorded shape and
+    // only fall back to assembly_root when no emit shape exists (e.g. a purchased
+    // part). [E0560-adjacent: emit export control.]
+    let export_shape = result.emits.iter().find_map(|e| e.shape);
+    let build_exit = match export(design, output, deflection, export_shape) {
         Ok(message) => {
             println!("{message}");
             // Discharge obligations against the built geometry (Milestone 2). The
             // file is already written; a hard FAIL still flips the exit code.
             if check_obligations {
-                discharge_obligations(design, &filename, &source)
+                discharge_obligations(design, &filename, &source, strict)
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -499,7 +538,7 @@ fn fold_manufacturability(
 /// nonzero on a rejected program or a hard-FAILing obligation. Also prints a
 /// NON-FATAL static manufacturability block; `--fail-on-unmanufacturable` escalates
 /// a NOT MANUFACTURABLE part to a nonzero exit.
-fn run_verify(file: &Path, fail_on_unmanufacturable: bool) -> ExitCode {
+fn run_verify(file: &Path, fail_on_unmanufacturable: bool, strict: bool) -> ExitCode {
     let filename = file.display().to_string();
     let result = compile_input(file);
     let source = result.source.clone();
@@ -533,7 +572,7 @@ fn run_verify(file: &Path, fail_on_unmanufacturable: bool) -> ExitCode {
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
     emit_layout_warnings(design, &filename, &source);
-    let discharge_exit = discharge_obligations(design, &filename, &source);
+    let discharge_exit = discharge_obligations(design, &filename, &source, strict);
 
     // NON-FATAL static manufacturability report (M10), after discharge so it does not
     // interfere. By default it does not affect the exit code; the flag escalates a
@@ -1386,12 +1425,19 @@ fn export(
     design: &datum_core::ir::Design,
     output: &Path,
     deflection: f64,
+    export_shape: Option<datum_core::ir::ShapeId>,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
-    use datum_core::geom::{lower, GeometryBackend, GeometryError};
+    use datum_core::geom::{lower, lower_root, GeometryBackend, GeometryError};
     use datum_occt::OcctBackend;
 
     let mut backend = OcctBackend::new();
-    let handle = lower(design, &mut backend)?;
+    // Export the FIRST emitted deliverable's shape when one is recorded (the
+    // documented default deliverable); fall back to the assembly-root heuristic only
+    // when no emit shape exists (a pure purchased part).
+    let handle = match export_shape {
+        Some(root) => lower_root(design, root, &mut backend)?,
+        None => lower(design, &mut backend)?,
+    };
 
     let to_diag =
         |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
@@ -1419,6 +1465,8 @@ fn export(
                 file_size(output)
             ))
         }
+        // The extension is validated up-front by `validate_output_extension`, so a
+        // bogus one never reaches here; keep a defensive arm rather than a panic.
         other => {
             eprintln!(
                 "error: unsupported output extension `.{other}` (use .stl, .step, or .stp)"
@@ -1434,12 +1482,43 @@ fn export(
     _design: &datum_core::ir::Design,
     _output: &Path,
     _deflection: f64,
+    _export_shape: Option<datum_core::ir::ShapeId>,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     eprintln!(
         "error: this `datum` was built without OCCT (--no-default-features); \
          `build -o` needs the `occt` feature"
     );
     Err(vec![])
+}
+
+/// Validate the `-o` output extension is one of `stl` / `step` / `stp` BEFORE any
+/// build, so an unknown extension is a clean USAGE error (exit 2, E0560) rather than
+/// a confusing kernel error after a full build. A missing extension is rejected too
+/// (we cannot pick a format). Returns `Ok(())` for a valid extension.
+fn validate_output_extension(output: &Path) -> Result<(), ExitCode> {
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("stl") | Some("step") | Some("stp") => Ok(()),
+        Some(other) => {
+            eprintln!(
+                "error [E0560]: unsupported output extension `.{other}` for `{}` \
+                 (use .stl, .step, or .stp)",
+                output.display()
+            );
+            Err(ExitCode::from(2))
+        }
+        None => {
+            eprintln!(
+                "error [E0560]: output `{}` has no extension; the format is selected by the \
+                 extension (use .stl, .step, or .stp)",
+                output.display()
+            );
+            Err(ExitCode::from(2))
+        }
+    }
 }
 
 /// Surface any TILTED gear-chain layout warning (W0420) from the solved assembly,
@@ -1467,6 +1546,7 @@ fn discharge_obligations(
     design: &datum_core::ir::Design,
     filename: &str,
     source: &str,
+    strict: bool,
 ) -> ExitCode {
     use datum_occt::OcctBackend;
 
@@ -1506,15 +1586,34 @@ fn discharge_obligations(
         eprintln!("error: one or more obligations FAILED against the built geometry");
         ExitCode::FAILURE
     } else if report.indeterminate() > 0 {
-        // Indeterminate is a soft fail: exit 0 (export succeeded, nothing
-        // confidently violated) but make the unresolved coverage loud.
+        // Indeterminate is a soft fail. By default: exit 0 (export succeeded, nothing
+        // confidently violated) but make the unresolved coverage loud. With --strict:
+        // exit 2 — a DISTINCT code from a hard FAIL (exit 1) — so CI can tell an
+        // unmeasured obligation apart from a violated one.
         eprintln!(
             "warning: {} obligation(s) could not be confidently discharged (indeterminate)",
             report.indeterminate()
         );
-        ExitCode::SUCCESS
+        strict_indeterminate_exit(strict, report.indeterminate())
     } else {
         println!("OK: all obligations discharged against the built geometry");
+        ExitCode::SUCCESS
+    }
+}
+
+/// Choose the exit code for a run that ended with INDETERMINATE obligations and no
+/// hard fail: `0` by default (a soft fail — the export succeeded), or `2` under
+/// `--strict` (distinct from the hard-fail `1`). Prints a clear note when `--strict`
+/// escalates so the nonzero exit is never a surprise.
+fn strict_indeterminate_exit(strict: bool, count: usize) -> ExitCode {
+    if strict {
+        let plural = if count == 1 { "" } else { "s" };
+        eprintln!(
+            "error: --strict: {} indeterminate obligation{} escalated to a failure (exit 2)",
+            count, plural
+        );
+        ExitCode::from(2)
+    } else {
         ExitCode::SUCCESS
     }
 }
@@ -1551,6 +1650,7 @@ fn discharge_obligations(
     design: &datum_core::ir::Design,
     _filename: &str,
     _source: &str,
+    strict: bool,
 ) -> ExitCode {
     let n = design.obligations.len();
     let (plural, verb) = if n == 1 { ("", "is") } else { ("s", "are") };
@@ -1559,7 +1659,10 @@ fn discharge_obligations(
          cannot measure geometry, so {} obligation{} {} left INDETERMINATE (not discharged)",
         n, plural, verb
     );
-    ExitCode::SUCCESS
+    // No kernel => every obligation is INDETERMINATE. By default that is a soft fail
+    // (exit 0); with --strict it escalates to exit 2 (a design with obligations was
+    // never actually measured). A design with NO obligations is unaffected.
+    strict_indeterminate_exit(strict && n > 0, n)
 }
 
 /// A human-readable byte size for `path`, or a fallback string.

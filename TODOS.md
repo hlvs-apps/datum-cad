@@ -2,37 +2,6 @@
 
 ## Security / Correctness
 
-- **[P1] Path traversal in module import resolution**  
-  **Priority:** P1  
-  `import` accepts arbitrary paths (absolute, `../../..`-relative, symlinks) with no
-  restriction. Any accessible file can be read as a datum module. Fix: enforce that the
-  resolved canonical path is a descendant of the project root. Reject absolute imports
-  and paths that escape the root.  
-  _Noticed on: hlvs-apps/cad-dsl-compiler. Source: adversarial review._
-
-- **[P2] `bore_hole` cutter height fallback produces silent wrong geometry**  
-  **Priority:** P2  
-  `lower_bore_hole` uses `blank_height.unwrap_or(0.0)` — if the blank is not a plain
-  cylinder, the cutter is only 2mm tall regardless of actual blank height. Produces a
-  shallow pocket instead of a through-hole with no error or warning.  
-  _Fix: walk the IR recursively to find blank height, or reject non-cylinder blanks._  
-  _Source: adversarial review._
-
-- **[P2] `emit` does not control what gets exported**  
-  **Priority:** P2  
-  `emitted` records only name/process/span, not the `ShapeId`. The CLI exports the
-  whole `Design` root (last unconsumed shape). Multiple `emit`s or an extra shape after
-  `emit` can write the wrong artifact silently.  
-  _Source: adversarial review._
-
-- **[P2] Indeterminate obligation = `ExitCode::SUCCESS`**  
-  **Priority:** P2  
-  When geometry build fails, obligations resolve to `Indeterminate` and the CLI exits 0.
-  The no-OCCT path also exits 0. CI can green-light a design whose obligations were
-  never actually measured.  
-  _Fix: exit 1 (or a distinct exit code) for any `Indeterminate` obligation result._  
-  _Source: adversarial review._
-
 - **[P3] Duplicate `assembly_root` implementations in geom.rs and assembly.rs**  
   **Priority:** P3  
   Two separate `assembly_root` functions with identical logic — any divergence will place
@@ -68,4 +37,26 @@
 
 ## Completed
 
-_Nothing completed yet._
+- **[P1] Path traversal in module import resolution** — DONE (M13, E0550).  
+  The module loader now rejects an absolute `import` path or a `../../…` escape above
+  the entry module's directory (canonical descendant check against the project root),
+  with a localized E0550, before any I/O. Legitimate one-`..` sibling / subdir imports
+  still load. See `module.rs` (`project_root` / `Loader::import_within_root`).
+
+- **[P2] `bore_hole` cutter height fallback produces silent wrong geometry** — DONE
+  (M13, E0540).  
+  `lower_bore_hole` now falls back to the blank's symbolic bounding-box Z-extent
+  (`shape_aabb`) when `blank_height` is `None` (revolve / loft / union blanks), and
+  emits a localized E0540 only when even that is unavailable — never a silent ~2mm
+  pocket.
+
+- **[P2] `emit` does not control what gets exported** — DONE (M13).  
+  `EmittedDeliverable` now carries `shape: Option<ShapeId>` (M10), and `build -o`
+  exports the FIRST emit's shape via `geom::lower_root`, falling back to `assembly_root`
+  only when no emit shape is recorded. The `-o` extension is also validated up-front
+  (E0560: must be `.stl` / `.step` / `.stp`).
+
+- **[P2] Indeterminate obligation = `ExitCode::SUCCESS`** — DONE (M13).  
+  Default stays exit 0 (a soft fail — the export succeeded); the new `build`/`verify`
+  `--strict` flag escalates any INDETERMINATE obligation to exit 2, a distinct code from
+  a hard FAIL's exit 1, so CI can gate on unmeasured obligations.
