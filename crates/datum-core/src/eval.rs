@@ -75,6 +75,12 @@ pub struct EmittedDeliverable {
     /// composite assembly (built by `assembly(...)`); `None` for a plain solid /
     /// standard part. Lets the CLI report the part's composition.
     pub part: Option<PartId>,
+    /// The emitted value's underlying solid [`ShapeId`] in [`Design::shapes`], from
+    /// the emitted value's `as_shape()` (a `Solid` or a `Part` carrying a solid);
+    /// `None` for a purchased standard part (no fabrication geometry). The static
+    /// manufacturability classifier ([`crate::manufacture`]) reads this to find each
+    /// deliverable's geometry without re-evaluating.
+    pub shape: Option<ShapeId>,
     /// The source span of the `emit` statement (for diagnostics).
     pub span: Span,
 }
@@ -525,11 +531,16 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        // The underlying solid shape (if any), so the manufacturability classifier
+        // can find this deliverable's geometry. A purchased standard part has no
+        // fabrication shape => `None`.
+        let shape = v.as_shape();
         if self.in_main {
             self.emits.push(EmittedDeliverable {
                 name,
                 process,
                 part,
+                shape,
                 span,
             });
         }

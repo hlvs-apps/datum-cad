@@ -469,7 +469,11 @@ fn sample_arc(start: Point2, mid: Point2, end: Point2, samples: usize, out: &mut
 }
 
 /// The circle (centre, radius) through three points, or `None` if collinear.
-fn circle_through(a: Point2, b: Point2, c: Point2) -> Option<(Point2, f64)> {
+///
+/// `pub(crate)` so the manufacturability classifier ([`crate::manufacture`]) can
+/// reuse the SAME 3-point circle math the tessellator and `assemble` use to read an
+/// authored arc's radius (its tool-reach pre-check), rather than re-deriving it.
+pub(crate) fn circle_through(a: Point2, b: Point2, c: Point2) -> Option<(Point2, f64)> {
     let d = 2.0 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
     if d.abs() < 1e-12 {
         return None;

@@ -8,6 +8,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+**Static manufacturability by process (M10)**
+- New `datum manufacture <FILE-or-DIR>` command + a kernel-AGNOSTIC `manufacture` module
+  (depends ONLY on `ir` + `sketch` + `process` — no `geom::GeometryBackend`, no OCCT; builds
+  and tests with `--no-default-features`). It classifies each emitted deliverable and answers,
+  per its effective process, whether it is Manufacturable / Not / Indeterminate — **never
+  fabricating a PASS** (an undecidable verdict is Indeterminate, reusing the discharge engine's
+  discipline).
+- **Geometry classes** (`GeometryClass`), keyed on the *construction* (the sketch profile, the
+  revolve angle, axis-coincidence) — never the top builder name alone: **Axisymmetric** (a
+  cylinder, an `extrude(circle)`, a full `revolve`, a coaxial union/bore of those),
+  **Prismatic** (a polygon/arc `extrude`, a **spur gear** blank — teeth need hobbing/milling,
+  a gear is NOT turning-capable), **Freeform** (a `loft`, a twisted `extrude`, a **helical**
+  gear, a partial revolve — the conservative default). The classifier is an exhaustive descent
+  (no `_` wildcard over `ShapeKind`).
+- **Per-process verdict** (`Verdict`): fdm/sla print any class; turning needs Axisymmetric{full}
+  + a chuckable OD (grip length `>= 0.5·OD`); cnc_mill needs (Prismatic|Axisymmetric) +
+  mill-chuckable + a passing tool-reach pre-check; casting is Indeterminate for any
+  extrude/union (vertical walls have 0° draft, unprovable statically) and best-effort on a
+  revolve. Every NOT line names the failing constraint **and** a concrete fix, with a source
+  caret to the disqualifying builder.
+- New error codes: **E0500** (turning class mismatch), **E0501** (turning OD too short to grip),
+  **E0502** (cnc_mill freeform), **E0503** (concave fillet radius < tool radius), **E0504**
+  (cnc_mill not chuckable), **E0505** (casting draft unverifiable → Indeterminate). The
+  tool-reach and chuckability checks are conservative, clearly-labelled **approximations**
+  (sketch-profile arc fillets only — not boolean concavities; dims-based grip, not a fixture
+  sim).
+- `datum build` / `datum verify` now print the manufacturability block as a **non-fatal report
+  by default**; the opt-in `--fail-on-unmanufacturable` flag flips their exit code to nonzero
+  when any part is NOT MANUFACTURABLE (existing exit codes are unchanged without the flag).
+- `eval::EmittedDeliverable` gained a `shape: Option<ShapeId>` field (from the emitted value's
+  `as_shape()`), so the classifier can find each deliverable's geometry.
+- New examples: `examples/not_millable.datum` (a prismatic bracket with a 0.5 mm concave inner
+  fillet under a 1 mm `cnc_mill` tool → NOT MANUFACTURABLE, E0503, with a fix);
+  `examples/turned_profile.datum` reports MANUFACTURABLE for turning.
+
 **2D sketches → extrude / revolve / loft (M9)**
 - A `.datum` solid can now be swept from a **2D profile**. Two first-class profile types:
   `Sketch` (a closed 2D loop) and `Section` (a `Sketch` placed at a z-height), plus an

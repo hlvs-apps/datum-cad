@@ -6,7 +6,7 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M9 pipeline**:
+This repository contains the **complete M0→M10 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
@@ -21,6 +21,7 @@ This repository contains the **complete M0→M9 pipeline**:
 | **M7** | Composite **`Part`** via `assembly(...)` — sub-parts joined by connectors, positions derived (no `union` for parts) |
 | **M8** | **Real involute gears** — `spur_gear` / `helical_gear` extrude the involute tooth profile (teeth, not disks) |
 | **M9** | **2D sketches → extrude / revolve / loft** — `sketch(start, line, arc, spline)` / `circle` profiles swept into solids |
+| **M10** | **Static manufacturability by process** — `datum manufacture` classifies each part (Axisymmetric / Prismatic / Freeform) and reports Manufacturable / Not / **Indeterminate** per turning / cnc_mill / casting / fdm / sla — kernel-free, never a fabricated PASS |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
@@ -41,6 +42,10 @@ cargo run -p datum-cli -- build examples/helical_gear.datum -o /tmp/helical.stl
 # Compile a 2D sketch extruded into a 3D bracket (use `check`; `build -o` for
 # sketch solids lands with the OCCT exact-edge shim in M9b):
 cargo run -p datum-cli -- check examples/sketch_extrude_bracket.datum
+
+# Statically check manufacturability by process (kernel-free; no OCCT needed):
+cargo run -p datum-cli -- manufacture examples/turned_profile.datum   # MANUFACTURABLE (turning)
+cargo run -p datum-cli -- manufacture examples/not_millable.datum     # NOT MANUFACTURABLE (E0503 + fix)
 
 # Generate assembly instructions for a bolted assembly:
 cargo run -p datum-cli -- assembly examples/bolted_assembly
@@ -67,7 +72,8 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | -------------------------------- | ------------------------------------------------------------------------------------- |
 | `datum check <PATH>`             | Parse, type-check, and discharge obligations. Exit `0` accepted, `1` rejected.        |
 | `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl`/`.step`); with no `-o` it behaves like `check`. |
-| `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs. |
+| `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs. Also prints a non-fatal manufacturability block (`--fail-on-unmanufacturable` to gate). |
+| `datum manufacture <PATH>`       | Static manufacturability by process (kernel-free): classify each part + report Manufacturable / Not (with a fix) / Indeterminate. Nonzero iff any part is NOT MANUFACTURABLE. |
 | `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Nonzero on a loose/colliding/obstructed part. |
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |

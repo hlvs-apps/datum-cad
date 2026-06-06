@@ -153,6 +153,62 @@ Examples: `examples/sketch_extrude_bracket.datum` (a rounded bracket footprint e
 `examples/turned_profile.datum` (an off-axis L-profile revolved into a turned bushing),
 `examples/lofted_transition.datum` (two circles lofted into a round-to-round reducer).
 
+## Manufacturability (`datum manufacture`)
+
+`datum manufacture <FILE-or-DIR>` answers a single **static** question for each emitted
+deliverable: *can this part be made by its effective process?* It is **kernel-free** — it reads
+the parametric IR, the 2D sketch profiles, and the built-in process parameters only (no OCCT) —
+and it **never fabricates a PASS**: an undecidable verdict is reported `INDETERMINATE`, not
+silently passed (the same discipline the obligation discharge engine uses).
+
+**Geometry classes** (keyed on the *construction* — the sketch profile, the revolve angle, and
+axis-coincidence — never the top builder name alone):
+- **Axisymmetric** — a solid of revolution about `+Z`: a `cylinder`, an `extrude(circle(...))`,
+  a **full** `revolve(profile, 360deg)`, a coaxial `union` of those, a coaxial `bore_hole` of
+  one. A **partial** revolve (a sector) is NOT a solid of revolution → classified Freeform.
+- **Prismatic** — a constant cross-section prism with a planar `XY` base: an `extrude` of a
+  polygon/arc profile (no twist), or a (spur) gear blank.
+- **Freeform** — anything not *provably* axisymmetric or prismatic (a `loft`, a twisted
+  `extrude`, a **helical** gear, a partial revolve). The conservative default.
+
+A `spur_gear` blank is **Prismatic** (teeth need hobbing/milling — a gear is *not* a turned
+feature); a `helical_gear` is **Freeform** (twisted teeth).
+
+**Per-process verdict** (using each part's effective process):
+- **fdm / sla** (additive) — **Manufacturable for any class** (additive prints anything).
+- **turning** — Manufacturable **iff** Axisymmetric{full} **and** turning-chuckable (a
+  cylindrical OD with grip length `>= 0.5·OD`). Else NOT MANUFACTURABLE: **E0500** (class
+  mismatch — not a solid of revolution) or **E0501** (OD too short to grip).
+- **cnc_mill** — Manufacturable **iff** (Prismatic or Axisymmetric) **and** mill-chuckable
+  **and** the tool-reach pre-check does not fail. A freeform part is **E0502**; an authored
+  concave fillet tighter than the tool radius is **E0503**; a true-3D-reach / enclosed-void
+  question is `INDETERMINATE` (requires a kernel).
+- **casting** — `INDETERMINATE` for any `extrude`/`union` (vertical extrude walls have **0°
+  draft**, unprovable statically — **E0505**); a full `revolve` gets a best-effort re-entrant
+  undercut check (via `min_u` monotonicity) but its draft is still unverifiable statically. We
+  **never** fabricate a casting PASS.
+
+**Honest approximations, called out in the report:**
+- *Tool-reach* is a **conservative, sketch-level** pre-check: it walks a prism profile's
+  authored `arc` segments and flags the smallest **concave** fillet radius `< tool_radius`. It
+  catches **authored-arc fillets only** — it cannot see concavities formed by the boolean
+  interaction of features (those are `INDETERMINATE`). It is a separate, clearly-labelled check
+  from `datum assembly`'s 3D fastener-accessibility scan; it does not contradict it.
+- *Chuckability* is a **dims approximation**, not a fixture simulation: a Prismatic extrude has
+  a planar `XY` base *by construction* (we say so); a round part milled is a *warning* ("clamp
+  on the OD in a collet / machine a flat first"), not a fail.
+
+Every NOT line names the failing constraint **and** a concrete fix (e.g. "increase the fillet
+radius to `>= 1mm`, or use fdm/sla"), with a source caret to the disqualifying builder. `datum
+manufacture` exits nonzero **iff** any part is NOT MANUFACTURABLE; an `INDETERMINATE` is a soft
+fail (reported loudly, exit 0). `datum build` / `datum verify` print the same block as a
+**non-fatal report by default**; the opt-in `--fail-on-unmanufacturable` flag flips their exit
+code to nonzero when any part is NOT MANUFACTURABLE.
+
+Examples: `examples/turned_profile.datum` (a full revolve → MANUFACTURABLE for turning),
+`examples/not_millable.datum` (a 0.5 mm concave fillet under a 1 mm `cnc_mill` tool → NOT
+MANUFACTURABLE, E0503, with a fix).
+
 ## Removed from v1
 
 - Top-level `param NAME: T = v;` declarations → **function arguments with defaults**.
@@ -198,5 +254,8 @@ fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> Solid 
 ## CLI under v2
 
 `datum build <FILE-or-DIR> -o out.stl`, `datum check`, `datum verify`, `datum assembly`,
-`datum optimize` all take a `.datum` file or a module directory; the deliverable is whatever
-`main` emits (a single emit is the default deliverable; multiple emits are named by index/fn).
+`datum manufacture`, `datum optimize` all take a `.datum` file or a module directory; the
+deliverable is whatever `main` emits (a single emit is the default deliverable; multiple emits
+are named by index/fn). `datum manufacture` is kernel-free (it needs no OCCT); `datum build`/
+`datum verify` accept `--fail-on-unmanufacturable` to gate on the static manufacturability
+report.

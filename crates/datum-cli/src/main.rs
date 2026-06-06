@@ -25,7 +25,9 @@
 
 use clap::{Parser, Subcommand};
 use datum_core::diag::render_all;
+use datum_core::manufacture::{analyze, EmittedPart, PartReport, Verdict};
 use datum_core::pipeline::{compile_path, CompileResult};
+use datum_core::Diagnostic;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -81,6 +83,12 @@ enum Command {
         /// discharges obligations against the built geometry.
         #[arg(long)]
         no_check_obligations: bool,
+
+        /// Flip the exit code to nonzero when any emitted part is NOT MANUFACTURABLE
+        /// by its effective process (the static M10 classifier). Off by default (the
+        /// manufacturability block is a non-fatal report).
+        #[arg(long)]
+        fail_on_unmanufacturable: bool,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -89,6 +97,10 @@ enum Command {
     /// it, and discharges each deferred obligation: reports PASS / FAIL /
     /// INDETERMINATE with measured-vs-required and a source caret. Exits nonzero if
     /// any obligation hard-FAILs.
+    ///
+    /// Also prints a NON-FATAL static manufacturability block (per-part: class +
+    /// verdict). `--fail-on-unmanufacturable` flips the exit code to nonzero when any
+    /// part is NOT MANUFACTURABLE.
     Verify {
         /// The .datum source file to verify.
         file: PathBuf,
@@ -96,6 +108,28 @@ enum Command {
         /// Process target to verify against (e.g. `fdm`).
         #[arg(long)]
         target: Option<String>,
+
+        /// Flip the exit code to nonzero when any emitted part is NOT MANUFACTURABLE
+        /// by its effective process (the static M10 classifier). Off by default (the
+        /// manufacturability block is a non-fatal report).
+        #[arg(long)]
+        fail_on_unmanufacturable: bool,
+    },
+
+    /// Statically analyze each emitted part's MANUFACTURABILITY by its process (M10).
+    ///
+    /// Kernel-FREE: compiles the source, classifies each emitted deliverable
+    /// (Axisymmetric / Prismatic / Freeform) by its construction, and reports — per
+    /// its effective process (fdm/sla/cnc_mill/turning/casting) — whether it is
+    /// MANUFACTURABLE / NOT MANUFACTURABLE / INDETERMINATE, with a localized reason +
+    /// a concrete fix for every NOT line. Exits nonzero IFF any part is NOT
+    /// MANUFACTURABLE; an INDETERMINATE is a SOFT fail (reported loudly, exit 0),
+    /// mirroring `verify`. The tool-reach and chuckability checks are conservative,
+    /// clearly-labelled APPROXIMATIONS; an undecidable verdict is never a fabricated
+    /// PASS.
+    Manufacture {
+        /// The .datum source file to analyze.
+        file: PathBuf,
     },
 
     /// Solve the assembly and report its instructions, loose/collision verdicts,
@@ -187,8 +221,20 @@ fn main() -> ExitCode {
             deflection,
             target: _,
             no_check_obligations,
-        } => run_build(&file, output.as_deref(), deflection, !no_check_obligations),
-        Command::Verify { file, target: _ } => run_verify(&file),
+            fail_on_unmanufacturable,
+        } => run_build(
+            &file,
+            output.as_deref(),
+            deflection,
+            !no_check_obligations,
+            fail_on_unmanufacturable,
+        ),
+        Command::Verify {
+            file,
+            target: _,
+            fail_on_unmanufacturable,
+        } => run_verify(&file, fail_on_unmanufacturable),
+        Command::Manufacture { file } => run_manufacture(&file),
         Command::Assembly { file } => run_assembly(&file),
         Command::Optimize {
             file,
@@ -350,6 +396,7 @@ fn run_build(
     output: Option<&Path>,
     deflection: f64,
     check_obligations: bool,
+    fail_on_unmanufacturable: bool,
 ) -> ExitCode {
     let Some(output) = output else {
         return run_compile(file);
@@ -394,7 +441,7 @@ fn run_build(
     // defect).
     emit_layout_warnings(design, &filename, &source);
 
-    match export(design, output, deflection) {
+    let build_exit = match export(design, output, deflection) {
         Ok(message) => {
             println!("{message}");
             // Discharge obligations against the built geometry (Milestone 2). The
@@ -418,12 +465,39 @@ fn run_build(
             eprintln!("error: geometry build failed");
             ExitCode::FAILURE
         }
+    };
+
+    // NON-FATAL static manufacturability report (M10): a short block, printed after
+    // the build/discharge so it never interferes with the export. By default it does
+    // not affect the exit code; `--fail-on-unmanufacturable` flips it to nonzero when
+    // any part is NOT MANUFACTURABLE. (A geometry-build/discharge failure already
+    // dominates; we only ESCALATE a successful build, never demote a failed one.)
+    let any_unmanufacturable = report_manufacturability(&result, design, &filename, &source);
+    fold_manufacturability(build_exit, any_unmanufacturable, fail_on_unmanufacturable)
+}
+
+/// Fold the static-manufacturability outcome into a base exit code: return FAILURE
+/// when `--fail-on-unmanufacturable` is set AND some part is NOT MANUFACTURABLE,
+/// otherwise pass `base` through unchanged. (This both ESCALATES a clean build to
+/// failure and leaves an already-failed build failed; without the flag the
+/// manufacturability block is a pure non-fatal report.)
+fn fold_manufacturability(
+    base: ExitCode,
+    any_unmanufacturable: bool,
+    fail_on_unmanufacturable: bool,
+) -> ExitCode {
+    if fail_on_unmanufacturable && any_unmanufacturable {
+        ExitCode::FAILURE
+    } else {
+        base
     }
 }
 
 /// Compile, build geometry, and discharge obligations only (no export). Exits
-/// nonzero on a rejected program or a hard-FAILing obligation.
-fn run_verify(file: &Path) -> ExitCode {
+/// nonzero on a rejected program or a hard-FAILing obligation. Also prints a
+/// NON-FATAL static manufacturability block; `--fail-on-unmanufacturable` escalates
+/// a NOT MANUFACTURABLE part to a nonzero exit.
+fn run_verify(file: &Path, fail_on_unmanufacturable: bool) -> ExitCode {
     let filename = file.display().to_string();
     let result = compile_input(file);
     let source = result.source.clone();
@@ -457,7 +531,206 @@ fn run_verify(file: &Path) -> ExitCode {
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
     emit_layout_warnings(design, &filename, &source);
-    discharge_obligations(design, &filename, &source)
+    let discharge_exit = discharge_obligations(design, &filename, &source);
+
+    // NON-FATAL static manufacturability report (M10), after discharge so it does not
+    // interfere. By default it does not affect the exit code; the flag escalates a
+    // NOT MANUFACTURABLE part to nonzero.
+    let any_unmanufacturable = report_manufacturability(&result, design, &filename, &source);
+    fold_manufacturability(discharge_exit, any_unmanufacturable, fail_on_unmanufacturable)
+}
+
+/// Build the [`EmittedPart`] driver inputs from a [`CompileResult`]'s emitted
+/// deliverables — a dependency-free mirror of [`datum_core::eval::EmittedDeliverable`]
+/// the static manufacturability classifier consumes. In deliverable (source) order,
+/// so the report is deterministic.
+fn emitted_parts(result: &CompileResult) -> Vec<EmittedPart> {
+    result
+        .emits
+        .iter()
+        .map(|e| EmittedPart {
+            name: e.name.clone(),
+            shape: e.shape,
+            process: e.process.clone(),
+            span: e.span,
+        })
+        .collect()
+}
+
+/// Print the verbose per-part manufacturability report (the standalone `manufacture`
+/// format) and return the report list. Every NOT line names the failing constraint +
+/// a concrete fix; reasons carry a source caret to the disqualifying builder, rendered
+/// with ariadne against the compiled source. Deterministic (deliverable index order).
+fn print_manufacture_report(
+    reports: &[PartReport],
+    filename: &str,
+    source: &str,
+) -> (usize, usize, usize) {
+    let mut manufacturable = 0usize;
+    let mut not = 0usize;
+    let mut indeterminate = 0usize;
+    let mut diags: Vec<Diagnostic> = Vec::new();
+
+    for r in reports {
+        match r.verdict {
+            Verdict::Manufacturable => manufacturable += 1,
+            Verdict::NotManufacturable => not += 1,
+            Verdict::Indeterminate => indeterminate += 1,
+        }
+        println!("PROCESS {} | {}", r.process, r.name);
+        println!("  class: {}", r.class.describe());
+        // The headline reason is the first; print the verdict line against it, then
+        // any remaining reasons/notes indented beneath.
+        if let Some(head) = r.reasons.first() {
+            println!("  {}: {}", r.verdict.tag(), head.text);
+            if let Some(fix) = &head.fix {
+                println!("    fix: {fix}");
+            }
+        } else {
+            println!("  {}", r.verdict.tag());
+        }
+        for extra in r.reasons.iter().skip(1) {
+            println!("    note: {}", extra.text);
+            if let Some(fix) = &extra.fix {
+                println!("    fix: {fix}");
+            }
+        }
+        // Collect localized diagnostics for the carets (rendered after the block):
+        // a NOT line is an error, an INDETERMINATE a warning, a clean pass a note.
+        diags.push(manufacture_diagnostic(r));
+    }
+
+    // Render carets to stderr (mirrors the discharge/obligation idiom), in source
+    // order, so the disqualifying builder is pointed at exactly.
+    if !diags.is_empty() {
+        eprint!("{}", render_all(&diags, filename, source));
+    }
+    (manufacturable, not, indeterminate)
+}
+
+/// Map a part report to a localized diagnostic so its disqualifying builder gets an
+/// ariadne caret: NOT MANUFACTURABLE -> error, INDETERMINATE -> warning, MANUFACTURABLE
+/// -> note. The message is the headline reason; the span is the builder span (with the
+/// deliverable/emit span as the fallback the report already resolved).
+fn manufacture_diagnostic(r: &PartReport) -> Diagnostic {
+    let head = r
+        .reasons
+        .first()
+        .map(|x| x.text.clone())
+        .unwrap_or_else(|| r.verdict.tag().to_string());
+    let span = r.reasons.first().map(|x| x.span).unwrap_or(r.span);
+    match r.verdict {
+        Verdict::NotManufacturable => Diagnostic::error(head, span).with_code("E0500"),
+        Verdict::Indeterminate => Diagnostic::warning(head, span).with_code("D0500"),
+        Verdict::Manufacturable => Diagnostic::note(head, span).with_code("M0500"),
+    }
+}
+
+/// Print a SHORT, non-fatal manufacturability block for `build`/`verify` (a one-line
+/// verdict per part + a tally), and return whether ANY part is NOT MANUFACTURABLE so
+/// the caller can honor `--fail-on-unmanufacturable`. Reuses the same classifier as
+/// the standalone `manufacture` command. Never affects the exit code on its own.
+fn report_manufacturability(
+    result: &CompileResult,
+    design: &datum_core::ir::Design,
+    filename: &str,
+    source: &str,
+) -> bool {
+    let emits = emitted_parts(result);
+    if emits.is_empty() {
+        return false;
+    }
+    let reports = analyze(design, &emits);
+
+    let mut manufacturable = 0usize;
+    let mut not = 0usize;
+    let mut indeterminate = 0usize;
+    let mut diags: Vec<Diagnostic> = Vec::new();
+    println!("manufacturability (static, by process):");
+    for r in &reports {
+        match r.verdict {
+            Verdict::Manufacturable => manufacturable += 1,
+            Verdict::NotManufacturable => not += 1,
+            Verdict::Indeterminate => indeterminate += 1,
+        }
+        let head = r.reasons.first().map(|x| x.text.as_str()).unwrap_or("");
+        println!(
+            "  {} | {} [{}] — {}",
+            r.verdict.tag(),
+            r.name,
+            r.process,
+            head
+        );
+        diags.push(manufacture_diagnostic(r));
+    }
+    println!(
+        "manufacture: {} part(s) manufacturable, {} not, {} indeterminate",
+        manufacturable, not, indeterminate
+    );
+    if !diags.is_empty() {
+        eprint!("{}", render_all(&diags, filename, source));
+    }
+    not > 0
+}
+
+/// Statically analyze each emitted part's MANUFACTURABILITY by its effective process
+/// (Milestone 10). Kernel-FREE: compiles, classifies, and prints a per-part report.
+/// Exits nonzero IFF any part is NOT MANUFACTURABLE; an INDETERMINATE is a soft fail
+/// (reported loudly, exit 0), mirroring `verify`/discharge. Never fabricates a PASS.
+fn run_manufacture(file: &Path) -> ExitCode {
+    let filename = file.display().to_string();
+    let result = compile_input(file);
+    let source = result.source.clone();
+
+    if !result.accepted() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        return ExitCode::FAILURE;
+    }
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+    }
+
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to analyze");
+        return ExitCode::from(2);
+    };
+
+    let emits = emitted_parts(&result);
+    if emits.is_empty() {
+        println!("manufacture: no emitted parts to analyze");
+        return ExitCode::SUCCESS;
+    }
+    let reports = analyze(design, &emits);
+    let (manufacturable, not, indeterminate) =
+        print_manufacture_report(&reports, &filename, &source);
+    println!(
+        "manufacture: {} part(s) manufacturable, {} not, {} indeterminate",
+        manufacturable, not, indeterminate
+    );
+
+    if not > 0 {
+        eprintln!(
+            "error: {} part(s) are NOT MANUFACTURABLE by their effective process",
+            not
+        );
+        ExitCode::FAILURE
+    } else {
+        if indeterminate > 0 {
+            eprintln!(
+                "warning: {} part(s) could not be confidently classified manufacturable \
+                 (indeterminate — never a fabricated pass)",
+                indeterminate
+            );
+        }
+        ExitCode::SUCCESS
+    }
 }
 
 /// Compile, derive the connector-based assembly, and report it (Milestone 4):

@@ -1,0 +1,41 @@
+// not_millable.datum — a TEACHING example for `datum manufacture` (M10).
+//
+// An L-shaped mounting bracket whose INNER (re-entrant) corner carries a tight
+// CONCAVE fillet of radius 0.5 mm. The effective process is `cnc_mill`, whose end
+// mill has a tool radius of 1.0 mm — so it CANNOT reach into a 0.5 mm internal
+// corner. The static manufacturability classifier catches this from the sketch
+// profile alone (no kernel) and reports:
+//
+//   PROCESS cnc_mill | bracket
+//     class: Prismatic
+//     NOT MANUFACTURABLE: cnc_mill — concave radius 0.5mm at a fillet < tool radius 1mm (E0503)
+//       fix: increase the fillet radius to >= 1mm, or use fdm/sla
+//
+//   datum manufacture examples/not_millable.datum   # exits NONZERO
+//
+// This is a CONSERVATIVE, sketch-level pre-check: it catches AUTHORED-ARC fillets
+// only (not concavities formed by boolean feature interaction — those are reported
+// Indeterminate). The fix is to open the internal fillet to >= the tool radius, or
+// to print the part on fdm/sla (which can build any geometry).
+
+fn main() {
+    process cnc_mill;       // a 3-axis mill: tool radius 1.0 mm
+    emit bracket();
+}
+
+fn bracket() -> Solid {
+    // An L-footprint (CCW). The inner corner at (8, 8) is rounded by a SMALL concave
+    // arc — radius 0.5 mm — which a 1.0 mm-radius end mill cannot machine.
+    let profile = sketch(
+        start(0.0mm, 0.0mm),       // outer bottom-left
+        line(20.0mm, 0.0mm),       // bottom edge
+        line(20.0mm, 8.0mm),       // up the short right leg
+        line(8.5mm, 8.0mm),        // in toward the inner corner (fillet tangent)
+        arc(8.14645mm, 8.14645mm, 8.0mm, 8.5mm),  // the tight 0.5 mm CONCAVE inner fillet
+        line(8.0mm, 20.0mm),       // up the inner wall of the tall leg
+        line(0.0mm, 20.0mm),       // across the top
+        // auto-closes down the left side back to start(0, 0)
+    );
+
+    return extrude(profile, 8.0mm);
+}

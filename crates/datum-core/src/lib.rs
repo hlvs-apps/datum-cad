@@ -120,6 +120,17 @@ pub mod accessibility;
 // (the stub yields Indeterminate — never a silent "assemblable").
 pub mod insertion;
 
+// Milestone 10: STATIC manufacturability analysis by process. A kernel-AGNOSTIC
+// classifier: it reads the parametric IR (`ir`), the 2D sketch profiles (`sketch`),
+// and the built-in process parameters (`process`) ONLY — it does NOT reference the
+// `geom::GeometryBackend` trait or any OCCT type, so it builds and tests with no
+// kernel. It classifies each emitted deliverable (Axisymmetric / Prismatic /
+// Freeform) and answers, per its effective process, whether it is Manufacturable /
+// NotManufacturable / Indeterminate — NEVER fabricating a PASS (an undecidable
+// verdict is Indeterminate, reusing the discharge engine's discipline). The
+// tool-reach + chuckability checks are conservative, clearly-labelled APPROXIMATIONS.
+pub mod manufacture;
+
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure
 // data, no kernel). `optimize` is the constraint-driven optimizer engine: it uses
 // the param-OVERRIDE compile (`pipeline::compile_with_overrides`) + the obligation

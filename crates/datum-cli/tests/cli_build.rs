@@ -469,3 +469,63 @@ fn check_per_part_process_reports_two_deliverables_with_distinct_processes() {
         "printed_cover must report process fdm, got:\n{stdout}"
     );
 }
+
+// ---- Milestone 10: static manufacturability through the CLI -------------
+
+#[test]
+fn manufacture_turned_profile_reports_manufacturable_turning_exit_zero() {
+    // The turned flanged bushing is a full solid of revolution => turnable. `datum
+    // manufacture` must report it MANUFACTURABLE for turning and exit 0.
+    let (ok, stdout) = run(&["manufacture", &example("turned_profile.datum")]);
+    assert!(ok, "a turnable axisymmetric part must exit 0, got:\n{stdout}");
+    assert!(
+        stdout.contains("MANUFACTURABLE") && stdout.contains("turning"),
+        "must report MANUFACTURABLE turning, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Axisymmetric"),
+        "must classify it Axisymmetric, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn manufacture_not_millable_reports_e0503_with_fix_and_exits_nonzero() {
+    // The L-bracket's 0.5mm concave inner fillet < the 1mm cnc_mill tool radius.
+    // `datum manufacture` must report NOT MANUFACTURABLE (E0503) with a concrete fix
+    // and exit nonzero.
+    let (ok, stdout) = run(&["manufacture", &example("not_millable.datum")]);
+    assert!(!ok, "a sub-tool-radius fillet must exit nonzero, got:\n{stdout}");
+    assert!(
+        stdout.contains("NOT MANUFACTURABLE") && stdout.contains("E0503"),
+        "must report NOT MANUFACTURABLE E0503, got:\n{stdout}"
+    );
+    assert!(stdout.contains("fix:"), "a NOT line must carry a fix, got:\n{stdout}");
+}
+
+#[test]
+fn verify_manufacturability_is_non_fatal_by_default() {
+    // The not_millable part is NOT MANUFACTURABLE, but `verify` reports it as a
+    // NON-FATAL block by default: the exit code is unaffected (no obligations to
+    // hard-fail, so exit 0). The block must still be printed loudly.
+    let (ok, stdout) = run(&["verify", &example("not_millable.datum")]);
+    assert!(
+        ok,
+        "manufacturability is non-fatal by default; verify must exit 0, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("NOT MANUFACTURABLE"),
+        "the non-fatal manufacturability block must still be printed, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn verify_fail_on_unmanufacturable_flips_the_exit_code() {
+    // With --fail-on-unmanufacturable, a NOT MANUFACTURABLE part flips verify to a
+    // nonzero exit.
+    let (ok, stdout) =
+        run(&["verify", &example("not_millable.datum"), "--fail-on-unmanufacturable"]);
+    assert!(
+        !ok,
+        "--fail-on-unmanufacturable must flip the exit code, got:\n{stdout}"
+    );
+}

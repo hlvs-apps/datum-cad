@@ -419,3 +419,82 @@ rounded bracket footprint, `sketch(start, line, arc, line)` → extrude), `turne
 (an off-axis L-profile revolved 360° into a turned flanged bushing, `process turning` to
 foreshadow M10), `lofted_transition.datum` (two circles lofted into a round-to-round reducer).
 `build -o` for sketch solids waits on the M9b OCCT shim; the examples document `check`.
+
+---
+
+## M10 — static manufacturability analysis by process ✅
+
+**Status:** DONE, green (no-OCCT). Not committed (parent verifies + commits).
+
+A NEW kernel-AGNOSTIC `crates/datum-core/src/manufacture.rs`: it depends ONLY on `ir` + `sketch`
++ `process` + `span` — it does NOT reference `geom::GeometryBackend` or any OCCT type, so the
+whole classifier builds and tests with `--no-default-features`. **It never fabricates a PASS:**
+an undecidable verdict is `Indeterminate` (reusing the discharge engine's discipline), the
+locked cross-cutting guard #6.
+
+**Classifier (`classify`)** — a pure deterministic descent (the `pitch_diameter` worklist+visited
+pattern, visited-guarded against a future cyclic IR), with an EXHAUSTIVE `match ShapeKind` (no
+`_` wildcard — a new builder variant is a compile error here, the completeness discipline). Keyed
+on the SKETCH PROFILE + revolve angle + axis-coincidence, NEVER the top builder alone:
+- cylinder → Axisymmetric{full}; `extrude(circle)` → Axisymmetric{full} (the cylinder XY path);
+  full `revolve` (≈ 2π within 1e-9) → Axisymmetric{full}; **partial** revolve → Freeform.
+- `extrude` with twist != 0 → Freeform; polygon/arc profile → Prismatic.
+- **`spur_gear` → Prismatic** (teeth need hobbing/milling — a gear is NOT turning-capable, the
+  adversarial-flagged false-pass); **helical gear → Freeform** (twisted teeth).
+- `loft` → Freeform; `bore_hole` descends inputs[0] (a coaxial bore preserves the blank's class,
+  so a bored cylinder stays Axisymmetric); `union` → Axisymmetric iff EVERY input is Axisymmetric,
+  else Prismatic iff every input is Prismatic-or-Axisymmetric, else Freeform (Axis inputs ignored).
+- DEFAULT: anything not PROVABLY axisymmetric or prismatic is Freeform (conservative).
+
+**Per-process verdict (`report`/`analyze`)** using each deliverable's effective process:
+- fdm/sla → Manufacturable for ANY class (additive prints anything), with a soft note.
+- turning → Manufacturable IFF Axisymmetric{full} AND turning-chuckable (a cylindrical OD with
+  grip length `>= 0.5·OD`, read from cylinder dims / extrude-circle bounds / revolve bbox).
+  Else E0500 (class mismatch) or E0501 (OD too short). Each NOT line carries a fix.
+- cnc_mill → Manufacturable IFF (Prismatic|Axisymmetric) AND mill-chuckable AND tool-reach does
+  not FAIL. Freeform → E0502; a sub-tool-radius authored concave fillet → E0503; a true-3D-reach
+  / enclosed-void / spline-curvature question → Indeterminate (honest, never a fabricated PASS).
+- casting → Indeterminate for any Extrude/Union (vertical extrude walls have 0° draft, unprovable
+  statically — E0505); a full revolve gets a best-effort re-entrant-undercut check via `min_u`
+  monotonicity, but its draft is still unverifiable statically. NEVER a casting PASS.
+
+**APPROXIMATIONS called out (in the module doc AND the report text):**
+- *Tool-reach* (M10.d) is a CONSERVATIVE SKETCH-LEVEL pre-check: it walks a Prismatic Extrude
+  profile's authored `PathSeg::Arc`s, reads each radius via `sketch::circle_through` (made
+  `pub(crate)`), and finds the smallest CONCAVE arc (a CW sweep on the CCW-canonical loop, the
+  same sign convention as the tessellator's `arc_sweep`). It catches AUTHORED-ARC fillets only —
+  NOT boolean-interaction concavities (those → Indeterminate). It is a SEPARATE, clearly-labelled
+  check from `accessibility.rs` (which measures real 3D tool clearance in the solved assembly);
+  it does not contradict it. A spline profile → Indeterminate for reach.
+- *Chuckability* (M10.e) is a dims approximation, not a fixture sim: a Prismatic extrude has a
+  planar XY base BY CONSTRUCTION (said so); a round part milled is a WARNING ("clamp on the OD in
+  a collet / machine a flat"), not a fail.
+
+**Error codes E0500–E0505:** E0500 turning class mismatch, E0501 turning OD too short, E0502
+cnc_mill freeform, E0503 concave radius < tool radius, E0504 cnc_mill not chuckable, E0505 casting
+unverifiable (→ Indeterminate). The CLI carets carry D0500 (Indeterminate note) / M0500 (pass note).
+
+**CLI:** new `datum manufacture <FILE-or-DIR>` (kernel-free) — classify each emit, print the
+per-part report, exit nonzero IFF any verdict is NotManufacturable (Indeterminate is a SOFT fail
+→ reported loudly, exit 0). Integrated into `build` AND `verify` as a NON-FATAL report by default
++ an opt-in `--fail-on-unmanufacturable` flag that flips the exit code. Existing `cli_build.rs`
+exit codes are unchanged without the flag.
+
+**IR touch:** `eval::EmittedDeliverable` gained `shape: Option<ShapeId>` (set from the emitted
+value's `as_shape()` in `eval_emit_stmt`), so the classifier finds each deliverable's geometry.
+
+**Determinism:** no `HashMap` (Vec only); reports emitted in deliverable INDEX order; a
+determinism test pins the ordering. Float comparisons are tolerance-banded (1e-9) /
+`total_cmp`, never bare `partial_cmp().unwrap()`.
+
+**Tests:** 22 classifier/verdict unit tests in `manufacture.rs` (one part per class incl.
+spur→Prismatic / helical→Freeform / partial-revolve→Freeform / bored-cylinder→Axisymmetric /
+union-of-coaxial→Axisymmetric / union(cylinder,prism)→Prismatic; fdm accepts every class; turning
+rejects prismatic E0500 + a short OD E0501 + accepts a chuckable cylinder; cnc_mill rejects
+freeform E0502 + flags a sub-tool-radius fillet E0503; casting on extrude/revolve is Indeterminate
+E0505; a spline reach is Indeterminate; a purchased no-shape part is Indeterminate, never a pass)
+plus 4 CLI tests. `cargo test -p datum-core --no-default-features`: 374 pass.
+
+**2 examples (no-OCCT):** `examples/not_millable.datum` (an L-bracket with a 0.5 mm concave inner
+fillet < the 1 mm cnc_mill tool → NOT MANUFACTURABLE E0503 with a fix, exit nonzero — a teaching
+example); `examples/turned_profile.datum` reports MANUFACTURABLE for turning (exit 0).
