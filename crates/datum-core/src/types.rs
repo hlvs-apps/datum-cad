@@ -40,6 +40,11 @@ pub enum Type {
     /// standard part is bought (it carries mounting interfaces + an envelope, not
     /// a fabrication model), so it is NOT interchangeable with a made solid.
     StandardPart,
+    /// A homogeneous list `[T]`. An eval-time-only collection; never reaches IR.
+    List(Box<Type>),
+    /// A heterogeneous, fixed-arity tuple `(T1, T2, ...)`. Eval-time only;
+    /// never reaches IR. Used by multi-value returns and destructuring.
+    Tuple(Vec<Type>),
     /// The unit/void type: a statement or a fn with no return value.
     Unit,
     /// A type-error placeholder, used to suppress cascading errors after a
@@ -118,6 +123,22 @@ impl Type {
             // `StandardPart` (a purchased norm part) is also a `Part`.
             (Type::Solid, Type::Part) => true,
             (Type::StandardPart, Type::Part) => true,
+            // Covariant in the element under the SAME assignability rule, so
+            // `[Solid]` -> `[Part]` and `[Count]` -> `[Dimensionless]` compose
+            // element-wise. SOUND because v2 lists are IMMUTABLE and
+            // `assignable_to` is only ever used in covariant (READ) position:
+            // there is no list-element write site in the language. The grammar
+            // has NO indexed-assignment form (`eval_assign_stmt` accepts only
+            // `Expr::Field`), so a value read out of a `[Part]` is only ever
+            // consumed, never stored back through a narrower `[Solid]` alias.
+            // (Were a `xs[i] = v` mutation ever added, this covariance would
+            // become unsound and must be revisited.)
+            (Type::List(a), Type::List(b)) => a.assignable_to(b),
+            // Pointwise: same arity, and each element assignable element-wise
+            // (so `(Solid, Solid)` -> `(Part, Part)`). Read-only like lists.
+            (Type::Tuple(a), Type::Tuple(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.assignable_to(y))
+            }
             _ => false,
         }
     }
@@ -135,6 +156,14 @@ impl Type {
             Type::Struct(name) => name.clone(),
             Type::Target => "Target".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
+            Type::List(t) => format!("[{}]", t.display()),
+            Type::Tuple(ts) => format!(
+                "({})",
+                ts.iter()
+                    .map(|t| t.display())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Type::Unit => "()".to_string(),
             Type::Error => "<error>".to_string(),
         }
@@ -174,5 +203,65 @@ mod tests {
     fn error_type_suppresses_cascades() {
         assert!(Type::Error.assignable_to(&Type::length()));
         assert!(Type::Solid.assignable_to(&Type::Error));
+    }
+
+    fn list(t: Type) -> Type {
+        Type::List(Box::new(t))
+    }
+
+    #[test]
+    fn list_assignable_covariant() {
+        // `[Solid]` -> `[Part]` (Solid auto-casts to Part, element-wise).
+        assert!(list(Type::Solid).assignable_to(&list(Type::Part)));
+        // `[Count]` -> `[Dimensionless]` (scalar-like interchange, element-wise).
+        assert!(list(Type::count()).assignable_to(&list(Type::dimensionless())));
+        // `[Length]` -/-> `[Angle]` (dimensioned scalars must match).
+        assert!(!list(Type::length()).assignable_to(&list(Type::angle())));
+        // identical lists are assignable.
+        assert!(list(Type::Solid).assignable_to(&list(Type::Solid)));
+        // a list is not assignable to a non-list (e.g. its element type).
+        assert!(!list(Type::Solid).assignable_to(&Type::Solid));
+    }
+
+    #[test]
+    fn nested_list_covariance_composes() {
+        // `[[Solid]]` -> `[[Part]]` recurses through the element join.
+        assert!(list(list(Type::Solid)).assignable_to(&list(list(Type::Part))));
+    }
+
+    #[test]
+    fn list_covariance_is_read_only() {
+        // List covariance is sound ONLY because lists are read-only: there is no
+        // indexed-assignment grammar. `xs[0] = v;` does NOT parse as an
+        // assignment target — `eval_assign_stmt` only ever sees an `Expr::Field`
+        // target. Here we pin that the grammar produces NO assignable index form:
+        // `xs[0] = v;` parses to a Stmt::Assign whose TARGET is an Expr::Index
+        // (not a Field), and the assignment lowering rejects a non-field target.
+        // We assert the parse shape so a future writer cannot silently make
+        // covariance unsound by adding index write-back.
+        use crate::ast::{Expr, Item, Stmt};
+        let res = crate::parser::parse_source("fn f() { xs[0] = v; }");
+        // It parses (the postfix index is a valid place expr syntactically), but
+        // the target is an Index, never a Field — so no element write reaches a
+        // narrower alias. (The assign lowering rejects a non-field target.)
+        let prog = res.program;
+        match &prog[0] {
+            Item::Fn(f) => match &f.body.stmts[0] {
+                Stmt::Assign { target, .. } => {
+                    assert!(
+                        matches!(target, Expr::Index { .. }),
+                        "index target must be an Expr::Index, not a Field"
+                    );
+                }
+                other => panic!("expected Assign, got {:?}", other),
+            },
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn display_list() {
+        assert_eq!(list(Type::Solid).display(), "[Solid]");
+        assert_eq!(list(list(Type::count())).display(), "[[Count]]");
     }
 }

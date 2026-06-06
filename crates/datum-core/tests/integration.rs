@@ -470,6 +470,10 @@ fn garbage_input_returns_diagnostics_and_does_not_panic() {
         "// just a comment",
         "fn f() -> Length { return 9999999999999999999999999999999; }",
         "param p: Count = -;",
+        "fn f() { for }",                    // truncated for
+        "fn f() { if {} }",                  // if with no condition
+        "fn f() { for i in 0.. { } }",       // range missing upper bound
+        "fn f() { if a { } else }",          // else with no block
     ];
 
     for (i, src) in garbage.iter().enumerate() {
@@ -719,6 +723,30 @@ fn deeply_nested_input_is_bounded_not_a_hang() {
     // that the call completes without panicking or looping.
     let r = compile(&deep);
     let _ = r.accepted();
+}
+
+#[test]
+fn for_over_huge_range_is_budget_error_not_hang() {
+    // A `for` over a range far larger than the fuel budget must compile to a clean
+    // budget error (E0300), never a real hang. This is the end-to-end CI guard for
+    // the termination guarantee: each iteration spends fuel FIRST, so the loop runs
+    // at most ~fuel times then aborts.
+    let src = r#"
+        fn loopy() -> Solid {
+            let axis: Axis = datum_z();
+            for i in 0..2000000 {
+            }
+            return cylinder(2.0mm, 1.0mm, axis);
+        }
+        fn main() { process fdm; emit loopy(); }
+    "#;
+    let r = compile(src);
+    assert!(r.has_errors(), "a 2M-iteration loop must exhaust the budget");
+    assert!(
+        r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0300")),
+        "expected the budget error E0300, got: {:?}",
+        r.diagnostics
+    );
 }
 
 // ---------------------------------------------------------------------------

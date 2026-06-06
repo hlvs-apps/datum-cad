@@ -148,6 +148,23 @@ mod tests {
     }
 
     #[test]
+    fn brackets_lex_as_distinct_tokens() {
+        // `[` and `]` are the list delimiters (types, literals, indexing).
+        let toks = lex_kinds("[ ] xs [ 0 ]");
+        assert_eq!(
+            toks,
+            vec![
+                Token::LBracket,
+                Token::RBracket,
+                Token::Ident("xs".into()),
+                Token::LBracket,
+                Token::Int("0".into()),
+                Token::RBracket,
+            ]
+        );
+    }
+
+    #[test]
     fn colon_colon_beats_colon() {
         // `::` is one token, longest-match over `:`.
         let toks = lex_kinds("a::b : c");
@@ -283,6 +300,69 @@ mod tests {
         let res = lex("let n: Count = 9999999999999999999999999999999;");
         assert_eq!(res.errors.len(), 1, "exactly one out-of-range error");
         assert!(res.errors[0].message.contains("out of range"));
+    }
+
+    #[test]
+    fn range_does_not_eat_the_dot() {
+        // THE subtlest interaction: `0..3` must lex as Int("0"), DotDot, Int("3").
+        // The `Number` regex requires `[0-9]+` AFTER the `\.`; after `0.` comes
+        // `.` (not a digit), so the fraction group fails, logos backtracks to `0`
+        // (reclassified Int), then `..` as DotDot.
+        let toks = lex_kinds("0..3");
+        assert_eq!(
+            toks,
+            vec![Token::Int("0".into()), Token::DotDot, Token::Int("3".into())]
+        );
+    }
+
+    #[test]
+    fn float_range_lexes_as_number_dotdot_number() {
+        // A float range lexes as Number, DotDot, Number; typeck later rejects a
+        // non-Count range via E0111.
+        let toks = lex_kinds("1.5..2.5");
+        assert_eq!(
+            toks,
+            vec![
+                Token::Number("1.5".into()),
+                Token::DotDot,
+                Token::Number("2.5".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn brackets_and_keywords() {
+        // The new control-flow tokens lex distinctly.
+        let toks = lex_kinds("[ ] if else for in");
+        assert_eq!(
+            toks,
+            vec![
+                Token::LBracket,
+                Token::RBracket,
+                Token::If,
+                Token::Else,
+                Token::For,
+                Token::In,
+            ]
+        );
+    }
+
+    #[test]
+    fn for_is_now_reserved() {
+        // Documents the backward-incompat: `for` is a reserved word, not an ident.
+        let res = lex("let for = 1;");
+        assert!(res.errors.is_empty());
+        let kinds: Vec<Token> = res.tokens.iter().map(|t| t.node.clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                Token::Let,
+                Token::For,
+                Token::Eq,
+                Token::Int("1".into()),
+                Token::Semi,
+            ]
+        );
     }
 
     #[test]

@@ -15,11 +15,13 @@
 //! fn        := 'pub'? 'fn' ident '(' fn_params ')' ('->' type)? block
 //! fn_param  := ident ':' type ('=' expr)?
 //! block     := '{' stmt* '}'
-//! stmt      := let | return | process | emit | assign | expr ';'
+//! stmt      := let | return | process | emit | if | for | assign | expr ';'
 //! let       := 'let' ident (':' type)? '=' expr ';'
 //! return    := 'return' expr ';'
 //! process   := 'process' ident ';'
 //! emit      := 'emit' expr ';'
+//! if        := 'if' expr block ('else' block)?
+//! for       := 'for' ident 'in' (expr '..' expr | expr) block
 //! assign    := postfix '=' expr ';'        (e.g. part.process = cnc_mill;)
 //! expr      := comparison
 //! comparison:= sum (('>='|'>'|'<='|'<'|'==') sum)*
@@ -99,6 +101,14 @@ type PErr = Simple<Token, std::ops::Range<usize>>;
 /// Convert a chumsky `Simple` parse error into our [`Diagnostic`].
 fn convert_error(err: PErr) -> Diagnostic {
     let span: Span = err.span().into();
+
+    // A `.validate(... emit(Simple::custom(...)))` error (e.g. the targeted
+    // one-name `let (a) = ...` diagnostic) carries its message as a custom
+    // reason; surface it verbatim instead of the generic expected/found text.
+    if let chumsky::error::SimpleReason::Custom(msg) = err.reason() {
+        return Diagnostic::error(msg.clone(), span).with_code("E0002");
+    }
+
     let found = err
         .found()
         .map(|t| t.describe().to_string())
@@ -291,83 +301,200 @@ fn block_parser() -> impl Parser<Token, Block, Error = PErr> + Clone {
 }
 
 /// Parse one statement.
+///
+/// `recursive` so that `if`/`for` bodies (themselves `{ stmt* }` blocks) can
+/// contain further statements, including nested control flow. The block parser
+/// used by `if`/`for` is built FROM this recursive `stmt` parser.
 fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
-    let let_stmt = just(Token::Let)
-        .ignore_then(ident())
-        .then(just(Token::Colon).ignore_then(type_parser()).or_not())
-        .then_ignore(just(Token::Eq))
-        .then(expr_parser())
-        .then_ignore(just(Token::Semi))
-        .map_with_span(
-            |((name, ty), value), span: std::ops::Range<usize>| Stmt::Let {
-                name,
-                ty,
+    recursive(|stmt| {
+        // A `{ stmt* }` block built from the recursive `stmt` parser, used by the
+        // `if`/`for` bodies below.
+        let block = stmt
+            .clone()
+            .repeated()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace))
+            .map_with_span(|stmts, span: std::ops::Range<usize>| Block {
+                stmts,
+                span: span.into(),
+            });
+
+        let let_stmt = just(Token::Let)
+            .ignore_then(ident())
+            .then(just(Token::Colon).ignore_then(type_parser()).or_not())
+            .then_ignore(just(Token::Eq))
+            .then(expr_parser())
+            .then_ignore(just(Token::Semi))
+            .map_with_span(
+                |((name, ty), value), span: std::ops::Range<usize>| Stmt::Let {
+                    name,
+                    ty,
+                    value,
+                    span: span.into(),
+                },
+            );
+
+        // let-tuple: `let ( a, b, ... ) (: T)? = expr ;` (arity >= 2). We parse
+        // `at_least(1)` so a one-name `let (a) = e;` is RECOGNIZED as a
+        // destructuring shape and gets a precise diagnostic, instead of failing
+        // the `at_least(2)` parser, backtracking to `let_stmt` (which also fails
+        // because the next token is `(`, not an ident), and surfacing a useless
+        // generic E0002 at `(`. A 1-name pattern is a targeted E0002 via the
+        // validating map; the recovered `LetTuple` node (with one name) is
+        // handled safely by the typeck/eval arity arms.
+        let let_tuple = just(Token::Let)
+            .ignore_then(
+                ident()
+                    .separated_by(just(Token::Comma))
+                    .at_least(1)
+                    .allow_trailing()
+                    .delimited_by(just(Token::LParen), just(Token::RParen)),
+            )
+            .then(just(Token::Colon).ignore_then(type_parser()).or_not())
+            .then_ignore(just(Token::Eq))
+            .then(expr_parser())
+            .then_ignore(just(Token::Semi))
+            .validate(|((names, ty), value), span: std::ops::Range<usize>, emit| {
+                if names.len() < 2 {
+                    emit(Simple::custom(
+                        span.clone(),
+                        "tuple destructuring needs at least two names; write `let a = ...` for one binding",
+                    ));
+                }
+                Stmt::LetTuple {
+                    names,
+                    ty,
+                    value,
+                    span: span.into(),
+                }
+            });
+
+        let return_stmt = just(Token::Return)
+            .ignore_then(expr_parser())
+            .then_ignore(just(Token::Semi))
+            .map_with_span(|value, span: std::ops::Range<usize>| Stmt::Return {
                 value,
                 span: span.into(),
-            },
-        );
+            });
 
-    let return_stmt = just(Token::Return)
-        .ignore_then(expr_parser())
-        .then_ignore(just(Token::Semi))
-        .map_with_span(|value, span: std::ops::Range<usize>| Stmt::Return {
-            value,
-            span: span.into(),
-        });
+        // process <ident>;  — sets the default build process (in `main`).
+        let process_stmt = just(Token::Process)
+            .ignore_then(ident())
+            .then_ignore(just(Token::Semi))
+            .map_with_span(|process, span: std::ops::Range<usize>| Stmt::Process {
+                process,
+                span: span.into(),
+            });
 
-    // process <ident>;  — sets the default build process (in `main`).
-    let process_stmt = just(Token::Process)
-        .ignore_then(ident())
-        .then_ignore(just(Token::Semi))
-        .map_with_span(|process, span: std::ops::Range<usize>| Stmt::Process {
-            process,
-            span: span.into(),
-        });
-
-    // emit <expr>;  — declares a build deliverable (in `main`).
-    let emit_stmt = just(Token::Emit)
-        .ignore_then(expr_parser())
-        .then_ignore(just(Token::Semi))
-        .map_with_span(|value, span: std::ops::Range<usize>| Stmt::Emit {
-            value,
-            span: span.into(),
-        });
-
-    // An assignment OR a bare expression statement. Both begin with an
-    // expression; we parse the expression then look for an optional `= rhs`.
-    // `part.process = cnc_mill;` becomes a Stmt::Assign; `require(...);` (no
-    // `=`) stays a Stmt::Expr. This keeps `=` out of the expression grammar
-    // (assignment is a statement, not an expression).
-    let expr_or_assign = expr_parser()
-        .then(just(Token::Eq).ignore_then(expr_parser()).or_not())
-        .then_ignore(just(Token::Semi))
-        .map_with_span(|(lhs, rhs), span: std::ops::Range<usize>| match rhs {
-            Some(value) => Stmt::Assign {
-                target: lhs,
+        // emit <expr>;  — declares a build deliverable (in `main`).
+        let emit_stmt = just(Token::Emit)
+            .ignore_then(expr_parser())
+            .then_ignore(just(Token::Semi))
+            .map_with_span(|value, span: std::ops::Range<usize>| Stmt::Emit {
                 value,
                 span: span.into(),
-            },
-            None => Stmt::Expr {
-                expr: lhs,
-                span: span.into(),
-            },
-        });
+            });
 
-    choice((
-        let_stmt,
-        return_stmt,
-        process_stmt,
-        emit_stmt,
-        expr_or_assign,
-    ))
+        // if cond { .. } (else { .. })?  — `else if` chains as `else { if .. }`.
+        let if_stmt = just(Token::If)
+            .ignore_then(expr_parser())
+            .then(block.clone())
+            .then(just(Token::Else).ignore_then(block.clone()).or_not())
+            .map_with_span(
+                |((cond, then_block), else_block), span: std::ops::Range<usize>| Stmt::If {
+                    cond,
+                    then_block,
+                    else_block,
+                    span: span.into(),
+                },
+            );
+
+        // for v in (lo..hi | list) { .. }. The iterable is `expr (.. expr)?`: a
+        // trailing `.. hi` makes it a half-open Range, else the lone expr is a
+        // List iterable.
+        let range_or_list = expr_parser()
+            .then(just(Token::DotDot).ignore_then(expr_parser()).or_not())
+            .map(|(lo, hi)| match hi {
+                Some(end) => ForIter::Range { start: lo, end },
+                None => ForIter::List(lo),
+            });
+        let for_stmt = just(Token::For)
+            .ignore_then(ident())
+            .then_ignore(just(Token::In))
+            .then(range_or_list)
+            .then(block.clone())
+            .map_with_span(
+                |((var, iter), body), span: std::ops::Range<usize>| Stmt::For {
+                    var,
+                    iter,
+                    body,
+                    span: span.into(),
+                },
+            );
+
+        // An assignment OR a bare expression statement. Both begin with an
+        // expression; we parse the expression then look for an optional `= rhs`.
+        // `part.process = cnc_mill;` becomes a Stmt::Assign; `require(...);` (no
+        // `=`) stays a Stmt::Expr. This keeps `=` out of the expression grammar
+        // (assignment is a statement, not an expression).
+        let expr_or_assign = expr_parser()
+            .then(just(Token::Eq).ignore_then(expr_parser()).or_not())
+            .then_ignore(just(Token::Semi))
+            .map_with_span(|(lhs, rhs), span: std::ops::Range<usize>| match rhs {
+                Some(value) => Stmt::Assign {
+                    target: lhs,
+                    value,
+                    span: span.into(),
+                },
+                None => Stmt::Expr {
+                    expr: lhs,
+                    span: span.into(),
+                },
+            });
+
+        // ORDER: let_tuple before let_stmt (`let (` vs `let ident`); if/for are
+        // keyed by their leading keyword token; expr_or_assign is last (it is
+        // the only one that can begin with a bare expression).
+        choice((
+            let_tuple,
+            let_stmt,
+            return_stmt,
+            process_stmt,
+            emit_stmt,
+            if_stmt,
+            for_stmt,
+            expr_or_assign,
+        ))
+    })
 }
 
-/// Parse a type annotation. In v2 (as in M0) every type is a single named
-/// identifier.
+/// Parse a type annotation. A type is a named identifier (`Length`, `Solid`,
+/// `Bore`) or a list type `[T]`, recursively (`[[Count]]`). The parser is
+/// `recursive` so the element of a list type is itself a full type.
 fn type_parser() -> impl Parser<Token, TypeExpr, Error = PErr> + Clone {
-    ident().map(|s| TypeExpr::Named {
-        name: s.node,
-        span: s.span,
+    recursive(|ty| {
+        let named = ident().map(|s| TypeExpr::Named {
+            name: s.node,
+            span: s.span,
+        });
+        let list = ty
+            .clone()
+            .delimited_by(just(Token::LBracket), just(Token::RBracket))
+            .map_with_span(|elem, span: std::ops::Range<usize>| TypeExpr::List {
+                elem: Box::new(elem),
+                span: span.into(),
+            });
+        // Tuple TYPE: `( T (',' T)+ )` — `at_least(2)` so `(T)` stays grouping.
+        let tuple = ty
+            .clone()
+            .separated_by(just(Token::Comma))
+            .at_least(2)
+            .allow_trailing()
+            .delimited_by(just(Token::LParen), just(Token::RParen))
+            .map_with_span(|elems, span: std::ops::Range<usize>| TypeExpr::Tuple {
+                elems,
+                span: span.into(),
+            });
+        choice((named, list, tuple))
     })
 }
 
@@ -458,14 +585,56 @@ fn expr_parser() -> impl Parser<Token, Expr, Error = PErr> + Clone {
             span: s.span,
         });
 
-        let parenthesized = expr
+        // `( expr (',' expr)* )` — 1 elem collapses to grouping; >=2 is a tuple.
+        // `()` (zero elems) parses to an empty `Expr::Tuple`, rejected later by
+        // typeck (E0114) and defensively by eval (E0399 `< 2` guard).
+        let paren_or_tuple = expr
             .clone()
-            .delimited_by(just(Token::LParen), just(Token::RParen));
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .delimited_by(just(Token::LParen), just(Token::RParen))
+            .map_with_span(|mut elems: Vec<Expr>, span: std::ops::Range<usize>| {
+                match (elems.len(), elems.pop()) {
+                    // exactly one element: collapse to grouping (the inner expr).
+                    (1, Some(inner)) => inner,
+                    // 0 or >=2: a tuple literal (a 0/1 case is handled above; the
+                    // popped element, if any, is restored for the >=2 path).
+                    (_, popped) => {
+                        if let Some(e) = popped {
+                            elems.push(e);
+                        }
+                        Expr::Tuple {
+                            elems,
+                            span: span.into(),
+                        }
+                    }
+                }
+            });
+
+        // list literal: [a, b, c]  (possibly empty `[]`).
+        let list_lit = expr
+            .clone()
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .delimited_by(just(Token::LBracket), just(Token::RBracket))
+            .map_with_span(|elems, span: std::ops::Range<usize>| Expr::List {
+                elems,
+                span: span.into(),
+            });
 
         // Ordering matters (all four start with an ident): a path (`a::b`) must
         // be tried before a struct literal (`a { ... }`), which must be tried
-        // before a bare ident. `number`/`int`/parenthesized are unambiguous.
-        let atom = choice((number, int, parenthesized, path, struct_lit, ident_expr));
+        // before a bare ident. `number`/`int`/paren_or_tuple/`list_lit` are
+        // unambiguous (`[` starts nothing else; `(` starts only the paren form).
+        let atom = choice((
+            number,
+            int,
+            list_lit,
+            paren_or_tuple,
+            path,
+            struct_lit,
+            ident_expr,
+        ));
 
         // An argument: optional `name:` prefix, then a value. A NAMED argument is
         // `ident ':' expr`; a positional argument is just `expr`. We only treat a
@@ -484,10 +653,11 @@ fn expr_parser() -> impl Parser<Token, Expr, Error = PErr> + Clone {
         // ident, so we commit to the named form only when `ident :` is present.
         let arg = choice((named_arg, positional_arg));
 
-        // postfix: atom ( '.' ident | '(' args ')' )*
+        // postfix: atom ( '.' ident | '(' args ')' | '[' expr ']' )*
         enum Postfix {
             Field(Spanned<String>),
             Call(Vec<Arg>, Span),
+            Index(Box<Expr>, Span),
         }
         let field_access = just(Token::Dot).ignore_then(field_name()).map(Postfix::Field);
         let call_args = arg
@@ -495,8 +665,16 @@ fn expr_parser() -> impl Parser<Token, Expr, Error = PErr> + Clone {
             .allow_trailing()
             .delimited_by(just(Token::LParen), just(Token::RParen))
             .map_with_span(|args, span: std::ops::Range<usize>| Postfix::Call(args, span.into()));
+        // indexing `[i]` — postfix placement gives free precedence:
+        // `xs[i].field`, `f(xs)[0]`, `m[i][j]` all chain via `foldl`.
+        let index = expr
+            .clone()
+            .delimited_by(just(Token::LBracket), just(Token::RBracket))
+            .map_with_span(|ix, span: std::ops::Range<usize>| {
+                Postfix::Index(Box::new(ix), span.into())
+            });
         let postfix = atom
-            .then(choice((field_access, call_args)).repeated())
+            .then(choice((field_access, call_args, index)).repeated())
             .foldl(|base: Expr, pf: Postfix| match pf {
                 Postfix::Field(field) => {
                     let span = base.span().merge(field.span);
@@ -511,6 +689,14 @@ fn expr_parser() -> impl Parser<Token, Expr, Error = PErr> + Clone {
                     Expr::Call {
                         callee: Box::new(base),
                         args,
+                        span,
+                    }
+                }
+                Postfix::Index(index, idx_span) => {
+                    let span = base.span().merge(idx_span);
+                    Expr::Index {
+                        base: Box::new(base),
+                        index,
                         span,
                     }
                 }
@@ -1098,6 +1284,134 @@ mod tests {
     }
 
     #[test]
+    fn parses_list_literal() {
+        // A non-empty list and an empty list both parse to Expr::List.
+        let prog = parse_ok("fn f() { let xs = [a, b, c]; let ys = []; }");
+        let stmts = match &prog[0] {
+            Item::Fn(f) => &f.body.stmts,
+            other => panic!("expected Fn, got {:?}", other),
+        };
+        match &stmts[0] {
+            Stmt::Let { value, .. } => match value {
+                Expr::List { elems, .. } => assert_eq!(elems.len(), 3),
+                other => panic!("expected List, got {:?}", other),
+            },
+            other => panic!("expected Let, got {:?}", other),
+        }
+        match &stmts[1] {
+            Stmt::Let { value, .. } => match value {
+                Expr::List { elems, .. } => assert!(elems.is_empty()),
+                other => panic!("expected empty List, got {:?}", other),
+            },
+            other => panic!("expected Let, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_index() {
+        // `xs[0]`, chained `m[i][j]`, and `f(xs)[0]` all parse via the postfix.
+        let prog = parse_ok("fn f() { let a = xs[0]; let b = m[i][j]; let c = g(xs)[0]; }");
+        let stmts = match &prog[0] {
+            Item::Fn(f) => &f.body.stmts,
+            other => panic!("expected Fn, got {:?}", other),
+        };
+        // a = xs[0]
+        match &stmts[0] {
+            Stmt::Let { value, .. } => match value {
+                Expr::Index { base, .. } => match base.as_ref() {
+                    Expr::Ident { name, .. } => assert_eq!(name, "xs"),
+                    other => panic!("expected ident base, got {:?}", other),
+                },
+                other => panic!("expected Index, got {:?}", other),
+            },
+            other => panic!("expected Let, got {:?}", other),
+        }
+        // b = m[i][j]  -> Index whose base is itself an Index
+        match &stmts[1] {
+            Stmt::Let { value, .. } => match value {
+                Expr::Index { base, .. } => {
+                    assert!(matches!(base.as_ref(), Expr::Index { .. }));
+                }
+                other => panic!("expected Index, got {:?}", other),
+            },
+            other => panic!("expected Let, got {:?}", other),
+        }
+        // c = g(xs)[0]  -> Index whose base is a Call
+        match &stmts[2] {
+            Stmt::Let { value, .. } => match value {
+                Expr::Index { base, .. } => {
+                    assert!(matches!(base.as_ref(), Expr::Call { .. }));
+                }
+                other => panic!("expected Index, got {:?}", other),
+            },
+            other => panic!("expected Let, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_list_type() {
+        // `[Solid]` and the nested `[[Count]]` parse to TypeExpr::List.
+        let prog = parse_ok("fn f() { let xs: [Solid] = a; let m: [[Count]] = b; }");
+        let stmts = match &prog[0] {
+            Item::Fn(f) => &f.body.stmts,
+            other => panic!("expected Fn, got {:?}", other),
+        };
+        match &stmts[0] {
+            Stmt::Let { ty, .. } => match ty.as_ref().unwrap() {
+                TypeExpr::List { elem, .. } => {
+                    assert!(matches!(elem.as_ref(), TypeExpr::Named { .. }));
+                }
+                other => panic!("expected List type, got {:?}", other),
+            },
+            other => panic!("expected Let, got {:?}", other),
+        }
+        match &stmts[1] {
+            Stmt::Let { ty, .. } => match ty.as_ref().unwrap() {
+                TypeExpr::List { elem, .. } => {
+                    assert!(matches!(elem.as_ref(), TypeExpr::List { .. }));
+                }
+                other => panic!("expected nested List type, got {:?}", other),
+            },
+            other => panic!("expected Let, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn struct_field_of_list_type() {
+        // A struct field may carry a list type — proving a List type reaches the
+        // grammar position (struct field) that accepts `type_parser()`.
+        let prog = parse_ok("struct S { xs: [Solid] }");
+        match &prog[0] {
+            Item::Struct(s) => {
+                assert_eq!(s.fields.len(), 1);
+                assert!(matches!(s.fields[0].ty, TypeExpr::List { .. }));
+            }
+            other => panic!("expected Struct, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn param_and_return_of_list_type() {
+        // A list type is valid in param and return position too.
+        let prog = parse_ok("fn f(xs: [Solid]) -> [Part] { return xs; }");
+        match &prog[0] {
+            Item::Fn(f) => {
+                assert!(matches!(f.params[0].ty, TypeExpr::List { .. }));
+                assert!(matches!(f.ret.as_ref().unwrap(), TypeExpr::List { .. }));
+            }
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_error_localized_for_unclosed_bracket() {
+        // `xs[0` (no closing `]`) is a localized parse error, never a panic.
+        let res = parse_source("fn f() { let x = xs[0; }");
+        assert!(!res.errors.is_empty(), "expected a parse error");
+        assert_eq!(res.errors[0].code.as_deref(), Some("E0002"));
+    }
+
+    #[test]
     fn unary_negation() {
         let prog = parse_ok("fn f() { let x: Length = -module; }");
         let value = match &prog[0] {
@@ -1111,5 +1425,109 @@ mod tests {
             Expr::Unary { op, .. } => assert_eq!(*op, UnOp::Neg),
             other => panic!("expected Unary, got {:?}", other),
         }
+    }
+
+    /// Helper: parse a single fn and return its body statements.
+    fn stmts_of(src: &str) -> Vec<Stmt> {
+        let prog = parse_ok(src);
+        match &prog[0] {
+            Item::Fn(f) => f.body.stmts.clone(),
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_if_else() {
+        let stmts = stmts_of("fn f() { if a >= b { let x = 1; } else { let y = 2; } }");
+        match &stmts[0] {
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                ..
+            } => {
+                assert!(matches!(cond, Expr::Binary { .. }));
+                assert_eq!(then_block.stmts.len(), 1);
+                let eb = else_block.as_ref().expect("else block present");
+                assert_eq!(eb.stmts.len(), 1);
+            }
+            other => panic!("expected If, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_if_no_else() {
+        let stmts = stmts_of("fn f() { if c { require(c); } }");
+        match &stmts[0] {
+            Stmt::If { else_block, .. } => assert!(else_block.is_none()),
+            other => panic!("expected If, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_else_if_chain() {
+        // The grammar keeps `if`/`else` minimal: an `else` is followed by a
+        // braced block, so an `else if` chain is written `else { if .. }`. The
+        // else block then holds a single nested `if` statement.
+        let stmts = stmts_of("fn f() { if a { let x = 1; } else { if b { let y = 2; } } }");
+        match &stmts[0] {
+            Stmt::If { else_block, .. } => {
+                let eb = else_block.as_ref().expect("else present");
+                assert_eq!(eb.stmts.len(), 1);
+                assert!(matches!(eb.stmts[0], Stmt::If { .. }));
+            }
+            other => panic!("expected If, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_for_range() {
+        let stmts = stmts_of("fn f() { for i in 0..n { require(i); } }");
+        match &stmts[0] {
+            Stmt::For {
+                var, iter, body, ..
+            } => {
+                assert_eq!(var.node, "i");
+                assert!(matches!(iter, ForIter::Range { .. }));
+                assert_eq!(body.stmts.len(), 1);
+            }
+            other => panic!("expected For, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_for_list() {
+        let stmts = stmts_of("fn f() { for x in xs { provide(x); } }");
+        match &stmts[0] {
+            Stmt::For { var, iter, .. } => {
+                assert_eq!(var.node, "x");
+                match iter {
+                    ForIter::List(e) => assert!(matches!(e, Expr::Ident { .. })),
+                    other => panic!("expected List iter, got {:?}", other),
+                }
+            }
+            other => panic!("expected For, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_nested_for_in_if() {
+        // Control flow nests: an `if` body may contain a `for` (the recursive
+        // stmt parser).
+        let stmts = stmts_of("fn f() { if c { for i in 0..3 { require(i); } } }");
+        match &stmts[0] {
+            Stmt::If { then_block, .. } => {
+                assert!(matches!(then_block.stmts[0], Stmt::For { .. }));
+            }
+            other => panic!("expected If, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_error_localized_for_unclosed_for_body() {
+        // `for i in 0..3 {` (no closing `}`) is a localized parse error, no panic.
+        let res = parse_source("fn f() { for i in 0..3 { }");
+        assert!(!res.errors.is_empty(), "expected a parse error");
+        assert_eq!(res.errors[0].code.as_deref(), Some("E0002"));
     }
 }

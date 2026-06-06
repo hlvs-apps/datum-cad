@@ -46,6 +46,18 @@ pub enum Token {
     Process,
     #[token("emit")]
     Emit,
+    // Control-flow keywords. Exact `#[token]`s; logos prioritizes them over the
+    // `Ident` `#[regex]`, so they become reserved words. Backward-incompat: any
+    // identifier literally spelled `if`/`else`/`for`/`in` now fails to lex as an
+    // ident.
+    #[token("if")]
+    If,
+    #[token("else")]
+    Else,
+    #[token("for")]
+    For,
+    #[token("in")]
+    In,
 
     // ---- identifiers ----
     // Identifiers cover variable/arg/fn/struct/type names, fit classes
@@ -90,6 +102,12 @@ pub enum Token {
     LParen,
     #[token(")")]
     RParen,
+    // List delimiters: `[T]` types, `[a, b]` literals, `xs[i]` indexing. logos
+    // longest-match makes source order irrelevant.
+    #[token("[")]
+    LBracket,
+    #[token("]")]
+    RBracket,
     // `::` (path access) must out-prioritize `:`; logos resolves longest-match
     // so `::` beats `:`.
     #[token("::")]
@@ -102,6 +120,12 @@ pub enum Token {
     Comma,
     #[token(".")]
     Dot,
+    // `..` (half-open range) must out-prioritize `.`; logos resolves longest-match
+    // so `..` beats `.`. In `0..3`, the `Number` regex requires `[0-9]+` AFTER the
+    // `\.`, so after `0.` comes `.` (not a digit), the fraction group fails, logos
+    // backtracks to match `0` (then reclassified `Int`), then `..` as `DotDot`.
+    #[token("..")]
+    DotDot,
     #[token("->")]
     Arrow,
 
@@ -144,6 +168,10 @@ impl Token {
             Token::Return => "`return`",
             Token::Process => "`process`",
             Token::Emit => "`emit`",
+            Token::If => "`if`",
+            Token::Else => "`else`",
+            Token::For => "`for`",
+            Token::In => "`in`",
             Token::Ident(_) => "identifier",
             Token::Str(_) => "string",
             Token::Number(_) => "number",
@@ -152,11 +180,14 @@ impl Token {
             Token::RBrace => "`}`",
             Token::LParen => "`(`",
             Token::RParen => "`)`",
+            Token::LBracket => "`[`",
+            Token::RBracket => "`]`",
             Token::ColonColon => "`::`",
             Token::Colon => "`:`",
             Token::Semi => "`;`",
             Token::Comma => "`,`",
             Token::Dot => "`.`",
+            Token::DotDot => "`..`",
             Token::Arrow => "`->`",
             Token::Plus => "`+`",
             Token::Minus => "`-`",

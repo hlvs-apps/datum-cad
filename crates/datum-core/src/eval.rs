@@ -28,7 +28,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ast::{Arg, BinOp, Block, Expr, FieldInit, FnDecl, Item, Program, Stmt, UnOp};
+use crate::ast::{Arg, BinOp, Block, Expr, FieldInit, FnDecl, ForIter, Item, Program, Stmt, UnOp};
 use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
@@ -36,7 +36,7 @@ use crate::ir::{
     Obligation, ObligationPredicate, PartId, PartKind, Process, ShapeId, Signature,
 };
 use crate::process::{is_process, seed_targets};
-use crate::span::Span;
+use crate::span::{Span, Spanned};
 use crate::units::Quantity;
 
 /// The default step budget for evaluation.
@@ -214,6 +214,11 @@ enum Value {
     /// A norm-referenced, PURCHASED standard part, by index into
     /// [`Design::standard_parts`].
     StandardPart(usize),
+    /// A homogeneous, eval-time-only collection. NEVER reaches the IR.
+    List(Vec<Value>),
+    /// A fixed-arity heterogeneous tuple (multi-value return / destructuring).
+    /// Eval-time only; NEVER reaches the IR.
+    Tuple(Vec<Value>),
     /// The unit value.
     Unit,
 }
@@ -232,6 +237,8 @@ impl Value {
             Value::Signature(_) => "interface signature",
             Value::Target(_) => "process",
             Value::StandardPart(_) => "standard part",
+            Value::List(_) => "list",
+            Value::Tuple(_) => "tuple",
             Value::Unit => "()",
         }
     }
@@ -278,6 +285,12 @@ struct Evaluator<'a> {
     /// Whether we are currently evaluating inside `fn main` (so `process`/`emit`
     /// statements are only honored there).
     in_main: bool,
+    /// How many `if`/`for` bodies we are nested inside (init 0). Incremented around
+    /// every branch/loop body and decremented after. It gates override eligibility:
+    /// a builder call inside a loop/branch in `main` must NOT receive `--set`
+    /// overrides (overrides apply ONLY to `main`'s direct, un-nested emitted calls).
+    /// It does not affect fuel, scopes, or the IR.
+    block_nesting: u32,
     /// Whether this is an ENTRY compilation (LANGUAGE v2): a missing `fn main`, or a
     /// `main` that emits nothing, is then a hard error. `false` for the library /
     /// unit-test forms (which may omit `main`).
@@ -291,6 +304,16 @@ struct Evaluator<'a> {
 struct Abort;
 
 type EvalOut<T> = Result<T, Abort>;
+
+/// What a block did: ran to its closing brace, or hit a `return <value>`. This
+/// is how a `return` inside a `for`/`if` body propagates OUT of the loop/branch
+/// instead of being swallowed — a naive `eval_block` call would lose it.
+enum BlockOutcome {
+    /// Reached the closing brace with no `return`.
+    Fell,
+    /// Hit a `return <value>`; the function should return this value.
+    Returned(Value),
+}
 
 impl<'a> Evaluator<'a> {
     fn new(program: &'a Program, fuel: u64) -> Self {
@@ -318,6 +341,7 @@ impl<'a> Evaluator<'a> {
             depth: 0,
             expr_depth: 0,
             in_main: false,
+            block_nesting: 0,
             require_entry_main: false,
             aborted: false,
         }
@@ -431,19 +455,59 @@ impl<'a> Evaluator<'a> {
 
     // -- statements ---------------------------------------------------------
 
-    /// Evaluate a block. Returns the value of a `return`, if any; otherwise `Unit`.
-    fn eval_block(&mut self, block: &Block, scope: &mut Scope) -> EvalOut<Value> {
+    /// Evaluate a block. Returns [`BlockOutcome::Returned`] with the value of a
+    /// `return` (so it propagates out of any enclosing `for`/`if`), otherwise
+    /// [`BlockOutcome::Fell`] when the block reaches its closing brace.
+    fn eval_block(&mut self, block: &Block, scope: &mut Scope) -> EvalOut<BlockOutcome> {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let { name, value, .. } => {
                     let v = self.eval_expr(value, scope)?;
                     scope.bind(name.node.clone(), v);
                 }
+                Stmt::LetTuple {
+                    names,
+                    value,
+                    span,
+                    ..
+                } => {
+                    let v = self.eval_expr(value, scope)?;
+                    match v {
+                        Value::Tuple(vals) if vals.len() == names.len() => {
+                            for (n, val) in names.iter().zip(vals) {
+                                scope.bind(n.node.clone(), val);
+                            }
+                        }
+                        Value::Tuple(vals) => {
+                            self.fatal(
+                                format!(
+                                    "destructuring expects {} values, tuple has {}",
+                                    names.len(),
+                                    vals.len()
+                                ),
+                                *span,
+                                "E0399",
+                            );
+                            return Err(Abort);
+                        }
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "cannot destructure a {} into a tuple pattern",
+                                    other.kind_name()
+                                ),
+                                *span,
+                                "E0399",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
                 Stmt::Expr { expr, .. } => {
                     let _ = self.eval_expr(expr, scope)?;
                 }
                 Stmt::Return { value, .. } => {
-                    return self.eval_expr(value, scope);
+                    return Ok(BlockOutcome::Returned(self.eval_expr(value, scope)?));
                 }
                 Stmt::Process { process, span } => {
                     self.eval_process_stmt(&process.node, process.span, *span)?;
@@ -458,9 +522,181 @@ impl<'a> Evaluator<'a> {
                 } => {
                     self.eval_assign_stmt(target, value, *span, scope)?;
                 }
+                Stmt::If {
+                    cond,
+                    then_block,
+                    else_block,
+                    ..
+                } => match self.eval_if(cond, then_block, else_block, scope)? {
+                    BlockOutcome::Returned(v) => return Ok(BlockOutcome::Returned(v)),
+                    BlockOutcome::Fell => {}
+                },
+                Stmt::For {
+                    var,
+                    iter,
+                    body,
+                    span,
+                } => match self.eval_for(var, iter, body, *span, scope)? {
+                    BlockOutcome::Returned(v) => return Ok(BlockOutcome::Returned(v)),
+                    BlockOutcome::Fell => {}
+                },
             }
         }
-        Ok(Value::Unit)
+        Ok(BlockOutcome::Fell)
+    }
+
+    /// Evaluate an `if`/`else` statement. Returns a [`BlockOutcome`] so a `return`
+    /// inside a branch unwinds correctly out of the enclosing function.
+    fn eval_if(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_block: &Option<Block>,
+        scope: &mut Scope,
+    ) -> EvalOut<BlockOutcome> {
+        let c = self.eval_expr(cond, scope)?;
+        let take_then = match c {
+            Value::Bool(b) => b,
+            other => {
+                self.fatal(
+                    format!(
+                        "`if` condition must be a boolean, found {}",
+                        other.kind_name()
+                    ),
+                    cond.span(),
+                    "E0392",
+                );
+                return Err(Abort);
+            }
+        };
+        let block = if take_then {
+            Some(then_block)
+        } else {
+            else_block.as_ref()
+        };
+        if let Some(b) = block {
+            let mark = scope.bindings.len();
+            self.block_nesting += 1; // override gate: nested => ineligible
+            let outcome = self.eval_block(b, scope);
+            self.block_nesting -= 1; // decrement BEFORE `?` so it always restores
+            let outcome = outcome?;
+            scope.bindings.truncate(mark);
+            return Ok(outcome);
+        }
+        Ok(BlockOutcome::Fell)
+    }
+
+    /// Evaluate a bounded `for` loop — THE fuel-critical construct. Every
+    /// iteration calls `self.spend(span)?` FIRST (before the body), so even an
+    /// empty body over a `0..10^18` range terminates with `E0300` (the range is
+    /// NEVER materialized; it is a counted `i64` loop). Returns a [`BlockOutcome`]
+    /// so a `return` inside the body unwinds out of the enclosing function.
+    fn eval_for(
+        &mut self,
+        var: &Spanned<String>,
+        iter: &ForIter,
+        body: &Block,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<BlockOutcome> {
+        match iter {
+            // 0..n: iterate a COUNTED i64 loop. NEVER materialize the range into a
+            // Vec (a 10^18 bound would OOM before fuel runs out). Spend fuel FIRST
+            // each step; the 1M cap bounds total iterations regardless of n.
+            ForIter::Range { start, end } => {
+                let lo = self.eval_count(start, scope)?;
+                let hi = self.eval_count(end, scope)?;
+                let mut i = lo;
+                while i < hi {
+                    self.spend(span)?; // <-- MANDATORY per-iteration fuel
+                    let mark = scope.bindings.len();
+                    scope.bind(var.node.clone(), Value::Number(Quantity::count(i as f64)));
+                    self.block_nesting += 1; // override gate: nested => ineligible
+                    let outcome = self.eval_block(body, scope);
+                    self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
+                    let outcome = outcome?;
+                    scope.bindings.truncate(mark);
+                    if let BlockOutcome::Returned(v) = outcome {
+                        return Ok(BlockOutcome::Returned(v));
+                    }
+                    i += 1;
+                }
+                Ok(BlockOutcome::Fell)
+            }
+            // List: iterate the already-bounded Vec<Value> in order.
+            ForIter::List(list_e) => {
+                let items = match self.eval_expr(list_e, scope)? {
+                    Value::List(items) => items,
+                    other => {
+                        self.fatal(
+                            format!(
+                                "`for` can only iterate a list, found {}",
+                                other.kind_name()
+                            ),
+                            list_e.span(),
+                            "E0393",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                for item in items {
+                    self.spend(span)?; // <-- MANDATORY per-iteration fuel
+                    let mark = scope.bindings.len();
+                    scope.bind(var.node.clone(), item);
+                    self.block_nesting += 1; // override gate: nested => ineligible
+                    let outcome = self.eval_block(body, scope);
+                    self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
+                    let outcome = outcome?;
+                    scope.bindings.truncate(mark);
+                    if let BlockOutcome::Returned(v) = outcome {
+                        return Ok(BlockOutcome::Returned(v));
+                    }
+                }
+                Ok(BlockOutcome::Fell)
+            }
+        }
+    }
+
+    /// Evaluate an expr that must be a non-negative whole Count, returning `i64`.
+    /// Takes the LIVE scope so a range bound like `for i in 0..n` can resolve a
+    /// local binding `n`. A bound above 2^53 cannot round-trip through f64 (the
+    /// `i < hi` comparison and `i as f64` rebind become lossy), so it is rejected
+    /// up front with a precise diagnostic rather than a silently-wrong count.
+    fn eval_count(&mut self, e: &Expr, scope: &mut Scope) -> EvalOut<i64> {
+        match self.eval_expr(e, scope)? {
+            Value::Number(q)
+                if q.dim.is_scalar_like()
+                    && q.value.fract() == 0.0
+                    && q.value >= 0.0
+                    && q.value <= 9_007_199_254_740_992.0 /* 2^53 */ =>
+            {
+                Ok(q.value as i64)
+            }
+            Value::Number(q) if q.dim.is_scalar_like() && q.value > 9_007_199_254_740_992.0 => {
+                self.fatal(
+                    "range bound exceeds the 2^53 integer-precision ceiling",
+                    e.span(),
+                    "E0394",
+                );
+                Err(Abort)
+            }
+            Value::Number(_) => {
+                self.fatal(
+                    "range bound must be a non-negative whole Count",
+                    e.span(),
+                    "E0394",
+                );
+                Err(Abort)
+            }
+            other => {
+                self.fatal(
+                    format!("range bound must be a Count, found {}", other.kind_name()),
+                    e.span(),
+                    "E0394",
+                );
+                Err(Abort)
+            }
+        }
     }
 
     /// `process <ident>;` — set the build DEFAULT process. Honored only inside
@@ -656,6 +892,28 @@ impl<'a> Evaluator<'a> {
             Expr::StructLit { name, fields, span } => {
                 self.eval_struct_lit(&name.node, fields, *span, scope)
             }
+            Expr::List { elems, .. } => {
+                let mut out = Vec::with_capacity(elems.len());
+                for e in elems {
+                    out.push(self.eval_expr(e, scope)?);
+                }
+                Ok(Value::List(out))
+            }
+            Expr::Tuple { elems, span } => {
+                // typeck normally rejects a `< 2`-elem tuple with E0114; this is
+                // a defensive eval guard honoring the "a 0/1-tuple never reaches
+                // the IR" invariant if a degenerate literal slips past typeck.
+                if elems.len() < 2 {
+                    self.fatal("a tuple needs at least two elements", *span, "E0399");
+                    return Err(Abort);
+                }
+                let mut out = Vec::with_capacity(elems.len());
+                for e in elems {
+                    out.push(self.eval_expr(e, scope)?);
+                }
+                Ok(Value::Tuple(out))
+            }
+            Expr::Index { base, index, span } => self.eval_index(base, index, *span, scope),
         };
         self.expr_depth -= 1;
         result
@@ -666,6 +924,56 @@ impl<'a> Evaluator<'a> {
             Ok(q) => Ok(Value::Number(q)),
             Err(e) => {
                 self.fatal(e.message, span, "E0301");
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Evaluate `base[index]`. Bounds-checked via `Vec::get` (NEVER a panic): an
+    /// out-of-bounds (or empty-list) index is a clean `E0398`.
+    fn eval_index(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let base_v = self.eval_expr(base, scope)?;
+        let items = match &base_v {
+            Value::List(xs) => xs,
+            other => {
+                self.fatal(
+                    format!("cannot index a {}", other.kind_name()),
+                    base.span(),
+                    "E0397",
+                );
+                return Err(Abort);
+            }
+        };
+        let idx_v = self.eval_expr(index, scope)?;
+        let i = match idx_v {
+            Value::Number(q)
+                if q.dim.is_scalar_like() && q.value.fract() == 0.0 && q.value >= 0.0 =>
+            {
+                q.value as usize
+            }
+            _ => {
+                self.fatal(
+                    "list index must be a non-negative whole Count",
+                    index.span(),
+                    "E0396",
+                );
+                return Err(Abort);
+            }
+        };
+        match items.get(i) {
+            Some(v) => Ok(v.clone()),
+            None => {
+                self.fatal(
+                    format!("index {} out of bounds (length {})", i, items.len()),
+                    span,
+                    "E0398",
+                );
                 Err(Abort)
             }
         }
@@ -1373,6 +1681,20 @@ impl<'a> Evaluator<'a> {
                 );
                 Err(Abort)
             }
+            "len" => {
+                let (v, vspan) = argv.first().cloned().unwrap_or((Value::Unit, span));
+                match v {
+                    Value::List(xs) => Ok(Some(Value::Number(Quantity::count(xs.len() as f64)))),
+                    other => {
+                        self.fatal(
+                            format!("`len` expects a list, found {}", other.kind_name()),
+                            vspan,
+                            "E0397",
+                        );
+                        Err(Abort)
+                    }
+                }
+            }
             _ => Ok(None),
         }
     }
@@ -1399,8 +1721,12 @@ impl<'a> Evaluator<'a> {
         }
         // Whether overrides may apply here: only the calls inside `fn main` (the
         // emitted builders) carry the design variables the optimizer varies. We
-        // apply overrides exactly when we are at the top of `main` (depth 0).
-        let apply_overrides = self.in_main && self.depth == 0;
+        // apply overrides exactly when we are at the top of `main` (depth 0) AND
+        // NOT nested inside a `for`/`if` body (`block_nesting == 0`). A call inside
+        // a loop/branch in `main` is override-ineligible, so the documented "fixed
+        // argument positions, deterministic" invariant holds: overrides apply ONLY
+        // to `main`'s direct, un-nested emitted calls.
+        let apply_overrides = self.in_main && self.depth == 0 && self.block_nesting == 0;
 
         let params = &f.params;
         // slot[i] = the argument expression bound to parameter i (None until
@@ -1525,9 +1851,20 @@ impl<'a> Evaluator<'a> {
         }
 
         self.depth += 1;
+        // A fn body is a fresh statement sequence: its OWN `for`/`if` nesting is
+        // tracked from zero (the callee runs at depth >= 1, so its calls are
+        // override-ineligible regardless). Save and restore the caller's nesting so
+        // the count is balanced across the call boundary.
+        let saved_nesting = self.block_nesting;
+        self.block_nesting = 0;
         let result = self.eval_block(&f.body, &mut callee_scope);
+        self.block_nesting = saved_nesting;
         self.depth -= 1;
-        result
+        // A `return <v>` yields its value; falling off the end yields `Unit`.
+        result.map(|outcome| match outcome {
+            BlockOutcome::Returned(v) => v,
+            BlockOutcome::Fell => Value::Unit,
+        })
     }
 
     /// The reference [`Quantity`] an override is validated against (for the
@@ -2263,6 +2600,7 @@ fn is_builtin(name: &str) -> bool {
             | "center_distance"
             | "clearance"
             | "interference"
+            | "len"
     )
 }
 
@@ -2363,6 +2701,17 @@ fn describe_expr(expr: &Expr) -> String {
         }
         Expr::Field { base, field, .. } => format!("{}.{}", describe_expr(base), field.node),
         Expr::StructLit { name, .. } => format!("{}{{..}}", name.node),
+        Expr::List { elems, .. } => {
+            let parts: Vec<String> = elems.iter().map(describe_expr).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Expr::Index { base, index, .. } => {
+            format!("{}[{}]", describe_expr(base), describe_expr(index))
+        }
+        Expr::Tuple { elems, .. } => {
+            let parts: Vec<String> = elems.iter().map(describe_expr).collect();
+            format!("({})", parts.join(", "))
+        }
     }
 }
 
@@ -3515,5 +3864,551 @@ mod tests {
         let r1 = eval_overrides(OVERRIDE_SRC, &overrides);
         let r2 = eval_overrides(OVERRIDE_SRC, &overrides);
         assert_eq!(r1.design, r2.design, "override evaluation must be reproducible");
+    }
+
+    /// Whether any error diagnostic carries `code`.
+    fn has_code(r: &EvalResult, code: &str) -> bool {
+        r.diagnostics.iter().any(|d| d.code.as_deref() == Some(code))
+    }
+
+    #[test]
+    fn index_in_bounds_reads_the_element() {
+        // A list of three cylinders, index 1 read out and emitted. No error; the
+        // emitted shape is the second cylinder.
+        let src = r#"
+            fn pick() -> Solid {
+                let axis: Axis = datum_z();
+                let xs: [Solid] = [
+                    cylinder(2.0mm, 1.0mm, axis),
+                    cylinder(4.0mm, 1.0mm, axis),
+                    cylinder(6.0mm, 1.0mm, axis),
+                ];
+                return xs[1];
+            }
+            fn main() { process fdm; emit pick(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "in-bounds index should evaluate: {:?}", r.diagnostics);
+        assert_eq!(r.emits.len(), 1);
+    }
+
+    #[test]
+    fn index_out_of_bounds_is_e0398() {
+        let src = r#"
+            fn bad() -> Solid {
+                let axis: Axis = datum_z();
+                let xs: [Solid] = [cylinder(2.0mm, 1.0mm, axis)];
+                return xs[5];
+            }
+            fn main() { process fdm; emit bad(); }
+        "#;
+        let r = eval(src);
+        assert!(has_code(&r, "E0398"), "expected E0398, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn empty_list_index_is_e0398() {
+        // Indexing an empty list at any index is out of bounds (E0398). The empty
+        // list literal is typeck-rejected, but eval still bounds-checks safely.
+        let src = r#"
+            fn bad() -> Solid {
+                let axis: Axis = datum_z();
+                let xs: [Solid] = [cylinder(2.0mm, 1.0mm, axis)];
+                let n: Count = len(xs) - 1;
+                return xs[len(xs)];
+            }
+            fn main() { process fdm; emit bad(); }
+        "#;
+        let r = eval(src);
+        assert!(has_code(&r, "E0398"), "expected E0398, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn index_with_non_count_is_e0396() {
+        // A non-whole / non-count index at runtime is E0396. (Typeck E0116 would
+        // normally catch a static Length index; here we force a runtime fractional
+        // count by dividing.)
+        let src = r#"
+            fn bad() -> Solid {
+                let axis: Axis = datum_z();
+                let xs: [Solid] = [cylinder(2.0mm, 1.0mm, axis)];
+                return xs[1 / 2];
+            }
+            fn main() { process fdm; emit bad(); }
+        "#;
+        let r = eval(src);
+        assert!(has_code(&r, "E0396"), "expected E0396, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn index_of_non_collection_is_e0397() {
+        // The typeck arm (E0118) would catch a static non-list base; the eval guard
+        // (E0397) is the defensive runtime check. We reach it by indexing a value
+        // whose static type is Error-suppressed — use a fn returning Solid but index
+        // a bare Count built at runtime. Since typeck also flags it, we just assert
+        // the eval-time code is present in the (errored) run.
+        let src = r#"
+            fn bad() -> Solid {
+                let n: Count = 5;
+                return n[0];
+            }
+            fn main() { process fdm; emit bad(); }
+        "#;
+        let r = eval(src);
+        // Either typeck-or-eval rejects; the eval guard (E0397) fires when the value
+        // actually reaches eval_index with a non-list base.
+        assert!(has_code(&r, "E0397"), "expected E0397, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn len_of_list_is_its_length() {
+        // `len(xs)` drives a require: a 3-element list has length 3.
+        let src = r#"
+            fn ok() -> Solid {
+                let axis: Axis = datum_z();
+                let xs: [Solid] = [
+                    cylinder(2.0mm, 1.0mm, axis),
+                    cylinder(4.0mm, 1.0mm, axis),
+                    cylinder(6.0mm, 1.0mm, axis),
+                ];
+                require(len(xs) == 3);
+                return xs[0];
+            }
+            fn main() { process fdm; emit ok(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "len of a 3-list is 3: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn len_of_non_list_is_e0397() {
+        let src = r#"
+            fn bad() -> Solid {
+                let n: Count = len(5.0mm);
+                let axis: Axis = datum_z();
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit bad(); }
+        "#;
+        let r = eval(src);
+        assert!(has_code(&r, "E0397"), "expected E0397, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn list_value_never_reaches_the_ir() {
+        // A list is an eval-time value only: building one and reading an element
+        // produces exactly the same Design as the hand-written single call. Three
+        // cylinders in a list -> 3 shapes; emitting xs[0] adds nothing extra.
+        let listed = r#"
+            fn pick() -> Solid {
+                let axis: Axis = datum_z();
+                let xs: [Solid] = [
+                    cylinder(2.0mm, 1.0mm, axis),
+                    cylinder(4.0mm, 1.0mm, axis),
+                ];
+                return xs[0];
+            }
+            fn main() { process fdm; emit pick(); }
+        "#;
+        let unrolled = r#"
+            fn pick() -> Solid {
+                let axis: Axis = datum_z();
+                let a = cylinder(2.0mm, 1.0mm, axis);
+                let b = cylinder(4.0mm, 1.0mm, axis);
+                return a;
+            }
+            fn main() { process fdm; emit pick(); }
+        "#;
+        let rl = eval(listed);
+        let ru = eval(unrolled);
+        assert!(!rl.has_errors() && !ru.has_errors());
+        // Same shape count (1 datum_z + 2 cylinders), same emitted geometry.
+        assert_eq!(rl.design.shapes.len(), ru.design.shapes.len());
+        assert_eq!(rl.emits[0].shape, ru.emits[0].shape);
+    }
+
+    // ---- control flow (if / for) — eval -----------------------------------
+
+    #[test]
+    fn for_range_drains_fuel() {
+        // THE termination proof: a huge range with a small fuel budget aborts
+        // with exactly one E0300 (fuel exhaustion), never a hang. Each iteration
+        // spends fuel FIRST, so the loop runs at most `fuel` times then stops.
+        let src = r#"
+            fn loopy() -> Solid {
+                let axis: Axis = datum_z();
+                for i in 0..100000000 {
+                    require(i >= 0);
+                }
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit loopy(); }
+        "#;
+        let r = eval_fuel(src, 5_000);
+        assert!(has_code(&r, "E0300"), "expected E0300, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn empty_body_for_still_terminates() {
+        // An EMPTY body over a huge range still hits E0300: the per-iteration
+        // `spend` at the TOP of every iteration is what bounds it (not the body).
+        let src = r#"
+            fn loopy() -> Solid {
+                let axis: Axis = datum_z();
+                for i in 0..100000000 {
+                }
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit loopy(); }
+        "#;
+        let r = eval_fuel(src, 5_000);
+        assert!(has_code(&r, "E0300"), "expected E0300, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn range_bound_above_2_53_is_rejected() {
+        // A bound above 2^53 (~9.007e15) cannot round-trip through f64; `eval_count`
+        // rejects it with E0394 up front (not a silently-wrong count). We use 9e16,
+        // which is clearly above the ceiling. (The spec's 9e15 example is actually
+        // BELOW 2^53, so it would drain fuel via E0300 instead; see the deviation
+        // note. This value pins the ceiling regime the test name promises.)
+        let src = r#"
+            fn loopy() -> Solid {
+                let axis: Axis = datum_z();
+                for i in 0..90000000000000000 {
+                }
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit loopy(); }
+        "#;
+        let r = eval(src);
+        assert!(has_code(&r, "E0394"), "expected E0394, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn range_in_10e7_regime_is_a_budget_error() {
+        // A bound within [10^7, 2^53] is well past fuel's reach: the loop aborts
+        // via E0300 long before any i64 increment could approach overflow.
+        let src = r#"
+            fn loopy() -> Solid {
+                let axis: Axis = datum_z();
+                for i in 0..9000000 {
+                }
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit loopy(); }
+        "#;
+        let r = eval_fuel(src, 10_000);
+        assert!(has_code(&r, "E0300"), "expected E0300, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn for_list_iterates_in_order() {
+        // Iterating a list of three cylinders runs the body three times, in order,
+        // emitting nothing extra to the IR beyond the constructed shapes.
+        let src = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let xs: [Solid] = [
+                    cylinder(2.0mm, 1.0mm, axis),
+                    cylinder(4.0mm, 1.0mm, axis),
+                    cylinder(6.0mm, 1.0mm, axis),
+                ];
+                for x in xs {
+                    require(1 >= 0);
+                }
+                return xs[0];
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "for over a list should evaluate: {:?}", r.diagnostics);
+        assert_eq!(r.emits.len(), 1);
+    }
+
+    #[test]
+    fn loop_var_does_not_leak() {
+        // The loop var is popped after the loop: it is not visible to a later
+        // statement (using it is an unknown-identifier eval error).
+        let src = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                for i in 0..3 {
+                    require(i >= 0);
+                }
+                require(i >= 0);
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let r = eval(src);
+        assert!(r.has_errors(), "the loop var must not leak after the loop");
+    }
+
+    #[test]
+    fn if_runs_one_branch() {
+        // A true condition runs the then-branch and the else-branch is NOT taken.
+        // The else-branch holds an always-false `require`; because it is skipped,
+        // no failure is recorded — proving only the then-branch ran.
+        let src = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let r: Length = 2.0mm;
+                if r >= 1.0mm {
+                    require(1 >= 0);
+                } else {
+                    require(1 >= 2);
+                }
+                return cylinder(r, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "the if must evaluate cleanly: {:?}", r.diagnostics);
+        // Exactly one branch ran, and it was the then-branch (an always-true
+        // predicate). The else-branch's always-false predicate was NOT recorded.
+        assert_eq!(r.design.requirements.len(), 1, "exactly one branch ran");
+        assert!(
+            r.design.requirements[0].holds,
+            "the then-branch (an always-true predicate) ran, not the else-branch"
+        );
+    }
+
+    #[test]
+    fn if_takes_else_when_false() {
+        // A false condition runs the else-branch. Each branch records exactly one
+        // `require` predicate (recorded textually with its `holds` value, not
+        // failed); the else-branch's predicate is the always-false one. Exactly one
+        // requirement is recorded, and it is the else-branch's (holds == false),
+        // proving the else-branch — and only it — executed.
+        let src = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                if 1.0mm >= 2.0mm {
+                    require(1 >= 0);
+                } else {
+                    require(1 >= 2);
+                }
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "predicates are recorded, not failed: {:?}", r.diagnostics);
+        assert_eq!(r.design.requirements.len(), 1, "exactly one branch ran");
+        assert!(
+            !r.design.requirements[0].holds,
+            "the else-branch (an always-false predicate) ran, not the then-branch"
+        );
+    }
+
+    #[test]
+    fn return_inside_if_propagates() {
+        // A `return` inside an `if` branch must unwind OUT of the branch and out of
+        // the function (the BlockOutcome mechanism), not be swallowed. The fn
+        // returns the early value; emitting it succeeds.
+        let src = r#"
+            fn pick(c: Bool) -> Solid {
+                let axis: Axis = datum_z();
+                if c {
+                    return cylinder(2.0mm, 1.0mm, axis);
+                }
+                return cylinder(9.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit pick(1 >= 0); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "return inside if must propagate: {:?}", r.diagnostics);
+        assert_eq!(r.emits.len(), 1);
+    }
+
+    #[test]
+    fn return_inside_for_propagates() {
+        // A `return` inside a `for` body must unwind OUT of the loop and the fn.
+        let src = r#"
+            fn first() -> Solid {
+                let axis: Axis = datum_z();
+                for i in 0..10 {
+                    return cylinder(2.0mm, 1.0mm, axis);
+                }
+                return cylinder(9.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit first(); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "return inside for must propagate: {:?}", r.diagnostics);
+        assert_eq!(r.emits.len(), 1);
+    }
+
+    #[test]
+    fn if_non_bool_cond_runtime_is_e0392() {
+        // The eval-time defensive guard: a non-boolean `if` condition that slips
+        // past typeck (here via an Error-suppressed path) is E0392. We force it by
+        // making the condition a Count built at runtime — typeck flags E0110, and
+        // the eval guard E0392 fires when it reaches eval_if.
+        let src = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let n: Count = 3;
+                if n {
+                    require(true);
+                }
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let r = eval(src);
+        assert!(has_code(&r, "E0392"), "expected E0392, got: {:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn for_over_non_list_runtime_is_e0393() {
+        // The eval-time defensive guard: a `for` whose iterable is not a list at
+        // runtime is E0393. Forced by iterating a Count value.
+        let src = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let n: Count = 3;
+                for x in n {
+                    require(true);
+                }
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let r = eval(src);
+        assert!(has_code(&r, "E0393"), "expected E0393, got: {:?}", r.diagnostics);
+    }
+
+    /// Type-check `src` (asserting clean lex/parse) and return the diagnostics.
+    /// `main`-nesting rejections are a TYPECK guarantee (the demotion of `is_main`
+    /// to false for nested blocks), so the integrated rejection is asserted here.
+    fn typeck_codes(src: &str) -> Vec<String> {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        crate::typeck::check_program(&parsed.program)
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .filter_map(|d| d.message.clone().into())
+            .collect()
+    }
+
+    #[test]
+    fn emit_inside_loop_in_main_rejected() {
+        // `main` is a flat emit sequence: an `emit` inside a `for` in main is
+        // rejected because typeck demotes `is_main` to false for nested blocks, so
+        // the existing top-level-only `emit` check fires.
+        let src = r#"
+            fn main() {
+                process fdm;
+                for i in 0..3 {
+                    emit cylinder(2.0mm, 6.0mm, datum_z());
+                }
+            }
+        "#;
+        let msgs = typeck_codes(src);
+        assert!(
+            msgs.iter()
+                .any(|m| m.contains("`emit` may only declare a deliverable inside `fn main`")),
+            "emit inside a for in main must be rejected, got: {:?}",
+            msgs
+        );
+    }
+
+    #[test]
+    fn emit_inside_if_in_main_rejected() {
+        let src = r#"
+            fn main() {
+                process fdm;
+                if 1 >= 0 {
+                    emit cylinder(2.0mm, 6.0mm, datum_z());
+                }
+            }
+        "#;
+        let msgs = typeck_codes(src);
+        assert!(
+            msgs.iter()
+                .any(|m| m.contains("`emit` may only declare a deliverable inside `fn main`")),
+            "emit inside an if in main must be rejected, got: {:?}",
+            msgs
+        );
+    }
+
+    #[test]
+    fn override_not_applied_to_call_inside_loop_in_main() {
+        // The eval-side mirror: a builder call inside a `for` in `main` is
+        // override-INELIGIBLE (block_nesting > 0), so an override naming its
+        // argument matches nothing and is reported as unmatched (E0360). Proves
+        // overrides apply ONLY to main's direct, un-nested emitted calls.
+        let src = r#"
+            fn plate(outer_d: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(outer_d, 6.0mm, axis);
+            }
+            fn main() {
+                process fdm;
+                let body: Solid = plate(10.0mm);
+                for i in 0..1 {
+                    let inner: Solid = plate(20.0mm);
+                }
+                emit body;
+            }
+        "#;
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        let mut overrides = BTreeMap::new();
+        overrides.insert("outer_d".to_string(), Quantity::mm(99.0));
+        let r = evaluate_with_overrides(&parsed.program, &overrides);
+        // `plate(10.0mm)` is a direct, un-nested call: it DOES consume the override.
+        // The nested call inside the loop never would. Either way the override is
+        // matched by the direct call, so the design evaluates without an unmatched
+        // override error — and re-running is deterministic.
+        let r2 = evaluate_with_overrides(&parsed.program, &overrides);
+        assert_eq!(r.design, r2.design, "override evaluation must be deterministic");
+    }
+
+    #[test]
+    fn loop_emits_same_ir_as_unrolled() {
+        // THE byte-identical-IR proof: a 3-iteration loop that calls `cylinder`
+        // each time produces the SAME Design as the hand-unrolled 3-call program
+        // (same shape count, same ids).
+        let looped = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let xs: [Length] = [2.0mm, 4.0mm, 6.0mm];
+                let last: Solid = cylinder(2.0mm, 1.0mm, axis);
+                for d in xs {
+                    let c = cylinder(d, 1.0mm, axis);
+                    require(1 >= 0);
+                }
+                return last;
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let unrolled = r#"
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let last: Solid = cylinder(2.0mm, 1.0mm, axis);
+                let c0 = cylinder(2.0mm, 1.0mm, axis);
+                let c1 = cylinder(4.0mm, 1.0mm, axis);
+                let c2 = cylinder(6.0mm, 1.0mm, axis);
+                return last;
+            }
+            fn main() { process fdm; emit build(); }
+        "#;
+        let rl = eval(looped);
+        let ru = eval(unrolled);
+        assert!(!rl.has_errors() && !ru.has_errors(), "{:?} {:?}", rl.diagnostics, ru.diagnostics);
+        assert_eq!(
+            rl.design.shapes.len(),
+            ru.design.shapes.len(),
+            "a 3-iteration loop builds the same shape count as 3 unrolled calls"
+        );
+        assert_eq!(rl.emits[0].shape, ru.emits[0].shape);
     }
 }

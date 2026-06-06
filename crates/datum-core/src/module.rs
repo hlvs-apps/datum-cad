@@ -49,8 +49,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::ast::{
-    Arg, Block, Expr, FieldInit, FnDecl, FnParam, Item, Program, Stmt, StructDecl, StructField,
-    TypeExpr,
+    Arg, Block, Expr, FieldInit, FnDecl, FnParam, ForIter, Item, Program, Stmt, StructDecl,
+    StructField, TypeExpr,
 };
 use crate::diag::Diagnostic;
 use crate::span::{Span, Spanned};
@@ -994,6 +994,14 @@ impl Rewriter<'_> {
                     span: self.sp(span),
                 }
             }
+            TypeExpr::List { elem, span } => TypeExpr::List {
+                elem: Box::new(self.rewrite_type(*elem)),
+                span: self.sp(span),
+            },
+            TypeExpr::Tuple { elems, span } => TypeExpr::Tuple {
+                elems: elems.into_iter().map(|e| self.rewrite_type(e)).collect(),
+                span: self.sp(span),
+            },
         }
     }
 
@@ -1027,6 +1035,20 @@ impl Rewriter<'_> {
                 value: self.rewrite_expr(value),
                 span: self.sp(span),
             },
+            Stmt::LetTuple {
+                names,
+                ty,
+                value,
+                span,
+            } => Stmt::LetTuple {
+                names: names
+                    .into_iter()
+                    .map(|n| Spanned::new(n.node, self.sp(n.span)))
+                    .collect(),
+                ty: ty.map(|t| self.rewrite_type(t)),
+                value: self.rewrite_expr(value),
+                span: self.sp(span),
+            },
             Stmt::Return { value, span } => Stmt::Return {
                 value: self.rewrite_expr(value),
                 span: self.sp(span),
@@ -1052,6 +1074,40 @@ impl Rewriter<'_> {
                 expr: self.rewrite_expr(expr),
                 span: self.sp(span),
             },
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                span,
+            } => Stmt::If {
+                cond: self.rewrite_expr(cond),
+                then_block: self.rewrite_block(then_block),
+                else_block: else_block.map(|b| self.rewrite_block(b)),
+                span: self.sp(span),
+            },
+            Stmt::For {
+                var,
+                iter,
+                body,
+                span,
+            } => {
+                // The loop var is a local binding (it shadows in the body and is
+                // not one of this module's top-level decls), so it passes through
+                // `mangle_local_ref` unchanged — only its span is rebased.
+                let iter = match iter {
+                    ForIter::Range { start, end } => ForIter::Range {
+                        start: self.rewrite_expr(start),
+                        end: self.rewrite_expr(end),
+                    },
+                    ForIter::List(list_e) => ForIter::List(self.rewrite_expr(list_e)),
+                };
+                Stmt::For {
+                    var: Spanned::new(var.node, self.sp(var.span)),
+                    iter,
+                    body: self.rewrite_block(body),
+                    span: self.sp(span),
+                }
+            }
         }
     }
 
@@ -1104,6 +1160,19 @@ impl Rewriter<'_> {
             Expr::StructLit { name, fields, span } => Expr::StructLit {
                 name: Spanned::new(self.mangle_local_ref(&name.node), self.sp(name.span)),
                 fields: fields.into_iter().map(|f| self.rewrite_field_init(f)).collect(),
+                span: self.sp(span),
+            },
+            Expr::List { elems, span } => Expr::List {
+                elems: elems.into_iter().map(|e| self.rewrite_expr(e)).collect(),
+                span: self.sp(span),
+            },
+            Expr::Index { base, index, span } => Expr::Index {
+                base: Box::new(self.rewrite_expr(*base)),
+                index: Box::new(self.rewrite_expr(*index)),
+                span: self.sp(span),
+            },
+            Expr::Tuple { elems, span } => Expr::Tuple {
+                elems: elems.into_iter().map(|e| self.rewrite_expr(e)).collect(),
                 span: self.sp(span),
             },
         }

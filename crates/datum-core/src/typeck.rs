@@ -29,7 +29,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
-    Arg, BinOp, Block, Expr, FieldInit, FnDecl, Item, Program, Stmt, StructDecl, TypeExpr, UnOp,
+    Arg, BinOp, Block, Expr, FieldInit, FnDecl, ForIter, Item, Program, Stmt, StructDecl, TypeExpr,
+    UnOp,
 };
 use crate::diag::{Diagnostic, Label, Severity};
 use crate::process::is_process;
@@ -158,6 +159,14 @@ impl Checker {
         );
     }
 
+    /// Push an error with an EXPLICIT diagnostic code (the depth-feature codes
+    /// E0110-E0119). The plain `error` helper hard-codes E0100; this sibling lets
+    /// the collection/control-flow arms carry their precise band code.
+    fn error_code(&mut self, message: impl Into<String>, span: Span, code: &str) {
+        self.diagnostics
+            .push(Diagnostic::error(message, span).with_code(code));
+    }
+
     // -- pass 1: collect top-level declarations ----------------------------
 
     fn collect_decls(&mut self, program: &Program) {
@@ -237,15 +246,22 @@ impl Checker {
     /// not declared structs produce an "unknown type" diagnostic and yield
     /// [`Type::Error`] so checking continues.
     fn resolve_type_expr(&mut self, te: &TypeExpr) -> Type {
-        let name = te.name();
-        if let Some(t) = Type::from_builtin_name(name) {
-            return t;
+        match te {
+            TypeExpr::Named { name, span } => {
+                if let Some(t) = Type::from_builtin_name(name) {
+                    return t;
+                }
+                if self.structs.contains_key(name) {
+                    return Type::Struct(name.to_string());
+                }
+                self.error(format!("unknown type `{}`", name), *span);
+                Type::Error
+            }
+            TypeExpr::List { elem, .. } => Type::List(Box::new(self.resolve_type_expr(elem))),
+            TypeExpr::Tuple { elems, .. } => {
+                Type::Tuple(elems.iter().map(|e| self.resolve_type_expr(e)).collect())
+            }
         }
-        if self.structs.contains_key(name) {
-            return Type::Struct(name.to_string());
-        }
-        self.error(format!("unknown type `{}`", name), te.span());
-        Type::Error
     }
 
     // -- pass 2: check declarations & bodies --------------------------------
@@ -406,6 +422,151 @@ impl Checker {
             Stmt::Expr { expr, .. } => {
                 let _ = self.infer_expr(expr, scope);
             }
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                ..
+            } => {
+                let ct = self.infer_expr(cond, scope);
+                if !matches!(ct, Type::Bool | Type::Error) {
+                    self.error_code(
+                        format!("`if` condition must be a Bool, found `{}`", ct.display()),
+                        cond.span(),
+                        "E0110",
+                    );
+                }
+                // Each block is checked in a CHILD scope (truncate after) so a
+                // block-local `let` does not leak. Flat Scope => snapshot len.
+                // is_main is DEMOTED to false for nested blocks: `emit`/`process`
+                // are illegal inside a branch, and override eligibility never
+                // reaches a nested call.
+                let mark = scope.bindings.len();
+                self.check_block(then_block, scope, ret, /* is_main */ false);
+                scope.bindings.truncate(mark);
+                if let Some(eb) = else_block {
+                    let mark = scope.bindings.len();
+                    self.check_block(eb, scope, ret, /* is_main */ false);
+                    scope.bindings.truncate(mark);
+                }
+            }
+            Stmt::For {
+                var, iter, body, ..
+            } => {
+                let elem = match iter {
+                    ForIter::Range { start, end } => {
+                        for e in [start, end] {
+                            let t = self.infer_expr(e, scope);
+                            if !t.assignable_to(&Type::count()) && !matches!(t, Type::Error) {
+                                self.error_code(
+                                    format!(
+                                        "range bound must be an integer Count, found `{}`",
+                                        t.display()
+                                    ),
+                                    e.span(),
+                                    "E0111",
+                                );
+                            }
+                        }
+                        Type::count()
+                    }
+                    ForIter::List(list_e) => match self.infer_expr(list_e, scope) {
+                        Type::List(t) => *t,
+                        Type::Error => Type::Error,
+                        other => {
+                            self.error_code(
+                                format!(
+                                    "`for` can only iterate a list or an integer range, found `{}`",
+                                    other.display()
+                                ),
+                                list_e.span(),
+                                "E0112",
+                            );
+                            Type::Error
+                        }
+                    },
+                };
+                let mark = scope.bindings.len();
+                scope.bind(var.node.clone(), elem); // loop var visible in body only
+                // is_main DEMOTED to false: no `emit`/`process` inside a loop body,
+                // and no override eligibility for nested calls.
+                self.check_block(body, scope, ret, /* is_main */ false);
+                scope.bindings.truncate(mark); // pop var + body locals
+            }
+            Stmt::LetTuple {
+                names,
+                ty,
+                value,
+                span,
+            } => {
+                let got = self.infer_expr(value, scope);
+                // Optional annotation: `let (a, b): (Length, Solid) = ...`.
+                let declared: Option<Vec<Type>> =
+                    ty.as_ref().and_then(|t| match self.resolve_type_expr(t) {
+                        Type::Tuple(ts) => Some(ts),
+                        Type::Error => None,
+                        other => {
+                            self.error_code(
+                                format!(
+                                    "destructuring annotation must be a tuple type, found `{}`",
+                                    other.display()
+                                ),
+                                t.span(),
+                                "E0113",
+                            );
+                            None
+                        }
+                    });
+                match got {
+                    Type::Tuple(elems) if elems.len() == names.len() => {
+                        for (i, (n, t)) in names.iter().zip(elems).enumerate() {
+                            if let Some(d) = declared.as_ref().and_then(|d| d.get(i)) {
+                                self.check_assignable(
+                                    &t,
+                                    d,
+                                    value.span(),
+                                    "destructuring binding",
+                                );
+                                scope.bind(n.node.clone(), d.clone());
+                            } else {
+                                scope.bind(n.node.clone(), t);
+                            }
+                        }
+                    }
+                    Type::Tuple(elems) => {
+                        self.error_code(
+                            format!(
+                                "tuple destructuring arity mismatch: pattern binds {} name(s) but value is a {}-tuple",
+                                names.len(),
+                                elems.len()
+                            ),
+                            *span,
+                            "E0113",
+                        );
+                        for n in names {
+                            scope.bind(n.node.clone(), Type::Error);
+                        }
+                    }
+                    Type::Error => {
+                        for n in names {
+                            scope.bind(n.node.clone(), Type::Error);
+                        }
+                    }
+                    other => {
+                        self.error_code(
+                            format!(
+                                "cannot destructure a non-tuple value of type `{}`",
+                                other.display()
+                            ),
+                            value.span(),
+                            "E0113",
+                        );
+                        for n in names {
+                            scope.bind(n.node.clone(), Type::Error);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -508,6 +669,122 @@ impl Checker {
             Expr::Field { base, field, .. } => self.infer_field(base, field.span, scope),
             Expr::StructLit { name, fields, span } => {
                 self.infer_struct_lit(name.node.as_str(), name.span, fields, *span, scope)
+            }
+            Expr::List { elems, span } => self.infer_list_lit(elems, *span, scope),
+            Expr::Index { base, index, span } => self.infer_index(base, index, *span, scope),
+            Expr::Tuple { elems, span } => self.infer_tuple_lit(elems, *span, scope),
+        }
+    }
+
+    /// Infer a tuple literal `(a, b, ...)`. Each element is inferred EXACTLY ONCE
+    /// (so a degenerate literal is not re-walked and re-diagnosed); a `Unit` element
+    /// is rejected (E0114); arity must be >= 2 (a 1-paren is grouping, collapsed in
+    /// the parser — a `< 2` literal reaching here is E0114).
+    fn infer_tuple_lit(&mut self, elems: &[Expr], span: Span, scope: &mut Scope) -> Type {
+        let mut tys: Vec<Type> = Vec::with_capacity(elems.len());
+        for e in elems {
+            let t = self.infer_expr(e, scope);
+            if matches!(t, Type::Unit) {
+                self.error_code("a tuple element must be a value, found `()`", e.span(), "E0114");
+                tys.push(Type::Error);
+            } else {
+                tys.push(t);
+            }
+        }
+        if elems.len() < 2 {
+            self.error_code("a tuple needs at least two elements", span, "E0114");
+            return Type::Error;
+        }
+        Type::Tuple(tys)
+    }
+
+    /// Infer a list literal `[a, b, c]`. All elements must JOIN to a single
+    /// element type; an empty literal or a `Unit` element is rejected (E0114).
+    fn infer_list_lit(&mut self, elems: &[Expr], span: Span, scope: &mut Scope) -> Type {
+        if elems.is_empty() {
+            // No element to infer from; an empty list has no usable element
+            // type. Reject (no type-annotation flows in here in v2).
+            self.error_code(
+                "empty list literal has no element type; bind it with an annotation \
+                 or give at least one element",
+                span,
+                "E0114",
+            );
+            return Type::Error;
+        }
+        // A list element must be a VALUE, never `()`. A statement-like call
+        // (`provide(..)`/`connect(..)`) types as `Unit`; `[provide(a)]` would
+        // otherwise type as `[()]` and eval to `Value::List([Unit])`, which is
+        // nonsense. Reject any `Unit` element with E0114.
+        let reject_unit = |me: &mut Self, t: &Type, sp: Span| -> bool {
+            if matches!(t, Type::Unit) {
+                me.error_code("a list element must be a value, found `()`", sp, "E0114");
+                true
+            } else {
+                false
+            }
+        };
+        // All elements must JOIN to one element type. `join` reuses
+        // assignable_to (so [solid, part] : [Part]); mismatch => E0114.
+        let mut elem_ty = self.infer_expr(&elems[0], scope);
+        if reject_unit(self, &elem_ty, elems[0].span()) {
+            elem_ty = Type::Error;
+        }
+        for e in &elems[1..] {
+            let mut t = self.infer_expr(e, scope);
+            if reject_unit(self, &t, e.span()) {
+                t = Type::Error;
+            }
+            match join(&elem_ty, &t) {
+                Some(j) => elem_ty = j,
+                None => {
+                    self.error_code(
+                        format!(
+                            "list elements disagree: `{}` vs `{}`",
+                            elem_ty.display(),
+                            t.display()
+                        ),
+                        e.span(),
+                        "E0114",
+                    );
+                    elem_ty = Type::Error;
+                }
+            }
+        }
+        Type::List(Box::new(elem_ty))
+    }
+
+    /// Infer an index expression `base[index]`. The index must be a `Count`; the
+    /// base must be a list. A tuple is heterogeneous and has no static element type
+    /// for a runtime index, so indexing one is E0117 (destructure instead); any
+    /// other non-list base is E0118.
+    fn infer_index(&mut self, base: &Expr, index: &Expr, span: Span, scope: &mut Scope) -> Type {
+        let it = self.infer_expr(index, scope);
+        if !it.assignable_to(&Type::count()) && !matches!(it, Type::Error) {
+            self.error_code(
+                format!("index must be a Count, found `{}`", it.display()),
+                index.span(),
+                "E0116",
+            );
+        }
+        match self.infer_expr(base, scope) {
+            Type::List(t) => *t,
+            Type::Tuple(_) => {
+                self.error_code(
+                    "a tuple cannot be indexed; destructure it with `let (a, b) = ...`",
+                    span,
+                    "E0117",
+                );
+                Type::Error
+            }
+            Type::Error => Type::Error,
+            other => {
+                self.error_code(
+                    format!("cannot index a value of type `{}`", other.display()),
+                    base.span(),
+                    "E0118",
+                );
+                Type::Error
             }
         }
     }
@@ -788,6 +1065,37 @@ impl Checker {
                 return Type::Error;
             }
         };
+
+        // `len(list) -> Count`. The builtin wins over any user `fn len` (mirrors
+        // eval's `is_builtin`, which makes `len` win at the call site). We
+        // intercept it HERE — ahead of the user-fn lookup AND the generic builtin
+        // lookup — so the two phases agree that the builtin wins. `len`'s param is
+        // `[T]` for any `T`, which the fixed `Builtin` table can't express, so it
+        // is handled inline. The single argument is inferred EXACTLY ONCE.
+        if name == "len" {
+            let arg_ty = args.first().map(|a| self.infer_expr(&a.value, scope));
+            // Type any further args (for their own diagnostics) without re-walking
+            // the first.
+            for a in args.iter().skip(1) {
+                let _ = self.infer_expr(&a.value, scope);
+            }
+            if args.len() != 1 || args.iter().any(|a| a.is_named()) {
+                self.error_code(
+                    "`len` takes exactly one positional list argument",
+                    span,
+                    "E0118",
+                );
+            }
+            match &arg_ty {
+                Some(Type::List(_)) | Some(Type::Error) | None => {}
+                Some(t) => self.error_code(
+                    format!("`len` expects a list, found `{}`", t.display()),
+                    span,
+                    "E0118",
+                ),
+            }
+            return Type::count();
+        }
 
         // Reserved contract forms get bespoke handling.
         if is_reserved_callee(&name) {
@@ -1260,6 +1568,32 @@ fn is_reserved_callee(name: &str) -> bool {
     )
 }
 
+/// The least upper bound of two element/branch types: deterministic, total,
+/// preferring the WIDER via `assignable_to`. Returns `None` when the two cannot
+/// reconcile (the caller then reports a mismatch). `Error` joins with anything
+/// (it suppresses cascades after a prior diagnostic).
+fn join(a: &Type, b: &Type) -> Option<Type> {
+    if matches!(a, Type::Error) {
+        return Some(b.clone());
+    }
+    if matches!(b, Type::Error) {
+        return Some(a.clone());
+    }
+    if a == b {
+        return Some(a.clone());
+    }
+    if a.assignable_to(b) {
+        return Some(b.clone()); // b is wider (e.g. Part)
+    }
+    if b.assignable_to(a) {
+        return Some(a.clone()); // a is wider
+    }
+    match (a, b) {
+        (Type::List(x), Type::List(y)) => Some(Type::List(Box::new(join(x, y)?))),
+        _ => None,
+    }
+}
+
 /// Whether `name` is a standard-part builder handled by
 /// [`Checker::check_standard_builder`].
 fn is_standard_builder(name: &str) -> bool {
@@ -1288,6 +1622,9 @@ fn describe_arg_shape(expr: &Expr) -> &'static str {
         Expr::Field { .. } => "a field access",
         Expr::StructLit { .. } => "a struct literal",
         Expr::Path { .. } => "a path",
+        Expr::List { .. } => "a list literal",
+        Expr::Index { .. } => "an index expression",
+        Expr::Tuple { .. } => "a tuple",
         Expr::Ident { .. } | Expr::Int { .. } => "a designation token",
     }
 }
@@ -1374,6 +1711,144 @@ mod tests {
             .filter(|d| d.severity == Severity::Error)
             .map(|d| d.message.clone())
             .collect()
+    }
+
+    /// The error codes of every error-severity diagnostic, in order.
+    fn error_codes(r: &TypeckResult) -> Vec<String> {
+        r.diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .filter_map(|d| d.code.clone())
+            .collect()
+    }
+
+    #[test]
+    fn list_literal_joins_to_widest_element() {
+        // [Solid, Part] joins to [Part]; the let binds cleanly to [Part].
+        let ok = r#"
+            fn s() -> Solid { let a: Axis = datum_z(); return cylinder(2.0mm, 1.0mm, a); }
+            fn p() -> Part  { let a: Axis = datum_z(); return assembly(cylinder(2.0mm, 1.0mm, a)); }
+            fn f() { let xs: [Part] = [s(), p()]; }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "a [Solid, Part] list should join to [Part], got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn list_elements_must_join() {
+        // A list mixing a Length and an Angle cannot join -> E0114.
+        let bad = "fn f() { let xs = [2.0mm, 20deg]; }";
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0114"), "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn empty_list_literal_rejected() {
+        // An empty list literal has no element type -> E0114.
+        let bad = "fn f() { let xs = []; }";
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0114"), "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn list_of_unit_rejected() {
+        // `[provide(a)]` — provide(..) types as Unit; a Unit element is E0114
+        // ("a list element must be a value, found `()`").
+        let bad = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn f() {
+                let axis: Axis = datum_z();
+                let body = cylinder(2.0mm, 1.0mm, axis);
+                let xs = [provide(body.inner, Bore { d: 2.0mm, fit: H7 })];
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0114"), "{:?}", r.diagnostics);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("element must be a value")),
+            "{:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn index_must_be_count() {
+        // Indexing with a Length index is E0116.
+        let bad = "fn f() { let xs = [2.0mm, 3.0mm]; let y = xs[2.0mm]; }";
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0116"), "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn index_non_collection() {
+        // Indexing a non-list base is E0118.
+        let bad = "fn f() { let n = 5; let y = n[0]; }";
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0118"), "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn index_of_list_has_element_type() {
+        // `xs[0]` where xs: [Length] has type Length (no error).
+        let ok = "fn f() { let xs = [2.0mm, 3.0mm]; let y: Length = xs[0]; }";
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "indexing a [Length] should yield Length, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn len_returns_count() {
+        // `len(xs)` types as Count; binding it to a Count is fine.
+        let ok = "fn f() { let xs = [2.0mm, 3.0mm]; let n: Count = len(xs); }";
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "len(list) should be a Count, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn len_wrong_arg_is_e0118() {
+        // `len(5mm)` (non-list) and `len(a, b)` (wrong arity) are E0118, NOT the
+        // generic E0100.
+        let bad_non_list = "fn f() { let n = len(5.0mm); }";
+        let r1 = typeck(bad_non_list);
+        assert!(error_codes(&r1).iter().any(|c| c == "E0118"), "{:?}", r1.diagnostics);
+        assert!(
+            !error_codes(&r1).iter().any(|c| c == "E0100"),
+            "len misuse must not surface as the generic E0100: {:?}",
+            r1.diagnostics
+        );
+
+        let bad_arity = "fn f() { let xs = [2.0mm]; let n = len(xs, xs); }";
+        let r2 = typeck(bad_arity);
+        assert!(error_codes(&r2).iter().any(|c| c == "E0118"), "{:?}", r2.diagnostics);
+    }
+
+    #[test]
+    fn emit_list_rejected() {
+        // A list value is not assignable to Part, so `emit` of a list is rejected.
+        let bad = r#"
+            fn main() {
+                process fdm;
+                emit [2.0mm, 3.0mm];
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "emitting a list must be rejected"
+        );
     }
 
     #[test]
@@ -2001,5 +2476,161 @@ mod tests {
         assert!(is_fit_class("H7"));
         assert!(is_fit_class("g6"));
         assert!(!is_fit_class("foo"));
+    }
+
+    // ---- control flow (if / for) ------------------------------------------
+
+    #[test]
+    fn if_cond_must_be_bool() {
+        // A non-Bool `if` condition is E0110.
+        let bad = "fn f() { if 2.0mm { require(true); } }";
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0110"), "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn if_bool_cond_ok() {
+        // A comparison condition type-checks cleanly.
+        let ok = "fn f(a: Count, b: Count) { if a >= b { require(a >= b); } }";
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "a Bool `if` condition must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn for_range_bound_must_be_count() {
+        // A Length range bound is E0111.
+        let bad = "fn f() { for i in 0..2.0mm { require(i); } }";
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0111"), "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn for_range_count_bound_ok() {
+        // A Count range type-checks; the loop var is a Count visible in the body.
+        let ok = "fn f(n: Count) { for i in 0..n { require(i >= 0); } }";
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "a Count range must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn for_over_non_list() {
+        // Iterating a non-list, non-range value is E0112.
+        let bad = "fn f() { let n = 5; for x in n { require(x); } }";
+        let r = typeck(bad);
+        assert!(error_codes(&r).iter().any(|c| c == "E0112"), "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn for_over_list_binds_element_type() {
+        // `for x in xs` where xs: [Length] binds x: Length in the body.
+        let ok = "fn f() { let xs = [2.0mm, 3.0mm]; for x in xs { let y: Length = x; } }";
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "iterating a [Length] should bind x: Length, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn loop_var_does_not_leak_in_typeck() {
+        // The loop var is scoped to the body; referencing it after the loop is an
+        // unknown identifier (some error is reported, never silently accepted).
+        let bad = "fn f() { for i in 0..3 { require(i >= 0); } let y: Count = i; }";
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "the loop var must not leak out of the for body"
+        );
+    }
+
+    #[test]
+    fn emit_inside_for_in_main_rejected() {
+        // `main` is a flat emit sequence: an `emit` inside a `for` body is
+        // rejected (is_main is demoted to false for nested blocks).
+        let bad = r#"
+            fn main() {
+                process fdm;
+                for i in 0..3 {
+                    emit cylinder(2.0mm, 6.0mm, datum_z());
+                }
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("`emit` may only declare a deliverable inside `fn main`")),
+            "emit inside a for in main must be rejected, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn emit_inside_if_in_main_rejected() {
+        // The `if` analogue: an `emit` inside an `if` body in main is rejected.
+        let bad = r#"
+            fn main() {
+                process fdm;
+                if 1 >= 0 {
+                    emit cylinder(2.0mm, 6.0mm, datum_z());
+                }
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("`emit` may only declare a deliverable inside `fn main`")),
+            "emit inside an if in main must be rejected, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn process_inside_for_in_main_rejected() {
+        // The `process` analogue: a `process` stmt inside a `for` body is rejected.
+        let bad = r#"
+            fn main() {
+                for i in 0..3 {
+                    process fdm;
+                }
+                emit cylinder(2.0mm, 6.0mm, datum_z());
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("`process` may only set the build default inside `fn main`")),
+            "process inside a for in main must be rejected, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn return_inside_if_typechecks() {
+        // A `return` inside an `if` branch is checked against the fn's return type,
+        // but the strict top-level-return rule still requires a top-level return.
+        let ok = r#"
+            fn f(c: Bool) -> Count {
+                if c { return 1; }
+                return 0;
+            }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "a return inside an if (plus a top-level return) must type-check, got: {:?}",
+            error_messages(&r)
+        );
     }
 }
