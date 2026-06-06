@@ -207,6 +207,14 @@ cargo clippy --all-targets -D warnings
 
 ---
 
+## Where this is going
+
+See [`VISION.md`](VISION.md) for the north-star: the seven pillars (toleranced
+PDF drawings, deep 3D modeling, a norm-based standard library, an interactive 3D
+viewer, foreign-geometry import with fit-to-part bevels, **buildability** —
+CNC/FDM/casting/robotic assembly — and the AI-native authoring loop) and the
+M10+ roadmap toward producing real parts with no human in the loop.
+
 ## Open items
 
 See [`TODOS.md`](TODOS.md) for known issues and planned improvements.

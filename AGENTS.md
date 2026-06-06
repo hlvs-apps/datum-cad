@@ -21,6 +21,7 @@ Pick your section:
 
 | Doc | For |
 | --- | --- |
+| [`VISION.md`](VISION.md) | **North-star** — where datum cad is going (7 pillars → buildability → AI-authored parts) and the M10+ roadmap. Read for *destination*, not current state. |
 | [`README.md`](README.md) | Project overview, milestones, quick start, workspace layout. |
 | [`docs/AUTHORING.md`](docs/AUTHORING.md) | **Author entry doc** — how to write datum in a generate → check → repair loop: idioms, hard limits, patterns that compile. |
 | [`LANGUAGE.md`](LANGUAGE.md) | Full surface-language reference: grammar, types, every builtin signature. |
