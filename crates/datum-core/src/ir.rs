@@ -76,6 +76,16 @@ pub enum ShapeKind {
     },
     /// `union(a, b, ...)`.
     Union,
+    /// `linear_pattern(solid, count, spacing, axis)` — a COMPOUND of `count`
+    /// copies of the base solid (`inputs[0]`), copy `k` translated by `k*spacing`
+    /// along the pattern axis (`inputs[1]`, the `+Z` datum). Lowers to the same
+    /// `translate` + `compound` backend ops `union` uses (a compound, never a
+    /// boolean fuse — the copies are non-overlapping when `spacing` exceeds the
+    /// footprint, but a compound is robust even when they touch). `count` is a
+    /// `Count`; `spacing` is a `Length`. A non-positive `count`/`spacing` is
+    /// degenerate and rejected at lowering (E0423 / E0424), mirroring the box and
+    /// gear positivity guards.
+    LinearPattern { count: Quantity, spacing: Quantity },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,
 }

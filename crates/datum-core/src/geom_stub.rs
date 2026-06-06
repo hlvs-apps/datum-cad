@@ -78,6 +78,30 @@ pub fn union(design: &mut Design, inputs: &[ShapeId], span: Span) -> ShapeId {
     design.add_shape(ShapeKind::Union, span, inputs.to_vec())
 }
 
+/// Build a symbolic linear pattern of `count` copies of `solid`, each translated
+/// by `k*spacing` along `axis` (k = 0..count-1). Returns the new shape's id,
+/// construction-history-linked to the base solid (`inputs[0]`) and the axis
+/// datum (`inputs[1]`) — the same `[shape, axis]` shape `bore_hole` uses.
+///
+/// `count`/`spacing` positivity is validated at geometry lowering (E0423 /
+/// E0424), mirroring the box (E0422) and gear (E0404) positivity guards: the
+/// builder records the parameters; the kernel boundary rejects the degenerate
+/// pattern before any geometry is built.
+pub fn linear_pattern(
+    design: &mut Design,
+    solid: ShapeId,
+    count: Quantity,
+    spacing: Quantity,
+    axis: ShapeId,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::LinearPattern { count, spacing },
+        span,
+        vec![solid, axis],
+    )
+}
+
 /// Build an involute gear blank (`spur_gear` / `helical_gear`). Records the gear's
 /// parametric dimensions so the backend can extrude the real tooth profile and so
 /// derived accessors (pitch diameter, `center_distance`) read them back without
@@ -160,6 +184,14 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                 // The outer size is the largest of the unioned inputs.
                 worklist.extend(s.inputs.iter().copied());
             }
+            ShapeKind::LinearPattern { .. } => {
+                // A pattern's circular outer size is that of its base solid
+                // (`inputs[0]`); the spaced copies are translations of it. The axis
+                // (`inputs[1]`) is a datum and contributes nothing.
+                if let Some(&base) = s.inputs.first() {
+                    worklist.push(base);
+                }
+            }
             // A box has no circular pitch diameter — it contributes nothing to a
             // gear-meshing center-distance read (like an axis / opaque node).
             ShapeKind::Box { .. } | ShapeKind::Axis | ShapeKind::Opaque => {}
@@ -232,5 +264,35 @@ mod tests {
         let mut d = Design::default();
         let ax = datum_z(&mut d, span());
         assert!(pitch_diameter(&d, ax).is_none());
+    }
+
+    #[test]
+    fn linear_pattern_records_its_base_and_axis_as_inputs() {
+        // The pattern is `[base, axis]`-linked (the same shape `bore_hole` uses):
+        // input 0 is the base solid, input 1 is the axis datum.
+        let mut d = Design::default();
+        let ax = datum_z(&mut d, span());
+        let peg = cylinder(&mut d, Quantity::mm(6.0), Quantity::mm(4.0), ax, span());
+        let row = linear_pattern(&mut d, peg, Quantity::count(5.0), Quantity::mm(10.0), ax, span());
+        let s = &d.shapes[row.0];
+        assert!(matches!(
+            s.kind,
+            ShapeKind::LinearPattern { count, spacing }
+                if count.value == 5.0 && spacing.value == 10.0
+        ));
+        assert_eq!(s.inputs, vec![peg, ax]);
+    }
+
+    #[test]
+    fn linear_pattern_reports_its_base_pitch_diameter() {
+        // A pattern's circular outer size is that of its base solid (the copies are
+        // translations), so a pattern of 34mm cylinders reads back 34mm — never the
+        // pattern envelope.
+        let mut d = Design::default();
+        let ax = datum_z(&mut d, span());
+        let cyl = cylinder(&mut d, Quantity::mm(34.0), Quantity::mm(6.0), ax, span());
+        let row = linear_pattern(&mut d, cyl, Quantity::count(4.0), Quantity::mm(50.0), ax, span());
+        let dia = pitch_diameter(&d, row).expect("a pattern reports its base diameter");
+        assert_eq!(dia.value, 34.0);
     }
 }

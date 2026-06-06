@@ -1740,6 +1740,16 @@ fn builtin(name: &str) -> Option<Builtin> {
             ret: Type::Solid,
             variadic_min: Some(1),
         },
+        // `linear_pattern(solid, count, spacing, axis)` -> a Solid COMPOUND of
+        // `count` copies of `solid` spaced `spacing` apart along `axis`. `count` is
+        // a Count, `spacing` a Length, `axis` the `+Z` datum (matching the
+        // cylinder/bore_hole/gear axis convention). A non-positive count/spacing is
+        // degenerate and rejected at geometry lowering with E0423 / E0424,
+        // mirroring the box (E0422) positivity guard.
+        "linear_pattern" => b(
+            vec![Type::Solid, Type::count(), Type::length(), Type::Axis],
+            Type::Solid,
+        ),
         // `assembly(a, b, ...)` composes its members into a PART (a hierarchy of
         // sub-parts joined by connectors), distinct from `union` which fuses into a
         // Solid. Members are parts (a Solid auto-casts to Part), so the param type
@@ -2120,6 +2130,65 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "box with two args must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn linear_pattern_type_checks() {
+        // `linear_pattern(solid, count, spacing, axis) -> Solid` with the right
+        // dimensions accepts: a Count, a Length spacing, and the +Z axis datum.
+        let ok = r#"
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 5, 10.0mm, axis);
+            }
+            fn main() { process fdm; emit row(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "linear_pattern(solid, count, spacing, axis) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn linear_pattern_wrong_count_dimension_is_rejected() {
+        // The count must be a `Count`; a `Length` in the count slot is a static
+        // dimension error (the generic builtin-arg-type check), NOT a count-value
+        // guard (that runtime guard is E0423, fired at geometry lowering).
+        let bad = r#"
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 5.0mm, 10.0mm, axis);
+            }
+            fn main() { process fdm; emit row(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Length in the count slot of linear_pattern must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn linear_pattern_wrong_arity_is_rejected() {
+        // `linear_pattern` is fixed-arity (solid, count, spacing, axis); dropping
+        // the axis is an arity error.
+        let bad = r#"
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 5, 10.0mm);
+            }
+            fn main() { process fdm; emit row(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "linear_pattern with three args must be rejected by typeck"
         );
     }
 

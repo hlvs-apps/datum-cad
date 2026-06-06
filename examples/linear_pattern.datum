@@ -1,0 +1,34 @@
+// linear_pattern.datum — a row of identical pegs from one solid.
+//
+// `linear_pattern(solid, count, spacing, axis)` repeats a single base solid into
+// a COMPOUND of `count` copies, copy k translated by k*spacing along `axis` (the
+// `+Z` datum). It is pure reuse of the existing primitives: the base solid is
+// built once and the kernel translates + groups the copies (a compound, never a
+// boolean fuse — robust even when the copies touch). Change `count` or `spacing`
+// and the whole row re-derives.
+//
+// Here: five 6mm-diameter, 4mm-tall pegs stacked 10mm apart along Z. With a 10mm
+// pitch and a 4mm tall peg the copies are clearly separated, so the compound's
+// volume is exactly `count` single pegs.
+//
+// Like `bushing`/`box_plate`, `fn main` sets the build process and emits the
+// deliverable; the part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit peg_row(count: 5, peg_d: 6.0mm, peg_h: 4.0mm, pitch: 10.0mm);
+}
+
+fn peg_row(
+    count: Count = 5,
+    peg_d: Length = 6.0mm,
+    peg_h: Length = 4.0mm,
+    pitch: Length = 10.0mm,
+) -> Solid {
+    require(count >= 1);          // a pattern needs at least one copy
+    require(pitch > peg_h);       // keep the pegs separated, not overlapping
+
+    let axis: Axis = datum_z();
+    let peg = cylinder(peg_d, peg_h, axis);
+    return linear_pattern(peg, count, pitch, axis);
+}

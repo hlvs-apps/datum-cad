@@ -130,6 +130,53 @@ fn box_volume_equals_extent_product() {
 }
 
 #[test]
+fn linear_pattern_example_exports_valid_stl_and_step() {
+    // The `linear_pattern` builder, end to end: a row of pegs exports as a valid
+    // compound STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/linear_pattern.datum"),
+        "linear_pattern",
+    );
+}
+
+#[test]
+fn linear_pattern_volume_is_count_times_single_copy() {
+    // `linear_pattern(solid, count, spacing, axis)` lowers to an OCCT compound of
+    // `count` NON-OVERLAPPING translated copies, so its measured volume is exactly
+    // `count` single-copy volumes (within meshing/float tolerance). A 6mm-dia,
+    // 4mm-tall peg has volume pi*3^2*4; five of them, spaced 10mm (> 4mm tall) so
+    // they never touch, total 5x that. This is the M1 "real geometry, not a stub"
+    // + "compound, no overlap" check for the pattern builder.
+    let src = r#"
+        fn main() { process fdm; emit row(); }
+        fn row() -> Solid {
+            let axis: Axis = datum_z();
+            let peg = cylinder(6.0mm, 4.0mm, axis);
+            return linear_pattern(peg, 5, 10.0mm, axis);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of linear_pattern volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("pattern program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("linear pattern should lower");
+    let vol = backend.volume(handle).expect("OCCT measures pattern volume");
+
+    let single = std::f64::consts::PI * 3.0_f64 * 3.0 * 4.0; // pi*r^2*h, r=3mm, h=4mm
+    let expected = 5.0 * single;
+    // Cylinder volume is meshing-independent (exact b-rep), so a tight relative band.
+    assert!(
+        (vol - expected).abs() < expected * 1e-3,
+        "5-copy pattern volume {vol} should equal 5 single pegs {expected}"
+    );
+}
+
+#[test]
 fn gear_pair_example_exports_valid_stl_and_step() {
     // `gear_pair/` is a MULTI-FILE module (main.datum + gears.datum) in v2, so we
     // load it by PATH — `include_str!` cannot embed a directory.

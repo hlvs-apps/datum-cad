@@ -979,6 +979,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             ShapeKind::BoreHole { bore } => self.lower_bore_hole(shape, bore.value, span)?,
             ShapeKind::Union => self.lower_union(shape, span)?,
+            ShapeKind::LinearPattern { count, spacing } => {
+                self.lower_linear_pattern(shape, count.value, spacing.value, span)?
+            }
             ShapeKind::Opaque => {
                 return Err(Diagnostic::error(
                     "cannot build geometry for an opaque shape (no kernel lowering defined)",
@@ -1105,6 +1108,91 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         if placed.len() == 1 {
             // A single-member union is just that member.
             return Ok(placed[0]);
+        }
+        self.backend
+            .compound(&placed)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `linear_pattern(solid, count, spacing, axis)` to a
+    /// [`GeometryBackend::compound`] of `count` copies of the base solid, copy `k`
+    /// translated by `k*spacing` along the pattern axis (`+Z`, the datum
+    /// convention). PURE REUSE of [`GeometryBackend::translate`] +
+    /// [`GeometryBackend::compound`] — exactly the ops `union` lowers to. The base
+    /// solid is built ONCE; each copy reuses that single handle (translated), so the
+    /// kernel never re-derives the geometry.
+    ///
+    /// Positivity is enforced HERE, at the kernel boundary, mirroring the box
+    /// (E0422) and gear (E0404) positivity guards (`count`/`spacing` are runtime
+    /// values, so this is the same lowering-time guard those use, not a static
+    /// type-check):
+    ///  - `count < 1` (or non-finite) => E0423 (a pattern needs at least one copy),
+    ///  - non-positive `spacing` => E0424 (copies would coincide or invert).
+    ///
+    /// A `count` of exactly 1 is the base solid placed at the origin (no translate,
+    /// no compound) — the degenerate-but-valid single-copy pattern, matching how a
+    /// single-member `union` returns its lone member.
+    fn lower_linear_pattern(
+        &mut self,
+        shape: &crate::ir::Shape,
+        count: f64,
+        spacing: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // count < 1 (or NaN/Inf) is degenerate: a pattern needs at least one copy.
+        if !count.is_finite() || count < 1.0 {
+            return Err(Diagnostic::error(
+                "a linear_pattern needs a count of at least 1",
+                span,
+            )
+            .with_code("E0423"));
+        }
+        finite_param(spacing, "linear_pattern spacing", span)?;
+        // Non-positive spacing would stack every copy on top of the first (or march
+        // backwards), collapsing the pattern. Reject it before the kernel.
+        if spacing <= 0.0 {
+            return Err(Diagnostic::error(
+                "a linear_pattern's spacing must be positive",
+                span,
+            )
+            .with_code("E0424"));
+        }
+        let n = count.round() as u64;
+
+        // The base solid is inputs[0]; the axis (inputs[1]) is a construction datum
+        // and is not built — the pattern marches along it (`+Z`, the datum
+        // convention shared with cylinder/bore_hole/gear).
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("linear_pattern has no base solid to repeat", span)
+                .with_code("E0423")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "linear_pattern's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+
+        // A single copy is just the base solid (no translate, no compound) — the
+        // same shortcut a single-member union takes.
+        if n == 1 {
+            return Ok(base);
+        }
+
+        let mut placed: Vec<Handle> = Vec::with_capacity(n as usize);
+        for k in 0..n {
+            if k == 0 {
+                placed.push(base);
+            } else {
+                let dz = (k as f64) * spacing;
+                finite_param(dz, "linear_pattern offset", span)?;
+                let copy = self
+                    .backend
+                    .translate(base, 0.0, 0.0, dz)
+                    .map_err(|e| e.into_diagnostic(span))?;
+                placed.push(copy);
+            }
         }
         self.backend
             .compound(&placed)
@@ -1385,6 +1473,110 @@ mod tests {
             matches!(b.node(*a), Some(StubNode::GearPrism { twist, .. }) if *twist > 0.0),
             "the helical gear blank has a positive twist, got {:?}",
             b.node(*a)
+        );
+    }
+
+    // ---- Lowering: linear_pattern (compound of translated copies) --------
+
+    #[test]
+    fn lowering_a_linear_pattern_is_a_compound_of_translated_copies() {
+        // linear_pattern(peg, 3, 10mm, axis) builds the peg ONCE and groups three
+        // copies (the base + two translates) into a compound — pure reuse of the
+        // translate + compound backend ops, like union. Copy k sits at k*10mm on Z.
+        let src = r#"
+            fn main() { process fdm; emit row(); }
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 3, 10.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("linear pattern lowers");
+
+        let Some(StubNode::Compound { parts }) = b.node(root) else {
+            panic!("a 3-copy pattern root should be a compound, got {:?}", b.node(root));
+        };
+        assert_eq!(parts.len(), 3, "three copies in the compound");
+        // Copy 0 is the un-translated base cylinder (diameter 6mm).
+        assert!(matches!(
+            b.node(parts[0]),
+            Some(StubNode::Cylinder { diameter, height }) if *diameter == 6.0 && *height == 4.0
+        ));
+        // Copies 1 and 2 are translates of that SAME base handle, at 10mm and 20mm.
+        let base = parts[0];
+        for (k, &p) in parts.iter().enumerate().skip(1) {
+            let Some(StubNode::Translate { inner, dx, dy, dz }) = b.node(p) else {
+                panic!("copy {k} should be a translate, got {:?}", b.node(p));
+            };
+            assert_eq!(*inner, base, "every copy reuses the single base handle");
+            assert_eq!((*dx, *dy), (0.0, 0.0), "the pattern marches along +Z only");
+            assert_eq!(*dz, (k as f64) * 10.0, "copy {k} sits at k*spacing on Z");
+        }
+    }
+
+    #[test]
+    fn lowering_a_single_copy_pattern_is_just_the_base_solid() {
+        // count == 1 is the degenerate-but-valid single-copy pattern: no translate,
+        // no compound — the base solid itself (mirroring a single-member union).
+        let src = r#"
+            fn main() { process fdm; emit row(); }
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 1, 10.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("single-copy pattern lowers");
+        assert!(
+            matches!(b.node(root), Some(StubNode::Cylinder { diameter, .. }) if *diameter == 6.0),
+            "a 1-copy pattern is just the base cylinder, got {:?}",
+            b.node(root)
+        );
+    }
+
+    #[test]
+    fn lowering_a_zero_count_pattern_is_e0423() {
+        // count < 1 is degenerate (no copies). Rejected at the kernel boundary with
+        // E0423, mirroring the box (E0422) / gear (E0404) positivity guards.
+        let src = r#"
+            fn main() { process fdm; emit row(); }
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 0, 10.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-count pattern must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0423")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_spacing_pattern_is_e0424() {
+        // Non-positive spacing collapses every copy onto the first. Rejected with
+        // E0424 at the kernel boundary.
+        let src = r#"
+            fn main() { process fdm; emit row(); }
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 4, 0.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-spacing pattern must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0424")),
+            "got: {err:?}"
         );
     }
 

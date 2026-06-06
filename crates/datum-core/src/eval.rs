@@ -1567,6 +1567,20 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::union(&mut self.design, &ids, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `linear_pattern(solid, count, spacing, axis)` builds a COMPOUND of
+            // `count` copies of `solid`, copy `k` translated `k*spacing` along
+            // `axis`. Pure reuse of existing primitives (translate + compound at
+            // lowering) — a single IR node, like `bore_hole`/`union`. Degenerate
+            // count/spacing is rejected at lowering (E0423 / E0424).
+            "linear_pattern" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let count = self.arg_number(name, argv, 1, span)?;
+                let spacing = self.arg_number(name, argv, 2, span)?;
+                let axis = self.arg_shape(name, argv, 3, span)?;
+                let id =
+                    geom_stub::linear_pattern(&mut self.design, solid, count, spacing, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `assembly(a, b, ...)` composes its members into a real PART: a
             // hierarchy of sub-parts joined by the connectors declared in this
             // scope, with positions DERIVED from the connector graph (never an
@@ -2675,6 +2689,7 @@ fn is_builtin(name: &str) -> bool {
             | "spur_gear"
             | "helical_gear"
             | "union"
+            | "linear_pattern"
             | "assembly"
             | "mesh"
             | "center_distance"
