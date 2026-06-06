@@ -30,6 +30,27 @@ struct OcctCtx {
   // progressively rotated copies of the profile; zero twist is a straight prism.
   std::size_t gear_prism(rust::Slice<const double> pts, double height, double twist);
 
+  // Sketch-driven solids (M9b): each decodes the flat-f64 opcode stream produced by
+  // `datum_core::sketch::Sketch::encode()` into an EXACT b-rep wire (arcs and
+  // splines stay curves), builds a face, and sweeps it. `plane`: 0 = XY (u->X,
+  // v->Y), 1 = XZ (u->X = radius, v->Z). See `build_wire` in shim.cpp.
+  //
+  // Extrude the profile (plane=0) by `height` along +Z; a non-zero `twist`
+  // (radians, total over the height) lofts progressively-rotated copies (a twisted
+  // prism); zero twist is a straight prism.
+  std::size_t extrude(rust::Slice<const double> ops, int plane, double height,
+                      double twist);
+  // Revolve the profile (plane=1) about the +Z axis through the origin by `angle`
+  // radians. Post-build validity check rejects a self-intersecting solid (e.g. an
+  // exact spline that dips below the axis).
+  std::size_t revolve(rust::Slice<const double> ops, int plane, double angle);
+  // Loft (skin a solid) through several XY profiles. `ops_concat` is the
+  // concatenation of each section's opcode stream; `lengths[i]` is the number of
+  // doubles in section i's stream; `zs[i]` is the z-height section i is placed at.
+  std::size_t loft(rust::Slice<const double> ops_concat,
+                   rust::Slice<const std::size_t> lengths,
+                   rust::Slice<const double> zs);
+
   // Booleans.
   std::size_t cut(std::size_t a, std::size_t b);
   std::size_t fuse(std::size_t a, std::size_t b);

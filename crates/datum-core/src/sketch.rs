@@ -670,6 +670,114 @@ mod tests {
         assert_eq!(c[3], 4.0); // radius = d/2
     }
 
+    /// A logical decoded segment, the Rust mirror of what the C++ `build_wire`
+    /// reconstructs from the opcode stream. Used only by the round-trip test below
+    /// to PIN the wire-format contract the C++ shim relies on (the shim itself is
+    /// untestable without the OCCT kernel).
+    #[derive(Clone, Debug, PartialEq)]
+    enum DecodedSeg {
+        Start(Point2),
+        Line(Point2),
+        Arc { mid: Point2, end: Point2 },
+        Spline { through: Vec<Point2> },
+        Circle { center: Point2, radius: f64 },
+        Close,
+    }
+
+    /// Decode a `Sketch::encode()` stream back into logical segments — a small,
+    /// independent reader that mirrors the C++ shim's `build_wire` opcode walk. Panics
+    /// on a malformed stream (the test asserts the encoder never produces one).
+    fn decode_ops(ops: &[f64]) -> Vec<DecodedSeg> {
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        while i < ops.len() {
+            let op = ops[i];
+            if op == opcode::START {
+                out.push(DecodedSeg::Start(p(ops[i + 1], ops[i + 2])));
+                i += 3;
+            } else if op == opcode::LINE {
+                out.push(DecodedSeg::Line(p(ops[i + 1], ops[i + 2])));
+                i += 3;
+            } else if op == opcode::ARC {
+                out.push(DecodedSeg::Arc {
+                    mid: p(ops[i + 1], ops[i + 2]),
+                    end: p(ops[i + 3], ops[i + 4]),
+                });
+                i += 5;
+            } else if op == opcode::SPLINE {
+                let cnt = ops[i + 1] as usize;
+                let mut through = Vec::with_capacity(cnt);
+                for k in 0..cnt {
+                    through.push(p(ops[i + 2 + 2 * k], ops[i + 2 + 2 * k + 1]));
+                }
+                out.push(DecodedSeg::Spline { through });
+                i += 2 + cnt * 2;
+            } else if op == opcode::CIRCLE {
+                out.push(DecodedSeg::Circle {
+                    center: p(ops[i + 1], ops[i + 2]),
+                    radius: ops[i + 3],
+                });
+                i += 4;
+            } else if op == opcode::CLOSE {
+                out.push(DecodedSeg::Close);
+                i += 1;
+            } else {
+                panic!("unknown opcode {op} at index {i}");
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn encode_decode_round_trips_a_path_and_a_circle() {
+        // A path with start + line + arc + spline must decode back to the same
+        // logical segments (this pins the wire contract the C++ build_wire relies on).
+        let s = Sketch::path(
+            p(0.0, 0.0),
+            vec![
+                PathSeg::Line(p(10.0, 0.0)),
+                PathSeg::Arc {
+                    mid: p(12.0, 5.0),
+                    end: p(10.0, 10.0),
+                },
+                PathSeg::Spline {
+                    through: vec![p(5.0, 12.0), p(0.0, 10.0)],
+                },
+            ],
+        );
+        let decoded = decode_ops(&s.encode());
+        assert_eq!(
+            decoded,
+            vec![
+                DecodedSeg::Start(p(0.0, 0.0)),
+                DecodedSeg::Line(p(10.0, 0.0)),
+                DecodedSeg::Arc {
+                    mid: p(12.0, 5.0),
+                    end: p(10.0, 10.0),
+                },
+                DecodedSeg::Spline {
+                    through: vec![p(5.0, 12.0), p(0.0, 10.0)],
+                },
+                DecodedSeg::Close,
+            ],
+            "the path opcode stream must round-trip to its logical segments"
+        );
+
+        // A circle decodes to exactly [Circle] (4 doubles, NO Close).
+        let c = Sketch::circle(20.0);
+        let dc = decode_ops(&c.encode());
+        assert_eq!(
+            dc,
+            vec![DecodedSeg::Circle {
+                center: p(0.0, 0.0),
+                radius: 10.0,
+            }],
+            "a circle stream is exactly [CIRCLE, cx, cy, r] with no CLOSE"
+        );
+        // And the circle stream is precisely 4 doubles long.
+        assert_eq!(c.encode().len(), 4);
+    }
+
     #[test]
     fn non_finite_points_are_rejected() {
         let s = Sketch::path(

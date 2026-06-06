@@ -16,38 +16,50 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <Message_PrinterOStream.hxx>
 #include <OSD.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Precision.hxx>
 #include <STEPControl_StepModelType.hxx>
 #include <STEPControl_Writer.hxx>
 #include <Standard_Failure.hxx>
 #include <StlAPI_Writer.hxx>
+#include <TColgp_Array1OfPnt.hxx>
+#include <TColgp_HArray1OfPnt.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
@@ -183,6 +195,385 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
     throw std::runtime_error(std::string("gear_prism: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT gear_prism: unknown C++ exception");
+  }
+}
+
+// --- Sketch opcode decode (M9b) ----------------------------------------------
+//
+// The flat-f64 opcode stream mirrors `datum_core::sketch::Sketch::encode()`. Stable
+// wire values (hard-coded here AND in sketch.rs `pub mod opcode`; do NOT renumber):
+namespace {
+constexpr double OP_START = 0.0;
+constexpr double OP_LINE = 1.0;
+constexpr double OP_ARC = 2.0;
+constexpr double OP_SPLINE = 3.0;
+constexpr double OP_CIRCLE = 4.0;
+constexpr double OP_CLOSE = 5.0;
+
+// Embed a sketch (u, v) point into 3D per the plane convention. plane 0 = XY
+// (extrude/loft: u->X, v->Y, Z=0); plane 1 = XZ (revolve: u->X = radius, v->Z,
+// Y=0). Any other plane is rejected by the caller before this is reached.
+gp_Pnt embed(double u, double v, int plane) {
+  if (plane == 1) {
+    return gp_Pnt(u, 0.0, v); // XZ: radius along +X, height along +Z
+  }
+  return gp_Pnt(u, v, 0.0); // XY (default)
+}
+
+// Require a finite double; throw a clean message otherwise (never let a NaN/Inf
+// reach OCCT — it can build a degenerate shape that FAULTS later).
+double finite_or_throw(double x, const char* what) {
+  if (!std::isfinite(x)) {
+    throw std::runtime_error(std::string("sketch wire: non-finite ") + what);
+  }
+  return x;
+}
+} // namespace
+
+// Build an EXACT b-rep wire from the opcode stream. See the namespace constants
+// above for the format. Every guard from the M9b spec is enforced here; on any
+// problem it throws a std::runtime_error (turned into a Rust Err by the callers'
+// three-tier catch). `plane` selects the embedding.
+static TopoDS_Wire build_wire(rust::Slice<const double> ops, int plane) {
+  if (plane != 0 && plane != 1) {
+    throw std::runtime_error("sketch wire: unknown embedding plane");
+  }
+  const std::size_t n = ops.size();
+  if (n < 1) {
+    throw std::runtime_error("sketch wire: empty opcode stream");
+  }
+
+  // A CIRCLE stream is EXACTLY [CIRCLE, cx, cy, r] (4 doubles, NO CLOSE): one
+  // closed gp_Circ edge, no spurious closing line.
+  if (ops[0] == OP_CIRCLE) {
+    if (n != 4) {
+      throw std::runtime_error(
+          "sketch wire: a circle stream must be exactly [CIRCLE, cx, cy, r]");
+    }
+    const double cx = finite_or_throw(ops[1], "circle centre x");
+    const double cy = finite_or_throw(ops[2], "circle centre y");
+    const double r = finite_or_throw(ops[3], "circle radius");
+    if (r <= 0.0) {
+      throw std::runtime_error("sketch wire: circle radius must be positive");
+    }
+    // The circle's axis normal is +Z in XY, +Y in XZ (so the disc faces the
+    // sweep/revolve direction consistently with the embedded points).
+    const gp_Pnt center = embed(cx, cy, plane);
+    const gp_Dir normal =
+        (plane == 1) ? gp_Dir(0.0, 1.0, 0.0) : gp_Dir(0.0, 0.0, 1.0);
+    const gp_Circ circ(gp_Ax2(center, normal), r);
+    BRepBuilderAPI_MakeEdge mk(circ);
+    if (!mk.IsDone()) {
+      throw std::runtime_error("sketch wire: could not build the circle edge");
+    }
+    BRepBuilderAPI_MakeWire mkw(mk.Edge());
+    if (!mkw.IsDone()) {
+      throw std::runtime_error("sketch wire: could not build the circle wire");
+    }
+    return mkw.Wire();
+  }
+
+  // Otherwise it is a PATH stream: [START, x, y, (seg)*, CLOSE].
+  if (ops[0] != OP_START) {
+    throw std::runtime_error("sketch wire: a path must begin with START");
+  }
+  if (n < 3) {
+    throw std::runtime_error("sketch wire: a path needs a START point");
+  }
+
+  BRepBuilderAPI_MakeWire mkw;
+  std::size_t i = 0;
+  // Read START point.
+  const double sx = finite_or_throw(ops[1], "start x");
+  const double sy = finite_or_throw(ops[2], "start y");
+  const gp_Pnt start = embed(sx, sy, plane);
+  gp_Pnt cur = start;
+  i = 3;
+
+  bool closed = false;
+  while (i < n) {
+    const double op = ops[i];
+    if (op == OP_LINE) {
+      if (i + 3 > n) {
+        throw std::runtime_error("sketch wire: truncated LINE opcode");
+      }
+      const double x = finite_or_throw(ops[i + 1], "line x");
+      const double y = finite_or_throw(ops[i + 2], "line y");
+      const gp_Pnt next = embed(x, y, plane);
+      BRepBuilderAPI_MakeEdge mke(cur, next);
+      if (mke.IsDone()) {
+        mkw.Add(mke.Edge());
+      } else if (cur.Distance(next) > Precision::Confusion()) {
+        throw std::runtime_error("sketch wire: degenerate LINE edge");
+      }
+      cur = next;
+      i += 3;
+    } else if (op == OP_ARC) {
+      if (i + 5 > n) {
+        throw std::runtime_error("sketch wire: truncated ARC opcode");
+      }
+      const double mx = finite_or_throw(ops[i + 1], "arc mid x");
+      const double my = finite_or_throw(ops[i + 2], "arc mid y");
+      const double ex = finite_or_throw(ops[i + 3], "arc end x");
+      const double ey = finite_or_throw(ops[i + 4], "arc end y");
+      const gp_Pnt mid = embed(mx, my, plane);
+      const gp_Pnt end = embed(ex, ey, plane);
+      // 3-point arc through cur -> mid -> end. GC_MakeArcOfCircle FAILS (not
+      // throws) on collinear points; fall back to a straight edge to end (the
+      // language layer already hard-rejects collinear arcs — belt + suspenders).
+      GC_MakeArcOfCircle mkarc(cur, mid, end);
+      if (mkarc.IsDone()) {
+        BRepBuilderAPI_MakeEdge mke(mkarc.Value());
+        if (!mke.IsDone()) {
+          throw std::runtime_error("sketch wire: could not build the arc edge");
+        }
+        mkw.Add(mke.Edge());
+      } else {
+        BRepBuilderAPI_MakeEdge mke(cur, end);
+        if (mke.IsDone()) {
+          mkw.Add(mke.Edge());
+        } else if (cur.Distance(end) > Precision::Confusion()) {
+          throw std::runtime_error("sketch wire: degenerate ARC fallback edge");
+        }
+      }
+      cur = end;
+      i += 5;
+    } else if (op == OP_SPLINE) {
+      if (i + 2 > n) {
+        throw std::runtime_error("sketch wire: truncated SPLINE header");
+      }
+      const double cnt_d = ops[i + 1];
+      if (!std::isfinite(cnt_d) || cnt_d < 1.0) {
+        throw std::runtime_error("sketch wire: SPLINE needs >= 1 point");
+      }
+      const std::size_t cnt = static_cast<std::size_t>(cnt_d);
+      // Header + cnt*(x,y) must not run past the buffer.
+      if (i + 2 + cnt * 2 > n) {
+        throw std::runtime_error("sketch wire: SPLINE point count runs past the buffer");
+      }
+      // Collect points: prepend the current point, then each (x, y), DEDUPING
+      // consecutive points within Precision::Confusion (GeomAPI_Interpolate
+      // THROWS on coincident points).
+      std::vector<gp_Pnt> pts;
+      pts.push_back(cur);
+      for (std::size_t k = 0; k < cnt; ++k) {
+        const double x = finite_or_throw(ops[i + 2 + 2 * k], "spline x");
+        const double y = finite_or_throw(ops[i + 2 + 2 * k + 1], "spline y");
+        const gp_Pnt p = embed(x, y, plane);
+        if (p.Distance(pts.back()) > Precision::Confusion()) {
+          pts.push_back(p);
+        }
+      }
+      const gp_Pnt spline_end = embed(
+          finite_or_throw(ops[i + 2 + 2 * (cnt - 1)], "spline end x"),
+          finite_or_throw(ops[i + 2 + 2 * (cnt - 1) + 1], "spline end y"), plane);
+      if (pts.size() >= 3) {
+        Handle(TColgp_HArray1OfPnt) harr =
+            new TColgp_HArray1OfPnt(1, static_cast<Standard_Integer>(pts.size()));
+        for (std::size_t k = 0; k < pts.size(); ++k) {
+          harr->SetValue(static_cast<Standard_Integer>(k + 1), pts[k]);
+        }
+        GeomAPI_Interpolate interp(harr, /*PeriodicFlag=*/Standard_False,
+                                   Precision::Confusion());
+        interp.Perform();
+        if (!interp.IsDone()) {
+          throw std::runtime_error("sketch wire: spline interpolation failed");
+        }
+        BRepBuilderAPI_MakeEdge mke(interp.Curve());
+        if (!mke.IsDone()) {
+          throw std::runtime_error("sketch wire: could not build the spline edge");
+        }
+        mkw.Add(mke.Edge());
+      } else {
+        // < 2 distinct points beyond the start: a straight line to the end.
+        BRepBuilderAPI_MakeEdge mke(cur, spline_end);
+        if (mke.IsDone()) {
+          mkw.Add(mke.Edge());
+        } else if (cur.Distance(spline_end) > Precision::Confusion()) {
+          throw std::runtime_error("sketch wire: degenerate SPLINE fallback edge");
+        }
+      }
+      cur = spline_end;
+      i += 2 + cnt * 2;
+    } else if (op == OP_CLOSE) {
+      if (i + 1 != n) {
+        throw std::runtime_error("sketch wire: CLOSE must be the final opcode");
+      }
+      // Auto-close: a line from the last point back to the start, IF they differ.
+      if (cur.Distance(start) > Precision::Confusion()) {
+        BRepBuilderAPI_MakeEdge mke(cur, start);
+        if (!mke.IsDone()) {
+          throw std::runtime_error("sketch wire: could not build the closing edge");
+        }
+        mkw.Add(mke.Edge());
+      }
+      closed = true;
+      i += 1;
+    } else {
+      throw std::runtime_error("sketch wire: unknown opcode in stream");
+    }
+  }
+  if (!closed) {
+    throw std::runtime_error("sketch wire: a path stream must end in CLOSE");
+  }
+  // A non-contiguous / self-intersecting wire FAILS (does not throw) — reject it.
+  if (!mkw.IsDone()) {
+    throw std::runtime_error(
+        "sketch wire: the profile does not form a single contiguous closed loop");
+  }
+  return mkw.Wire();
+}
+
+std::size_t OcctCtx::extrude(rust::Slice<const double> ops, int plane,
+                             double height, double twist) {
+  try {
+    if (!std::isfinite(height) || height <= 0.0 || !std::isfinite(twist)) {
+      throw std::runtime_error(
+          "extrude: height must be positive and finite, twist finite");
+    }
+    const TopoDS_Wire base = build_wire(ops, plane);
+    BRepBuilderAPI_MakeFace mkface(base, /*OnlyPlane=*/true);
+    if (!mkface.IsDone()) {
+      throw std::runtime_error("extrude: could not build the profile face");
+    }
+    const TopoDS_Face face = mkface.Face();
+
+    TopoDS_Shape solid;
+    if (std::fabs(twist) < 1e-9) {
+      // Straight prism along +Z.
+      solid = BRepPrimAPI_MakePrism(face, gp_Vec(0.0, 0.0, height)).Shape();
+    } else {
+      // Twisted prism: loft progressively rotated + raised copies of the WIRE
+      // about +Z (the same helical path the gear loft uses).
+      int sections = static_cast<int>(std::ceil(std::fabs(twist) / 0.12));
+      if (sections < 2) sections = 2;
+      if (sections > 64) sections = 64;
+      BRepOffsetAPI_ThruSections loft(/*isSolid=*/Standard_True,
+                                      /*ruled=*/Standard_True);
+      const gp_Ax1 zaxis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
+      for (int s = 0; s <= sections; ++s) {
+        const double f = static_cast<double>(s) / static_cast<double>(sections);
+        gp_Trsf rot;
+        rot.SetRotation(zaxis, twist * f);
+        gp_Trsf rise;
+        rise.SetTranslation(gp_Vec(0.0, 0.0, height * f));
+        const TopoDS_Shape w =
+            BRepBuilderAPI_Transform(base, rise * rot, true).Shape();
+        loft.AddWire(TopoDS::Wire(w));
+      }
+      loft.Build();
+      if (!loft.IsDone()) {
+        throw std::runtime_error("extrude: twisted loft failed");
+      }
+      solid = loft.Shape();
+    }
+    if (solid.IsNull()) {
+      throw std::runtime_error("extrude: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT extrude: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("extrude: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT extrude: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::revolve(rust::Slice<const double> ops, int plane,
+                             double angle) {
+  try {
+    if (!std::isfinite(angle) || angle <= 0.0) {
+      throw std::runtime_error("revolve: angle must be positive and finite");
+    }
+    const TopoDS_Wire base = build_wire(ops, plane);
+    BRepBuilderAPI_MakeFace mkface(base, /*OnlyPlane=*/true);
+    if (!mkface.IsDone()) {
+      throw std::runtime_error("revolve: could not build the profile face");
+    }
+    const gp_Ax1 axis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
+    BRepPrimAPI_MakeRevol mkrev(mkface.Face(), axis, angle);
+    if (!mkrev.IsDone()) {
+      throw std::runtime_error("revolve: revolution failed");
+    }
+    const TopoDS_Shape solid = mkrev.Shape();
+    if (solid.IsNull()) {
+      throw std::runtime_error("revolve: produced a null solid");
+    }
+    // Post-build validity check: catches the exact-spline-dips-below-axis case the
+    // tessellated guard could miss (a self-intersecting solid of revolution).
+    BRepCheck_Analyzer analyzer(solid);
+    if (!analyzer.IsValid()) {
+      throw std::runtime_error(
+          "revolve: the swept solid is invalid (the profile likely crosses the "
+          "axis of revolution)");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT revolve: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("revolve: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT revolve: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::loft(rust::Slice<const double> ops_concat,
+                          rust::Slice<const std::size_t> lengths,
+                          rust::Slice<const double> zs) {
+  try {
+    if (lengths.size() < 2) {
+      throw std::runtime_error("loft: needs at least 2 sections");
+    }
+    if (zs.size() != lengths.size()) {
+      throw std::runtime_error("loft: zs and lengths must have equal length");
+    }
+    BRepOffsetAPI_ThruSections loft(/*isSolid=*/Standard_True,
+                                    /*ruled=*/Standard_False);
+    std::size_t offset = 0;
+    for (std::size_t s = 0; s < lengths.size(); ++s) {
+      const std::size_t len = lengths[s];
+      if (offset + len > ops_concat.size()) {
+        throw std::runtime_error("loft: a section stream runs past the buffer");
+      }
+      const double z = zs[s];
+      if (!std::isfinite(z)) {
+        throw std::runtime_error("loft: a section z is non-finite");
+      }
+      // The sub-stream for this section. rust::Slice has no constructor here, so
+      // copy the section's doubles into a local vector and view it as a slice.
+      std::vector<double> sub(ops_concat.data() + offset,
+                              ops_concat.data() + offset + len);
+      rust::Slice<const double> sub_slice(sub.data(), sub.size());
+      TopoDS_Wire wire = build_wire(sub_slice, /*plane=*/0); // XY
+      // Translate the wire to its z-height.
+      if (std::fabs(z) > 0.0) {
+        gp_Trsf rise;
+        rise.SetTranslation(gp_Vec(0.0, 0.0, z));
+        const TopoDS_Shape w = BRepBuilderAPI_Transform(wire, rise, true).Shape();
+        wire = TopoDS::Wire(w);
+      }
+      loft.AddWire(wire);
+      offset += len;
+    }
+    loft.Build();
+    if (!loft.IsDone()) {
+      throw std::runtime_error("loft: ThruSections build failed");
+    }
+    const TopoDS_Shape solid = loft.Shape();
+    if (solid.IsNull()) {
+      throw std::runtime_error("loft: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT loft: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("loft: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT loft: unknown C++ exception");
   }
 }
 

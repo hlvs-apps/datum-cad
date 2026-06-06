@@ -30,6 +30,25 @@ mod ffi {
             height: f64,
             twist: f64,
         ) -> Result<usize>;
+        fn extrude(
+            self: Pin<&mut OcctCtx>,
+            ops: &[f64],
+            plane: i32,
+            height: f64,
+            twist: f64,
+        ) -> Result<usize>;
+        fn revolve(
+            self: Pin<&mut OcctCtx>,
+            ops: &[f64],
+            plane: i32,
+            angle: f64,
+        ) -> Result<usize>;
+        fn loft(
+            self: Pin<&mut OcctCtx>,
+            ops: &[f64],
+            lengths: &[usize],
+            zs: &[f64],
+        ) -> Result<usize>;
         fn cut(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn translate(
@@ -113,6 +132,54 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .gear_prism(&flat, height, twist)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn extrude(
+        &mut self,
+        profile: &datum_core::sketch::Sketch,
+        height: f64,
+        twist: f64,
+    ) -> GeometryResult<Handle> {
+        // plane 0 = XY: (u, v) -> (X, Y), sweep +Z.
+        let ops = profile.encode();
+        self.ctx
+            .pin_mut()
+            .extrude(&ops, 0, height, twist)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn revolve(
+        &mut self,
+        profile: &datum_core::sketch::Sketch,
+        angle: f64,
+    ) -> GeometryResult<Handle> {
+        // plane 1 = XZ: (u, v) -> (X = radius, Z = height), revolve about +Z.
+        let ops = profile.encode();
+        self.ctx
+            .pin_mut()
+            .revolve(&ops, 1, angle)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn loft(&mut self, sections: &[(datum_core::sketch::Sketch, f64)]) -> GeometryResult<Handle> {
+        // Concatenate each section's opcode stream; carry per-section lengths and
+        // z-heights alongside so the shim can split the concatenation back out.
+        let mut ops = Vec::new();
+        let mut lengths = Vec::with_capacity(sections.len());
+        let mut zs = Vec::with_capacity(sections.len());
+        for (profile, z) in sections {
+            let enc = profile.encode();
+            lengths.push(enc.len());
+            zs.push(*z);
+            ops.extend_from_slice(&enc);
+        }
+        self.ctx
+            .pin_mut()
+            .loft(&ops, &lengths, &zs)
             .map(Handle)
             .map_err(err)
     }
@@ -390,5 +457,137 @@ mod tests {
     fn out_of_range_handle_is_an_error() {
         let mut b = OcctBackend::new();
         assert!(b.cut(Handle(99), Handle(100)).is_err());
+    }
+
+    // --- M9b: sketch-driven solids (extrude / revolve / loft) ----------------
+    use datum_core::sketch::{PathSeg, Point2, Sketch};
+
+    fn pt(x: f64, y: f64) -> Point2 {
+        Point2::new(x, y)
+    }
+
+    #[test]
+    fn extrude_circle_is_a_cylinder_of_the_right_volume() {
+        // extrude(circle(20mm), 12mm, 0) == cylinder(20, 12): volume = pi*r^2*h.
+        // The cylinder bridge — exact circle edge, not a polygon. Determinism caveat:
+        // a tolerance band, never bit-exact.
+        let mut b = OcctBackend::new();
+        let h = b.extrude(&Sketch::circle(20.0), 12.0, 0.0).expect("extrude circle");
+        let vol = b.volume(h).expect("volume");
+        let expected = std::f64::consts::PI * 100.0 * 12.0;
+        assert!(
+            (vol - expected).abs() / expected < 1e-3,
+            "extruded circle volume should be ~{expected}, got {vol}"
+        );
+        assert!(vol > 0.0, "volume must be positive");
+    }
+
+    #[test]
+    fn extrude_a_path_with_an_arc_makes_a_positive_volume_solid() {
+        // The bracket-style profile: lines + a rounded corner (arc). Exact edges.
+        let profile = Sketch::path(
+            pt(0.0, 0.0),
+            vec![
+                PathSeg::Line(pt(40.0, 0.0)),
+                PathSeg::Line(pt(40.0, 10.0)),
+                PathSeg::Arc {
+                    mid: pt(28.0, 18.0),
+                    end: pt(10.0, 20.0),
+                },
+                PathSeg::Line(pt(0.0, 20.0)),
+            ],
+        );
+        let mut b = OcctBackend::new();
+        let h = b.extrude(&profile, 4.0, 0.0).expect("extrude bracket");
+        let vol = b.volume(h).expect("volume");
+        assert!(vol > 0.0, "an extruded bracket has positive volume, got {vol}");
+
+        // It also exports a valid STL.
+        let stl = tmp("bracket.stl");
+        let tris = b.write_stl(h, &stl, 0.2).expect("write stl");
+        assert!(tris > 0, "expected triangles, got {tris}");
+        let _ = std::fs::remove_file(&stl);
+    }
+
+    #[test]
+    fn twisted_extrude_makes_a_positive_volume_solid() {
+        // A non-zero twist exercises the helical ThruSections path.
+        let profile = Sketch::path(
+            pt(-5.0, -5.0),
+            vec![
+                PathSeg::Line(pt(5.0, -5.0)),
+                PathSeg::Line(pt(5.0, 5.0)),
+                PathSeg::Line(pt(-5.0, 5.0)),
+            ],
+        );
+        let mut b = OcctBackend::new();
+        let h = b.extrude(&profile, 20.0, 0.5).expect("twisted extrude");
+        let vol = b.volume(h).expect("volume");
+        assert!(vol > 0.0, "a twisted prism has positive volume, got {vol}");
+    }
+
+    #[test]
+    fn revolve_an_off_axis_rectangle_makes_a_positive_volume_solid() {
+        // An L/rectangle profile strictly off the +Z axis (u = radius in [6, 14]).
+        // revolve(360deg) about +Z gives a ring/collar with positive volume.
+        let profile = Sketch::path(
+            pt(6.0, 0.0),
+            vec![
+                PathSeg::Line(pt(14.0, 0.0)),
+                PathSeg::Line(pt(14.0, 4.0)),
+                PathSeg::Line(pt(8.0, 4.0)),
+                PathSeg::Line(pt(8.0, 20.0)),
+                PathSeg::Line(pt(6.0, 20.0)),
+            ],
+        );
+        let mut b = OcctBackend::new();
+        let h = b.revolve(&profile, 2.0 * std::f64::consts::PI).expect("revolve");
+        let vol = b.volume(h).expect("volume");
+        assert!(vol > 0.0, "a revolved collar has positive volume, got {vol}");
+
+        // It exports a valid STEP (exact surfaces of revolution).
+        let step = tmp("collar.step");
+        b.write_step(h, &step).expect("write step");
+        let text = std::fs::read_to_string(&step).expect("read step");
+        assert!(text.contains("ISO-10303-21"), "STEP header missing");
+        let _ = std::fs::remove_file(&step);
+    }
+
+    #[test]
+    fn loft_two_circles_at_different_z_makes_a_positive_volume_solid() {
+        // A round-to-round reducer: Ø20 at z=0, Ø12 at z=30.
+        let sections = vec![(Sketch::circle(20.0), 0.0), (Sketch::circle(12.0), 30.0)];
+        let mut b = OcctBackend::new();
+        let h = b.loft(&sections).expect("loft");
+        let vol = b.volume(h).expect("volume");
+        assert!(vol > 0.0, "a lofted reducer has positive volume, got {vol}");
+    }
+
+    #[test]
+    fn degenerate_or_empty_sketch_solids_are_clean_errors_not_crashes() {
+        let mut b = OcctBackend::new();
+        // An empty opcode stream cannot reach the trait method (a Sketch always
+        // encodes >= 1 opcode), so exercise the failure paths the shim guards:
+        // a non-positive extrude height, a non-finite twist, a zero revolve angle,
+        // and a single-section loft. None may crash; all must be Err.
+        let sq = Sketch::path(
+            pt(0.0, 0.0),
+            vec![
+                PathSeg::Line(pt(10.0, 0.0)),
+                PathSeg::Line(pt(10.0, 10.0)),
+                PathSeg::Line(pt(0.0, 10.0)),
+            ],
+        );
+        assert!(b.extrude(&sq, 0.0, 0.0).is_err(), "zero height must be Err");
+        assert!(b.extrude(&sq, -1.0, 0.0).is_err(), "negative height must be Err");
+        assert!(b.extrude(&sq, 5.0, f64::NAN).is_err(), "NaN twist must be Err");
+        assert!(b.extrude(&sq, f64::INFINITY, 0.0).is_err(), "inf height must be Err");
+        assert!(b.revolve(&sq, 0.0).is_err(), "zero revolve angle must be Err");
+        assert!(b.revolve(&sq, f64::NAN).is_err(), "NaN revolve angle must be Err");
+        // A single-section loft is rejected by the shim (needs >= 2).
+        assert!(
+            b.loft(&[(Sketch::circle(10.0), 0.0)]).is_err(),
+            "a single-section loft must be Err"
+        );
     }
 }
