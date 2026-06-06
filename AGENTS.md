@@ -1,0 +1,222 @@
+# AGENTS.md — datum CAD agent guide
+
+datum CAD is a **compiler-style CAD DSL**: geometry is described as deterministic
+source code in a small, C/Rust-flavored language, and a real compiler front end
+parses, type-checks composition, and statically *rejects* malformed designs with
+localized errors — the way `rustc` rejects code that won't compile — before any
+geometry is built. The Rust workspace lives under `crates/` (`datum-core`,
+`datum-occt`, `datum-cli`).
+
+There are **two** ways an agent works in this repo, and they need different docs.
+Pick your section:
+
+- **You are writing `.datum` source** (the common case — generate, compile-check,
+  repair): read **[Writing datum source](#writing-datum-source)**. You want the
+  Markdown language docs and the `datum check` feedback loop. **Do not** read the
+  Rust API docs — they are compiler internals and irrelevant to authoring.
+- **You are changing the compiler** (Rust contributor): read
+  **[Working on the compiler](#working-on-the-compiler)**.
+
+## Doc index
+
+| Doc | For |
+| --- | --- |
+| [`README.md`](README.md) | Project overview, milestones, quick start, workspace layout. |
+| [`docs/AUTHORING.md`](docs/AUTHORING.md) | **Author entry doc** — how to write datum in a generate → check → repair loop: idioms, hard limits, patterns that compile. |
+| [`LANGUAGE.md`](LANGUAGE.md) | Full surface-language reference: grammar, types, every builtin signature. |
+| [`docs/ERRORS.md`](docs/ERRORS.md) | **Diagnostic catalog** — every `E0xxx` / `W0xxx` / `D000x` code, the condition that fires it, and the fix. |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history. |
+| [`TODOS.md`](TODOS.md) | Known issues and planned work. |
+
+---
+
+## Writing datum source
+
+You are generating datum source. **The compiler is the judge.** Treat your own
+output as untrusted code the compiler will reject: generate, run `datum check`,
+read the `[Exxxx]` code, look it up, repair, repeat. Do not invent syntax — if a
+form is not in the docs, it does not exist.
+
+### Where to read (in order)
+
+1. **[`docs/AUTHORING.md`](docs/AUTHORING.md)** — read this first. It is the
+   single author reference: the program skeleton (`fn main` + `emit`), the type
+   system, the builtin/stdlib catalog, statements/control-flow, copy-paste idioms
+   that compile, and the explicit not-supported list.
+2. **[`LANGUAGE.md`](LANGUAGE.md)** — the full reference when you need a precise
+   grammar rule or builtin signature.
+3. **[`docs/ERRORS.md`](docs/ERRORS.md)** — your repair lookup table. Every
+   diagnostic code with the exact condition and fix.
+
+> **Do NOT use the Rust API docs (rustdoc) for authoring datum.** They document
+> compiler internals (the AST, the evaluator, the IR) and are irrelevant to
+> writing `.datum`. The Markdown docs above plus `datum check` are your entire
+> interface.
+
+### The repair loop (this IS the ground-truth signal)
+
+```
+write .datum  →  datum check <path>  →  exit 0?  →  done
+                                     →  nonzero?  →  read the [Exxxx] on stderr
+                                                  →  look it up in docs/ERRORS.md
+                                                  →  repair the smallest thing
+                                                  →  re-run datum check
+```
+
+`datum check` is static only (it never runs geometry). On success it exits `0`
+and prints an `OK:` line; on failure it prints one or more `[Exxxx] Error:
+<message>` lines with a source caret and exits nonzero. The **E-code on stderr
+plus the message text** is your repair signal — `docs/ERRORS.md` maps each code
+to its fix. Once `check` is green and the design has obligations, run `datum
+verify` (measures real geometry) or `datum build <path> -o out.stl` (also
+exports); for assemblies run `datum assembly <path>`.
+
+> **Invocation.** There is no `datum` on `PATH`; the docs write `datum check
+> <path>` as shorthand. The literal runnable command is
+> `cargo run -p datum-cli -- check <path>` (swap `check` for any subcommand).
+> Build the binary once with `cargo build -p datum-cli` — that needs
+> OpenCASCADE 7.9+ installed (see [Working on the compiler](#working-on-the-compiler)).
+
+A program is a single `.datum` **file** or a **directory** of `.datum` files that
+share one module scope (the Go package model — sibling files see each other with
+no `import`). Pass either the directory or its entry file to any command.
+
+### CLI commands
+
+Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`). Verified
+against `datum --help`.
+
+| Command | What it does |
+| --- | --- |
+| `datum check <PATH>` | Parse, type-check, compose-check. On success prints an `OK:` line. Exit `0` accepted, `1` rejected. |
+| `datum build <PATH> [-o <out>]` | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl` / `.step` / `.stp`); with no `-o` it behaves like `check`. A single `emit` exports the emitted shape; multiple `emit`s with one `-o` is a usage error (exit `2`). |
+| `datum verify <PATH>` | Compile and discharge obligations against built geometry (no export). |
+| `datum assembly <PATH>` | Solve the connector graph: assembly instructions, no-loose-parts (DOF), collision, fastener tool-accessibility, collision-free insertion order. |
+| `datum optimize <PATH> ...` | Choose a design parameter (`--var <p> --range <lo>..<hi> --minimize\|--maximize <param\|mass>`) or a material (`--material <grams>`) from declared constraints. |
+| `datum lex <PATH>` | Print the token stream (front-end debugging). |
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
+| `1` | Rejected (any Error-severity diagnostic), a measured hard-FAIL obligation (`D0001`), or a loose / colliding / obstructed assembly / geometry build failure. **This is a source target — fix the design.** |
+| `2` | Usage / I/O error in the invocation itself (ambiguous `-o` over multiple emits, optimizer arg errors). **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
+| `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without OCCT). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
+
+(Note: a missing entry file is reported as compile diagnostic `E0380` → exit `1`
+for `check`/`build`/`verify`/`assembly`; only `lex` reports a missing file as
+exit `2`. See `docs/ERRORS.md` §8 for the full per-command table.)
+
+### Language hard limits (never generate these)
+
+The grammar is intentionally tiny. The most common failure mode is emitting an
+unsupported form — avoid it up front. From `docs/AUTHORING.md` / `LANGUAGE.md`:
+
+- **No if-expression.** `if` is a *statement*, not an expression — there is no
+  `let x = if … { … } else { … };`. (`for` is likewise a statement.)
+- **No `while`, no `loop`, no `break`/`continue`, no `match`.** The only loop is
+  the bounded `for` (over an integer range `lo..hi` or a list).
+- **No `else if` keyword** — nest `else { if … { … } else { … } }`.
+- **A non-unit `fn` needs a top-level `return`.** A `return` only inside an
+  `if`/`for` block does not count — use early-return-then-fallthrough.
+- **No maps / dicts / sets.** Only homogeneous lists `[T]` and fixed tuples
+  `(T, U, …)`. **Tuple arity is always ≥ 2** (`(a)` collapses, `()` is rejected).
+- **The spread `..xs` is valid only in a call-argument position**, and only into
+  a variadic builtin (`union`, `assembly`).
+- **A return type is a single named/list type OR a tuple** (e.g. `-> Length`,
+  `-> [Solid]`, or `-> (Length, Count)`).
+- **No boolean operators** (`&& || !`), no `!=`, no `%`, no exponent, no bitwise,
+  no ternary. The operator set is exactly `+ - * / >= > <= < == =`. Booleans come
+  only from comparisons — there are no `true`/`false` literals.
+- **No user types beyond `struct`** (interface signatures). No enums, type
+  aliases, generics, optionals.
+- **No general strings** — the only string literal is an `import "path";` path.
+- **No absolute coordinates** — part positions derive from connectors
+  (`connect`, `bolt`, `mesh`), never x/y/z. `assembly(...)` composes placed
+  sub-parts (returns `Part`); `union(...)` fuses one solid (returns `Solid`); a
+  `Part` does **not** cast back to `Solid`.
+
+---
+
+## Working on the compiler
+
+You are modifying the Rust compiler. The whole compiler is `datum-core` (no
+OpenCASCADE dependency); `datum-occt` is the geometry FFI; `datum-cli` is the
+`datum` binary.
+
+### Workspace module map
+
+```
+crates/datum-core/    library: the whole compiler (no OCCT dependency)
+  src/
+    token.rs lexer.rs        logos lexer → tokens
+    ast.rs parser.rs         chumsky parser → AST
+    units.rs types.rs        dimensions (f64 + Dimension enum) and the type lattice
+    typeck.rs                dimensioned type checker
+    ir.rs eval.rs            fuel-limited evaluator → normalized design IR
+    gear.rs                  involute gear geometry helpers
+    module.rs                Go-style module loader (import, pub visibility)
+    geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
+    assembly.rs              connector-pair graph solver
+    assembly_collision.rs    collision detection
+    insertion.rs             insertion-order solver
+    accessibility.rs         tool-accessibility checker
+    discharge.rs             obligation discharge (Pass/Fail/Indeterminate)
+    optimize.rs              parameter + material optimizer
+    standard.rs norms.rs     ISO/DIN norm parts
+    material.rs fit.rs       material library + fit-class arithmetic
+    check.rs diag.rs         static checks + ariadne diagnostics
+    pipeline.rs process.rs   end-to-end driver + process annotations
+    span.rs lib.rs           source spans + crate root
+  tests/integration.rs       end-to-end integration tests
+crates/datum-cli/     binary `datum`: CLI driver
+  tests/cli_build.rs         CLI pipeline tests
+crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
+  tests/                     discharge, export, optimize, assembly tests
+examples/             example programs (single-file + directory modules)
+artifacts/            built STL + STEP outputs committed for reference
+```
+
+### Build / test / lint
+
+`datum-core` builds with **zero OCCT** — the geometry kernel stays behind a
+trait. The `datum-occt` crate (and therefore the full workspace test suite)
+requires **OpenCASCADE 7.9+** installed.
+
+```sh
+cargo build --workspace
+cargo test --workspace               # 528 tests (per README; needs OCCT for datum-occt)
+cargo clippy --all-targets -- -D warnings
+```
+
+Both `cargo test --workspace` and `cargo clippy --all-targets -- -D warnings`
+are gates — they must pass before you land a change.
+
+### Rust API docs (rustdoc)
+
+```sh
+cargo doc -p datum-core --no-deps    # → target/doc/datum_core/index.html
+```
+
+These are **build-on-demand, not committed and not hosted** (`/target` is
+gitignored). You can also read the `//!` and `///` doc-comments directly in
+`crates/datum-core/src/`. (As of this writing the doc build emits a few intra-doc
+link warnings but succeeds.)
+
+### Project invariants
+
+These hold across the codebase; preserve them in any change:
+
+- **Determinism.** Same source ⇒ same result, always. Iteration uses `Vec` /
+  `BTreeMap`, **never** `HashMap` — never introduce a hash-ordered iteration into
+  output or IR.
+- **Total, fuel-limited evaluator.** There is no I/O, no randomness, no unbounded
+  loop. The evaluator is bounded by fuel; a runaway is the compile error `E0300`,
+  never a hang. This is the untrusted-AI sandbox property — keep it total.
+- **No silent failures.** Every error is a localized E-code with a source span,
+  never a panic / `unwrap` on a production path. Add a new E-code (see
+  `diag.rs` / `docs/ERRORS.md`) rather than failing silently.
+- **Same IR.** Surface-language / front-end features lower to the **same** IR.
+  Adding language sugar must not change `ir.rs`, assembly, discharge, optimize,
+  geom, or the OCCT backend — a new front-end form should emit existing IR.
