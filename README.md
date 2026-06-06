@@ -6,7 +6,7 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M12 pipeline** (with M11 multi-step routing):
+This repository contains the **complete M0→M13 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
@@ -24,8 +24,11 @@ This repository contains the **complete M0→M12 pipeline** (with M11 multi-step
 | **M10** | **Static manufacturability by process** — `datum manufacture` classifies each part (Axisymmetric / Prismatic / Freeform) and reports Manufacturable / Not / **Indeterminate** per turning / cnc_mill / casting / fdm / sla — kernel-free, never a fabricated PASS |
 | **M11** | **Multi-step manufacturing (process plans)** — `part.process = route(turning, cnc_mill);` declares an ordered routing; `datum manufacture` decomposes the part's top-level members and prints a numbered routing (which step makes which feature, what it clamps on). Undecomposable → **Indeterminate** (never rubber-stamped); a step that can't be produced → **E0521** |
 | **M12** | **Packaging / insertion bevels** — `pocket` / `packaging` generate a 3D-printed cavity (the part's AABB + clearance) with a truncated-pyramid insertion lead-in bevel that guides the part in; reuses `box3`/`cut`/`loft` (no new FFI) |
+| **M13** | **Hardening** — `--strict` exit code for Indeterminate obligations; `bore_hole` cutter-height bbox fallback; `import` path-traversal guard; `emit`/`-o` export selects the first deliverable and validates the extension |
 
-Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
+Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`,
+`artifacts/sketch_extrude_bracket.stl`, `artifacts/turned_profile.step`,
+`artifacts/lofted_transition.stl`, `artifacts/packaging_pocket.stl`
 
 ---
 
@@ -41,9 +44,14 @@ cargo run -p datum-cli -- build examples/gear_pair -o /tmp/gear_pair.stl
 # Build a helical gear (involute teeth cut along a helix):
 cargo run -p datum-cli -- build examples/helical_gear.datum -o /tmp/helical.stl
 
-# Compile a 2D sketch extruded into a 3D bracket (use `check`; `build -o` for
-# sketch solids lands with the OCCT exact-edge shim in M9b):
-cargo run -p datum-cli -- check examples/sketch_extrude_bracket.datum
+# Build a 2D sketch extruded into a 3D bracket (exact arcs/splines in the b-rep):
+cargo run -p datum-cli -- build examples/sketch_extrude_bracket.datum -o /tmp/bracket.stl
+
+# Revolve an off-axis profile into a turned bushing (exact CYLINDRICAL_SURFACE in STEP):
+cargo run -p datum-cli -- build examples/turned_profile.datum -o /tmp/turned.step
+
+# Loft a round-to-round reducer through two circular sections:
+cargo run -p datum-cli -- build examples/lofted_transition.datum -o /tmp/reducer.stl
 
 # Statically check manufacturability by process (kernel-free; no OCCT needed):
 cargo run -p datum-cli -- manufacture examples/turned_profile.datum   # MANUFACTURABLE (turning)
@@ -152,6 +160,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
     module.rs                Go-style module loader (import, pub visibility)
     geom.rs geom_stub.rs     geometry backend trait + OCCT stub
+    gear.rs sketch.rs        involute-gear + 2D-sketch (line/arc/circle/spline) math
+    manufacture.rs           static manufacturability classifier + process routing
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
     insertion.rs             insertion-order solver
@@ -162,12 +172,12 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     material.rs fit.rs       material library + fit-class arithmetic
     check.rs diag.rs         static checks + ariadne diagnostics
     pipeline.rs process.rs   end-to-end driver + process annotations
-  (src/ unit tests)          317 unit tests across the modules above
-  tests/integration.rs       22 end-to-end integration tests
+  (src/ unit tests)          415 unit tests across the modules above
+  tests/integration.rs       28 end-to-end integration tests
 crates/datum-cli/     binary `datum`: CLI driver
-  tests/cli_build.rs         26 CLI pipeline tests
+  tests/cli_build.rs         39 CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
-  tests/                     discharge, export, optimize, assembly tests
+  tests/                     discharge, export, optimize, assembly, packaging tests
 examples/             .datum example programs
 artifacts/            built STL + STEP outputs committed for reference
 ```
@@ -181,7 +191,7 @@ Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate).
 
 ```sh
 cargo build --workspace
-cargo test --workspace    # 407 tests
+cargo test --workspace    # 534 tests
 cargo clippy --all-targets -D warnings
 ```
 

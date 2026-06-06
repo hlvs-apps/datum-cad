@@ -6,123 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-### Added
+## [0.3.0.0] - 2026-06-06
 
-**Spec-gap cleanup — four independent correctness/security fixes (M13)**
-- **`--strict` exit code for INDETERMINATE obligations (CLI).** `datum build`/`datum verify` now
-  accept `--strict`: an INDETERMINATE obligation result (the build succeeded but a measurement was
-  unavailable / near-boundary) escalates to exit `2` — a **distinct** code from a hard-FAIL's exit
-  `1`, so CI can tell "unmeasured" from "violated". Default behavior is **unchanged**: a hard FAIL
-  is exit `1`; an indeterminate is a soft fail at exit `0` (the export still succeeded). A clear
-  note is printed when `--strict` escalates. New example `examples/near_boundary_clearance.datum`
-  (a tangent gear pair vs a sub-band threshold) reproduces a deterministic indeterminate.
-
-### Fixed
-
-**Spec-gap cleanup (M13), continued**
-- **`bore_hole` cutter-height fallback (E0540).** `lower_bore_hole` previously did
-  `blank_height(blank).unwrap_or(0.0)`, which silently produced a ~2mm cutter (a shallow pocket,
-  not a through-bore) when the blank had no directly-readable height (e.g. a revolve / loft / union
-  blank). It now falls back to the blank's symbolic bounding-box **Z-extent** (the kernel-agnostic
-  `shape_aabb`, which covers cylinder/extrude/revolve/bore_hole/gear/union/loft/pocket); only when
-  even that is unavailable does it emit a localized **E0540** rather than drill a silently-shallow
-  hole.
-- **Emit export control (emit/-o, M13).** `build -o` now exports the **FIRST emit's** shape (the
-  documented default deliverable) via the new `geom::lower_root`, using `EmittedDeliverable::shape`
-  recorded in M10 — falling back to the `assembly_root` heuristic (last un-consumed shape) only
-  when no emit shape is recorded (a pure purchased part). This fixes exporting the WRONG artifact
-  when a program has multiple emits or a trailing un-consumed shape.
-- **`-o` extension validation (E0560).** An unknown `-o` extension (anything other than
-  `.stl` / `.step` / `.stp`, or a missing extension) is now a clean **usage error** (exit `2`,
-  E0560) caught BEFORE building — never a confusing kernel error after a full build, and no file is
-  written.
-
-### Security
-
-**Spec-gap cleanup (M13)**
-- **Import path-traversal hardening (E0550).** The module loader now rejects an `import` whose
-  resolved path escapes the project root: an **absolute** path, or a `../../…` escape that climbs
-  above the entry module's directory, is a localized **E0550** error (rejected before any I/O).
-  The root is the parent of the entry module's directory, so legitimate **sibling** (`../lib`) and
-  subdirectory imports — the established module model — keep working.
+A major feature release: 2D sketches swept into real solids, static
+manufacturability analysis per process, generated packaging with insertion
+bevels, multi-step manufacturing routes, and a spec-gap hardening pass.
 
 ### Added
 
-**Multi-step manufacturing — process plans (M11)**
-- New `route(...)` builtin: a **variadic** routing of `>= 1` built-in process idents returning a
-  new `ProcessPlan` value, assignable to a part's process — `part.process = route(turning,
-  cnc_mill);` (turn the round body, then mill the prismatic boss). It mirrors `union`'s variadic
-  shape (datum has no list literal). A **single** ident still works — `part.process = cnc_mill;`
-  is the unchanged single-process path (a route of one). An empty `route()` is **E0520**; a
-  non-process argument is a clean reject.
-- `datum manufacture` reports a routed deliverable as a **numbered routing** (mirroring the
-  "Assembly instructions:" idiom) instead of the single-process block — which step makes which
-  feature and what it clamps on (`turning` grips the OD; `cnc_mill` clamps the turned OD / a
-  planar base) — then a summary line. The M10 single-process report path is **unchanged** for
-  deliverables without a plan.
-- **The routing check decomposes the part by its TOP-LEVEL union members** (exactly what the
-  classifier descends — a `union`'s inputs are the candidate features; a non-union is a single
-  member), classifies each, and verifies the steps, in order, **cover** them: a `turning` step
-  covers an `Axisymmetric{full}` member, a `cnc_mill` step covers a `Prismatic` member (on the
-  turned OD if a turning step preceded it), an additive step covers any member.
-  `route(turning, cnc_mill)` on a `union(coaxial-cylinder, prismatic-boss)` ⇒ MANUFACTURABLE.
-- **Honest `INDETERMINATE` where undecomposable (never rubber-stamped):** a single freeform body
-  (or members no step can prove) ⇒ `INDETERMINATE` (a loud **soft** fail, exit 0, *never* a
-  fabricated pass): *"route(...) cannot be verified: this part is not decomposable …"*. A step
-  that genuinely cannot be produced for a **known-class** part — e.g. `route(cnc_mill, turning)`
-  where no member is axisymmetric for the turning step — is the confident hard fail **E0521**
-  (the first failing step is named; `datum manufacture` exits nonzero). WIP geometry between
-  steps is not modeled (out of scope).
-- **Additive plan field, a deliberate deviation from the contract's `PartProcess` enum.** Rather
-  than refactor the now-live M10 `process: Option<String>` into a `PartProcess` enum (which would
-  touch every reader and risk regressing the freshly-shipped M10 + all 30 CLI / 391 core tests),
-  M11 ADDS a parallel `plan: Option<Vec<String>>` field to `Value::Part` and `EmittedDeliverable`
-  (`None` = no plan = the byte-for-byte unchanged single-process behavior). A plan's first step
-  also populates `process`, so existing single-process readers see a sensible value.
-- New IR: `Process::Plan { steps: Vec<String> }` alongside `Fabricated { target }` — a SINGLE
-  step stays `Fabricated` so obligation-target string matching (`process.rs` / discharge) is
-  untouched for existing programs; a genuine multi-step plan lowers to `Plan`.
-- New type: `Type::ProcessPlan` (display "ProcessPlan"; self-assignable only, plus `Error`; not a
-  user-namable annotation). `part.process =` now accepts `Target` OR `ProcessPlan`.
-- New error codes: **E0520** (empty `route()`), **E0521** (a route step cannot be produced for
-  the part's class), **D0520** (route indeterminate / undecomposable — soft fail).
-- Example: `examples/multi_step_part.datum` — a `union` of a coaxial cylinder + a prismatic boss
-  routed `route(turning, cnc_mill)` → a 2-step MANUFACTURABLE routing.
-
-**Packaging / insertion bevels (M12)**
-- New `pocket` and `packaging` builtins that GENERATE PACKAGING for a part: an enclosing block
-  with a cavity cut out, sized to receive the part with a loose clearance fit, plus an insertion
-  **lead-in bevel** at the opening that guides the part in.
-  - `pocket(part, clearance)` — a plain box cavity (arity 2).
-  - `pocket(part, clearance, bevel_depth, bevel_angle)` — with an insertion lead-in (arity 4;
-    the bevel depth + angle are optional trailing positionals, supplied together or not at all).
-  - `packaging(part [, clearance [, bevel_depth [, bevel_angle]]])` — the high-level form with
-    defaults (`clearance = 0.3mm`, `bevel_depth = 3mm`, `bevel_angle = 30deg`) so
-    `packaging(part)` works.
-- **LOCKED cavity approximation: the part's AXIS-ALIGNED BOUNDING BOX grown by `clearance` on
-  every side** (a rectangular box pocket), NOT a true Minkowski offset of the part's b-rep (an
-  exact offset is fragile around concave corners / gears / splines and is out of scope). The
-  part's AABB is computed **symbolically** from the IR (a new kernel-agnostic `geom::shape_aabb`
-  helper) — NO new OCCT `Bnd_Box` FFI — so packaging lowers on both the dependency-free stub and
-  the OCCT backend. The block grows the cavity by a wall (`wall = max(2mm, clearance·2)`).
-- **The lead-in bevel is a truncated-pyramid (frustum) CUT at the opening, not a kernel
-  chamfer**: built from two rectangle sketches + `loft` + `cut` (reusing the M9b loft op) — NO
-  new shim method, NO FFI sub-shape/edge selection. The frustum's top is grown by
-  `bevel_depth · tan(bevel_angle)` on each side, so the cavity mouth flares wider toward the top.
-- New IR: `ShapeKind::Pocket { clearance, bevel: Option<Bevel> }` (inputs `= [part]`) and a new
-  `ir::Bevel { depth, angle }`. Every exhaustive `ShapeKind` match across the crate grew a
-  `Pocket` arm (no `_` wildcard): `geom` lowering + `blank_height`, `geom_stub::pitch_diameter`,
-  `manufacture::classify` (→ Freeform — a complex printed cavity) + `od_and_length`, and the
-  assembly / accessibility / insertion height readers.
-- The packaging is **3D-PRINTED** (a complex printed cavity); it classifies Freeform → additive.
-- New error codes: **E0510** (pocket target is not a part/solid), **E0511** (`bevel_angle` not in
-  `(0°, 90°)`), **E0512** (`bevel_depth >= cavity depth`), **E0513** (the part's bounding box is
-  unavailable, so the cavity cannot be sized — never a panic). Every dimension is finite-guarded
-  (E0408) before it reaches the kernel.
-- Example `examples/packaging_pocket.datum` (a cylindrical part → a beveled insertion pocket,
-  3D-printed to a real STL via OCCT). OCCT tests assert a valid positive-volume solid, that the
-  bevel removes material at the opening (the mouth is wider than the floor), and that the cavity
-  strictly contains the part + clearance.
+**2D sketches → extrude / revolve / loft (M9, M9b)**
+- A `.datum` solid can now be swept from a **2D profile**. Two first-class profile types:
+  `Sketch` (a closed 2D loop) and `Section` (a `Sketch` placed at a z-height), plus an
+  internal `Segment` produced by the path builders.
+- **Segment builders** (head-to-tail, ABSOLUTE `(x, y)` Length coords): `start(x, y)`
+  (a sketch must begin with exactly one), `line(to_x, to_y)`, `arc(via_x, via_y, to_x, to_y)`
+  (a 3-point arc; a collinear via is rejected), and `spline(x1, y1, ..., xn, yn)` (>= 2
+  points, x,y pairs).
+- **Profile builders:** `sketch(seg, ...)` folds the ordered segments into a closed,
+  CCW-canonical loop (auto-closed back to `start`); `circle(d)` is a full circle.
+  `extrude(circle(20mm), 12mm)` is exactly `cylinder(20mm, 12mm)`.
+- **Solid builders:** `extrude(profile, height [, twist])` (embeds `(u, v) -> (X, Y)` and
+  sweeps `+Z`; `twist` is an optional trailing positional `Angle`, default `0deg`, capped at
+  45°); `revolve(profile, angle)` (embeds `(u, v) -> (radius = u, height = v)` about `+Z`;
+  every `u >= 0`); `loft(section, ...)` (skins through `Section` values at strictly increasing
+  z).
+- **The OCCT backend builds these solids from EXACT curves (M9b):** lines, true circular arcs,
+  and B-spline edges are assembled into wires and swept (`BRepPrimAPI_MakePrism` for extrude,
+  `BRepPrimAPI_MakeRevol` for revolve, `BRepOffsetAPI_ThruSections` for loft), so
+  `datum build` on a sketch part exports a real STL/STEP — not a faceted approximation. The
+  no-OCCT stub validates the profile and records its tessellation.
+- New error codes: E0435 (spline odd coordinate count), E0436 (extrude twist > 45°), E0437
+  (loft section z not strictly increasing), E0438 (sketch assembly error), E0439 (a
+  Sketch/Section/Segment used where a Solid/Part is required). Assembly stack-height readers
+  account for extrude/revolve/loft axial extent, so a sketch part stacks correctly.
+- New examples: `examples/sketch_extrude_bracket.datum` (a rounded bracket footprint
+  extruded), `examples/turned_profile.datum` (an off-axis L-profile revolved into a turned
+  bushing, `process turning`), `examples/lofted_transition.datum` (two circles lofted into a
+  round-to-round reducer). Each exports a real STL/STEP via `datum build`.
 
 **Static manufacturability by process (M10)**
 - New `datum manufacture <FILE-or-DIR>` command + a kernel-AGNOSTIC `manufacture` module
@@ -159,31 +79,119 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   fillet under a 1 mm `cnc_mill` tool → NOT MANUFACTURABLE, E0503, with a fix);
   `examples/turned_profile.datum` reports MANUFACTURABLE for turning.
 
-**2D sketches → extrude / revolve / loft (M9)**
-- A `.datum` solid can now be swept from a **2D profile**. Two first-class profile types:
-  `Sketch` (a closed 2D loop) and `Section` (a `Sketch` placed at a z-height), plus an
-  internal `Segment` produced by the path builders.
-- **Segment builders** (head-to-tail, ABSOLUTE `(x, y)` Length coords): `start(x, y)`
-  (a sketch must begin with exactly one), `line(to_x, to_y)`, `arc(via_x, via_y, to_x, to_y)`
-  (a 3-point arc; a collinear via is rejected), and `spline(x1, y1, ..., xn, yn)` (>= 2
-  points, x,y pairs).
-- **Profile builders:** `sketch(seg, ...)` folds the ordered segments into a closed,
-  CCW-canonical loop (auto-closed back to `start`); `circle(d)` is a full circle.
-  `extrude(circle(20mm), 12mm)` is exactly `cylinder(20mm, 12mm)`.
-- **Solid builders:** `extrude(profile, height [, twist])` (embeds `(u, v) -> (X, Y)` and
-  sweeps `+Z`; `twist` is an optional trailing positional `Angle`, default `0deg`, capped at
-  45°); `revolve(profile, angle)` (embeds `(u, v) -> (radius = u, height = v)` about `+Z`;
-  every `u >= 0`); `loft(section, ...)` (skins through `Section` values at strictly increasing
-  z). The OCCT exact-edge backend for these solids lands separately in M9b; the no-OCCT stub
-  validates the profile and records its tessellation.
-- New error codes: E0435 (spline odd coordinate count), E0436 (extrude twist > 45°), E0437
-  (loft section z not strictly increasing), E0438 (sketch assembly error), E0439 (a
-  Sketch/Section/Segment used where a Solid/Part is required). Assembly stack-height readers
-  account for extrude/revolve/loft axial extent, so a sketch part stacks correctly.
-- New examples: `examples/sketch_extrude_bracket.datum` (a rounded bracket footprint
-  extruded), `examples/turned_profile.datum` (an off-axis L-profile revolved into a turned
-  bushing, `process turning`), `examples/lofted_transition.datum` (two circles lofted into a
-  round-to-round reducer).
+**Packaging / insertion bevels (M12)**
+- New `pocket` and `packaging` builtins that GENERATE PACKAGING for a part: an enclosing block
+  with a cavity cut out, sized to receive the part with a loose clearance fit, plus an insertion
+  **lead-in bevel** at the opening that guides the part in.
+  - `pocket(part, clearance)` — a plain box cavity (arity 2).
+  - `pocket(part, clearance, bevel_depth, bevel_angle)` — with an insertion lead-in (arity 4;
+    the bevel depth + angle are optional trailing positionals, supplied together or not at all).
+  - `packaging(part [, clearance [, bevel_depth [, bevel_angle]]])` — the high-level form with
+    defaults (`clearance = 0.3mm`, `bevel_depth = 3mm`, `bevel_angle = 30deg`) so
+    `packaging(part)` works.
+- **LOCKED cavity approximation: the part's AXIS-ALIGNED BOUNDING BOX grown by `clearance` on
+  every side** (a rectangular box pocket), NOT a true Minkowski offset of the part's b-rep (an
+  exact offset is fragile around concave corners / gears / splines and is out of scope). The
+  part's AABB is computed **symbolically** from the IR (a new kernel-agnostic `geom::shape_aabb`
+  helper) — NO new OCCT `Bnd_Box` FFI — so packaging lowers on both the dependency-free stub and
+  the OCCT backend. The block grows the cavity by a wall (`wall = max(2mm, clearance·2)`).
+- **The lead-in bevel is a truncated-pyramid (frustum) CUT at the opening, not a kernel
+  chamfer**: built from two rectangle sketches + `loft` + `cut` (reusing the M9b loft op) — NO
+  new shim method, NO FFI sub-shape/edge selection. The frustum's top is grown by
+  `bevel_depth · tan(bevel_angle)` on each side, so the cavity mouth flares wider toward the top.
+- New IR: `ShapeKind::Pocket { clearance, bevel: Option<Bevel> }` (inputs `= [part]`) and a new
+  `ir::Bevel { depth, angle }`. Every exhaustive `ShapeKind` match across the crate grew a
+  `Pocket` arm (no `_` wildcard): `geom` lowering + `blank_height`, `geom_stub::pitch_diameter`,
+  `manufacture::classify` (→ Freeform — a complex printed cavity) + `od_and_length`, and the
+  assembly / accessibility / insertion height readers.
+- The packaging is **3D-PRINTED** (a complex printed cavity); it classifies Freeform → additive.
+- New error codes: **E0510** (pocket target is not a part/solid), **E0511** (`bevel_angle` not in
+  `(0°, 90°)`), **E0512** (`bevel_depth >= cavity depth`), **E0513** (the part's bounding box is
+  unavailable, so the cavity cannot be sized — never a panic). Every dimension is finite-guarded
+  (E0408) before it reaches the kernel.
+- Example `examples/packaging_pocket.datum` (a cylindrical part → a beveled insertion pocket,
+  3D-printed to a real STL via OCCT). OCCT tests assert a valid positive-volume solid, that the
+  bevel removes material at the opening (the mouth is wider than the floor), and that the cavity
+  strictly contains the part + clearance.
+
+**Multi-step manufacturing — process plans (M11)**
+- New `route(...)` builtin: a **variadic** routing of `>= 1` built-in process idents returning a
+  new `ProcessPlan` value, assignable to a part's process — `part.process = route(turning,
+  cnc_mill);` (turn the round body, then mill the prismatic boss). It mirrors `union`'s variadic
+  shape (datum has no list literal). A **single** ident still works — `part.process = cnc_mill;`
+  is the unchanged single-process path (a route of one). An empty `route()` is **E0520**; a
+  non-process argument is a clean reject.
+- `datum manufacture` reports a routed deliverable as a **numbered routing** (mirroring the
+  "Assembly instructions:" idiom) instead of the single-process block — which step makes which
+  feature and what it clamps on (`turning` grips the OD; `cnc_mill` clamps the turned OD / a
+  planar base) — then a summary line. The M10 single-process report path is **unchanged** for
+  deliverables without a plan.
+- **The routing check decomposes the part by its TOP-LEVEL union members** (exactly what the
+  classifier descends — a `union`'s inputs are the candidate features; a non-union is a single
+  member), classifies each, and verifies the steps, in order, **cover** them: a `turning` step
+  covers an `Axisymmetric{full}` member, a `cnc_mill` step covers a `Prismatic` member (on the
+  turned OD if a turning step preceded it), an additive step covers any member.
+  `route(turning, cnc_mill)` on a `union(coaxial-cylinder, prismatic-boss)` ⇒ MANUFACTURABLE.
+- **Honest `INDETERMINATE` where undecomposable (never rubber-stamped):** a single freeform body
+  (or members no step can prove) ⇒ `INDETERMINATE` (a loud **soft** fail, exit 0, *never* a
+  fabricated pass): *"route(...) cannot be verified: this part is not decomposable …"*. A step
+  that genuinely cannot be produced for a **known-class** part — e.g. `route(cnc_mill, turning)`
+  where no member is axisymmetric for the turning step — is the confident hard fail **E0521**
+  (the first failing step is named; `datum manufacture` exits nonzero). WIP geometry between
+  steps is not modeled (out of scope).
+- **Additive plan field, a deliberate deviation from the contract's `PartProcess` enum.** Rather
+  than refactor the now-live M10 `process: Option<String>` into a `PartProcess` enum (which would
+  touch every reader and risk regressing the freshly-shipped M10 + all CLI / core tests),
+  M11 ADDS a parallel `plan: Option<Vec<String>>` field to `Value::Part` and `EmittedDeliverable`
+  (`None` = no plan = the byte-for-byte unchanged single-process behavior). A plan's first step
+  also populates `process`, so existing single-process readers see a sensible value.
+- New IR: `Process::Plan { steps: Vec<String> }` alongside `Fabricated { target }` — a SINGLE
+  step stays `Fabricated` so obligation-target string matching (`process.rs` / discharge) is
+  untouched for existing programs; a genuine multi-step plan lowers to `Plan`.
+- New type: `Type::ProcessPlan` (display "ProcessPlan"; self-assignable only, plus `Error`; not a
+  user-namable annotation). `part.process =` now accepts `Target` OR `ProcessPlan`.
+- New error codes: **E0520** (empty `route()`), **E0521** (a route step cannot be produced for
+  the part's class), **D0520** (route indeterminate / undecomposable — soft fail).
+- Example: `examples/multi_step_part.datum` — a `union` of a coaxial cylinder + a prismatic boss
+  routed `route(turning, cnc_mill)` → a 2-step MANUFACTURABLE routing.
+
+**Spec-gap cleanup — `--strict` exit code (M13)**
+- **`--strict` exit code for INDETERMINATE obligations (CLI).** `datum build`/`datum verify` now
+  accept `--strict`: an INDETERMINATE obligation result (the build succeeded but a measurement was
+  unavailable / near-boundary) escalates to exit `2` — a **distinct** code from a hard-FAIL's exit
+  `1`, so CI can tell "unmeasured" from "violated". Default behavior is **unchanged**: a hard FAIL
+  is exit `1`; an indeterminate is a soft fail at exit `0` (the export still succeeded). A clear
+  note is printed when `--strict` escalates. New example `examples/near_boundary_clearance.datum`
+  (a tangent gear pair vs a sub-band threshold) reproduces a deterministic indeterminate.
+
+### Fixed
+
+**Spec-gap cleanup (M13)**
+- **`bore_hole` cutter-height fallback (E0540).** `lower_bore_hole` previously did
+  `blank_height(blank).unwrap_or(0.0)`, which silently produced a ~2mm cutter (a shallow pocket,
+  not a through-bore) when the blank had no directly-readable height (e.g. a revolve / loft / union
+  blank). It now falls back to the blank's symbolic bounding-box **Z-extent** (the kernel-agnostic
+  `shape_aabb`, which covers cylinder/extrude/revolve/bore_hole/gear/union/loft/pocket); only when
+  even that is unavailable does it emit a localized **E0540** rather than drill a silently-shallow
+  hole.
+- **Emit export control (emit/-o, M13).** `build -o` now exports the **FIRST emit's** shape (the
+  documented default deliverable) via the new `geom::lower_root`, using `EmittedDeliverable::shape`
+  recorded in M10 — falling back to the `assembly_root` heuristic (last un-consumed shape) only
+  when no emit shape is recorded (a pure purchased part). This fixes exporting the WRONG artifact
+  when a program has multiple emits or a trailing un-consumed shape.
+- **`-o` extension validation (E0560).** An unknown `-o` extension (anything other than
+  `.stl` / `.step` / `.stp`, or a missing extension) is now a clean **usage error** (exit `2`,
+  E0560) caught BEFORE building — never a confusing kernel error after a full build, and no file is
+  written.
+
+### Security
+
+**Spec-gap cleanup (M13)**
+- **Import path-traversal hardening (E0550).** The module loader now rejects an `import` whose
+  resolved path escapes the project root: an **absolute** path, or a `../../…` escape that climbs
+  above the entry module's directory, is a localized **E0550** error (rejected before any I/O).
+  The root is the parent of the entry module's directory, so legitimate **sibling** (`../lib`) and
+  subdirectory imports — the established module model — keep working.
 
 ## [0.2.0.0] - 2026-06-05
 

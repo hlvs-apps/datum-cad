@@ -685,3 +685,44 @@ still exports; bogus -o extension ⇒ 2 + E0560 + no file; build exports the fir
 
 **Error codes:** **E0540** (bore_hole cutter fallback), **E0550** (import path traversal), **E0560**
 (emit/-o extension; a CLI usage error).
+
+---
+
+## 2026-06-06 — FINAL WRAP-UP (v0.3.0.0)
+
+Autonomous overnight run. Plan locked via a gstack-style multi-lens review (4 Claude lenses +
+Codex, auto-decided); implementation driven entirely through Agent/Workflow subagents (the main
+thread architected the contract, compile-gated, integrated, and committed). Shipped, each commit
+green and independently verified:
+
+- **M9** 2D sketch surface (lines / arcs / circles / interpolating splines → `extrude` / `revolve`
+  / `loft`), stub-green. Two first-class types `Sketch` + `Section` (internal `Segment`); `Point`
+  dropped (segment builders take absolute x,y Lengths); `twist` an optional trailing positional.
+- **M9b** OCCT exact-edge build — `build_wire` decodes the opcode stream into real edges
+  (`GC_MakeArcOfCircle`, `GeomAPI_Interpolate`, `gp_Circ`); arcs/splines stay curves in STEP.
+- **M10** static manufacturability by process — a kernel-AGNOSTIC classifier
+  (Axisymmetric/Prismatic/Freeform) + per-process verdicts + chuckability/tool-reach, `datum
+  manufacture` + build/verify integration. Headline invariant: **never fabricate a PASS**
+  (undecidable → Indeterminate). Gear → Prismatic (teeth are not turnable).
+- **M12** packaging / insertion bevels — `pocket` / `packaging` (AABB+clearance cavity, frustum
+  lead-in bevel). Symbolic AABB + reuse of `box3`/`cut`/`loft` ⇒ **no new FFI**; bevel is a frustum
+  cut, not an OCCT chamfer (no stable edge identity across the boundary).
+- **M11** multi-step routing — `route(turning, cnc_mill)` → `Value::ProcessPlan` / `Process::Plan`
+  (additive `plan` field, single-process path untouched); honest decomposition routing.
+- **M13** hardening — `--strict` Indeterminate exit (2), `bore_hole` bbox fallback, `import`
+  path-traversal guard, `emit`/`-o` first-deliverable export + extension validation.
+
+**Adversarial review (post-implementation):** 4 lenses + Codex over the full diff, every finding
+adversarially re-verified with reproductions. **8 confirmed defects, all fixed** — notably three
+places the static analyzer could fabricate a manufacturability PASS (axis-crossing/invalid revolve;
+`route` rubber-stamping by class alone; a stepped-revolve grip overcount) and a latent FFI
+integer-overflow that defeated the `build_wire` bounds guard. The honest grip fix also exposed that
+the `turned_profile` example's flange was too thin to chuck → example corrected to a real bushing.
+
+**Final state:** **534 tests** green (415 core unit + 28 integration + 39 CLI + 52 OCCT);
+`cargo clippy --all-targets -- -D warnings` clean in BOTH feature sets; `datum-core` builds and
+tests with zero OCCT. 7 local commits (M9, M9b, M10, M12, M11, M13, review-fixes) + this
+finalization; not pushed. New error codes this run: E0430–E0439 (sketch), E0500–E0505 + E0541
+(manufacturability), E0510–E0513 (packaging), E0520–E0521 (routing), E0540/E0550/E0560 (hardening).
+New reference artifacts: sketch_extrude_bracket.stl, turned_profile.step, lofted_transition.stl,
+packaging_pocket.stl.
