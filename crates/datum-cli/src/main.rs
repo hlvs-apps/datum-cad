@@ -25,7 +25,9 @@
 
 use clap::{Parser, Subcommand};
 use datum_core::diag::render_all;
-use datum_core::manufacture::{analyze, EmittedPart, PartReport, Verdict};
+use datum_core::manufacture::{
+    analyze, route_report, EmittedPart, PartReport, Reason, RouteReport, Verdict,
+};
 use datum_core::pipeline::{compile_path, CompileResult};
 use datum_core::Diagnostic;
 use std::path::{Path, PathBuf};
@@ -552,60 +554,10 @@ fn emitted_parts(result: &CompileResult) -> Vec<EmittedPart> {
             name: e.name.clone(),
             shape: e.shape,
             process: e.process.clone(),
+            plan: e.plan.clone(),
             span: e.span,
         })
         .collect()
-}
-
-/// Print the verbose per-part manufacturability report (the standalone `manufacture`
-/// format) and return the report list. Every NOT line names the failing constraint +
-/// a concrete fix; reasons carry a source caret to the disqualifying builder, rendered
-/// with ariadne against the compiled source. Deterministic (deliverable index order).
-fn print_manufacture_report(
-    reports: &[PartReport],
-    filename: &str,
-    source: &str,
-) -> (usize, usize, usize) {
-    let mut manufacturable = 0usize;
-    let mut not = 0usize;
-    let mut indeterminate = 0usize;
-    let mut diags: Vec<Diagnostic> = Vec::new();
-
-    for r in reports {
-        match r.verdict {
-            Verdict::Manufacturable => manufacturable += 1,
-            Verdict::NotManufacturable => not += 1,
-            Verdict::Indeterminate => indeterminate += 1,
-        }
-        println!("PROCESS {} | {}", r.process, r.name);
-        println!("  class: {}", r.class.describe());
-        // The headline reason is the first; print the verdict line against it, then
-        // any remaining reasons/notes indented beneath.
-        if let Some(head) = r.reasons.first() {
-            println!("  {}: {}", r.verdict.tag(), head.text);
-            if let Some(fix) = &head.fix {
-                println!("    fix: {fix}");
-            }
-        } else {
-            println!("  {}", r.verdict.tag());
-        }
-        for extra in r.reasons.iter().skip(1) {
-            println!("    note: {}", extra.text);
-            if let Some(fix) = &extra.fix {
-                println!("    fix: {fix}");
-            }
-        }
-        // Collect localized diagnostics for the carets (rendered after the block):
-        // a NOT line is an error, an INDETERMINATE a warning, a clean pass a note.
-        diags.push(manufacture_diagnostic(r));
-    }
-
-    // Render carets to stderr (mirrors the discharge/obligation idiom), in source
-    // order, so the disqualifying builder is pointed at exactly.
-    if !diags.is_empty() {
-        eprint!("{}", render_all(&diags, filename, source));
-    }
-    (manufacturable, not, indeterminate)
 }
 
 /// Map a part report to a localized diagnostic so its disqualifying builder gets an
@@ -707,9 +659,44 @@ fn run_manufacture(file: &Path) -> ExitCode {
         println!("manufacture: no emitted parts to analyze");
         return ExitCode::SUCCESS;
     }
-    let reports = analyze(design, &emits);
-    let (manufacturable, not, indeterminate) =
-        print_manufacture_report(&reports, &filename, &source);
+
+    // A deliverable that declares a multi-step routing (`part.process = route(...)`)
+    // is reported as a NUMBERED routing (Milestone 11); a single-process deliverable
+    // keeps the M10 per-part report byte-for-byte. We walk emits in source order so
+    // both kinds interleave deterministically, then collect a tally + carets.
+    let mut manufacturable = 0usize;
+    let mut not = 0usize;
+    let mut indeterminate = 0usize;
+    let mut diags: Vec<Diagnostic> = Vec::new();
+
+    for emit in &emits {
+        match &emit.plan {
+            Some(steps) => {
+                let rr = route_report(design, &emit.name, emit.shape, steps, emit.span);
+                match rr.verdict {
+                    Verdict::Manufacturable => manufacturable += 1,
+                    Verdict::NotManufacturable => not += 1,
+                    Verdict::Indeterminate => indeterminate += 1,
+                }
+                print_route_report(&rr);
+                diags.extend(route_diagnostics(&rr));
+            }
+            None => {
+                let report = datum_core::manufacture::report(design, emit);
+                match report.verdict {
+                    Verdict::Manufacturable => manufacturable += 1,
+                    Verdict::NotManufacturable => not += 1,
+                    Verdict::Indeterminate => indeterminate += 1,
+                }
+                print_single_manufacture_report(&report);
+                diags.push(manufacture_diagnostic(&report));
+            }
+        }
+    }
+
+    if !diags.is_empty() {
+        eprint!("{}", render_all(&diags, &filename, &source));
+    }
     println!(
         "manufacture: {} part(s) manufacturable, {} not, {} indeterminate",
         manufacturable, not, indeterminate
@@ -731,6 +718,99 @@ fn run_manufacture(file: &Path) -> ExitCode {
         }
         ExitCode::SUCCESS
     }
+}
+
+/// Print ONE single-process deliverable's manufacturability block (the M10 format),
+/// factored out of [`print_manufacture_report`] so a routed deliverable can be
+/// interleaved with single-process ones in source order.
+fn print_single_manufacture_report(r: &PartReport) {
+    println!("PROCESS {} | {}", r.process, r.name);
+    println!("  class: {}", r.class.describe());
+    if let Some(head) = r.reasons.first() {
+        println!("  {}: {}", r.verdict.tag(), head.text);
+        if let Some(fix) = &head.fix {
+            println!("    fix: {fix}");
+        }
+    } else {
+        println!("  {}", r.verdict.tag());
+    }
+    for extra in r.reasons.iter().skip(1) {
+        println!("    note: {}", extra.text);
+        if let Some(fix) = &extra.fix {
+            println!("    fix: {fix}");
+        }
+    }
+}
+
+/// Print a multi-step ROUTING for a routed deliverable (Milestone 11), mirroring the
+/// "Assembly instructions:" idiom: a header naming the route, then a numbered step
+/// list (process: what it makes — verdict), then a summary line. Per-step
+/// chuckability is explicit (turning grips the OD, milling clamps a flat / the
+/// turned OD) — the whole point of multi-step verification.
+fn print_route_report(rr: &RouteReport) {
+    println!("Routing for {} [{}]:", rr.name, rr.steps.join(" -> "));
+    // The real fabrication steps are those whose process is a routing step (the
+    // trailing "(verify)" pseudo-step, if any, carries the undecomposable note).
+    let real_steps: Vec<&_> = rr
+        .step_reports
+        .iter()
+        .filter(|s| s.process != "(verify)")
+        .collect();
+    for s in &real_steps {
+        let tag = match s.verdict {
+            Verdict::Manufacturable => "OK",
+            Verdict::NotManufacturable => "FAIL",
+            Verdict::Indeterminate => "INDETERMINATE",
+        };
+        println!("  {}. {}: {} — {}", s.index, s.process, s.made, tag);
+    }
+    match rr.verdict {
+        Verdict::Manufacturable => {
+            println!(
+                "route: {} step(s), all chuckable, OK",
+                real_steps.len()
+            );
+        }
+        Verdict::NotManufacturable => {
+            // Name the first failing step.
+            if let Some(fail) = rr
+                .step_reports
+                .iter()
+                .find(|s| s.verdict == Verdict::NotManufacturable)
+            {
+                println!("route: step {} FAILED — {}", fail.index, fail.reason.text);
+            } else {
+                println!("route: NOT MANUFACTURABLE");
+            }
+        }
+        Verdict::Indeterminate => {
+            // Surface the undecomposable note (the trailing pseudo-step) if present.
+            if let Some(note) = rr
+                .step_reports
+                .iter()
+                .find(|s| s.verdict == Verdict::Indeterminate)
+            {
+                println!("route: INDETERMINATE — {}", note.reason.text);
+            } else {
+                println!("route: INDETERMINATE (never a fabricated pass)");
+            }
+        }
+    }
+}
+
+/// Map a routing's steps to localized diagnostics for the carets: a FAILED step is
+/// an error (E0521), the undecomposable Indeterminate note is a warning (D0520), a
+/// clean route is a single note. In step order, so the carets are deterministic.
+fn route_diagnostics(rr: &RouteReport) -> Vec<Diagnostic> {
+    let reason_to_diag = |r: &Reason, verdict: Verdict| match verdict {
+        Verdict::NotManufacturable => Diagnostic::error(r.text.clone(), r.span).with_code("E0521"),
+        Verdict::Indeterminate => Diagnostic::warning(r.text.clone(), r.span).with_code("D0520"),
+        Verdict::Manufacturable => Diagnostic::note(r.text.clone(), r.span).with_code("M0520"),
+    };
+    rr.step_reports
+        .iter()
+        .map(|s| reason_to_diag(&s.reason, s.verdict))
+        .collect()
 }
 
 /// Compile, derive the connector-based assembly, and report it (Milestone 4):

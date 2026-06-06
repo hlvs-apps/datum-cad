@@ -546,3 +546,86 @@ pass; `datum-occt`: green (incl. 3 new packaging tests).
 **Example:** `examples/packaging_pocket.datum` (a cylindrical part → a beveled insertion pocket,
 `process fdm`). Builds a real STL: `datum build examples/packaging_pocket.datum -o /tmp/m12_pkg.stl`
 → exit 0, 48 triangles, 12160 bytes.
+
+---
+
+## M11 — multi-step manufacturing (process plans) ✅
+
+**Status:** DONE, green (no-OCCT + clippy ×2). Not committed (parent verifies + commits). The
+LAST big milestone; reuses M10 entirely (kernel-free) — a routing path ADDED beside the M10
+single-process path, never replacing it.
+
+A part declares an ordered routing — `part.process = route(turning, cnc_mill);` — and `datum
+manufacture` decomposes the part and reports the routing.
+
+**Additive `plan` field — a deliberate deviation from the contract's `PartProcess` enum, chosen
+for minimal regression risk now that M10 is LIVE.** The contract said "introduce
+`enum PartProcess { Single(String), Plan(Vec<String>) }` on Value::Part + EmittedDeliverable".
+But M10 + its 391 core / 30 CLI tests now read `process: Option<String>` directly; refactoring it
+to an enum would touch every reader (emit, eval `.process`, the CLI summary, `manufacture`) and
+risk regressing freshly-shipped code for no behavioral gain. So M11 instead:
+- KEEPS `process: Option<String>` EVERYWHERE byte-for-byte (the single-process path is unchanged);
+- ADDS a parallel `plan: Option<Vec<String>>` to `Value::Part` AND `EmittedDeliverable` AND the
+  `manufacture::EmittedPart` mirror (`None` = no plan = existing behavior). A plan's first step
+  also populates `process`, so every existing single-process reader sees a sensible value.
+
+**IR:** `Process::Plan { steps: Vec<String> }` ADDED alongside `Fabricated { target }`. A SINGLE
+step stays `Fabricated` so obligation-target string matching (`process.rs` from_ident / discharge
+target lookup) is **untouched** for existing programs (regression-tested:
+`single_process_assembly_part_records_fabricated_not_plan`); a genuine multi-step routing lowers
+to `Plan` (`routed_assembly_part_records_a_plan_in_the_ir`). `Process` had no exhaustive `match`
+in the crate (only `is_purchased`'s `matches!`), so no arm-completeness fallout.
+
+**`route(...)` builtin → a new `Value::ProcessPlan(Vec<String>)`:** variadic (`variadic_min 1`),
+each arg a built-in process ident (`Value::Target`, exactly what a bare `cnc_mill` evaluates to)
+— mirrors `union` (datum has no list literal). Empty `route()` ⇒ **E0520** (emitted in typeck so
+it beats the generic "takes at least 1" arity error with a stable code); a non-process arg ⇒
+clean reject. Registered in `is_builtin` + `eval_builtin`; `Value::kind_name` (the one exhaustive
+`Value` match) grew a `ProcessPlan` arm. `Type::ProcessPlan` added (display "ProcessPlan",
+self-assignable only, NOT in `from_builtin_name`); `route`'s typeck signature is `(Target…) ->
+ProcessPlan`; `part.process =` now accepts `Target` OR `ProcessPlan`. The single-ident
+`part.process = cnc_mill;` is unchanged (the `Value::Target` branch of the assignment).
+
+**Routing check (`manufacture::route_report`) — HONEST, Indeterminate where undecomposable.** The
+IR has one opaque construction graph per part, so the check proves only the TOP-LEVEL union
+members (a `union`'s non-axis inputs; a non-union is a single member) — read with the SAME descent
+`classify` uses. Each member is classified; the steps, in order, must COVER them: `turning` covers
+`Axisymmetric{full}` (grips the OD), `cnc_mill` covers `Prismatic` (clamps the turned OD if a
+turning step preceded it, else a planar base), additive covers anything. MANUFACTURABLE iff every
+member is covered and no step is left with nothing to make.
+- The key discriminator for a step/member that can't be covered: **does the part have a FREEFORM
+  member?** A freeform body cannot be PROVEN to decompose into turn/mill features ⇒ `INDETERMINATE`
+  (a loud soft fail, exit 0, never a fabricated pass — "not decomposable into [steps] from its
+  construction graph"). A KNOWN-class part (axisym/prismatic) whose route is mis-ordered/incomplete
+  — e.g. `route(cnc_mill, turning)` on a prism, the turning step finds no axisymmetric member — is
+  the confident hard fail **E0521** (first failing step named, exit 1). This is what keeps the
+  freeform case honest while still hard-failing a genuinely wrong route. (A `worse_verdict` helper
+  folds per-step verdicts into the overall one, hard > indeterminate > pass.) WIP geometry between
+  steps is NOT modeled (out of scope, per the spec).
+
+**CLI:** `run_manufacture` walks emits in source order; a deliverable with a `plan` prints a
+numbered routing (mirroring "Assembly instructions:") via `print_route_report`, else the M10
+single-process block via `print_single_manufacture_report` (factored out of the old
+`print_manufacture_report`, which is removed). Exit nonzero **iff** a route step FAILS (E0521); an
+Indeterminate route is a loud soft fail (exit 0), like M10. Carets: a FAILED step → E0521 error,
+the undecomposable note → D0520 warning, a clean step → M0520 note.
+
+**Error codes:** **E0520** (empty `route()`), **E0521** (a route step cannot be produced for the
+part's class), **D0520** (route indeterminate / undecomposable — soft fail).
+
+**Tests:** core lib +8 in `manufacture` (turn-then-mill on a cylinder+prism union ⇒ OK; a
+freeform loft ⇒ Indeterminate, NOT pass + "not decomposable"; `route(cnc_mill, turning)` on a
+prism ⇒ E0521; `route(turning)` on a prism ⇒ E0521; empty route guarded; invalid-process step;
+determinism). Integration +6 (plan recorded in order + process mirrors step[0]; single-ident still
+works with no plan; empty route E0520; non-process arg rejected; single-process assembly stays
+Fabricated; routed assembly records a Plan). typeck +2 (route plan type-checks; non-process arg is
+a type error). `cargo test -p datum-core --no-default-features`: **400 lib + 28 integration**;
+`datum-cli`: **30**. Clippy clean (both feature sets), no `_` swallow in any
+Value/Process/ShapeKind/Type match.
+
+**Example:** `examples/multi_step_part.datum` — a `union(coaxial-cylinder, prismatic-boss)` routed
+`route(turning, cnc_mill)`. `datum manufacture examples/multi_step_part.datum` → a 2-step routing:
+`1. turning: produce axisymmetric core (OD 20mm, chuck on OD) — OK`,
+`2. cnc_mill: mill the prismatic feature (clamp on the turned OD 20mm) — OK`, exit 0.
+REGRESSION verified: `datum manufacture examples/turned_profile.datum` still prints the
+single-process MANUFACTURABLE turning block, exit 0.

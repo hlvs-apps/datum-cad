@@ -840,3 +840,172 @@ fn zero_center_distance_override_is_rejected_e0331() {
         error_messages(&r)
     );
 }
+
+// ---------------------------------------------------------------------------
+// M11 — multi-step manufacturing (process plans): route(...)
+// ---------------------------------------------------------------------------
+
+/// A routed deliverable populates `EmittedDeliverable::plan` with the ordered steps,
+/// mirrors `process` to the first step, and lowers a `Process::Plan` onto its IR
+/// part (when it is a recorded part). The single-process path stays untouched.
+#[test]
+fn route_populates_an_ordered_plan_on_the_emitted_deliverable() {
+    use datum_core::lexer::lex;
+    use datum_core::parser::parse;
+    let src = r#"
+        fn main() {
+            process turning;
+            let shaft = part();
+            shaft.process = route(turning, cnc_mill);
+            emit shaft;
+        }
+        fn part() -> Solid {
+            let ax = datum_z();
+            return union(cylinder(20.0mm, 60.0mm, ax), cylinder(10.0mm, 10.0mm, ax));
+        }
+    "#;
+    let lexed = lex(src);
+    assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+    let parsed = parse(lexed.tokens, src.len());
+    assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+    let ev = evaluate(&parsed.program);
+    assert!(!ev.has_errors(), "eval errors: {:?}", ev.diagnostics);
+    assert_eq!(ev.emits.len(), 1);
+    let e = &ev.emits[0];
+    assert_eq!(
+        e.plan.as_deref(),
+        Some(["turning".to_string(), "cnc_mill".to_string()].as_slice()),
+        "the routing is recorded in order"
+    );
+    // `process` mirrors the first step (single-process readers see something sensible).
+    assert_eq!(e.process.as_deref(), Some("turning"));
+}
+
+/// REGRESSION: a single-ident `part.process = cnc_mill;` still works and records NO
+/// plan (the M10 single-process path is byte-for-byte unchanged).
+#[test]
+fn single_ident_process_assignment_still_works_with_no_plan() {
+    use datum_core::lexer::lex;
+    use datum_core::parser::parse;
+    let src = r#"
+        fn main() {
+            process fdm;
+            let housing = part();
+            housing.process = cnc_mill;
+            emit housing;
+        }
+        fn part() -> Solid {
+            let ax = datum_z();
+            return cylinder(40.0mm, 20.0mm, ax);
+        }
+    "#;
+    let lexed = lex(src);
+    let parsed = parse(lexed.tokens, src.len());
+    let ev = evaluate(&parsed.program);
+    assert!(!ev.has_errors(), "eval errors: {:?}", ev.diagnostics);
+    let e = &ev.emits[0];
+    assert_eq!(e.process.as_deref(), Some("cnc_mill"));
+    assert!(e.plan.is_none(), "a single ident records no multi-step plan");
+}
+
+/// An empty `route()` is rejected with E0520.
+#[test]
+fn empty_route_is_rejected_e0520() {
+    let src = r#"
+        fn main() {
+            let p = part();
+            p.process = route();
+            emit p;
+        }
+        fn part() -> Solid { let ax = datum_z(); return cylinder(20.0mm, 30.0mm, ax); }
+    "#;
+    let r = compile(src);
+    assert!(!r.accepted(), "empty route() must be rejected");
+    assert!(
+        error_messages(&r).iter().any(|m| m.contains("E0520") || m.contains("at least one")),
+        "expected E0520, got: {:?}",
+        error_messages(&r)
+    );
+}
+
+/// A non-process argument to `route(...)` is a clean reject (E0521 / a type error).
+#[test]
+fn route_with_a_non_process_arg_is_rejected() {
+    let src = r#"
+        fn main() {
+            let p = part();
+            p.process = route(turning, p);
+            emit p;
+        }
+        fn part() -> Solid { let ax = datum_z(); return cylinder(20.0mm, 30.0mm, ax); }
+    "#;
+    let r = compile(src);
+    assert!(!r.accepted(), "a non-process route arg must be rejected");
+}
+
+/// REGRESSION: an existing FABRICATED program's obligation-target string matching is
+/// unchanged — a single-process part still records `Process::Fabricated{target}` (not
+/// a Plan), so obligation discharge against that target is byte-for-byte the same.
+#[test]
+fn single_process_assembly_part_records_fabricated_not_plan() {
+    use datum_core::ir::Process;
+    use datum_core::lexer::lex;
+    use datum_core::parser::parse;
+    let src = r#"
+        fn main() {
+            process fdm;
+            let asm = build();
+            asm.process = cnc_mill;
+            emit asm;
+        }
+        fn build() -> Part {
+            let a = leaf();
+            let b = leaf();
+            return assembly(a, b);
+        }
+        fn leaf() -> Solid { let ax = datum_z(); return cylinder(20.0mm, 6.0mm, ax); }
+    "#;
+    let lexed = lex(src);
+    let parsed = parse(lexed.tokens, src.len());
+    let ev = evaluate(&parsed.program);
+    assert!(!ev.has_errors(), "eval errors: {:?}", ev.diagnostics);
+    // The top-level assembly part carries Fabricated{cnc_mill}, NOT a Plan.
+    let top = ev.design.parts.last().expect("a recorded assembly part");
+    assert!(
+        matches!(&top.process, Some(Process::Fabricated { target }) if target == "cnc_mill"),
+        "single-process assembly stays Fabricated, got {:?}",
+        top.process
+    );
+}
+
+/// A routed assembly part lowers a `Process::Plan` onto its IR part.
+#[test]
+fn routed_assembly_part_records_a_plan_in_the_ir() {
+    use datum_core::ir::Process;
+    use datum_core::lexer::lex;
+    use datum_core::parser::parse;
+    let src = r#"
+        fn main() {
+            process turning;
+            let asm = build();
+            asm.process = route(turning, cnc_mill);
+            emit asm;
+        }
+        fn build() -> Part {
+            let a = leaf();
+            let b = leaf();
+            return assembly(a, b);
+        }
+        fn leaf() -> Solid { let ax = datum_z(); return cylinder(20.0mm, 6.0mm, ax); }
+    "#;
+    let lexed = lex(src);
+    let parsed = parse(lexed.tokens, src.len());
+    let ev = evaluate(&parsed.program);
+    assert!(!ev.has_errors(), "eval errors: {:?}", ev.diagnostics);
+    let top = ev.design.parts.last().expect("a recorded assembly part");
+    assert!(
+        matches!(&top.process, Some(Process::Plan { steps }) if steps == &["turning".to_string(), "cnc_mill".to_string()]),
+        "routed assembly records a Plan, got {:?}",
+        top.process
+    );
+}

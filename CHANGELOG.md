@@ -8,6 +8,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+**Multi-step manufacturing — process plans (M11)**
+- New `route(...)` builtin: a **variadic** routing of `>= 1` built-in process idents returning a
+  new `ProcessPlan` value, assignable to a part's process — `part.process = route(turning,
+  cnc_mill);` (turn the round body, then mill the prismatic boss). It mirrors `union`'s variadic
+  shape (datum has no list literal). A **single** ident still works — `part.process = cnc_mill;`
+  is the unchanged single-process path (a route of one). An empty `route()` is **E0520**; a
+  non-process argument is a clean reject.
+- `datum manufacture` reports a routed deliverable as a **numbered routing** (mirroring the
+  "Assembly instructions:" idiom) instead of the single-process block — which step makes which
+  feature and what it clamps on (`turning` grips the OD; `cnc_mill` clamps the turned OD / a
+  planar base) — then a summary line. The M10 single-process report path is **unchanged** for
+  deliverables without a plan.
+- **The routing check decomposes the part by its TOP-LEVEL union members** (exactly what the
+  classifier descends — a `union`'s inputs are the candidate features; a non-union is a single
+  member), classifies each, and verifies the steps, in order, **cover** them: a `turning` step
+  covers an `Axisymmetric{full}` member, a `cnc_mill` step covers a `Prismatic` member (on the
+  turned OD if a turning step preceded it), an additive step covers any member.
+  `route(turning, cnc_mill)` on a `union(coaxial-cylinder, prismatic-boss)` ⇒ MANUFACTURABLE.
+- **Honest `INDETERMINATE` where undecomposable (never rubber-stamped):** a single freeform body
+  (or members no step can prove) ⇒ `INDETERMINATE` (a loud **soft** fail, exit 0, *never* a
+  fabricated pass): *"route(...) cannot be verified: this part is not decomposable …"*. A step
+  that genuinely cannot be produced for a **known-class** part — e.g. `route(cnc_mill, turning)`
+  where no member is axisymmetric for the turning step — is the confident hard fail **E0521**
+  (the first failing step is named; `datum manufacture` exits nonzero). WIP geometry between
+  steps is not modeled (out of scope).
+- **Additive plan field, a deliberate deviation from the contract's `PartProcess` enum.** Rather
+  than refactor the now-live M10 `process: Option<String>` into a `PartProcess` enum (which would
+  touch every reader and risk regressing the freshly-shipped M10 + all 30 CLI / 391 core tests),
+  M11 ADDS a parallel `plan: Option<Vec<String>>` field to `Value::Part` and `EmittedDeliverable`
+  (`None` = no plan = the byte-for-byte unchanged single-process behavior). A plan's first step
+  also populates `process`, so existing single-process readers see a sensible value.
+- New IR: `Process::Plan { steps: Vec<String> }` alongside `Fabricated { target }` — a SINGLE
+  step stays `Fabricated` so obligation-target string matching (`process.rs` / discharge) is
+  untouched for existing programs; a genuine multi-step plan lowers to `Plan`.
+- New type: `Type::ProcessPlan` (display "ProcessPlan"; self-assignable only, plus `Error`; not a
+  user-namable annotation). `part.process =` now accepts `Target` OR `ProcessPlan`.
+- New error codes: **E0520** (empty `route()`), **E0521** (a route step cannot be produced for
+  the part's class), **D0520** (route indeterminate / undecomposable — soft fail).
+- Example: `examples/multi_step_part.datum` — a `union` of a coaxial cylinder + a prismatic boss
+  routed `route(turning, cnc_mill)` → a 2-step MANUFACTURABLE routing.
+
 **Packaging / insertion bevels (M12)**
 - New `pocket` and `packaging` builtins that GENERATE PACKAGING for a part: an enclosing block
   with a cavity cut out, sized to receive the part with a loose clearance fit, plus an insertion

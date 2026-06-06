@@ -431,11 +431,14 @@ impl Checker {
                         base.span(),
                     );
                 }
+                // The RHS is EITHER a single built-in process (`cnc_mill`) or a
+                // multi-step routing (`route(turning, cnc_mill)` => a ProcessPlan).
                 let val_ty = self.infer_expr(value, scope);
-                if !matches!(val_ty, Type::Target | Type::Error) {
+                if !matches!(val_ty, Type::Target | Type::ProcessPlan | Type::Error) {
                     self.error(
                         format!(
-                            "`part.process` must be a built-in process, found `{}`",
+                            "`part.process` must be a built-in process or a `route(...)` plan, \
+                             found `{}`",
                             val_ty.display()
                         ),
                         value.span(),
@@ -808,6 +811,22 @@ impl Checker {
         if let Some(sig) = self.fns.get(&name).cloned() {
             self.check_call_args(&name, &sig.params, args, span, scope);
             return sig.ret;
+        }
+
+        // `route(...)` (M11): an empty routing is the dedicated E0520, not the
+        // generic "takes at least 1" arity error — so the empty-route diagnostic is
+        // a stable, documented code. A non-empty route falls through to the generic
+        // builtin check (each arg must be a `Target`).
+        if name == "route" && args.is_empty() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "`route(...)` must list at least one process step (e.g. \
+                     `route(turning, cnc_mill)`)",
+                    span,
+                )
+                .with_code("E0520"),
+            );
+            return Type::ProcessPlan;
         }
 
         // Built-in library function?
@@ -1418,6 +1437,16 @@ fn builtin(name: &str) -> Option<Builtin> {
             optional_params: vec![Type::length(), Type::length(), Type::angle()],
             ret: Type::Solid,
             variadic_min: None,
+        },
+        // -- M11 multi-step manufacturing (process plans) ------------------------
+        // `route(turning, cnc_mill)` — a variadic routing of >= 1 built-in process
+        // idents (each a `Target`), returning a `ProcessPlan` assignable to a part's
+        // `process` field. Mirrors `union`'s variadic pattern (no list literal).
+        "route" => Builtin {
+            params: vec![Type::Target],
+            optional_params: vec![],
+            ret: Type::ProcessPlan,
+            variadic_min: Some(1),
         },
         _ => return None,
     })
@@ -2063,6 +2092,54 @@ mod tests {
         assert!(
             !r.has_errors(),
             "a per-part process override should type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn per_part_process_accepts_a_route_plan() {
+        // `part.process = route(turning, cnc_mill);` — a `route(...)` returns a
+        // ProcessPlan, which is assignable to a part's `process` (M11).
+        let src = r#"
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn main() {
+                let body = part();
+                body.process = route(turning, cnc_mill);
+                emit body;
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            !r.has_errors(),
+            "a route(...) process plan should type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn route_with_a_non_process_arg_is_a_type_error() {
+        // Each `route(...)` argument must be a process (Type::Target); a length is a
+        // clean type error at the arg position.
+        let src = r#"
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn main() {
+                let body = part();
+                body.process = route(turning, 2.0mm);
+                emit body;
+            }
+        "#;
+        let r = typeck(src);
+        assert!(
+            error_messages(&r)
+                .iter()
+                .any(|m| m.contains("route") && m.contains("Target")),
+            "a non-process route arg must be a type error, got: {:?}",
             error_messages(&r)
         );
     }

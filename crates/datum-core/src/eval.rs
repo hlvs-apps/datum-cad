@@ -69,8 +69,15 @@ pub struct EmittedDeliverable {
     /// callee function name (`gear_pair`), or a structural fallback.
     pub name: String,
     /// The effective fabrication process for this deliverable: the per-part
-    /// override if one was assigned, else the build default, else `None`.
+    /// override if one was assigned, else the build default, else `None`. For a
+    /// multi-step routing this is the FIRST step (back-compat for single-process
+    /// readers); the full ordered routing is in [`EmittedDeliverable::plan`].
     pub process: Option<String>,
+    /// An ORDERED multi-step process plan (Milestone 11), when the part was routed
+    /// with `route(turning, cnc_mill)`. `None` = no plan = the single-process
+    /// behavior (the [`EmittedDeliverable::process`] path is then authoritative).
+    /// When `Some`, `process` mirrors `plan[0]` for single-process readers.
+    pub plan: Option<Vec<String>>,
     /// The [`crate::ir::PartId`] into [`Design::parts`] when this deliverable is a
     /// composite assembly (built by `assembly(...)`); `None` for a plain solid /
     /// standard part. Lets the CLI report the part's composition.
@@ -197,6 +204,12 @@ enum Value {
     Part {
         shape: ShapeId,
         process: Option<String>,
+        /// An ORDERED multi-step process plan (Milestone 11), set by
+        /// `part.process = route(...)`. `None` = no plan = the single-process
+        /// behavior (the `process` field is then authoritative). When `Some`,
+        /// `process` mirrors `plan[0]` so existing single-process readers see a
+        /// sensible value.
+        plan: Option<Vec<String>>,
         part: Option<PartId>,
     },
     /// A reference to a symbolic named face/axis on a shape.
@@ -209,6 +222,10 @@ enum Value {
     Signature(Signature),
     /// A process target (e.g. `fdm`) — a built-in process ident.
     Target(String),
+    /// An ORDERED multi-step process plan (Milestone 11), the result of
+    /// `route(turning, cnc_mill)`. Each entry is a built-in process ident, in
+    /// fabrication order. Assigned to a part via `part.process = route(...)`.
+    ProcessPlan(Vec<String>),
     /// A norm-referenced, PURCHASED standard part, by index into
     /// [`Design::standard_parts`].
     StandardPart(usize),
@@ -238,6 +255,7 @@ impl Value {
             Value::FitClass(_) => "fit class",
             Value::Signature(_) => "interface signature",
             Value::Target(_) => "process",
+            Value::ProcessPlan(_) => "process plan",
             Value::StandardPart(_) => "standard part",
             Value::Sketch(_) => "sketch",
             Value::Section(..) => "section",
@@ -498,14 +516,22 @@ impl<'a> Evaluator<'a> {
         let name = emit_name(value);
         let v = self.eval_expr(value, scope)?;
         // The emitted value must be a deliverable (a solid/part). A non-deliverable
-        // emit is rejected (the type checker also catches it).
-        let (process, part) = match &v {
-            Value::Part { process, part, .. } => (
+        // emit is rejected (the type checker also catches it). A multi-step routing
+        // (`plan`) is resolved like `process`: the part's plan if it has one, else
+        // none (a single-process deliverable carries no plan).
+        let (process, plan, part) = match &v {
+            Value::Part {
+                process,
+                plan,
+                part,
+                ..
+            } => (
                 process.clone().or_else(|| self.default_process.clone()),
+                plan.clone(),
                 *part,
             ),
-            Value::Shape(_) => (self.default_process.clone(), None),
-            Value::StandardPart(_) => (Some("purchased".to_string()), None),
+            Value::Shape(_) => (self.default_process.clone(), None, None),
+            Value::StandardPart(_) => (Some("purchased".to_string()), None, None),
             // A 2D sketch surface is not a deliverable solid: clean E0439 reject.
             other if is_sketch_family(other) => {
                 self.fatal(
@@ -539,6 +565,7 @@ impl<'a> Evaluator<'a> {
             self.emits.push(EmittedDeliverable {
                 name,
                 process,
+                plan,
                 part,
                 shape,
                 span,
@@ -584,10 +611,39 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         };
-        // The value must be a process ident.
+        // The value is EITHER a single process ident (`part.process = cnc_mill;`)
+        // or a multi-step routing (`part.process = route(turning, cnc_mill);`). For
+        // the single case `process` is set and `plan` stays `None` (the byte-for-byte
+        // unchanged M10 path); for the plan case `plan` is the ordered steps and
+        // `process` mirrors `steps[0]` for single-process readers.
         let val = self.eval_expr(value, scope)?;
-        let process = match val {
-            Value::Target(p) => p,
+        let (process, plan, ir_process) = match val {
+            Value::Target(p) => (p.clone(), None, Process::Fabricated { target: p }),
+            Value::ProcessPlan(steps) => {
+                // Validate non-empty (the route(...) builtin already rejects an empty
+                // route with E0520, but guard defensively at the assignment too) and
+                // each step a real process.
+                if steps.is_empty() {
+                    self.fatal(
+                        "`route(...)` must list at least one process step",
+                        value.span(),
+                        "E0520",
+                    );
+                    return Err(Abort);
+                }
+                for step in &steps {
+                    if !is_process(step) {
+                        self.fatal(
+                            format!("`{}` is not a built-in process", step),
+                            value.span(),
+                            "E0374",
+                        );
+                        return Err(Abort);
+                    }
+                }
+                let first = steps[0].clone();
+                (first, Some(steps.clone()), Process::Plan { steps })
+            }
             other => {
                 self.fatal(
                     format!(
@@ -609,19 +665,20 @@ impl<'a> Evaluator<'a> {
             Value::Shape(shape) => Value::Part {
                 shape,
                 process: Some(process),
+                plan,
                 part: None,
             },
             Value::Part { shape, part, .. } => {
                 // A composite assembly keeps its identity; mirror the override onto
-                // the IR record so `Design::parts` carries the per-part process too.
+                // the IR record so `Design::parts` carries the per-part process too
+                // (Fabricated for a single step, Plan for a routing).
                 if let Some(pid) = part {
-                    self.design.parts[pid.0].process = Some(Process::Fabricated {
-                        target: process.clone(),
-                    });
+                    self.design.parts[pid.0].process = Some(ir_process);
                 }
                 Value::Part {
                     shape,
                     process: Some(process),
+                    plan,
                     part,
                 }
             }
@@ -1428,6 +1485,46 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::pocket(&mut self.design, part, clearance, bevel, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // -- M11 multi-step manufacturing (process plans) --------------------
+            //
+            // `route(turning, cnc_mill)` — an ORDERED multi-step routing. Each arg
+            // must be a built-in process ident (a `Value::Target`, exactly what a
+            // bare `cnc_mill` evaluates to). It mirrors the `union` variadic pattern
+            // (datum has no list literal). An empty `route()` is a hard E0520; a
+            // non-process arg is a clean reject. A SINGLE ident still works as the
+            // single-process path (`part.process = cnc_mill;`, the Value::Target
+            // branch of the assignment) — `route` is only for >= 1 explicit steps.
+            "route" => {
+                if argv.is_empty() {
+                    self.fatal(
+                        "`route(...)` must list at least one process step (e.g. \
+                         `route(turning, cnc_mill)`)",
+                        span,
+                        "E0520",
+                    );
+                    return Err(Abort);
+                }
+                let mut steps = Vec::with_capacity(argv.len());
+                for (i, (v, vspan)) in argv.iter().enumerate() {
+                    match v {
+                        Value::Target(p) => steps.push(p.clone()),
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `route` must be a built-in process \
+                                     (fdm/sla/cnc_mill/turning/casting), found {}",
+                                    i + 1,
+                                    other.kind_name()
+                                ),
+                                *vspan,
+                                "E0521",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+                Ok(Some(Value::ProcessPlan(steps)))
+            }
             // `assembly(a, b, ...)` composes its members into a real PART: a
             // hierarchy of sub-parts joined by the connectors declared in this
             // scope, with positions DERIVED from the connector graph (never an
@@ -1461,15 +1558,22 @@ impl<'a> Evaluator<'a> {
                             ..
                         } => (*shape, *pid),
                         // A solid-with-process leaf: record it as a leaf made part,
-                        // carrying any per-part process override it acquired.
+                        // carrying any per-part process override it acquired (a
+                        // single Fabricated process, or a multi-step Plan if routed).
                         Value::Part {
                             shape,
                             process,
+                            plan,
                             part: None,
                         } => {
-                            let p = process
-                                .as_ref()
-                                .map(|t| Process::Fabricated { target: t.clone() });
+                            let p = match plan {
+                                Some(steps) if !steps.is_empty() => {
+                                    Some(Process::Plan { steps: steps.clone() })
+                                }
+                                _ => process
+                                    .as_ref()
+                                    .map(|t| Process::Fabricated { target: t.clone() }),
+                            };
                             (*shape, self.design.add_part(PartKind::Solid(*shape), p, *vspan))
                         }
                         // A bare solid: record it as a leaf made part.
@@ -1548,6 +1652,7 @@ impl<'a> Evaluator<'a> {
                 Ok(Some(Value::Part {
                     shape,
                     process: None,
+                    plan: None,
                     part: Some(part),
                 }))
             }
@@ -2670,6 +2775,8 @@ fn is_builtin(name: &str) -> bool {
             // M12 packaging / insertion bevels.
             | "pocket"
             | "packaging"
+            // M11 multi-step manufacturing.
+            | "route"
     )
 }
 

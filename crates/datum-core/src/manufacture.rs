@@ -215,8 +215,14 @@ pub struct EmittedPart {
     /// The underlying solid shape, or `None` (a purchased standard part).
     pub shape: Option<ShapeId>,
     /// The effective process ident, or `None` (no process resolved — e.g. a
-    /// purchased part, or a build with no default process).
+    /// purchased part, or a build with no default process). For a routed part this
+    /// mirrors the first step; the full routing is in [`EmittedPart::plan`].
     pub process: Option<String>,
+    /// An ORDERED multi-step process plan (Milestone 11), when the part was routed
+    /// with `route(turning, cnc_mill)`. `None` = no plan = the single-process
+    /// behavior. When `Some`, the CLI reports a numbered routing via
+    /// [`route_report`] instead of the single-process [`report`].
+    pub plan: Option<Vec<String>>,
     /// The emit statement's source span (the fallback caret).
     pub span: Span,
 }
@@ -687,6 +693,434 @@ fn verdict_casting(
             .with_fix("model draft angles explicitly, or use fdm/sla");
             (Verdict::Indeterminate, vec![r])
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M11.b — multi-step manufacturing routing (process plans)
+// ---------------------------------------------------------------------------
+//
+// A part may declare an ORDERED process plan (`route(turning, cnc_mill)`):
+// turn the axisymmetric core, then mill the prismatic feature. `route_report`
+// answers, HONESTLY and statically: do the steps, in order, COVER the part's
+// top-level construction members?
+//
+// HONEST scope (adversarial + Codex: do NOT rubber-stamp). The IR has ONE opaque
+// construction graph per part — no core-vs-features split — so the only thing we
+// can PROVE is decomposition by the part's TOP-LEVEL UNION members (exactly what
+// `classify` descends): a Union's inputs are the candidate features; a non-union
+// is a single member. We classify each member and ask whether the steps, in order,
+// cover them. A part the steps cannot each prove a member for (a single freeform
+// body, or members no step can cover) is INDETERMINATE — never a fabricated pass.
+
+/// One step of a verified routing: the process, what it PRODUCES (the member /
+/// feature it makes), its per-step verdict, and a localized reason.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteStep {
+    /// The 1-based step index in the routing (for the numbered report).
+    pub index: usize,
+    /// The built-in process ident for this step (e.g. `"turning"`).
+    pub process: String,
+    /// A human description of what this step PRODUCES / clamps on (e.g.
+    /// "produce axisymmetric core (OD 20mm, chuck on OD)").
+    pub made: String,
+    /// This step's verdict (Manufacturable if it covers a member; NotManufacturable
+    /// if no member of its class remains — E0521; Indeterminate if undecidable).
+    pub verdict: Verdict,
+    /// A localized reason for this step's verdict.
+    pub reason: Reason,
+}
+
+/// The full routing report for ONE routed deliverable: its steps (in order) + an
+/// overall verdict. Determinism: steps are emitted in routing order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteReport {
+    /// The deliverable's name.
+    pub name: String,
+    /// The ordered routing steps (process idents), as declared.
+    pub steps: Vec<String>,
+    /// The per-step routing analysis, in routing order.
+    pub step_reports: Vec<RouteStep>,
+    /// The overall verdict: Manufacturable iff EVERY member is covered by some step
+    /// AND no step failed; NotManufacturable iff a step could not be produced
+    /// (E0521); Indeterminate iff the part is not decomposable into the steps from
+    /// its construction graph (a soft fail, never a fabricated pass).
+    pub verdict: Verdict,
+    /// The source span of the deliverable / its disqualifying builder.
+    pub span: Span,
+}
+
+/// Whether a routing step's process COVERS a member of the given class.
+///
+///  - `turning` covers an `Axisymmetric{full}` member (it grips the OD);
+///  - `cnc_mill` covers a `Prismatic` member (it clamps a flat);
+///  - additive (`fdm`/`sla`) covers ANY member (it prints layer-by-layer);
+///  - `casting` covers nothing we can prove statically (cast draft is unprovable).
+fn step_covers(process: BuiltinProcess, class: GeometryClass) -> bool {
+    match process {
+        BuiltinProcess::Turning => {
+            matches!(class, GeometryClass::Axisymmetric { full_revolution: true })
+        }
+        BuiltinProcess::CncMill => matches!(class, GeometryClass::Prismatic),
+        BuiltinProcess::Fdm | BuiltinProcess::Sla => true,
+        BuiltinProcess::Casting => false,
+    }
+}
+
+/// The TOP-LEVEL construction members of a shape, each classified — the candidate
+/// features a routing must cover. A `Union`'s non-`Axis` inputs are the members
+/// (its top-level features); any other body is a SINGLE member (itself). This reads
+/// the construction graph exactly as `classify` descends, but stops at the top
+/// level so a routing can name a member per step.
+fn route_members(design: &Design, shape: ShapeId) -> Vec<(ShapeId, GeometryClass)> {
+    match design.shapes.get(shape.0).map(|s| &s.kind) {
+        Some(ShapeKind::Union) => {
+            let inputs = design
+                .shapes
+                .get(shape.0)
+                .map(|s| s.inputs.clone())
+                .unwrap_or_default();
+            let mut members = Vec::new();
+            for input in inputs {
+                // A datum axis input is not a solid member: skip it.
+                if matches!(
+                    design.shapes.get(input.0).map(|x| &x.kind),
+                    Some(ShapeKind::Axis)
+                ) {
+                    continue;
+                }
+                members.push((input, classify(design, input)));
+            }
+            if members.is_empty() {
+                vec![(shape, classify(design, shape))]
+            } else {
+                members
+            }
+        }
+        // A non-union (or a dangling id) is a single monolithic member: itself.
+        _ => vec![(shape, classify(design, shape))],
+    }
+}
+
+/// A short human description of what a step PRODUCES for a covered member, naming
+/// the datum it clamps on. `turned_od` is the largest cylindrical OD read so far
+/// (the turned core's OD), so a milling step can say it clamps on the turned OD.
+fn made_description(
+    process: BuiltinProcess,
+    class: GeometryClass,
+    od: Option<f64>,
+    turned_od: Option<f64>,
+) -> String {
+    match process {
+        BuiltinProcess::Turning => match od {
+            Some(od) => format!(
+                "produce axisymmetric core (OD {}mm, chuck on OD)",
+                format_value(od)
+            ),
+            None => "produce axisymmetric core (chuck on OD)".to_string(),
+        },
+        BuiltinProcess::CncMill => match (class, turned_od) {
+            (GeometryClass::Prismatic, Some(t)) => format!(
+                "mill the prismatic feature (clamp on the turned OD {}mm)",
+                format_value(t)
+            ),
+            (GeometryClass::Prismatic, None) => {
+                "mill the prismatic feature (clamp on the planar XY base)".to_string()
+            }
+            _ => "mill the feature".to_string(),
+        },
+        BuiltinProcess::Fdm | BuiltinProcess::Sla => {
+            format!("print the {} feature additively", class.tag())
+        }
+        BuiltinProcess::Casting => "cast the feature".to_string(),
+    }
+}
+
+/// Build the [`RouteReport`] for ONE routed deliverable: validate the routing, then
+/// check whether the steps, in order, cover the part's top-level members.
+///
+/// The routing is **Manufacturable** iff every member is covered by some step in
+/// order (a `turning` step grips an axisymmetric member's OD; a `cnc_mill` step
+/// clamps a prismatic member, on the turned OD if a turning step preceded it). A
+/// step that finds NO member of its class to produce is **NotManufacturable**
+/// (E0521). A part not decomposable into the steps from its construction graph (a
+/// single freeform body, or members no step covers) is **Indeterminate** — never a
+/// fabricated pass.
+pub fn route_report(
+    design: &Design,
+    name: &str,
+    shape: Option<ShapeId>,
+    steps: &[String],
+    fallback_span: Span,
+) -> RouteReport {
+    let span = match shape {
+        Some(s) => shape_span(design, s, fallback_span),
+        None => fallback_span,
+    };
+
+    // (1) Validate the routing is non-empty (E0520) and each step a real process.
+    if steps.is_empty() {
+        return RouteReport {
+            name: name.to_string(),
+            steps: steps.to_vec(),
+            step_reports: vec![],
+            verdict: Verdict::NotManufacturable,
+            span,
+        };
+    }
+    for (i, step) in steps.iter().enumerate() {
+        if BuiltinProcess::from_ident(step).is_none() {
+            let reason = Reason::new(
+                format!(
+                    "step {} `{}` is not a built-in fabrication process \
+                     (fdm/sla/cnc_mill/turning/casting) (E0521)",
+                    i + 1,
+                    step
+                ),
+                span,
+            );
+            let step_report = RouteStep {
+                index: i + 1,
+                process: step.clone(),
+                made: "(invalid process)".to_string(),
+                verdict: Verdict::NotManufacturable,
+                reason,
+            };
+            return RouteReport {
+                name: name.to_string(),
+                steps: steps.to_vec(),
+                step_reports: vec![step_report],
+                verdict: Verdict::NotManufacturable,
+                span,
+            };
+        }
+    }
+
+    // A routed deliverable with no fabrication geometry (a purchased part): nothing
+    // to decompose => Indeterminate, never a fabricated pass.
+    let Some(shape) = shape else {
+        let step_reports = steps
+            .iter()
+            .enumerate()
+            .map(|(i, step)| RouteStep {
+                index: i + 1,
+                process: step.clone(),
+                made: "(no geometry)".to_string(),
+                verdict: Verdict::Indeterminate,
+                reason: Reason::new(
+                    "this routed deliverable has no fabrication geometry to decompose \
+                     (a purchased standard part) — routing is indeterminate",
+                    span,
+                ),
+            })
+            .collect();
+        return RouteReport {
+            name: name.to_string(),
+            steps: steps.to_vec(),
+            step_reports,
+            verdict: Verdict::Indeterminate,
+            span,
+        };
+    };
+
+    // (2) Decompose the part into its top-level construction members + classes.
+    let members = route_members(design, shape);
+    // A FREEFORM member is the undecidable case: turning/milling cannot PROVE a
+    // decomposition of a freeform body from the construction graph, so a routing
+    // that leaves a freeform member unmade is INDETERMINATE (never a confident
+    // fail, never a fabricated pass). A part with only KNOWN-class members
+    // (axisymmetric/prismatic) is decidable: a mis-ordered / incomplete route over
+    // it is a confident E0521. (An additive fdm/sla step covers a freeform member,
+    // so `has_undecidable` only counts freeform members no step in the route can
+    // make.)
+    let route_has_additive = steps
+        .iter()
+        .filter_map(|s| BuiltinProcess::from_ident(s))
+        .any(|p| matches!(p, BuiltinProcess::Fdm | BuiltinProcess::Sla));
+    let has_undecidable = members
+        .iter()
+        .any(|(_, class)| matches!(class, GeometryClass::Freeform) && !route_has_additive);
+
+    // Track which members are still uncovered (by index into `members`).
+    let mut covered = vec![false; members.len()];
+    // The largest cylindrical OD turned so far (for the "clamp on the turned OD"
+    // message), and a step-by-step routing.
+    let mut turned_od: Option<f64> = None;
+    let mut step_reports: Vec<RouteStep> = Vec::with_capacity(steps.len());
+    // The verdict for a step that produces nothing / a member left uncovered:
+    // Indeterminate when the part has an undecidable (freeform) member the route
+    // cannot decompose, else a confident hard E0521.
+    let uncovered_verdict = if has_undecidable {
+        Verdict::Indeterminate
+    } else {
+        Verdict::NotManufacturable
+    };
+    let mut overall = Verdict::Manufacturable;
+
+    for (i, step) in steps.iter().enumerate() {
+        // Each step is a validated process by now.
+        let process = BuiltinProcess::from_ident(step).expect("validated above");
+        // Find the first still-uncovered member this step can produce.
+        let pick = members
+            .iter()
+            .enumerate()
+            .find(|(mi, (_, class))| !covered[*mi] && step_covers(process, *class));
+
+        match pick {
+            Some((mi, (mshape, class))) => {
+                covered[mi] = true;
+                let od = od_and_length(design, *mshape, &mut vec![false; design.shapes.len()])
+                    .map(|(od, _)| od);
+                if process == BuiltinProcess::Turning {
+                    // The turned core's OD becomes the datum a later milling step
+                    // clamps on. Keep the largest OD turned so far.
+                    if let Some(od) = od {
+                        turned_od = Some(match turned_od {
+                            Some(t) if t >= od => t,
+                            _ => od,
+                        });
+                    }
+                }
+                let made = made_description(process, *class, od, turned_od);
+                let reason = Reason::new(
+                    format!(
+                        "step {}: {} — {} ({} member covered)",
+                        i + 1,
+                        step,
+                        made,
+                        class.tag()
+                    ),
+                    span,
+                );
+                step_reports.push(RouteStep {
+                    index: i + 1,
+                    process: step.clone(),
+                    made,
+                    verdict: Verdict::Manufacturable,
+                    reason,
+                });
+            }
+            None => {
+                // This step found NO member of its class to produce. On a part with a
+                // freeform member the route cannot prove (uncovered_verdict ==
+                // Indeterminate), this is the honest "not decomposable" soft fail; on
+                // a part of known-class members it is a confident E0521 (this process
+                // cannot make any remaining feature of this part).
+                let class_hint = match process {
+                    BuiltinProcess::Turning => "no full axisymmetric (turnable) member",
+                    BuiltinProcess::CncMill => "no prismatic (millable) member",
+                    BuiltinProcess::Casting => "casting cannot be statically proven for any member",
+                    BuiltinProcess::Fdm | BuiltinProcess::Sla => "no member remains to print",
+                };
+                let reason = if uncovered_verdict == Verdict::Indeterminate {
+                    Reason::new(
+                        format!(
+                            "step {} `{}` cannot be verified: this part is not decomposable \
+                             into [{}] from its construction graph ({}) — indeterminate \
+                             [D0520 soft fail, never a fabricated pass]",
+                            i + 1,
+                            step,
+                            steps.join(" -> "),
+                            class_hint
+                        ),
+                        span,
+                    )
+                    .with_fix("model the part as a coaxial union of provable features, or use fdm/sla")
+                } else {
+                    Reason::new(
+                        format!(
+                            "step {} `{}` cannot be produced for this part's class: {} (E0521)",
+                            i + 1,
+                            step,
+                            class_hint
+                        ),
+                        span,
+                    )
+                    .with_fix("reorder the route so each step has a member to make, or use fdm/sla")
+                };
+                step_reports.push(RouteStep {
+                    index: i + 1,
+                    process: step.clone(),
+                    made: "(nothing to produce)".to_string(),
+                    verdict: uncovered_verdict,
+                    reason,
+                });
+                overall = worse_verdict(overall, uncovered_verdict);
+            }
+        }
+    }
+
+    // (3) After all steps: any member STILL uncovered means the route does not make
+    // every feature. A freeform uncovered member is Indeterminate (undecomposable);
+    // a known-class uncovered member is a confident E0521. Append one explanatory
+    // pseudo-step carrying the honest message.
+    let uncovered: Vec<&str> = members
+        .iter()
+        .enumerate()
+        .filter(|(mi, _)| !covered[*mi])
+        .map(|(_, (_, class))| class.tag())
+        .collect();
+    if !uncovered.is_empty() {
+        let steps_str = steps.join(" -> ");
+        let (verdict, text) = if uncovered_verdict == Verdict::Indeterminate {
+            (
+                Verdict::Indeterminate,
+                format!(
+                    "route({}) cannot be verified: this part is not decomposable into [{}] from \
+                     its construction graph ({} uncovered member(s): {}) [D0520 soft fail — \
+                     never a fabricated pass]",
+                    steps_str,
+                    steps_str,
+                    uncovered.len(),
+                    uncovered.join(", ")
+                ),
+            )
+        } else {
+            (
+                Verdict::NotManufacturable,
+                format!(
+                    "route({}) does not make every feature: {} known-class member(s) left \
+                     uncovered ({}) (E0521)",
+                    steps_str,
+                    uncovered.len(),
+                    uncovered.join(", ")
+                ),
+            )
+        };
+        step_reports.push(RouteStep {
+            index: steps.len() + 1,
+            process: "(verify)".to_string(),
+            made: "(uncovered features)".to_string(),
+            verdict,
+            reason: Reason::new(text, span),
+        });
+        overall = worse_verdict(overall, verdict);
+    }
+
+    RouteReport {
+        name: name.to_string(),
+        steps: steps.to_vec(),
+        step_reports,
+        verdict: overall,
+        span,
+    }
+}
+
+/// Combine two verdicts into the WORSE (more-failing) of the two for an overall
+/// routing verdict: a hard `NotManufacturable` dominates an `Indeterminate`, which
+/// dominates `Manufacturable`. Deterministic and order-independent.
+fn worse_verdict(a: Verdict, b: Verdict) -> Verdict {
+    fn rank(v: Verdict) -> u8 {
+        match v {
+            Verdict::Manufacturable => 0,
+            Verdict::Indeterminate => 1,
+            Verdict::NotManufacturable => 2,
+        }
+    }
+    if rank(a) >= rank(b) {
+        a
+    } else {
+        b
     }
 }
 
@@ -1198,6 +1632,7 @@ mod tests {
             name: "part".to_string(),
             shape: Some(shape),
             process: Some(process.to_string()),
+            plan: None,
             span: span(),
         }
     }
@@ -1365,6 +1800,7 @@ mod tests {
             name: "screw".to_string(),
             shape: None,
             process: Some("purchased".to_string()),
+            plan: None,
             span: span(),
         };
         let r = report(&d, &e);
@@ -1381,8 +1817,8 @@ mod tests {
         let cyl = cylinder(&mut d, Quantity::mm(20.0), Quantity::mm(30.0), ax, span());
         let prism = extrude(&mut d, rect_profile(), Quantity::mm(8.0), Quantity::rad(0.0), span());
         let emits = vec![
-            EmittedPart { name: "bushing".to_string(), shape: Some(cyl), process: Some("turning".to_string()), span: span() },
-            EmittedPart { name: "bracket".to_string(), shape: Some(prism), process: Some("cnc_mill".to_string()), span: span() },
+            EmittedPart { name: "bushing".to_string(), shape: Some(cyl), process: Some("turning".to_string()), plan: None, span: span() },
+            EmittedPart { name: "bracket".to_string(), shape: Some(prism), process: Some("cnc_mill".to_string()), plan: None, span: span() },
         ];
         let r1 = analyze(&d, &emits);
         let r2 = analyze(&d, &emits);
@@ -1390,5 +1826,152 @@ mod tests {
         // Index order preserved: bushing first, bracket second.
         assert_eq!(r1[0].name, "bushing");
         assert_eq!(r1[1].name, "bracket");
+    }
+
+    // ---- M11 — multi-step manufacturing routing --------------------------
+
+    /// A union of a coaxial cylinder + a prismatic boss — the canonical part with a
+    /// turnable core AND a millable feature.
+    fn cylinder_plus_prism(d: &mut Design) -> ShapeId {
+        let ax = datum_z(d, span());
+        let cyl = cylinder(d, Quantity::mm(20.0), Quantity::mm(60.0), ax, span());
+        let prism = extrude(d, rect_profile(), Quantity::mm(10.0), Quantity::rad(0.0), span());
+        union(d, &[cyl, prism], span())
+    }
+
+    #[test]
+    fn route_turn_then_mill_on_a_cylinder_prism_union_is_manufacturable() {
+        let mut d = Design::default();
+        let u = cylinder_plus_prism(&mut d);
+        let rr = route_report(
+            &d,
+            "shaft",
+            Some(u),
+            &["turning".to_string(), "cnc_mill".to_string()],
+            span(),
+        );
+        assert_eq!(rr.verdict, Verdict::Manufacturable, "got: {:?}", rr.step_reports);
+        // Two real steps, both OK; no trailing undecomposable pseudo-step.
+        assert_eq!(rr.step_reports.len(), 2);
+        assert_eq!(rr.step_reports[0].process, "turning");
+        assert_eq!(rr.step_reports[0].verdict, Verdict::Manufacturable);
+        assert!(
+            rr.step_reports[0].made.contains("axisymmetric core"),
+            "turning makes the core: {}",
+            rr.step_reports[0].made
+        );
+        assert_eq!(rr.step_reports[1].process, "cnc_mill");
+        assert_eq!(rr.step_reports[1].verdict, Verdict::Manufacturable);
+        assert!(
+            rr.step_reports[1].made.contains("turned OD"),
+            "milling clamps on the turned OD: {}",
+            rr.step_reports[1].made
+        );
+    }
+
+    #[test]
+    fn route_on_a_freeform_part_is_indeterminate_not_a_pass() {
+        // A single freeform body (a loft) is not decomposable into a turnable core +
+        // a prismatic feature: INDETERMINATE, never a fabricated pass.
+        let mut d = Design::default();
+        let l = loft(
+            &mut d,
+            vec![
+                (Sketch::circle(20.0), Quantity::mm(0.0)),
+                (Sketch::circle(10.0), Quantity::mm(15.0)),
+            ],
+            span(),
+        );
+        let rr = route_report(
+            &d,
+            "blob",
+            Some(l),
+            &["turning".to_string(), "cnc_mill".to_string()],
+            span(),
+        );
+        assert_eq!(rr.verdict, Verdict::Indeterminate);
+        assert_ne!(rr.verdict, Verdict::Manufacturable, "never rubber-stamp a freeform route");
+        // The honest undecomposable message is present.
+        let note = rr
+            .step_reports
+            .iter()
+            .find(|s| s.verdict == Verdict::Indeterminate)
+            .expect("an undecomposable note");
+        assert!(
+            note.reason.text.contains("not decomposable"),
+            "got: {}",
+            note.reason.text
+        );
+    }
+
+    #[test]
+    fn route_mill_then_turn_on_a_prism_fails_first_turning_step_e0521() {
+        // A bare prism has NO axisymmetric member: cnc_mill covers it, then turning
+        // has nothing to make => E0521 on the turning step.
+        let mut d = Design::default();
+        let prism = extrude(&mut d, rect_profile(), Quantity::mm(8.0), Quantity::rad(0.0), span());
+        let rr = route_report(
+            &d,
+            "plate",
+            Some(prism),
+            &["cnc_mill".to_string(), "turning".to_string()],
+            span(),
+        );
+        assert_eq!(rr.verdict, Verdict::NotManufacturable);
+        // Step 1 (cnc_mill) covers the prism; step 2 (turning) fails E0521.
+        assert_eq!(rr.step_reports[0].verdict, Verdict::Manufacturable);
+        assert_eq!(rr.step_reports[1].verdict, Verdict::NotManufacturable);
+        assert!(
+            rr.step_reports[1].reason.text.contains("E0521"),
+            "got: {}",
+            rr.step_reports[1].reason.text
+        );
+    }
+
+    #[test]
+    fn route_turn_on_a_pure_prism_fails_turning_step_e0521() {
+        // turning as the FIRST step on a part with no axisymmetric member fails E0521
+        // directly (the first failing step is reported).
+        let mut d = Design::default();
+        let prism = extrude(&mut d, rect_profile(), Quantity::mm(8.0), Quantity::rad(0.0), span());
+        let rr = route_report(&d, "plate", Some(prism), &["turning".to_string()], span());
+        assert_eq!(rr.verdict, Verdict::NotManufacturable);
+        assert!(rr.step_reports[0].reason.text.contains("E0521"), "got: {}", rr.step_reports[0].reason.text);
+    }
+
+    #[test]
+    fn empty_route_is_not_manufacturable_e0520_guarded() {
+        // An empty route is rejected at the source (the route(...) builtin emits
+        // E0520); route_report defensively returns a non-pass for an empty step list.
+        let mut d = Design::default();
+        let u = cylinder_plus_prism(&mut d);
+        let rr = route_report(&d, "shaft", Some(u), &[], span());
+        assert_ne!(rr.verdict, Verdict::Manufacturable);
+        assert!(rr.step_reports.is_empty());
+    }
+
+    #[test]
+    fn route_with_an_invalid_process_step_is_not_manufacturable_e0521() {
+        let mut d = Design::default();
+        let u = cylinder_plus_prism(&mut d);
+        let rr = route_report(
+            &d,
+            "shaft",
+            Some(u),
+            &["turning".to_string(), "not_a_process".to_string()],
+            span(),
+        );
+        assert_eq!(rr.verdict, Verdict::NotManufacturable);
+        assert!(rr.step_reports[0].reason.text.contains("E0521"), "got: {}", rr.step_reports[0].reason.text);
+    }
+
+    #[test]
+    fn route_report_is_deterministic() {
+        let mut d = Design::default();
+        let u = cylinder_plus_prism(&mut d);
+        let steps = ["turning".to_string(), "cnc_mill".to_string()];
+        let r1 = route_report(&d, "shaft", Some(u), &steps, span());
+        let r2 = route_report(&d, "shaft", Some(u), &steps, span());
+        assert_eq!(r1, r2, "the routing report must be reproducible");
     }
 }

@@ -35,6 +35,10 @@ pub enum Type {
     Struct(String),
     /// A process target (e.g. `fdm`).
     Target,
+    /// An ORDERED multi-step process plan (the result of `route(turning, cnc_mill)`,
+    /// Milestone 11). Assignable to a part's `process` field, like a `Target`.
+    /// Self-assignable only (plus `Error`); NOT user-namable as an annotation.
+    ProcessPlan,
     /// A norm-referenced, PURCHASED standard part (the result of a standard-part
     /// builder: `cap_screw`, `hex_nut`, `ball_bearing`). Distinct from `Solid`: a
     /// standard part is bought (it carries mounting interfaces + an envelope, not
@@ -150,6 +154,7 @@ impl Type {
             Type::FitClass => "FitClass".to_string(),
             Type::Struct(name) => name.clone(),
             Type::Target => "Target".to_string(),
+            Type::ProcessPlan => "ProcessPlan".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
             Type::Sketch => "Sketch".to_string(),
             Type::Section => "Section".to_string(),

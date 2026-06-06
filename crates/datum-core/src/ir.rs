@@ -318,6 +318,13 @@ pub enum Process {
     /// are not yet represented as a `Process`, but the variant exists so the
     /// purchased/made distinction is total and forward-compatible.)
     Fabricated { target: String },
+    /// The part is MADE by an ORDERED, MULTI-STEP process plan (Milestone 11): a
+    /// routing such as `route(turning, cnc_mill)` — turn the axisymmetric core,
+    /// then mill the prismatic feature. Each step is a built-in process ident, in
+    /// fabrication order. A SINGLE-step routing stays [`Process::Fabricated`] (so
+    /// obligation-target string matching is untouched for existing programs); this
+    /// variant carries a genuine multi-step plan.
+    Plan { steps: Vec<String> },
 }
 
 impl Process {

@@ -248,6 +248,59 @@ Examples: `examples/turned_profile.datum` (a full revolve → MANUFACTURABLE for
 `examples/not_millable.datum` (a 0.5 mm concave fillet under a 1 mm `cnc_mill` tool → NOT
 MANUFACTURABLE, E0503, with a fix).
 
+## Multi-step manufacturing (process plans)
+
+Some parts need **more than one process, in order** — a shaft is *turned* (the round body,
+gripped by its OD) and then *milled* (the prismatic drive boss, clamped on the just-turned OD).
+A part declares that **ordered routing** with `route(...)`:
+
+```rust
+let shaft = drive_shaft();
+shaft.process = route(turning, cnc_mill);   // turn the body, then mill the boss
+emit shaft;
+```
+
+`route(...)` is **variadic** (`>= 1` step; datum has no list literal, so it mirrors `union`'s
+shape) — each argument is a built-in process ident. A **single** step still works:
+`part.process = cnc_mill;` is the single-process path (a route of one). An empty `route()` is
+**E0520**.
+
+`datum manufacture` reports a routed deliverable as a **numbered routing** instead of the
+single-process block:
+
+```
+Routing for shaft [turning -> cnc_mill]:
+  1. turning: produce axisymmetric core (OD 20mm, chuck on OD) — OK
+  2. cnc_mill: mill the prismatic feature (clamp on the turned OD 20mm) — OK
+route: 2 step(s), all chuckable, OK
+```
+
+**The routing rule (honest scope).** The IR has *one* opaque construction graph per part — no
+core-vs-features split — so the check proves only what the **top-level construction members**
+show (exactly what the classifier descends): a `union`'s inputs are the candidate features; a
+non-union is a single member. Each member is classified, then the steps, in order, must **cover**
+them:
+- a `turning` step covers an **Axisymmetric{full}** member (it grips the OD);
+- a `cnc_mill` step covers a **Prismatic** member (it clamps a flat — on the *turned OD* if a
+  turning step preceded it);
+- an additive (`fdm`/`sla`) step covers **any** member.
+
+A route is **MANUFACTURABLE** iff every member is covered by some step *and* no step is left with
+nothing to produce. `route(turning, cnc_mill)` on a `union(coaxial-cylinder, prismatic-boss)` is
+the canonical pass.
+
+**Honest `INDETERMINATE` where undecomposable (we never rubber-stamp).** If the part is a single
+monolithic body the steps cannot prove a member for — a single `loft`/freeform body, or members
+no step covers — the route is **`INDETERMINATE`** (a loud **soft** fail, exit 0, *never* a
+fabricated pass): *"route(...) cannot be verified: this part is not decomposable into [steps]
+from its construction graph."* A step that genuinely cannot be produced for a **known-class**
+part — e.g. `route(cnc_mill, turning)` where no member is axisymmetric for the turning step — is
+the confident hard fail **E0521** (the first failing step is named; `datum manufacture` exits
+nonzero). Intermediate work-in-progress geometry between steps is **not** modeled (out of scope).
+
+Example: `examples/multi_step_part.datum` (a `union` of a coaxial cylinder + a prismatic boss
+routed `route(turning, cnc_mill)` → a 2-step MANUFACTURABLE routing).
+
 ## Removed from v1
 
 - Top-level `param NAME: T = v;` declarations → **function arguments with defaults**.

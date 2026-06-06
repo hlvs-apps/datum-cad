@@ -1,0 +1,51 @@
+// multi_step_part.datum — multi-step manufacturing (process plans, M11).
+//
+// Some parts need MORE THAN ONE process, in order. A shaft with a flat-sided drive
+// boss is TURNED first (the round body, gripped by its OD) and then MILLED (the
+// prismatic boss, clamped on the just-turned OD). datum expresses that routing with
+//
+//     part.process = route(turning, cnc_mill);
+//
+// `route(...)` is variadic (>= 1 step); each argument is a built-in process ident.
+// A SINGLE step still works — `part.process = cnc_mill;` is a route of one (the
+// single-process path). `datum manufacture` then checks the routing against the
+// part's TOP-LEVEL construction members and prints a numbered plan.
+//
+//   datum manufacture examples/multi_step_part.datum
+//     # Routing for shaft [turning -> cnc_mill]:
+//     #   1. turning: produce axisymmetric core (OD 20mm, chuck on OD) — OK
+//     #   2. cnc_mill: mill the prismatic feature (clamp on the turned OD 20mm) — OK
+//     # route: 2 steps, all chuckable, OK
+//
+// HONEST scope: routing only proves what the construction graph shows. A part that
+// is not decomposable into the steps (a single freeform body) reports INDETERMINATE,
+// never a fabricated pass.
+//
+// Built-in process idents: fdm, sla, cnc_mill, turning, casting.
+
+fn main() {
+    process turning;                          // a sensible default for a turned part
+
+    let shaft = drive_shaft();
+    shaft.process = route(turning, cnc_mill); // turn the body, then mill the boss
+    emit shaft;
+}
+
+fn drive_shaft() -> Solid {
+    // A union of a coaxial cylinder (the turnable body) + a prismatic drive boss
+    // (the milled flat-sided feature). The cylinder gives the routing an
+    // axisymmetric member for the `turning` step; the rectangular extrude gives it a
+    // prismatic member for the `cnc_mill` step.
+    let axis: Axis = datum_z();
+    let body = cylinder(20.0mm, 60.0mm, axis);
+    let boss = extrude(
+        sketch(
+            start(0.0mm, 0.0mm),
+            line(14.0mm, 0.0mm),
+            line(14.0mm, 14.0mm),
+            line(0.0mm, 14.0mm),
+        ),
+        10.0mm,
+    );
+    return union(body, boss);
+}
