@@ -1,39 +1,42 @@
 // turned_profile.datum — an axisymmetric part by REVOLVING a 2D profile (M9).
 //
-// A turned flanged bushing: a wide base flange stepping down to a narrower neck.
-// The cross-section is an L-shaped profile in (u, v) coordinates, where `u` is the
-// RADIUS from the +Z axis and `v` is the height. revolve(profile, 360deg) sweeps
-// it a full turn about +Z into a solid of revolution.
+// A turned bushing: a tube whose full-height outer wall gives a chuck a long band to
+// grip. The cross-section is a rectangular tube profile in (u, v) coordinates, where
+// `u` is the RADIUS from the +Z axis and `v` is the height. revolve(profile, 360deg)
+// sweeps it a full turn about +Z into a solid of revolution.
 //
 // The profile is strictly OFF-AXIS — every u (radius) is > 0 — so the part is a
 // genuine collar standing off the spin axis. (A full 360° revolve may touch the
 // axis to make a sphere; a partial revolve always needs an off-axis profile.)
 //
-// This part is axisymmetric, so it is TURNABLE on a lathe: the default process is
-// `turning` (which the M10 turning rules will exercise).
+// This part is axisymmetric AND CHUCKABLE: its outer wall (radius 14 => OD 28 mm)
+// runs the full 20 mm height, so the lathe has a grip band of 20 mm — well past the
+// 0.5·OD = 14 mm a 3-jaw chuck needs. The default process is `turning` (which the
+// M10 turning rules then exercise), and `datum manufacture` reports it MANUFACTURABLE.
 //
-//   datum check examples/turned_profile.datum
-//     # OK: flanged_bushing [turning] compiled; 0 obligations deferred; ...
+//   datum manufacture examples/turned_profile.datum
+//     # PROCESS turning | bushing
+//     #   class: Axisymmetric (full revolution, axis +Z)
+//     #   MANUFACTURABLE: turning — grippable OD 28mm over 20mm ...
 //
 // NOTE: `datum build -o` for revolved solids needs the OCCT shim (M9b); until then
-// use `datum check`.
+// use `datum check` / `datum manufacture`.
 
 fn main() {
     process turning;        // axisymmetric => lathe-turnable (foreshadows M10)
-    emit flanged_bushing();
+    emit bushing();
 }
 
-fn flanged_bushing() -> Solid {
-    // L-profile (u = radius, v = height), authored CCW. All u in [6, 14] mm, so the
-    // section sits entirely off the +Z axis: a flange (radius 14) for 4 mm, then a
-    // neck (radius 8) up to 20 mm, with a 6 mm-radius inner wall.
+fn bushing() -> Solid {
+    // A rectangular tube profile (u = radius, v = height), authored CCW. The outer
+    // wall sits at radius 14 (OD 28 mm) for the FULL 20 mm height, so the grip band on
+    // the largest OD is 20 mm >= 0.5·OD = 14 mm — genuinely chuckable. The inner wall
+    // at radius 6 makes it a bored bushing rather than a solid bar.
     let profile = sketch(
         start(6.0mm, 0.0mm),     // inner wall at the base
-        line(14.0mm, 0.0mm),     // out across the flange base
-        line(14.0mm, 4.0mm),     // up the flange rim
-        line(8.0mm, 4.0mm),      // in to the neck shoulder
-        line(8.0mm, 20.0mm),     // up the neck outer wall
-        line(6.0mm, 20.0mm),     // in to the top of the inner wall
+        line(14.0mm, 0.0mm),     // out across the base
+        line(14.0mm, 20.0mm),    // up the FULL-height outer wall (the grip band)
+        line(6.0mm, 20.0mm),     // in across the top
         // auto-closes down the inner wall back to start(6, 0)
     );
 

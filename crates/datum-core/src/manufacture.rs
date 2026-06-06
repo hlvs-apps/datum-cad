@@ -232,35 +232,59 @@ pub struct EmittedPart {
 // ---------------------------------------------------------------------------
 
 /// Classify a shape's [`GeometryClass`] by a pure, deterministic descent of the
-/// construction history — the SAME worklist + visited pattern as
-/// [`crate::geom_stub::pitch_diameter`], so a (future) cyclic IR cannot
-/// stack-overflow it. The `match` over [`ShapeKind`] is EXHAUSTIVE (no `_` wildcard)
-/// so a new builder variant is a COMPILE error here, never silently mis-classified.
+/// construction history. The `match` over [`ShapeKind`] is EXHAUSTIVE (no `_`
+/// wildcard) so a new builder variant is a COMPILE error here, never silently
+/// mis-classified.
 ///
 /// Keyed on the SKETCH PROFILE + revolve angle + axis-coincidence, NEVER on the top
 /// builder name alone (a circle extrude is a cylinder; a partial revolve is NOT a
 /// solid of revolution). The default is the conservative [`GeometryClass::Freeform`].
+///
+/// The descent MEMOIZES each shape's class by [`ShapeId`] (a `Vec<Memo>` keyed on the
+/// shape index), so a shape REFERENCED TWICE (e.g. `union(a, a)`, or a shared
+/// subtree of a DAG) classifies the SAME both times rather than false-failing the
+/// second occurrence. An in-progress marker still terminates a genuine cycle
+/// (=> `Freeform` on a true back-edge), but a legitimate DAG re-reference returns the
+/// cached class.
 pub fn classify(design: &Design, shape: ShapeId) -> GeometryClass {
-    classify_inner(design, shape, &mut vec![false; design.shapes.len()])
+    classify_inner(design, shape, &mut vec![Memo::Unvisited; design.shapes.len()])
 }
 
-/// The recursive worker. `visited` guards against a (future) cyclic IR: on a revisit
-/// we stop descending that branch and report the conservative `Freeform`.
-fn classify_inner(design: &Design, shape: ShapeId, visited: &mut [bool]) -> GeometryClass {
+/// The memoization cell for one shape during a [`classify`] descent: not yet seen,
+/// currently on the recursion stack (a back-edge to it is a cycle), or resolved to a
+/// known class (reusable for a repeated DAG reference).
+#[derive(Clone, Copy)]
+enum Memo {
+    /// Not yet visited.
+    Unvisited,
+    /// On the current recursion stack: a re-entry here is a genuine cycle.
+    InProgress,
+    /// Resolved to a class; reuse it for any later reference to this shape.
+    Done(GeometryClass),
+}
+
+/// The recursive worker. `cache` memoizes each shape's class so a repeated DAG
+/// reference (`union(a, a)`) returns the same class; an `InProgress` marker makes a
+/// genuine cycle terminate (=> `Freeform` on a true back-edge).
+fn classify_inner(design: &Design, shape: ShapeId, cache: &mut [Memo]) -> GeometryClass {
     let Some(s) = design.shapes.get(shape.0) else {
         // A dangling id is not provably anything: conservative Freeform.
         return GeometryClass::Freeform;
     };
-    // Guard against re-entry on a cycle (acyclic by construction today, but the
-    // accessor must not be able to loop on a future producer's cycle).
-    if visited.get(shape.0).copied().unwrap_or(true) {
-        return GeometryClass::Freeform;
+    // Reuse a resolved class for a repeated reference; a back-edge to an in-progress
+    // shape is a genuine cycle => conservative Freeform.
+    match cache.get(shape.0).copied() {
+        Some(Memo::Done(class)) => return class,
+        Some(Memo::InProgress) => return GeometryClass::Freeform,
+        // Unvisited, or an out-of-range index (treated as a cycle/unknown below).
+        Some(Memo::Unvisited) => {}
+        None => return GeometryClass::Freeform,
     }
-    if let Some(slot) = visited.get_mut(shape.0) {
-        *slot = true;
+    if let Some(slot) = cache.get_mut(shape.0) {
+        *slot = Memo::InProgress;
     }
 
-    match &s.kind {
+    let class = match &s.kind {
         // A datum axis is not geometry — it never reaches here as a deliverable, but
         // when descended (e.g. as a cylinder's axis input) it is ignored by the
         // caller; classifying it alone is conservatively Freeform (it has no solid).
@@ -280,10 +304,17 @@ fn classify_inner(design: &Design, shape: ShapeId, visited: &mut [bool]) -> Geom
             }
         }
 
-        // A revolve is a solid of revolution IFF it is a FULL turn (≈ 2π). A PARTIAL
+        // A revolve is a solid of revolution IFF it is a FULL turn (≈ 2π) AND the
+        // profile is VALID AND lies strictly off (or on) the +Z axis. A PARTIAL
         // revolve (a sector) is NOT a solid of revolution, not turnable => Freeform.
-        ShapeKind::Revolve { angle, .. } => {
-            if (angle.value - 2.0 * PI).abs() <= TOL {
+        // An INVALID profile (the kernel build path rejects it — geom.rs E0431) is not
+        // provably any clean class => Freeform. A profile that STRADDLES the +Z axis
+        // (min_u < 0) is not a provable solid of revolution (the kernel rejects it —
+        // geom.rs E0433) => Freeform, NOT Axisymmetric.
+        ShapeKind::Revolve { profile, angle } => {
+            if profile.validate().is_err() {
+                GeometryClass::Freeform
+            } else if (angle.value - 2.0 * PI).abs() <= TOL && profile.min_u() >= -TOL {
                 GeometryClass::Axisymmetric { full_revolution: true }
             } else {
                 GeometryClass::Freeform
@@ -298,7 +329,12 @@ fn classify_inner(design: &Design, shape: ShapeId, visited: &mut [bool]) -> Geom
         //    keep a normal polygonal/arc prism Prismatic at classify time; the
         //    sub-tool-radius reach FAIL is a per-PROCESS verdict (M10.d), not a class.
         ShapeKind::Extrude { profile, twist, .. } => {
-            if twist.value.abs() > TOL {
+            if profile.validate().is_err() {
+                // An invalid profile (negative-radius circle, degenerate path — the
+                // kernel build path rejects it, geom.rs E0431) is not provably any
+                // clean class => Freeform.
+                GeometryClass::Freeform
+            } else if twist.value.abs() > TOL {
                 GeometryClass::Freeform
             } else {
                 match profile {
@@ -327,7 +363,7 @@ fn classify_inner(design: &Design, shape: ShapeId, visited: &mut [bool]) -> Geom
         // kernel builds today — bore_hole always lowers coaxial with global Z)
         // PRESERVES the blank's class: a bored cylinder stays Axisymmetric.
         ShapeKind::BoreHole { .. } => match s.inputs.first() {
-            Some(&blank) => classify_inner(design, blank, visited),
+            Some(&blank) => classify_inner(design, blank, cache),
             None => GeometryClass::Freeform,
         },
 
@@ -349,7 +385,7 @@ fn classify_inner(design: &Design, shape: ShapeId, visited: &mut [bool]) -> Geom
                     continue;
                 }
                 any_input = true;
-                match classify_inner(design, input, visited) {
+                match classify_inner(design, input, cache) {
                     GeometryClass::Axisymmetric { full_revolution: true } => {}
                     GeometryClass::Axisymmetric { full_revolution: false } => {
                         // A partial-revolution member is not a clean +Z solid of
@@ -379,7 +415,14 @@ fn classify_inner(design: &Design, shape: ShapeId, visited: &mut [bool]) -> Geom
 
         // An opaque/fallback stub is not provably anything => Freeform.
         ShapeKind::Opaque => GeometryClass::Freeform,
+    };
+
+    // Memoize the resolved class so a later DAG re-reference to this shape returns the
+    // same class (rather than the false-fail a shared-visited array produced).
+    if let Some(slot) = cache.get_mut(shape.0) {
+        *slot = Memo::Done(class);
     }
+    class
 }
 
 // ---------------------------------------------------------------------------
@@ -767,6 +810,44 @@ fn step_covers(process: BuiltinProcess, class: GeometryClass) -> bool {
     }
 }
 
+/// The per-PROCESS verdict for ONE routing member, running the SAME dims/reach checks
+/// the single-process path runs — so a routing step does NOT rubber-stamp a member by
+/// CLASS alone (the [`step_covers`] coverage test) while bypassing the per-process
+/// feasibility checks. A turning step still enforces chuckability (E0501 on a too-short
+/// grip); a milling step still enforces tool-reach (E0503 on a sub-tool-radius fillet);
+/// additive is unconditionally Manufacturable. Delegates to the SAME
+/// [`verdict_turning`]/[`verdict_cnc_mill`] primitives the single-process verdict uses
+/// (one source of truth), so the two paths can never disagree on a member.
+fn feature_verdict(
+    design: &Design,
+    process: BuiltinProcess,
+    member_shape: ShapeId,
+    class: GeometryClass,
+    span: Span,
+) -> (Verdict, Vec<Reason>) {
+    match process {
+        // Additive prints any member layer-by-layer: unconditionally Manufacturable.
+        BuiltinProcess::Fdm | BuiltinProcess::Sla => (Verdict::Manufacturable, Vec::new()),
+        // Turning => the same chuckability check (E0501 on TooShort) as the single
+        // path.
+        BuiltinProcess::Turning => verdict_turning(design, member_shape, class, span),
+        // CncMill => the same tool-reach (E0503 on FailConcave) + chuckability checks.
+        BuiltinProcess::CncMill => {
+            verdict_cnc_mill(design, member_shape, class, process, span)
+        }
+        // Casting covers nothing we can prove statically; `step_covers` never picks it,
+        // so this is only reached defensively => Indeterminate, never a fabricated pass.
+        BuiltinProcess::Casting => (
+            Verdict::Indeterminate,
+            vec![Reason::new(
+                "casting cannot be statically proven to cover any member (cast draft is \
+                 unprovable without a kernel measurement)",
+                span,
+            )],
+        ),
+    }
+}
+
 /// The TOP-LEVEL construction members of a shape, each classified — the candidate
 /// features a routing must cover. A `Union`'s non-`Axis` inputs are the members
 /// (its top-level features); any other body is a SINGLE member (itself). This reads
@@ -968,6 +1049,9 @@ pub fn route_report(
 
         match pick {
             Some((mi, (mshape, class))) => {
+                // Mark the member covered in ALL cases (including a hard per-process
+                // fail), so a later step of the same class does NOT re-pick it and mask
+                // the failure with a fabricated pass.
                 covered[mi] = true;
                 let od = od_and_length(design, *mshape, &mut vec![false; design.shapes.len()])
                     .map(|(od, _)| od);
@@ -981,24 +1065,80 @@ pub fn route_report(
                         });
                     }
                 }
+                // Run the SAME per-process feasibility checks the single-process path
+                // runs (chuckability E0501 / tool-reach E0503), so a routing step
+                // never rubber-stamps a member by class alone.
+                let (member_verdict, member_reasons) =
+                    feature_verdict(design, process, *mshape, *class, span);
                 let made = made_description(process, *class, od, turned_od);
-                let reason = Reason::new(
-                    format!(
-                        "step {}: {} — {} ({} member covered)",
-                        i + 1,
-                        step,
-                        made,
-                        class.tag()
-                    ),
-                    span,
-                );
-                step_reports.push(RouteStep {
-                    index: i + 1,
-                    process: step.clone(),
-                    made,
-                    verdict: Verdict::Manufacturable,
-                    reason,
-                });
+                match member_verdict {
+                    Verdict::Manufacturable => {
+                        let reason = Reason::new(
+                            format!(
+                                "step {}: {} — {} ({} member covered)",
+                                i + 1,
+                                step,
+                                made,
+                                class.tag()
+                            ),
+                            span,
+                        );
+                        step_reports.push(RouteStep {
+                            index: i + 1,
+                            process: step.clone(),
+                            made,
+                            verdict: Verdict::Manufacturable,
+                            reason,
+                        });
+                    }
+                    // A hard per-process fail (E05xx): the step covers this member's
+                    // class but cannot actually make it. Carry the hard verdict + its
+                    // E05xx reason; the member stays covered so no later step masks it.
+                    Verdict::NotManufacturable => {
+                        let reason = member_reasons.into_iter().next().unwrap_or_else(|| {
+                            Reason::new(
+                                format!(
+                                    "step {} `{}` cannot make the {} member it covers",
+                                    i + 1,
+                                    step,
+                                    class.tag()
+                                ),
+                                span,
+                            )
+                        });
+                        step_reports.push(RouteStep {
+                            index: i + 1,
+                            process: step.clone(),
+                            made: format!("{made} (NOT manufacturable)"),
+                            verdict: Verdict::NotManufacturable,
+                            reason,
+                        });
+                        overall = worse_verdict(overall, Verdict::NotManufacturable);
+                    }
+                    // An undecidable member feasibility (e.g. a kernel-measured reach):
+                    // an Indeterminate step, never a fabricated pass.
+                    Verdict::Indeterminate => {
+                        let reason = member_reasons.into_iter().next().unwrap_or_else(|| {
+                            Reason::new(
+                                format!(
+                                    "step {} `{}` feasibility for the {} member is indeterminate",
+                                    i + 1,
+                                    step,
+                                    class.tag()
+                                ),
+                                span,
+                            )
+                        });
+                        step_reports.push(RouteStep {
+                            index: i + 1,
+                            process: step.clone(),
+                            made: format!("{made} (indeterminate)"),
+                            verdict: Verdict::Indeterminate,
+                            reason,
+                        });
+                        overall = worse_verdict(overall, Verdict::Indeterminate);
+                    }
+                }
             }
             None => {
                 // This step found NO member of its class to produce. On a part with a
@@ -1327,11 +1467,35 @@ fn od_and_length(design: &Design, shape: ShapeId, visited: &mut [bool]) -> Optio
             if (angle.value - 2.0 * PI).abs() > TOL {
                 return None;
             }
-            // OD = 2·max_u (the largest radius); L = the v-range (height extent).
-            let (lo, hi) = profile.bounds();
-            let od = 2.0 * hi.x.max(0.0);
-            let length = hi.y - lo.y;
-            if od > TOL && length.is_finite() {
+            // An invalid or axis-straddling profile is not a provable solid of
+            // revolution (it is classified Freeform and the kernel rejects it): no
+            // clean turnable OD/length to read (mirrors FIX 1's min_u guard).
+            if profile.validate().is_err() || profile.min_u() < -TOL {
+                return None;
+            }
+            // OD = 2·max_u (the largest radius). The GRIP length is NOT the profile's
+            // full height — a short fat collar on a thin stem would read a long grip
+            // and fabricate a turning PASS. It is the AXIAL (v) extent of the band at
+            // (or within TOL of) the max radius: the section a chuck actually grips on
+            // the largest OD.
+            let pts: Vec<Point2> = profile
+                .tessellate()
+                .into_iter()
+                .filter(|p| p.is_finite())
+                .collect();
+            let max_u = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            let od = 2.0 * max_u.max(0.0);
+            // The v-extent of the points on the max-OD band.
+            let mut band_lo = f64::INFINITY;
+            let mut band_hi = f64::NEG_INFINITY;
+            for p in &pts {
+                if (p.x - max_u).abs() <= TOL {
+                    band_lo = band_lo.min(p.y);
+                    band_hi = band_hi.max(p.y);
+                }
+            }
+            let length = band_hi - band_lo;
+            if od > TOL && length.is_finite() && length >= 0.0 {
                 Some((od, length))
             } else {
                 None
@@ -1597,6 +1761,98 @@ mod tests {
         );
         let u = union(&mut d, &[cyl, l], span());
         assert_eq!(classify(&d, u), GeometryClass::Freeform);
+    }
+
+    // ---- FIX 3 — repeated DAG references must classify consistently ------
+
+    #[test]
+    fn union_of_a_shape_with_itself_is_not_false_failed() {
+        // `union(a, a)` where a = a cylinder: the second occurrence must classify the
+        // SAME as the first (Axisymmetric), not Freeform from a shared visited array.
+        let mut d = Design::default();
+        let ax = datum_z(&mut d, span());
+        let a = cylinder(&mut d, Quantity::mm(20.0), Quantity::mm(30.0), ax, span());
+        let u = union(&mut d, &[a, a], span());
+        assert_eq!(
+            classify(&d, u),
+            GeometryClass::Axisymmetric { full_revolution: true },
+            "a shape referenced twice must classify the same both times (memoized)"
+        );
+    }
+
+    #[test]
+    fn a_deeper_shared_subtree_union_classifies_consistently() {
+        // A shared sub-union referenced twice: union(sub, sub) where sub itself is a
+        // coaxial cylinder union. Both references must resolve Axisymmetric.
+        let mut d = Design::default();
+        let ax = datum_z(&mut d, span());
+        let a = cylinder(&mut d, Quantity::mm(20.0), Quantity::mm(10.0), ax, span());
+        let b = cylinder(&mut d, Quantity::mm(10.0), Quantity::mm(20.0), ax, span());
+        let sub = union(&mut d, &[a, b], span());
+        let top = union(&mut d, &[sub, sub], span());
+        assert_eq!(
+            classify(&d, top),
+            GeometryClass::Axisymmetric { full_revolution: true },
+            "a shared subtree referenced twice must classify the same both times"
+        );
+    }
+
+    // ---- FIX 1 — an invalid / axis-crossing profile is Freeform ----------
+
+    #[test]
+    fn extrude_of_a_negative_radius_circle_is_freeform_not_a_turning_pass() {
+        // circle(-20mm) has a negative radius (validate() rejects it; the kernel build
+        // path rejects it too). It must classify Freeform, NOT a fabricated
+        // axisymmetric turning PASS.
+        let mut d = Design::default();
+        let e = extrude(
+            &mut d,
+            Sketch::circle(-20.0),
+            Quantity::mm(12.0),
+            Quantity::rad(0.0),
+            span(),
+        );
+        assert_eq!(
+            classify(&d, e),
+            GeometryClass::Freeform,
+            "a negative-radius circle profile is not provably any clean class"
+        );
+        // And as a turning deliverable it is NOT a fabricated PASS (E0500/E0502).
+        let r = report(&d, &emit_for(e, "turning"));
+        assert_ne!(r.verdict, Verdict::Manufacturable);
+    }
+
+    #[test]
+    fn full_revolve_straddling_the_axis_is_freeform_not_turnable() {
+        // A profile starting at u = -10 (straddles the +Z axis) revolved a full 360°:
+        // the kernel rejects it (E0433) and it is NOT a provable solid of revolution
+        // => Freeform, so a `turning` verdict is NOT Manufacturable (E0500/E0502).
+        use crate::sketch::{assemble, SegmentValue};
+        let mut d = Design::default();
+        let profile = assemble(&[
+            SegmentValue::Start(Point2::new(-10.0, 0.0)),
+            SegmentValue::Line(Point2::new(10.0, 0.0)),
+            SegmentValue::Line(Point2::new(10.0, 10.0)),
+            SegmentValue::Line(Point2::new(-10.0, 10.0)),
+        ])
+        .expect("the axis-straddling profile assembles");
+        let rev = revolve(&mut d, profile, deg(360.0), span());
+        assert_eq!(
+            classify(&d, rev),
+            GeometryClass::Freeform,
+            "an axis-crossing revolve is not a provable solid of revolution"
+        );
+        let r = report(&d, &emit_for(rev, "turning"));
+        assert_ne!(
+            r.verdict,
+            Verdict::Manufacturable,
+            "an axis-crossing revolve must not fabricate a turning PASS"
+        );
+        assert!(
+            r.reasons[0].text.contains("E0500") || r.reasons[0].text.contains("E0502"),
+            "got: {}",
+            r.reasons[0].text
+        );
     }
 
     #[test]
@@ -1973,5 +2229,106 @@ mod tests {
         let r1 = route_report(&d, "shaft", Some(u), &steps, span());
         let r2 = route_report(&d, "shaft", Some(u), &steps, span());
         assert_eq!(r1, r2, "the routing report must be reproducible");
+    }
+
+    // ---- FIX 2 — route_report runs the per-process dims/reach checks ------
+
+    #[test]
+    fn route_cnc_mill_on_a_sub_tool_radius_fillet_fails_e0503() {
+        // A prismatic bracket whose member CLASS (Prismatic) is covered by cnc_mill,
+        // but whose 0.5mm concave fillet < the 1mm tool radius is a hard E0503. The
+        // routing must NOT rubber-stamp it Manufacturable by class alone.
+        use crate::sketch::{assemble, SegmentValue};
+        let mut d = Design::default();
+        let profile = assemble(&[
+            SegmentValue::Start(Point2::new(0.0, 0.0)),
+            SegmentValue::Line(Point2::new(20.0, 0.0)),
+            SegmentValue::Line(Point2::new(20.0, 8.0)),
+            SegmentValue::Line(Point2::new(8.5, 8.0)),
+            SegmentValue::Arc {
+                mid: Point2::new(8.146446609406727, 8.146446609406727),
+                end: Point2::new(8.0, 8.5),
+            },
+            SegmentValue::Line(Point2::new(8.0, 20.0)),
+            SegmentValue::Line(Point2::new(0.0, 20.0)),
+        ])
+        .expect("the L profile assembles");
+        let e = extrude(&mut d, profile, Quantity::mm(8.0), Quantity::rad(0.0), span());
+        let rr = route_report(&d, "bracket", Some(e), &["cnc_mill".to_string()], span());
+        assert_eq!(
+            rr.verdict,
+            Verdict::NotManufacturable,
+            "a routed cnc_mill step must enforce tool-reach, not rubber-stamp: {:?}",
+            rr.step_reports
+        );
+        assert!(
+            rr.step_reports[0].verdict == Verdict::NotManufacturable
+                && rr.step_reports[0].reason.text.contains("E0503"),
+            "got: {} / {}",
+            rr.step_reports[0].verdict.tag(),
+            rr.step_reports[0].reason.text
+        );
+    }
+
+    #[test]
+    fn route_turning_on_a_short_grip_cylinder_fails_e0501() {
+        // OD 40mm over 6mm: the member CLASS (Axisymmetric) is covered by turning, but
+        // the grip 6 < 0.5*40 = 20 is too short — a hard E0501. The routing must run
+        // the same chuckability check the single-process path runs.
+        let mut d = Design::default();
+        let ax = datum_z(&mut d, span());
+        let cyl = cylinder(&mut d, Quantity::mm(40.0), Quantity::mm(6.0), ax, span());
+        let rr = route_report(&d, "stub", Some(cyl), &["turning".to_string()], span());
+        assert_eq!(
+            rr.verdict,
+            Verdict::NotManufacturable,
+            "a routed turning step must enforce chuckability: {:?}",
+            rr.step_reports
+        );
+        assert!(
+            rr.step_reports[0].verdict == Verdict::NotManufacturable
+                && rr.step_reports[0].reason.text.contains("E0501"),
+            "got: {} / {}",
+            rr.step_reports[0].verdict.tag(),
+            rr.step_reports[0].reason.text
+        );
+    }
+
+    // ---- FIX 6 — turning grip length is the max-OD band, not full height -
+
+    #[test]
+    fn revolve_with_a_short_fat_collar_on_a_thin_stem_is_not_chuckable_e0501() {
+        // A stepped revolve: a thin stem (r5, v 0..40) with a short FAT collar
+        // (r20, v 18..22). The max OD is 40mm but its grip band is only 4mm tall —
+        // far below 0.5*40 = 20mm. The grip must read the COLLAR's 4mm axial extent,
+        // not the profile's full 40mm height (which would fabricate a turning PASS).
+        let mut d = Design::default();
+        let profile = Sketch::path(
+            Point2::new(0.0, 0.0),
+            vec![
+                PathSeg::Line(Point2::new(5.0, 0.0)),
+                PathSeg::Line(Point2::new(5.0, 18.0)),
+                PathSeg::Line(Point2::new(20.0, 18.0)),
+                PathSeg::Line(Point2::new(20.0, 22.0)),
+                PathSeg::Line(Point2::new(5.0, 22.0)),
+                PathSeg::Line(Point2::new(5.0, 40.0)),
+                PathSeg::Line(Point2::new(0.0, 40.0)),
+            ],
+        );
+        let rev = revolve(&mut d, profile, deg(360.0), span());
+        // It is still a full solid of revolution (Axisymmetric)...
+        assert_eq!(
+            classify(&d, rev),
+            GeometryClass::Axisymmetric { full_revolution: true }
+        );
+        // ...but turning is NOT manufacturable: the max-OD (40mm) grip band is 4mm.
+        let r = report(&d, &emit_for(rev, "turning"));
+        assert_eq!(
+            r.verdict,
+            Verdict::NotManufacturable,
+            "a short fat collar must not fabricate a turning PASS: {:?}",
+            r.reasons
+        );
+        assert!(r.reasons[0].text.contains("E0501"), "got: {}", r.reasons[0].text);
     }
 }

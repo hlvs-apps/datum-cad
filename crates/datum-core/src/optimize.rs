@@ -1390,10 +1390,12 @@ mod tests {
     #[test]
     fn an_infeasible_everywhere_range_reports_no_solution_never_a_false_feasible() {
         // Require an impossibly-thick wall: clearance >= 100mm, which (outer_d - 4)/2
-        // cannot reach over [4, 12]. The optimizer must report NO feasible value —
-        // never a false feasible.
+        // cannot reach over the range. The optimizer must report NO feasible value —
+        // never a false feasible. The floor is 4.5mm (strictly above the 4mm bore) so
+        // every probe builds a real solid and the clearance failures are CONFIDENT
+        // measurements, not a degenerate-build (OD == bore => E0541) indeterminate.
         let src = wall_fixture(100.0);
-        let config = OptimizeConfig::new(&src, "outer_d", 4.0, 12.0, Objective::minimize_param());
+        let config = OptimizeConfig::new(&src, "outer_d", 4.5, 12.0, Objective::minimize_param());
         let mut make = WallBackend::new;
         let outcome = optimize(&config, &mut make);
         assert!(!outcome.is_found(), "an impossible constraint must yield no solution");

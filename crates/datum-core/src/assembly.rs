@@ -323,13 +323,22 @@ fn assembly_root(design: &Design) -> Option<ShapeId> {
             }
         }
     }
-    let mut last_unconsumed = None;
+    // Prefer the LAST un-consumed *solid* (skip bare axes, which are datums) so a
+    // trailing un-consumed datum does not become the root — keeping the part graph and
+    // the lowered geometry agreeing on the deliverable. Fall back to the last
+    // un-consumed shape (a genuinely axis-only design) so the caller can still report.
+    let mut last_solid = None;
+    let mut last_any = None;
     for (i, s) in design.shapes.iter().enumerate() {
-        if !consumed[i] {
-            last_unconsumed = Some(s.id);
+        if consumed[i] {
+            continue;
+        }
+        last_any = Some(s.id);
+        if !matches!(s.kind, crate::ir::ShapeKind::Axis) {
+            last_solid = Some(s.id);
         }
     }
-    last_unconsumed
+    last_solid.or(last_any)
 }
 
 /// A map from every shape id to the member index whose construction-history

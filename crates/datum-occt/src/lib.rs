@@ -457,6 +457,45 @@ mod tests {
     fn out_of_range_handle_is_an_error() {
         let mut b = OcctBackend::new();
         assert!(b.cut(Handle(99), Handle(100)).is_err());
+        // fuse over a bad handle is also a clean Err, never a crash (the at() guard
+        // throws before the boolean runs).
+        assert!(b.fuse(Handle(99), Handle(100)).is_err());
+    }
+
+    #[test]
+    fn degenerate_boolean_is_a_clean_err_or_empty_not_a_crash() {
+        // FIX D: cut/fuse now Build()/IsDone()/IsNull-check before pushing, so a
+        // degenerate boolean surfaces as a clean Err (or a measurable empty result),
+        // NEVER a bad shape that FAULTS past the FFI later. We exercise:
+        //   - a self-cut (a solid cut by an identical solid -> empty result): must
+        //     NOT crash; whatever it returns (Err, or an Ok empty solid) is fine, and
+        //     if Ok its measured volume is ~0 (a valid, finite measurement).
+        //   - a fuse of two coincident solids: must complete cleanly with a positive
+        //     volume (a valid result must NOT be falsely rejected by the new guards).
+        // (The same-diameter-bore degenerate case is rejected upstream in datum-core,
+        // so this is defense-in-depth; the test asserts the shim does not signal.)
+        let mut b = OcctBackend::new();
+
+        let a = b.cylinder(10.0, 5.0).expect("a");
+        let a2 = b.cylinder(10.0, 5.0).expect("a2 (identical, coincident)");
+        // Self-cut: identical solids -> the difference is empty. The process must
+        // survive (no SIGSEGV); the result is either a clean Err or a finite,
+        // ~zero-volume empty solid.
+        match b.cut(a, a2) {
+            Ok(empty) => {
+                let v = b.volume(empty).expect("empty-cut volume is a finite measurement");
+                assert!(v.is_finite() && v < 1e-6, "an empty cut has ~0 volume, got {v}");
+            }
+            Err(_) => { /* a clean Err is equally acceptable — the point is no crash */ }
+        }
+
+        // A legitimately-valid fuse of two coincident solids must NOT be rejected by
+        // the new IsDone/IsNull guards: it completes with a positive volume.
+        let c = b.cylinder(10.0, 5.0).expect("c");
+        let d = b.cylinder(10.0, 5.0).expect("d (coincident)");
+        let fused = b.fuse(c, d).expect("a valid fuse must succeed, not be falsely rejected");
+        let vf = b.volume(fused).expect("fused volume");
+        assert!(vf > 1.0, "a valid fuse has positive volume, got {vf}");
     }
 
     // --- M9b: sketch-driven solids (extrude / revolve / loft) ----------------

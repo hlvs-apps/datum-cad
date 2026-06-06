@@ -15,7 +15,7 @@
 //     # Routing for shaft [turning -> cnc_mill]:
 //     #   1. turning: produce axisymmetric core (OD 20mm, chuck on OD) — OK
 //     #   2. cnc_mill: mill the prismatic feature (clamp on the turned OD 20mm) — OK
-//     # route: 2 steps, all chuckable, OK
+//     # route: 2 step(s), OK
 //
 // HONEST scope: routing only proves what the construction graph shows. A part that
 // is not decomposable into the steps (a single freeform body) reports INDETERMINATE,

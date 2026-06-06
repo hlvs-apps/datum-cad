@@ -530,6 +530,77 @@ fn verify_fail_on_unmanufacturable_flips_the_exit_code() {
     );
 }
 
+// ---- Milestone 11: build/verify HONOR route(...) plans (no false-fail) -----
+
+#[test]
+fn verify_routed_part_is_not_false_failed_under_fail_on_unmanufacturable() {
+    // A correctly-routed turn->mill part (multi_step_part: a turnable cylinder unioned
+    // with a millable prismatic boss) must NOT be failed by
+    // --fail-on-unmanufacturable. Previously the manufacturability BLOCK ignored the
+    // route(...) plan and ran a single-process verdict against the whole union, which
+    // false-failed it. The block must now run route_report per step (like `datum
+    // manufacture`) and fold the route verdict in => exit 0.
+    let (ok, stdout) = run(&[
+        "verify",
+        &example("multi_step_part.datum"),
+        "--fail-on-unmanufacturable",
+    ]);
+    assert!(
+        ok,
+        "a correctly-routed turn->mill part must NOT be false-failed, got:\n{stdout}"
+    );
+    // The block now reports the ROUTING (a route verdict), not a single-process one.
+    assert!(
+        stdout.contains("route: turning -> cnc_mill") || stdout.contains("MANUFACTURABLE"),
+        "the manufacturability block must reflect the routing, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn build_routed_part_is_not_false_failed_under_fail_on_unmanufacturable() {
+    // The same routed part through `build -o`: a correct routing must keep exit 0 even
+    // under --fail-on-unmanufacturable, and still export the STL.
+    let out = std::env::temp_dir().join("datum_cli_routed_ok.stl");
+    let _ = std::fs::remove_file(&out);
+    let code = run_code(&[
+        "build",
+        &example("multi_step_part.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--fail-on-unmanufacturable",
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a correctly-routed part must build with exit 0 under the flag, got {code:?}"
+    );
+    let bytes = std::fs::read(&out).expect("stl written for the routed part");
+    assert!(bytes.starts_with(b"solid"), "STL should start with `solid`");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_genuinely_unmanufacturable_single_process_still_fails_under_flag() {
+    // The guard against over-relaxing: a genuinely-unmanufacturable single-process
+    // part (not_millable's sub-tool-radius fillet on cnc_mill) MUST still fail under
+    // --fail-on-unmanufacturable. The route-aware block must not let a real NOT slip.
+    let out = std::env::temp_dir().join("datum_cli_notmillable_flag.stl");
+    let _ = std::fs::remove_file(&out);
+    let code = run_code(&[
+        "build",
+        &example("not_millable.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--fail-on-unmanufacturable",
+    ]);
+    assert_ne!(
+        code,
+        Some(0),
+        "a genuinely-unmanufacturable single-process part must still fail under the flag, got {code:?}"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
 // ---- Milestone 13: --strict exit code for INDETERMINATE obligations -------
 
 /// Run `datum <args...>` and return its EXIT CODE (None if killed by a signal).

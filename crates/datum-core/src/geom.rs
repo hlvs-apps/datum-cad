@@ -809,20 +809,24 @@ fn assembly_root(design: &Design) -> Option<ShapeId> {
             }
         }
     }
-    // The last un-consumed *solid* shape (skip bare axes, which are datums). If
-    // every un-consumed shape is an axis, fall back to the last un-consumed shape
-    // so the caller can report a precise "root is a datum" error.
-    let mut last_unconsumed: Option<ShapeId> = None;
+    // Prefer the LAST un-consumed *solid* shape (skip bare axes, which are datums) so
+    // a trailing un-consumed datum (e.g. a stray `datum_z()` after the deliverable)
+    // does not become the root and make lower()/discharge fail with "root is a datum"
+    // despite a valid solid. If every un-consumed shape IS an axis, fall back to the
+    // last un-consumed shape so the caller can still report a precise "root is a
+    // datum" error (a genuinely axis-only design).
+    let mut last_solid: Option<ShapeId> = None;
+    let mut last_any: Option<ShapeId> = None;
     for (i, s) in design.shapes.iter().enumerate() {
         if consumed[i] {
             continue;
         }
-        last_unconsumed = Some(s.id);
+        last_any = Some(s.id);
         if !matches!(s.kind, ShapeKind::Axis) {
-            // Keep scanning; we want the LAST un-consumed solid.
+            last_solid = Some(s.id);
         }
     }
-    last_unconsumed
+    last_solid.or(last_any)
 }
 
 // ---------------------------------------------------------------------------
@@ -1527,6 +1531,53 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0405")
         })?;
+        // Validate the bore against the blank's outer diameter BEFORE cutting. A bore
+        // <= 0 is degenerate; a bore >= the blank's OD cuts a same-or-larger-diameter
+        // cutter, erasing the solid into an empty/degenerate body that would still
+        // cross the FFI and be mis-read by the classifier as a valid axisymmetric
+        // turnable part. Read the blank's OD via the symbolic pitch diameter (a clean
+        // cylindrical OD), falling back to the symbolic bounding-box XY extent (the
+        // larger of the X/Y spans) for a non-pitch blank. When no OD can be read we
+        // skip the upper-bound check (we still reject a non-positive bore) rather than
+        // refuse a buildable bore on an unreadable blank.
+        if bore <= 0.0 {
+            return Err(Diagnostic::error(
+                format!(
+                    "bore diameter {} must be positive and smaller than the blank's outer \
+                     diameter",
+                    crate::ir::format_value(bore)
+                ),
+                span,
+            )
+            .with_code("E0541"));
+        }
+        let blank_outer_diameter = crate::geom_stub::pitch_diameter(self.design, blank_id)
+            .map(|q| q.value)
+            .or_else(|| {
+                shape_aabb(self.design, blank_id).and_then(|a| {
+                    let ext = a.extents();
+                    let xy = ext[0].max(ext[1]);
+                    if xy.is_finite() && xy > 0.0 {
+                        Some(xy)
+                    } else {
+                        None
+                    }
+                })
+            });
+        if let Some(od) = blank_outer_diameter {
+            if bore >= od {
+                return Err(Diagnostic::error(
+                    format!(
+                        "bore diameter {} must be positive and smaller than the blank's outer \
+                         diameter {}",
+                        crate::ir::format_value(bore),
+                        crate::ir::format_value(od)
+                    ),
+                    span,
+                )
+                .with_code("E0541"));
+            }
+        }
         // The cutter must be at least as tall as the blank to punch through. Read
         // the blank's height from the IR; add a margin on each end so the boolean
         // produces clean through-faces rather than a coincident-face sliver.
@@ -1909,7 +1960,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             // A pocket is a block with a cavity; its axial height is the block's
             // z-extent, read from the symbolic bounding box.
             ShapeKind::Pocket { .. } => shape_aabb(self.design, id).map(|a| a.extents()[2]),
-            _ => None,
+            // Every remaining ShapeKind has no DIRECTLY-readable height here (a
+            // revolve/loft/union fall back to the symbolic bounding box in
+            // `lower_bore_hole`; an axis/opaque has none). Spelled out EXPLICITLY (no
+            // `_` wildcard) so adding a ShapeKind forces a decision here, never a
+            // silent `None`.
+            ShapeKind::Revolve { .. }
+            | ShapeKind::Loft { .. }
+            | ShapeKind::Union
+            | ShapeKind::Axis
+            | ShapeKind::Opaque => None,
         }
     }
 }
@@ -2150,7 +2210,8 @@ mod tests {
 
     #[test]
     fn bore_hole_through_a_revolve_blank_uses_the_bbox_fallback() {
-        // A REVOLVE blank has no `blank_height` arm (it hits `_ => None`), so this
+        // A REVOLVE blank has no `blank_height` arm (it hits the explicit
+        // `Revolve | Loft | Union | Axis | Opaque => None` terminal arm), so this
         // exercises the NEW shape_aabb Z-extent fallback. The revolved profile spans
         // v ∈ [0, 8], so the solid is ~8mm tall; the cutter must span that, not 2mm.
         let src = r#"
@@ -2171,6 +2232,78 @@ mod tests {
             "the cutter must span the revolve blank's ~8mm bbox Z-extent (a through-bore, \
              via the shape_aabb fallback), got {h}mm"
         );
+    }
+
+    // ---- FIX 4 — a trailing un-consumed datum does not become the root ---
+
+    #[test]
+    fn a_trailing_unconsumed_datum_does_not_shadow_the_solid_root() {
+        // `let axis=datum_z(); let c=cylinder(...); datum_z(); return c;` — the
+        // trailing un-consumed datum_z must NOT become the assembly root (which would
+        // make lower() fail "root is a datum") — assembly_root prefers the last
+        // un-consumed SOLID (the cylinder).
+        let src = r#"
+            fn main() { process fdm; emit p(); }
+            fn p() -> Solid {
+                let axis: Axis = datum_z();
+                let c = cylinder(20.0mm, 10.0mm, axis);
+                datum_z();
+                return c;
+            }
+        "#;
+        let design = design_of(src);
+        // The root the lowerer picks is the cylinder, not the trailing axis.
+        let root = assembly_root(&design).expect("a root");
+        assert!(
+            matches!(
+                design.shapes.get(root.0).map(|s| &s.kind),
+                Some(ShapeKind::Cylinder { .. })
+            ),
+            "assembly_root must prefer the solid cylinder, got {:?}",
+            design.shapes.get(root.0).map(|s| &s.kind)
+        );
+        // And lower() succeeds (no "root is a datum" error).
+        let mut b = StubBackend::new();
+        lower(&design, &mut b).expect("lower() must succeed picking the cylinder");
+    }
+
+    // ---- FIX 5 — bore_hole rejects a non-positive / blank-or-larger bore --
+
+    #[test]
+    fn bore_hole_at_the_blank_diameter_is_rejected_e0541() {
+        // bore_hole(cylinder(20mm, 10mm), 20mm) — a same-diameter cutter would erase
+        // the solid into a degenerate/empty body. It must be a clean E0541, not an
+        // erased solid crossing the FFI.
+        let src = r#"
+            fn main() { process fdm; emit p(); }
+            fn p() -> Solid {
+                let axis: Axis = datum_z();
+                return bore_hole(cylinder(20.0mm, 10.0mm, axis), 20.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a blank-diameter bore is rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0541")),
+            "expected E0541, got {:?}",
+            err.iter().map(|d| d.code.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_normal_smaller_bore_still_works() {
+        // bore_hole(cylinder(20mm, 10mm), 8mm) — a normal through-bore still lowers.
+        let src = r#"
+            fn main() { process fdm; emit p(); }
+            fn p() -> Solid {
+                let axis: Axis = datum_z();
+                return bore_hole(cylinder(20.0mm, 10.0mm, axis), 8.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        lower(&design, &mut b).expect("a normal smaller bore must lower");
     }
 
     // ---- Lowering: gear_pair (placement at center distance) --------------

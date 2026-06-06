@@ -32,7 +32,7 @@
 use clap::{Parser, Subcommand};
 use datum_core::diag::render_all;
 use datum_core::manufacture::{
-    analyze, route_report, EmittedPart, PartReport, Reason, RouteReport, Verdict,
+    route_report, EmittedPart, PartReport, Reason, RouteReport, Verdict,
 };
 use datum_core::pipeline::{compile_path, CompileResult};
 use datum_core::Diagnostic;
@@ -617,10 +617,63 @@ fn manufacture_diagnostic(r: &PartReport) -> Diagnostic {
     }
 }
 
+/// The static manufacturability analysis for ONE emitted deliverable: either a
+/// multi-step ROUTING (`part.process = route(...)`) carrying real per-step verdicts,
+/// or a SINGLE-process report. Computed once via the SAME entry points the standalone
+/// `datum manufacture` command uses ([`route_report`] for a plan, [`manufacture::report`]
+/// otherwise), so the `build`/`verify` manufacturability block and the `manufacture`
+/// command can never disagree — a multi-step-routed part gets a real per-step verdict
+/// in BOTH paths, not a single-process verdict against the whole union.
+enum EmitVerdict {
+    /// A routed deliverable's full numbered routing report.
+    Routed(RouteReport),
+    /// A single-process deliverable's per-part report.
+    Single(PartReport),
+}
+
+impl EmitVerdict {
+    /// The overall verdict (a routing folds its member verdicts into one).
+    fn verdict(&self) -> Verdict {
+        match self {
+            EmitVerdict::Routed(rr) => rr.verdict,
+            EmitVerdict::Single(r) => r.verdict,
+        }
+    }
+
+    /// The localized diagnostics (carets) for this deliverable.
+    fn diagnostics(&self) -> Vec<Diagnostic> {
+        match self {
+            EmitVerdict::Routed(rr) => route_diagnostics(rr),
+            EmitVerdict::Single(r) => vec![manufacture_diagnostic(r)],
+        }
+    }
+}
+
+/// Analyze ONE emitted deliverable for manufacturability, branching on whether it
+/// declares a multi-step routing — EXACTLY as [`run_manufacture`] does. A part with a
+/// plan is verified step-by-step (real chuckability / tool-reach per step, folded into
+/// the route verdict); a part with no plan keeps the single-process verdict. This is
+/// the ONE place the branch lives, so every caller (the `manufacture` command and the
+/// `build`/`verify` block) stays consistent.
+fn analyze_emit(design: &datum_core::ir::Design, emit: &EmittedPart) -> EmitVerdict {
+    match &emit.plan {
+        Some(steps) => EmitVerdict::Routed(route_report(
+            design,
+            &emit.name,
+            emit.shape,
+            steps,
+            emit.span,
+        )),
+        None => EmitVerdict::Single(datum_core::manufacture::report(design, emit)),
+    }
+}
+
 /// Print a SHORT, non-fatal manufacturability block for `build`/`verify` (a one-line
 /// verdict per part + a tally), and return whether ANY part is NOT MANUFACTURABLE so
-/// the caller can honor `--fail-on-unmanufacturable`. Reuses the same classifier as
-/// the standalone `manufacture` command. Never affects the exit code on its own.
+/// the caller can honor `--fail-on-unmanufacturable`. Routed deliverables are verified
+/// step-by-step via [`analyze_emit`] (the SAME path the standalone `manufacture`
+/// command uses) — so a correctly-routed turn->mill part is NOT false-failed against
+/// its whole union by a single-process verdict. Never affects the exit code on its own.
 fn report_manufacturability(
     result: &CompileResult,
     design: &datum_core::ir::Design,
@@ -631,28 +684,38 @@ fn report_manufacturability(
     if emits.is_empty() {
         return false;
     }
-    let reports = analyze(design, &emits);
 
     let mut manufacturable = 0usize;
     let mut not = 0usize;
     let mut indeterminate = 0usize;
     let mut diags: Vec<Diagnostic> = Vec::new();
     println!("manufacturability (static, by process):");
-    for r in &reports {
-        match r.verdict {
+    for emit in &emits {
+        let ev = analyze_emit(design, emit);
+        match ev.verdict() {
             Verdict::Manufacturable => manufacturable += 1,
             Verdict::NotManufacturable => not += 1,
             Verdict::Indeterminate => indeterminate += 1,
         }
-        let head = r.reasons.first().map(|x| x.text.as_str()).unwrap_or("");
-        println!(
-            "  {} | {} [{}] — {}",
-            r.verdict.tag(),
-            r.name,
-            r.process,
-            head
-        );
-        diags.push(manufacture_diagnostic(r));
+        // One terse row per deliverable. A routed part names its routing (the
+        // per-step detail is in the carets + the full `manufacture` command); a
+        // single-process part keeps the M10 one-liner.
+        match &ev {
+            EmitVerdict::Routed(rr) => {
+                println!(
+                    "  {} | {} [route: {}] — {}",
+                    rr.verdict.tag(),
+                    rr.name,
+                    rr.steps.join(" -> "),
+                    route_headline(rr)
+                );
+            }
+            EmitVerdict::Single(r) => {
+                let head = r.reasons.first().map(|x| x.text.as_str()).unwrap_or("");
+                println!("  {} | {} [{}] — {}", r.verdict.tag(), r.name, r.process, head);
+            }
+        }
+        diags.extend(ev.diagnostics());
     }
     println!(
         "manufacture: {} part(s) manufacturable, {} not, {} indeterminate",
@@ -662,6 +725,32 @@ fn report_manufacturability(
         eprint!("{}", render_all(&diags, filename, source));
     }
     not > 0
+}
+
+/// A one-line headline for a routing's overall verdict, derived from the REAL per-step
+/// results (not a fabricated "all chuckable" claim). Shared by the terse `build`/`verify`
+/// block; the full numbered routing is printed by [`print_route_report`].
+fn route_headline(rr: &RouteReport) -> String {
+    let real_steps = rr
+        .step_reports
+        .iter()
+        .filter(|s| s.process != "(verify)")
+        .count();
+    match rr.verdict {
+        Verdict::Manufacturable => format!("route: {real_steps} step(s), OK"),
+        Verdict::NotManufacturable => rr
+            .step_reports
+            .iter()
+            .find(|s| s.verdict == Verdict::NotManufacturable)
+            .map(|s| format!("route: step {} FAILED — {}", s.index, s.reason.text))
+            .unwrap_or_else(|| "route: NOT MANUFACTURABLE".to_string()),
+        Verdict::Indeterminate => rr
+            .step_reports
+            .iter()
+            .find(|s| s.verdict == Verdict::Indeterminate)
+            .map(|s| format!("route: INDETERMINATE — {}", s.reason.text))
+            .unwrap_or_else(|| "route: INDETERMINATE (never a fabricated pass)".to_string()),
+    }
 }
 
 /// Statically analyze each emitted part's MANUFACTURABILITY by its effective process
@@ -709,28 +798,20 @@ fn run_manufacture(file: &Path) -> ExitCode {
     let mut diags: Vec<Diagnostic> = Vec::new();
 
     for emit in &emits {
-        match &emit.plan {
-            Some(steps) => {
-                let rr = route_report(design, &emit.name, emit.shape, steps, emit.span);
-                match rr.verdict {
-                    Verdict::Manufacturable => manufacturable += 1,
-                    Verdict::NotManufacturable => not += 1,
-                    Verdict::Indeterminate => indeterminate += 1,
-                }
-                print_route_report(&rr);
-                diags.extend(route_diagnostics(&rr));
-            }
-            None => {
-                let report = datum_core::manufacture::report(design, emit);
-                match report.verdict {
-                    Verdict::Manufacturable => manufacturable += 1,
-                    Verdict::NotManufacturable => not += 1,
-                    Verdict::Indeterminate => indeterminate += 1,
-                }
-                print_single_manufacture_report(&report);
-                diags.push(manufacture_diagnostic(&report));
-            }
+        // The SAME branch the `build`/`verify` block uses ([`analyze_emit`]): a routed
+        // deliverable is verified step-by-step; a single-process one keeps the M10
+        // report. One source of truth, so the two paths can never disagree.
+        let ev = analyze_emit(design, emit);
+        match ev.verdict() {
+            Verdict::Manufacturable => manufacturable += 1,
+            Verdict::NotManufacturable => not += 1,
+            Verdict::Indeterminate => indeterminate += 1,
         }
+        match &ev {
+            EmitVerdict::Routed(rr) => print_route_report(rr),
+            EmitVerdict::Single(report) => print_single_manufacture_report(report),
+        }
+        diags.extend(ev.diagnostics());
     }
 
     if !diags.is_empty() {
@@ -805,10 +886,13 @@ fn print_route_report(rr: &RouteReport) {
     }
     match rr.verdict {
         Verdict::Manufacturable => {
-            println!(
-                "route: {} step(s), all chuckable, OK",
-                real_steps.len()
-            );
+            // HONEST headline: state only what the per-step verdicts back. The route
+            // is Manufacturable iff EVERY step was evaluated Manufacturable, which for
+            // a physical-clamping step (turning grips the OD, milling clamps a flat /
+            // the turned OD) means it was actually found chuckable by the per-step
+            // `verdict_turning`/`verdict_cnc_mill` check route_report now runs. We do
+            // NOT fabricate a grip/reach conclusion the RouteReport does not carry.
+            println!("route: {} step(s), OK", real_steps.len());
         }
         Verdict::NotManufacturable => {
             // Name the first failing step.

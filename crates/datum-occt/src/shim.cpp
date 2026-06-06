@@ -347,26 +347,32 @@ static TopoDS_Wire build_wire(rust::Slice<const double> ops, int plane) {
         throw std::runtime_error("sketch wire: SPLINE needs >= 1 point");
       }
       const std::size_t cnt = static_cast<std::size_t>(cnt_d);
-      // Header + cnt*(x,y) must not run past the buffer.
-      if (i + 2 + cnt * 2 > n) {
+      // Header + cnt*(x,y) must not run past the buffer. OVERFLOW-SAFE divide form:
+      // the naive `i + 2 + cnt * 2 > n` overflows when cnt is huge (cnt * 2 wraps to
+      // a small size_t and bypasses the guard, then the loop reads out of bounds and
+      // FAULTS past the FFI). `n - i - 2` is safe because the opcode read above
+      // already ensured `i + 2 <= n`.
+      if (cnt > (n - i - 2) / 2) {
         throw std::runtime_error("sketch wire: SPLINE point count runs past the buffer");
       }
       // Collect points: prepend the current point, then each (x, y), DEDUPING
       // consecutive points within Precision::Confusion (GeomAPI_Interpolate
-      // THROWS on coincident points).
+      // THROWS on coincident points). Hot index sites use .at() so any slip past the
+      // bounds check above is a catchable C++ exception, never a release-mode OOB
+      // deref (SIGSEGV).
       std::vector<gp_Pnt> pts;
       pts.push_back(cur);
       for (std::size_t k = 0; k < cnt; ++k) {
-        const double x = finite_or_throw(ops[i + 2 + 2 * k], "spline x");
-        const double y = finite_or_throw(ops[i + 2 + 2 * k + 1], "spline y");
+        const double x = finite_or_throw(ops.at(i + 2 + 2 * k), "spline x");
+        const double y = finite_or_throw(ops.at(i + 2 + 2 * k + 1), "spline y");
         const gp_Pnt p = embed(x, y, plane);
         if (p.Distance(pts.back()) > Precision::Confusion()) {
           pts.push_back(p);
         }
       }
       const gp_Pnt spline_end = embed(
-          finite_or_throw(ops[i + 2 + 2 * (cnt - 1)], "spline end x"),
-          finite_or_throw(ops[i + 2 + 2 * (cnt - 1) + 1], "spline end y"), plane);
+          finite_or_throw(ops.at(i + 2 + 2 * (cnt - 1)), "spline end x"),
+          finite_or_throw(ops.at(i + 2 + 2 * (cnt - 1) + 1), "spline end y"), plane);
       if (pts.size() >= 3) {
         Handle(TColgp_HArray1OfPnt) harr =
             new TColgp_HArray1OfPnt(1, static_cast<Standard_Integer>(pts.size()));
@@ -535,7 +541,11 @@ std::size_t OcctCtx::loft(rust::Slice<const double> ops_concat,
     std::size_t offset = 0;
     for (std::size_t s = 0; s < lengths.size(); ++s) {
       const std::size_t len = lengths[s];
-      if (offset + len > ops_concat.size()) {
+      // OVERFLOW-SAFE subtraction form: the naive `offset + len > size()` could wrap
+      // for a huge `len`. `offset <= ops_concat.size()` holds by induction (offset
+      // only ever advances by a previously-validated len), so `size() - offset` is
+      // safe and never wraps.
+      if (len > ops_concat.size() - offset) {
         throw std::runtime_error("loft: a section stream runs past the buffer");
       }
       const double z = zs[s];
@@ -579,11 +589,27 @@ std::size_t OcctCtx::loft(rust::Slice<const double> ops_concat,
 
 std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
   try {
-    TopoDS_Shape s = BRepAlgoAPI_Cut(at(a), at(b)).Shape();
+    // Mirror the M9b sketch-op discipline: construct the algo as a named local,
+    // explicitly Build(), check IsDone(), and reject a null result BEFORE it can
+    // cross the FFI. A degenerate/empty boolean otherwise hands Rust a bad shape
+    // that FAULTS in a later measurement (SIGSEGV past the FFI).
+    BRepAlgoAPI_Cut algo(at(a), at(b));
+    algo.Build();
+    if (!algo.IsDone()) {
+      throw std::runtime_error("cut: boolean did not complete (IsDone false)");
+    }
+    const TopoDS_Shape& s = algo.Shape();
+    if (s.IsNull()) {
+      throw std::runtime_error("cut: produced a null shape");
+    }
     shapes.push_back(s);
     return shapes.size() - 1;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT cut: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve cut's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("cut: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT cut: unknown C++ exception");
   }
@@ -591,11 +617,23 @@ std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
 
 std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
   try {
-    TopoDS_Shape s = BRepAlgoAPI_Fuse(at(a), at(b)).Shape();
+    // Same discipline as cut(): named algo, explicit Build(), IsDone()/IsNull
+    // guards before the result crosses the FFI.
+    BRepAlgoAPI_Fuse algo(at(a), at(b));
+    algo.Build();
+    if (!algo.IsDone()) {
+      throw std::runtime_error("fuse: boolean did not complete (IsDone false)");
+    }
+    const TopoDS_Shape& s = algo.Shape();
+    if (s.IsNull()) {
+      throw std::runtime_error("fuse: produced a null shape");
+    }
     shapes.push_back(s);
     return shapes.size() - 1;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("fuse: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT fuse: unknown C++ exception");
   }
