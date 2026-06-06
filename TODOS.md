@@ -2,35 +2,12 @@
 
 ## Security / Correctness
 
-- **[P1] Path traversal in module import resolution**  
-  **Priority:** P1  
-  `import` accepts arbitrary paths (absolute, `../../..`-relative, symlinks) with no
-  restriction. Any accessible file can be read as a datum module. Fix: enforce that the
-  resolved canonical path is a descendant of the project root. Reject absolute imports
-  and paths that escape the root.  
-  _Noticed on: hlvs-apps/cad-dsl-compiler. Source: adversarial review._
-
 - **[P2] `bore_hole` cutter height fallback produces silent wrong geometry**  
   **Priority:** P2  
   `lower_bore_hole` uses `blank_height.unwrap_or(0.0)` — if the blank is not a plain
   cylinder, the cutter is only 2mm tall regardless of actual blank height. Produces a
   shallow pocket instead of a through-hole with no error or warning.  
   _Fix: walk the IR recursively to find blank height, or reject non-cylinder blanks._  
-  _Source: adversarial review._
-
-- **[P2] `emit` does not control what gets exported**  
-  **Priority:** P2  
-  `emitted` records only name/process/span, not the `ShapeId`. The CLI exports the
-  whole `Design` root (last unconsumed shape). Multiple `emit`s or an extra shape after
-  `emit` can write the wrong artifact silently.  
-  _Source: adversarial review._
-
-- **[P2] Indeterminate obligation = `ExitCode::SUCCESS`**  
-  **Priority:** P2  
-  When geometry build fails, obligations resolve to `Indeterminate` and the CLI exits 0.
-  The no-OCCT path also exits 0. CI can green-light a design whose obligations were
-  never actually measured.  
-  _Fix: exit 1 (or a distinct exit code) for any `Indeterminate` obligation result._  
   _Source: adversarial review._
 
 - **[P3] Duplicate `assembly_root` implementations in geom.rs and assembly.rs**  
@@ -68,4 +45,15 @@
 
 ## Completed
 
-_Nothing completed yet._
+- **[P1] Path traversal in module import resolution** — `import` is now sandboxed to the
+  project root (`crates/datum-core/src/module.rs`): a resolved canonical path that is not a
+  descendant of the entry module's parent directory, an absolute path, or a symlink out of
+  the tree is rejected with the new localized `E0389`. Sibling/subdir imports still work.
+- **[P2] `emit` does not control what gets exported** — each `emit` records the deliverable's
+  `ShapeId` (`crates/datum-core/src/eval.rs`); `datum build -o` exports the EMITTED shape via
+  `geom::lower_shape_to`, not the design's last unconsumed shape. A trailing shape after the
+  `emit` no longer hijacks the export; multiple emits + one `-o` is a usage error (exit 2).
+- **[P2] Indeterminate obligation = `ExitCode::SUCCESS`** — `datum verify` / `datum build`
+  now exit with a distinct code `3` for any `Indeterminate` obligation result, including the
+  no-OCCT path (`crates/datum-cli/src/main.rs`). `0` = measured + passed, `1` = measured
+  hard-FAIL / rejected, `2` = usage / I/O, `3` = unmeasured.

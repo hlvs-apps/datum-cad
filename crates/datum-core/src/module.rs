@@ -202,6 +202,13 @@ struct Loader {
     /// import graph (a directed cycle) — the `seen` set only dedupes a diamond, it
     /// does not distinguish a cycle, so the edges are tracked separately.
     import_edges: Vec<(usize, PathBuf, Span)>,
+    /// The PROJECT ROOT: the canonical directory every `import` must stay inside
+    /// (BUG D3, path-traversal hardening). An import whose resolved canonical path
+    /// is not a descendant of this root — an absolute path, a `../..` escape, or a
+    /// symlink pointing outside — is rejected with `E0389`, never loaded. Set from
+    /// the entry module when discovery begins (`None` until then, so a not-yet-rooted
+    /// loader rejects nothing it cannot bound).
+    root: Option<PathBuf>,
 }
 
 impl Loader {
@@ -212,12 +219,36 @@ impl Loader {
             diagnostics: Vec::new(),
             next_prefix: 0,
             import_edges: Vec::new(),
+            root: None,
         }
     }
 
     fn error(&mut self, message: impl Into<String>, span: Span, code: &str) {
         self.diagnostics
             .push(Diagnostic::error(message, span).with_code(code));
+    }
+
+    /// Whether an `import` is allowed by the project-root sandbox (BUG D3). An
+    /// import is REJECTED when:
+    /// - the import path is ABSOLUTE (`import "/etc/passwd"` — never project-relative); or
+    /// - its resolved CANONICAL path is not a descendant of (nor equal to) the
+    ///   project root — a `../..` traversal that climbs out, or a symlink pointing
+    ///   outside the tree (`canonicalize` resolves symlinks, so the real target is
+    ///   what we bound).
+    ///
+    /// With no root established yet (a not-yet-rooted loader) nothing is bounded, so
+    /// it permits — but `load_entry` always sets the root before the first import is
+    /// considered, so in practice every import is checked.
+    fn import_within_root(&self, import_path: &str, canonical: &Path) -> bool {
+        // An absolute import path is never project-relative: reject outright, before
+        // resolution (so `import "/abs"` is rejected even if `/abs` is inside root).
+        if Path::new(import_path).is_absolute() {
+            return false;
+        }
+        match &self.root {
+            Some(root) => is_within(root, canonical),
+            None => true,
+        }
     }
 
     /// Discover the ENTRY module (a file or a directory) and, transitively, every
@@ -227,6 +258,13 @@ impl Loader {
         let Some(unit) = self.read_module(entry, String::new()) else {
             return;
         };
+        // Establish the PROJECT ROOT every import must stay inside (BUG D3). The
+        // entry module's directory is the boundary's INNER edge; sibling modules
+        // (`import "../widgets"`) are a normal, supported shape, so the root is the
+        // entry directory's PARENT — escaping it (`../../etc`, an absolute path, or a
+        // symlink out) is what we reject. Computed from the discovered unit's
+        // canonical key so it is symlink-resolved and stable.
+        self.root = Some(project_root_of(&unit.key));
         let mut queue: VecDeque<usize> = VecDeque::new();
         let idx = self.push_module(unit);
         queue.push_back(idx);
@@ -239,6 +277,24 @@ impl Loader {
                 let dir = self.modules[midx].dir.clone();
                 let resolved = dir.join(&import_path);
                 let canonical = canonicalize(&resolved);
+                // SECURITY (BUG D3): reject an import that escapes the project root —
+                // an absolute path, a `../..` traversal, or a symlink pointing out.
+                // The module is NOT loaded and its edge is NOT recorded, so an
+                // attacker-supplied `import "/etc/passwd"` or `import "../../secret"`
+                // can never read a file outside the project tree.
+                if !self.import_within_root(&import_path, &canonical) {
+                    self.error(
+                        format!(
+                            "import `{}` escapes the project root: imports must resolve to a file \
+                             or directory INSIDE the project tree (no absolute paths, no `..` \
+                             that climbs out, no symlink out of the tree)",
+                            import_path
+                        ),
+                        span,
+                        "E0389",
+                    );
+                    continue;
+                }
                 // Record the directed import EDGE for cycle detection (a back-edge to
                 // an already-seen module must still be recorded — that IS the cycle).
                 self.import_edges.push((midx, canonical.clone(), span));
@@ -793,6 +849,46 @@ fn lexical_clean(p: &Path) -> PathBuf {
     out
 }
 
+/// The PROJECT ROOT for the import sandbox (BUG D3): the canonical directory every
+/// `import` must stay inside. `entry_key` is the entry module's canonical key (a
+/// directory for a directory module, a file for a single-file module). We take its
+/// containing directory's PARENT so that SIBLING modules (`import "../widgets"`, the
+/// supported cross-module shape) resolve inside the root while `../..`-style escapes
+/// fall outside it. A degenerate path with no parent yields the entry directory
+/// itself (still a valid, if tighter, boundary) — never a panic.
+fn project_root_of(entry_key: &Path) -> PathBuf {
+    // The module DIRECTORY: the key itself if it is a directory, else its parent
+    // (a single-file module's directory). We then climb ONE more level so siblings
+    // are reachable. `canonicalize` already resolved symlinks in `entry_key`.
+    let module_dir = if entry_key.is_dir() {
+        entry_key.to_path_buf()
+    } else {
+        entry_key.parent().map(Path::to_path_buf).unwrap_or_else(|| entry_key.to_path_buf())
+    };
+    canonicalize(&module_dir)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or(module_dir)
+}
+
+/// Whether `path` is the SAME as `root` or a descendant of it. Both should already
+/// be canonical (symlink-resolved); the comparison is a prefix check over path
+/// COMPONENTS (not raw bytes, so `/a/b` is correctly NOT a prefix of `/a/bc`).
+fn is_within(root: &Path, path: &Path) -> bool {
+    let mut rc = root.components();
+    let mut pc = path.components();
+    loop {
+        match (rc.next(), pc.next()) {
+            // Every root component must be matched by `path` in order.
+            (Some(r), Some(p)) if r == p => continue,
+            // A root component `path` does not share: `path` is outside the root.
+            (Some(_), _) => return false,
+            // Root exhausted: `path` is `root` itself or a descendant.
+            (None, _) => return true,
+        }
+    }
+}
+
 /// Shift a diagnostic's spans by `base` so they index into the combined source.
 fn shift_diagnostic(d: &mut Diagnostic, base: usize) {
     d.span = shift_span(d.span, base);
@@ -1324,6 +1420,112 @@ mod tests {
                 .iter()
                 .any(|m| m.contains("ambiguous import alias `util`")),
             "expected the ambiguous-alias message, got: {:?}",
+            error_messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn a_relative_escape_import_is_rejected_e0389() {
+        // BUG D3 (path traversal): an `import "../../escape"` that climbs OUT of the
+        // project root must be rejected with E0389 and the escaping module never
+        // loaded — not silently read as a datum module.
+        let t = TempTree::new();
+        // The entry module is the directory <root>/project/main; its project root is
+        // that directory's PARENT = <root>/project. `../../escape` from the module dir
+        // (<root>/project/main) climbs to <root>/escape — OUTSIDE the root.
+        t.write(
+            "project/main/main.datum",
+            "import \"../../escape\";\nfn main() { emit escape::widget(); }\n",
+        );
+        // A real module sitting OUTSIDE the root, to prove it is the SANDBOX (not a
+        // missing file) that rejects it: even though this file exists and parses, the
+        // import must still be refused.
+        t.write(
+            "escape/e.datum",
+            "pub fn widget() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        let loaded = load(&t.path("project/main"));
+        assert!(loaded.has_errors(), "an escaping import must be rejected");
+        assert!(
+            error_codes(&loaded).iter().any(|c| c == "E0389"),
+            "expected a path-traversal error E0389, got: {:?}",
+            error_messages(&loaded)
+        );
+        assert!(
+            error_messages(&loaded)
+                .iter()
+                .any(|m| m.contains("escapes the project root")),
+            "expected the escape message, got: {:?}",
+            error_messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn an_absolute_import_is_rejected_e0389() {
+        // BUG D3: an ABSOLUTE import path is never project-relative; it must be
+        // rejected with E0389 regardless of what it points at.
+        let t = TempTree::new();
+        // Point the absolute import at a real, readable file (the entry's sibling) so
+        // the rejection is the SANDBOX, not a missing-file error.
+        let target = t.path("project/lib");
+        std::fs::create_dir_all(&target).expect("create target dir");
+        std::fs::write(
+            target.join("u.datum"),
+            "pub fn widget() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        )
+        .expect("write target");
+        let abs = target.to_string_lossy().replace('\\', "/");
+        t.write(
+            "project/app/main.datum",
+            &format!("import \"{abs}\";\nfn main() {{ emit lib::widget(); }}\n"),
+        );
+        let loaded = load(&t.path("project/app"));
+        assert!(loaded.has_errors(), "an absolute import must be rejected");
+        assert!(
+            error_codes(&loaded).iter().any(|c| c == "E0389"),
+            "expected a path-traversal error E0389 for an absolute import, got: {:?}",
+            error_messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn a_normal_sibling_import_still_works() {
+        // BUG D3 must not break the supported shape: a sibling module under the same
+        // project root (`import "../lib"`) still resolves cleanly.
+        let t = TempTree::new();
+        t.write(
+            "project/app/main.datum",
+            "import \"../lib\";\nfn main() { emit lib::widget(); }\n",
+        );
+        t.write(
+            "project/lib/u.datum",
+            "pub fn widget() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        let loaded = load(&t.path("project/app"));
+        assert!(
+            !loaded.has_errors(),
+            "a sibling import inside the root must load cleanly, got: {:?}",
+            error_messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn a_subdir_import_still_works() {
+        // BUG D3: a SUBDIRECTORY import (strictly inside the entry module's own dir)
+        // is the most clearly-inside case and must load cleanly.
+        let t = TempTree::new();
+        t.write(
+            "project/app/main.datum",
+            "import \"sub\";\nfn main() { emit sub::widget(); }\n",
+        );
+        t.write(
+            "project/app/sub/u.datum",
+            "pub fn widget() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
+        );
+        let loaded = load(&t.path("project/app"));
+        assert!(
+            !loaded.has_errors(),
+            "a subdir import must load cleanly, got: {:?}",
             error_messages(&loaded)
         );
     }

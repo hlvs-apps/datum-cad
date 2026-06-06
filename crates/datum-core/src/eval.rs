@@ -75,6 +75,14 @@ pub struct EmittedDeliverable {
     /// composite assembly (built by `assembly(...)`); `None` for a plain solid /
     /// standard part. Lets the CLI report the part's composition.
     pub part: Option<PartId>,
+    /// The geometry the `emit` declared, by its [`ShapeId`] into
+    /// [`Design::shapes`]. This is what `build -o` exports for this deliverable —
+    /// NOT the design's last unconsumed shape, so a trailing extra shape after the
+    /// `emit` never changes the exported artifact. `None` only for a PURE purchased
+    /// (standard) part, which has no made-solid shape (the CLI then exports its
+    /// envelope). Lowering this id with [`crate::geom::lower_shape_to`] produces the
+    /// exact deliverable the program declared.
+    pub shape: Option<ShapeId>,
     /// The source span of the `emit` statement (for diagnostics).
     pub span: Span,
 }
@@ -480,14 +488,18 @@ impl<'a> Evaluator<'a> {
         let name = emit_name(value);
         let v = self.eval_expr(value, scope)?;
         // The emitted value must be a deliverable (a solid/part). A non-deliverable
-        // emit is rejected (the type checker also catches it).
-        let (process, part) = match &v {
-            Value::Part { process, part, .. } => (
+        // emit is rejected (the type checker also catches it). We also capture the
+        // emitted geometry's `ShapeId` (`None` for a pure purchased part, which has
+        // no made solid) so `build -o` exports EXACTLY this deliverable, not the
+        // design's last unconsumed shape.
+        let (process, part, shape) = match &v {
+            Value::Part { process, part, shape } => (
                 process.clone().or_else(|| self.default_process.clone()),
                 *part,
+                Some(*shape),
             ),
-            Value::Shape(_) => (self.default_process.clone(), None),
-            Value::StandardPart(_) => (Some("purchased".to_string()), None),
+            Value::Shape(id) => (self.default_process.clone(), None, Some(*id)),
+            Value::StandardPart(_) => (Some("purchased".to_string()), None, None),
             other => {
                 self.fatal(
                     format!(
@@ -505,6 +517,7 @@ impl<'a> Evaluator<'a> {
                 name,
                 process,
                 part,
+                shape,
                 span,
             });
         }
@@ -2445,6 +2458,63 @@ mod tests {
         assert_eq!(r.emits.len(), 1);
         assert_eq!(r.emits[0].name, "gear_pair");
         assert_eq!(r.emits[0].process.as_deref(), Some("fdm"));
+    }
+
+    #[test]
+    fn emit_records_the_emitted_shape_id() {
+        // BUG D2: each `emit` must record the ShapeId of the geometry it declared,
+        // so the CLI exports EXACTLY that — never the design's last unconsumed shape.
+        let r = eval(REFERENCE);
+        let id = r.emits[0]
+            .shape
+            .expect("a made-solid emit records its shape id");
+        // The recorded id is a real, in-range shape in the design.
+        assert!(
+            id.0 < r.design.shapes.len(),
+            "the emitted shape id must index a built shape"
+        );
+    }
+
+    #[test]
+    fn a_trailing_shape_after_emit_does_not_change_the_emitted_shape() {
+        // BUG D2: a shape built AFTER the emit (a stray builder call whose result is
+        // discarded) must NOT become the recorded deliverable. The emitted shape id
+        // is fixed at emit time, so it still points at the FIRST part's geometry —
+        // not the trailing cylinder — and is strictly before it in the shape arena.
+        let src = r#"
+            fn part_a() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 6.0mm, axis);
+            }
+            fn stray() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(40.0mm, 20.0mm, axis);
+            }
+            fn main() {
+                process fdm;
+                emit part_a();
+                // A trailing shape built AFTER the emit: its result is discarded but
+                // it still appends to the design's shape arena, so the OLD "last
+                // unconsumed shape" export would have shipped THIS, not part_a.
+                let _ = stray();
+            }
+        "#;
+        let parsed = crate::parser::parse_source(src);
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        let r = evaluate_entry_with_overrides(&parsed.program, &BTreeMap::new());
+        assert!(!r.has_errors(), "fixture must compile: {:?}", r.diagnostics);
+        assert_eq!(r.emits.len(), 1, "exactly one emit");
+        let emitted = r.emits[0].shape.expect("the emit records its shape");
+        // The trailing `stray()` cylinder appended LATER, so it has a higher id than
+        // the emitted part. The recorded deliverable is the EMIT's shape, unchanged.
+        let last_shape = r.design.shapes.last().expect("shapes exist").id;
+        assert!(
+            emitted.0 < last_shape.0,
+            "the emitted shape ({}) must NOT be the design's last shape ({}) — a \
+             trailing builder must not hijack the deliverable",
+            emitted.0,
+            last_shape.0
+        );
     }
 
     #[test]

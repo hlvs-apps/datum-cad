@@ -61,13 +61,20 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | Command                          | What it does                                                                          |
 | -------------------------------- | ------------------------------------------------------------------------------------- |
 | `datum check <PATH>`             | Parse, type-check, and discharge obligations. Exit `0` accepted, `1` rejected.        |
-| `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl`/`.step`); with no `-o` it behaves like `check`. |
-| `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs. |
-| `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Nonzero on a loose/colliding/obstructed part. |
+| `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl`/`.step`); with no `-o` it behaves like `check`. Exit `3` if an obligation could not be MEASURED (indeterminate). With a single `emit`, `-o` exports the EMITTED shape; with multiple `emit`s, `-o` is a usage error (exit `2`) — disambiguate. |
+| `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs; exit `3` if any obligation could not be MEASURED (indeterminate). |
+| `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Exit `1` on a loose/colliding/obstructed part or no insertion order; exit `3` if a collision / accessibility / insertion result could not be MEASURED (indeterminate). |
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
 
-Exit codes: `0` accepted, `1` rejected (hard errors / failed obligation / loose-or-colliding assembly), `2` usage / I/O error.
+Exit codes:
+
+| Code | Meaning |
+| ---- | ------- |
+| `0`  | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
+| `1`  | Rejected with hard errors, a hard-FAILing obligation (a measured violation), or a loose/colliding/obstructed assembly. |
+| `2`  | Usage / I/O error (file not found, bad output extension, ambiguous `-o` over multiple emits). |
+| `3`  | INDETERMINATE — a check could not be MEASURED (geometry build failed, or this `datum` was built without OCCT), so the design was never verified. Distinct from `1` so CI never green-lights an unmeasured design and can tell a violation (`1`) apart from an unmeasured result (`3`). Applies to `verify`, `build` (obligations) and `assembly` (collision / accessibility / insertion). |
 
 ---
 

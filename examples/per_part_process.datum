@@ -12,7 +12,10 @@
 //
 //   datum check examples/per_part_process.datum
 //     # OK: compiled 2 deliverables: machined_housing [cnc_mill], printed_cover [fdm]
-//   datum build examples/per_part_process.datum -o /tmp/housing.stl   # exports the first deliverable
+//   datum build examples/per_part_process.datum -o /tmp/out.stl
+//     # usage error (exit 2): two emits => `-o` is ambiguous; it names both
+//     # deliverables (machined_housing, printed_cover) and writes nothing. To export
+//     # one, reduce `main` to a single `emit` (or build a single-deliverable module).
 //
 // Built-in process idents: fdm, sla, cnc_mill, turning, casting.
 

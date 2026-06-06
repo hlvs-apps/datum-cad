@@ -171,6 +171,28 @@ fn shipped_pass_and_interference_examples_compile_and_carry_predicates() {
 }
 
 #[test]
+fn indeterminate_example_compiles_with_an_unmeasurable_obligation() {
+    // BUG D1 fixture guard: the shipped `indeterminate_obligation.datum` must
+    // COMPILE (so geometry builds + exports) yet carry an obligation with NO
+    // structured predicate — the metric-vs-metric form the discharge engine cannot
+    // measure, so it reports INDETERMINATE and the CLI exits 3. (The CLI test asserts
+    // the exit code; this asserts the IR shape the fixture relies on.)
+    let r = compile_example("indeterminate_obligation.datum");
+    assert!(
+        r.accepted(),
+        "the indeterminate example must compile: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("IR");
+    assert_eq!(design.obligations.len(), 1, "one obligation");
+    assert!(
+        design.obligations[0].predicate.is_none(),
+        "the metric-vs-metric obligation must have NO structured predicate, so it \
+         discharges INDETERMINATE (never a silent pass)"
+    );
+}
+
+#[test]
 fn deferred_obligation_is_reported_as_a_note_not_an_error() {
     let r = compile_example("gear_pair");
     let notes: Vec<_> = r

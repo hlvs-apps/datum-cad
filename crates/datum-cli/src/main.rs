@@ -18,9 +18,17 @@
 //!   FAIL.
 //! - `datum lex <FILE>` — print the token stream (front-end debugging).
 //!
-//! Exit codes: `0` if the program is accepted (and, where obligations are
-//! discharged, none hard-fails), `1` if it is rejected with hard errors OR an
-//! obligation hard-fails, `2` for usage / I/O problems (e.g. file not found).
+//! Exit codes:
+//! - `0` — accepted (and, where obligations are discharged, every one was
+//!   MEASURED and none hard-fails);
+//! - `1` — rejected with hard errors OR an obligation hard-fails (a real
+//!   violation against the built geometry);
+//! - `2` — usage / I/O problems (e.g. file not found, a bad output extension);
+//! - `3` — INDETERMINATE: an obligation could NOT be measured (geometry build
+//!   failed, or the no-OCCT path cannot measure), so the design was never
+//!   verified. Distinct from `1` so CI never green-lights an unmeasured design
+//!   and can also tell "violated" (`1`) apart from "unmeasured" (`3`).
+//!
 //! Malformed *input* never panics — it is always reported as diagnostics.
 
 use clap::{Parser, Subcommand};
@@ -28,6 +36,13 @@ use datum_core::diag::render_all;
 use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+/// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
+/// geometry build failed, or the kernel-free path cannot measure), so the design
+/// was never verified. Distinct from `1` (a measured hard FAIL / rejected) so CI
+/// can tell an unmeasured design apart from a violated one and never green-light
+/// either. Used by `datum verify` / `datum build`.
+const EXIT_INDETERMINATE: u8 = 3;
 
 /// datum cad — a compiler-style CAD DSL (Milestone 0: zero-OCCT front end).
 #[derive(Parser, Debug)]
@@ -380,6 +395,17 @@ fn run_build(
         return ExitCode::from(2);
     };
 
+    // Choose WHICH deliverable `-o` exports. `emit` controls export (BUG D2): with
+    // exactly one emit, export THAT emit's shape — not the design's last unconsumed
+    // shape, so a trailing extra shape after the emit cannot change the artifact.
+    // With MULTIPLE emits and a single `-o`, do NOT silently pick one: that would
+    // ship the wrong part. It is a usage error (exit 2) telling the user to
+    // disambiguate (one `-o` cannot name which of N deliverables to write).
+    let emitted = match select_export_target(&result, output) {
+        Ok(e) => e,
+        Err(code) => return code,
+    };
+
     // Surface every deliverable + its effective process (the M6 per-part process)
     // alongside the export.
     println!(
@@ -394,7 +420,7 @@ fn run_build(
     // defect).
     emit_layout_warnings(design, &filename, &source);
 
-    match export(design, output, deflection) {
+    match export(design, emitted, output, deflection) {
         Ok(message) => {
             println!("{message}");
             // Discharge obligations against the built geometry (Milestone 2). The
@@ -417,6 +443,51 @@ fn run_build(
             }
             eprintln!("error: geometry build failed");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Decide WHICH emitted deliverable a single `-o` should export (BUG D2: `emit`
+/// controls export). Returns the chosen deliverable's geometry id:
+/// - exactly one `emit`  => export THAT emit's shape (`None` => a pure purchased
+///   part, whose envelope is exported);
+/// - multiple `emit`s + one `-o` => a usage error (exit 2): one output path cannot
+///   name which of N deliverables to write, and silently picking one would ship the
+///   WRONG artifact. The user must disambiguate (split the emits, or build per
+///   deliverable);
+/// - zero `emit`s => unreachable for an entry program (the entry check rejects a
+///   `main` that emits nothing), but handled defensively as a usage error.
+///
+/// `Ok(Some(id))` is the made-solid shape to lower; `Ok(None)` is a pure purchased
+/// part (the export falls back to its envelope). `Err(code)` is the exit code.
+fn select_export_target(
+    result: &CompileResult,
+    output: &Path,
+) -> Result<Option<datum_core::ir::ShapeId>, ExitCode> {
+    match result.emits.as_slice() {
+        [one] => Ok(one.shape),
+        [] => {
+            eprintln!(
+                "error: nothing to export: the program declared no `emit <deliverable>;`"
+            );
+            Err(ExitCode::from(2))
+        }
+        many => {
+            let names = many
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!(
+                "error: `-o {}` is ambiguous: the program has {} `emit`s ({}), and one output \
+                 path cannot name which deliverable to write. Build one deliverable per file \
+                 (e.g. emit a single deliverable, or run `datum build` once per part) so `-o` \
+                 names exactly one artifact.",
+                output.display(),
+                many.len(),
+                names
+            );
+            Err(ExitCode::from(2))
         }
     }
 }
@@ -468,9 +539,11 @@ fn run_verify(file: &Path) -> ExitCode {
 /// parts). Exits:
 ///   - `1` if the program is rejected, OR any part is LOOSE, OR any pair COLLIDES,
 ///     OR any fastener is OBSTRUCTED, OR no insertion order exists;
-///   - `0` otherwise (an indeterminate collision / accessibility / order result is a
-///     soft fail — reported loudly, but does not on its own flip the exit code,
-///     mirroring `verify`).
+///   - `3` if none of the above hard-fails but a collision / accessibility / order
+///     result could NOT be confidently measured (indeterminate) — an unmeasured
+///     result is not a pass, so it surfaces non-zero, mirroring `verify`/`build`
+///     obligation discharge (which also exits `3` on indeterminate);
+///   - `0` otherwise (genuinely all-clear: every result measured, none failing).
 fn run_assembly(file: &Path) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
 
@@ -624,8 +697,13 @@ fn run_assembly(file: &Path) -> ExitCode {
     }
 
     // Exit nonzero on a loose part, a confident collision, an OBSTRUCTED fastener,
-    // or no insertion order found. An indeterminate result of any check is a soft
-    // fail (reported loudly, but does not on its own flip the exit code).
+    // or no insertion order found. An indeterminate (unmeasured) collision /
+    // accessibility / order result is NOT a pass: it surfaces as exit 3, exactly as
+    // an indeterminate obligation does in `verify`/`build`. Only a fully-measured,
+    // all-clear assembly reaches the affirmative `OK:` line and exit 0 — we never
+    // print "no collisions / collision-free insertion order" while a result is
+    // unmeasured (that would be self-contradictory and could green-light CI on an
+    // un-checked collision/order).
     if loose.has_loose() {
         eprintln!("error: the assembly has loose (under-constrained) part(s)");
         ExitCode::FAILURE
@@ -639,10 +717,10 @@ fn run_assembly(file: &Path) -> ExitCode {
         eprintln!("error: the assembly has no collision-free insertion order");
         ExitCode::FAILURE
     } else {
-        let soft = collision.indeterminate() > 0
+        let indeterminate = collision.indeterminate() > 0
             || access.indeterminate() > 0
             || order.is_indeterminate();
-        if soft {
+        if indeterminate {
             if collision.indeterminate() > 0 {
                 eprintln!(
                     "warning: {} collision pair(s) could not be confidently measured (indeterminate)",
@@ -661,12 +739,20 @@ fn run_assembly(file: &Path) -> ExitCode {
                     "warning: the insertion order could not be confidently decided (indeterminate)"
                 );
             }
+            // No hard fail, but the assembly was not fully measured — an unmeasured
+            // result must not read as "OK". Surface non-zero (exit 3) instead.
+            eprintln!(
+                "error: the assembly could not be fully measured (indeterminate); \
+                 treat as NOT verified — exit {EXIT_INDETERMINATE}"
+            );
+            ExitCode::from(EXIT_INDETERMINATE)
+        } else {
+            println!(
+                "OK: assembly is fully constrained, with no collisions, all fasteners reachable, \
+                 and a collision-free insertion order"
+            );
+            ExitCode::SUCCESS
         }
-        println!(
-            "OK: assembly is fully constrained, with no collisions, all fasteners reachable, \
-             and a collision-free insertion order"
-        );
-        ExitCode::SUCCESS
     }
 }
 
@@ -1026,19 +1112,42 @@ fn insertion_order(
     datum_core::insertion::solve_order(design, graph, solved, &mut backend)
 }
 
-/// Lower `design` and write it to `output`, choosing the format by extension.
-/// Returns a human-readable success line, or diagnostics on failure.
+/// Lower the EMITTED deliverable (`emitted`, BUG D2) and write it to `output`,
+/// choosing the format by extension. `emitted` is the `emit`-declared shape id;
+/// `None` is a pure purchased part, whose envelope is exported via the design's
+/// last standard part. Either way this exports the DECLARED deliverable, never the
+/// design's last unconsumed shape. Returns a human-readable success line, or
+/// diagnostics on failure.
 #[cfg(feature = "occt")]
 fn export(
     design: &datum_core::ir::Design,
+    emitted: Option<datum_core::ir::ShapeId>,
     output: &Path,
     deflection: f64,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
-    use datum_core::geom::{lower, GeometryBackend, GeometryError};
+    use datum_core::geom::{
+        lower_shape_to, lower_standard_part, GeometryBackend, GeometryError,
+    };
     use datum_occt::OcctBackend;
 
     let mut backend = OcctBackend::new();
-    let handle = lower(design, &mut backend)?;
+    // Export EXACTLY the emitted deliverable. A made-solid emit lowers its recorded
+    // shape; a pure purchased part (no made solid: `emitted` is `None`) exports its
+    // envelope. We never fall back to the design's last unconsumed shape.
+    let handle = match emitted {
+        Some(root) => lower_shape_to(design, &mut backend, root).map(|(h, _placements)| h)?,
+        None => {
+            let Some(part) = design.standard_parts.last() else {
+                return Err(vec![datum_core::Diagnostic::error(
+                    "nothing to export: the emitted deliverable has no buildable geometry",
+                    datum_core::Span::new(0, 0),
+                )
+                .with_code("E0403")]);
+            };
+            lower_standard_part(part, &mut backend)
+                .map_err(|e| vec![e.into_diagnostic(part.span)])?
+        }
+    };
 
     let to_diag =
         |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
@@ -1079,6 +1188,7 @@ fn export(
 #[cfg(not(feature = "occt"))]
 fn export(
     _design: &datum_core::ir::Design,
+    _emitted: Option<datum_core::ir::ShapeId>,
     _output: &Path,
     _deflection: f64,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
@@ -1106,9 +1216,15 @@ fn emit_layout_warnings(design: &datum_core::ir::Design, filename: &str, source:
 
 /// Discharge the design's deferred obligations against built OCCT geometry and
 /// report each PASS / FAIL / INDETERMINATE with a measured-vs-required caret.
-/// Returns [`ExitCode::FAILURE`] iff any obligation HARD-fails; an indeterminate
-/// result is a soft fail (reported distinctly, but does not on its own flip the
-/// exit code). STL/STEP export already happened; this only reports + sets status.
+/// Exit code:
+/// - [`ExitCode::FAILURE`] (`1`) iff any obligation HARD-fails (a measured
+///   violation);
+/// - [`EXIT_INDETERMINATE`] (`3`) iff none hard-fails but one or more could NOT
+///   be MEASURED — the design was not verified, so CI must not green-light it
+///   (distinct from `1` so a violation and an unmeasured obligation read apart);
+/// - [`ExitCode::SUCCESS`] (`0`) iff every obligation was measured and passed.
+///
+/// STL/STEP export already happened; this only reports + sets the status.
 #[cfg(feature = "occt")]
 fn discharge_obligations(
     design: &datum_core::ir::Design,
@@ -1153,13 +1269,15 @@ fn discharge_obligations(
         eprintln!("error: one or more obligations FAILED against the built geometry");
         ExitCode::FAILURE
     } else if report.indeterminate() > 0 {
-        // Indeterminate is a soft fail: exit 0 (export succeeded, nothing
-        // confidently violated) but make the unresolved coverage loud.
+        // Indeterminate is NOT a pass: the design was never measured, so exit 3
+        // (distinct from 1 = a measured violation, 0 = measured + passed). CI
+        // must not green-light a design whose obligations could not be measured.
         eprintln!(
-            "warning: {} obligation(s) could not be confidently discharged (indeterminate)",
+            "error: {} obligation(s) could NOT be measured (indeterminate); the design was not \
+             verified — exit 3",
             report.indeterminate()
         );
-        ExitCode::SUCCESS
+        ExitCode::from(EXIT_INDETERMINATE)
     } else {
         println!("OK: all obligations discharged against the built geometry");
         ExitCode::SUCCESS
@@ -1191,8 +1309,10 @@ fn obligation_diagnostics(
 }
 
 /// Without the `occt` feature there is no kernel to measure geometry, so the
-/// obligations cannot be discharged: report that clearly and treat the unresolved
-/// coverage as a soft (indeterminate) outcome rather than a silent pass.
+/// obligations cannot be discharged. This is the INDETERMINATE outcome: the design
+/// was never measured, so it must surface NON-ZERO (exit 3), never a silent pass —
+/// CI cannot green-light a design whose obligations could not be measured. A design
+/// with NO obligations has nothing to measure and still exits 0.
 #[cfg(not(feature = "occt"))]
 fn discharge_obligations(
     design: &datum_core::ir::Design,
@@ -1200,13 +1320,18 @@ fn discharge_obligations(
     _source: &str,
 ) -> ExitCode {
     let n = design.obligations.len();
+    if n == 0 {
+        println!("OK: no obligations to discharge");
+        return ExitCode::SUCCESS;
+    }
     let (plural, verb) = if n == 1 { ("", "is") } else { ("s", "are") };
     eprintln!(
-        "warning: this `datum` was built without OCCT (--no-default-features); \
-         cannot measure geometry, so {} obligation{} {} left INDETERMINATE (not discharged)",
+        "error: this `datum` was built without OCCT (--no-default-features); \
+         cannot measure geometry, so {} obligation{} {} left INDETERMINATE (not discharged) — \
+         the design was not verified, exit 3",
         n, plural, verb
     );
-    ExitCode::SUCCESS
+    ExitCode::from(EXIT_INDETERMINATE)
 }
 
 /// A human-readable byte size for `path`, or a fallback string.

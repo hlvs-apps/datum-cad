@@ -12,6 +12,10 @@ solver, and optimizer (M1–M5) are unchanged. v2 is a front-end + entrypoint + 
   scope — sibling files see each other's top-level items with no import (Go package model).
 - `import "relative/path"` pulls in another module (directory). Imported **`pub`** names are
   used qualified with `::` — `drivetrain::gearbox(...)`.
+- Imports are **project-relative and sandboxed**: the resolved path must stay inside the
+  project root (the entry module's parent directory). An **absolute** path, a `../..` that
+  climbs out of the tree, or a symlink pointing outside is rejected with `E0389` — no file
+  outside the project can be read as a module.
 - The **entry module** is the one containing `fn main`. The CLI accepts either a single
   `.datum` file or a directory (module).
 

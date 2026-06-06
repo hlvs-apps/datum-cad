@@ -130,6 +130,194 @@ fn build_failing_obligation_exits_nonzero_but_still_exports() {
     let _ = std::fs::remove_file(&out);
 }
 
+// ---- BUG D1: indeterminate obligation => exit 3 (distinct from 0/1) -------
+
+/// Run `datum <args...>` and return (exit_code, stdout, stderr). The exit code is
+/// the raw process code so we can assert exit `3` (indeterminate) distinctly from
+/// `0` (passed) and `1` (a measured hard-FAIL).
+fn run_code(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(args)
+        .output()
+        .expect("run datum");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn verify_indeterminate_obligation_exits_three() {
+    // BUG D1: an obligation the kernel cannot MEASURE discharges to INDETERMINATE.
+    // `verify` must exit with the DISTINCT code 3 (not 0, so CI never green-lights
+    // an unmeasured design; not 1, so it reads apart from a measured violation).
+    let (code, stdout, stderr) =
+        run_code(&["verify", &example("indeterminate_obligation.datum")]);
+    assert_eq!(
+        code,
+        Some(3),
+        "an indeterminate obligation must exit 3, got code {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        code
+    );
+    assert!(
+        stdout.contains("INDETERMINATE"),
+        "expected an INDETERMINATE line, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn build_indeterminate_obligation_exits_three_but_still_exports() {
+    // BUG D1: `build -o` on an indeterminate design still WRITES the STL (the
+    // geometry is valid) but exits 3 — the obligation was never measured.
+    let out = std::env::temp_dir().join("datum_cli_indeterminate.stl");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, _stderr) = run_code(&[
+        "build",
+        &example("indeterminate_obligation.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code,
+        Some(3),
+        "an indeterminate obligation must exit 3 from build, got {:?}\n{stdout}",
+        code
+    );
+    let bytes = std::fs::read(&out).expect("stl still written despite indeterminate obligation");
+    assert!(bytes.starts_with(b"solid"), "STL should still be exported");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn verify_fully_measured_pass_still_exits_zero() {
+    // BUG D1 regression guard: a FULLY-MEASURED passing design must STILL exit 0 —
+    // the new exit-3 path fires only on an UNMEASURED (indeterminate) obligation,
+    // never on a clean pass.
+    let (code, stdout, _stderr) = run_code(&["verify", &example("spaced_gears.datum")]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a fully-measured passing design must exit 0, got {:?}\n{stdout}",
+        code
+    );
+    assert!(
+        stdout.contains("PASS: clearance"),
+        "expected a measured PASS, got:\n{stdout}"
+    );
+}
+
+// ---- BUG D2: `emit` controls export; multiple emits + one `-o` is a usage error --
+
+#[test]
+fn build_exports_the_emitted_shape_not_a_trailing_shape() {
+    // BUG D2: with a single emit, `-o` exports the EMITTED deliverable — and a shape
+    // built AFTER the emit must NOT change what is exported. The emitted part is a
+    // small cylinder (d=10mm); the trailing `stray()` builds a much larger one whose
+    // result is discarded. The OLD "last unconsumed shape" export would have shipped
+    // the large stray cylinder; the fix ships the small emitted one. We assert the
+    // STL bounding box matches the SMALL part, proving the emitted shape was exported.
+    let src = r#"
+        fn part_a() -> Solid {
+            let axis: Axis = datum_z();
+            return cylinder(10.0mm, 6.0mm, axis);
+        }
+        fn stray() -> Solid {
+            let axis: Axis = datum_z();
+            return cylinder(80.0mm, 50.0mm, axis);
+        }
+        fn main() {
+            process fdm;
+            emit part_a();
+            let _ = stray();
+        }
+    "#;
+    let path = std::env::temp_dir().join("datum_cli_d2_trailing.datum");
+    std::fs::write(&path, src).expect("write fixture");
+    let out = std::env::temp_dir().join("datum_cli_d2_trailing.stl");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) =
+        run_code(&["build", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        code,
+        Some(0),
+        "a single-emit build must exit 0, got {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        code
+    );
+    let text = std::fs::read_to_string(&out).expect("stl written");
+    let _ = std::fs::remove_file(&out);
+    // Every ASCII-STL vertex coordinate must lie within the SMALL part's extent
+    // (d=10mm => radius 5mm, height 6mm) with a small tolerance — never near the
+    // stray cylinder's 40mm radius / 50mm height. A coordinate beyond ~6mm proves
+    // the WRONG (trailing) shape was exported.
+    let max_coord = stl_max_abs_coordinate(&text);
+    assert!(
+        max_coord < 8.0,
+        "the EMITTED small part (<=6mm extent) must be exported, not the trailing \
+         large cylinder (~40mm); max |coord| was {max_coord}"
+    );
+}
+
+#[test]
+fn build_multiple_emits_with_one_output_is_a_usage_error_exit_two() {
+    // BUG D2: TWO emits and a single `-o` must NOT silently pick one — it is a usage
+    // error (exit 2) telling the user to disambiguate. No file is written.
+    let src = r#"
+        fn housing() -> Solid {
+            let axis: Axis = datum_z();
+            return cylinder(40.0mm, 20.0mm, axis);
+        }
+        fn cover() -> Solid {
+            let axis: Axis = datum_z();
+            return cylinder(40.0mm, 4.0mm, axis);
+        }
+        fn main() {
+            process fdm;
+            emit housing();
+            emit cover();
+        }
+    "#;
+    let path = std::env::temp_dir().join("datum_cli_d2_multi.datum");
+    std::fs::write(&path, src).expect("write fixture");
+    let out = std::env::temp_dir().join("datum_cli_d2_multi.stl");
+    let _ = std::fs::remove_file(&out);
+    let (code, _stdout, stderr) =
+        run_code(&["build", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        code,
+        Some(2),
+        "multiple emits + one -o must be a usage error (exit 2), got {:?}\nstderr:\n{stderr}",
+        code
+    );
+    assert!(
+        stderr.contains("ambiguous") && stderr.contains("emit"),
+        "the usage error must explain the ambiguity, got:\n{stderr}"
+    );
+    assert!(
+        !out.exists(),
+        "no artifact must be written on the ambiguous-export usage error"
+    );
+}
+
+/// The maximum absolute coordinate over all `vertex` lines of an ASCII STL — a
+/// cheap bounding-extent probe used to tell WHICH solid was exported.
+fn stl_max_abs_coordinate(stl: &str) -> f64 {
+    let mut max = 0.0f64;
+    for line in stl.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("vertex ") {
+            for tok in rest.split_whitespace() {
+                if let Ok(v) = tok.parse::<f64>() {
+                    max = max.max(v.abs());
+                }
+            }
+        }
+    }
+    max
+}
+
 // ---- Milestone 3: norm-referenced standard (purchased) parts ----------
 
 #[test]
