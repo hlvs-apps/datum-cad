@@ -22,6 +22,46 @@ fn build_bushing_to_stl_exits_zero_and_writes_solid() {
 }
 
 #[test]
+fn build_box_plate_to_step_exits_zero_and_writes_valid_header() {
+    // The `box` builder, end to end through the CLI: the box_plate example must
+    // export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_box_plate.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("box_plate.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of box_plate should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_box_plate_to_stl_exits_zero_and_writes_solid() {
+    let out = std::env::temp_dir().join("datum_cli_box_plate.stl");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("box_plate.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of box_plate should exit 0");
+    let bytes = std::fs::read(&out).expect("stl written");
+    assert!(bytes.starts_with(b"solid"), "STL should start with `solid`");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
 fn build_bushing_to_step_exits_zero() {
     let out = std::env::temp_dir().join("datum_cli_bushing.step");
     let _ = std::fs::remove_file(&out);

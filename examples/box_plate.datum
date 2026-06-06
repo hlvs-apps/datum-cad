@@ -1,0 +1,22 @@
+// box_plate.datum — the simplest rectangular solid: a flat parametric plate.
+//
+// A single clean b-rep built straight from the `box(x, y, z)` primitive: an
+// axis-aligned rectangular block with one corner at the origin. This exercises
+// the `box` builder end to end — `datum build box_plate.datum -o out.step`
+// exports a real, watertight STL/STEP. Change any extent and the geometry
+// re-derives.
+//
+// Like `bushing`, `fn main` sets the build process and emits the deliverable;
+// the part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit plate(width: 60.0mm, depth: 40.0mm, thickness: 5.0mm);
+}
+
+fn plate(width: Length = 60.0mm, depth: Length = 40.0mm, thickness: Length = 5.0mm) -> Solid {
+    require(thickness < width);   // a plate, not a pillar
+    require(thickness < depth);
+
+    return box(width, depth, thickness);
+}

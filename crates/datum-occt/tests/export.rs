@@ -93,6 +93,43 @@ fn bushing_example_exports_valid_stl_and_step() {
 }
 
 #[test]
+fn box_plate_example_exports_valid_stl_and_step() {
+    build_and_validate(
+        include_str!("../../../examples/box_plate.datum"),
+        "box_plate",
+    );
+}
+
+#[test]
+fn box_volume_equals_extent_product() {
+    // The `box(x, y, z)` builder lowers to OCCT `box3`, whose volume must be the
+    // exact extent product (within meshing/float tolerance). 60 x 40 x 5 mm =
+    // 12_000 mm^3. This is the M1 "real geometry, not a stub" check for box.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            return box(60.0mm, 40.0mm, 5.0mm);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of box volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("box program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("box should lower");
+    let vol = backend.volume(handle).expect("OCCT measures box volume");
+    let expected = 60.0 * 40.0 * 5.0; // 12_000 mm^3
+    assert!(
+        (vol - expected).abs() < 1e-3,
+        "box volume {vol} should equal extent product {expected}"
+    );
+}
+
+#[test]
 fn gear_pair_example_exports_valid_stl_and_step() {
     // `gear_pair/` is a MULTI-FILE module (main.datum + gears.datum) in v2, so we
     // load it by PATH — `include_str!` cannot embed a directory.

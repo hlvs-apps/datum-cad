@@ -53,6 +53,13 @@ pub enum ShapeKind {
         diameter: Quantity,
         height: Quantity,
     },
+    /// `box(x, y, z)` — an axis-aligned rectangular solid with one corner at the
+    /// origin, extents along `+X`/`+Y`/`+Z`. Lowers to [`crate::geom::GeometryBackend::box3`].
+    Box {
+        dx: Quantity,
+        dy: Quantity,
+        dz: Quantity,
+    },
     /// `bore_hole(blank, bore_diameter, axis)`.
     BoreHole { bore: Quantity },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or

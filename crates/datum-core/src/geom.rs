@@ -905,6 +905,24 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .cylinder(diameter.value, height.value)
                     .map_err(|e| e.into_diagnostic(span))?
             }
+            ShapeKind::Box { dx, dy, dz } => {
+                finite_param(dx.value, "box x extent", span)?;
+                finite_param(dy.value, "box y extent", span)?;
+                finite_param(dz.value, "box z extent", span)?;
+                // Positivity: a zero/negative extent would build a degenerate (or
+                // inverted) solid with no volume. Reject it before the kernel, like
+                // the gear positivity guards (E0404) do for module/width.
+                if dx.value <= 0.0 || dy.value <= 0.0 || dz.value <= 0.0 {
+                    return Err(Diagnostic::error(
+                        "a box's x, y and z extents must all be positive",
+                        span,
+                    )
+                    .with_code("E0422"));
+                }
+                self.backend
+                    .box3(dx.value, dy.value, dz.value)
+                    .map_err(|e| e.into_diagnostic(span))?
+            }
             ShapeKind::Gear {
                 module,
                 teeth,

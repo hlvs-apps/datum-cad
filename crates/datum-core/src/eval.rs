@@ -1524,6 +1524,13 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::cylinder(&mut self.design, dia, h, axis, span);
                 Ok(Some(Value::Shape(id)))
             }
+            "box" => {
+                let x = self.arg_number(name, argv, 0, span)?;
+                let y = self.arg_number(name, argv, 1, span)?;
+                let z = self.arg_number(name, argv, 2, span)?;
+                let id = geom_stub::box3(&mut self.design, x, y, z, span);
+                Ok(Some(Value::Shape(id)))
+            }
             "bore_hole" => {
                 let blank = self.arg_shape(name, argv, 0, span)?;
                 let bore = self.arg_number(name, argv, 1, span)?;
@@ -2663,6 +2670,7 @@ fn is_builtin(name: &str) -> bool {
         name,
         "datum_z"
             | "cylinder"
+            | "box"
             | "bore_hole"
             | "spur_gear"
             | "helical_gear"

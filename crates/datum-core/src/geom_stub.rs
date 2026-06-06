@@ -59,6 +59,19 @@ pub fn bore_hole(
     )
 }
 
+/// Build an axis-aligned rectangular box of the given extents, one corner at the
+/// origin. Returns the new shape's id. Like `cylinder`, it has no construction
+/// inputs (it is a primitive) and records its dimensions for lowering.
+pub fn box3(
+    design: &mut Design,
+    dx: Quantity,
+    dy: Quantity,
+    dz: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::Box { dx, dy, dz }, span, Vec::new())
+}
+
 /// Symbolically union two or more shapes. Returns the new shape's id, linked to
 /// all its inputs.
 pub fn union(design: &mut Design, inputs: &[ShapeId], span: Span) -> ShapeId {
@@ -147,7 +160,9 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                 // The outer size is the largest of the unioned inputs.
                 worklist.extend(s.inputs.iter().copied());
             }
-            ShapeKind::Axis | ShapeKind::Opaque => {}
+            // A box has no circular pitch diameter — it contributes nothing to a
+            // gear-meshing center-distance read (like an axis / opaque node).
+            ShapeKind::Box { .. } | ShapeKind::Axis | ShapeKind::Opaque => {}
         }
     }
     best

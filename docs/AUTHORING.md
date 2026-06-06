@@ -146,6 +146,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 |---|---|---|
 | `datum_z() ` | `Axis` | `let axis: Axis = datum_z();` — the reference axis for every builder |
 | `cylinder(diameter: Length, height: Length, axis: Axis)` | `Solid` | `cylinder(20.0mm, 12.0mm, datum_z())` — note **diameter**, not radius |
+| `box(x: Length, y: Length, z: Length)` | `Solid` | `box(60.0mm, 40.0mm, 5.0mm)` — axis-aligned block, one corner at the origin (all extents **positive**, else `E0422`) |
 | `bore_hole(blank: Solid, bore_diameter: Length, axis: Axis)` | `Solid` | `bore_hole(blank, 8.0mm, axis)` — drill a coaxial through-hole |
 | `spur_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length)` | `Solid` | `spur_gear(2.0mm, 17, 20deg, 6.0mm)` — real involute teeth |
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle)` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)` |

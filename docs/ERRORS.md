@@ -597,6 +597,7 @@ disambiguation.
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | — | `a gear's helix angle must be at most 45°` |
+| E0422 | — | `a box's x, y and z extents must all be positive` |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -618,6 +619,8 @@ disambiguation.
   `require`), positive module/width, and a pressure angle like `20deg`.
 - **`E0421` (geom): helix angle too steep.** A helical gear's helix angle exceeds 45°. **Fix:** keep
   the helix angle ≤ 45°.
+- **`E0422` (geom): degenerate box.** A `box(x, y, z)` with a zero or negative extent (a zero-volume or
+  inverted solid). **Fix:** give all three extents a positive length.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build

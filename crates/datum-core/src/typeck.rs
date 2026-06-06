@@ -1711,6 +1711,13 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::length(), Type::Axis],
             Type::Solid,
         ),
+        // `box(x, y, z)` — three Length extents -> an axis-aligned rectangular Solid.
+        // Positivity (a non-positive extent is degenerate) is enforced at geometry
+        // lowering with E0422, mirroring the gear positivity guards (E0404).
+        "box" => b(
+            vec![Type::length(), Type::length(), Type::length()],
+            Type::Solid,
+        ),
         "bore_hole" => b(vec![Type::Solid, Type::length(), Type::Axis], Type::Solid),
         // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
         // width); helical: + a helix angle. Both yield a Solid.
@@ -2068,6 +2075,51 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "emitting a tuple must be rejected"
+        );
+    }
+
+    #[test]
+    fn box_takes_three_lengths_and_returns_solid() {
+        // `box(x, y, z)` over three Length extents type-checks and may be returned
+        // from a `-> Solid` builder.
+        let ok = r#"
+            fn plate() -> Solid { return box(60.0mm, 40.0mm, 5.0mm); }
+            fn main() { process fdm; emit plate(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "box(Length, Length, Length) -> Solid must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn box_with_a_non_length_extent_is_rejected() {
+        // An Angle where a Length extent is required is a dimension/type mismatch:
+        // the builtin signature is three Lengths.
+        let bad = r#"
+            fn plate() -> Solid { return box(60.0mm, 20deg, 5.0mm); }
+            fn main() { process fdm; emit plate(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "box with an Angle extent must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn box_with_wrong_arity_is_rejected() {
+        // `box` is fixed-arity (three extents); two args is an arity error.
+        let bad = r#"
+            fn plate() -> Solid { return box(60.0mm, 40.0mm); }
+            fn main() { process fdm; emit plate(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "box with two args must be rejected by typeck"
         );
     }
 

@@ -842,6 +842,65 @@ fn helical_gear_with_steep_helix_angle_is_rejected_e0421() {
     );
 }
 
+#[test]
+fn box_with_zero_extent_is_rejected_e0422() {
+    // E0422 fires in `lower()`, not `compile()`: a zero-extent box type-checks and
+    // records a Box IR node fine, but the lowering pass rejects the degenerate
+    // (zero-volume) solid before calling the backend — mirroring the gear
+    // positivity guards (E0404).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return box(10.0mm, 0.0mm, 5.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-extent box");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0422") || d.message.contains("positive")),
+        "expected E0422 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn box_with_negative_extent_is_rejected_e0422() {
+    // The same positivity guard rejects a negative extent (an inverted solid).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return box(10.0mm, 8.0mm, -3.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a negative-extent box");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0422") || d.message.contains("positive")),
+        "expected E0422 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 10. Empty assembly() is rejected (E0313)
 // ---------------------------------------------------------------------------
