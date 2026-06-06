@@ -498,3 +498,51 @@ plus 4 CLI tests. `cargo test -p datum-core --no-default-features`: 374 pass.
 **2 examples (no-OCCT):** `examples/not_millable.datum` (an L-bracket with a 0.5 mm concave inner
 fillet < the 1 mm cnc_mill tool → NOT MANUFACTURABLE E0503 with a fix, exit nonzero — a teaching
 example); `examples/turned_profile.datum` reports MANUFACTURABLE for turning (exit 0).
+
+---
+
+## M12 — insertion bevels / packaging generation ✅
+
+**Status:** DONE, green (no-OCCT + OCCT). Not committed (parent verifies + commits). A direct
+user request, re-ordered AHEAD of M11.
+
+GENERATE PACKAGING for a part: an enclosing block with a cavity cut out (sized to receive the
+part with a loose clearance fit) plus an insertion **lead-in bevel** at the opening so the part
+guides itself in. Two builtins: `pocket(part, clearance [, bevel_depth, bevel_angle])` and the
+high-level `packaging(part [, clearance [, depth [, angle]]])` with defaults (0.3mm / 3mm / 30deg)
+so `packaging(part)` works. Both lower to a new `ShapeKind::Pocket { clearance, bevel }`.
+
+**Key decisions (refinements over the spec's literal text — DRY-er + stub-testable):**
+- **Symbolic AABB, not a new OCCT `Bnd_Box` FFI.** A new kernel-agnostic `geom::shape_aabb`
+  reads the part's bounding box from the parametric IR (cylinder: x,y∈[-d/2,d/2], z∈[0,h];
+  extrude: profile bounds × height; revolve: ±max_u × v-range; gear: ±tip × width; bore: the
+  blank's box; union: the connector-solved union of member boxes). This makes `pocket` lower on
+  BOTH the dependency-free stub AND OCCT with **no new C++**.
+- **Cavity + bevel from EXISTING backend ops only** (`box3`/`translate`/`cut`, plus `loft`/`cut`
+  for the bevel) — **no new shim method**. The bevel is a truncated-pyramid (frustum) cut at the
+  opening: two rectangle sketches lofted (the M9b loft op, reused) then cut, so the mouth flares
+  `depth·tan(angle)` wider at the top. NOT `BRepFilletAPI_MakeChamfer` (which needs FFI edge
+  selection the Handle arena does not expose).
+- **LOCKED cavity approximation: AABB + clearance** (a true Minkowski offset of an arbitrary
+  b-rep is out of scope) — documented in the IR, the lowering, and LANGUAGE.md.
+
+**Cross-cutting completeness:** every exhaustive `ShapeKind` match across the crate grew an
+explicit `Pocket` arm (no `_` swallow): `geom` lowering + `blank_height`,
+`geom_stub::pitch_diameter`, `manufacture::classify` (→ Freeform, a complex printed cavity) +
+`od_and_length`, and the assembly / accessibility / insertion height readers.
+
+**Error codes:** E0510 (target not a part/solid), E0511 (bevel angle not in 0..90°), E0512
+(bevel depth >= cavity depth), E0513 (part bounding box unavailable — never a panic). Every
+dimension is finite-guarded (E0408) before it reaches the kernel.
+
+**Tests:** no-OCCT — pocket lowers to box+box+cut (and +loft+cut with a bevel); angle 0/90
+rejected E0511; over-deep bevel E0512; the symbolic AABB returns the right extents for a cylinder
+and an extrude; E0510 on a sketch target; arity-3 rejected; typeck signatures + the optional-arg
+arities. OCCT — `packaging` exports a valid positive-volume solid; the beveled pocket removes
+MORE material than the plain one (kernel proof the opening is wider than the floor); the cavity
+strictly contains the part + clearance. `cargo test -p datum-core --no-default-features`: 391
+pass; `datum-occt`: green (incl. 3 new packaging tests).
+
+**Example:** `examples/packaging_pocket.datum` (a cylindrical part → a beveled insertion pocket,
+`process fdm`). Builds a real STL: `datum build examples/packaging_pocket.datum -o /tmp/m12_pkg.stl`
+→ exit 0, 48 triangles, 12160 bytes.

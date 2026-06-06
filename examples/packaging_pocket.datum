@@ -1,0 +1,48 @@
+// packaging_pocket.datum — a 3D-printed insertion pocket for a part (M12).
+//
+// The Milestone 12 deliverable: GENERATE PACKAGING for a part. `pocket` /
+// `packaging` build an enclosing block with a cavity cut out, sized to receive the
+// part with a loose CLEARANCE fit, plus an insertion LEAD-IN BEVEL at the opening
+// (a truncated-pyramid lead-in that flares the mouth wider at the top) so the part
+// guides itself into the pocket.
+//
+// LOCKED cavity approximation: the cavity is the part's AXIS-ALIGNED BOUNDING BOX
+// grown by `clearance` on every side (a rectangular box pocket), NOT a true offset
+// of the part's b-rep. The block grows that cavity by a wall thickness.
+//
+//   pocket(part, clearance)                          — a plain box cavity
+//   pocket(part, clearance, bevel_depth, bevel_angle) — with an insertion lead-in
+//   packaging(part [, clearance [, depth [, angle]]]) — defaults: 0.3mm / 3mm / 30deg
+//
+// The packaging is 3D-PRINTED (a complex printed cavity): give it `process fdm`.
+//
+// Build a real STL:
+//   datum build examples/packaging_pocket.datum -o /tmp/m12_pkg.stl
+//
+// Error codes: E0510 (target not a part/solid), E0511 (bevel angle not in 0..90),
+// E0512 (bevel depth >= cavity depth), E0513 (part bounding box unavailable).
+
+fn main() {
+    process fdm;
+    emit tray(part_d: 24.0mm, part_h: 18.0mm);
+}
+
+// The packaging tray for a small cylindrical part. `pocket(part, clearance,
+// bevel_depth, bevel_angle)` returns the printed cavity. The four positional args
+// are: the part, the clearance (Length), the bevel depth (Length), and the bevel
+// angle (Angle) — supply the bevel depth and angle together, or omit both.
+fn tray(part_d: Length = 24.0mm, part_h: Length = 18.0mm) -> Solid {
+    require(part_d > 0.0mm);
+    require(part_h > 0.0mm);
+
+    let axis: Axis = datum_z();
+    let part = cylinder(part_d, part_h, axis);
+
+    // A 0.3mm clearance, a 3mm-deep insertion lead-in at 30deg from the wall.
+    return pocket(part, 0.3mm, 3.0mm, 30.0deg);
+
+    // The high-level form with sensible defaults also works — `packaging(part)`
+    // is `pocket(part, 0.3mm, 3.0mm, 30.0deg)`:
+    //
+    //   return packaging(part);
+}

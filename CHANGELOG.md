@@ -8,6 +8,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+**Packaging / insertion bevels (M12)**
+- New `pocket` and `packaging` builtins that GENERATE PACKAGING for a part: an enclosing block
+  with a cavity cut out, sized to receive the part with a loose clearance fit, plus an insertion
+  **lead-in bevel** at the opening that guides the part in.
+  - `pocket(part, clearance)` — a plain box cavity (arity 2).
+  - `pocket(part, clearance, bevel_depth, bevel_angle)` — with an insertion lead-in (arity 4;
+    the bevel depth + angle are optional trailing positionals, supplied together or not at all).
+  - `packaging(part [, clearance [, bevel_depth [, bevel_angle]]])` — the high-level form with
+    defaults (`clearance = 0.3mm`, `bevel_depth = 3mm`, `bevel_angle = 30deg`) so
+    `packaging(part)` works.
+- **LOCKED cavity approximation: the part's AXIS-ALIGNED BOUNDING BOX grown by `clearance` on
+  every side** (a rectangular box pocket), NOT a true Minkowski offset of the part's b-rep (an
+  exact offset is fragile around concave corners / gears / splines and is out of scope). The
+  part's AABB is computed **symbolically** from the IR (a new kernel-agnostic `geom::shape_aabb`
+  helper) — NO new OCCT `Bnd_Box` FFI — so packaging lowers on both the dependency-free stub and
+  the OCCT backend. The block grows the cavity by a wall (`wall = max(2mm, clearance·2)`).
+- **The lead-in bevel is a truncated-pyramid (frustum) CUT at the opening, not a kernel
+  chamfer**: built from two rectangle sketches + `loft` + `cut` (reusing the M9b loft op) — NO
+  new shim method, NO FFI sub-shape/edge selection. The frustum's top is grown by
+  `bevel_depth · tan(bevel_angle)` on each side, so the cavity mouth flares wider toward the top.
+- New IR: `ShapeKind::Pocket { clearance, bevel: Option<Bevel> }` (inputs `= [part]`) and a new
+  `ir::Bevel { depth, angle }`. Every exhaustive `ShapeKind` match across the crate grew a
+  `Pocket` arm (no `_` wildcard): `geom` lowering + `blank_height`, `geom_stub::pitch_diameter`,
+  `manufacture::classify` (→ Freeform — a complex printed cavity) + `od_and_length`, and the
+  assembly / accessibility / insertion height readers.
+- The packaging is **3D-PRINTED** (a complex printed cavity); it classifies Freeform → additive.
+- New error codes: **E0510** (pocket target is not a part/solid), **E0511** (`bevel_angle` not in
+  `(0°, 90°)`), **E0512** (`bevel_depth >= cavity depth`), **E0513** (the part's bounding box is
+  unavailable, so the cavity cannot be sized — never a panic). Every dimension is finite-guarded
+  (E0408) before it reaches the kernel.
+- Example `examples/packaging_pocket.datum` (a cylindrical part → a beveled insertion pocket,
+  3D-printed to a real STL via OCCT). OCCT tests assert a valid positive-volume solid, that the
+  bevel removes material at the opening (the mouth is wider than the floor), and that the cavity
+  strictly contains the part + clearance.
+
 **Static manufacturability by process (M10)**
 - New `datum manufacture <FILE-or-DIR>` command + a kernel-AGNOSTIC `manufacture` module
   (depends ONLY on `ir` + `sketch` + `process` — no `geom::GeometryBackend`, no OCCT; builds

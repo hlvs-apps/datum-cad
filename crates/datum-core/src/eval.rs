@@ -1371,6 +1371,63 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::loft(&mut self.design, sections, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // -- M12 packaging / insertion bevels --------------------------------
+            //
+            // `pocket(part, clearance)` (arity 2) — a plain box cavity; or
+            // `pocket(part, clearance, bevel_depth, bevel_angle)` (arity 4) — with an
+            // insertion lead-in. The two bevel args are OPTIONAL TRAILING POSITIONAL
+            // and must be supplied TOGETHER. Lowers to ShapeKind::Pocket.
+            "pocket" => {
+                let part = self.arg_pocket_target(name, argv, span)?;
+                let clearance = self.arg_number(name, argv, 1, span)?;
+                // The bevel pair is present together (arity 4) or absent (arity 2);
+                // any other arity is rejected here (typeck also enforces 2..=4).
+                let bevel = match argv.len() {
+                    2 => None,
+                    4 => {
+                        let depth = self.arg_number(name, argv, 2, span)?;
+                        let angle = self.arg_number(name, argv, 3, span)?;
+                        Some(crate::ir::Bevel { depth, angle })
+                    }
+                    _ => {
+                        self.fatal(
+                            "`pocket` takes either 2 arguments (part, clearance) or 4 \
+                             (part, clearance, bevel_depth, bevel_angle); the bevel depth \
+                             and angle must be supplied together",
+                            span,
+                            "E0328",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                let id = geom_stub::pocket(&mut self.design, part, clearance, bevel, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `packaging(part, [clearance], [bevel_depth], [bevel_angle])` — the
+            // high-level form with sensible DEFAULTS so `packaging(part)` works:
+            // clearance 0.3mm, bevel_depth 3mm, bevel_angle 30deg. All trailing
+            // positionals are optional; it always builds a beveled pocket.
+            "packaging" => {
+                let part = self.arg_pocket_target(name, argv, span)?;
+                let clearance = if argv.len() > 1 {
+                    self.arg_number(name, argv, 1, span)?
+                } else {
+                    Quantity::mm(0.3)
+                };
+                let depth = if argv.len() > 2 {
+                    self.arg_number(name, argv, 2, span)?
+                } else {
+                    Quantity::mm(3.0)
+                };
+                let angle = if argv.len() > 3 {
+                    self.arg_number(name, argv, 3, span)?
+                } else {
+                    Quantity::new(30.0_f64.to_radians(), crate::units::Dimension::Angle)
+                };
+                let bevel = Some(crate::ir::Bevel { depth, angle });
+                let id = geom_stub::pocket(&mut self.design, part, clearance, bevel, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `assembly(a, b, ...)` composes its members into a real PART: a
             // hierarchy of sub-parts joined by the connectors declared in this
             // scope, with positions DERIVED from the connector graph (never an
@@ -2386,6 +2443,42 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Fetch argument 0 of `pocket` / `packaging` as the PART/SOLID the cavity is
+    /// cut for (a `Solid` or a `Part` — `as_shape()` resolves either). A
+    /// Sketch/Section/non-solid is a clean E0510 (the pocket-target error code),
+    /// never a silent None-cast.
+    fn arg_pocket_target(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<ShapeId> {
+        match argv.first() {
+            Some((v, _)) if v.as_shape().is_some() => Ok(v.as_shape().unwrap()),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument 1 of `{}` must be a part or solid, found a {} — \
+                         packaging is generated AROUND a solid part",
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0510",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing its part argument", fname),
+                    span,
+                    "E0510",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
     /// Fetch argument `i` as a [`Value::Sketch`]'s profile, or abort with a
     /// localized type mismatch (E0431 — the profile-position error code).
     fn arg_sketch(
@@ -2574,6 +2667,9 @@ fn is_builtin(name: &str) -> bool {
             | "extrude"
             | "revolve"
             | "loft"
+            // M12 packaging / insertion bevels.
+            | "pocket"
+            | "packaging"
     )
 }
 
@@ -3922,5 +4018,104 @@ mod tests {
             &s.kind,
             crate::ir::ShapeKind::Extrude { height, .. } if height.value == 12.0
         )));
+    }
+
+    // ---- M12 packaging / insertion bevels --------------------------------
+
+    #[test]
+    fn pocket_builds_a_pocket_shape_with_no_bevel() {
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid {
+                let axis: Axis = datum_z();
+                let part = cylinder(10.0mm, 20.0mm, axis);
+                return pocket(part, 0.3mm);
+            }
+        "#,
+        );
+        assert!(!r.has_errors(), "got: {:?}", r.diagnostics);
+        assert!(r.design.shapes.iter().any(|s| matches!(
+            &s.kind,
+            crate::ir::ShapeKind::Pocket { bevel: None, clearance } if clearance.value == 0.3
+        )));
+    }
+
+    #[test]
+    fn pocket_with_four_args_carries_the_bevel() {
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid {
+                let axis: Axis = datum_z();
+                let part = cylinder(10.0mm, 20.0mm, axis);
+                return pocket(part, 0.3mm, 3.0mm, 30.0deg);
+            }
+        "#,
+        );
+        assert!(!r.has_errors(), "got: {:?}", r.diagnostics);
+        assert!(r.design.shapes.iter().any(|s| matches!(
+            &s.kind,
+            crate::ir::ShapeKind::Pocket { bevel: Some(bev), .. }
+                if bev.depth.value == 3.0
+        )));
+    }
+
+    #[test]
+    fn packaging_defaults_build_a_beveled_pocket() {
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid {
+                let axis: Axis = datum_z();
+                let part = cylinder(10.0mm, 20.0mm, axis);
+                return packaging(part);
+            }
+        "#,
+        );
+        assert!(!r.has_errors(), "got: {:?}", r.diagnostics);
+        let p = r
+            .design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Pocket { clearance, bevel } => Some((clearance, bevel)),
+                _ => None,
+            })
+            .expect("a pocket shape");
+        // Default clearance 0.3mm, default bevel depth 3mm / angle 30deg.
+        assert!((p.0.value - 0.3).abs() < 1e-9);
+        let bev = p.1.as_ref().expect("packaging always bevels");
+        assert!((bev.depth.value - 3.0).abs() < 1e-9);
+        assert!((bev.angle.value - 30.0_f64.to_radians()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pocket_on_a_non_solid_is_rejected_e0510() {
+        // A bare Sketch is not a part/solid — the first arg must be a part.
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid { return pocket(circle(20.0mm), 0.3mm); }
+        "#,
+        );
+        assert!(has_code(&r, "E0510"), "expected E0510, got: {:?}",
+            r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn pocket_with_three_args_is_rejected() {
+        // The bevel depth + angle must be supplied together (arity 2 or 4, not 3).
+        let r = eval(
+            r#"
+            fn main() { emit p(); }
+            fn p() -> Solid {
+                let axis: Axis = datum_z();
+                let part = cylinder(10.0mm, 20.0mm, axis);
+                return pocket(part, 0.3mm, 3.0mm);
+            }
+        "#,
+        );
+        assert!(r.has_errors(), "an arity-3 pocket must be rejected");
     }
 }

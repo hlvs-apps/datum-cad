@@ -90,8 +90,52 @@ pub enum ShapeKind {
     Loft {
         sections: Vec<(crate::sketch::Sketch, Quantity)>,
     },
+    /// `pocket(part, clearance, [bevel])` / `packaging(part, ...)` — a PACKAGING
+    /// CAVITY (an insertion pocket) sized to receive a part. The single input
+    /// (`inputs[0]`) is the part the cavity is cut for; the lowering computes that
+    /// part's axis-aligned bounding box SYMBOLICALLY (no kernel), grows it by
+    /// `clearance` on every side to form the cavity, and subtracts the cavity from
+    /// an enclosing block (the block grows the cavity by a wall thickness).
+    ///
+    /// LOCKED cavity approximation: AABB + clearance. The cavity is the NEGATIVE of
+    /// the part's BOUNDING BOX (a rectangular box pocket), NOT a true Minkowski
+    /// offset of the part's b-rep — an exact offset of an arbitrary b-rep is fragile
+    /// around concave corners / gears / splines and is out of scope.
+    ///
+    /// When `bevel` is `Some`, an insertion LEAD-IN is cut at the cavity opening: a
+    /// truncated-pyramid (frustum) so the mouth flares wider at the top, guiding the
+    /// part in. The frustum is built from rectangle sketches + a loft + a cut — NOT
+    /// a kernel chamfer (which would need FFI sub-shape/edge selection).
+    ///
+    /// The packaging is 3D-PRINTED (a complex printed cavity); it classifies as a
+    /// freeform part for manufacturing.
+    Pocket {
+        /// The clearance (mm) added on every side of the part's AABB to size the
+        /// cavity (a loose fit so the part drops in).
+        clearance: Quantity,
+        /// An optional insertion lead-in bevel at the cavity opening. `None` is a
+        /// plain box cavity with no chamfered mouth.
+        bevel: Option<Bevel>,
+    },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,
+}
+
+/// An insertion lead-in (a chamfered cavity mouth) for a [`ShapeKind::Pocket`].
+///
+/// Built as a truncated-pyramid (frustum) cut at the opening: at the cavity mouth
+/// the frustum's bottom rectangle equals the cavity cross-section and its top
+/// rectangle is grown by `depth * tan(angle)` on each side, so the opening flares
+/// wider as it rises — a lead-in that guides the part into the pocket. NOT a kernel
+/// chamfer (no FFI edge selection); a loft between two rectangle sketches, cut from
+/// the cavity result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bevel {
+    /// The axial depth (mm) of the lead-in, measured down from the cavity opening.
+    /// Must be strictly less than the cavity depth.
+    pub depth: Quantity,
+    /// The lead-in angle (radians) from the cavity wall. Must lie in `(0°, 90°)`.
+    pub angle: Quantity,
 }
 
 /// A typed interface signature registered on a feature via `provide(...)`.

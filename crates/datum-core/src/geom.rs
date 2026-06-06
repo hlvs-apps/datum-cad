@@ -48,7 +48,7 @@
 //! > 0), never byte-identity.
 
 use crate::diag::Diagnostic;
-use crate::ir::{Design, Envelope, ShapeId, ShapeKind, StandardPart};
+use crate::ir::{Bevel, Design, Envelope, ShapeId, ShapeKind, StandardPart};
 use crate::span::Span;
 
 /// An opaque handle to a shape owned by a [`GeometryBackend`]. It is an index
@@ -784,6 +784,312 @@ fn assembly_root(design: &Design) -> Option<ShapeId> {
 }
 
 // ---------------------------------------------------------------------------
+// Symbolic axis-aligned bounding box (kernel-agnostic)
+// ---------------------------------------------------------------------------
+
+/// An axis-aligned bounding box in millimetres, `[min, max]` per axis (`[x, y, z]`).
+/// Computed SYMBOLICALLY from the IR (no kernel) so the packaging pocket lowers on
+/// BOTH the dependency-free [`StubBackend`] and the OCCT backend with no new FFI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aabb {
+    /// The minimum corner `[x, y, z]` (mm).
+    pub min: [f64; 3],
+    /// The maximum corner `[x, y, z]` (mm).
+    pub max: [f64; 3],
+}
+
+impl Aabb {
+    /// The extent (size) along each axis, `[dx, dy, dz]`.
+    pub fn extents(&self) -> [f64; 3] {
+        [
+            self.max[0] - self.min[0],
+            self.max[1] - self.min[1],
+            self.max[2] - self.min[2],
+        ]
+    }
+
+    /// Whether every coordinate is finite and the box is non-degenerate (positive
+    /// extent on every axis).
+    pub fn is_valid(&self) -> bool {
+        let finite = self.min.iter().chain(self.max.iter()).all(|v| v.is_finite());
+        let positive = self
+            .extents()
+            .iter()
+            .all(|&e| e.is_finite() && e > 0.0);
+        finite && positive
+    }
+
+    /// The union (smallest enclosing box) of two boxes.
+    fn union(self, other: Aabb) -> Aabb {
+        Aabb {
+            min: [
+                self.min[0].min(other.min[0]),
+                self.min[1].min(other.min[1]),
+                self.min[2].min(other.min[2]),
+            ],
+            max: [
+                self.max[0].max(other.max[0]),
+                self.max[1].max(other.max[1]),
+                self.max[2].max(other.max[2]),
+            ],
+        }
+    }
+
+    /// Translate the box by `(dx, dy, dz)`.
+    fn translated(self, dx: f64, dy: f64, dz: f64) -> Aabb {
+        Aabb {
+            min: [self.min[0] + dx, self.min[1] + dy, self.min[2] + dz],
+            max: [self.max[0] + dx, self.max[1] + dy, self.max[2] + dz],
+        }
+    }
+}
+
+/// Compute the SYMBOLIC axis-aligned bounding box of an IR shape, kernel-agnostic.
+///
+/// This reads the parametric IR directly rather than building geometry, so a
+/// packaging [`ShapeKind::Pocket`] can be sized without an OCCT `Bnd_Box` (no new
+/// C++). Per shape:
+///
+///  - **cylinder**: `x, y ∈ [−d/2, d/2]`, `z ∈ [0, h]` (built on `+Z`, base at 0).
+///  - **gear**: `x, y ∈ [−tip, tip]`, `z ∈ [0, width]` (`tip = module·(teeth+2)/2`).
+///  - **extrude**: the profile's XY bounds, `z ∈ [0, height]`. A twisted extrude
+///    grows radially, so its XY box is the profile's circumradius (a conservative,
+///    valid superset).
+///  - **revolve**: `x, y ∈ [−max_u, max_u]` (sweep about `+Z`), `z` = the profile's
+///    v-range (for a partial sweep this is still a valid superset).
+///  - **loft**: the union of each section's XY bounds at its z (a valid superset of
+///    the skinned solid).
+///  - **bore_hole**: the blank's box (drilling never grows the envelope).
+///  - **union**: the union of its members' boxes, placed by the connector solver
+///    (mirroring [`Lowerer::lower_union`]) so the box matches the exported assembly.
+///  - **pocket**: the block it produces (cavity grown by the wall) — so a pocket of
+///    a pocket is still bounded; rarely needed but kept total.
+///  - **axis / opaque**: no box (`None`).
+///
+/// Returns `None` for a shape with no derivable box (an axis, an opaque stub, a
+/// dangling id, or a degenerate/non-finite parameter). Visited-guarded so a future
+/// cyclic IR producer cannot stack-overflow.
+pub fn shape_aabb(design: &Design, shape: ShapeId) -> Option<Aabb> {
+    let mut visited = vec![false; design.shapes.len()];
+    shape_aabb_inner(design, shape, &mut visited)
+}
+
+fn shape_aabb_inner(design: &Design, shape: ShapeId, visited: &mut [bool]) -> Option<Aabb> {
+    let s = design.shapes.get(shape.0)?;
+    if visited.get(shape.0).copied().unwrap_or(true) {
+        return None;
+    }
+    if let Some(slot) = visited.get_mut(shape.0) {
+        *slot = true;
+    }
+    let aabb = match &s.kind {
+        ShapeKind::Cylinder { diameter, height } => {
+            let r = diameter.value / 2.0;
+            Aabb {
+                min: [-r, -r, 0.0],
+                max: [r, r, height.value],
+            }
+        }
+        ShapeKind::Gear {
+            module,
+            teeth,
+            width,
+            ..
+        } => {
+            // The tip radius bounds the gear in XY: addendum = pitch + module =
+            // module·teeth/2 + module = module·(teeth + 2)/2.
+            let tip = module.value * (teeth.value + 2.0) / 2.0;
+            Aabb {
+                min: [-tip, -tip, 0.0],
+                max: [tip, tip, width.value],
+            }
+        }
+        ShapeKind::Extrude {
+            profile,
+            height,
+            twist,
+        } => {
+            let (lo, hi) = profile.bounds();
+            // A twisted prism rotates the section about the origin as it rises, so a
+            // tight XY box is the profile's CIRCUMRADIUS (its farthest point from the
+            // origin) — a conservative, valid superset.
+            if twist.value.abs() > 1e-12 {
+                let rad = profile
+                    .tessellate()
+                    .iter()
+                    .map(|p| (p.x * p.x + p.y * p.y).sqrt())
+                    .fold(0.0_f64, f64::max);
+                Aabb {
+                    min: [-rad, -rad, 0.0],
+                    max: [rad, rad, height.value],
+                }
+            } else {
+                Aabb {
+                    min: [lo.x, lo.y, 0.0],
+                    max: [hi.x, hi.y, height.value],
+                }
+            }
+        }
+        ShapeKind::Revolve { profile, .. } => {
+            // u (local-x) is the radius from +Z; the swept solid spans [−max_u, max_u]
+            // in X and Y (a valid superset for a partial sweep). v -> Z.
+            let (lo, hi) = profile.bounds();
+            let max_u = hi.x.abs().max(lo.x.abs());
+            Aabb {
+                min: [-max_u, -max_u, lo.y],
+                max: [max_u, max_u, hi.y],
+            }
+        }
+        ShapeKind::Loft { sections } => {
+            let mut acc: Option<Aabb> = None;
+            for (profile, z) in sections {
+                let (lo, hi) = profile.bounds();
+                let box_at = Aabb {
+                    min: [lo.x, lo.y, z.value],
+                    max: [hi.x, hi.y, z.value],
+                };
+                acc = Some(match acc {
+                    Some(a) => a.union(box_at),
+                    None => box_at,
+                });
+            }
+            acc?
+        }
+        ShapeKind::BoreHole { .. } => {
+            let blank = *s.inputs.first()?;
+            shape_aabb_inner(design, blank, visited)?
+        }
+        ShapeKind::Union => {
+            // Place each member by the connector-derived solve (as lower_union does),
+            // then union the placed member boxes, so the box matches the exported
+            // assembly. If the solver cannot place a member, fall back to its
+            // un-placed box (a conservative, still-valid superset).
+            let graph = crate::assembly::build_graph(design);
+            let solved = crate::assembly::solve(design, &graph);
+            let mut acc: Option<Aabb> = None;
+            for &input in &s.inputs {
+                let Some(mut member) = shape_aabb_inner(design, input, visited) else {
+                    continue;
+                };
+                if let Some(tf) = graph
+                    .parts
+                    .iter()
+                    .find(|p| p.shape == input)
+                    .and_then(|p| solved.placement(p.index))
+                {
+                    if tf.is_finite() {
+                        let [dx, dy, dz] = tf.trans;
+                        member = member.translated(dx, dy, dz);
+                    }
+                }
+                acc = Some(match acc {
+                    Some(a) => a.union(member),
+                    None => member,
+                });
+            }
+            acc?
+        }
+        ShapeKind::Pocket { clearance, bevel } => {
+            // A pocket of a pocket: bound it by the block it produces (the cavity
+            // grown by the wall). Reuse the same sizing the lowering uses.
+            let part = *s.inputs.first()?;
+            let inner = shape_aabb_inner(design, part, visited)?;
+            let (block, _cavity) = pocket_boxes(&inner, clearance.value, bevel.as_ref())?;
+            block
+        }
+        ShapeKind::Axis | ShapeKind::Opaque => return None,
+    };
+    if aabb.is_valid() {
+        Some(aabb)
+    } else {
+        None
+    }
+}
+
+/// Derive a pocket's `(block, cavity)` boxes from the part's AABB and the clearance.
+///
+/// The cavity = the part's box grown by `clearance` on every side. The block = the
+/// cavity grown by a wall thickness `wall = max(2mm, clearance·2)` on every side.
+/// Both share the same min corner is NOT required — the cavity is centred inside
+/// the block. Returns `None` on a non-finite/degenerate result. The `bevel`
+/// argument is accepted for symmetry with the lowering but does not change the box
+/// sizes (the lead-in only flares the existing opening).
+fn pocket_boxes(part: &Aabb, clearance: f64, _bevel: Option<&Bevel>) -> Option<(Aabb, Aabb)> {
+    if !clearance.is_finite() || clearance < 0.0 {
+        return None;
+    }
+    let cavity = Aabb {
+        min: [
+            part.min[0] - clearance,
+            part.min[1] - clearance,
+            part.min[2] - clearance,
+        ],
+        max: [
+            part.max[0] + clearance,
+            part.max[1] + clearance,
+            part.max[2] + clearance,
+        ],
+    };
+    let wall = (2.0_f64).max(clearance * 2.0);
+    let block = Aabb {
+        min: [
+            cavity.min[0] - wall,
+            cavity.min[1] - wall,
+            cavity.min[2] - wall,
+        ],
+        max: [
+            cavity.max[0] + wall,
+            cavity.max[1] + wall,
+            cavity.max[2] + wall,
+        ],
+    };
+    if cavity.is_valid() && block.is_valid() {
+        Some((block, cavity))
+    } else {
+        None
+    }
+}
+
+/// Build a CCW rectangle [`crate::sketch::Sketch::Path`] from `(x0, y0)` (the lower-left
+/// corner) to `(x1, y1)` (the upper-right corner) in the XY plane. Used to build the
+/// two rectangle profiles of a pocket's frustum lead-in. Returns a localized
+/// diagnostic if the corners are non-finite or the rectangle is degenerate.
+fn rect_sketch(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    span: Span,
+) -> Result<crate::sketch::Sketch, Diagnostic> {
+    use crate::sketch::{PathSeg, Point2, Sketch};
+    for v in [x0, y0, x1, y1] {
+        finite_param(v, "bevel rectangle corner", span)?;
+    }
+    if !(x1 > x0 && y1 > y0) {
+        return Err(Diagnostic::error(
+            "a bevel rectangle is degenerate (non-positive width or height)",
+            span,
+        )
+        .with_code("E0408"));
+    }
+    // CCW: lower-left -> lower-right -> upper-right -> upper-left (auto-closes).
+    let sketch = Sketch::path(
+        Point2::new(x0, y0),
+        vec![
+            PathSeg::Line(Point2::new(x1, y0)),
+            PathSeg::Line(Point2::new(x1, y1)),
+            PathSeg::Line(Point2::new(x0, y1)),
+        ],
+    );
+    if let Err(e) = sketch.validate() {
+        return Err(
+            Diagnostic::error(format!("invalid bevel rectangle: {e}"), span).with_code("E0408"),
+        );
+    }
+    Ok(sketch)
+}
+
+// ---------------------------------------------------------------------------
 // Standard-part ENVELOPE lowering
 // ---------------------------------------------------------------------------
 //
@@ -1140,6 +1446,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .loft(&secs)
                     .map_err(|e| e.into_diagnostic(span))?
             }
+            ShapeKind::Pocket { clearance, bevel } => {
+                self.lower_pocket(shape, clearance.value, bevel.as_ref(), span)?
+            }
             ShapeKind::Opaque => {
                 return Err(Diagnostic::error(
                     "cannot build geometry for an opaque shape (no kernel lowering defined)",
@@ -1272,6 +1581,184 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .map_err(|e| e.into_diagnostic(span))
     }
 
+    /// Lower a `pocket(part, clearance, [bevel])` / `packaging(...)` to a PACKAGING
+    /// CAVITY: an enclosing block with the part's (clearance-grown) bounding box cut
+    /// out, plus an optional truncated-pyramid (frustum) lead-in cut at the opening.
+    ///
+    /// Built from EXISTING backend ops only — `box3` + `translate` + `cut` (and, for
+    /// the bevel, `loft` + `cut`) — so it lowers on both the dependency-free
+    /// [`StubBackend`] and the OCCT backend with NO new shim method. The cavity is
+    /// the NEGATIVE of the part's BOUNDING BOX (the LOCKED AABB+clearance
+    /// approximation — a true Minkowski offset of an arbitrary b-rep is out of
+    /// scope).
+    ///
+    /// The part (`inputs[0]`) is lowered to a real handle first (so on OCCT it is a
+    /// genuine solid in the arena, on the stub a recorded node); its AABB is then
+    /// read SYMBOLICALLY from the IR. Every dimension is finite-guarded before it
+    /// reaches the kernel; an unreadable AABP is a clean E0513 (never a panic).
+    fn lower_pocket(
+        &mut self,
+        shape: &crate::ir::Shape,
+        clearance: f64,
+        bevel: Option<&Bevel>,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let part_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("pocket has no part to size the cavity for", span)
+                .with_code("E0513")
+        })?;
+        // Lower the part so it is a real solid in the backend arena (OCCT: a genuine
+        // b-rep; stub: a recorded node). The pocket geometry does not subtract it
+        // (the cavity is its bounding box), but lowering it keeps the construction
+        // history real and surfaces any error in the part itself.
+        let _part = self.lower_shape(part_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "pocket's part is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0510")
+        })?;
+
+        finite_param(clearance, "pocket clearance", span)?;
+        if clearance < 0.0 {
+            return Err(
+                Diagnostic::error("a pocket clearance must be >= 0", span).with_code("E0512"),
+            );
+        }
+
+        // Read the part's bounding box symbolically (kernel-agnostic).
+        let part_aabb = shape_aabb(self.design, part_id).ok_or_else(|| {
+            Diagnostic::error(
+                "cannot compute the part's bounding box, so the packaging cavity cannot be \
+                 sized (the part has no derivable axis-aligned extent)",
+                span,
+            )
+            .with_code("E0513")
+        })?;
+
+        let (block, cavity) = pocket_boxes(&part_aabb, clearance, bevel).ok_or_else(|| {
+            Diagnostic::error(
+                "the packaging cavity / block has a non-finite or degenerate dimension",
+                span,
+            )
+            .with_code("E0408")
+        })?;
+
+        // Build the block and the cavity as axis-aligned boxes (box3 places one
+        // corner at the origin), each translated to its min corner. Finite-guard
+        // every extent + offset before it reaches the kernel.
+        let block_h = self.boxed(&block, "pocket block", span)?;
+        let cavity_h = self.boxed(&cavity, "pocket cavity", span)?;
+        let mut result = self
+            .backend
+            .cut(block_h, cavity_h)
+            .map_err(|e| e.into_diagnostic(span))?;
+
+        // The optional insertion lead-in: a frustum cut at the opening (+Z face of
+        // the cavity), flaring the mouth wider toward the top so the part guides in.
+        if let Some(bevel) = bevel {
+            result = self.cut_bevel(result, &cavity, bevel, span)?;
+        }
+        Ok(result)
+    }
+
+    /// Build an axis-aligned box from an [`Aabb`], placed at its min corner. `box3`
+    /// makes a box with one corner at the origin; we translate it to `aabb.min`.
+    /// Every extent + offset is finite-guarded before it reaches the kernel.
+    fn boxed(&mut self, aabb: &Aabb, what: &str, span: Span) -> Result<Handle, Diagnostic> {
+        let [dx, dy, dz] = aabb.extents();
+        finite_param(dx, what, span)?;
+        finite_param(dy, what, span)?;
+        finite_param(dz, what, span)?;
+        if dx <= 0.0 || dy <= 0.0 || dz <= 0.0 {
+            return Err(Diagnostic::error(
+                format!("{what} has a non-positive extent"),
+                span,
+            )
+            .with_code("E0408"));
+        }
+        let h = self
+            .backend
+            .box3(dx, dy, dz)
+            .map_err(|e| e.into_diagnostic(span))?;
+        let [mx, my, mz] = aabb.min;
+        if mx == 0.0 && my == 0.0 && mz == 0.0 {
+            return Ok(h);
+        }
+        finite_param(mx, what, span)?;
+        finite_param(my, what, span)?;
+        finite_param(mz, what, span)?;
+        self.backend
+            .translate(h, mx, my, mz)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Cut the insertion lead-in (a truncated-pyramid / frustum) from a pocket
+    /// `result`, validating the bevel against the `cavity`.
+    ///
+    /// The frustum sits at the cavity OPENING (its `+Z` face): its bottom rectangle
+    /// equals the cavity cross-section (so it meets the cavity walls cleanly) and its
+    /// top rectangle is grown by `lead = depth·tan(angle)` on each side, over a
+    /// height of `depth`. Cutting it widens the mouth toward the top — the lead-in.
+    /// Built from two rectangle [`crate::sketch::Sketch`]es + [`GeometryBackend::loft`]
+    /// + a [`GeometryBackend::cut`] (DRY: the M9b loft op), NOT a kernel chamfer.
+    fn cut_bevel(
+        &mut self,
+        result: Handle,
+        cavity: &Aabb,
+        bevel: &Bevel,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let angle = bevel.angle.value;
+        let depth = bevel.depth.value;
+        finite_param(angle, "bevel angle", span)?;
+        finite_param(depth, "bevel depth", span)?;
+        // 0 < angle < 90°.
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        if angle <= 0.0 || angle >= half_pi {
+            return Err(Diagnostic::error(
+                "a bevel angle must be strictly between 0° and 90°",
+                span,
+            )
+            .with_code("E0511"));
+        }
+        // depth < cavity depth (the z-extent), so the lead-in does not consume the
+        // whole cavity.
+        let cavity_depth = cavity.max[2] - cavity.min[2];
+        if !(depth > 0.0 && depth < cavity_depth) {
+            return Err(Diagnostic::error(
+                format!(
+                    "a bevel depth ({}) must be positive and less than the cavity depth ({})",
+                    crate::ir::format_value(depth),
+                    crate::ir::format_value(cavity_depth)
+                ),
+                span,
+            )
+            .with_code("E0512"));
+        }
+        let lead = depth * angle.tan();
+        finite_param(lead, "bevel lead-in", span)?;
+
+        // The frustum spans the TOP `depth` of the cavity: bottom at z1 = top − depth,
+        // top at z0 = the cavity opening. Bottom rect = the cavity cross-section; top
+        // rect = grown by `lead` on each side.
+        let z_top = cavity.max[2];
+        let z_bottom = z_top - depth;
+        let (cx0, cx1) = (cavity.min[0], cavity.max[0]);
+        let (cy0, cy1) = (cavity.min[1], cavity.max[1]);
+
+        let bottom = rect_sketch(cx0, cy0, cx1, cy1, span)?;
+        let top = rect_sketch(cx0 - lead, cy0 - lead, cx1 + lead, cy1 + lead, span)?;
+        // Loft skins in increasing-z array order (the loft op asserts this).
+        let frustum = self
+            .backend
+            .loft(&[(bottom, z_bottom), (top, z_top)])
+            .map_err(|e| e.into_diagnostic(span))?;
+        self.backend
+            .cut(result, frustum)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
     /// The solved transform for the union member built from `input`, by matching
     /// it to its sub-part in the assembly graph. `None` if the member has no
     /// sub-part / no solved position.
@@ -1353,6 +1840,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 let blank = shape.inputs.first()?;
                 self.blank_height(*blank)
             }
+            // A pocket is a block with a cavity; its axial height is the block's
+            // z-extent, read from the symbolic bounding box.
+            ShapeKind::Pocket { .. } => shape_aabb(self.design, id).map(|a| a.extents()[2]),
             _ => None,
         }
     }
@@ -2009,5 +2499,236 @@ mod tests {
             n,
             StubNode::Extrude { twist, .. } if (*twist - 30.0_f64.to_radians()).abs() < 1e-9
         )));
+    }
+
+    // ---- M12: symbolic AABB ----------------------------------------------
+
+    #[test]
+    fn shape_aabb_of_a_cylinder_is_symmetric_in_xy_and_zero_based_in_z() {
+        // cylinder(10mm, 20mm) -> x,y in [-5,5], z in [0,20].
+        let design = design_of(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 20.0mm, axis);
+            }
+        "#,
+        );
+        let root = assembly_root(&design).expect("a root");
+        let bb = shape_aabb(&design, root).expect("a cylinder has an AABB");
+        assert!((bb.min[0] + 5.0).abs() < 1e-9 && (bb.max[0] - 5.0).abs() < 1e-9);
+        assert!((bb.min[1] + 5.0).abs() < 1e-9 && (bb.max[1] - 5.0).abs() < 1e-9);
+        assert!(bb.min[2].abs() < 1e-9 && (bb.max[2] - 20.0).abs() < 1e-9);
+        assert_eq!(bb.extents(), [10.0, 10.0, 20.0]);
+    }
+
+    #[test]
+    fn shape_aabb_of_an_extrude_uses_the_profile_bounds_and_height() {
+        // A rectangular extrude: a 30x20 box profile, 12mm tall.
+        let design = design_of(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid {
+                return extrude(
+                    sketch(start(0.0mm, 0.0mm), line(30.0mm, 0.0mm),
+                           line(30.0mm, 20.0mm), line(0.0mm, 20.0mm)),
+                    12.0mm);
+            }
+        "#,
+        );
+        let root = assembly_root(&design).expect("a root");
+        let bb = shape_aabb(&design, root).expect("an extrude has an AABB");
+        // Profile bounds [0,30] x [0,20]; z in [0,12].
+        assert!((bb.min[0]).abs() < 1e-6 && (bb.max[0] - 30.0).abs() < 1e-6);
+        assert!((bb.min[1]).abs() < 1e-6 && (bb.max[1] - 20.0).abs() < 1e-6);
+        assert!((bb.max[2] - 12.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn shape_aabb_of_an_axis_is_none() {
+        let design = design_of(
+            r#"
+            fn main() { emit part(); }
+            fn part() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(10.0mm, 20.0mm, axis);
+            }
+        "#,
+        );
+        // The first shape is the axis datum (id 0); it has no AABB.
+        assert!(shape_aabb(&design, ShapeId(0)).is_none());
+    }
+
+    // ---- M12: pocket lowering --------------------------------------------
+
+    /// Lower a one-part design through a `pocket`/`packaging` builtin in a function.
+    const POCKET_SRC: &str = r#"
+        fn main() { process fdm; emit pkg(); }
+        fn pkg() -> Solid {
+            let axis: Axis = datum_z();
+            let part = cylinder(10.0mm, 20.0mm, axis);
+            return pocket(part, 0.3mm);
+        }
+    "#;
+
+    #[test]
+    fn pocket_lowers_to_box_box_cut_over_the_part() {
+        let design = design_of(POCKET_SRC);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("pocket lowers");
+        let nodes = b.nodes();
+        // The part cylinder, two boxes (block + cavity), and a cut.
+        assert!(
+            nodes
+                .iter()
+                .any(|n| matches!(n, StubNode::Cylinder { diameter, .. } if *diameter == 10.0)),
+            "the part cylinder is lowered"
+        );
+        let boxes = nodes
+            .iter()
+            .filter(|n| matches!(n, StubNode::Box { .. }))
+            .count();
+        assert_eq!(boxes, 2, "block + cavity boxes, got {boxes}");
+        // The root is a cut (block - cavity), with NO loft (no bevel).
+        assert!(
+            matches!(b.node(root), Some(StubNode::Cut { .. })),
+            "the pocket root is a cut, got {:?}",
+            b.node(root)
+        );
+        assert!(
+            !nodes.iter().any(|n| matches!(n, StubNode::Loft { .. })),
+            "a plain pocket has no loft (no bevel)"
+        );
+    }
+
+    #[test]
+    fn pocket_cavity_box_strictly_contains_the_part_plus_clearance() {
+        // The cavity box extents = part extents + 2*clearance; the block is larger.
+        let design = design_of(POCKET_SRC);
+        let mut b = StubBackend::new();
+        lower(&design, &mut b).unwrap();
+        // Collect the two box extents.
+        let mut extents: Vec<[f64; 3]> = b
+            .nodes()
+            .iter()
+            .filter_map(|n| match n {
+                StubNode::Box { dx, dy, dz } => Some([*dx, *dy, *dz]),
+                _ => None,
+            })
+            .collect();
+        // Sort by volume so [cavity, block].
+        extents.sort_by(|a, c| {
+            (a[0] * a[1] * a[2])
+                .total_cmp(&(c[0] * c[1] * c[2]))
+        });
+        let cavity = extents[0];
+        let block = extents[1];
+        // Part is 10x10x20; cavity = +2*0.3 each axis = 10.6 x 10.6 x 20.6.
+        assert!((cavity[0] - 10.6).abs() < 1e-9, "cavity dx {}", cavity[0]);
+        assert!((cavity[2] - 20.6).abs() < 1e-9, "cavity dz {}", cavity[2]);
+        // The block strictly contains the cavity on every axis.
+        assert!(block[0] > cavity[0] && block[1] > cavity[1] && block[2] > cavity[2]);
+    }
+
+    #[test]
+    fn pocket_with_a_bevel_adds_a_loft_and_a_second_cut() {
+        let b = lower_stub(
+            r#"
+            fn main() { process fdm; emit pkg(); }
+            fn pkg() -> Solid {
+                let axis: Axis = datum_z();
+                let part = cylinder(10.0mm, 20.0mm, axis);
+                return pocket(part, 0.3mm, 3.0mm, 30.0deg);
+            }
+        "#,
+        );
+        let nodes = b.nodes();
+        assert!(
+            nodes.iter().any(|n| matches!(n, StubNode::Loft { sections } if *sections == 2)),
+            "a beveled pocket lofts the frustum (2 rectangle sections)"
+        );
+        let cuts = nodes
+            .iter()
+            .filter(|n| matches!(n, StubNode::Cut { .. }))
+            .count();
+        assert_eq!(cuts, 2, "block-cavity cut + frustum cut, got {cuts}");
+    }
+
+    #[test]
+    fn packaging_with_defaults_lowers_to_a_beveled_pocket() {
+        // `packaging(part)` uses the default clearance/bevel and always bevels.
+        let b = lower_stub(
+            r#"
+            fn main() { process fdm; emit pkg(); }
+            fn pkg() -> Solid {
+                let axis: Axis = datum_z();
+                let part = cylinder(10.0mm, 20.0mm, axis);
+                return packaging(part);
+            }
+        "#,
+        );
+        assert!(
+            b.nodes().iter().any(|n| matches!(n, StubNode::Loft { .. })),
+            "packaging always builds a lead-in bevel"
+        );
+    }
+
+    #[test]
+    fn pocket_bevel_angle_zero_is_rejected_e0511() {
+        let diags = lower_err(
+            r#"
+            fn main() { emit pkg(); }
+            fn pkg() -> Solid {
+                let axis: Axis = datum_z();
+                let part = cylinder(10.0mm, 20.0mm, axis);
+                return pocket(part, 0.3mm, 3.0mm, 0.0deg);
+            }
+        "#,
+        );
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("E0511")),
+            "expected E0511, got: {:?}",
+            diags.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn pocket_bevel_angle_ninety_is_rejected_e0511() {
+        let diags = lower_err(
+            r#"
+            fn main() { emit pkg(); }
+            fn pkg() -> Solid {
+                let axis: Axis = datum_z();
+                let part = cylinder(10.0mm, 20.0mm, axis);
+                return pocket(part, 0.3mm, 3.0mm, 90.0deg);
+            }
+        "#,
+        );
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("E0511")),
+            "expected E0511, got: {:?}",
+            diags.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn pocket_bevel_depth_exceeding_cavity_depth_is_rejected_e0512() {
+        // Part height 5mm => cavity depth = 5 + 2*0.3 = 5.6mm; a 10mm bevel is too deep.
+        let diags = lower_err(
+            r#"
+            fn main() { emit pkg(); }
+            fn pkg() -> Solid {
+                let axis: Axis = datum_z();
+                let part = cylinder(10.0mm, 5.0mm, axis);
+                return pocket(part, 0.3mm, 10.0mm, 30.0deg);
+            }
+        "#,
+        );
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("E0512")),
+            "expected E0512, got: {:?}",
+            diags.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
     }
 }

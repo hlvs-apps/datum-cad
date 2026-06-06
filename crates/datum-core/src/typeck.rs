@@ -1399,6 +1399,26 @@ fn builtin(name: &str) -> Option<Builtin> {
             ret: Type::Solid,
             variadic_min: Some(2),
         },
+        // -- M12 packaging / insertion bevels ------------------------------------
+        // `pocket(part, clearance, [bevel_depth], [bevel_angle])`: the first arg is a
+        // Part (a Solid auto-casts), then a Length clearance; the optional trailing
+        // bevel depth (Length) + angle (Angle) are present together or not at all
+        // (the evaluator rejects an arity-3 call). Returns a Solid cavity.
+        "pocket" => Builtin {
+            params: vec![Type::Part, Type::length()],
+            optional_params: vec![Type::length(), Type::angle()],
+            ret: Type::Solid,
+            variadic_min: None,
+        },
+        // `packaging(part, [clearance], [bevel_depth], [bevel_angle])`: the high-level
+        // form — only the Part is required; clearance (Length), bevel depth (Length),
+        // bevel angle (Angle) all default. Returns a Solid cavity.
+        "packaging" => Builtin {
+            params: vec![Type::Part],
+            optional_params: vec![Type::length(), Type::length(), Type::angle()],
+            ret: Type::Solid,
+            variadic_min: None,
+        },
         _ => return None,
     })
 }
@@ -1462,6 +1482,43 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "returning a Part (assembly) as a Solid must be rejected"
+        );
+    }
+
+    // -- M12 packaging / insertion bevels ----------------------------------
+
+    #[test]
+    fn pocket_and_packaging_type_check_with_their_optional_args() {
+        // pocket: arity 2 or 4; packaging: arity 1..=4. A Solid auto-casts to the
+        // Part param. Lengths for clearance/depth, an Angle for the bevel angle.
+        let ok = r#"
+            fn part() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 20.0mm, axis); }
+            fn a() -> Solid { return pocket(part(), 0.3mm); }
+            fn b() -> Solid { return pocket(part(), 0.3mm, 3.0mm, 30.0deg); }
+            fn c() -> Solid { return packaging(part()); }
+            fn d() -> Solid { return packaging(part(), 0.3mm, 3.0mm, 30.0deg); }
+            fn main() { process fdm; emit a(); emit b(); emit c(); emit d(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "pocket/packaging must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn pocket_with_an_angle_clearance_is_a_type_error() {
+        // The clearance is a Length; passing an Angle there is rejected.
+        let bad = r#"
+            fn part() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 20.0mm, axis); }
+            fn a() -> Solid { return pocket(part(), 30.0deg); }
+            fn main() { process fdm; emit a(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle clearance must be rejected"
         );
     }
 

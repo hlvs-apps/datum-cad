@@ -6,7 +6,7 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M10 pipeline**:
+This repository contains the **complete M0→M12 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
@@ -22,6 +22,7 @@ This repository contains the **complete M0→M10 pipeline**:
 | **M8** | **Real involute gears** — `spur_gear` / `helical_gear` extrude the involute tooth profile (teeth, not disks) |
 | **M9** | **2D sketches → extrude / revolve / loft** — `sketch(start, line, arc, spline)` / `circle` profiles swept into solids |
 | **M10** | **Static manufacturability by process** — `datum manufacture` classifies each part (Axisymmetric / Prismatic / Freeform) and reports Manufacturable / Not / **Indeterminate** per turning / cnc_mill / casting / fdm / sla — kernel-free, never a fabricated PASS |
+| **M12** | **Packaging / insertion bevels** — `pocket` / `packaging` generate a 3D-printed cavity (the part's AABB + clearance) with a truncated-pyramid insertion lead-in bevel that guides the part in; reuses `box3`/`cut`/`loft` (no new FFI) |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
@@ -46,6 +47,9 @@ cargo run -p datum-cli -- check examples/sketch_extrude_bracket.datum
 # Statically check manufacturability by process (kernel-free; no OCCT needed):
 cargo run -p datum-cli -- manufacture examples/turned_profile.datum   # MANUFACTURABLE (turning)
 cargo run -p datum-cli -- manufacture examples/not_millable.datum     # NOT MANUFACTURABLE (E0503 + fix)
+
+# Generate 3D-printed packaging (an insertion pocket with a lead-in bevel) for a part:
+cargo run -p datum-cli -- build examples/packaging_pocket.datum -o /tmp/m12_pkg.stl
 
 # Generate assembly instructions for a bolted assembly:
 cargo run -p datum-cli -- assembly examples/bolted_assembly

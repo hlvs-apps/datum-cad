@@ -609,6 +609,9 @@ fn shape_height(design: &Design, shape: ShapeId) -> Option<f64> {
             crate::ir::ShapeKind::BoreHole { .. } => {
                 cur = *s.inputs.first()?;
             }
+            // A packaging pocket has no SIMPLE axial height here (its block extent
+            // needs the symbolic AABB, a geometry-layer concern); None is correct.
+            crate::ir::ShapeKind::Pocket { .. } => return None,
             _ => return None,
         }
     }

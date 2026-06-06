@@ -313,6 +313,10 @@ fn classify_inner(design: &Design, shape: ShapeId, visited: &mut [bool]) -> Geom
         // A loft skins changing sections => Freeform.
         ShapeKind::Loft { .. } => GeometryClass::Freeform,
 
+        // A packaging pocket is a complex printed cavity (a block with a
+        // clearance-grown box cut out, plus an optional frustum lead-in) => Freeform.
+        ShapeKind::Pocket { .. } => GeometryClass::Freeform,
+
         // A bore descends its blank (inputs[0]). A coaxial bore (the only bore the
         // kernel builds today — bore_hole always lowers coaxial with global Z)
         // PRESERVES the blank's class: a bored cylinder stays Axisymmetric.
@@ -918,9 +922,11 @@ fn od_and_length(design: &Design, shape: ShapeId, visited: &mut [bool]) -> Optio
             }
             best
         }
-        ShapeKind::Gear { .. } | ShapeKind::Loft { .. } | ShapeKind::Axis | ShapeKind::Opaque => {
-            None
-        }
+        ShapeKind::Gear { .. }
+        | ShapeKind::Loft { .. }
+        | ShapeKind::Pocket { .. }
+        | ShapeKind::Axis
+        | ShapeKind::Opaque => None,
     }
 }
 

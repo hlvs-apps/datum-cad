@@ -14,7 +14,7 @@
 //! evaluator owns (it returns a reference to a provided interface, not geometry),
 //! so the evaluator handles it directly. The pure-geometry stubs live here.
 
-use crate::ir::{Design, Quantity, ShapeId, ShapeKind};
+use crate::ir::{Bevel, Design, Quantity, ShapeId, ShapeKind};
 use crate::span::Span;
 use crate::units::Dimension;
 
@@ -107,6 +107,28 @@ pub fn loft(
     design.add_shape(ShapeKind::Loft { sections }, span, Vec::new())
 }
 
+/// Symbolically build a PACKAGING POCKET (an insertion cavity) for `part_shape`.
+/// Records the `clearance` and the optional insertion `bevel`; the part the cavity
+/// is cut for is the single input (`inputs[0]`), so the lowering can read its
+/// bounding box from construction history. Returns the new shape's id.
+///
+/// The geometry (block − cavity, plus the optional frustum lead-in cut) is built on
+/// LOWERING, from existing primitives (`box3`/`cut`/`loft`) — this builder only
+/// records the IR node.
+pub fn pocket(
+    design: &mut Design,
+    part_shape: ShapeId,
+    clearance: Quantity,
+    bevel: Option<Bevel>,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::Pocket { clearance, bevel },
+        span,
+        vec![part_shape],
+    )
+}
+
 /// Build an involute gear blank (`spur_gear` / `helical_gear`). Records the gear's
 /// parametric dimensions so the backend can extrude the real tooth profile and so
 /// derived accessors (pitch diameter, `center_distance`) read them back without
@@ -192,10 +214,12 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // A sketch-derived solid (extrude/revolve/loft) is not a round pitch
             // body — it has no meaningful PITCH diameter, so it does not contribute
             // to a `center_distance` derivation (the manufacturability analyzer reads
-            // its radial/planar extent directly from the sketch instead).
+            // its radial/planar extent directly from the sketch instead). A pocket is
+            // a cavity, not a pitch body, so it likewise contributes nothing.
             ShapeKind::Extrude { .. }
             | ShapeKind::Revolve { .. }
             | ShapeKind::Loft { .. }
+            | ShapeKind::Pocket { .. }
             | ShapeKind::Axis
             | ShapeKind::Opaque => {}
         }

@@ -153,6 +153,45 @@ Examples: `examples/sketch_extrude_bracket.datum` (a rounded bracket footprint e
 `examples/turned_profile.datum` (an off-axis L-profile revolved into a turned bushing),
 `examples/lofted_transition.datum` (two circles lofted into a round-to-round reducer).
 
+## Packaging / insertion bevels
+
+Generate **packaging** for a part: an enclosing block with a cavity cut out, sized to receive
+the part, plus an **insertion lead-in bevel** at the opening so the part guides itself in.
+
+- `pocket(part, clearance)` — a plain box cavity. Returns a `Solid`.
+- `pocket(part, clearance, bevel_depth, bevel_angle)` — with an insertion lead-in. The bevel
+  depth (`Length`) and angle (`Angle`) are **optional trailing positionals**: supply **both or
+  neither** (an arity-3 call is rejected).
+- `packaging(part [, clearance [, bevel_depth [, bevel_angle]]])` — the high-level form with
+  sensible **defaults** so `packaging(part)` works: `clearance = 0.3mm`, `bevel_depth = 3mm`,
+  `bevel_angle = 30deg`. It always builds a beveled pocket.
+
+The first argument must be a **part or solid** (a sketch/section is rejected, E0510).
+
+**The cavity = the part's AXIS-ALIGNED BOUNDING BOX grown by `clearance` on every side** (a
+rectangular box pocket) — a **LOCKED approximation**, NOT a true Minkowski offset of the part's
+b-rep (an exact offset of an arbitrary b-rep is fragile around concave corners / gears / splines
+and is out of scope). The part's bounding box is computed **symbolically** from the IR (no
+kernel), so packaging lowers on both the dependency-free stub and the OCCT backend. The block
+grows the cavity by a wall thickness (`wall = max(2mm, clearance·2)`).
+
+**The lead-in bevel is a truncated-pyramid (frustum) CUT at the opening**, NOT a kernel chamfer:
+at the cavity mouth (its `+Z` opening) a frustum whose bottom rectangle equals the cavity
+cross-section and whose top is grown by `bevel_depth · tan(bevel_angle)` on each side is cut
+away, over a height of `bevel_depth`. So the mouth flares **wider toward the top** — the lead-in
+that guides the part in. It is built from existing primitives (two rectangle sketches + a `loft`
++ a `cut`); no FFI edge selection is involved.
+
+The packaging is **3D-PRINTED** (a complex printed cavity): give it `process fdm`. It classifies
+as a freeform part for manufacturing (additive prints it fine).
+
+Error codes: **E0510** (target is not a part/solid), **E0511** (`bevel_angle` not strictly in
+`(0°, 90°)`), **E0512** (`bevel_depth >= cavity depth`), **E0513** (the part's bounding box is
+unavailable, so the cavity cannot be sized).
+
+Example: `examples/packaging_pocket.datum` (a cylindrical part → a beveled insertion pocket,
+3D-printed to a real STL).
+
 ## Manufacturability (`datum manufacture`)
 
 `datum manufacture <FILE-or-DIR>` answers a single **static** question for each emitted
