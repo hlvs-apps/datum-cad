@@ -79,6 +79,24 @@ pub struct FaceKey {
     pub normal: (f64, f64, f64),
 }
 
+/// A RESOLVED reference to a single concrete edge of a solid, as a geometric KEY the
+/// backend can match a kernel edge against (Pillar 2 Phase 2). It is the edge's
+/// MIDPOINT (a representative point, mm) plus its LENGTH (mm) — the §3 edge geometric
+/// key — both computed by the LOWERER (`datum-core`) from the IR, never by the
+/// backend. As with [`FaceKey`], the determinism-critical SELECTION (which tag names
+/// which edges, canonically tie-broken per §3) happens upstream in `datum-core`; the
+/// backend does a pure, order-independent nearest-midpoint lookup. So the SAME SOURCE
+/// names the SAME edges across OCCT versions — the kernel/`TopExp` iteration order
+/// never enters the selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeKey {
+    /// A representative point on the edge (its midpoint), in mm.
+    pub point: (f64, f64, f64),
+    /// The edge's length, in mm (the last §3 tie-break term, and a disambiguator the
+    /// backend can use when two edges' midpoints coincide).
+    pub length: f64,
+}
+
 /// A failure from a geometry backend (a kernel error, an unsupported operation,
 /// or an export I/O failure).
 ///
@@ -316,6 +334,54 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Round ONLY the edges named by `edges` of solid `h` with a uniform `radius`
+    /// (mm) — the SELECTIVE fillet (Pillar 2 Phase 2). The OCCT backend builds it with
+    /// the SAME `BRepFilletAPI_MakeFillet` the all-edges [`GeometryBackend::fillet`]
+    /// uses, but adds ONLY the resolved keyed edges (the smallest possible kernel
+    /// delta). Each [`EdgeKey`] is matched to its kernel edge by a pure,
+    /// kernel-order-INDEPENDENT nearest-midpoint lookup; the determinism-critical
+    /// SELECTION (which tag → which edges, canonically tie-broken per §3) was already
+    /// done by the lowerer in `datum-core`. A radius too large for the smallest
+    /// SELECTED edge (the kernel fillet fails to converge) surfaces as a clean `Err`
+    /// (mapped to E0436 upstream), never a panic. The result has STRICTLY LESS volume
+    /// than the input but MORE than the all-edges fillet (fewer edges rounded removes
+    /// less material).
+    ///
+    /// The default errors so a focused test mock need not provide it. The real
+    /// backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn fillet_edges(
+        &mut self,
+        _h: Handle,
+        _edges: &[EdgeKey],
+        _radius: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support selective filleting (fillet_edges unimplemented)",
+        ))
+    }
+
+    /// Bevel ONLY the edges named by `edges` of solid `h` with a uniform setback
+    /// `distance` (mm) — the SELECTIVE chamfer (Pillar 2 Phase 2). The OCCT backend
+    /// builds it with the SAME `BRepFilletAPI_MakeChamfer` the all-edges
+    /// [`GeometryBackend::chamfer`] uses, but adds ONLY the resolved keyed edges. Edge
+    /// matching and the determinism contract are exactly as for
+    /// [`GeometryBackend::fillet_edges`]. A distance too large for the smallest
+    /// SELECTED edge surfaces as a clean `Err` (mapped to E0436 upstream), never a
+    /// panic.
+    ///
+    /// The default errors so a focused test mock need not provide it. The real
+    /// backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn chamfer_edges(
+        &mut self,
+        _h: Handle,
+        _edges: &[EdgeKey],
+        _distance: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support selective chamfering (chamfer_edges unimplemented)",
+        ))
+    }
+
     /// A compound assembly of `parts` — a single shape grouping several solids
     /// without a boolean merge. Exports validly even when the parts are merely
     /// tangent (touching, not overlapping), which a boolean `fuse` is not robust
@@ -415,6 +481,21 @@ pub enum StubNode {
         inner: Handle,
         open_faces: usize,
         thickness: f64,
+    },
+    /// `fillet_edges(h, edges, radius)` — ONLY the named edges of `inner` rounded at
+    /// `radius` (the stub records the RESOLVED edge-key count the §3 rule selected,
+    /// not the geometry).
+    FilletEdges {
+        inner: Handle,
+        edges: usize,
+        radius: f64,
+    },
+    /// `chamfer_edges(h, edges, distance)` — ONLY the named edges of `inner` bevelled
+    /// at `distance` (the stub records the RESOLVED edge-key count, not the geometry).
+    ChamferEdges {
+        inner: Handle,
+        edges: usize,
+        distance: f64,
     },
     /// `compound(parts)`.
     Compound { parts: Vec<Handle> },
@@ -593,6 +674,53 @@ impl GeometryBackend for StubBackend {
             inner: h,
             open_faces: open_faces.len(),
             thickness,
+        }))
+    }
+
+    fn fillet_edges(&mut self, h: Handle, edges: &[EdgeKey], radius: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        // The lowerer already rejected a zero-resolved edge set (E0434) and a
+        // degenerate radius (E0435); the stub mirrors the kernel floor so a direct
+        // caller cannot record a degenerate selective fillet. It records the RESOLVED
+        // key count (what the §3 rule selected), not the geometry.
+        if edges.is_empty() {
+            return Err(GeometryError::new(
+                "stub backend: fillet_edges() needs at least one edge",
+            ));
+        }
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: fillet_edges() radius must be positive and finite",
+            ));
+        }
+        Ok(self.push(StubNode::FilletEdges {
+            inner: h,
+            edges: edges.len(),
+            radius,
+        }))
+    }
+
+    fn chamfer_edges(
+        &mut self,
+        h: Handle,
+        edges: &[EdgeKey],
+        distance: f64,
+    ) -> GeometryResult<Handle> {
+        self.require(h)?;
+        if edges.is_empty() {
+            return Err(GeometryError::new(
+                "stub backend: chamfer_edges() needs at least one edge",
+            ));
+        }
+        if !distance.is_finite() || distance <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: chamfer_edges() distance must be positive and finite",
+            ));
+        }
+        Ok(self.push(StubNode::ChamferEdges {
+            inner: h,
+            edges: edges.len(),
+            distance,
         }))
     }
 
@@ -991,6 +1119,130 @@ fn resolve_box_face_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<Face
         (r(z), r(y), r(x), r(f.area))
     });
     selected.into_iter().map(|f| f.key).collect()
+}
+
+/// One edge of the box edge catalog (§5): its midpoint key (an [`EdgeKey`]), the set
+/// of FACE tags that border it (an edge is the intersection of two faces), and which
+/// edge GROUP tags it belongs to. Used by both [`resolve_box_edge_tag`] (tag → edges)
+/// and [`resolve_box_edge_between`] (two faces → the shared edge).
+struct CatalogEdge {
+    key: EdgeKey,
+    /// The face tags this edge borders (exactly two, e.g. `top` + `xmin`).
+    bordering_faces: [&'static str; 2],
+    /// The edge group tags this edge belongs to (e.g. `top`, plus `all`).
+    groups: &'static [&'static str],
+}
+
+/// Build the 12-edge catalog of an origin-cornered box spanning `[0,dx]×[0,dy]×[0,dz]`.
+/// Each edge records its midpoint + length, the two faces it borders, and its group
+/// tags (`top` = the 4 top-rim edges at `z = dz`, `bottom` = the 4 at `z = 0`,
+/// `vertical` = the 4 uprights along `+Z`, `all` = every edge). This is the SINGLE
+/// source of truth the tag and `edge_between` resolvers both read, so they cannot
+/// disagree.
+fn box_edge_catalog(dx: f64, dy: f64, dz: f64) -> Vec<CatalogEdge> {
+    const TOP: &[&str] = &["top", "all"];
+    const BOTTOM: &[&str] = &["bottom", "all"];
+    const VERTICAL: &[&str] = &["vertical", "all"];
+    let edge = |point: (f64, f64, f64), length: f64, faces: [&'static str; 2], groups| CatalogEdge {
+        key: EdgeKey { point, length },
+        bordering_faces: faces,
+        groups,
+    };
+    vec![
+        // --- 4 bottom-rim edges (z = 0) ---
+        edge((dx / 2.0, 0.0, 0.0), dx, ["bottom", "ymin"], BOTTOM), // along X at y=0
+        edge((dx / 2.0, dy, 0.0), dx, ["bottom", "ymax"], BOTTOM),  // along X at y=dy
+        edge((0.0, dy / 2.0, 0.0), dy, ["bottom", "xmin"], BOTTOM), // along Y at x=0
+        edge((dx, dy / 2.0, 0.0), dy, ["bottom", "xmax"], BOTTOM),  // along Y at x=dx
+        // --- 4 top-rim edges (z = dz) ---
+        edge((dx / 2.0, 0.0, dz), dx, ["top", "ymin"], TOP), // along X at y=0
+        edge((dx / 2.0, dy, dz), dx, ["top", "ymax"], TOP),  // along X at y=dy
+        edge((0.0, dy / 2.0, dz), dy, ["top", "xmin"], TOP), // along Y at x=0
+        edge((dx, dy / 2.0, dz), dy, ["top", "xmax"], TOP),  // along Y at x=dx
+        // --- 4 vertical edges (along Z) at the 4 (x, y) corners ---
+        edge((0.0, 0.0, dz / 2.0), dz, ["xmin", "ymin"], VERTICAL),
+        edge((dx, 0.0, dz / 2.0), dz, ["xmax", "ymin"], VERTICAL),
+        edge((0.0, dy, dz / 2.0), dz, ["xmin", "ymax"], VERTICAL),
+        edge((dx, dy, dz / 2.0), dz, ["xmax", "ymax"], VERTICAL),
+    ]
+}
+
+/// Sort resolved edge keys by the §3 canonical tie-break — lexicographic on
+/// `(midpoint.z, midpoint.y, midpoint.x, length)`, each rounded to [`FACE_KEY_EPS`] —
+/// so ε-equal edges order identically across kernels. This is the load-bearing line
+/// that makes edge selection OCCT-version-stable; NEVER the kernel's iteration order.
+fn canonical_sort_edges(edges: &mut [EdgeKey]) {
+    let r = |v: f64| (v / FACE_KEY_EPS).round() as i64;
+    edges.sort_by_key(|e| {
+        let (x, y, z) = e.point;
+        (r(z), r(y), r(x), r(e.length))
+    });
+}
+
+/// Resolve a `box`-edge construction TAG to its concrete [`EdgeKey`]s — THE §3
+/// canonical resolution rule for EDGES, owned by `datum-core` (never OCCT, never
+/// `TopExp` order). Given the box's extents `(dx, dy, dz)`, it returns each named
+/// edge as its midpoint + length, CANONICALLY ORDERED by the §3 tie-break key
+/// `(midpoint.z, midpoint.y, midpoint.x, length)` rounded to [`FACE_KEY_EPS`]. The
+/// catalog (§5) is: `top` (4 top-rim) `bottom` (4 bottom-rim) `vertical` (4 uprights)
+/// `all` (all 12). An UNKNOWN tag, or a non-box base (`extents == None`), yields the
+/// EMPTY set — which the caller turns into E0434 (a zero-match tag is never a silent
+/// empty set).
+///
+/// Determinism is STRUCTURAL: this depends ONLY on the IR extents and the tag string,
+/// so the same source yields the same keys on every machine and every OCCT version.
+fn resolve_box_edge_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<EdgeKey> {
+    let Some((dx, dy, dz)) = extents else {
+        return Vec::new();
+    };
+    // A derived `edge_between(faceA, faceB)` tag (Approach C) is resolved by the
+    // dedicated function, which finds the unique shared edge.
+    if let Some(rest) = tag.strip_prefix("between:") {
+        if let Some((a, b)) = rest.split_once(',') {
+            // edge_between returns the shared edge(s); on success its result is already
+            // canonical. (The E0444 ambiguity check is in resolve_box_edge_between; for
+            // the tag-resolution path we just return whatever it finds, and the
+            // zero-match becomes E0434 like any other empty resolution.)
+            return resolve_box_edge_between(extents, a, b).unwrap_or_default();
+        }
+        return Vec::new();
+    }
+    let mut selected: Vec<EdgeKey> = box_edge_catalog(dx, dy, dz)
+        .into_iter()
+        .filter(|e| e.groups.contains(&tag))
+        .map(|e| e.key)
+        .collect();
+    canonical_sort_edges(&mut selected);
+    selected
+}
+
+/// Resolve `edge_between(face_a, face_b)` (Approach C) to the box edge(s) shared by
+/// the two named FACES — the §3 canonical rule for the derived edge reference. An
+/// edge borders a face when that face's tag is in the edge's `bordering_faces`; the
+/// shared edge is the one bordering BOTH. Returns the matching edge keys
+/// (canonically ordered), or `None` if the two faces share ZERO or MORE THAN ONE edge
+/// (the ambiguous/empty case the caller maps to E0444). A non-box base yields `None`.
+fn resolve_box_edge_between(
+    extents: Option<(f64, f64, f64)>,
+    face_a: &str,
+    face_b: &str,
+) -> Option<Vec<EdgeKey>> {
+    let (dx, dy, dz) = extents?;
+    let mut shared: Vec<EdgeKey> = box_edge_catalog(dx, dy, dz)
+        .into_iter()
+        .filter(|e| {
+            e.bordering_faces.contains(&face_a) && e.bordering_faces.contains(&face_b)
+        })
+        .map(|e| e.key)
+        .collect();
+    canonical_sort_edges(&mut shared);
+    // Exactly one shared edge is the well-defined case. Zero (e.g. two opposite faces
+    // like top/bottom) or more than one is ambiguous/empty → the caller raises E0444.
+    if shared.len() == 1 {
+        Some(shared)
+    } else {
+        None
+    }
 }
 
 /// Whether a 3×3 rotation matrix is (within a tight tolerance) the identity. The
@@ -1507,6 +1759,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Shell { open, thickness } => {
                 self.lower_shell(shape, open, thickness.value, span)?
             }
+            ShapeKind::FilletEdges { edges, radius } => {
+                self.lower_fillet_edges(shape, edges, radius.value, span)?
+            }
+            ShapeKind::ChamferEdges { edges, distance } => {
+                self.lower_chamfer_edges(shape, edges, distance.value, span)?
+            }
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
@@ -1894,6 +2152,145 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
             _ => None,
         }
+    }
+
+    /// Resolve an edge [`SubShapeRef`] to its concrete [`EdgeKey`]s via the §3
+    /// canonical rule (owned by `datum-core`, never the backend, never `TopExp`
+    /// order). Shared by `fillet_edges` and `chamfer_edges`. Reads the base solid's
+    /// box extents from the IR and applies [`resolve_box_edge_tag`] (which dispatches
+    /// the derived `between:…` tag to [`resolve_box_edge_between`]). A zero-match tag
+    /// is E0434 (never a silent empty set); an ambiguous/empty `edge_between` is E0444
+    /// (the two faces share zero or more than one edge). `op` names the caller for the
+    /// diagnostic ("fillet"/"chamfer").
+    fn resolve_selected_edges(
+        &self,
+        base_id: ShapeId,
+        edges: &SubShapeRef,
+        span: Span,
+    ) -> Result<Vec<EdgeKey>, Diagnostic> {
+        let extents = self.box_extents(base_id);
+        // A derived `edge_between(faceA, faceB)` reference (Approach C) gets its own
+        // ambiguity diagnostic (E0444): the two faces must share EXACTLY one edge.
+        if let Some(rest) = edges.tag.strip_prefix("between:") {
+            let (a, b) = rest.split_once(',').unwrap_or((rest, ""));
+            return match resolve_box_edge_between(extents, a, b) {
+                Some(keys) => Ok(keys),
+                None => Err(Diagnostic::error(
+                    format!(
+                        "`edge_between(.face_{a}, .face_{b})` does not name exactly one edge — the \
+                         two faces share zero or more than one edge (the edge-between scheme is \
+                         defined for two ADJACENT faces of a `box`: e.g. top + xmin)"
+                    ),
+                    span,
+                )
+                .with_code("E0444")),
+            };
+        }
+        let keys = resolve_box_edge_tag(extents, &edges.tag);
+        if keys.is_empty() {
+            return Err(Diagnostic::error(
+                format!(
+                    "`.edge_{}` names no edges on this solid (the edge-tag scheme is defined for a \
+                     `box` primitive: top/bottom/vertical/all)",
+                    edges.tag
+                ),
+                span,
+            )
+            .with_code("E0434"));
+        }
+        Ok(keys)
+    }
+
+    /// Lower a `fillet_edges(edges, radius)` to a [`GeometryBackend::fillet_edges`]
+    /// that rounds ONLY the resolved edges of the base solid (`inputs[0]`) with the
+    /// uniform `radius` — the SELECTIVE fillet (Pillar 2 Phase 2). The base solid is
+    /// built first; the §3 edge resolution runs in `datum-core` (the determinism
+    /// contract), and the backend receives the resolved keys, adding only those edges
+    /// to the SAME `BRepFilletAPI_MakeFillet` the all-edges builder uses.
+    ///
+    /// Degenerate inputs are localized E-codes (mirroring the all-edges E0429 guard):
+    ///  - a tag that resolves to ZERO edges => E0434 (an `edge_between` ambiguity is
+    ///    E0444), raised inside [`Lowerer::resolve_selected_edges`];
+    ///  - a non-positive (or non-finite) `radius` => E0435 (a degenerate round);
+    ///  - a radius too large for the smallest SELECTED edge (the kernel fillet fails)
+    ///    => E0436 (mapped from the backend `Err`, never a raw kernel message).
+    fn lower_fillet_edges(
+        &mut self,
+        shape: &crate::ir::Shape,
+        edges: &SubShapeRef,
+        radius: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(radius, "fillet radius", span)?;
+        if radius <= 0.0 {
+            return Err(
+                Diagnostic::error("a fillet's radius must be positive", span).with_code("E0435"),
+            );
+        }
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("fillet_edges has no base solid to round", span).with_code("E0435")
+        })?;
+        // The §3 determinism contract: resolve the edge tag to canonical keys HERE.
+        let keys = self.resolve_selected_edges(base_id, edges, span)?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("fillet_edges's base is a construction datum, not a solid", span)
+                .with_code("E0407")
+        })?;
+        self.backend.fillet_edges(base, &keys, radius).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not fillet the selected edges at radius {radius}mm — the radius is \
+                     likely too large for the smallest selected edge (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0436")
+        })
+    }
+
+    /// Lower a `chamfer_edges(edges, distance)` to a [`GeometryBackend::chamfer_edges`]
+    /// that bevels ONLY the resolved edges of the base solid (`inputs[0]`) with the
+    /// uniform setback `distance` — the SELECTIVE chamfer. Same §3 resolution and
+    /// E-code discipline as [`Lowerer::lower_fillet_edges`]: E0434 (zero-match tag) /
+    /// E0444 (`edge_between` ambiguity), E0435 (non-positive distance), E0436
+    /// (distance too large for the smallest selected edge).
+    fn lower_chamfer_edges(
+        &mut self,
+        shape: &crate::ir::Shape,
+        edges: &SubShapeRef,
+        distance: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(distance, "chamfer distance", span)?;
+        if distance <= 0.0 {
+            return Err(Diagnostic::error("a chamfer's distance must be positive", span)
+                .with_code("E0435"));
+        }
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("chamfer_edges has no base solid to bevel", span).with_code("E0435")
+        })?;
+        let keys = self.resolve_selected_edges(base_id, edges, span)?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "chamfer_edges's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        self.backend.chamfer_edges(base, &keys, distance).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not chamfer the selected edges at distance {distance}mm — the distance \
+                     is likely too large for the smallest selected edge (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0436")
+        })
     }
 
     /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
@@ -3067,6 +3464,248 @@ mod tests {
         assert_eq!(count_of(via_let), 1, "the cup opens exactly one face");
     }
 
+    // ---- Edge tags + selective fillet/chamfer (Pillar 2 Phase 2) ---------
+
+    #[test]
+    fn box_edge_tag_resolution_is_canonical_and_total() {
+        // The §3 EDGE rule resolves the box edge catalog (§5) to the expected
+        // midpoints, and an unknown tag / non-box base resolves to the EMPTY set (the
+        // caller turns that into E0434).
+        let ext = Some((50.0, 30.0, 20.0));
+        let top = resolve_box_edge_tag(ext, "top");
+        assert_eq!(top.len(), 4, "`top` names the 4 top-rim edges");
+        assert!(top.iter().all(|e| e.point.2 == 20.0), "all at z=dz");
+
+        let bottom = resolve_box_edge_tag(ext, "bottom");
+        assert_eq!(bottom.len(), 4, "`bottom` names the 4 bottom-rim edges");
+        assert!(bottom.iter().all(|e| e.point.2 == 0.0), "all at z=0");
+
+        let vertical = resolve_box_edge_tag(ext, "vertical");
+        assert_eq!(vertical.len(), 4, "`vertical` names the 4 uprights");
+        assert!(
+            vertical.iter().all(|e| e.length == 20.0),
+            "each upright is dz=20mm long"
+        );
+
+        let all = resolve_box_edge_tag(ext, "all");
+        assert_eq!(all.len(), 12, "`all` names every edge of the box");
+        // The §3 canonical tie-break orders by (z, y, x, length): the bottom rim
+        // (z=0) sorts first, the top rim (z=dz) sorts last.
+        assert_eq!(all.first().unwrap().point.2, 0.0, "bottom edge sorts first");
+        assert_eq!(all.last().unwrap().point.2, 20.0, "top edge sorts last");
+
+        // Unknown tag / non-box base => empty (a zero-match, E0434 upstream).
+        assert!(resolve_box_edge_tag(ext, "nope").is_empty());
+        assert!(resolve_box_edge_tag(None, "top").is_empty());
+    }
+
+    #[test]
+    fn edge_between_names_exactly_one_edge_for_adjacent_faces() {
+        // Approach C: the edge shared by two ADJACENT faces is unique. top + xmin share
+        // the single top-rim edge at x=0; the resolution is deterministic.
+        let ext = Some((50.0, 30.0, 20.0));
+        let e = resolve_box_edge_between(ext, "top", "xmin")
+            .expect("top + xmin share exactly one edge");
+        assert_eq!(e.len(), 1, "adjacent faces share exactly one edge");
+        assert_eq!(e[0].point, (0.0, 15.0, 20.0), "the +Z, x=0 rim edge");
+    }
+
+    #[test]
+    fn edge_between_opposite_faces_share_zero_edges() {
+        // top + bottom are OPPOSITE faces — they share NO edge. The resolver returns
+        // None (the caller maps that to E0444, never a silent empty pick).
+        let ext = Some((50.0, 30.0, 20.0));
+        assert!(
+            resolve_box_edge_between(ext, "top", "bottom").is_none(),
+            "opposite faces share no edge → None (E0444 upstream)"
+        );
+    }
+
+    #[test]
+    fn box_edge_tag_resolution_is_deterministic_across_resolutions() {
+        // DESIGN RISK #2 (the determinism contract) for EDGES: resolving the same tag
+        // twice yields a bit-identical key SEQUENCE — the §3 tie-break, not kernel
+        // order, owns it. `all` is the strongest check (all 12 edges, canonically
+        // ordered).
+        let ext = Some((50.0, 30.0, 20.0));
+        let a = resolve_box_edge_tag(ext, "all");
+        let b = resolve_box_edge_tag(ext, "all");
+        let keys_a: Vec<((f64, f64, f64), f64)> = a.iter().map(|e| (e.point, e.length)).collect();
+        let keys_b: Vec<((f64, f64, f64), f64)> = b.iter().map(|e| (e.point, e.length)).collect();
+        assert_eq!(
+            keys_a, keys_b,
+            "the canonical edge-key SEQUENCE is identical across resolutions"
+        );
+        // And the edge_between of the same two faces is stable.
+        let one = resolve_box_edge_between(ext, "top", "ymax");
+        let two = resolve_box_edge_between(ext, "top", "ymax");
+        assert_eq!(one, two, "edge_between is deterministic");
+    }
+
+    #[test]
+    fn lowering_a_selective_fillet_records_the_resolved_edge_count() {
+        // fillet_edges(b.edge_vertical, 4mm) builds the box ONCE and wraps it in a
+        // single FilletEdges node recording the 4 RESOLVED vertical edges (the §3 rule
+        // selected them) — a SUBSET of the 12, proving selectivity at the IR level.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 4.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("selective fillet lowers");
+        let Some(StubNode::FilletEdges { inner, edges, radius }) = b.node(root) else {
+            panic!("expected a fillet_edges node, got {:?}", b.node(root));
+        };
+        assert_eq!(*radius, 4.0, "the selective fillet records its radius");
+        assert_eq!(*edges, 4, "only the 4 vertical edges were resolved (a subset of 12)");
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Box { dx, dy, dz }) if *dx == 50.0 && *dy == 30.0 && *dz == 20.0
+        ));
+    }
+
+    #[test]
+    fn lowering_an_edge_between_fillet_records_one_edge() {
+        // fillet_edges(edge_between(b.face_top, b.face_xmin), 3mm) resolves to EXACTLY
+        // one edge (Approach C) — proving the edge_between operator names a single edge.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                let e = edge_between(block.face_top, block.face_xmin);
+                return fillet_edges(e, 3.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("edge_between fillet lowers");
+        let Some(StubNode::FilletEdges { edges, .. }) = b.node(root) else {
+            panic!("expected a fillet_edges node, got {:?}", b.node(root));
+        };
+        assert_eq!(*edges, 1, "edge_between(top, xmin) names exactly one edge");
+    }
+
+    #[test]
+    fn lowering_an_unknown_edge_tag_is_e0434() {
+        // `.edge_diagonal` is not in the box catalog → a zero-match tag → E0434, never a
+        // silent empty edge set.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_diagonal, 3.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("an unknown edge tag must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0434")),
+            "expected E0434, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_selective_fillet_radius_is_e0435() {
+        // A zero/negative radius rounds nothing (or inverts): degenerate. Rejected at
+        // the kernel boundary with E0435 (the selective analogue of E0429).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 0.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-radius selective fillet must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0435")),
+            "expected E0435, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_selective_chamfer_distance_is_e0435() {
+        // A zero/negative distance bevels nothing: degenerate. E0435, mirroring the
+        // selective fillet guard.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer_edges(block.edge_top, -1.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a negative-distance selective chamfer must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0435")),
+            "expected E0435, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_an_ambiguous_edge_between_is_e0444() {
+        // top + bottom are OPPOSITE faces — they share no edge. edge_between is then
+        // ambiguous/empty → E0444 at lowering, never a silent empty pick.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                let e = edge_between(block.face_top, block.face_bottom);
+                return fillet_edges(e, 3.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("an ambiguous edge_between must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0444")),
+            "expected E0444, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn selective_fillet_resolves_fewer_edges_than_all_edges_fillet() {
+        // SELECTIVITY at the IR level: a `vertical` selective fillet resolves 4 edges;
+        // the universal `all` tag resolves all 12. Fewer edges rounded → less material
+        // removed (the volume relationship is asserted end-to-end in the OCCT tests).
+        let selective = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 3.0mm);
+            }
+        "#;
+        let all_edges = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_all, 3.0mm);
+            }
+        "#;
+        let count = |src: &str| -> usize {
+            let design = design_of(src);
+            let mut b = StubBackend::new();
+            let root = lower(&design, &mut b).expect("lowers");
+            match b.node(root) {
+                Some(StubNode::FilletEdges { edges, .. }) => *edges,
+                other => panic!("expected fillet_edges, got {other:?}"),
+            }
+        };
+        assert_eq!(count(selective), 4);
+        assert_eq!(count(all_edges), 12);
+        assert!(
+            count(selective) < count(all_edges),
+            "a selective fillet rounds FEWER edges than the all-edges fillet"
+        );
+    }
+
     // ---- Lowering: chamfer (bevel all edges of a solid) ------------------
 
     #[test]
@@ -3315,6 +3954,8 @@ mod tests {
                 StubNode::Profile { .. } => "profile",
                 StubNode::Extrude { .. } => "extrude",
                 StubNode::Shell { .. } => "shell",
+                StubNode::FilletEdges { .. } => "fillet_edges",
+                StubNode::ChamferEdges { .. } => "chamfer_edges",
             })
             .collect();
         assert_eq!(

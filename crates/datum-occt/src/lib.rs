@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use datum_core::geom::{FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle};
+use datum_core::geom::{EdgeKey, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle};
 
 #[cxx::bridge(namespace = "datum_occt")]
 mod ffi {
@@ -55,6 +55,18 @@ mod ffi {
             h: usize,
             open_faces: &[f64],
             thickness: f64,
+        ) -> Result<usize>;
+        fn fillet_edges(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            edges: &[f64],
+            radius: f64,
+        ) -> Result<usize>;
+        fn chamfer_edges(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            edges: &[f64],
+            distance: f64,
         ) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -202,6 +214,45 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .shell(h.0, &flat, thickness)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn fillet_edges(&mut self, h: Handle, edges: &[EdgeKey], radius: f64) -> GeometryResult<Handle> {
+        // Flatten each resolved edge key to [px, py, pz, length] — the midpoint (the
+        // backend matches the kernel edge nearest to it) plus the length. The
+        // SELECTION was already done deterministically by the lowerer (datum-core);
+        // the shim only locates each key's edge and adds it to the fillet.
+        let mut flat = Vec::with_capacity(edges.len() * 4);
+        for k in edges {
+            flat.push(k.point.0);
+            flat.push(k.point.1);
+            flat.push(k.point.2);
+            flat.push(k.length);
+        }
+        self.ctx
+            .pin_mut()
+            .fillet_edges(h.0, &flat, radius)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn chamfer_edges(
+        &mut self,
+        h: Handle,
+        edges: &[EdgeKey],
+        distance: f64,
+    ) -> GeometryResult<Handle> {
+        let mut flat = Vec::with_capacity(edges.len() * 4);
+        for k in edges {
+            flat.push(k.point.0);
+            flat.push(k.point.1);
+            flat.push(k.point.2);
+            flat.push(k.length);
+        }
+        self.ctx
+            .pin_mut()
+            .chamfer_edges(h.0, &flat, distance)
             .map(Handle)
             .map_err(err)
     }

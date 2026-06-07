@@ -88,6 +88,26 @@ struct OcctCtx {
   std::size_t shell(std::size_t h, rust::Slice<const double> open_faces,
                     double thickness);
 
+  // Round ONLY the named edges of solid `h` with a uniform `radius` (mm) — the
+  // SELECTIVE fillet (Pillar 2 Phase 2). `edges` is interleaved [px,py,pz, len, …]
+  // (4 doubles each): an edge MIDPOINT + length RESOLVED by datum-core's §3 rule. For
+  // each key, the shim selects the kernel edge whose own midpoint is NEAREST (a pure,
+  // TopExp-order-INDEPENDENT lookup — the deterministic selection already happened
+  // upstream), then adds ONLY those edges to the SAME BRepFilletAPI_MakeFillet the
+  // all-edges fillet uses, REQUIRING IsDone() before returning. A radius too large for
+  // the smallest selected edge, a key matching no edge, or a kernel failure throws
+  // (-> a Rust Err), never a crash.
+  std::size_t fillet_edges(std::size_t h, rust::Slice<const double> edges,
+                           double radius);
+
+  // Bevel ONLY the named edges of solid `h` with a uniform setback `distance` (mm) —
+  // the SELECTIVE chamfer. Same edge-key encoding and matching as fillet_edges; adds
+  // the selected edges to a BRepFilletAPI_MakeChamfer, REQUIRING IsDone() before
+  // returning. A distance too large for the smallest selected edge, a key matching no
+  // edge, or a kernel failure throws (-> a Rust Err), never a crash.
+  std::size_t chamfer_edges(std::size_t h, rust::Slice<const double> edges,
+                            double distance);
+
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
 

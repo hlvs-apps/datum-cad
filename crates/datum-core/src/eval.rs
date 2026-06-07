@@ -213,6 +213,14 @@ enum Value {
     /// the `face_` prefix stripped. Consumed by `shell(...)`; resolved to concrete
     /// kernel faces by the canonical §3 rule at geometry lowering, never here.
     FaceSet { shape: ShapeId, tag: String },
+    /// A deterministic SET of edges on one solid, named by a construction TAG
+    /// (Pillar 2 Phase 2) — the result of a `.edge_<tag>` field access (`shape` is the
+    /// base solid; `tag` is the construction tag `top`/`vertical`/…/`all` with the
+    /// `edge_` prefix stripped) OR of an `edge_between(...)` call (the synthesized
+    /// `between:<faceA>,<faceB>` tag). Consumed by `fillet_edges` / `chamfer_edges`;
+    /// resolved to concrete kernel edges by the canonical §3 rule at geometry
+    /// lowering, never here.
+    EdgeSet { shape: ShapeId, tag: String },
     /// A reference to a *provided* interface, by index into [`Design::interfaces`].
     Interface(usize),
     /// A fit-class symbol (`H7`, `g6`).
@@ -244,6 +252,7 @@ impl Value {
             Value::Profile(_) => "profile",
             Value::Face(_) => "face",
             Value::FaceSet { .. } => "face set",
+            Value::EdgeSet { .. } => "edge set",
             Value::Interface(_) => "interface",
             Value::FitClass(_) => "fit class",
             Value::Signature(_) => "interface signature",
@@ -1182,6 +1191,17 @@ impl<'a> Evaluator<'a> {
                 tag: tag.to_string(),
             });
         }
+        // A `.edge_<tag>` access (Pillar 2 Phase 2) names a TAG-defined SET of the
+        // solid's kernel edges (`b.edge_top`, `b.edge_vertical`), carried as an
+        // `EdgeSet` for `fillet_edges`/`chamfer_edges`. Resolved to concrete kernel
+        // edges by the canonical §3 rule at geometry lowering — never here, never the
+        // backend. The `edge_` prefix is reserved for this scheme.
+        if let Some(tag) = field.strip_prefix("edge_") {
+            return Ok(Value::EdgeSet {
+                shape,
+                tag: tag.to_string(),
+            });
+        }
         let face = FaceRef {
             shape,
             name: field.to_string(),
@@ -1650,6 +1670,54 @@ impl<'a> Evaluator<'a> {
                 let thickness = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::shell(&mut self.design, solid, open, thickness, span);
                 Ok(Some(Value::Shape(id)))
+            }
+            // `fillet_edges(edges, radius)` rounds ONLY the edges named by `edges`
+            // (an `EdgeSet`: a `.edge_*` field access or an `edge_between(...)`) with
+            // a uniform `radius` — a single IR node lowering to the SAME OCCT
+            // `BRepFilletAPI_MakeFillet` the all-edges `fillet` uses, but adding only
+            // the resolved keyed edges. The §3 tag resolution, the zero-match (E0434),
+            // the non-positive-radius (E0435) and too-large-radius (E0436) checks all
+            // fire at geometry lowering.
+            "fillet_edges" => {
+                let (solid, edges) = self.arg_edge_set(name, argv, 0, span)?;
+                let radius = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::fillet_edges(&mut self.design, solid, edges, radius, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `chamfer_edges(edges, distance)` bevels ONLY the named edges with a
+            // uniform setback `distance` — the SELECTIVE analogue of `chamfer`,
+            // lowering to the same OCCT `BRepFilletAPI_MakeChamfer` over a subset.
+            "chamfer_edges" => {
+                let (solid, edges) = self.arg_edge_set(name, argv, 0, span)?;
+                let distance = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::chamfer_edges(&mut self.design, solid, edges, distance, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `edge_between(faces_a, faces_b)` (Approach C) names the edge(s) shared by
+            // the two FACE sets, returning an `EdgeSet` carried by a synthesized
+            // `between:<tagA>,<tagB>` tag. Both face sets must be on the SAME solid
+            // (checked here); the shared-edge resolution (and the E0444 zero-or-many
+            // ambiguity check) fires at geometry lowering, where the box geometry is
+            // known.
+            "edge_between" => {
+                let (shape_a, tag_a) = self.arg_face_set(name, argv, 0, span)?;
+                let (shape_b, tag_b) = self.arg_face_set(name, argv, 1, span)?;
+                if shape_a != shape_b {
+                    self.fatal(
+                        format!(
+                            "`{}`'s two faces must be on the same solid (got `.face_{}` and \
+                             `.face_{}` on different solids)",
+                            name, tag_a, tag_b
+                        ),
+                        span,
+                        "E0444",
+                    );
+                    return Err(Abort);
+                }
+                Ok(Some(Value::EdgeSet {
+                    shape: shape_a,
+                    tag: format!("between:{tag_a},{tag_b}"),
+                }))
             }
             // A real involute gear blank (teeth, not a plain disk). `spur_gear` has
             // a zero helix angle; `helical_gear` takes one. The backend extrudes the
@@ -2797,6 +2865,90 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Fetch argument `i` as a single `FaceSet` (`b.face_top`) — its base `ShapeId`
+    /// and bare construction tag. Used by `edge_between(faces_a, faces_b)` (Approach
+    /// C). The static type checker already rejects a non-`FaceSet` in the slot; this
+    /// is the runtime safety net (mirrors `arg_profile`).
+    fn arg_face_set(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<(ShapeId, String)> {
+        match argv.get(i) {
+            Some((Value::FaceSet { shape, tag }, _)) => Ok((*shape, tag.clone())),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a face set (a `.face_*`), found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as a single `EdgeSet` (`b.edge_top`, or an
+    /// `edge_between(...)`) — returning its base solid `ShapeId` and the
+    /// [`SubShapeRef`] (edge kind) carrying the construction tag. Used by
+    /// `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)`. The static
+    /// type checker already rejects a non-`EdgeSet` in the slot; this is the runtime
+    /// safety net (mirrors `arg_profile`).
+    fn arg_edge_set(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<(ShapeId, SubShapeRef)> {
+        match argv.get(i) {
+            Some((Value::EdgeSet { shape, tag }, _)) => Ok((
+                *shape,
+                SubShapeRef {
+                    shape: *shape,
+                    kind: SubShapeKind::Edge,
+                    tag: tag.clone(),
+                },
+            )),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be an edge set (a `.edge_*` or an \
+                         `edge_between(...)`), found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
     /// Fetch argument `i` as the OPEN-FACE spec of `shell` — either a single
     /// `FaceSet` (`b.face_top`) or a `[FaceSet]` (`[b.face_top, b.face_xmin]`), the
     /// single form being sugar for a one-element list. Returns the open faces as a
@@ -2952,6 +3104,9 @@ fn is_builtin(name: &str) -> bool {
             | "rounded_rect_profile"
             | "extrude"
             | "shell"
+            | "fillet_edges"
+            | "chamfer_edges"
+            | "edge_between"
             | "spur_gear"
             | "helical_gear"
             | "union"

@@ -157,6 +157,9 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `rounded_rect_profile(w: Length, h: Length, r: Length)` | `Profile` | `rounded_rect_profile(40.0mm, 20.0mm, 5.0mm)` — a `w`x`h` rectangle with corner radius `r` (a slot). dims **positive**, `2r <= w` and `2r <= h`, else `E0439` |
 | `extrude(profile: Profile, height: Length, axis: Axis)` | `Solid` | `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — drag a 2D `profile` straight along `axis` (`+Z`) for `height` (a prism). height **positive** else `E0441`; a kernel build failure → `E0443` |
 | `shell(solid: Solid, open: FaceSet \| [FaceSet], thickness: Length)` | `Solid` | `shell(b, b.face_top, 2.0mm)` — **hollow** `solid` to a uniform wall `thickness`, removing the named open faces (an open-top cup). The open faces are **face sets** from `.face_<tag>` on a `box`: `top` / `bottom` / `xmin` / `xmax` / `ymin` / `ymax` / `all`. A tag naming no face → `E0434`; thickness **positive** and under half the smallest extent else `E0437`; the open set non-empty and not all faces else `E0438` |
+| `fillet_edges(edges: EdgeSet, radius: Length)` | `Solid` | `fillet_edges(b.edge_vertical, 5.0mm)` — round **only** the named edges of a solid at a uniform `radius` (the **selective** fillet). `edges` is an **edge set** from `.edge_<tag>` on a `box`: `top` (4 top-rim) / `bottom` (4 bottom-rim) / `vertical` (4 uprights) / `all` (12) — or an `edge_between(...)`. A tag naming no edge → `E0434`; radius **positive** else `E0435`; too large for the smallest selected edge → `E0436` |
+| `chamfer_edges(edges: EdgeSet, distance: Length)` | `Solid` | `chamfer_edges(b.edge_top, 2.0mm)` — bevel **only** the named edges at a uniform setback `distance` (the **selective** chamfer). Same edge sets and error codes as `fillet_edges` |
+| `edge_between(a: FaceSet, b: FaceSet)` | `EdgeSet` | `edge_between(b.face_top, b.face_xmin)` — the single edge **shared by two adjacent faces** (Approach C). The two faces must be **adjacent** and on the **same** solid (else `E0444`); pass the result to `fillet_edges`/`chamfer_edges` |
 | `spur_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length)` | `Solid` | `spur_gear(2.0mm, 17, 20deg, 6.0mm)` — real involute teeth |
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle)` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)` |
 | `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **fuse** solids into one anonymous solid |
@@ -225,6 +228,16 @@ Notes:
   to the concrete kernel face by a canonical geometric rule owned by the compiler, so
   the **same source names the same face** across OCCT versions. A tag that names no
   face is `E0434` (never a silent empty set).
+- A **`.edge_<tag>`** access is the EDGE analogue (Pillar 2): it names a deterministic
+  **set of kernel edges** (an `EdgeSet`). On a `box` the tags are `top` (4 top-rim) /
+  `bottom` (4 bottom-rim) / `vertical` (4 uprights) / `all` (12). An `EdgeSet` is
+  consumed by `fillet_edges(...)` / `chamfer_edges(...)`; a single edge can also be
+  named compositionally as the one **shared by two adjacent faces** via
+  `edge_between(b.face_top, b.face_xmin)`. The resolution is the same canonical,
+  compiler-owned rule (the **same source names the same edges** across OCCT versions);
+  a tag naming no edge is `E0434`, and an `edge_between` that is not exactly one edge is
+  `E0444`. These references are specified on **primitive `box` solids** (Phase 2), not
+  post-boolean solids.
 - The `==` in `ensure` is a **tolerance band**, never exact float equality.
 - An `obligation` predicate must compare a metric (`clearance`/`interference`/
   `center_distance`) to a **constant threshold** to be measurable; metric-vs-metric

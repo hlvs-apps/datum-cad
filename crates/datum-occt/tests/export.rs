@@ -6,7 +6,7 @@
 //! non-empty, valid header, triangle/entity counts > 0), never byte-identity —
 //! OCCT geometry is not guaranteed bit-reproducible across platforms.
 
-use datum_core::geom::{lower, lower_standard_part, FaceKey, GeometryBackend};
+use datum_core::geom::{lower, lower_standard_part, EdgeKey, FaceKey, GeometryBackend};
 use datum_core::pipeline::{compile, compile_path};
 use datum_core::span::Span;
 use datum_core::standard;
@@ -825,5 +825,214 @@ fn shell_open_face_key_far_from_any_face_is_an_error_not_a_silent_wrong_pick() {
     assert!(
         result.is_err(),
         "a face key matching no face must be an Err, not a silent wrong pick"
+    );
+}
+
+// ---- selective fillet_edges / chamfer_edges (Pillar 2 Phase 2) ---------------
+
+#[test]
+fn fillet_edges_box_example_exports_valid_stl_and_step() {
+    // The `fillet_edges` builder, end to end: the round-only-the-verticals example
+    // exports valid STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/fillet_edges_box.datum"),
+        "fillet_edges_box",
+    );
+}
+
+/// Lower a single-part source to a real OCCT solid and measure its volume.
+fn volume_of(src: &str, backend: &mut OcctBackend) -> f64 {
+    let design = compile(src);
+    assert!(design.accepted(), "compile: {:?}", design.diagnostics);
+    let h = lower(design.design.as_ref().unwrap(), backend).expect("lowers");
+    backend.volume(h).expect("OCCT measures volume")
+}
+
+#[test]
+fn selective_fillet_volume_is_between_the_raw_box_and_the_all_edges_fillet() {
+    // THE selectivity property, end to end through real OCCT geometry:
+    //   raw box  >  selective (4 vertical edges)  >  all-edges fillet (12 edges)
+    // Rounding ONLY 4 edges removes LESS material than rounding all 12, but still
+    // removes SOME (so it is strictly below the raw box). This proves both that the
+    // selective builder really runs the kernel fillet (real geometry, not a stub) AND
+    // that it rounds a proper SUBSET (the whole point of Phase 2).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let selective_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_vertical, 4.0mm);
+        }
+    "#;
+    let all_edges_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet(block, 4.0mm);
+        }
+    "#;
+
+    let mut backend = OcctBackend::new();
+    let raw = volume_of(raw_src, &mut backend);
+    let selective = volume_of(selective_src, &mut backend);
+    let all_edges = volume_of(all_edges_src, &mut backend);
+
+    assert!(raw > 0.0 && selective > 0.0 && all_edges > 0.0, "all volumes positive");
+    assert!(
+        selective < raw,
+        "a selective fillet REMOVES material: selective {selective} should be < raw {raw}"
+    );
+    assert!(
+        selective > all_edges,
+        "rounding FEWER edges removes LESS material: selective {selective} should be > \
+         all-edges {all_edges} (proving selectivity)"
+    );
+}
+
+#[test]
+fn selective_chamfer_box_removes_material() {
+    // The selective chamfer of a box's top-rim edges runs the real kernel chamfer and
+    // removes material (the chamfered solid is strictly smaller than the raw box).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let bevelled_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return chamfer_edges(block.edge_top, 3.0mm);
+        }
+    "#;
+    let mut backend = OcctBackend::new();
+    let raw = volume_of(raw_src, &mut backend);
+    let bevelled = volume_of(bevelled_src, &mut backend);
+    assert!(bevelled > 0.0, "the bevelled box keeps positive volume");
+    assert!(
+        bevelled < raw,
+        "a selective chamfer removes material: {bevelled} < {raw}"
+    );
+}
+
+#[test]
+fn edge_between_fillet_rounds_exactly_one_edge() {
+    // `edge_between(face_top, face_xmin)` names ONE edge; filleting it removes LESS
+    // material than filleting the 4 vertical edges (one edge < four edges), and more
+    // than the raw box removes (which is zero). This confirms edge_between resolves to
+    // a single edge end to end through real geometry.
+    let one_edge_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            let e = edge_between(block.face_top, block.face_xmin);
+            return fillet_edges(e, 3.0mm);
+        }
+    "#;
+    let four_edges_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_vertical, 3.0mm);
+        }
+    "#;
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let mut backend = OcctBackend::new();
+    let raw = volume_of(raw_src, &mut backend);
+    let one = volume_of(one_edge_src, &mut backend);
+    let four = volume_of(four_edges_src, &mut backend);
+    assert!(
+        one < raw,
+        "filleting one edge removes material: {one} < raw {raw}"
+    );
+    assert!(
+        one > four,
+        "filleting ONE edge removes less than filleting FOUR: {one} should be > {four}"
+    );
+}
+
+#[test]
+fn selective_fillet_radius_too_large_is_an_error_not_a_crash() {
+    // A radius larger than the smallest SELECTED edge can take makes the kernel fillet
+    // fail. The shim REQUIRES IsDone() before returning, so it surfaces as a clean Err
+    // (mapped to E0436 upstream), never a crash. We drive the backend directly with a
+    // resolved vertical edge of a 20mm cube and an impossible 60mm radius.
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    // A vertical edge of the cube: midpoint (0,0,10), length 20.
+    let vert = EdgeKey {
+        point: (0.0, 0.0, 10.0),
+        length: 20.0,
+    };
+    let result = backend.fillet_edges(cube, &[vert], 60.0);
+    assert!(
+        result.is_err(),
+        "an over-large selective fillet radius must surface as an Err, not a crash"
+    );
+    // A sane radius on the same edge succeeds and removes material.
+    let cube2 = backend.box3(20.0, 20.0, 20.0).expect("cube2");
+    let raw = backend.volume(cube2).expect("raw cube volume");
+    let vert2 = EdgeKey {
+        point: (0.0, 0.0, 10.0),
+        length: 20.0,
+    };
+    let rounded = backend
+        .fillet_edges(cube2, &[vert2], 3.0)
+        .expect("a 3mm selective fillet on a 20mm cube edge succeeds");
+    let rounded_vol = backend.volume(rounded).expect("rounded volume");
+    assert!(rounded_vol > 0.0 && rounded_vol < raw, "a real fillet removes material: {rounded_vol} < {raw}");
+}
+
+#[test]
+fn selective_edge_key_far_from_any_edge_is_an_error_not_a_silent_wrong_pick() {
+    // The backend matches each resolved key to its NEAREST kernel edge, but a key that
+    // lands far from EVERY edge (a resolution/geometry disagreement) is rejected, never
+    // a silent wrong pick (invariant 3). A point 1m away from a 20mm cube matches no
+    // edge within tolerance.
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    let far = EdgeKey {
+        point: (1000.0, 1000.0, 1000.0),
+        length: 20.0,
+    };
+    let result = backend.fillet_edges(cube, &[far], 2.0);
+    assert!(
+        result.is_err(),
+        "an edge key matching no edge must be an Err, not a silent wrong pick"
+    );
+}
+
+#[test]
+fn selective_fillet_edge_selection_is_deterministic_across_build_orders() {
+    // DESIGN RISK #2 (the determinism contract) END TO END through OCCT: the SAME cup
+    // built two different ways must produce the SAME selectively-filleted geometry —
+    // here the SAME measured volume — because the edge selection depends only on the IR
+    // extents + the tag (the §3 canonical rule), never the kernel's edge order.
+    let via_let = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_vertical, 4.0mm);
+        }
+    "#;
+    let via_helper = r#"
+        fn main() { process fdm; emit b(); }
+        fn mk() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+        fn b() -> Solid {
+            let block = mk();
+            return fillet_edges(block.edge_vertical, 4.0mm);
+        }
+    "#;
+    let mut backend = OcctBackend::new();
+    let a = volume_of(via_let, &mut backend);
+    let b = volume_of(via_helper, &mut backend);
+    assert!(
+        (a - b).abs() < a * 1e-9,
+        "the same selective fillet built two ways must measure the same volume: {a} vs {b}"
     );
 }

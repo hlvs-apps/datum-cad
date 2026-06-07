@@ -1,0 +1,47 @@
+// fillet_edges_box.datum — a block with ONLY its 4 vertical edges rounded.
+//
+// `fillet_edges(edges, radius)` rounds ONLY the edges named by `edges` — the
+// SELECTIVE fillet — unlike `fillet(solid, radius)`, which rounds ALL edges. Here
+// `b.edge_vertical` names the box's 4 upright edges (along +Z); the top and bottom
+// rims are left sharp. The OCCT backend builds it with the SAME
+// `BRepFilletAPI_MakeFillet` the all-edges fillet uses, adding only the 4 resolved
+// edges (the smallest possible kernel delta).
+//
+// `b.edge_vertical` is an EDGE SET — a deterministic reference to a subset of the
+// box's edges, named by a construction TAG (not a kernel index). The tag is
+// resolved to the concrete kernel edges by a canonical, ε-tie-broken geometric rule
+// owned by datum-core, so the SAME source names the SAME edges across OCCT versions.
+// The box edge-tag catalog is: top (4 top-rim) / bottom (4 bottom-rim) /
+// vertical (4 uprights) / all (all 12). An edge can also be named compositionally as
+// the one shared by two faces: `edge_between(b.face_top, b.face_xmin)`.
+//
+// Because only 4 of the 12 edges are rounded, the result has STRICTLY LESS volume
+// than the raw block (material is removed at the rounded uprights) but MORE volume
+// than the all-edges `fillet(block, radius)` (fewer edges rounded removes less
+// material) — the defining property of selectivity.
+//
+// The radius must be positive (else E0435) and small enough for the smallest
+// SELECTED edge (a radius too large makes the kernel fillet fail — E0436). Here a
+// 5mm radius rounds a 50 x 30 x 20mm block's verticals comfortably (each vertical
+// edge is 20mm; the rounded corners stay well within the 30mm depth).
+//
+// Like `box_plate`, `fn main` sets the build process and emits the deliverable; the
+// part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit rounded_uprights(width: 50.0mm, depth: 30.0mm, height: 20.0mm, radius: 5.0mm);
+}
+
+fn rounded_uprights(
+    width: Length = 50.0mm,
+    depth: Length = 30.0mm,
+    height: Length = 20.0mm,
+    radius: Length = 5.0mm,
+) -> Solid {
+    require(radius > 0.0mm);          // a fillet needs a positive radius
+    require(radius * 2.0 < width);    // keep the radius under the corner spacing
+
+    let block = box(width, depth, height);
+    return fillet_edges(block.edge_vertical, radius);   // round only the 4 uprights
+}

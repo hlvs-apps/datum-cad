@@ -106,8 +106,12 @@ pub struct SubShapeRef {
     pub shape: ShapeId,
     /// Whether the tag names edges or faces.
     pub kind: SubShapeKind,
-    /// The symbolic construction tag (`top`, `bottom`, `xmin`, …, or `all`) —
-    /// author-facing, NEVER a kernel index.
+    /// The symbolic construction tag — author-facing, NEVER a kernel index. For a
+    /// FACE this is `top`/`bottom`/`xmin`/`xmax`/`ymin`/`ymax`/`all`; for an EDGE it
+    /// is `top`/`bottom`/`vertical`/`all` (the box edge catalog, §5), OR the
+    /// derived `between:<faceA>,<faceB>` form synthesized by `edge_between(...)`
+    /// (Approach C: the edge shared by two tagged faces). The resolver in
+    /// [`crate::geom`] interprets it; the author never writes `between:…` by hand.
     pub tag: String,
 }
 
@@ -191,6 +195,37 @@ pub enum ShapeKind {
     Shell {
         open: Vec<SubShapeRef>,
         thickness: Quantity,
+    },
+    /// `fillet_edges(edges, radius)` — round ONLY the edges named by `edges` on the
+    /// base solid (`inputs[0]`) with a uniform `radius` (Pillar 2 Phase 2: SELECTIVE
+    /// fillet). Lowers to [`crate::geom::GeometryBackend::fillet_edges`] (the SAME
+    /// `BRepFilletAPI_MakeFillet` the all-edges `fillet` uses, but adding ONLY the
+    /// resolved keyed edges — the smallest possible kernel delta). The `edges`
+    /// [`SubShapeRef`] names a TAG-defined set of edges (`box`'s `top`/`vertical`/…,
+    /// or an `edge_between(...)`); the canonical §3 resolution to concrete kernel
+    /// edges is done at lowering, in `datum-core`, never the backend. A tag that
+    /// resolves to ZERO edges is E0434; a non-positive `radius` is E0435; a radius too
+    /// large for the smallest SELECTED edge makes the kernel fillet fail, surfaced as
+    /// E0436. The result is SMALLER in volume than the raw solid (material is removed
+    /// at the rounded edges), but LARGER than the all-edges fillet (fewer edges
+    /// rounded removes less material). M10's `fillet(s, r)` is sugar for
+    /// `fillet_edges(s.edge_all, r)`.
+    FilletEdges {
+        edges: SubShapeRef,
+        radius: Quantity,
+    },
+    /// `chamfer_edges(edges, distance)` — bevel ONLY the edges named by `edges` on the
+    /// base solid (`inputs[0]`) with a uniform setback `distance` (Pillar 2 Phase 2:
+    /// SELECTIVE chamfer). Lowers to [`crate::geom::GeometryBackend::chamfer_edges`]
+    /// (the SAME `BRepFilletAPI_MakeChamfer` the all-edges `chamfer` uses, but adding
+    /// ONLY the resolved keyed edges). The `edges` [`SubShapeRef`] names a TAG-defined
+    /// set of edges; the canonical §3 resolution is done at lowering. A tag that
+    /// resolves to ZERO edges is E0434; a non-positive `distance` is E0435; a distance
+    /// too large for the smallest SELECTED edge is E0436. M10's `chamfer(s, d)` is
+    /// sugar for `chamfer_edges(s.edge_all, d)`.
+    ChamferEdges {
+        edges: SubShapeRef,
+        distance: Quantity,
     },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the

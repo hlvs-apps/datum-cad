@@ -158,6 +158,50 @@ pub fn shell(
     design.add_shape(ShapeKind::Shell { open, thickness }, span, vec![solid])
 }
 
+/// `fillet_edges(edges, radius)` — round ONLY the edges named by `edges` on the
+/// base `solid` with a uniform `radius` (Pillar 2 Phase 2: SELECTIVE fillet).
+/// Returns the new shape's id, construction-history-linked to the base solid
+/// (`inputs[0]`) — the same single-shape-input shape `fillet`/`shell` use (so
+/// `.inner`/`.axis` faces resolve through it). Records the edge references + radius
+/// for lowering.
+///
+/// `radius` positivity (E0435), a radius too large for the smallest SELECTED edge
+/// (E0436), and the §3 tag resolution (a zero-match tag is E0434) are all validated
+/// at geometry lowering — mirroring the box (E0422) positivity guard: the builder
+/// records the parameters; the kernel boundary rejects (or fails) the degenerate
+/// fillet.
+pub fn fillet_edges(
+    design: &mut Design,
+    solid: ShapeId,
+    edges: SubShapeRef,
+    radius: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::FilletEdges { edges, radius }, span, vec![solid])
+}
+
+/// `chamfer_edges(edges, distance)` — bevel ONLY the edges named by `edges` on the
+/// base `solid` with a uniform setback `distance` (Pillar 2 Phase 2: SELECTIVE
+/// chamfer). Returns the new shape's id, construction-history-linked to the base
+/// solid (`inputs[0]`). Records the edge references + distance for lowering.
+///
+/// `distance` positivity (E0435), a distance too large for the smallest SELECTED
+/// edge (E0436), and the §3 tag resolution (a zero-match tag is E0434) are all
+/// validated at geometry lowering — mirroring the fillet (E0435) positivity guard.
+pub fn chamfer_edges(
+    design: &mut Design,
+    solid: ShapeId,
+    edges: SubShapeRef,
+    distance: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::ChamferEdges { edges, distance },
+        span,
+        vec![solid],
+    )
+}
+
 /// Build an axis-aligned rectangular box of the given extents, one corner at the
 /// origin. Returns the new shape's id. Like `cylinder`, it has no construction
 /// inputs (it is a primitive) and records its dimensions for lowering.
@@ -330,10 +374,13 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             ShapeKind::BoreHole { .. }
             | ShapeKind::Fillet { .. }
             | ShapeKind::Chamfer { .. }
+            | ShapeKind::FilletEdges { .. }
+            | ShapeKind::ChamferEdges { .. }
             | ShapeKind::Shell { .. } => {
                 // The blank / base solid is the first input; follow it for the outer
-                // size. Drilling a bore, rounding, bevelling, or hollowing the solid
-                // does not change the (pitch) diameter the shape presents.
+                // size. Drilling a bore, rounding, bevelling (all or some edges), or
+                // hollowing the solid does not change the (pitch) diameter the shape
+                // presents.
                 if let Some(&base) = s.inputs.first() {
                     worklist.push(base);
                 }
@@ -629,6 +676,68 @@ mod tests {
         let cyl = cylinder(&mut d, Quantity::mm(34.0), Quantity::mm(6.0), ax, span());
         let bevelled = chamfer(&mut d, cyl, Quantity::mm(2.0), span());
         let dia = pitch_diameter(&d, bevelled).expect("a chamfer reports its base diameter");
+        assert_eq!(dia.value, 34.0);
+    }
+
+    #[test]
+    fn fillet_edges_records_its_base_and_edge_ref() {
+        // `fillet_edges(edges, radius)` is `[base]`-linked (input 0 is the base solid)
+        // and records the edge SubShapeRef + radius for lowering.
+        use crate::ir::SubShapeKind;
+        let mut d = Design::default();
+        let block = box3(&mut d, Quantity::mm(50.0), Quantity::mm(30.0), Quantity::mm(20.0), span());
+        let edges = SubShapeRef {
+            shape: block,
+            kind: SubShapeKind::Edge,
+            tag: "vertical".to_string(),
+        };
+        let rounded = fillet_edges(&mut d, block, edges.clone(), Quantity::mm(4.0), span());
+        let s = &d.shapes[rounded.0];
+        assert!(matches!(
+            &s.kind,
+            ShapeKind::FilletEdges { edges: e, radius }
+                if radius.value == 4.0 && e.tag == "vertical" && e.kind == SubShapeKind::Edge
+        ));
+        assert_eq!(s.inputs, vec![block]);
+    }
+
+    #[test]
+    fn chamfer_edges_records_its_base_and_edge_ref() {
+        // `chamfer_edges(edges, distance)` mirrors fillet_edges: input 0 is the base,
+        // the edge ref + distance are recorded.
+        use crate::ir::SubShapeKind;
+        let mut d = Design::default();
+        let block = box3(&mut d, Quantity::mm(50.0), Quantity::mm(30.0), Quantity::mm(20.0), span());
+        let edges = SubShapeRef {
+            shape: block,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let bevelled = chamfer_edges(&mut d, block, edges, Quantity::mm(2.0), span());
+        let s = &d.shapes[bevelled.0];
+        assert!(matches!(
+            &s.kind,
+            ShapeKind::ChamferEdges { edges: e, distance }
+                if distance.value == 2.0 && e.tag == "top"
+        ));
+        assert_eq!(s.inputs, vec![block]);
+    }
+
+    #[test]
+    fn fillet_edges_reports_its_base_pitch_diameter() {
+        // Rounding only some edges does not change the (pitch) diameter — a selective
+        // fillet of a 34mm cylinder reads back 34mm, like the all-edges fillet.
+        use crate::ir::SubShapeKind;
+        let mut d = Design::default();
+        let ax = datum_z(&mut d, span());
+        let cyl = cylinder(&mut d, Quantity::mm(34.0), Quantity::mm(6.0), ax, span());
+        let edges = SubShapeRef {
+            shape: cyl,
+            kind: SubShapeKind::Edge,
+            tag: "all".to_string(),
+        };
+        let rounded = fillet_edges(&mut d, cyl, edges, Quantity::mm(2.0), span());
+        let dia = pitch_diameter(&d, rounded).expect("a selective fillet reports its base diameter");
         assert_eq!(dia.value, 34.0);
     }
 

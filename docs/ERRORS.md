@@ -609,12 +609,15 @@ disambiguation.
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
 | E0432 | — | `a chamfer's distance must be positive` |
 | E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` |
-| E0434 | — | `.face_… names no faces on this solid` (a zero-match face/edge tag) |
+| E0434 | — | `.face_… / .edge_… names no faces/edges on this solid` (a zero-match face/edge tag) |
+| E0435 | — | `a fillet's radius must be positive` / `a chamfer's distance must be positive` (selective `fillet_edges`/`chamfer_edges`) |
+| E0436 | — | `could not fillet/chamfer the selected edges … — the radius/distance is likely too large for the smallest selected edge` |
 | E0437 | — | `a shell's wall thickness must be positive` / `… must be less than half the solid's smallest extent` / `could not shell the solid …` |
 | E0438 | — | `a shell must leave at least one face open` / `a shell cannot leave ALL faces open` |
 | E0439 | — | `a profile's … must be positive` / `a regular_profile needs at least 3 sides` |
 | E0441 | — | `an extrude's height must be positive` |
 | E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` |
+| E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -670,11 +673,19 @@ disambiguation.
 - **`E0433` (geom): chamfer distance too large.** A `chamfer(...)` whose `distance` exceeds what the
   smallest edge can accommodate, so the kernel chamfer fails to converge. **Fix:** reduce the distance
   (a safe upper bound is well under half the solid's smallest extent / edge length).
-- **`E0434` (geom): a face/edge tag names nothing.** A `.face_<tag>` (or, later, `.edge_<tag>`) that
-  resolves to **zero** sub-shapes on this solid — e.g. `.face_top` of a non-box, or a typo'd tag. The
-  face-tag scheme is a finite, per-builder catalog; for a `box` it is `top` / `bottom` / `xmin` / `xmax`
-  / `ymin` / `ymax` / `all`. **Fix:** use a tag the builder defines, and reference faces on a primitive
-  `box` (Phase 1 supports the reference scheme on primitives, not post-boolean solids).
+- **`E0434` (geom): a face/edge tag names nothing.** A `.face_<tag>` or `.edge_<tag>` that resolves to
+  **zero** sub-shapes on this solid — e.g. `.face_top` of a non-box, or a typo'd tag. The tag scheme is a
+  finite, per-builder catalog; for a `box` the FACE tags are `top` / `bottom` / `xmin` / `xmax` / `ymin`
+  / `ymax` / `all`, and the EDGE tags are `top` (4 top-rim) / `bottom` (4 bottom-rim) / `vertical`
+  (4 uprights) / `all` (all 12). **Fix:** use a tag the builder defines, and reference faces/edges on a
+  primitive `box` (Phases 1–2 support the reference scheme on primitives, not post-boolean solids).
+- **`E0435` (geom): degenerate selective fillet/chamfer.** A `fillet_edges(edges, radius)` or
+  `chamfer_edges(edges, distance)` with a zero or negative radius/distance (rounds/bevels nothing or
+  inverts) — the selective analogue of E0429/E0432. **Fix:** give a positive radius/distance length.
+- **`E0436` (geom): selective fillet/chamfer radius/distance too large.** A `fillet_edges(...)` /
+  `chamfer_edges(...)` whose radius/distance exceeds what the **smallest SELECTED edge** can accommodate,
+  so the kernel fillet/chamfer fails to converge — the selective analogue of E0430/E0433. **Fix:** reduce
+  the radius/distance (a safe upper bound is well under half the shortest selected edge's length).
 - **`E0437` (geom): degenerate shell thickness.** A `shell(solid, open_faces, thickness)` with a zero or
   negative `thickness`, a `thickness` ≥ half the solid's smallest extent (which would consume the whole
   wall), or a thickness the kernel could not offset. **Fix:** give a positive thickness well under half
@@ -693,6 +704,11 @@ disambiguation.
 - **`E0443` (geom): extrude kernel build failed.** The profile face or the prism could not be formed by
   the kernel (e.g. a self-touching profile wire). **Fix:** simplify the profile (a non-degenerate,
   non-self-intersecting section) so the kernel can build a clean planar face and prism.
+- **`E0444` (geom): `edge_between` does not name exactly one edge.** An `edge_between(a, b)` whose two
+  FACE sets share **zero** edges (they are opposite faces, e.g. `top` + `bottom`) or **more than one**, or
+  whose two faces are on **different solids**. An edge is the intersection of exactly two ADJACENT faces.
+  **Fix:** name two adjacent faces of the SAME box (e.g. `edge_between(b.face_top, b.face_xmin)`), or use a
+  `.edge_<tag>` group selector (`b.edge_vertical`) when you want several edges.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build

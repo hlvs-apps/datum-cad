@@ -970,6 +970,18 @@ impl Checker {
         {
             return Type::FaceSet;
         }
+        // A `.edge_<tag>` access (Pillar 2 Phase 2) on a solid/part names a
+        // TAG-defined SET of the solid's kernel edges (`b.edge_top`,
+        // `b.edge_vertical`). It yields an `EdgeSet` (consumed by `fillet_edges` /
+        // `chamfer_edges`). The `edge_` prefix is reserved for this scheme. Any tag is
+        // ACCEPTED here (like `inner`/`axis` today); an unknown tag for that builder
+        // is caught at lowering (E0434), because typeck does not know which solid
+        // produced the base.
+        if matches!(&base_ty, Type::Solid | Type::Part | Type::Face)
+            && field_name.starts_with("edge_")
+        {
+            return Type::EdgeSet;
+        }
         match &base_ty {
             Type::Error => Type::Error,
             // A symbolic named face/axis on a solid/part (`body.inner`,
@@ -1831,6 +1843,19 @@ fn builtin(name: &str) -> Option<Builtin> {
         // large for the smallest edge (E0433), is rejected/failed at geometry lowering,
         // mirroring the fillet (E0429) positivity guard.
         "chamfer" => b(vec![Type::Solid, Type::length()], Type::Solid),
+        // --- Selective fillet/chamfer + edge sets (Pillar 2 Phase 2) ------------
+        // `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)` -> a Solid
+        // with ONLY the named edges rounded/bevelled. `edges` is an `EdgeSet` (a
+        // `.edge_*` field access or an `edge_between(...)`); the radius/distance is a
+        // Length. A zero-match tag (E0434), a non-positive radius/distance (E0435), or
+        // a radius/distance too large for the smallest SELECTED edge (E0436) is
+        // rejected/failed at geometry lowering, mirroring the box (E0422) guard.
+        "fillet_edges" => b(vec![Type::EdgeSet, Type::length()], Type::Solid),
+        "chamfer_edges" => b(vec![Type::EdgeSet, Type::length()], Type::Solid),
+        // `edge_between(faces_a, faces_b)` -> an `EdgeSet`: the edge(s) shared by the
+        // two FACE sets (Approach C). E0444 if the two faces share zero or more than
+        // one edge (ambiguous/empty), fired at geometry lowering.
+        "edge_between" => b(vec![Type::FaceSet, Type::FaceSet], Type::EdgeSet),
         // --- Profile builders (Pillar 2 Phase 0) --------------------------------
         // Each takes dimensioned scalars (the vocabulary the language already has) and
         // yields an opaque, inherently-closed 2D `Profile`. A degenerate dimension, or
@@ -2490,6 +2515,120 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "a plain `.inner` Face (not a FaceSet) in shell's open slot must be rejected"
+        );
+    }
+
+    // ---- Selective fillet/chamfer + edge sets (Pillar 2 Phase 2) -------------
+
+    #[test]
+    fn fillet_edges_type_checks() {
+        // `fillet_edges(EdgeSet, Length) -> Solid` accepts a `.edge_*` (an EdgeSet)
+        // and a Length radius.
+        let ok = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 4.0mm);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "fillet_edges(EdgeSet, Length) -> Solid must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn chamfer_edges_with_edge_between_type_checks() {
+        // `chamfer_edges(EdgeSet, Length)` accepts an `edge_between(FaceSet, FaceSet)`
+        // EdgeSet (Approach C) just like a `.edge_*` access.
+        let ok = r#"
+            fn bevelled() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                let e = edge_between(block.face_top, block.face_xmin);
+                return chamfer_edges(e, 2.0mm);
+            }
+            fn main() { process fdm; emit bevelled(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "chamfer_edges of an edge_between must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn edge_set_field_access_yields_an_edge_set_not_a_face() {
+        // A `.edge_<tag>` access on a solid yields an `EdgeSet`, distinct from a plain
+        // `.fieldname` (a `Face`) and from a `.face_*` (a `FaceSet`). A plain `.inner`
+        // (a Face) in fillet_edges's edge slot must be rejected.
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.inner, 4.0mm);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a plain `.inner` Face (not an EdgeSet) in fillet_edges's slot must be rejected"
+        );
+    }
+
+    #[test]
+    fn fillet_edges_with_a_face_set_is_rejected() {
+        // A `FaceSet` (`.face_*`) is NOT an `EdgeSet`; fillet_edges wants an EdgeSet.
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.face_top, 4.0mm);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a FaceSet in fillet_edges's edge slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn fillet_edges_wrong_radius_dimension_is_rejected() {
+        // The radius must be a `Length`; an `Angle` in the radius slot is a static
+        // dimension error (the generic builtin-arg-type check).
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 20deg);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in the radius slot of fillet_edges must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn edge_between_requires_two_face_sets() {
+        // `edge_between(FaceSet, FaceSet) -> EdgeSet`: a non-FaceSet argument (a bare
+        // Length) is rejected by the builtin-arg-type check.
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                let e = edge_between(block.face_top, 2.0mm);
+                return fillet_edges(e, 3.0mm);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a non-FaceSet argument to edge_between must be rejected by typeck"
         );
     }
 

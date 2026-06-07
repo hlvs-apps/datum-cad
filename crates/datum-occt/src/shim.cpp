@@ -48,6 +48,7 @@
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
 #include <TopTools_ListOfShape.hxx>
@@ -603,6 +604,143 @@ std::size_t OcctCtx::shell(std::size_t h, rust::Slice<const double> open_faces,
     throw std::runtime_error(std::string("shell: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT shell: unknown C++ exception");
+  }
+}
+
+// Select, for each resolved [midpoint, length] edge key, the kernel edge of `solid`
+// whose own midpoint is NEAREST, and append it to `selected`. This is a pure,
+// TopExp-ORDER-INDEPENDENT lookup: the deterministic SELECTION (which tag -> which
+// midpoints) already happened in datum-core; the shim only resolves a midpoint to its
+// concrete edge. The box's 12 edge midpoints are well-separated, so the nearest match
+// is unambiguous (a 1e-3 mm epsilon guards a mismatch). Throws if a key matches no
+// edge within tolerance (the upstream resolution disagrees with this geometry — a
+// programming error, never a silent wrong pick).
+static void select_edges_by_keys(const TopoDS_Shape& solid,
+                                 rust::Slice<const double> edges,
+                                 TopTools_ListOfShape& selected) {
+  // Each edge key is 4 doubles: [px, py, pz, length]. The midpoint locates the edge.
+  if (edges.empty() || (edges.size() % 4) != 0) {
+    throw std::runtime_error(
+        "fillet/chamfer_edges: edge keys must be a non-empty multiple of 4 doubles");
+  }
+  for (std::size_t i = 0; i < edges.size(); ++i) {
+    if (!std::isfinite(edges[i])) {
+      throw std::runtime_error("fillet/chamfer_edges: non-finite edge key");
+    }
+  }
+  const std::size_t nkeys = edges.size() / 4;
+  for (std::size_t k = 0; k < nkeys; ++k) {
+    const gp_Pnt target(edges[4 * k + 0], edges[4 * k + 1], edges[4 * k + 2]);
+    TopoDS_Edge best;
+    double best_dist = 0.0;
+    bool found = false;
+    for (TopExp_Explorer ex(solid, TopAbs_EDGE); ex.More(); ex.Next()) {
+      const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+      GProp_GProps props;
+      BRepGProp::LinearProperties(edge, props);
+      const gp_Pnt c = props.CentreOfMass();
+      const double d = c.Distance(target);
+      if (!found || d < best_dist) {
+        best = edge;
+        best_dist = d;
+        found = true;
+      }
+    }
+    if (!found) {
+      throw std::runtime_error("fillet/chamfer_edges: the solid has no edges");
+    }
+    // The match must be CLOSE: a resolved midpoint that lands far from every kernel
+    // edge means the upstream resolution disagrees with this geometry. 1e-3 mm is far
+    // below any real feature yet well above kernel jitter.
+    if (best_dist > 1e-3) {
+      throw std::runtime_error(
+          "fillet/chamfer_edges: a resolved edge did not match any edge of the solid");
+    }
+    selected.Append(best);
+  }
+}
+
+std::size_t OcctCtx::fillet_edges(std::size_t h, rust::Slice<const double> edges,
+                                  double radius) {
+  try {
+    if (!std::isfinite(radius) || radius <= 0.0) {
+      throw std::runtime_error("fillet_edges: radius must be positive and finite");
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("fillet_edges: base solid is null");
+    }
+    TopTools_ListOfShape selected;
+    select_edges_by_keys(solid, edges, selected);
+    // Add ONLY the selected edges to the SAME BRepFilletAPI_MakeFillet the all-edges
+    // fillet uses — a subset, the smallest kernel delta.
+    BRepFilletAPI_MakeFillet mk(solid);
+    for (TopTools_ListOfShape::Iterator it(selected); it.More(); it.Next()) {
+      mk.Add(radius, TopoDS::Edge(it.Value()));
+    }
+    mk.Build();
+    // REQUIRE success: a radius too large for the smallest SELECTED edge makes the
+    // fillet fail to converge. Surface that as an Err (mapped to E0436 upstream),
+    // never a half-built / invalid shape.
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "fillet_edges: the operation failed (the radius is likely too large for "
+          "the smallest selected edge)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("fillet_edges: produced a null solid");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT fillet_edges: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("fillet_edges: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT fillet_edges: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::chamfer_edges(std::size_t h, rust::Slice<const double> edges,
+                                   double distance) {
+  try {
+    if (!std::isfinite(distance) || distance <= 0.0) {
+      throw std::runtime_error("chamfer_edges: distance must be positive and finite");
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("chamfer_edges: base solid is null");
+    }
+    TopTools_ListOfShape selected;
+    select_edges_by_keys(solid, edges, selected);
+    // Add ONLY the selected edges to the SAME BRepFilletAPI_MakeChamfer the all-edges
+    // chamfer uses. Add(dist, edge) is the symmetric chamfer (same setback on both
+    // adjacent faces).
+    BRepFilletAPI_MakeChamfer mk(solid);
+    for (TopTools_ListOfShape::Iterator it(selected); it.More(); it.Next()) {
+      mk.Add(distance, TopoDS::Edge(it.Value()));
+    }
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "chamfer_edges: the operation failed (the distance is likely too large for "
+          "the smallest selected edge)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("chamfer_edges: produced a null solid");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT chamfer_edges: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("chamfer_edges: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT chamfer_edges: unknown C++ exception");
   }
 }
 

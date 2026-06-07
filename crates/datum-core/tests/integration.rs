@@ -1108,6 +1108,190 @@ fn chamfer_with_negative_distance_is_rejected_e0432() {
     );
 }
 
+// ---- Selective fillet/chamfer + edge tags (Pillar 2 Phase 2) ----------------
+
+#[test]
+fn fillet_edges_compiles_and_lowers_a_selective_fillet() {
+    // The selective fillet of a box's vertical edges compiles, type-checks, and
+    // lowers to a FilletEdges node — the full front-to-IR path through the example's
+    // shape.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_vertical, 4.0mm);
+        }
+    "#;
+    let r = compile(src);
+    assert!(r.accepted(), "selective fillet must compile: {:?}", r.diagnostics);
+    let design = r.design.expect("a design");
+    let mut backend = StubBackend::new();
+    lower(&design, &mut backend).expect("the selective fillet lowers");
+}
+
+#[test]
+fn fillet_edges_with_unknown_tag_is_rejected_e0434() {
+    // A `.edge_diagonal` tag is not in the box catalog → a zero-match → E0434 at
+    // lowering, never a silent empty edge set.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_diagonal, 3.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject an unknown edge tag");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0434")),
+        "expected E0434, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn fillet_edges_with_zero_radius_is_rejected_e0435() {
+    // A zero radius rounds nothing: degenerate → E0435 at lowering (the selective
+    // analogue of E0429).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_vertical, 0.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-radius selective fillet");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0435") || d.message.contains("positive")),
+        "expected E0435 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn chamfer_edges_with_negative_distance_is_rejected_e0435() {
+    // A negative distance bevels nothing: degenerate → E0435 at lowering.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return chamfer_edges(block.edge_top, -1.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a negative-distance selective chamfer");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0435") || d.message.contains("positive")),
+        "expected E0435 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn edge_between_naming_one_edge_compiles_and_lowers() {
+    // `edge_between(face_top, face_xmin)` names exactly one edge → fillet_edges over it
+    // compiles and lowers.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            let e = edge_between(block.face_top, block.face_xmin);
+            return fillet_edges(e, 3.0mm);
+        }
+    "#;
+    let r = compile(src);
+    assert!(r.accepted(), "edge_between fillet must compile: {:?}", r.diagnostics);
+    let design = r.design.expect("a design");
+    let mut backend = StubBackend::new();
+    lower(&design, &mut backend).expect("the edge_between fillet lowers");
+}
+
+#[test]
+fn edge_between_of_opposite_faces_is_rejected_e0444() {
+    // top + bottom are OPPOSITE faces — they share no edge → E0444 at lowering
+    // (ambiguous/empty), never a silent empty pick.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            let e = edge_between(block.face_top, block.face_bottom);
+            return fillet_edges(e, 3.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject an opposite-faces edge_between");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0444")),
+        "expected E0444, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn edge_between_on_different_solids_is_rejected_e0444() {
+    // The two faces of edge_between must be on the SAME solid — faces of two different
+    // boxes are rejected (E0444) at evaluation.
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let a = box(50.0mm, 30.0mm, 20.0mm);
+            let b = box(10.0mm, 10.0mm, 10.0mm);
+            let e = edge_between(a.face_top, b.face_xmin);
+            return fillet_edges(e, 2.0mm);
+        }
+    "#;
+    let r = compile(src);
+    // The mismatch is caught at evaluation (a fatal E0444), so the design is rejected.
+    assert!(
+        !r.accepted(),
+        "edge_between across two solids must be rejected"
+    );
+    assert!(
+        r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0444")),
+        "expected E0444, got: {:?}",
+        r.diagnostics
+    );
+}
+
 #[test]
 fn extrude_with_zero_height_is_rejected_e0441() {
     // E0441 fires in `lower()`, not `compile()`: a zero-height extrude type-checks and

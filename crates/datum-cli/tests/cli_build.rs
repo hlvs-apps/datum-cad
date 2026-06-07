@@ -106,6 +106,27 @@ fn build_chamfer_box_to_step_exits_zero_and_writes_valid_header() {
 }
 
 #[test]
+fn build_fillet_edges_box_to_step_exits_zero_and_writes_valid_header() {
+    // The `fillet_edges` builder, end to end through the CLI: the round-only-the-
+    // verticals example must export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_fillet_edges_box.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("fillet_edges_box.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of fillet_edges_box should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
 fn build_extrude_hexpost_to_step_exits_zero_and_writes_valid_header() {
     // The `extrude` builder, end to end through the CLI: the hex-post example must
     // export a valid ISO-10303-21 STEP and exit 0.

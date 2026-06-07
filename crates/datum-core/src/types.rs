@@ -46,6 +46,18 @@ pub enum Type {
     /// in [`crate::geom`] (owned by `datum-core`), never the backend — so the same
     /// source names the same faces across OCCT versions (§3 determinism contract).
     FaceSet,
+    /// A deterministic SET of edges on one solid, named by a construction TAG
+    /// (Pillar 2 Phase 2) — the result of a `.edge_<tag>` field access on a
+    /// `Solid`/`Part` (`b.edge_top`, `b.edge_vertical`), OR of an
+    /// `edge_between(FaceSet, FaceSet)` call (Approach C: the edge(s) shared by two
+    /// tagged faces). Consumed by `fillet_edges(...)` / `chamfer_edges(...)`. Follows
+    /// the `FaceSet`/`Face` precedent EXACTLY: it arises only from field access /
+    /// a builtin and is NOT writable as a type annotation (so it is absent from
+    /// [`Type::from_builtin_name`]). The tag is symbolic and author-facing; the
+    /// canonical, ε-tie-broken GEOMETRIC resolution to concrete kernel edges lives
+    /// in [`crate::geom`] (owned by `datum-core`), never the backend — so the same
+    /// source names the same edges across OCCT versions (§3 determinism contract).
+    EdgeSet,
     /// A fit class symbol (`H7`, `g6`). Distinct from a struct.
     FitClass,
     /// A named struct / interface signature (e.g. `Bore`, `GearMesh`), carrying
@@ -174,6 +186,7 @@ impl Type {
             Type::Profile => "Profile".to_string(),
             Type::Face => "Face".to_string(),
             Type::FaceSet => "FaceSet".to_string(),
+            Type::EdgeSet => "EdgeSet".to_string(),
             Type::FitClass => "FitClass".to_string(),
             Type::Struct(name) => name.clone(),
             Type::Target => "Target".to_string(),
