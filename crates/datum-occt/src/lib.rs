@@ -12,8 +12,8 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    EdgeKey, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle, PathSpec,
-    PathSpecKind,
+    EdgeKey, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle, MateMeasurement,
+    PathSpec, PathSpecKind,
 };
 
 #[cxx::bridge(namespace = "datum_occt")]
@@ -25,6 +25,15 @@ mod ffi {
     struct ImportResult {
         handle: usize,
         hash: String,
+    }
+
+    /// The MEASURED characteristic of a foreign part's resolved MATE feature (Pillar 5
+    /// Phase 3): the feature's diameter (mm) and axial depth (mm). A cxx SHARED struct
+    /// so both sides see the same definition. Mirrors
+    /// `datum_core::geom::MateMeasurement`.
+    struct MateResult {
+        diameter: f64,
+        depth: f64,
     }
 
     unsafe extern "C++" {
@@ -100,6 +109,12 @@ mod ffi {
         // (shim.h is included before the shared struct is defined).
         fn import_step(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
         fn import_stl(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
+        // Resolve + measure a mate feature (Pillar 5 Phase 3). A FREE function (like the
+        // importers) because it returns the shared `MateResult` struct. `mate_code` is 0
+        // = outer cylinder, 1 = bore cylinder, 2 = seating face — matching
+        // `datum_core::ir::MateKind::code`. Zero-match -> Err (E0450 upstream); ambiguous
+        // -> Err (E0451); no analytic cylinder/face (the STL case) -> Err (E0448).
+        fn measure_mate(ctx: Pin<&mut OcctCtx>, h: usize, mate_code: u8) -> Result<MateResult>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
         fn write_stl(
             self: Pin<&mut OcctCtx>,
@@ -134,6 +149,20 @@ impl Default for OcctBackend {
 /// [`GeometryError`].
 fn err(e: cxx::Exception) -> GeometryError {
     GeometryError::new(e.what())
+}
+
+/// Map a `measure_mate` shim exception to a [`GeometryError`], extracting the E-code the
+/// shim encoded as a leading `E0450:` / `E0451:` / `E0448:` tag (zero-match / ambiguous /
+/// STL-no-analytic-feature). The lowerer surfaces the carried code as the localized
+/// diagnostic; an untagged message defaults to no code (the lowerer falls back to E0450).
+fn mate_err(e: cxx::Exception) -> GeometryError {
+    let msg = e.what();
+    for code in ["E0450", "E0451", "E0448"] {
+        if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
+            return GeometryError::new(rest.trim()).with_code(code);
+        }
+    }
+    GeometryError::new(msg)
 }
 
 /// A `Path` must be valid UTF-8 to cross the cxx boundary as `&str`.
@@ -342,6 +371,14 @@ impl GeometryBackend for OcctBackend {
         let p = path_str(path)?;
         let r = ffi::import_stl(self.ctx.pin_mut(), p).map_err(err)?;
         Ok((Handle(r.handle), r.hash))
+    }
+
+    fn measure_mate(&mut self, h: Handle, mate_code: u8) -> GeometryResult<MateMeasurement> {
+        let r = ffi::measure_mate(self.ctx.pin_mut(), h.0, mate_code).map_err(mate_err)?;
+        Ok(MateMeasurement {
+            diameter: r.diameter,
+            depth: r.depth,
+        })
     }
 
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
@@ -698,6 +735,77 @@ mod tests {
         assert!(v_read > 0.0, "the imported mesh has positive volume, got {v_read}");
         assert_eq!(hash.len(), 16, "FNV-1a content hash is 16 hex chars");
         let _ = std::fs::remove_file(&stl);
+    }
+
+    // ---- Pillar 5 Phase 3: measure_mate resolves + measures a mate feature -
+
+    #[test]
+    fn measure_mate_outer_measures_the_plug_diameter() {
+        // A Ø12 x 18mm cylinder exported + re-imported: its dominant OUTER mating
+        // envelope (`mate_outer`, code 0) is the Ø12 cylindrical face, MEASURED off the
+        // real B-rep (the author never types the foreign size). Determinism caveat: a
+        // tolerance band, never bit-exact.
+        let step = tmp("measure_mate_plug.step");
+        let mut b = OcctBackend::new();
+        let plug = b.cylinder(12.0, 18.0).expect("plug");
+        b.write_step(plug, &step).expect("write step");
+
+        let mut b2 = OcctBackend::new();
+        let (imported, _h) = b2.import_step(&step).expect("import");
+        let m = b2.measure_mate(imported, 0).expect("measure mate_outer");
+        assert!(
+            (m.diameter - 12.0).abs() < 1e-3,
+            "mate_outer Ø should measure ~12mm, got {}",
+            m.diameter
+        );
+        assert!(m.depth > 0.0, "a cylindrical mate has a positive depth");
+        let _ = std::fs::remove_file(&step);
+    }
+
+    #[test]
+    fn measure_mate_is_deterministic_across_two_reads() {
+        // The SAME part measures the SAME mate Ø across two independent imports (the §3
+        // canonical resolution, never TopExp order).
+        let step = tmp("measure_mate_det.step");
+        let mut b = OcctBackend::new();
+        let plug = b.cylinder(9.0, 14.0).expect("plug");
+        b.write_step(plug, &step).expect("write step");
+
+        let mut b1 = OcctBackend::new();
+        let (i1, _) = b1.import_step(&step).expect("import 1");
+        let m1 = b1.measure_mate(i1, 0).expect("measure 1");
+        let mut b2 = OcctBackend::new();
+        let (i2, _) = b2.import_step(&step).expect("import 2");
+        let m2 = b2.measure_mate(i2, 0).expect("measure 2");
+        assert!(
+            (m1.diameter - m2.diameter).abs() < 1e-9,
+            "the same part must measure the same mate Ø: {} vs {}",
+            m1.diameter,
+            m2.diameter
+        );
+        let _ = std::fs::remove_file(&step);
+    }
+
+    #[test]
+    fn measure_mate_face_measures_a_planar_seating_face() {
+        // A box has planar faces but no cylinder: `mate_face` (code 2) resolves the
+        // largest planar seating face; `mate_outer` (code 0) finds no analytic cylinder
+        // and is a clean Err (E0450).
+        let step = tmp("measure_mate_box.step");
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("box");
+        b.write_step(cube, &step).expect("write step");
+
+        let mut b2 = OcctBackend::new();
+        let (imported, _) = b2.import_step(&step).expect("import");
+        let face = b2.measure_mate(imported, 2).expect("box has a planar seating face");
+        assert!(face.diameter > 0.0, "a planar mate has a positive inscribed Ø");
+        // A box has no analytic cylinder, so mate_outer is a clean Err, never a guess.
+        assert!(
+            b2.measure_mate(imported, 0).is_err(),
+            "a box has no cylindrical mate_outer feature"
+        );
+        let _ = std::fs::remove_file(&step);
     }
 
     // ---- Pillar 5 Phase 2: the imported solid as a boolean operand --------

@@ -59,6 +59,27 @@ fn compile_example(name: &str) -> CompileResult {
     compile_path(&example_path(name))
 }
 
+/// Compile a SOURCE STRING that needs to live INSIDE the repo (e.g. it `import_geometry`s
+/// a committed `examples/vendor/*.step` fixture, which the E0389 sandbox requires to be
+/// under the project root). Writes the source to a uniquely-named temp `.datum` file in
+/// `examples/`, compiles it through the module-aware pipeline, then removes the temp file.
+fn compile_source_in_repo(src: &str) -> CompileResult {
+    let dir = format!("{}/../../examples", env!("CARGO_MANIFEST_DIR"));
+    let name = format!(
+        "_p5p3_probe_{}_{}.datum",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let path = PathBuf::from(format!("{dir}/{name}"));
+    std::fs::write(&path, src).expect("write the temp probe source");
+    let result = compile_path(&path);
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
 /// The error messages from a compile result, in production order.
 fn error_messages(r: &CompileResult) -> Vec<String> {
     r.diagnostics
@@ -2303,6 +2324,408 @@ mod import_geometry_phase2 {
                 .iter()
                 .any(|s| matches!(s.kind, ShapeKind::ImportedSolid { .. })),
             "the placed assembly contains the imported solid as a node"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 5 Phase 3: insertion_bevel + pocket_to_fit + VERIFIED fit
+// ---------------------------------------------------------------------------
+//
+// The headline use case: design packaging AGAINST a bought part. `pocket_to_fit` sizes a
+// pocket from the part's MEASURED mate Ø + a fit band; `insertion_bevel` ramps the mouth;
+// both AUTO-EMIT the clearance/interference obligations that VERIFY the fit against the
+// real B-rep. These tests run kernel-free (the StubBackend's deterministic placeholder
+// `measure_mate` exercises the lowering math + the E-code negatives without OCCT); the
+// real-kernel measurement + the verification exit codes are exercised in the CLI tests.
+#[cfg(test)]
+mod import_geometry_phase3 {
+    use super::*;
+    use datum_core::geom::{lower, StubBackend, StubNode};
+    use datum_core::ir::{
+        AssetFormat, Design, ImportedAsset, MateKind, Metric, Quantity, ShapeKind, ShapeId,
+        SubShapeKind, SubShapeRef,
+    };
+    use datum_core::span::Span;
+
+    fn fixture_path() -> String {
+        format!(
+            "{}/../../examples/vendor/plug.step",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    fn span() -> Span {
+        Span::new(0, 0)
+    }
+
+    /// A design with a `box` base + an `ImportedSolid` plug leaf, returning
+    /// `(design, base_id, imported_id)`.
+    fn design_with_base_and_plug(path: String) -> (Design, ShapeId, ShapeId) {
+        let mut design = Design::default();
+        let base = datum_core::geom_stub::box3(
+            &mut design,
+            Quantity::mm(60.0),
+            Quantity::mm(40.0),
+            Quantity::mm(25.0),
+            span(),
+        );
+        let asset = design.add_imported_asset(ImportedAsset {
+            path,
+            format: AssetFormat::Step,
+            content_hash: None,
+            span: span(),
+        });
+        let plug = design.add_shape(ShapeKind::ImportedSolid { asset }, span(), Vec::new());
+        (design, base, plug)
+    }
+
+    fn shaft(sym: &str) -> datum_core::ir::FitSymbol {
+        datum_core::ir::FitSymbol::new(sym)
+    }
+
+    // pocket_to_fit lowers to a CUT (the pocket cutter), sized from the MEASURED mate Ø —
+    // SAME-IR (no new kernel op), the way bore_hole lowers.
+    #[test]
+    fn pocket_to_fit_lowers_to_a_cut_sized_from_the_measured_mate() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let _pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("pocket_to_fit must lower");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Cut { .. })),
+            "pocket_to_fit lowers to a cut (a coaxial pocket), got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // DETERMINISM: the SAME fixture measured twice yields the SAME resolved mate Ø, so the
+    // pocket cutter diameter is identical across two lowers (the §3 canonical rule, never
+    // OCCT order). The stub derives the Ø deterministically from the content hash.
+    #[test]
+    fn pocket_diameter_is_deterministic_across_two_lowers() {
+        let cutter_d = || {
+            let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+            let _ = datum_core::geom_stub::pocket_to_fit(
+                &mut design,
+                base,
+                plug,
+                MateKind::Outer,
+                shaft("g6"),
+                span(),
+            );
+            let mut backend = StubBackend::new();
+            let root = lower(&design, &mut backend).expect("lowers");
+            // The cut's cutter (b) is a translated cylinder; walk to its diameter.
+            let Some(StubNode::Cut { b, .. }) = backend.node(root) else {
+                panic!("expected a cut");
+            };
+            let Some(StubNode::Translate { inner, .. }) = backend.node(*b) else {
+                panic!("expected a translated cutter");
+            };
+            let Some(StubNode::Cylinder { diameter, .. }) = backend.node(*inner) else {
+                panic!("expected a cylinder cutter");
+            };
+            *diameter
+        };
+        let a = cutter_d();
+        let b = cutter_d();
+        assert_eq!(a, b, "the same part must size the same pocket Ø across lowers");
+        assert!(a > 0.0, "the derived pocket Ø is positive");
+    }
+
+    // insertion_bevel lowers to a CHAMFER (SAME-IR — the existing chamfer op), reducing
+    // material at the pocket mouth.
+    #[test]
+    fn insertion_bevel_lowers_to_a_chamfer_at_the_mouth() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mouth = SubShapeRef {
+            shape: pocket,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let _bevel = datum_core::geom_stub::insertion_bevel(
+            &mut design,
+            pocket,
+            plug,
+            mouth,
+            MateKind::Outer,
+            Quantity::mm(0.15),
+            Quantity::mm(3.0),
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("insertion_bevel must lower");
+        // The bevel lowers to the selective chamfer over the resolved mouth edge.
+        assert!(
+            matches!(backend.node(root), Some(StubNode::ChamferEdges { .. })),
+            "insertion_bevel lowers to a (selective) chamfer, got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // The auto-emitted obligations: pocket_to_fit / insertion_bevel each push the
+    // interference + clearance obligations against the imported part (§3.4 — the fit is a
+    // compiler gate). Driven through the full evaluator on a compiled source.
+    #[test]
+    fn pocket_to_fit_auto_emits_the_two_fit_obligations() {
+        let src = r#"
+            struct Seat { d: Length, fit: FitClass }
+            import_geometry plug "examples/vendor/plug.step";
+            fn main() {
+                process fdm;
+                let tray = box(60.0mm, 40.0mm, 25.0mm);
+                let pocket = pocket_to_fit(tray, plug.mate_outer, g6);
+                emit assembly(pocket);
+            }
+        "#;
+        let r = compile_source_in_repo(src);
+        let design = r.design.expect("compiles");
+        // Two auto-emitted obligations: an interference gate + a clearance companion.
+        assert_eq!(design.obligations.len(), 2, "pocket_to_fit emits 2 obligations");
+        assert!(
+            design.obligations.iter().any(|o| matches!(
+                o.predicate.as_ref().map(|p| p.metric),
+                Some(Metric::Interference)
+            )),
+            "an interference obligation is auto-emitted"
+        );
+        assert!(
+            design.obligations.iter().any(|o| matches!(
+                o.predicate.as_ref().map(|p| p.metric),
+                Some(Metric::Clearance)
+            )),
+            "a clearance obligation is auto-emitted"
+        );
+    }
+
+    // E0452: an INVALID fit class (a hole `H7` where a SHAFT is wanted — no defined
+    // interference against the H7 datum hole) is a clean lowering E-code.
+    #[test]
+    fn invalid_fit_class_is_e0452() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let _ = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("H7"), // a second hole — no defined interference
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("H7 (a hole) is an invalid pocket fit");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0452")),
+            "an invalid fit class must be E0452, got: {err:?}"
+        );
+    }
+
+    // E0450: a `.mate_*` on a NON-imported solid (a plain box has no mate feature) is a
+    // clean lowering E-code — a mate is only defined on a foreign part.
+    #[test]
+    fn mate_on_a_non_imported_solid_is_e0450() {
+        let mut design = Design::default();
+        let base = datum_core::geom_stub::box3(
+            &mut design,
+            Quantity::mm(60.0),
+            Quantity::mm(40.0),
+            Quantity::mm(25.0),
+            span(),
+        );
+        // Use the BOX itself as the "imported" operand — it is not an ImportedSolid.
+        let _ = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            base,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a mate on a non-imported solid fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0450")),
+            "a mate on a non-imported solid must be E0450, got: {err:?}"
+        );
+    }
+
+    // E0453: a non-positive lead-in (the bevel ramp spans nothing) is a clean E-code.
+    #[test]
+    fn non_positive_lead_in_is_e0453() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mouth = SubShapeRef {
+            shape: pocket,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let _ = datum_core::geom_stub::insertion_bevel(
+            &mut design,
+            pocket,
+            plug,
+            mouth,
+            MateKind::Outer,
+            Quantity::mm(0.15),
+            Quantity::mm(0.0), // non-positive lead-in
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a zero lead-in fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0453")),
+            "a non-positive lead-in must be E0453, got: {err:?}"
+        );
+    }
+
+    // E0454: a non-positive clearance opens no ramp — a clean E-code.
+    #[test]
+    fn non_positive_clearance_is_e0454() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mouth = SubShapeRef {
+            shape: pocket,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let _ = datum_core::geom_stub::insertion_bevel(
+            &mut design,
+            pocket,
+            plug,
+            mouth,
+            MateKind::Outer,
+            Quantity::mm(0.0), // non-positive clearance
+            Quantity::mm(3.0),
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a zero clearance fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0454")),
+            "a non-positive clearance must be E0454, got: {err:?}"
+        );
+    }
+
+    // E0454: a clearance >= the lead-in is too large to form a ramp (a step, not a chamfer).
+    #[test]
+    fn clearance_wider_than_lead_in_is_e0454() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mouth = SubShapeRef {
+            shape: pocket,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let _ = datum_core::geom_stub::insertion_bevel(
+            &mut design,
+            pocket,
+            plug,
+            mouth,
+            MateKind::Outer,
+            Quantity::mm(4.0), // clearance > lead_in
+            Quantity::mm(3.0),
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("clearance wider than lead-in fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0454")),
+            "a clearance >= the lead-in must be E0454, got: {err:?}"
+        );
+    }
+
+    // E0456: a pocket as wide as the base footprint leaves no wall — a clean E-code. The
+    // stub's deterministic mate Ø is in [8, 24)mm; a tiny base footprint forces the
+    // pocket past the wall.
+    #[test]
+    fn pocket_wider_than_the_wall_is_e0456() {
+        let mut design = Design::default();
+        // A 4mm-square base: any plug pocket (≥ 8mm Ø) exceeds it.
+        let base = datum_core::geom_stub::box3(
+            &mut design,
+            Quantity::mm(4.0),
+            Quantity::mm(4.0),
+            Quantity::mm(25.0),
+            span(),
+        );
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: fixture_path(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            span: span(),
+        });
+        let plug = design.add_shape(ShapeKind::ImportedSolid { asset }, span(), Vec::new());
+        let _ = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a pocket past the wall fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0456")),
+            "a pocket wider than the base wall must be E0456, got: {err:?}"
+        );
+    }
+
+    // The shipped packaging example compiles through the module-aware (sandboxed) path.
+    #[test]
+    fn packaging_tray_example_compiles() {
+        let r = compile_example("packaging_tray.datum");
+        assert!(
+            r.accepted(),
+            "packaging_tray.datum must compile, got: {:?}",
+            error_messages(&r)
+        );
+        // It auto-emits the verifying obligations (a clearance + an interference gate per
+        // builder): pocket_to_fit + insertion_bevel = 4 obligations.
+        let design = r.design.expect("compiles to IR");
+        assert_eq!(
+            design.obligations.len(),
+            4,
+            "pocket_to_fit + insertion_bevel auto-emit 4 verifying obligations"
         );
     }
 }

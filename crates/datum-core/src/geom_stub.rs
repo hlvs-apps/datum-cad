@@ -15,7 +15,8 @@
 //! so the evaluator handles it directly. The pure-geometry stubs live here.
 
 use crate::ir::{
-    Design, Path, PathId, Profile, ProfileId, Quantity, ShapeId, ShapeKind, SubShapeRef,
+    Design, FitSymbol, MateKind, Path, PathId, Profile, ProfileId, Quantity, ShapeId, ShapeKind,
+    SubShapeRef,
 };
 use crate::span::Span;
 use crate::units::Dimension;
@@ -256,6 +257,66 @@ pub fn chamfer_edges(
     )
 }
 
+/// `pocket_to_fit(base, mate, fit)` — size a pocket in `base` to accept the foreign
+/// `imported` part's measured `mate` feature with the `fit`'s clearance band (Pillar 5
+/// Phase 3). Returns the new shape's id, with `inputs[0]` the base solid (the wall to
+/// pocket — so `.inner`/`.axis` faces and the pitch diameter resolve through it, like a
+/// `bore_hole`) and `inputs[1]` the imported solid whose `mate` feature is measured at
+/// lower time. Records the `mate` + `fit` for lowering; NO authored size (the pocket Ø
+/// is DERIVED from the measured mate Ø + the fit band).
+///
+/// The fit validity (E0452), the wall fit (E0456), the mate resolution (E0450/E0451),
+/// and the STL-mate rejection (E0448) are all validated at geometry lowering.
+pub fn pocket_to_fit(
+    design: &mut Design,
+    base: ShapeId,
+    imported: ShapeId,
+    mate: MateKind,
+    fit: FitSymbol,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::PocketToFit { mate, fit },
+        span,
+        vec![base, imported],
+    )
+}
+
+/// `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` — a lead-in chamfer
+/// on the `mouth` edges of `pocket`, sized so the foreign `imported` part self-guides in
+/// (Pillar 5 Phase 3). Returns the new shape's id, with `inputs[0]` the pocket solid
+/// (whose `mouth` edges are bevelled — so faces/diameter resolve through it, like a
+/// `chamfer_edges`) and `inputs[1]` the imported solid whose `mate` is measured at lower
+/// time. Records the `mouth` edge ref + `mate` + `clearance` + `lead_in` + `fit` for
+/// lowering; the chamfer setback is DERIVED from these (not an authored raw setback).
+///
+/// The lead-in (E0453), clearance (E0454), derived-setback (E0455), fit (E0452), and
+/// mate (E0450/E0451/E0448) checks all fire at geometry lowering.
+#[allow(clippy::too_many_arguments)]
+pub fn insertion_bevel(
+    design: &mut Design,
+    pocket: ShapeId,
+    imported: ShapeId,
+    mouth: SubShapeRef,
+    mate: MateKind,
+    clearance: Quantity,
+    lead_in: Quantity,
+    fit: FitSymbol,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::InsertionBevel {
+            mouth,
+            mate,
+            clearance,
+            lead_in,
+            fit,
+        },
+        span,
+        vec![pocket, imported],
+    )
+}
+
 /// Build an axis-aligned rectangular box of the given extents, one corner at the
 /// origin. Returns the new shape's id. Like `cylinder`, it has no construction
 /// inputs (it is a primitive) and records its dimensions for lowering.
@@ -430,7 +491,12 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             | ShapeKind::Chamfer { .. }
             | ShapeKind::FilletEdges { .. }
             | ShapeKind::ChamferEdges { .. }
-            | ShapeKind::Shell { .. } => {
+            | ShapeKind::Shell { .. }
+            // Pocketing a wall (Pillar 5) or bevelling its mouth follows the base
+            // solid (`inputs[0]`) for the outer size — like a bore_hole/chamfer, the
+            // derived feature does not change the diameter the shape presents.
+            | ShapeKind::PocketToFit { .. }
+            | ShapeKind::InsertionBevel { .. } => {
                 // The blank / base solid is the first input; follow it for the outer
                 // size. Drilling a bore, rounding, bevelling (all or some edges), or
                 // hollowing the solid does not change the (pitch) diameter the shape

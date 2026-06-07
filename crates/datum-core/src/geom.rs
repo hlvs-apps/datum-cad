@@ -114,6 +114,41 @@ pub struct EdgeKey {
     pub length: f64,
 }
 
+/// The MEASURED characteristic of a foreign part's resolved MATE feature (Pillar 5
+/// Phase 3). The backend resolves the dominant cylindrical/planar feature by the
+/// deterministic §3 rule and measures it; the lowerer reads `diameter` to size a pocket
+/// (via [`crate::fit`]) and an insertion bevel — the author never types the foreign
+/// part's size (it is a fact of the file, and typing it would let source and file
+/// silently disagree).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MateMeasurement {
+    /// The feature's characteristic DIAMETER (mm): the cylinder diameter for a
+    /// `mate_outer`/`mate_bore`, or the inscribed-circle diameter of a planar
+    /// `mate_face`. The pocket nominal Ø is derived from this + the fit clearance band.
+    pub diameter: f64,
+    /// The feature's axial EXTENT (mm) along the mate axis — the depth the part inserts
+    /// to (a cylinder's height; a planar face's `0`). Used to bound the lead-in (E0453:
+    /// the lead-in may not exceed the engagement depth).
+    pub depth: f64,
+}
+
+/// The DERIVED geometry of a `pocket_to_fit` node (Pillar 5 Phase 3): its computed
+/// pocket diameter and the placement (centre + top-Z + engagement depth) the cutter and
+/// the bevel-mouth both read, so they agree exactly. Kept as a named struct (not a wide
+/// tuple) for clarity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PocketGeometry {
+    /// The DERIVED pocket diameter (mm): the measured mate Ø + the fit band.
+    diameter: f64,
+    /// The pocket centre on the base footprint (mm).
+    cx: f64,
+    cy: f64,
+    /// The top-Z (mm) the pocket sinks from (the base's top face).
+    top_z: f64,
+    /// The pocket depth (mm) — the base height.
+    depth: f64,
+}
+
 /// A RESOLVED sweep path — the EXACT, fully-parameterized spine the backend threads
 /// a profile along (Pillar 2 Phase 3). The lowerer (`datum-core`) VALIDATES the path
 /// (E0440 on a degenerate one) and hands the backend the canonical parameters; the
@@ -514,6 +549,31 @@ pub trait GeometryBackend {
     fn import_stl(&mut self, _path: &std::path::Path) -> GeometryResult<(Handle, String)> {
         Err(GeometryError::new(
             "this backend does not support importing STL (import_stl unimplemented)",
+        ))
+    }
+
+    /// Resolve + MEASURE the dominant MATE feature of imported solid `h` (Pillar 5
+    /// Phase 3). `mate_code` selects which feature (0 = `mate_outer`, the largest
+    /// analytic OUTER cylinder; 1 = `mate_bore`, the dominant INNER cylinder; 2 =
+    /// `mate_face`, the largest planar SEATING face), matching [`crate::ir::MateKind`].
+    /// Returns the feature's [`MateMeasurement`] — chiefly its characteristic DIAMETER
+    /// (mm, the across-feature size the pocket/bevel are sized to) plus the seating-face
+    /// depth datum — MEASURED off the real B-rep, so the author never types the foreign
+    /// part's size.
+    ///
+    /// The resolution is the DETERMINISTIC §3 rule (the largest feature by area, an
+    /// ε-tie-broken canonical ordering, never OCCT iteration order). A tag that resolves
+    /// to ZERO features returns an `Err` with code `E0450`; an AMBIGUOUS one (two equally
+    /// dominant features within ε) returns `E0451`; an STL mesh, which has no clean
+    /// analytic feature, returns `E0448`. The lowerer maps each to its localized
+    /// diagnostic.
+    ///
+    /// The default errors so a backend that measures no mates need not provide it — a
+    /// `measure_mate` it never calls surfaces as a clean `Err`. The real backends
+    /// ([`StubBackend`] and the OCCT backend) implement it.
+    fn measure_mate(&mut self, _h: Handle, _mate_code: u8) -> GeometryResult<MateMeasurement> {
+        Err(GeometryError::new(
+            "this backend does not support mate-feature measurement (measure_mate unimplemented)",
         ))
     }
 
@@ -934,6 +994,33 @@ impl GeometryBackend for StubBackend {
 
     fn import_stl(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
         Ok(self.import_stub(path))
+    }
+
+    fn measure_mate(&mut self, h: Handle, mate_code: u8) -> GeometryResult<MateMeasurement> {
+        // The dependency-free stub has no real geometry to resolve a mate feature on,
+        // so it synthesizes a DETERMINISTIC placeholder measurement from the imported
+        // node's recorded content hash (so the same source always measures the same Ø,
+        // exercising pocket_to_fit / insertion_bevel kernel-free — the real OCCT backend
+        // resolves + measures the actual B-rep). The handle MUST name a recorded import
+        // node; anything else is a clean Err (never a fabricated number on a non-import).
+        self.require(h)?;
+        let StubNode::Imported { hash, .. } = &self.nodes[h.0] else {
+            return Err(GeometryError::new(
+                "stub backend: measure_mate() requires an imported solid handle",
+            ));
+        };
+        // Derive a stable, deterministic diameter in a realistic band [8, 24) mm from the
+        // first hex digits of the content hash; vary it slightly per mate kind so the
+        // three tags do not collide. This is a reproducible stand-in, not a measurement.
+        let seed = u64::from_str_radix(&hash[..hash.len().min(8)], 16).unwrap_or(0);
+        let base = 8.0 + (seed % 16_000) as f64 / 1000.0;
+        let diameter = base + mate_code as f64 * 0.001;
+        Ok(MateMeasurement {
+            diameter,
+            // A deterministic engagement depth proportional to the diameter (a plug is
+            // roughly as deep as it is wide); zero for a planar seating face.
+            depth: if mate_code == 2 { 0.0 } else { diameter * 1.5 },
+        })
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -1791,11 +1878,15 @@ fn lower_root(
             // where the root is the deliverable part rather than a union). Record
             // it last so an explicit union-member placement (recorded first) wins
             // a lookup, but a single-part root is still resolvable.
-            let mut placements = lowerer.placements;
-            if placement_of(&placements, root).is_none() {
-                placements.push((root, h));
+            if placement_of(&lowerer.placements, root).is_none() {
+                lowerer.placements.push((root, h));
             }
-            Ok((h, placements))
+            // Make the auto-emitted Pillar-5 fit obligations MEASURABLE: place each
+            // operand they reference (the derived pocket/bevel and the foreign part) at a
+            // handle the discharge engine can measure. This is the load-bearing step that
+            // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
+            lowerer.place_fit_obligation_operands();
+            Ok((h, lowerer.placements))
         }
         Ok(None) => Err(vec![Diagnostic::error(
             "the design's root shape is a construction datum, not a solid",
@@ -2160,6 +2251,24 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_circular_pattern(shape, count.value, radius.value, span)?
             }
             ShapeKind::ImportedSolid { asset } => self.lower_imported_solid(*asset, span)?,
+            ShapeKind::PocketToFit { mate, fit } => {
+                self.lower_pocket_to_fit(shape, *mate, fit.clone(), span)?
+            }
+            ShapeKind::InsertionBevel {
+                mouth,
+                mate,
+                clearance,
+                lead_in,
+                fit,
+            } => self.lower_insertion_bevel(
+                shape,
+                mouth,
+                *mate,
+                clearance.value,
+                lead_in.value,
+                fit.clone(),
+                span,
+            )?,
             ShapeKind::Opaque => {
                 return Err(Diagnostic::error(
                     "cannot build geometry for an opaque shape (no kernel lowering defined)",
@@ -3013,6 +3122,517 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 span,
             )
             .with_code("E0436")
+        })
+    }
+
+    /// The box extents of the solid `id` REACHED THROUGH an in-place editor chain
+    /// (a `shell`/`fillet_edges`/`chamfer_edges`/`bore_hole` of a `box`), plus the top-Z
+    /// of that box. A pocket/bevel is derived against a TRAY — a `shell(box(...))` — so we
+    /// walk `inputs[0]` until the underlying `box` is found and read its extents. Returns
+    /// `None` if the chain does not bottom out in a `box` (then the caller falls back to a
+    /// conservative pocket, never a wrong one).
+    fn base_box_extents(&self, id: ShapeId) -> Option<(f64, f64, f64)> {
+        let mut cur = id;
+        // Bounded walk (the IR is acyclic; cap defensively at the shape count).
+        for _ in 0..=self.design.shapes.len() {
+            let s = self.design.shapes.get(cur.0)?;
+            match &s.kind {
+                ShapeKind::Box { dx, dy, dz } => return Some((dx.value, dy.value, dz.value)),
+                ShapeKind::Shell { .. }
+                | ShapeKind::Fillet { .. }
+                | ShapeKind::Chamfer { .. }
+                | ShapeKind::FilletEdges { .. }
+                | ShapeKind::ChamferEdges { .. }
+                | ShapeKind::BoreHole { .. }
+                | ShapeKind::PocketToFit { .. }
+                | ShapeKind::InsertionBevel { .. } => {
+                    cur = *s.inputs.first()?;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Measure the dominant MATE feature of the imported solid `imported_id` (Pillar 5
+    /// Phase 3) by READING it (the only place the asset is touched) and resolving the
+    /// feature with the backend's deterministic §3 rule. Returns the
+    /// [`MateMeasurement`] (chiefly the measured characteristic Ø) the pocket/bevel are
+    /// sized to. Every failure is a localized E-code:
+    ///  - the input must be an [`ShapeKind::ImportedSolid`] (a `.mate_*` is only defined
+    ///    on a foreign part) — else E0450;
+    ///  - a zero-match feature => E0450; an ambiguous one => E0451; an STL mate => E0448
+    ///    (the backend tags its `Err` with the code; the message is surfaced here).
+    fn measure_mate_feature(
+        &mut self,
+        imported_id: ShapeId,
+        mate: crate::ir::MateKind,
+        span: Span,
+    ) -> Result<MateMeasurement, Diagnostic> {
+        if !self.is_imported_solid(imported_id) {
+            return Err(Diagnostic::error(
+                format!(
+                    "`.{}` names a mate feature, which is only defined on an imported (foreign) \
+                     solid — this operand was not produced by `import_geometry`",
+                    mate.tag()
+                ),
+                span,
+            )
+            .with_code("E0450"));
+        }
+        let handle = self.lower_shape(imported_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "the mate operand is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0450")
+        })?;
+        self.backend.measure_mate(handle, mate.code()).map_err(|e| {
+            // The backend tags zero/ambiguous/STL with E0450/E0451/E0448; default to
+            // E0450 (no resolvable feature) when it supplied none.
+            let code = e.code.clone().unwrap_or_else(|| "E0450".to_string());
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not resolve the `.{}` mate feature on the imported solid: {}",
+                    mate.tag(),
+                    e.message
+                ),
+                span,
+            )
+            .with_code(code)
+        })
+    }
+
+    /// Derive the pocket NOMINAL diameter (mm) from a part's MEASURED mate Ø and an ISO
+    /// `fit` class (Pillar 5 §3.2), reusing [`crate::fit::classify_pair`]. The pocket is
+    /// the datum HOLE (`H7`, the basic-hole system); the author's `fit` names the SHAFT
+    /// the foreign plug is treated as (the mate is the shaft entering our pocket). The
+    /// fit's interference band (µm, `interference = shaft − hole`) is centred and
+    /// SUBTRACTED from the mate Ø, so a clearance shaft (`g6`, negative interference)
+    /// yields a pocket LARGER than the plug (a running gap) and an interference shaft
+    /// (`p6`/`s6`) yields a SMALLER one (a press). A fit symbol that is not a valid
+    /// hole/shaft mate against `H7` (e.g. a second hole `H7`, which has no defined
+    /// interference) is E0452 — exactly [`crate::fit::FitClassKind::Invalid`].
+    fn pocket_nominal_diameter(
+        &self,
+        mate_diameter: f64,
+        fit: &crate::ir::FitSymbol,
+        span: Span,
+    ) -> Result<f64, Diagnostic> {
+        // The pocket is the basic-hole datum `H7`; the author's symbol is the SHAFT. A
+        // second HOLE symbol (e.g. `H7`) has no defined interference against `H7` — the
+        // E0452 invalid-fit case (the builder analogue of the connect-time E0408).
+        let hole = crate::ir::FitSymbol::new("H7");
+        let result = crate::fit::classify_pair(&hole, fit).map_err(|e| {
+            Diagnostic::error(
+                format!(
+                    "invalid fit class `{}` for a pocket fit: {} (a pocket is the `H7` datum \
+                     hole; name a SHAFT class such as `g6` (clearance) or `p6` (press))",
+                    fit.as_str(),
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0452")
+        })?;
+        // Centre of the interference band, in mm (µm / 1000). Positive = shaft larger
+        // than hole (a press); negative = a gap. Pocket Ø = mate Ø − band centre, so a
+        // clearance shaft (band centre < 0) opens the pocket up.
+        let band_centre_mm = (result.min + result.max) / 2.0 / 1000.0;
+        Ok(mate_diameter - band_centre_mm)
+    }
+
+    /// Place the operands of the auto-emitted Pillar-5 fit obligations so the discharge
+    /// engine can MEASURE the fit against the real foreign B-rep — the load-bearing step
+    /// that makes the fit a COMPILER GATE rather than a hope (§3.4).
+    ///
+    /// For each obligation whose POCKET operand (`pred.a`) is a `pocket_to_fit` /
+    /// `insertion_bevel` node, we:
+    ///  - record the pocket/bevel at its built (cached) handle, and
+    ///  - record the FOREIGN part (`pred.b`) at a COAXIALLY-PLACED copy seated inside the
+    ///    pocket: the imported solid (built on the Z axis at the origin) translated to the
+    ///    pocket centre and sunk so it inserts from the mouth. THEN
+    ///    `interference(pocket, part)` measures whether the part overlaps the pocket walls
+    ///    (a correctly-sized pocket clears the seated part → ~0, a too-tight one overlaps
+    ///    → a positive volume that HARD-FAILS), and `clearance(pocket, part)` the gap.
+    ///
+    /// A part already given a connector-derived placement keeps it (the lookup finds the
+    /// first match; this only fills sub-shapes with no placement). Deterministic:
+    /// obligations are a `Vec`, walked in source order; the translate is a pure function
+    /// of the pocket geometry.
+    fn place_fit_obligation_operands(&mut self) {
+        // Collect the (pocket_node, imported_node) pairs to place first, so we do not hold
+        // a borrow of `self.design.obligations` across the `&mut self` placement calls.
+        let mut pairs: Vec<(ShapeId, ShapeId)> = Vec::new();
+        for ob in &self.design.obligations {
+            if let Some(pred) = &ob.predicate {
+                let is_fit_pocket = matches!(
+                    self.design.shapes.get(pred.a.0).map(|s| &s.kind),
+                    Some(ShapeKind::PocketToFit { .. } | ShapeKind::InsertionBevel { .. })
+                );
+                if is_fit_pocket {
+                    pairs.push((pred.a, pred.b));
+                }
+            }
+        }
+        for (pocket_id, imported_id) in pairs {
+            // Record the pocket/bevel at its built handle (it is the design root or a
+            // sub-shape; either way it was cached during the root lower).
+            if placement_of(&self.placements, pocket_id).is_none() {
+                if let Some(Some(ph)) = self.cache.get(pocket_id.0) {
+                    self.placements.push((pocket_id, *ph));
+                }
+            }
+            // Record the foreign part COAXIALLY seated in the pocket. Find the pocket the
+            // bevel sits on (a bevel's `inputs[0]` is the pocket), re-derive its geometry,
+            // and translate the imported handle there. A failure to derive (a non-pocket,
+            // or a measurement error already surfaced at build) falls back to the origin
+            // handle so the obligation is still measured, never silently dropped.
+            if placement_of(&self.placements, imported_id).is_none() {
+                let placed = self.seat_imported_in_pocket(pocket_id, imported_id);
+                if let Some(handle) = placed {
+                    self.placements.push((imported_id, handle));
+                } else if let Some(Some(ih)) = self.cache.get(imported_id.0) {
+                    self.placements.push((imported_id, *ih));
+                }
+            }
+        }
+    }
+
+    /// Build a COAXIALLY-SEATED copy of the imported part inside the `pocket_id`
+    /// pocket/bevel (Pillar 5 §3.4): the foreign solid (built on the Z axis at the origin)
+    /// translated to the pocket centre `(cx, cy)` and sunk so its top is flush with the
+    /// pocket mouth (`top_z`). Returns the placed [`Handle`], or `None` if the pocket
+    /// geometry cannot be derived (the caller then measures the part at the origin). Pure
+    /// in the pocket geometry, so the placement is deterministic.
+    fn seat_imported_in_pocket(
+        &mut self,
+        pocket_id: ShapeId,
+        imported_id: ShapeId,
+    ) -> Option<Handle> {
+        let span = self
+            .design
+            .shapes
+            .get(pocket_id.0)
+            .map(|s| s.span)
+            .unwrap_or(Span::new(0, 0));
+        // A bevel sits on a pocket (its `inputs[0]`); resolve to the underlying pocket
+        // node so we read the same derived geometry the pocket cut used.
+        let pocket_node = match self.design.shapes.get(pocket_id.0).map(|s| &s.kind) {
+            Some(ShapeKind::PocketToFit { .. }) => pocket_id,
+            Some(ShapeKind::InsertionBevel { .. }) => {
+                *self.design.shapes.get(pocket_id.0)?.inputs.first()?
+            }
+            _ => return None,
+        };
+        let mate = match self.design.shapes.get(pocket_node.0).map(|s| &s.kind) {
+            Some(ShapeKind::PocketToFit { mate, .. }) => *mate,
+            _ => return None,
+        };
+        let geom = self.derive_pocket_geometry(pocket_node, span).ok()??;
+        // The part's axial extent — the measured mate engagement depth (a cylinder's
+        // height) — so we can seat its TOP flush with the pocket mouth.
+        let part_height = self
+            .measure_mate_feature(imported_id, mate, span)
+            .ok()
+            .map(|m| m.depth)
+            .unwrap_or(0.0);
+        let imported = self.cache.get(imported_id.0).copied().flatten()?;
+        // Seat the part coaxially: translate to the pocket centre `(cx, cy)` and sink it
+        // so its top (`z = part_height` for a part built from z=0 on +Z) is flush with the
+        // pocket mouth (`top_z`). A planar/unknown part (depth 0) seats its origin there.
+        self.backend
+            .translate(imported, geom.cx, geom.cy, geom.top_z - part_height)
+            .ok()
+    }
+
+    /// Re-derive a `pocket_to_fit` node's geometry — its DERIVED diameter, the centre
+    /// `(cx, cy)` of the pocket on its base footprint, the top-Z the pocket sinks from,
+    /// and the engagement depth — by MEASURING the imported mate again (the same
+    /// deterministic measurement `lower_pocket_to_fit` did) and reading the base box
+    /// extents. Shared by [`Lowerer::lower_pocket_to_fit`] and
+    /// [`Lowerer::pocket_mouth_keys`] so the cutter and the bevel-mouth agree exactly.
+    /// Returns `None` if `id` is not a `pocket_to_fit` node.
+    fn derive_pocket_geometry(
+        &mut self,
+        id: ShapeId,
+        span: Span,
+    ) -> Result<Option<PocketGeometry>, Diagnostic> {
+        let (mate, fit, base_id, imported_id) = {
+            let shape = match self.design.shapes.get(id.0) {
+                Some(s) => s,
+                None => return Ok(None),
+            };
+            let (mate, fit) = match &shape.kind {
+                ShapeKind::PocketToFit { mate, fit } => (*mate, fit.clone()),
+                _ => return Ok(None),
+            };
+            let base_id = *shape.inputs.first().ok_or_else(|| {
+                Diagnostic::error("pocket_to_fit has no base solid", span).with_code("E0456")
+            })?;
+            let imported_id = *shape.inputs.get(1).ok_or_else(|| {
+                Diagnostic::error("pocket_to_fit has no imported part", span).with_code("E0450")
+            })?;
+            (mate, fit, base_id, imported_id)
+        };
+        let mate_m = self.measure_mate_feature(imported_id, mate, span)?;
+        let diameter = self.pocket_nominal_diameter(mate_m.diameter, &fit, span)?;
+        let (cx, cy, top_z, depth) = match self.base_box_extents(base_id) {
+            Some((dx, dy, dz)) => (dx / 2.0, dy / 2.0, dz, dz),
+            None => (0.0, 0.0, 1000.0, 1000.0),
+        };
+        Ok(Some(PocketGeometry {
+            diameter,
+            cx,
+            cy,
+            top_z,
+            depth,
+        }))
+    }
+
+    /// Synthesize the [`EdgeKey`]s of a `pocket_to_fit` node's CIRCULAR MOUTH rim — the
+    /// edge where the cylindrical pocket cut meets the top face — DETERMINISTICALLY from
+    /// the pocket's known geometry (Pillar 5 Phase 3). The mouth circle's representative
+    /// point is its centre `(cx, cy, top_z)` (OCCT's `CentreOfMass` of a full circle is
+    /// its centre, which the backend matches nearest), and its length is the rim
+    /// circumference `π·Ø`. Returns `None` when `id` is not a pocket_to_fit node (the
+    /// caller then falls back to the §3 box-edge tag resolution).
+    fn pocket_mouth_keys(
+        &mut self,
+        id: ShapeId,
+        span: Span,
+    ) -> Result<Option<Vec<EdgeKey>>, Diagnostic> {
+        let Some(geom) = self.derive_pocket_geometry(id, span)? else {
+            return Ok(None);
+        };
+        let circumference = std::f64::consts::PI * geom.diameter;
+        Ok(Some(vec![EdgeKey {
+            point: (geom.cx, geom.cy, geom.top_z),
+            length: circumference,
+        }]))
+    }
+
+    /// Lower a `pocket_to_fit(base, mate, fit)` (Pillar 5 Phase 3) to the EXISTING `cut`
+    /// the way `bore_hole` does — a coaxial cylindrical pocket whose diameter is DERIVED
+    /// at build time from the imported part's MEASURED mate Ø + the fit band (the author
+    /// never types the foreign size). SAME-IR: no new kernel op.
+    ///
+    /// Degenerate / impossible inputs are localized E-codes:
+    ///  - a zero/ambiguous mate (E0450/E0451) or STL mate (E0448) from the measurement;
+    ///  - an invalid fit class (E0452);
+    ///  - a pocket the measured Ø + fit band would push PAST the base wall (no material
+    ///    left to pocket into) => E0456.
+    fn lower_pocket_to_fit(
+        &mut self,
+        shape: &crate::ir::Shape,
+        mate: crate::ir::MateKind,
+        fit: crate::ir::FitSymbol,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("pocket_to_fit has no base solid to pocket", span)
+                .with_code("E0456")
+        })?;
+        let imported_id = *shape.inputs.get(1).ok_or_else(|| {
+            Diagnostic::error("pocket_to_fit has no imported part to fit", span)
+                .with_code("E0450")
+        })?;
+        // (1) MEASURE the mate Ø off the foreign part (reads the asset; §3 resolution).
+        let mate_m = self.measure_mate_feature(imported_id, mate, span)?;
+        // (2) Size the pocket nominal Ø from the measured mate Ø + the fit band.
+        let pocket_d = self.pocket_nominal_diameter(mate_m.diameter, &fit, span)?;
+        finite_param(pocket_d, "derived pocket diameter", span)?;
+        if pocket_d <= 0.0 {
+            return Err(Diagnostic::error(
+                format!(
+                    "the derived pocket diameter ({pocket_d:.3}mm) is non-positive — the fit band \
+                     is larger than the measured mate diameter ({:.3}mm)",
+                    mate_m.diameter
+                ),
+                span,
+            )
+            .with_code("E0456"));
+        }
+        // (3) E0456: the pocket must FIT inside the base wall. When the base bottoms out
+        // in a `box` (a tray), the pocket Ø must be smaller than the box footprint (so
+        // material remains around it); a pocket as wide as the wall leaves nothing.
+        if let Some((dx, dy, _dz)) = self.base_box_extents(base_id) {
+            let smallest_footprint = dx.min(dy);
+            if pocket_d >= smallest_footprint {
+                return Err(Diagnostic::error(
+                    format!(
+                        "the pocket diameter ({pocket_d:.3}mm) is at least the base's smallest \
+                         footprint ({smallest_footprint:.3}mm) — there is no wall left around the \
+                         pocket"
+                    ),
+                    span,
+                )
+                .with_code("E0456"));
+            }
+        }
+        // (4) Build the base, then CUT the coaxial pocket — the same cutter geometry a
+        // `bore_hole` uses, sized to the derived Ø. The pocket is centred on the base's
+        // footprint and sunk from the top; a margin on each end gives clean faces.
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("pocket_to_fit's base is a construction datum, not a solid", span)
+                .with_code("E0407")
+        })?;
+        let (cx, cy, top_z, depth) = match self.base_box_extents(base_id) {
+            Some((dx, dy, dz)) => (dx / 2.0, dy / 2.0, dz, dz),
+            // No box extents: pocket on the axis from a generous height (the cutter is
+            // taller than any plausible wall), centred on the origin.
+            None => (0.0, 0.0, 1000.0, 1000.0),
+        };
+        let margin = 1.0_f64.max(depth * 0.1);
+        let cutter_height = depth + 2.0 * margin;
+        finite_param(cutter_height, "pocket cutter height", span)?;
+        let cutter = self
+            .backend
+            .cylinder(pocket_d, cutter_height)
+            .map_err(|e| e.into_diagnostic(span))?;
+        // Sink the cutter so it punches from above the top face down through the wall.
+        let cutter = self
+            .backend
+            .translate(cutter, cx, cy, top_z + margin - cutter_height)
+            .map_err(|e| e.into_diagnostic(span))?;
+        self.backend.cut(base, cutter).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not cut the fitted pocket (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0456")
+        })
+    }
+
+    /// Lower an `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` (Pillar 5
+    /// Phase 3, the headline feature) to the EXISTING `chamfer_edges` node on the
+    /// pocket-mouth edges, with the chamfer SETBACK DERIVED from the clearance + lead-in
+    /// geometry and the measured mate Ø (never an authored raw setback). SAME-IR: it is
+    /// "a chamfer whose distance is computed from the fit", reusing the E0436 guard.
+    ///
+    /// Degenerate inputs are localized E-codes:
+    ///  - a lead-in non-positive, OR ≥ the engagement depth (the bevel would consume the
+    ///    whole wall) => E0453;
+    ///  - a clearance non-positive, OR so large the lead-in cannot form a valid ramp =>
+    ///    E0454;
+    ///  - the derived setback too large for the mouth edge (the kernel chamfer fails) =>
+    ///    E0455;
+    ///  - a zero/ambiguous/STL mate (E0450/E0451/E0448); an invalid fit (E0452).
+    #[allow(clippy::too_many_arguments)]
+    fn lower_insertion_bevel(
+        &mut self,
+        shape: &crate::ir::Shape,
+        mouth: &SubShapeRef,
+        mate: crate::ir::MateKind,
+        clearance: f64,
+        lead_in: f64,
+        fit: crate::ir::FitSymbol,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(clearance, "insertion-bevel clearance", span)?;
+        finite_param(lead_in, "insertion-bevel lead-in", span)?;
+        let pocket_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("insertion_bevel has no pocket to bevel", span).with_code("E0453")
+        })?;
+        let imported_id = *shape.inputs.get(1).ok_or_else(|| {
+            Diagnostic::error("insertion_bevel has no imported part to fit", span)
+                .with_code("E0450")
+        })?;
+        // E0454: clearance must be positive (a non-positive clearance opens no ramp).
+        if clearance <= 0.0 {
+            return Err(Diagnostic::error(
+                "an insertion bevel's clearance must be positive",
+                span,
+            )
+            .with_code("E0454"));
+        }
+        // E0453: the lead-in must be positive.
+        if lead_in <= 0.0 {
+            return Err(Diagnostic::error(
+                "an insertion bevel's lead-in distance must be positive",
+                span,
+            )
+            .with_code("E0453"));
+        }
+        // MEASURE the mate (validates fit operand too) — the bevel is sized against the
+        // real foreign part, and the measurement bounds the lead-in against the depth.
+        let mate_m = self.measure_mate_feature(imported_id, mate, span)?;
+        // Validate the fit class even though the setback is geometry-derived: a pocket
+        // fit must be a valid hole/shaft pair (E0452), consistent with pocket_to_fit.
+        let _ = self.pocket_nominal_diameter(mate_m.diameter, &fit, span)?;
+        // E0453: the lead-in may not exceed the part's engagement depth (the bevel would
+        // run past where the part seats). Only bounded when the depth is known (> 0).
+        if mate_m.depth > 0.0 && lead_in >= mate_m.depth {
+            return Err(Diagnostic::error(
+                format!(
+                    "the lead-in ({lead_in}mm) is at least the part's engagement depth \
+                     ({:.3}mm) — the bevel would consume the whole insertion",
+                    mate_m.depth
+                ),
+                span,
+            )
+            .with_code("E0453"));
+        }
+        // E0454: the clearance must be small enough that a ramp can form over the lead-in
+        // — a clearance wider than the lead-in is a step, not a lead-in chamfer.
+        if clearance >= lead_in {
+            return Err(Diagnostic::error(
+                format!(
+                    "the clearance ({clearance}mm) is at least the lead-in ({lead_in}mm) — too \
+                     large to form a ramp (the bevel would be steeper than 45°)"
+                ),
+                span,
+            )
+            .with_code("E0454"));
+        }
+        // DERIVE the chamfer setback from the lead-in + clearance geometry (§3.3): the
+        // ramp rises over the `lead_in` axial distance and opens the mouth by the radial
+        // `clearance`, so the symmetric setback that produces that ramp is bounded by the
+        // lead-in (axial) and includes the clearance opening. A robust, monotone choice
+        // is `setback = lead_in − clearance` (a wider clearance shortens the ramp), which
+        // is positive (clearance < lead_in, checked above) and ≤ lead_in.
+        let setback = lead_in - clearance;
+        finite_param(setback, "derived bevel setback", span)?;
+        if setback <= 0.0 {
+            // Defensive: the clearance/lead-in guards above already ensure this is > 0.
+            return Err(Diagnostic::error(
+                "the derived insertion-bevel setback is non-positive",
+                span,
+            )
+            .with_code("E0455"));
+        }
+        // Resolve the mouth edges to bevel. When the base is a `pocket_to_fit` (the
+        // canonical case — a CIRCULAR pocket-mouth rim, which is NOT a box edge the §3
+        // tag catalog knows), the mouth is the circular edge where the cut meets the top
+        // face: synthesize its [`EdgeKey`] DETERMINISTICALLY from the pocket's known
+        // geometry (its centre, top-Z, and derived Ø → the rim circumference), so the
+        // author's `pocket.edge_top` / `pocket.edge_pocket_mouth` names the rim regardless
+        // of the kernel's edge order. Otherwise (a box-derived pocket-mouth) fall back to
+        // the §3 box-edge tag resolution.
+        let keys = match self.pocket_mouth_keys(pocket_id, span)? {
+            Some(mouth_keys) => mouth_keys,
+            None => self.resolve_selected_edges(pocket_id, mouth, span)?,
+        };
+        let base = self.lower_shape(pocket_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "insertion_bevel's pocket is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        self.backend.chamfer_edges(base, &keys, setback).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not form the insertion bevel — the derived setback ({setback:.3}mm) is \
+                     likely too large for the pocket-mouth edge (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0455")
         })
     }
 

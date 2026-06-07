@@ -1226,3 +1226,115 @@ fn build_import_connect_places_the_imported_solid_by_a_connector() {
     );
     let _ = std::fs::remove_file(&out);
 }
+
+// ---- Pillar 5 Phase 3: pocket_to_fit + insertion_bevel + VERIFIED fit -------
+
+#[test]
+fn build_packaging_tray_pockets_and_bevels_against_the_bought_part() {
+    // Pillar 5 Phase 3 (the headline): the packaging example sizes a pocket to a bought
+    // plug's MEASURED mate Ø, ramps the mouth with an insertion bevel, and exports a
+    // valid STEP — exit 0. The author never types the foreign part's size.
+    let out = std::env::temp_dir().join("datum_cli_packaging_tray.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("packaging_tray.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(
+        status.success(),
+        "datum build of packaging_tray should exit 0"
+    );
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(
+        text.contains("ISO-10303-21"),
+        "the pocketed + bevelled cradle must export as a valid STEP"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn check_packaging_tray_does_no_io_and_exits_zero() {
+    // `datum check` is static (no geometry): it must NOT read the asset (the no-I/O-in-
+    // eval rule §4.1) and exits 0. Proven by pointing the import at a MISSING in-tree
+    // asset (a temp `import_geometry` source whose `.step` does not exist): `check`
+    // still passes (no read), while `build` would E0445. The probe lives inside the repo
+    // so the E0389 sandbox accepts the relative import path.
+    let dir = format!("{}/../../examples", env!("CARGO_MANIFEST_DIR"));
+    let probe = format!("{dir}/_p5p3_cli_noio_{}.datum", std::process::id());
+    std::fs::write(
+        &probe,
+        r#"
+        import_geometry plug "vendor/_does_not_exist_check_probe.step";
+        fn main() {
+            process fdm;
+            let tray = box(60.0mm, 40.0mm, 25.0mm);
+            let pocket = pocket_to_fit(tray, plug.mate_outer, g6);
+            emit assembly(pocket);
+        }
+        "#,
+    )
+    .expect("write the no-io probe");
+    let (code, stdout, stderr) = run_code(&["check", &probe]);
+    let _ = std::fs::remove_file(&probe);
+    assert_eq!(
+        code,
+        Some(0),
+        "`datum check` must do NO I/O and exit 0 even with a missing asset; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn verify_packaging_tray_passes_with_a_good_clearance() {
+    // The fit is a COMPILER GATE: `verify` MEASURES clearance + interference between the
+    // built pocket and the real imported B-rep. With a correctly-sized pocket (a g6
+    // running fit), the part seats with a gap and no interference — exit 0.
+    let (code, stdout, stderr) = run_code(&["verify", &example("packaging_tray.datum")]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the packaging example must VERIFY (exit 0) with a good clearance; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn verify_packaging_tray_hard_fails_with_a_too_tight_clearance() {
+    // The headline gate: with an explicit clearance requirement set TOO TIGHT (larger
+    // than the running gap the g6 fit actually delivers), `verify` HARD-FAILS (exit 1)
+    // with a MEASURED value — the fit is checked, not hoped. The probe lives in the repo
+    // so the E0389 sandbox accepts the relative import of the committed plug fixture.
+    let dir = format!("{}/../../examples", env!("CARGO_MANIFEST_DIR"));
+    let probe = format!("{dir}/_p5p3_cli_tight_{}.datum", std::process::id());
+    std::fs::write(
+        &probe,
+        r#"
+        struct Seat { d: Length, fit: FitClass }
+        import_geometry plug "vendor/plug.step";
+        fn main() {
+            process fdm;
+            let tray = box(60.0mm, 40.0mm, 25.0mm);
+            let pocket = pocket_to_fit(tray, plug.mate_outer, g6);
+            let cradle = insertion_bevel(pocket, pocket.edge_top, plug.mate_outer, 0.15mm, 3.0mm, g6);
+            // A clearance requirement TIGHTER than the g6 fit's running gap: must FAIL.
+            obligation(clearance(cradle, plug) >= 0.50mm, fdm);
+            emit assembly(cradle);
+        }
+        "#,
+    )
+    .expect("write the tight-fit probe");
+    let (code, stdout, stderr) = run_code(&["verify", &probe]);
+    let _ = std::fs::remove_file(&probe);
+    assert_eq!(
+        code,
+        Some(1),
+        "a too-tight required clearance must HARD-FAIL (exit 1); stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("measured clearance") || stderr.contains("measured clearance"),
+        "the failure must report a MEASURED clearance value; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}

@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -22,6 +23,7 @@ namespace datum_occt {
 // be DECLARED returning it by value (a declaration needs only the incomplete type;
 // the complete definition is included where they are defined / called).
 struct ImportResult;
+struct MateResult;
 
 struct OcctCtx {
   // The shape arena. A handle is an index into this vector.
@@ -174,5 +176,18 @@ std::unique_ptr<OcctCtx> new_ctx();
 // crash or half/null shape.
 ImportResult import_step(OcctCtx& ctx, rust::Str path);
 ImportResult import_stl(OcctCtx& ctx, rust::Str path);
+
+// Resolve + measure a foreign part's dominant MATE feature (Pillar 5 Phase 3). A FREE
+// function (returns the shared `MateResult` struct, like the importers). `mate_code` 0 =
+// the largest analytic OUTER cylinder (mate_outer), 1 = the dominant INNER cylinder
+// (mate_bore), 2 = the largest planar SEATING face (mate_face). Resolves by the
+// DETERMINISTIC §3 rule: among the candidate analytic faces, pick the one of MAXIMUM
+// area, breaking an exact-area tie by a canonical geometric key (so the SAME part always
+// names the SAME feature, never TopExp order). Returns {diameter, depth} measured off the
+// resolved feature. A zero-match (no such feature) throws "E0450: …"; an ambiguous tie
+// (two equally-dominant features within ε) throws "E0451: …"; a part with no analytic
+// cylinder/plane at all (an STL mesh) throws "E0448: …". The Rust side maps each tag to
+// its localized E-code.
+MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code);
 
 } // namespace datum_occt

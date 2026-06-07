@@ -140,6 +140,55 @@ fn main() {
   malformed one `E0446`. The bytes are pinned by a deterministic content hash so the
   *same file* always yields the *same geometry*.
 
+#### Designing packaging against a bought part: `pocket_to_fit` + `insertion_bevel`
+
+The headline Pillar-5 use case (Phase 3): size a **pocket** to a bought part's mating
+feature and add an **insertion bevel** (lead-in chamfer) so it self-guides in — with the
+fit **compiler-verified**, not hoped. You **never type the foreign part's size**: it is
+**measured** off the part at build time.
+
+- **Name the mate feature** with a `.mate_*` accessor on the imported solid — the
+  dominant analytic feature, resolved by the same deterministic ε-tie-broken §3 rule the
+  `.face_*`/`.edge_*` tags use (never kernel order):
+  - `.mate_outer` — the dominant **outer cylinder** (a plug entering your pocket);
+  - `.mate_bore` — the dominant **inner cylinder** (a hole a boss plugs into);
+  - `.mate_face` — the planar **seating face** (the flat it rests on).
+  A `.mate_*` that names nothing is `E0450`; an ambiguous one `E0451`; on an STL mesh
+  (no clean analytic feature) it is `E0448`.
+- **`pocket_to_fit(base, mate, fit)`** sizes a coaxial pocket in `base` from the part's
+  **measured** mate Ø + the `fit`'s clearance band. The pocket is the `H7` datum hole;
+  `fit` is a single **shaft** class — `g6`/`f7` (a running clearance), `k6` (transition),
+  `p6`/`s6` (a press). An invalid fit (a *hole* where a shaft is wanted) is `E0452`; a
+  pocket that would exceed the base wall is `E0456`.
+- **`insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)`** ramps the pocket
+  `mouth` edges so the part self-guides in; the chamfer setback is **derived** from
+  `clearance` + `lead_in` (not an authored raw setback). A non-positive/too-deep
+  `lead_in` is `E0453`; a non-positive/too-large `clearance` is `E0454`; a derived
+  setback too large for the mouth edge is `E0455`. (Positional args; the
+  `clearance:`/`lead_in:`/`fit:` spellings are documentation sugar only.)
+- **The fit is VERIFIED.** Both builders **auto-emit** a `clearance(pocket, part) >= 0`
+  and an `interference(pocket, part) <= 0` obligation, measured against the **real**
+  imported B-rep at `datum verify`/`datum build`: a too-tight pocket **hard-fails**
+  (exit 1) with a measured value, a near-tangent one is **INDETERMINATE** (exit 3). You
+  may add a tighter explicit gap (`obligation(clearance(cradle, part) >= 0.1mm, fdm)`).
+
+```datum
+import_geometry plug "vendor/plug.step";          // a bought Ø12 cylindrical plug
+
+fn main() {
+    process fdm;
+    let tray   = box(60.0mm, 40.0mm, 25.0mm);      // a solid cradle block
+    let pocket = pocket_to_fit(tray, plug.mate_outer, g6);          // pocket Ø DERIVED from the measured plug
+    let cradle = insertion_bevel(pocket, pocket.edge_top, plug.mate_outer,
+                                 0.15mm, 3.0mm, g6);                 // a 3mm lead-in ramp
+    emit assembly(cradle);                          // verifies the fit against the real B-rep
+}
+```
+
+Change the part file and the pocket **re-sizes from the new measured mate Ø and
+re-verifies** — that is "design packaging against a bought part," with the compiler as
+the judge. (See `examples/packaging_tray.datum`.)
+
 ---
 
 ## 3. The type system (what is assignable to what)

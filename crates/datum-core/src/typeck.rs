@@ -1000,6 +1000,18 @@ impl Checker {
         {
             return Type::EdgeSet;
         }
+        // A `.mate_<tag>` access (Pillar 5 Phase 3) on a solid names the foreign part's
+        // MATE FEATURE (`b.mate_outer`/`b.mate_bore`/`b.mate_face`) — the dominant
+        // analytic feature the packaging mates to. It yields a `FaceSet` (consumed by
+        // `pocket_to_fit` / `insertion_bevel`), exactly like a `.face_*`. The `mate_`
+        // prefix is reserved for this scheme; the feature is resolved + MEASURED at
+        // geometry lowering by the deterministic §3 rule (a zero/ambiguous/STL mate is
+        // E0450/E0451/E0448), never here — typeck does not know which solid the base is.
+        if matches!(&base_ty, Type::Solid | Type::Part | Type::Face)
+            && field_name.starts_with("mate_")
+        {
+            return Type::FaceSet;
+        }
         match &base_ty {
             Type::Error => Type::Error,
             // A symbolic named face/axis on a solid/part (`body.inner`,
@@ -1976,6 +1988,38 @@ fn builtin(name: &str) -> Option<Builtin> {
             ret: Type::Part,
             variadic_min: Some(1),
         },
+        // --- Pillar 5 Phase 3: pocket-to-fit + insertion bevel ------------------
+        // `pocket_to_fit(base, mate, fit)` -> a Solid: size a coaxial pocket in `base`
+        // to accept a foreign part's `mate` feature (a `.mate_*` FaceSet) with the
+        // `fit`'s clearance band. The pocket Ø is DERIVED from the part's MEASURED mate Ø
+        // at lowering (the author never types the foreign size); the fit is a single
+        // SHAFT class (`g6`/`p6`/…) against the implicit `H7` datum hole. A zero/ambiguous
+        // /STL mate (E0450/E0451/E0448), an invalid fit (E0452), or a pocket past the wall
+        // (E0456) is rejected at geometry lowering.
+        "pocket_to_fit" => b(
+            vec![Type::Solid, Type::FaceSet, Type::FitClass],
+            Type::Solid,
+        ),
+        // `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` -> a Solid: a
+        // lead-in chamfer on the `mouth` edges (an `EdgeSet`) of `pocket`, sized against
+        // the foreign part's `mate` feature (a `.mate_*` FaceSet) so it self-guides in.
+        // `clearance` and `lead_in` are Lengths; `fit` the SHAFT class. The chamfer
+        // setback is DERIVED from clearance + lead-in geometry. A non-positive/too-deep
+        // lead-in (E0453), a non-positive/too-large clearance (E0454), a derived setback
+        // too large for the mouth edge (E0455), or a bad mate/fit (E0450/E0451/E0448/
+        // E0452) is rejected at geometry lowering. (Positional args; named-arg sugar is
+        // doc only.)
+        "insertion_bevel" => b(
+            vec![
+                Type::Solid,
+                Type::EdgeSet,
+                Type::FaceSet,
+                Type::length(),
+                Type::length(),
+                Type::FitClass,
+            ],
+            Type::Solid,
+        ),
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),

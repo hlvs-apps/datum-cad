@@ -155,6 +155,62 @@ impl AssetFormat {
     }
 }
 
+/// Which MATING FEATURE of a foreign imported solid a `.mate_*` tag names (Pillar 5
+/// Phase 3). A tiny, finite catalog resolved by a DETERMINISTIC geometric rule in
+/// `datum-core` / the backend (the §3 canonical ε-tie-broken resolution, never OCCT
+/// iteration order). Each names the dominant analytic feature of the bought part the
+/// packaging mates to; the characteristic dimension is MEASURED off it at build time
+/// (the author never types the foreign part's size). A tag that resolves to ZERO
+/// features is E0450; an AMBIGUOUS one (two equally-dominant features) is E0451; an
+/// STL mesh, which has no clean analytic feature, is E0448.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MateKind {
+    /// `.mate_outer` — the dominant OUTER mating envelope (the largest analytic
+    /// cylindrical outer face): a boss/plug that enters our pocket. Its measured
+    /// diameter sizes `pocket_to_fit`.
+    Outer,
+    /// `.mate_bore` — the dominant INNER cylindrical face (a hole the part exposes):
+    /// a bore our boss plugs into.
+    Bore,
+    /// `.mate_face` — the planar SEATING face (the flat the part rests on): the datum
+    /// the lead-in measures from.
+    Face,
+}
+
+impl MateKind {
+    /// Parse a bare `.mate_*` tag suffix (`outer`/`bore`/`face`) into a [`MateKind`].
+    /// Returns `None` for any other suffix (an unknown mate tag — caught at lowering).
+    pub fn from_tag(tag: &str) -> Option<MateKind> {
+        match tag {
+            "mate_outer" | "outer" => Some(MateKind::Outer),
+            "mate_bore" | "bore" => Some(MateKind::Bore),
+            "mate_face" | "face" => Some(MateKind::Face),
+            _ => None,
+        }
+    }
+
+    /// The author-facing tag name (`mate_outer`/`mate_bore`/`mate_face`), for
+    /// diagnostics.
+    pub fn tag(self) -> &'static str {
+        match self {
+            MateKind::Outer => "mate_outer",
+            MateKind::Bore => "mate_bore",
+            MateKind::Face => "mate_face",
+        }
+    }
+
+    /// A stable small integer the backend `measure_mate` method dispatches on (0 =
+    /// outer, 1 = bore, 2 = face), so the kernel resolution rule selects the right
+    /// dominant feature without re-parsing the tag string across the FFI.
+    pub fn code(self) -> u8 {
+        match self {
+            MateKind::Outer => 0,
+            MateKind::Bore => 1,
+            MateKind::Face => 2,
+        }
+    }
+}
+
 /// A deterministic descriptor of an external B-rep asset referenced by
 /// `import_geometry` (Pillar 5). Lives in the [`Design::imported_assets`] `Vec`
 /// arena (insertion-ordered, never a `HashMap`), indexed by [`AssetId`] — exactly
@@ -403,6 +459,44 @@ pub enum ShapeKind {
     /// E0445, a malformed/empty read is E0446, an unsupported extension is E0447,
     /// and an un-hashable asset is E0457 — each a localized diagnostic, never a panic.
     ImportedSolid { asset: AssetId },
+    /// `pocket_to_fit(base, mate, fit)` — size a pocket in the `base` solid to accept
+    /// a foreign part's measured MATE feature with the `fit`'s clearance band (Pillar 5
+    /// Phase 3). SAME-IR: it has NO new kernel op — it lowers to the EXISTING
+    /// `cut` (a coaxial cylindrical cutter) the way `bore_hole` does, but its diameter
+    /// is DERIVED at build time from the imported part's MEASURED mate Ø (via
+    /// [`crate::fit`]) rather than authored. `inputs[0]` is the base solid (the wall to
+    /// pocket); `inputs[1]` is the foreign [`ShapeKind::ImportedSolid`] whose `mate`
+    /// feature is measured. An invalid fit class (e.g. `H7/H7`) is E0452; a pocket the
+    /// measured Ø + fit band would push past the base wall is E0456; a zero/ambiguous
+    /// mate is E0450/E0451; an STL mate is E0448.
+    PocketToFit {
+        /// The mate feature of the imported solid (`inputs[1]`) the pocket is sized to.
+        mate: MateKind,
+        /// The ISO fit class (hole/shaft pair) governing the pocket's clearance band.
+        fit: FitSymbol,
+    },
+    /// `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` — a lead-in
+    /// chamfer on the `mouth` edges of a `pocket`, sized so the foreign part self-guides
+    /// in with a known clearance (Pillar 5 Phase 3, the headline feature). SAME-IR: it
+    /// lowers to the EXISTING `chamfer_edges` node — a `BRepFilletAPI_MakeChamfer` over
+    /// the resolved mouth edges — with the setback DERIVED from the clearance + lead-in
+    /// geometry and the measured mate Ø (not an authored raw setback). `inputs[0]` is
+    /// the pocket solid (whose `mouth` edges are bevelled); `inputs[1]` is the foreign
+    /// [`ShapeKind::ImportedSolid`] whose `mate` is measured. A non-positive/too-deep
+    /// lead-in is E0453; a non-positive/too-large clearance is E0454; a derived setback
+    /// too large for the mouth edge is E0455.
+    InsertionBevel {
+        /// The pocket-mouth edges to bevel (a §3 edge tag on the pocket, `inputs[0]`).
+        mouth: SubShapeRef,
+        /// The mate feature of the imported solid (`inputs[1]`) the bevel is sized to.
+        mate: MateKind,
+        /// The minimum running clearance the bevel mouth opens to (a `Length`).
+        clearance: Quantity,
+        /// The axial lead-in distance the ramp spans (a `Length`).
+        lead_in: Quantity,
+        /// The ISO fit class governing the body of the pocket the bevel guides into.
+        fit: FitSymbol,
+    },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,
 }

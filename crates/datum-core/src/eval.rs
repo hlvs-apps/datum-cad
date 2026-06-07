@@ -32,9 +32,9 @@ use crate::ast::{Arg, BinOp, Block, Expr, FieldInit, FnDecl, ForIter, Item, Prog
 use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
-    CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface, Metric,
-    Obligation, ObligationPredicate, PartId, PartKind, PathId, Process, ProfileId, ShapeId,
-    Signature, SubShapeKind, SubShapeRef,
+    CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface,
+    MateKind, Metric, Obligation, ObligationPredicate, PartId, PartKind, PathId, Process,
+    ProfileId, ShapeId, Signature, SubShapeKind, SubShapeRef,
 };
 use crate::process::{is_process, seed_targets};
 use crate::span::{Span, Spanned};
@@ -1274,6 +1274,18 @@ impl<'a> Evaluator<'a> {
                 tag: tag.to_string(),
             });
         }
+        // A `.mate_<tag>` access (Pillar 5 Phase 3) names the foreign part's MATE FEATURE
+        // (`x.mate_outer`/`x.mate_bore`/`x.mate_face`), carried as a `FaceSet` for
+        // `pocket_to_fit`/`insertion_bevel`. The tag keeps its `mate_` prefix (so the
+        // lowerer distinguishes a mate tag from a `.face_*` tag and resolves + MEASURES
+        // the analytic feature by the deterministic §3 rule). The `mate_` prefix is
+        // reserved for this scheme; no I/O happens here (the asset is read at lower time).
+        if field.starts_with("mate_") {
+            return Ok(Value::FaceSet {
+                shape,
+                tag: field.to_string(),
+            });
+        }
         let face = FaceRef {
             shape,
             name: field.to_string(),
@@ -1803,6 +1815,54 @@ impl<'a> Evaluator<'a> {
                 let (solid, edges) = self.arg_edge_set(name, argv, 0, span)?;
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::chamfer_edges(&mut self.design, solid, edges, distance, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `pocket_to_fit(base, mate, fit)` (Pillar 5 Phase 3) sizes a coaxial pocket
+            // in `base` to accept the foreign part's `mate` feature with the `fit`'s
+            // clearance band. The `mate` is a `.mate_*` FaceSet ON the imported part (its
+            // base shape IS the imported solid); the pocket Ø is DERIVED from the part's
+            // MEASURED mate Ø at lowering. It AUTO-EMITS the two verifying obligations
+            // (clearance >= 0, interference <= 0) against the imported part, so the fit is
+            // a compiler gate, not a hope (§3.4). A bad mate/fit (E0450/E0451/E0448/E0452)
+            // or a pocket past the wall (E0456) is rejected at geometry lowering.
+            "pocket_to_fit" => {
+                let base = self.arg_shape(name, argv, 0, span)?;
+                let (imported, mate_tag) = self.arg_face_set(name, argv, 1, span)?;
+                let fit = self.arg_fit_class(name, argv, 2, span)?;
+                let mate = self.require_mate_kind(name, &mate_tag, span)?;
+                let id =
+                    geom_stub::pocket_to_fit(&mut self.design, base, imported, mate, fit, span);
+                self.emit_fit_obligations(id, imported, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` (Pillar 5
+            // Phase 3, the headline) is a lead-in chamfer on the `mouth` edges of `pocket`
+            // sized against the foreign part's `mate` so it self-guides in. The chamfer
+            // setback is DERIVED from clearance + lead-in geometry at lowering. It too
+            // AUTO-EMITS the clearance + interference obligations against the imported
+            // part (§3.4). A bad lead-in/clearance/setback (E0453/E0454/E0455) or
+            // mate/fit (E0450/E0451/E0448/E0452) is rejected at geometry lowering.
+            // Positional args; the `clearance:`/`lead_in:`/`fit:` spellings are doc sugar.
+            "insertion_bevel" => {
+                let pocket = self.arg_shape(name, argv, 0, span)?;
+                let (_pocket_for_mouth, mouth) = self.arg_edge_set(name, argv, 1, span)?;
+                let (imported, mate_tag) = self.arg_face_set(name, argv, 2, span)?;
+                let clearance = self.arg_number(name, argv, 3, span)?;
+                let lead_in = self.arg_number(name, argv, 4, span)?;
+                let fit = self.arg_fit_class(name, argv, 5, span)?;
+                let mate = self.require_mate_kind(name, &mate_tag, span)?;
+                let id = geom_stub::insertion_bevel(
+                    &mut self.design,
+                    pocket,
+                    imported,
+                    mouth,
+                    mate,
+                    clearance,
+                    lead_in,
+                    fit,
+                    span,
+                );
+                self.emit_fit_obligations(id, imported, span);
                 Ok(Some(Value::Shape(id)))
             }
             // `edge_between(faces_a, faces_b)` (Approach C) names the edge(s) shared by
@@ -2348,6 +2408,78 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Parse a `.mate_*` FaceSet tag into its [`MateKind`] (Pillar 5 Phase 3). The
+    /// `pocket_to_fit`/`insertion_bevel` builders take their mate as a `.mate_*` FaceSet;
+    /// a `.face_*` (or any non-mate) FaceSet in the mate slot is an author error (a
+    /// mate must name a MATE feature of the foreign part, not an arbitrary face).
+    fn require_mate_kind(
+        &mut self,
+        fname: &str,
+        tag: &str,
+        span: Span,
+    ) -> EvalOut<MateKind> {
+        match MateKind::from_tag(tag) {
+            Some(k) => Ok(k),
+            None => {
+                self.fatal(
+                    format!(
+                        "the mate argument of `{}` must be a `.mate_outer` / `.mate_bore` / \
+                         `.mate_face` feature of the imported part, found `.{}`",
+                        fname, tag
+                    ),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// AUTO-EMIT the two obligations that VERIFY a derived fit (Pillar 5 §3.4): the
+    /// foreign part must not interpenetrate the derived `pocket`
+    /// (`interference(pocket, imported) <= 0`, the hard gate — a too-tight pocket
+    /// overlaps the part and HARD-FAILS, exit 1) and the parts must be measurable
+    /// without overlap (`clearance(pocket, imported) >= 0`). The author may add a
+    /// tighter explicit clearance (`clearance(cradle, part) >= 0.1mm`) too. These reuse
+    /// the EXISTING `Obligation` + discharge engine, so the fit is a COMPILER GATE, not a
+    /// hope — measured against the real imported B-rep at `verify`/`build`. The target is
+    /// the design's default process (the one `main` sets); with none, the obligation is
+    /// still recorded (it discharges against the geometry regardless of the process tag).
+    fn emit_fit_obligations(&mut self, pocket: ShapeId, imported: ShapeId, span: Span) {
+        let target = self.default_process.clone().unwrap_or_default();
+        // interference(pocket, imported) <= 0.0 — the hard fit gate.
+        self.design.obligations.push(Obligation {
+            description: "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)"
+                .to_string(),
+            target: target.clone(),
+            predicate: Some(ObligationPredicate {
+                metric: Metric::Interference,
+                a: pocket,
+                b: imported,
+                op: CompareOp::Le,
+                threshold: Quantity::count(0.0),
+                span,
+            }),
+            span,
+        });
+        // clearance(pocket, imported) >= 0.0mm — measurable, non-overlapping companion.
+        self.design.obligations.push(Obligation {
+            description:
+                "clearance(pocket, imported_part) >= 0.0mm (auto: the part seats with a gap)"
+                    .to_string(),
+            target,
+            predicate: Some(ObligationPredicate {
+                metric: Metric::Clearance,
+                a: pocket,
+                b: imported,
+                op: CompareOp::Ge,
+                threshold: Quantity::mm(0.0),
+                span,
+            }),
+            span,
+        });
+    }
+
     fn eval_obligation(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("obligation", args)?;
         if exprs.len() != 2 {
@@ -2458,7 +2590,12 @@ impl<'a> Evaluator<'a> {
                 Some(Value::Shape(id)) => Some(*id),
                 Some(Value::Part { shape, .. }) => Some(*shape),
                 Some(Value::Face(fr)) => Some(fr.shape),
-                _ => None,
+                // An `import_geometry`-bound FOREIGN solid (Pillar 5) lives in the imports
+                // map, not the regular scope — so a `clearance(cradle, plug)` obligation
+                // referencing the imported `plug` resolves to its leaf shape and is
+                // MEASURABLE, not indeterminate. (Falls through to the imports lookup only
+                // when the name is not a regular binding.)
+                _ => self.imports.get(name).copied(),
             },
             Expr::Field { base, .. } => self.const_shape(base, scope),
             // `xs[i]` in a metric call (e.g. `interference(gears[i-1], gears[i])`):
@@ -3111,6 +3248,43 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Fetch argument `i` as a `FitClass` symbol (`g6`, `p6`, …) — used by
+    /// `pocket_to_fit` / `insertion_bevel` (Pillar 5 Phase 3). The static type checker
+    /// already rejects a non-`FitClass` in the slot; this is the runtime safety net
+    /// (mirrors `arg_face_set`).
+    fn arg_fit_class(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<FitSymbol> {
+        match argv.get(i) {
+            Some((Value::FitClass(f), _)) => Ok(f.clone()),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a fit class (e.g. `g6`), found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
     /// Fetch argument `i` as a single `EdgeSet` (`b.edge_top`, or an
     /// `edge_between(...)`) — returning its base solid `ShapeId` and the
     /// [`SubShapeRef`] (edge kind) carrying the construction tag. Used by
@@ -3319,6 +3493,8 @@ fn is_builtin(name: &str) -> bool {
             | "shell"
             | "fillet_edges"
             | "chamfer_edges"
+            | "pocket_to_fit"
+            | "insertion_bevel"
             | "edge_between"
             | "spur_gear"
             | "helical_gear"

@@ -746,6 +746,11 @@ disambiguation.
   `.step`/`.stp` (STEP) or `.stl` (STL). This is caught in the evaluator (a pure path-string check, no file
   read), so even `datum check` reports it. **Fix:** export the part as STEP (preferred — a true B-rep with
   nameable features) or STL (a mesh; measure/boolean only), and give the file the matching extension.
+- **`E0448` (geom): no clean analytic mate feature (an STL mesh).** A `.mate_outer`/`.mate_bore` was used on
+  an imported solid that has **no analytic cylindrical face** to name — chiefly an **STL** mesh, which is a
+  triangle soup of facet planes with no clean cylinder (Pillar 5 §2.2). **Fix:** import the part as **STEP**
+  (a true B-rep whose cylindrical mating envelopes the rule can resolve) when you need a named mate feature;
+  STL is import + measure + boolean only.
 - **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
   already-manufactured B-rep** with no construction history, so you cannot edit it in place — a `shell` or a
   **selective** `fillet_edges`/`chamfer_edges` that references a named construction tag (`.face_top`,
@@ -754,6 +759,34 @@ disambiguation.
   (`union`/`bore_hole`/`cut`; editing the *result* of the boolean is fine, it is *your* solid), or round its
   *whole* body with the all-edges `fillet`/`chamfer` (or `.edge_all`). Build the tray/socket/fixture from a
   `box`/`cylinder` you can tag, then boolean or connect the foreign part against it.
+- **`E0450` (geom): a `.mate_*` names no mate feature.** A `.mate_outer`/`.mate_bore`/`.mate_face` (Pillar 5
+  Phase 3) resolved to **zero** features on the imported solid — there is no dominant outer cylinder / inner
+  bore / planar seating face of the requested kind (or the operand is not an `import_geometry` part: a mate
+  is only defined on a foreign solid). The import analogue of E0434. **Fix:** name a mate feature the part
+  actually has (a cylindrical plug exposes `.mate_outer`; a flat exposes `.mate_face`), or fall back to the
+  boolean-and-measure workflow (Phase 2).
+- **`E0451` (geom): a `.mate_*` is ambiguous.** Two equally-dominant mate features of **different size** tie
+  after the §3 canonical resolution — the part has no single dominant mating envelope, so naming one would be
+  a silent guess. **Fix:** the part has no unambiguous mate of that kind; design against a specific feature
+  with a boolean/connector instead, or pick a part whose mating envelope is unambiguous.
+- **`E0452` (geom): invalid pocket fit class.** A `pocket_to_fit`/`insertion_bevel` fit class has **no defined
+  interference** against the implicit `H7` datum hole — chiefly a *second hole* (`H7`) where a SHAFT is
+  wanted. The builder analogue of the connect-time E0408. **Fix:** name a SHAFT class — `g6`/`f7` (clearance,
+  a running fit), `k6` (transition), `p6`/`s6` (interference, a press) — not a hole.
+- **`E0453` (geom): degenerate insertion-bevel lead-in.** An `insertion_bevel` whose `lead_in` is non-positive,
+  OR ≥ the part's measured engagement depth (the bevel would consume the whole insertion). **Fix:** give a
+  positive lead-in shorter than how deep the part inserts (a few mm of ramp).
+- **`E0454` (geom): degenerate insertion-bevel clearance.** An `insertion_bevel` whose `clearance` is
+  non-positive, OR ≥ the `lead_in` (too large to form a ramp — it would be a step steeper than 45°, not a
+  lead-in chamfer). **Fix:** give a positive clearance smaller than the lead-in distance.
+- **`E0455` (geom): derived bevel setback too large for the mouth.** The chamfer setback DERIVED from the
+  clearance + lead-in is too large for the pocket-mouth edge (the kernel chamfer fails to converge) —
+  delegates to the same kernel guard as E0436. **Fix:** reduce the `lead_in` (which sets the setback), or
+  size a larger pocket so the mouth edge can take the ramp.
+- **`E0456` (geom): pocket would exceed the base wall.** A `pocket_to_fit` whose derived pocket Ø (the part's
+  measured mate Ø + the fit band) is at least the base solid's smallest footprint — there is no wall left
+  around the pocket (or the fit band exceeds the measured mate Ø, giving a non-positive pocket). **Fix:**
+  start from a larger base block, or choose a tighter fit / a smaller part.
 - **`E0457` (geom): imported geometry's content hash could not be computed.** The asset was read but its
   bytes could not be hashed into the build fingerprint (an I/O error after the read, or an empty hash) — a
   **determinism guard** so a build can never silently depend on un-pinned external bytes. **Fix:** ensure

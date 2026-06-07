@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
@@ -44,6 +45,7 @@
 #include <BRep_Tool.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAbs_SurfaceType.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_TrimmedCurve.hxx>
@@ -73,6 +75,7 @@
 #include <TopTools_ListOfShape.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
@@ -1104,6 +1107,135 @@ ImportResult import_stl(OcctCtx& ctx, rust::Str path) {
     throw;
   } catch (...) {
     throw std::runtime_error("OCCT STL import: unknown C++ exception");
+  }
+}
+
+// A resolved mate-feature candidate: its measured diameter (mm), axial depth (mm), the
+// face area (the §3 DOMINANCE term — the largest feature wins), and a canonical geometric
+// key (centroid, the ε-tie-break term so the SAME part always names the SAME feature, never
+// TopExp order).
+struct MateCandidate {
+  double diameter;
+  double depth;
+  double area;
+  double cx, cy, cz; // centroid, the canonical tie-break key
+};
+
+// A strict canonical ordering of two same-area candidates by centroid (z, then y, then x),
+// mirroring datum-core's §3 face tie-break. Returns true if `a` sorts BEFORE `b`.
+static bool canonical_before(const MateCandidate& a, const MateCandidate& b) {
+  if (a.cz != b.cz) return a.cz < b.cz;
+  if (a.cy != b.cy) return a.cy < b.cy;
+  return a.cx < b.cx;
+}
+
+MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
+  try {
+    const TopoDS_Shape& solid = ctx.at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("E0450: the imported solid is null");
+    }
+    // Gather the candidate analytic faces matching the requested mate kind:
+    //   0 (outer) / 1 (bore): CYLINDRICAL faces (we tell outer from bore by orientation);
+    //   2 (face):             PLANAR faces (the seating flat).
+    // The DETERMINISTIC §3 rule picks the candidate of MAXIMUM AREA (the dominant
+    // feature), breaking an exact-area tie by the canonical centroid key — never TopExp
+    // order. A second candidate within ε of the max area is an AMBIGUOUS mate (E0451).
+    std::vector<MateCandidate> candidates;
+    for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+      const TopoDS_Face face = TopoDS::Face(ex.Current());
+      BRepAdaptor_Surface surf(face);
+      const GeomAbs_SurfaceType st = surf.GetType();
+      GProp_GProps aprops;
+      BRepGProp::SurfaceProperties(face, aprops);
+      const double area = aprops.Mass();
+      const gp_Pnt c = aprops.CentreOfMass();
+      if ((mate_code == 0 || mate_code == 1) && st == GeomAbs_Cylinder) {
+        const gp_Cylinder cyl = surf.Cylinder();
+        const double diameter = 2.0 * cyl.Radius();
+        // The cylinder's axial extent (depth) from the face's parametric V-range.
+        const double depth = std::fabs(surf.LastVParameter() - surf.FirstVParameter());
+        // Outer vs bore: a cylindrical face's surface normal points OUTWARD from the
+        // material on an outer boss and INWARD on a bore. Use the face orientation: a
+        // FORWARD cylinder is convex/outer, a REVERSED one is concave/inner. (We keep
+        // BOTH and let the area+orientation filter below select.)
+        const bool is_outer = (face.Orientation() == TopAbs_FORWARD);
+        const bool want_outer = (mate_code == 0);
+        if (is_outer == want_outer) {
+          candidates.push_back({diameter, depth, area, c.X(), c.Y(), c.Z()});
+        }
+      } else if (mate_code == 2 && st == GeomAbs_Plane) {
+        // A planar seating face: its characteristic "diameter" is the inscribed-circle
+        // diameter of its bbox footprint (the smaller of its two in-plane extents),
+        // measured from the face's UV parameter range.
+        const double du = std::fabs(surf.LastUParameter() - surf.FirstUParameter());
+        const double dv = std::fabs(surf.LastVParameter() - surf.FirstVParameter());
+        const double diameter = std::min(du, dv);
+        candidates.push_back({diameter, 0.0, area, c.X(), c.Y(), c.Z()});
+      }
+    }
+    if (candidates.empty()) {
+      // No analytic feature of the requested kind: a zero-match mate (E0450), OR — when
+      // the solid has NO analytic faces at all (an STL mesh of planar facets has many
+      // tiny planes but no cylinder) — the STL-no-clean-feature case (E0448). Detect the
+      // latter: a cylinder/bore request on a solid with zero cylindrical faces but many
+      // facet planes is the STL case.
+      std::size_t cyl_faces = 0, plane_faces = 0, total_faces = 0;
+      for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+        ++total_faces;
+        BRepAdaptor_Surface surf(TopoDS::Face(ex.Current()));
+        if (surf.GetType() == GeomAbs_Cylinder) ++cyl_faces;
+        else if (surf.GetType() == GeomAbs_Plane) ++plane_faces;
+      }
+      if ((mate_code == 0 || mate_code == 1) && cyl_faces == 0 && plane_faces > 12) {
+        throw std::runtime_error(
+            "E0448: the imported solid has no analytic cylindrical mate feature (a facet "
+            "mesh / STL has no clean cylindrical face to name)");
+      }
+      throw std::runtime_error(
+          "E0450: no mate feature of the requested kind on the imported solid");
+    }
+    // Pick the dominant (max-area) candidate; the canonical centroid key breaks an exact
+    // tie deterministically. Then check AMBIGUITY: a SECOND candidate within ε of the max
+    // area (and not the same feature) is an E0451 — never a silent pick.
+    std::size_t best = 0;
+    for (std::size_t i = 1; i < candidates.size(); ++i) {
+      const MateCandidate& a = candidates[i];
+      const MateCandidate& b = candidates[best];
+      if (a.area > b.area ||
+          (a.area == b.area && canonical_before(a, b))) {
+        best = i;
+      }
+    }
+    const double best_area = candidates[best].area;
+    // ε-band on area: a relative 0.1% tolerance, well above kernel jitter yet far below a
+    // meaningful feature difference. A near-equal-area competitor with a DIFFERENT diameter
+    // is a genuine ambiguity (two equally-dominant mating envelopes).
+    const double eps = best_area * 1e-3;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+      if (i == best) continue;
+      if (std::fabs(candidates[i].area - best_area) <= eps &&
+          std::fabs(candidates[i].diameter - candidates[best].diameter) > 1e-6) {
+        throw std::runtime_error(
+            "E0451: the mate feature is ambiguous — two equally-dominant features of "
+            "different size (the part has no single dominant mating envelope)");
+      }
+    }
+    MateResult r;
+    r.diameter = candidates[best].diameter;
+    r.depth = candidates[best].depth;
+    if (!std::isfinite(r.diameter) || r.diameter <= 0.0) {
+      throw std::runtime_error(
+          "E0450: the resolved mate feature has no positive measurable diameter");
+    }
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("E0450: OCCT measure_mate: ") +
+                             e.GetMessageString());
+  } catch (const std::exception&) {
+    throw; // already a std::runtime_error with an E-code-tagged message
+  } catch (...) {
+    throw std::runtime_error("E0450: OCCT measure_mate: unknown C++ exception");
   }
 }
 
