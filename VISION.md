@@ -237,6 +237,7 @@ contract; each phase must hold all three invariants and the same-IR rule.
 | Phase | Theme | Headline deliverable |
 |------|-------|----------------------|
 | **M10** | **Deep modeling I** (Pillar 2) | sweep / revolve / loft / fillet / chamfer / shell / pattern behind `GeometryBackend`; language depth to express feature trees |
+| **M10.5** | **Deep modeling vocabulary** (Pillar 2) | edge/face references + profile/path for selective fillet/chamfer, sweep, loft, shell — design: [`docs/design/pillar2-modeling-vocabulary.md`](docs/design/pillar2-modeling-vocabulary.md) |
 | **M11** | **Drawings & PDF** (Pillar 1) | text-driven views + dimensions + tolerances/GD&T → deterministic vector **PDF** drawing, fed by the existing fit/obligation system |
 | **M12** | **Import + fit-to-foreign** (Pillar 5) | STEP/STL **import** as immutable reference solid; **insertion-bevel / lead-in** builder parameterized by tolerance + clearance + distance (packaging) |
 | **M13** | **Norm library + BOM** (Pillar 3) | large norm-part catalog (generated from tables) with procurement metadata; `datum bom` emits a purchasable bill of materials |
