@@ -33,7 +33,7 @@ use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
     CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface, Metric,
-    Obligation, ObligationPredicate, PartId, PartKind, Process, ShapeId, Signature,
+    Obligation, ObligationPredicate, PartId, PartKind, Process, ProfileId, ShapeId, Signature,
 };
 use crate::process::{is_process, seed_targets};
 use crate::span::{Span, Spanned};
@@ -201,6 +201,9 @@ enum Value {
         process: Option<String>,
         part: Option<PartId>,
     },
+    /// A 2D profile (Pillar 2), by id into [`Design::profiles`]. Produced only by
+    /// a `*_profile(...)` builtin; consumed by `extrude(...)`.
+    Profile(ProfileId),
     /// A reference to a symbolic named face/axis on a shape.
     Face(FaceRef),
     /// A reference to a *provided* interface, by index into [`Design::interfaces`].
@@ -231,6 +234,7 @@ impl Value {
             Value::Bool(_) => "boolean",
             Value::Shape(_) => "solid",
             Value::Part { .. } => "part",
+            Value::Profile(_) => "profile",
             Value::Face(_) => "face",
             Value::Interface(_) => "interface",
             Value::FitClass(_) => "fit class",
@@ -1573,6 +1577,47 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::chamfer(&mut self.design, solid, distance, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // --- Profile builders (Pillar 2 Phase 0) -------------------------
+            // Each records a 2D `Profile` in the profile arena and returns its id as
+            // a `Value::Profile`. Degeneracy (a non-positive dimension; a polygon with
+            // `< 3` sides) is rejected at geometry lowering (E0439), mirroring the box
+            // (E0422) positivity guard.
+            "rect_profile" => {
+                let w = self.arg_number(name, argv, 0, span)?;
+                let h = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::rect_profile(&mut self.design, w, h);
+                Ok(Some(Value::Profile(id)))
+            }
+            "circle_profile" => {
+                let d = self.arg_number(name, argv, 0, span)?;
+                let id = geom_stub::circle_profile(&mut self.design, d);
+                Ok(Some(Value::Profile(id)))
+            }
+            "regular_profile" => {
+                let n = self.arg_number(name, argv, 0, span)?;
+                let across_flats = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::regular_profile(&mut self.design, n, across_flats);
+                Ok(Some(Value::Profile(id)))
+            }
+            "rounded_rect_profile" => {
+                let w = self.arg_number(name, argv, 0, span)?;
+                let h = self.arg_number(name, argv, 1, span)?;
+                let r = self.arg_number(name, argv, 2, span)?;
+                let id = geom_stub::rounded_rect_profile(&mut self.design, w, h, r);
+                Ok(Some(Value::Profile(id)))
+            }
+            // `extrude(profile, height, axis)` drags the 2D `profile` straight along
+            // `axis` for `height`, producing a prism — the degenerate ("straight")
+            // sweep (no path type needed; the path is the `Axis`). A single IR node
+            // like `box`/`revolve`. A degenerate profile (E0439), a non-positive
+            // height (E0441), or a kernel build failure (E0443) is rejected at lowering.
+            "extrude" => {
+                let profile = self.arg_profile(name, argv, 0, span)?;
+                let height = self.arg_number(name, argv, 1, span)?;
+                let axis = self.arg_shape(name, argv, 2, span)?;
+                let id = geom_stub::extrude(&mut self.design, profile, height, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // A real involute gear blank (teeth, not a plain disk). `spur_gear` has
             // a zero helix angle; `helical_gear` takes one. The backend extrudes the
             // tooth profile derived from (module, teeth, pressure angle).
@@ -2682,6 +2727,42 @@ impl<'a> Evaluator<'a> {
             }
         }
     }
+
+    /// Fetch argument `i` as a 2D profile id (the result of a `*_profile(...)`
+    /// builtin), or abort. The static type checker already rejects a non-`Profile`
+    /// in a `Profile` slot; this is the runtime safety net (mirrors `arg_shape`).
+    fn arg_profile(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<ProfileId> {
+        match argv.get(i) {
+            Some((Value::Profile(id), _)) => Ok(*id),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a profile, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2739,6 +2820,11 @@ fn is_builtin(name: &str) -> bool {
             | "bore_hole"
             | "fillet"
             | "chamfer"
+            | "rect_profile"
+            | "circle_profile"
+            | "regular_profile"
+            | "rounded_rect_profile"
+            | "extrude"
             | "spur_gear"
             | "helical_gear"
             | "union"

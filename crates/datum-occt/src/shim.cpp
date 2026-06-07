@@ -410,6 +410,88 @@ std::size_t OcctCtx::chamfer(std::size_t h, double distance) {
   }
 }
 
+std::size_t OcctCtx::profile(rust::Slice<const double> pts) {
+  try {
+    // The polygon is interleaved [x0, y0, x1, y1, …] in the z = 0 plane, CCW, with
+    // the first point NOT repeated. A closed planar wire needs at least 3 vertices.
+    if (pts.size() < 6 || (pts.size() % 2) != 0) {
+      throw std::runtime_error(
+          "profile: polygon needs at least 3 (x, y) points");
+    }
+    BRepBuilderAPI_MakePolygon poly;
+    const std::size_t npts = pts.size() / 2;
+    for (std::size_t i = 0; i < npts; ++i) {
+      const double x = pts[2 * i];
+      const double y = pts[2 * i + 1];
+      // A non-finite vertex would build a degenerate wire (or FAULT deep in the
+      // kernel on a later operation). Reject it at the boundary, like translate.
+      if (!std::isfinite(x) || !std::isfinite(y)) {
+        throw std::runtime_error("profile: non-finite polygon point");
+      }
+      poly.Add(gp_Pnt(x, y, 0.0));
+    }
+    poly.Close();
+    if (!poly.IsDone()) {
+      throw std::runtime_error("profile: could not build the section wire");
+    }
+    // OnlyPlane = true: the wire lies in z = 0, so the face is the planar region it
+    // bounds. REQUIRE success before returning (a self-touching wire fails here).
+    BRepBuilderAPI_MakeFace face(poly.Wire(), /*OnlyPlane=*/true);
+    if (!face.IsDone()) {
+      throw std::runtime_error("profile: could not build the section face");
+    }
+    TopoDS_Shape result = face.Face();
+    if (result.IsNull()) {
+      throw std::runtime_error("profile: produced a null face");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT profile: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve profile's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("profile: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT profile: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::extrude(std::size_t h, double height) {
+  try {
+    // A non-finite/non-positive height extrudes nothing (a zero-volume prism) — the
+    // lowerer already rejects it (E0441), but the boundary guards too so a direct
+    // caller cannot build a degenerate prism / FAULT the kernel.
+    if (!std::isfinite(height) || height <= 0.0) {
+      throw std::runtime_error("extrude: height must be positive and finite");
+    }
+    const TopoDS_Shape& face = at(h);
+    if (face.IsNull()) {
+      throw std::runtime_error("extrude: profile face is null");
+    }
+    // Prism the profile face straight along +Z by `height`.
+    BRepPrimAPI_MakePrism mk(face, gp_Vec(0.0, 0.0, height));
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error("extrude: the prism operation failed");
+    }
+    TopoDS_Shape solid = mk.Shape();
+    if (solid.IsNull()) {
+      throw std::runtime_error("extrude: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT extrude: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve extrude's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("extrude: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT extrude: unknown C++ exception");
+  }
+}
+
 std::size_t OcctCtx::compound(rust::Slice<const std::size_t> parts) {
   try {
     if (parts.empty()) {

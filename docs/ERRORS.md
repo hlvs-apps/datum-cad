@@ -609,6 +609,9 @@ disambiguation.
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
 | E0432 | — | `a chamfer's distance must be positive` |
 | E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` |
+| E0439 | — | `a profile's … must be positive` / `a regular_profile needs at least 3 sides` |
+| E0441 | — | `an extrude's height must be positive` |
+| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -664,6 +667,16 @@ disambiguation.
 - **`E0433` (geom): chamfer distance too large.** A `chamfer(...)` whose `distance` exceeds what the
   smallest edge can accommodate, so the kernel chamfer fails to converge. **Fix:** reduce the distance
   (a safe upper bound is well under half the solid's smallest extent / edge length).
+- **`E0439` (geom): degenerate profile.** A profile builder with a non-positive/degenerate dimension
+  (`rect_profile(0mm, 20mm)`), a `regular_profile(2, …)` (a polygon needs at least 3 sides), a
+  `regular_profile` with an implausibly large side count (use `circle_profile` instead), or a
+  `rounded_rect_profile` whose corner radius is too large for its width/height. **Fix:** give positive
+  dimensions, at least 3 sides, and a corner radius under half the smallest extent.
+- **`E0441` (geom): degenerate extrude height.** An `extrude(profile, height, axis)` with a zero or
+  negative `height` (a zero-volume prism). **Fix:** give a positive height length.
+- **`E0443` (geom): extrude kernel build failed.** The profile face or the prism could not be formed by
+  the kernel (e.g. a self-touching profile wire). **Fix:** simplify the profile (a non-degenerate,
+  non-self-intersecting section) so the kernel can build a clean planar face and prism.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build

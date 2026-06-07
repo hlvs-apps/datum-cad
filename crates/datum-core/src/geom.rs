@@ -48,7 +48,7 @@
 //! > 0), never byte-identity.
 
 use crate::diag::Diagnostic;
-use crate::ir::{Design, Envelope, ShapeId, ShapeKind, StandardPart};
+use crate::ir::{Design, Envelope, Profile, ProfileId, ShapeId, ShapeKind, StandardPart};
 use crate::span::Span;
 
 /// An opaque handle to a shape owned by a [`GeometryBackend`]. It is an index
@@ -235,6 +235,39 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Build a planar FACE from a closed 2D `profile` polygon — `(x, y)` mm vertices
+    /// in the `Z = 0` plane, in CCW order, NOT repeating the first point (the wire is
+    /// closed by the builder). The OCCT backend builds it with a
+    /// `BRepBuilderAPI_MakePolygon` (closed) → `BRepBuilderAPI_MakeFace`, REQUIRING
+    /// success before returning. This is the kernel face an `extrude`/`sweep`/`loft`
+    /// drags. The DETERMINISM-CRITICAL discretization (a circle → a fixed polygon) is
+    /// done by the lowerer (`datum-core`), NOT here, so the same source yields the
+    /// same polygon across OCCT versions.
+    ///
+    /// The default errors so a focused test mock that builds no profiles need not
+    /// provide it — a `profile` it never calls surfaces as a clean `Err`, never a
+    /// panic. The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn profile(&mut self, _polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build profiles (profile unimplemented)",
+        ))
+    }
+
+    /// Extrude a planar profile face `h` straight along `+Z` by `height` mm,
+    /// producing a prism. The OCCT backend builds it with `BRepPrimAPI_MakePrism`,
+    /// REQUIRING a non-null solid before returning. A non-positive/non-finite height
+    /// is rejected by the lowerer (E0441) before this is called; a kernel build
+    /// failure surfaces as a clean `Err` (mapped to E0443), never a panic.
+    ///
+    /// The default errors so a focused test mock that extrudes nothing need not
+    /// provide it — an `extrude` it never calls surfaces as a clean `Err`, never a
+    /// panic. The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn extrude(&mut self, _h: Handle, _height: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not extrude profiles (extrude unimplemented)",
+        ))
+    }
+
     /// A compound assembly of `parts` — a single shape grouping several solids
     /// without a boolean merge. Exports validly even when the parts are merely
     /// tangent (touching, not overlapping), which a boolean `fuse` is not robust
@@ -322,6 +355,11 @@ pub enum StubNode {
     Fillet { inner: Handle, radius: f64 },
     /// `chamfer(h, distance)` — all edges of `inner` bevelled at `distance`.
     Chamfer { inner: Handle, distance: f64 },
+    /// `profile(polygon)` — a planar face from a closed 2D polygon (the stub records
+    /// the vertex count, not the geometry).
+    Profile { points: usize },
+    /// `extrude(profile, height)` — the profile face prismed `height` along `+Z`.
+    Extrude { profile: Handle, height: f64 },
     /// `compound(parts)`.
     Compound { parts: Vec<Handle> },
     /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
@@ -455,6 +493,28 @@ impl GeometryBackend for StubBackend {
     fn chamfer(&mut self, h: Handle, distance: f64) -> GeometryResult<Handle> {
         self.require(h)?;
         Ok(self.push(StubNode::Chamfer { inner: h, distance }))
+    }
+
+    fn profile(&mut self, polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
+        // A closed planar polygon needs at least 3 distinct vertices. The lowerer
+        // already enforces this (E0439), but the backend mirrors the kernel's own
+        // floor so a direct caller cannot build a degenerate face.
+        if polygon.len() < 3 {
+            return Err(GeometryError::new(
+                "stub backend: profile() needs at least 3 polygon points",
+            ));
+        }
+        Ok(self.push(StubNode::Profile {
+            points: polygon.len(),
+        }))
+    }
+
+    fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Extrude {
+            profile: h,
+            height,
+        }))
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -637,6 +697,148 @@ fn pattern_count(
         .with_code("E0431"));
     }
     Ok(n)
+}
+
+/// The number of straight segments used to discretize a curved profile arc (a full
+/// circle, or each rounded corner of a rounded rectangle). Fixed and deterministic
+/// so the SAME source yields the SAME polygon — and therefore the same kernel
+/// geometry — across OCCT versions and re-evaluations (§3 determinism contract). 64
+/// segments approximates a circle to well under meshing tolerance at any practical
+/// part size while keeping the polygon (and the prism it extrudes) small.
+pub const PROFILE_ARC_SEGMENTS: u32 = 64;
+
+/// The hard ceiling on a `regular_profile`'s side count. A regular polygon's side
+/// count `n` is an UNTRUSTED input that drives a `lower()`-time loop (one polygon
+/// vertex per side), and `lower()` is NOT fuel-limited — so `regular_profile(2_000_000_000, …)`
+/// would allocate/iterate billions of vertices, the same below-the-fuel-boundary
+/// runaway [`MAX_PATTERN_COPIES`] guards for patterns. A deterministic const cap
+/// turns it into a clean E0439 instead of a hang. 4096 sides is far beyond any real
+/// n-gon (a polygon that fine is indistinguishable from the `circle_profile` the
+/// author should use instead) while bounding the lowering cost.
+pub const MAX_PROFILE_SIDES: u32 = 4096;
+
+/// Discretize a 2D [`Profile`] into a CLOSED polygon — a CCW list of `(x, y)` mm
+/// vertices in the local `Z = 0` plane, centred on the origin, with the first point
+/// NOT repeated (the backend closes the wire). This is the DETERMINISM-CRITICAL step
+/// (§3): it lives here in `datum-core`, NOT the backend, so the same source yields
+/// the same polygon across OCCT versions. Curved profiles are approximated with a
+/// FIXED [`PROFILE_ARC_SEGMENTS`] count (never a kernel default) so the result is
+/// reproducible.
+///
+/// Degeneracy is rejected with E0439 (mirroring the box E0422 positivity guard):
+///  - any non-positive / non-finite dimension (`rect_profile(0mm, …)`),
+///  - a `regular_profile` with `< 3` sides (a polygon needs at least a triangle) or
+///    more than [`MAX_PROFILE_SIDES`] (the lowering runaway guard),
+///  - a `rounded_rect_profile` whose corner radius does not fit (`2r > w` or `2r > h`).
+fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Diagnostic> {
+    let degenerate = |what: &str| {
+        Diagnostic::error(
+            format!("a profile's {what} must be positive (a degenerate profile has no area)"),
+            span,
+        )
+        .with_code("E0439")
+    };
+    match profile {
+        Profile::Rect { w, h } => {
+            finite_param(w.value, "rect_profile width", span)?;
+            finite_param(h.value, "rect_profile height", span)?;
+            if w.value <= 0.0 || h.value <= 0.0 {
+                return Err(degenerate("width and height"));
+            }
+            let (hw, hh) = (w.value / 2.0, h.value / 2.0);
+            // CCW from the lower-left corner, centred on the origin.
+            Ok(vec![(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)])
+        }
+        Profile::Circle { d } => {
+            finite_param(d.value, "circle_profile diameter", span)?;
+            if d.value <= 0.0 {
+                return Err(degenerate("diameter"));
+            }
+            let r = d.value / 2.0;
+            let n = PROFILE_ARC_SEGMENTS;
+            let mut pts = Vec::with_capacity(n as usize);
+            for i in 0..n {
+                let theta = std::f64::consts::TAU * (i as f64) / (n as f64);
+                pts.push((r * theta.cos(), r * theta.sin()));
+            }
+            Ok(pts)
+        }
+        Profile::Regular { n, across_flats } => {
+            finite_param(across_flats.value, "regular_profile across-flats", span)?;
+            if across_flats.value <= 0.0 {
+                return Err(degenerate("across-flats distance"));
+            }
+            // A polygon needs at least 3 sides; cap the side count so an untrusted
+            // huge `n` cannot make this (non-fuel-limited) loop run away.
+            if !n.value.is_finite() || n.value < 3.0 {
+                return Err(Diagnostic::error(
+                    "a regular_profile needs at least 3 sides (a polygon is a triangle or more)",
+                    span,
+                )
+                .with_code("E0439"));
+            }
+            let sides = n.value.round() as u32;
+            if sides > MAX_PROFILE_SIDES {
+                return Err(Diagnostic::error(
+                    format!(
+                        "a regular_profile's side count ({sides}) exceeds the maximum of \
+                         {MAX_PROFILE_SIDES} (use circle_profile for a near-circular section)"
+                    ),
+                    span,
+                )
+                .with_code("E0439"));
+            }
+            // `across_flats` is the inscribed-circle DIAMETER (flat-to-flat). The
+            // circumradius is apothem / cos(π/sides); the apothem is across_flats/2.
+            let apothem = across_flats.value / 2.0;
+            let circumradius = apothem / (std::f64::consts::PI / sides as f64).cos();
+            // Place a vertex pointing +Y (a flat at the bottom), CCW.
+            let mut pts = Vec::with_capacity(sides as usize);
+            let offset = std::f64::consts::FRAC_PI_2;
+            for i in 0..sides {
+                let theta = offset + std::f64::consts::TAU * (i as f64) / (sides as f64);
+                pts.push((circumradius * theta.cos(), circumradius * theta.sin()));
+            }
+            Ok(pts)
+        }
+        Profile::RoundedRect { w, h, r } => {
+            finite_param(w.value, "rounded_rect_profile width", span)?;
+            finite_param(h.value, "rounded_rect_profile height", span)?;
+            finite_param(r.value, "rounded_rect_profile corner radius", span)?;
+            if w.value <= 0.0 || h.value <= 0.0 || r.value <= 0.0 {
+                return Err(degenerate("width, height and corner radius"));
+            }
+            // The corner radius must fit: a radius wider than half an extent would
+            // make the rounded corners overlap (a degenerate, self-intersecting wire).
+            if 2.0 * r.value > w.value || 2.0 * r.value > h.value {
+                return Err(Diagnostic::error(
+                    "a rounded_rect_profile's corner radius is too large for its width/height \
+                     (the rounded corners would overlap)",
+                    span,
+                )
+                .with_code("E0439"));
+            }
+            let (hw, hh, cr) = (w.value / 2.0, h.value / 2.0, r.value);
+            // Each rounded corner is a quarter arc of `cr` about the corner centre.
+            // Build CCW starting at the +X edge, sweeping the four corners in order.
+            let seg = (PROFILE_ARC_SEGMENTS / 4).max(1);
+            // (corner centre, arc start angle) for each of the 4 corners, CCW.
+            let corners = [
+                ((hw - cr, -(hh - cr)), -std::f64::consts::FRAC_PI_2), // bottom-right
+                ((hw - cr, hh - cr), 0.0),                             // top-right
+                ((-(hw - cr), hh - cr), std::f64::consts::FRAC_PI_2),  // top-left
+                ((-(hw - cr), -(hh - cr)), std::f64::consts::PI),      // bottom-left
+            ];
+            let mut pts = Vec::with_capacity(4 * (seg as usize + 1));
+            for ((cx, cy), start) in corners {
+                for i in 0..=seg {
+                    let theta = start + std::f64::consts::FRAC_PI_2 * (i as f64) / (seg as f64);
+                    pts.push((cx + cr * theta.cos(), cy + cr * theta.sin()));
+                }
+            }
+            Ok(pts)
+        }
+    }
 }
 
 /// Whether a 3×3 rotation matrix is (within a tight tolerance) the identity. The
@@ -1147,6 +1349,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Chamfer { distance } => {
                 self.lower_chamfer(shape, distance.value, span)?
             }
+            ShapeKind::Extrude { profile, height } => {
+                self.lower_extrude(shape, *profile, height.value, span)?
+            }
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
@@ -1320,6 +1525,72 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 span,
             )
             .with_code("E0433")
+        })
+    }
+
+    /// Lower an `extrude(profile, height, axis)` to a [`GeometryBackend::profile`]
+    /// (a planar face from the profile's deterministic discretized polygon) followed
+    /// by a [`GeometryBackend::extrude`] (a prism `height` along `+Z`). The axis is
+    /// `inputs[0]`, a pure datum (not built); the prism is raised along `+Z`, the
+    /// convention every builder shares.
+    ///
+    /// Degeneracy is enforced HERE, at the kernel boundary, mirroring the box (E0422)
+    /// positivity guard (the dimensions are runtime values):
+    ///  - a degenerate profile dimension / a `< 3`-sided regular profile => E0439
+    ///    (raised inside [`profile_polygon`]),
+    ///  - a non-positive (or non-finite) `height` => E0441,
+    ///  - a kernel build failure (the prism could not be formed) => E0443.
+    fn lower_extrude(
+        &mut self,
+        // The axis is `inputs[0]`, a pure datum (not built); the prism is always
+        // raised along `+Z` (the shared builder convention), so the shape's inputs
+        // are not consulted here — the profile + height fully determine the solid.
+        _shape: &crate::ir::Shape,
+        profile_id: ProfileId,
+        height: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(height, "extrude height", span)?;
+        // A non-positive height extrudes nothing (a zero-volume prism). Reject it
+        // before the kernel, like the box positivity guard (E0422) does.
+        if height <= 0.0 {
+            return Err(
+                Diagnostic::error("an extrude's height must be positive", span)
+                    .with_code("E0441"),
+            );
+        }
+        // The DETERMINISM-CRITICAL discretization (the §3 contract) is done here, in
+        // datum-core: the same source yields the same polygon across OCCT versions. A
+        // degenerate profile is rejected as E0439 inside this call. We compute the
+        // owned polygon and release the `&Design` borrow before touching the backend.
+        let polygon = {
+            let profile = self.design.profiles.get(profile_id.0).ok_or_else(|| {
+                Diagnostic::error(
+                    format!("internal error: dangling profile id {}", profile_id.0),
+                    span,
+                )
+                .with_code("E0439")
+            })?;
+            profile_polygon(profile, span)?
+        };
+        // Build the planar face, then prism it. A kernel failure on either step
+        // (a self-touching wire, a non-planar face) surfaces as E0443 — a localized,
+        // fix-able diagnostic, never a raw kernel message or a crash.
+        let face = self.backend.profile(&polygon).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not build the extrude profile face (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
+        })?;
+        self.backend.extrude(face, height).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not extrude the profile to a solid (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
         })
     }
 
@@ -2309,6 +2580,139 @@ mod tests {
         );
     }
 
+    // ---- Lowering: extrude (a profile dragged along an axis) -------------
+
+    #[test]
+    fn lowering_an_extrude_is_a_profile_then_an_extrude_node() {
+        // extrude(rect_profile(40,20), 25mm, datum_z()) discretizes the profile to a
+        // planar face (a `profile` node) then prisms it 25mm along +Z (an `extrude`
+        // node wrapping that face) — the two backend ops the design specifies.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let sect = rect_profile(40.0mm, 20.0mm);
+                return extrude(sect, 25.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("extrude lowers");
+
+        let Some(StubNode::Extrude { profile, height }) = b.node(root) else {
+            panic!("an extrude root should be an extrude node, got {:?}", b.node(root));
+        };
+        assert_eq!(*height, 25.0, "the extrude records its height");
+        // The wrapped node is the profile face (a rectangle => 4 polygon vertices).
+        assert!(matches!(
+            b.node(*profile),
+            Some(StubNode::Profile { points }) if *points == 4
+        ));
+    }
+
+    #[test]
+    fn lowering_a_hex_profile_discretizes_to_six_vertices() {
+        // A regular_profile(6, …) lowers to a 6-vertex polygon face (one vertex per
+        // side) — the deterministic discretization owned by datum-core.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("hex extrude lowers");
+        let Some(StubNode::Extrude { profile, .. }) = b.node(root) else {
+            panic!("expected an extrude node");
+        };
+        assert!(matches!(
+            b.node(*profile),
+            Some(StubNode::Profile { points }) if *points == 6
+        ));
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_extrude_height_is_e0441() {
+        // A zero/negative height extrudes nothing: degenerate. Rejected at the kernel
+        // boundary with E0441, mirroring the box (E0422) positivity guard.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return extrude(rect_profile(40.0mm, 20.0mm), 0.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-height extrude must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0441")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_degenerate_rect_profile_is_e0439() {
+        // A zero-width profile has no area: degenerate. The discretization rejects it
+        // with E0439 (mirroring the box E0422 positivity guard).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return extrude(rect_profile(0.0mm, 20.0mm), 25.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a degenerate profile must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0439")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_two_sided_regular_profile_is_e0439() {
+        // A polygon needs at least 3 sides; `regular_profile(2, …)` is rejected with
+        // E0439 (a polygon is a triangle or more).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return extrude(regular_profile(2, 12.0mm), 25.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a 2-sided regular profile must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0439")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn profile_polygon_is_deterministic_across_evaluations() {
+        // DETERMINISM (design risk #2): the same source must discretize the same
+        // profile to the SAME polygon, vertex-for-vertex, every time — the §3 contract.
+        // Build the same hex profile twice and assert the polygons are byte-identical.
+        let hex = Profile::Regular {
+            n: crate::ir::Quantity::count(6.0),
+            across_flats: crate::ir::Quantity::mm(12.0),
+        };
+        let a = profile_polygon(&hex, Span::new(0, 0)).expect("poly a");
+        let b = profile_polygon(&hex, Span::new(0, 0)).expect("poly b");
+        assert_eq!(a, b, "the same profile must discretize identically");
+        assert_eq!(a.len(), 6, "a hexagon has 6 vertices");
+
+        // Two ways to name the SAME circle (a fresh build each time) discretize to the
+        // SAME polygon — the resolution does not depend on construction order.
+        let circ = Profile::Circle {
+            d: crate::ir::Quantity::mm(20.0),
+        };
+        let c1 = profile_polygon(&circ, Span::new(0, 0)).expect("circle 1");
+        let c2 = profile_polygon(&circ, Span::new(0, 0)).expect("circle 2");
+        assert_eq!(c1, c2);
+        assert_eq!(c1.len(), PROFILE_ARC_SEGMENTS as usize);
+    }
+
     // ---- Lowering: gear_pair (placement at center distance) --------------
 
     #[test]
@@ -2372,6 +2776,8 @@ mod tests {
                 StubNode::RotateZ { .. } => "rotate_z",
                 StubNode::Fillet { .. } => "fillet",
                 StubNode::Chamfer { .. } => "chamfer",
+                StubNode::Profile { .. } => "profile",
+                StubNode::Extrude { .. } => "extrude",
             })
             .collect();
         assert_eq!(

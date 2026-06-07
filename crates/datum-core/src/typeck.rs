@@ -1739,6 +1739,26 @@ fn builtin(name: &str) -> Option<Builtin> {
         // large for the smallest edge (E0433), is rejected/failed at geometry lowering,
         // mirroring the fillet (E0429) positivity guard.
         "chamfer" => b(vec![Type::Solid, Type::length()], Type::Solid),
+        // --- Profile builders (Pillar 2 Phase 0) --------------------------------
+        // Each takes dimensioned scalars (the vocabulary the language already has) and
+        // yields an opaque, inherently-closed 2D `Profile`. A degenerate dimension, or
+        // a `regular_profile` with `< 3` sides, is rejected at geometry lowering (E0439),
+        // mirroring the box (E0422) positivity guard. The dimension checks (a Length
+        // where a Length is wanted) are the EXISTING dimensioned-type checker — a
+        // `circle_profile(20deg)` is the same error `box(20deg, …)` already gives.
+        "rect_profile" => b(vec![Type::length(), Type::length()], Type::Profile),
+        "circle_profile" => b(vec![Type::length()], Type::Profile),
+        "regular_profile" => b(vec![Type::count(), Type::length()], Type::Profile),
+        "rounded_rect_profile" => b(
+            vec![Type::length(), Type::length(), Type::length()],
+            Type::Profile,
+        ),
+        // `extrude(profile, height, axis)` -> a Solid: the 2D `profile` dragged
+        // straight along `axis` (the `+Z` datum) for `height`. `height` is a Length. A
+        // non-positive height (E0441), a degenerate profile (E0439), or a kernel build
+        // failure (E0443) is rejected at geometry lowering, mirroring the box (E0422)
+        // positivity guard.
+        "extrude" => b(vec![Type::Profile, Type::length(), Type::Axis], Type::Solid),
         // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
         // width); helical: + a helix angle. Both yield a Solid.
         "spur_gear" => b(
@@ -2327,6 +2347,81 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "chamfer with one arg must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn profile_builders_and_extrude_type_check() {
+        // The four `*_profile(...)` builtins yield a `Profile` (annotatable, like
+        // `Solid`), and `extrude(Profile, Length, Axis) -> Solid` accepts one.
+        let ok = r#"
+            fn post() -> Solid {
+                let r: Profile = rect_profile(40.0mm, 20.0mm);
+                let c: Profile = circle_profile(12.0mm);
+                let g: Profile = regular_profile(6, 18.0mm);
+                let s: Profile = rounded_rect_profile(40.0mm, 20.0mm, 5.0mm);
+                return extrude(g, 25.0mm, datum_z());
+            }
+            fn main() { process fdm; emit post(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "the profile builders + extrude must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn circle_profile_with_an_angle_is_rejected() {
+        // The radius/diameter must be a `Length`; an `Angle` is the SAME static
+        // dimension error `box(20deg, …)` already gives (the generic builtin-arg-type
+        // check), NOT a runtime degeneracy (E0439, fired at geometry lowering).
+        let bad = r#"
+            fn p() -> Profile {
+                return circle_profile(20deg);
+            }
+            fn main() { process fdm; emit extrude(p(), 10.0mm, datum_z()); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in circle_profile's diameter slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn extrude_with_a_solid_in_the_profile_slot_is_rejected() {
+        // `extrude`'s first argument must be a `Profile`, not a `Solid`. Passing a box
+        // is a static type error (the two opaque types are not interchangeable).
+        let bad = r#"
+            fn s() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return extrude(block, 25.0mm, datum_z());
+            }
+            fn main() { process fdm; emit s(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Solid in extrude's profile slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn extrude_wrong_height_dimension_is_rejected() {
+        // The height must be a `Length`; an `Angle` in the height slot is a static
+        // dimension error (NOT the runtime positivity guard E0441).
+        let bad = r#"
+            fn s() -> Solid {
+                return extrude(rect_profile(40.0mm, 20.0mm), 20deg, datum_z());
+            }
+            fn main() { process fdm; emit s(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in extrude's height slot must be rejected by typeck"
         );
     }
 

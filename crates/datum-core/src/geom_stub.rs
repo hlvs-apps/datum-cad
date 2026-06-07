@@ -14,7 +14,7 @@
 //! evaluator owns (it returns a reference to a provided interface, not geometry),
 //! so the evaluator handles it directly. The pure-geometry stubs live here.
 
-use crate::ir::{Design, Quantity, ShapeId, ShapeKind};
+use crate::ir::{Design, Profile, ProfileId, Quantity, ShapeId, ShapeKind};
 use crate::span::Span;
 use crate::units::Dimension;
 
@@ -83,6 +83,57 @@ pub fn fillet(design: &mut Design, solid: ShapeId, radius: Quantity, span: Span)
 /// parameter; the kernel boundary rejects (or fails) the degenerate chamfer.
 pub fn chamfer(design: &mut Design, solid: ShapeId, distance: Quantity, span: Span) -> ShapeId {
     design.add_shape(ShapeKind::Chamfer { distance }, span, vec![solid])
+}
+
+// --- Profile builders (Pillar 2 Phase 0) ---------------------------------
+//
+// Each records a 2D [`Profile`] in the profile arena and returns its
+// [`ProfileId`]. The builders record ONLY the dimensioned parameters; the
+// degeneracy checks (E0439: a non-positive dimension / a polygon with `< 3`
+// sides) fire at geometry lowering, mirroring the box (E0422) positivity guard.
+
+/// `rect_profile(w, h)` — a `w` x `h` rectangle centred on the local origin.
+pub fn rect_profile(design: &mut Design, w: Quantity, h: Quantity) -> ProfileId {
+    design.add_profile(Profile::Rect { w, h })
+}
+
+/// `circle_profile(d)` — a circle of DIAMETER `d`, centred on the origin.
+pub fn circle_profile(design: &mut Design, d: Quantity) -> ProfileId {
+    design.add_profile(Profile::Circle { d })
+}
+
+/// `regular_profile(n, across_flats)` — a regular `n`-gon (a polygon needs
+/// `n >= 3`, else E0439 at lowering) sized by its across-flats distance.
+pub fn regular_profile(design: &mut Design, n: Quantity, across_flats: Quantity) -> ProfileId {
+    design.add_profile(Profile::Regular { n, across_flats })
+}
+
+/// `rounded_rect_profile(w, h, r)` — a `w` x `h` rectangle with corner radius `r`.
+pub fn rounded_rect_profile(
+    design: &mut Design,
+    w: Quantity,
+    h: Quantity,
+    r: Quantity,
+) -> ProfileId {
+    design.add_profile(Profile::RoundedRect { w, h, r })
+}
+
+/// `extrude(profile, height, axis)` — drag a 2D `profile` straight along `axis`
+/// for `height`, producing a prism. Returns the new shape's id, linked to the axis
+/// datum (`inputs[0]`, the same single-axis input shape `cylinder`/`revolve` use).
+/// Records the `profile` id + `height` for lowering.
+///
+/// `height` positivity (E0441) and the profile's own degeneracy (E0439) are
+/// validated at geometry lowering, mirroring the box (E0422) positivity guard: the
+/// builder records the parameters; the kernel boundary rejects a degenerate prism.
+pub fn extrude(
+    design: &mut Design,
+    profile: ProfileId,
+    height: Quantity,
+    axis: ShapeId,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::Extrude { profile, height }, span, vec![axis])
 }
 
 /// Build an axis-aligned rectangular box of the given extents, one corner at the
@@ -274,12 +325,14 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                     worklist.push(base);
                 }
             }
-            // A box or a revolve has no gear PITCH diameter — neither is a meshing
-            // primitive, so each contributes nothing to a gear center-distance read
-            // (like an axis / opaque node). A revolve's geometric outer size is a
-            // freeform read the gear-mesh accessor deliberately does not infer.
+            // A box, a revolve, or an extrude has no gear PITCH diameter — none is a
+            // meshing primitive, so each contributes nothing to a gear
+            // center-distance read (like an axis / opaque node). Their geometric
+            // outer size is a freeform read the gear-mesh accessor deliberately does
+            // not infer.
             ShapeKind::Box { .. }
             | ShapeKind::Revolve { .. }
+            | ShapeKind::Extrude { .. }
             | ShapeKind::Axis
             | ShapeKind::Opaque => {}
         }
@@ -426,6 +479,58 @@ mod tests {
         let rounded = fillet(&mut d, cyl, Quantity::mm(2.0), span());
         let dia = pitch_diameter(&d, rounded).expect("a fillet reports its base diameter");
         assert_eq!(dia.value, 34.0);
+    }
+
+    #[test]
+    fn profile_builders_record_their_parameters_in_the_arena() {
+        // Each profile builder pushes ONE node into the profile arena, in order, and
+        // records exactly its dimensioned parameters (no coordinates).
+        let mut d = Design::default();
+        let rect = rect_profile(&mut d, Quantity::mm(40.0), Quantity::mm(20.0));
+        let circ = circle_profile(&mut d, Quantity::mm(12.0));
+        let hex = regular_profile(&mut d, Quantity::count(6.0), Quantity::mm(18.0));
+        let slot = rounded_rect_profile(
+            &mut d,
+            Quantity::mm(40.0),
+            Quantity::mm(20.0),
+            Quantity::mm(5.0),
+        );
+        // Ids are assigned in evaluation order, indexing the arena.
+        assert_eq!((rect.0, circ.0, hex.0, slot.0), (0, 1, 2, 3));
+        assert_eq!(d.profiles.len(), 4);
+        assert!(matches!(
+            d.profiles[rect.0],
+            Profile::Rect { w, h } if w.value == 40.0 && h.value == 20.0
+        ));
+        assert!(matches!(d.profiles[circ.0], Profile::Circle { d } if d.value == 12.0));
+        assert!(matches!(
+            d.profiles[hex.0],
+            Profile::Regular { n, across_flats } if n.value == 6.0 && across_flats.value == 18.0
+        ));
+        assert!(matches!(
+            d.profiles[slot.0],
+            Profile::RoundedRect { w, h, r } if w.value == 40.0 && h.value == 20.0 && r.value == 5.0
+        ));
+    }
+
+    #[test]
+    fn extrude_records_its_profile_height_and_axis_input() {
+        // `extrude(profile, height, axis)` records the profile id + height in the
+        // shape node and links the axis datum as `inputs[0]` (the same single-axis
+        // input shape `cylinder`/`revolve` use). It has NO pitch diameter.
+        let mut d = Design::default();
+        let ax = datum_z(&mut d, span());
+        let hex = regular_profile(&mut d, Quantity::count(6.0), Quantity::mm(12.0));
+        let post = extrude(&mut d, hex, Quantity::mm(25.0), ax, span());
+        let s = &d.shapes[post.0];
+        assert!(matches!(
+            s.kind,
+            ShapeKind::Extrude { profile, height }
+                if profile == hex && height.value == 25.0
+        ));
+        assert_eq!(s.inputs, vec![ax]);
+        // An extruded prism is not a meshing primitive: no readable pitch diameter.
+        assert!(pitch_diameter(&d, post).is_none());
     }
 
     #[test]

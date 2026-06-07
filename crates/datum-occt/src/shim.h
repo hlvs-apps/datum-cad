@@ -62,6 +62,20 @@ struct OcctCtx {
   // crash.
   std::size_t chamfer(std::size_t h, double distance);
 
+  // Profile + extrude (Pillar 2 Phase 0).
+  // Build a planar FACE from a closed 2D polygon — interleaved [x0, y0, x1, y1, …]
+  // mm vertices in the z = 0 plane, CCW, the first point NOT repeated (the wire is
+  // closed here). Uses a BRepBuilderAPI_MakePolygon (closed) -> MakeFace, REQUIRING
+  // success (IsDone) before returning. The DETERMINISTIC discretization (a circle ->
+  // a fixed polygon) is done in datum-core; this only builds the face.
+  std::size_t profile(rust::Slice<const double> pts);
+
+  // Extrude a planar profile face `h` straight along +Z by `height` mm (a prism).
+  // Uses BRepPrimAPI_MakePrism and REQUIRES a non-null solid before returning. A
+  // non-positive/non-finite height, or a kernel build failure, throws (-> a Rust
+  // Err), never a crash.
+  std::size_t extrude(std::size_t h, double height);
+
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
 

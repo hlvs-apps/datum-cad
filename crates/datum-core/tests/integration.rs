@@ -1024,6 +1024,105 @@ fn chamfer_with_negative_distance_is_rejected_e0432() {
 }
 
 #[test]
+fn extrude_with_zero_height_is_rejected_e0441() {
+    // E0441 fires in `lower()`, not `compile()`: a zero-height extrude type-checks and
+    // records an Extrude IR node fine, but the lowering pass rejects the degenerate
+    // prism before calling the backend — mirroring the box positivity guard (E0422).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return extrude(rect_profile(40.0mm, 20.0mm), 0.0mm, datum_z());
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-height extrude");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0441") || d.message.contains("positive")),
+        "expected E0441 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn extrude_of_a_degenerate_rect_profile_is_rejected_e0439() {
+    // A zero-width rectangle has no area: degenerate. The profile discretization (in
+    // `lower()`) rejects it with E0439, mirroring the box positivity guard (E0422).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return extrude(rect_profile(0.0mm, 20.0mm), 25.0mm, datum_z());
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a degenerate rect_profile");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0439")),
+        "expected E0439, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn extrude_of_a_two_sided_regular_profile_is_rejected_e0439() {
+    // A polygon needs at least 3 sides; `regular_profile(2, …)` is rejected with E0439
+    // (a polygon is a triangle or more) at lowering.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return extrude(regular_profile(2, 12.0mm), 25.0mm, datum_z());
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a 2-sided regular_profile");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0439")),
+        "expected E0439, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn circle_profile_with_an_angle_is_a_dimension_error() {
+    // A `circle_profile(20deg)` (Angle where a Length is wanted) is the SAME static
+    // dimension error an author already gets for `box(20deg, …)` — caught at compile,
+    // never the runtime E0439.
+    let src = r#"
+        fn main() { process fdm; emit extrude(circle_profile(20deg), 10.0mm, datum_z()); }
+    "#;
+    let r = compile(src);
+    assert!(
+        !r.accepted(),
+        "an Angle in circle_profile's diameter slot must be a compile error"
+    );
+}
+
+#[test]
 fn revolve_with_zero_height_is_rejected_e0427() {
     // E0427 fires in `lower()`, not `compile()`: a zero-height revolve type-checks
     // and records a Revolve IR node fine, but the lowering pass rejects the

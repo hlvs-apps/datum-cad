@@ -48,6 +48,8 @@ mod ffi {
         fn rotate_z(self: Pin<&mut OcctCtx>, h: usize, angle: f64) -> Result<usize>;
         fn fillet(self: Pin<&mut OcctCtx>, h: usize, radius: f64) -> Result<usize>;
         fn chamfer(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
+        fn profile(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn extrude(self: Pin<&mut OcctCtx>, h: usize, height: f64) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -159,6 +161,22 @@ impl GeometryBackend for OcctBackend {
 
     fn chamfer(&mut self, h: Handle, distance: f64) -> GeometryResult<Handle> {
         self.ctx.pin_mut().chamfer(h.0, distance).map(Handle).map_err(err)
+    }
+
+    fn profile(&mut self, polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
+        // Flatten the (x, y) polygon to the interleaved [x0, y0, x1, y1, …] the shim
+        // takes (like gear_prism). The polygon is already deterministic (datum-core
+        // computed it); the shim only builds the wire/face.
+        let mut flat = Vec::with_capacity(polygon.len() * 2);
+        for (x, y) in polygon {
+            flat.push(*x);
+            flat.push(*y);
+        }
+        self.ctx.pin_mut().profile(&flat).map(Handle).map_err(err)
+    }
+
+    fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().extrude(h.0, height).map(Handle).map_err(err)
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {

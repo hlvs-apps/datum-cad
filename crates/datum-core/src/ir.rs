@@ -42,6 +42,44 @@ pub struct Shape {
     pub inputs: Vec<ShapeId>,
 }
 
+/// A stable index into [`Design::profiles`] — the profile arena (Pillar 2).
+/// Newtyped (like [`ShapeId`]) so a profile handle can't be confused with a
+/// shape handle. Indices are assigned in deterministic evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProfileId(pub usize);
+
+/// A 2D section produced by a profile-builder builtin (`rect_profile`,
+/// `circle_profile`, `regular_profile`, `rounded_rect_profile`). It is INHERENTLY
+/// CLOSED and lives in its own local `Z = 0` plane, centred on the local origin —
+/// "closed" is guaranteed by construction (the author can never get it wrong),
+/// the same trick `revolve`'s hard-coded rectangular section already uses. A
+/// `Profile` carries ONLY dimensioned builder parameters (a small parameter enum,
+/// the same shape [`Envelope`] takes) — never authored coordinates — so the
+/// absolute-coordinate ban (LANGUAGE §0) is preserved.
+///
+/// The DETERMINISM-CRITICAL discretization (turning a profile into a concrete
+/// closed polygon for the kernel) lives in [`crate::geom`] (owned by `datum-core`),
+/// NOT the backend, so the same source yields the same polygon across OCCT
+/// versions.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Profile {
+    /// `rect_profile(w, h)` — a `w` x `h` rectangle centred on the local origin.
+    Rect { w: Quantity, h: Quantity },
+    /// `circle_profile(d)` — a circle of DIAMETER `d`, centred on the origin.
+    Circle { d: Quantity },
+    /// `regular_profile(n, across_flats)` — a regular `n`-gon (`n >= 3`) sized by
+    /// its across-flats distance (the inscribed-circle DIAMETER), centred on the
+    /// origin. A hex bar / nut profile.
+    Regular { n: Quantity, across_flats: Quantity },
+    /// `rounded_rect_profile(w, h, r)` — a `w` x `h` rectangle with corner radius
+    /// `r`, centred on the origin (a slot / rounded plate section).
+    RoundedRect {
+        w: Quantity,
+        h: Quantity,
+        r: Quantity,
+    },
+}
+
 /// Which symbolic builder produced a [`Shape`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapeKind {
@@ -93,6 +131,21 @@ pub enum ShapeKind {
     /// result is always SMALLER in volume than the raw solid (material is removed at
     /// the bevelled edges).
     Chamfer { distance: Quantity },
+    /// `extrude(profile, height, axis)` — drag a 2D [`Profile`] (by `profile`, an
+    /// index into [`Design::profiles`]) straight along the `axis` (`inputs[0]`, the
+    /// `+Z` datum) for `height`, producing a prism. The degenerate ("straight")
+    /// sweep: no path type is needed — the path is the existing `Axis`, exactly as
+    /// `gear_prism` extrudes its tooth profile. Lowers to
+    /// [`crate::geom::GeometryBackend::profile`] (a planar face from the profile's
+    /// discretized polygon) then [`crate::geom::GeometryBackend::extrude`] (a
+    /// `BRepPrimAPI_MakePrism` along `+Z`). A degenerate profile dimension (E0439),
+    /// a regular profile with `< 3` sides (E0439), a non-positive `height` (E0441),
+    /// or a kernel build failure (E0443) is rejected at lowering, mirroring the box
+    /// (E0422) positivity guard.
+    Extrude {
+        profile: ProfileId,
+        height: Quantity,
+    },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
     /// involute tooth profile (straight, or twisted for a non-zero helix angle).
@@ -1053,6 +1106,11 @@ impl CompareOp {
 pub struct Design {
     /// All symbolic shapes, indexed by `ShapeId.0`.
     pub shapes: Vec<Shape>,
+    /// All 2D profiles produced by profile-builder builtins (Pillar 2), indexed by
+    /// `ProfileId.0`. Insertion-ordered, deterministic (`Vec`, never a `HashMap`),
+    /// mirroring `shapes` / `connectors` / `standard_parts`. An `extrude`/`sweep`/
+    /// `loft` node references a profile by its [`ProfileId`].
+    pub profiles: Vec<Profile>,
     /// All provided interfaces, in `provide(...)` order.
     pub interfaces: Vec<Interface>,
     /// All recorded `connect(...)` pairings, in source order. These drive the
@@ -1093,6 +1151,14 @@ impl Design {
             span,
             inputs,
         });
+        id
+    }
+
+    /// Record a 2D [`Profile`], returning its [`ProfileId`] into
+    /// [`Design::profiles`]. Deterministic: ids are assigned in evaluation order.
+    pub fn add_profile(&mut self, profile: Profile) -> ProfileId {
+        let id = ProfileId(self.profiles.len());
+        self.profiles.push(profile);
         id
     }
 

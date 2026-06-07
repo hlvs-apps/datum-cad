@@ -23,6 +23,14 @@ pub enum Type {
     Part,
     /// A datum axis (`datum_z()`).
     Axis,
+    /// An opaque, inherently-closed 2D section in its own local `Z = 0` plane,
+    /// produced ONLY by a profile-builder builtin (`rect_profile`,
+    /// `circle_profile`, `regular_profile`, `rounded_rect_profile`). Follows the
+    /// `Solid` precedent: first-class and ANNOTATABLE, so a helper can return one
+    /// (`fn cross_section() -> Profile`). Consumed by `extrude(...)` (and, later,
+    /// `sweep`/`loft`). It carries no authored coordinates — only dimensioned
+    /// builder parameters — keeping the absolute-coordinate ban intact.
+    Profile,
     /// A symbolic named face / construction-history reference, the result of
     /// field access on a solid (`body.inner`, `body.axis`). These are resolved
     /// pre-kernel; in M0 they have no geometry. `provide(...)` registers an
@@ -89,6 +97,8 @@ impl Type {
             "Solid" => Some(Type::Solid),
             "Part" => Some(Type::Part),
             "Axis" => Some(Type::Axis),
+            // A 2D section, annotatable like `Solid` (a helper may return one).
+            "Profile" => Some(Type::Profile),
             "FitClass" => Some(Type::FitClass),
             // A norm-referenced purchased part (the result of a standard-part
             // builder). Usable as a `let`/return annotation.
@@ -151,6 +161,7 @@ impl Type {
             Type::Solid => "Solid".to_string(),
             Type::Part => "Part".to_string(),
             Type::Axis => "Axis".to_string(),
+            Type::Profile => "Profile".to_string(),
             Type::Face => "Face".to_string(),
             Type::FitClass => "FitClass".to_string(),
             Type::Struct(name) => name.clone(),
@@ -181,6 +192,8 @@ mod tests {
         assert_eq!(Type::from_builtin_name("Count"), Some(Type::count()));
         assert_eq!(Type::from_builtin_name("Solid"), Some(Type::Solid));
         assert_eq!(Type::from_builtin_name("Axis"), Some(Type::Axis));
+        // A `Profile` is annotatable (like `Solid`), so it resolves as a builtin.
+        assert_eq!(Type::from_builtin_name("Profile"), Some(Type::Profile));
         // A user struct name is not a builtin — the checker resolves it instead.
         assert_eq!(Type::from_builtin_name("Bore"), None);
     }

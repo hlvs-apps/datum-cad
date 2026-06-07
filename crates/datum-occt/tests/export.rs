@@ -364,6 +364,107 @@ fn chamfer_distance_too_large_for_the_smallest_edge_is_an_error_not_a_crash() {
 }
 
 #[test]
+fn extrude_hexpost_example_exports_valid_stl_and_step() {
+    // The `extrude` builder, end to end: the hex post example exports as a valid
+    // STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/extrude_hexpost.datum"),
+        "extrude_hexpost",
+    );
+}
+
+#[test]
+fn extruded_hexagon_volume_equals_analytic_area_times_height() {
+    // `extrude(regular_profile(6, a), h, axis)` lowers to a real OCCT
+    // MakeFace -> MakePrism. A regular hexagon sized by its across-flats `a` has area
+    // (sqrt(3)/2)*a^2; the prism's volume is that times the height. For a = 12mm,
+    // h = 25mm: area ≈ 124.71 mm^2, volume ≈ 3117.7 mm^3. This is the M1 "real
+    // geometry, not a stub" check for extrude.
+    let src = r#"
+        fn main() { process fdm; emit p(); }
+        fn p() -> Solid {
+            return extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z());
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of hex post failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("hex post produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("hex post should lower");
+    let vol = backend.volume(handle).expect("OCCT measures hex prism volume");
+
+    let a = 12.0_f64;
+    let area = (3.0_f64).sqrt() / 2.0 * a * a; // (sqrt(3)/2)*a^2 for across-flats a
+    let expected = area * 25.0;
+    assert!(
+        (vol - expected).abs() < 1.0,
+        "hex prism volume {vol} should equal analytic area*height {expected}"
+    );
+}
+
+#[test]
+fn extruded_rect_profile_volume_equals_the_equivalent_box() {
+    // A `rect_profile(w, h)` extruded by `depth` is exactly a box of those extents:
+    // its measured volume must equal w*h*depth (within meshing tolerance). 40 x 20mm
+    // section extruded 5mm = 4000 mm^3. (rect_profile + extrude == box volume.)
+    let src = r#"
+        fn main() { process fdm; emit p(); }
+        fn p() -> Solid {
+            return extrude(rect_profile(40.0mm, 20.0mm), 5.0mm, datum_z());
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    let design = result.design.as_ref().expect("produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("rect extrude lowers");
+    let vol = backend.volume(handle).expect("OCCT measures extruded box volume");
+    let expected = 40.0 * 20.0 * 5.0; // 4000 mm^3
+    assert!(
+        (vol - expected).abs() < 1e-2,
+        "extruded rect volume {vol} should equal the box volume {expected}"
+    );
+}
+
+#[test]
+fn extrude_of_a_degenerate_profile_is_an_error_not_a_crash() {
+    // A zero-width profile has no area: the discretization rejects it (E0439 upstream)
+    // before the kernel, and even a direct backend call on a degenerate (< 3 vertex)
+    // polygon surfaces as a clean Err, never a crash.
+    let mut backend = OcctBackend::new();
+    // A 2-point "polygon" is not a closed planar wire.
+    let degenerate = backend.profile(&[(0.0, 0.0), (1.0, 0.0)]);
+    assert!(
+        degenerate.is_err(),
+        "a < 3-vertex profile must surface as an Err, not a crash"
+    );
+    // A real square profile extrudes to a positive-volume prism.
+    let square = backend
+        .profile(&[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)])
+        .expect("a square profile builds a face");
+    let prism = backend.extrude(square, 3.0).expect("the square extrudes");
+    let vol = backend.volume(prism).expect("prism volume");
+    assert!(
+        (vol - 10.0 * 10.0 * 3.0).abs() < 1e-2,
+        "a 10x10 square extruded 3mm is 300 mm^3, got {vol}"
+    );
+    // A non-positive height is rejected at the backend boundary too.
+    let square2 = backend
+        .profile(&[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)])
+        .expect("square 2");
+    assert!(
+        backend.extrude(square2, 0.0).is_err(),
+        "a zero-height extrude must surface as an Err"
+    );
+}
+
+#[test]
 fn linear_pattern_example_exports_valid_stl_and_step() {
     // The `linear_pattern` builder, end to end: a row of pegs exports as a valid
     // compound STL/STEP.
