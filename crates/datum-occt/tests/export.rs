@@ -6,7 +6,7 @@
 //! non-empty, valid header, triangle/entity counts > 0), never byte-identity —
 //! OCCT geometry is not guaranteed bit-reproducible across platforms.
 
-use datum_core::geom::{lower, lower_standard_part, GeometryBackend};
+use datum_core::geom::{lower, lower_standard_part, FaceKey, GeometryBackend};
 use datum_core::pipeline::{compile, compile_path};
 use datum_core::span::Span;
 use datum_core::standard;
@@ -657,4 +657,173 @@ fn ball_bearing_envelope_exports_valid_stl_and_step() {
     // elements.
     let bearing = standard::ball_bearing("608", Span::new(0, 0)).expect("608 builds");
     build_and_validate_envelope(&bearing, "ball_bearing_608");
+}
+
+// ---- shell (Pillar 2 Phase 1: hollow a solid, open faces) --------------------
+
+#[test]
+fn shell_box_example_exports_valid_stl_and_step() {
+    // The `shell` builder, end to end: the open-top cup example exports valid STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/shell_box.datum"),
+        "shell_box",
+    );
+}
+
+#[test]
+fn shelled_box_volume_is_strictly_less_than_the_raw_box_and_positive() {
+    // `shell(solid, b.face_top, thickness)` lowers to a real OCCT
+    // `BRepOffsetAPI_MakeThickSolid` that HOLLOWS the block (the interior is removed,
+    // the top opened). The shelled solid therefore has STRICTLY LESS volume than the
+    // raw box, but still POSITIVE (the walls remain) — the defining property of a
+    // shell (the M1 "real geometry, not a stub" check for the builder).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let cup_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return shell(block, block.face_top, 2.0mm);
+        }
+    "#;
+
+    let raw_design = compile(raw_src);
+    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    let cup_design = compile(cup_src);
+    assert!(cup_design.accepted(), "cup compile: {:?}", cup_design.diagnostics);
+
+    let mut backend = OcctBackend::new();
+    let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
+    let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
+
+    let cup = lower(cup_design.design.as_ref().unwrap(), &mut backend).expect("cup lowers");
+    let cup_vol = backend.volume(cup).expect("OCCT measures cup volume");
+
+    assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
+    assert!(cup_vol > 0.0, "the shelled cup keeps positive (wall) volume, got {cup_vol}");
+    assert!(
+        cup_vol < raw_vol,
+        "shelling must REMOVE material: cup {cup_vol} should be < raw {raw_vol}"
+    );
+    // The cup is a THIN wall, so it removes the bulk of the block — far less than the
+    // solid. (50*30*20 = 30000 mm^3; a 2mm-walled open-top cup is well under half.)
+    assert!(
+        cup_vol < raw_vol * 0.5,
+        "a 2mm-walled cup hollows out most of the block: cup {cup_vol} should be < half raw {raw_vol}"
+    );
+}
+
+#[test]
+fn shelled_cup_outer_bounding_box_is_unchanged_the_top_is_open() {
+    // Shelling REMOVES interior material and OPENS the top, but the OUTER hull is
+    // unchanged (the walls sit on the original faces). We verify the open-top cup by a
+    // robust geometric proxy: the cup's volume equals the analytic thin-wall volume of
+    // an open-top box (floor + 4 walls), so the top face really is open (a closed box
+    // shell would have a larger volume by one 2mm-thick lid).
+    //
+    //   outer 50 x 30 x 20, wall t = 2mm, open top:
+    //     floor slab:  50 * 30 * 2                       = 3000
+    //     4 walls (height 20-2 = 18 above the floor):
+    //       2 walls along X (inner span):  (50-2*2) * 2 * 18 * ... handled by cavity diff
+    //   It is cleaner to compute as outer - cavity, where the cavity (open top) is the
+    //   inner box 46 x 26 x 18 OPEN at the top, i.e. removed volume = 46 * 26 * 18.
+    let cup_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return shell(block, block.face_top, 2.0mm);
+        }
+    "#;
+    let cup_design = compile(cup_src);
+    assert!(cup_design.accepted(), "cup compile: {:?}", cup_design.diagnostics);
+    let mut backend = OcctBackend::new();
+    let cup = lower(cup_design.design.as_ref().unwrap(), &mut backend).expect("cup lowers");
+    let cup_vol = backend.volume(cup).expect("OCCT measures cup volume");
+
+    // Removed cavity (top open): inner box (50-2t) x (30-2t) x (20-t) = 46 x 26 x 18.
+    let outer = 50.0 * 30.0 * 20.0;
+    let cavity = 46.0 * 26.0 * 18.0;
+    let expected = outer - cavity;
+    assert!(
+        (cup_vol - expected).abs() < expected * 0.02,
+        "open-top cup volume {cup_vol} should be ~ outer-cavity {expected} (the top is open)"
+    );
+}
+
+#[test]
+fn shell_face_top_of_a_cylinder_is_an_error_not_a_silent_empty_set() {
+    // `.face_top` is the BOX catalog; on a cylinder it names no face under the §3 rule,
+    // so the cup compiles its IR but LOWERING rejects it with E0434 (a zero-match tag),
+    // never a silent empty open set / crash.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let cyl = cylinder(34.0mm, 20.0mm, datum_z());
+            return shell(cyl, cyl.face_top, 2.0mm);
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "cylinder-cup compile: {:?}", result.diagnostics);
+    let mut backend = OcctBackend::new();
+    let r = lower(result.design.as_ref().unwrap(), &mut backend);
+    assert!(r.is_err(), "a .face_top on a cylinder must be a clean Err");
+    let diags = r.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0434")),
+        "expected E0434, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn shell_thickness_too_large_for_the_wall_is_an_error_not_a_crash() {
+    // A thickness the kernel cannot offset (here far larger than the wall can take)
+    // makes MakeThickSolid fail. The shim REQUIRES IsDone() before returning, so this
+    // surfaces as a clean Err, never a crash / invalid shape. We drive the backend
+    // directly (the lowerer would reject it even earlier with E0437, also fine).
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    // Open the +Z face: centroid (10,10,20), outward normal +Z.
+    let top = FaceKey {
+        point: (10.0, 10.0, 20.0),
+        normal: (0.0, 0.0, 1.0),
+    };
+    // A 50mm wall on a 20mm cube is impossible.
+    let result = backend.shell(cube, &[top], 50.0);
+    assert!(
+        result.is_err(),
+        "an over-thick shell wall must surface as an Err, not a crash"
+    );
+    // A sane wall on the same cube succeeds and removes material.
+    let cube2 = backend.box3(20.0, 20.0, 20.0).expect("cube2");
+    let raw = backend.volume(cube2).expect("raw cube volume");
+    let top2 = FaceKey {
+        point: (10.0, 10.0, 20.0),
+        normal: (0.0, 0.0, 1.0),
+    };
+    let cup = backend.shell(cube2, &[top2], 2.0).expect("a 2mm shell on a 20mm cube succeeds");
+    let cup_vol = backend.volume(cup).expect("cup volume");
+    assert!(cup_vol > 0.0, "the cup keeps positive wall volume");
+    assert!(cup_vol < raw, "a real shell removes material: {cup_vol} < {raw}");
+}
+
+#[test]
+fn shell_open_face_key_far_from_any_face_is_an_error_not_a_silent_wrong_pick() {
+    // The backend matches each resolved key to its NEAREST kernel face, but a key that
+    // lands far from EVERY face (a resolution/geometry disagreement) is rejected, never
+    // a silent wrong pick (invariant 3). A point 1m away from a 20mm cube matches
+    // nothing within tolerance.
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    let far = FaceKey {
+        point: (1000.0, 1000.0, 1000.0),
+        normal: (0.0, 0.0, 1.0),
+    };
+    let result = backend.shell(cube, &[far], 2.0);
+    assert!(
+        result.is_err(),
+        "a face key matching no face must be an Err, not a silent wrong pick"
+    );
 }

@@ -666,7 +666,9 @@ impl Checker {
             Expr::Unary { op, operand, span } => self.infer_unary(*op, operand, *span, scope),
             Expr::Binary { op, lhs, rhs, span } => self.infer_binary(*op, lhs, rhs, *span, scope),
             Expr::Call { callee, args, span } => self.infer_call(callee, args, *span, scope),
-            Expr::Field { base, field, .. } => self.infer_field(base, field.span, scope),
+            Expr::Field { base, field, .. } => {
+                self.infer_field(base, &field.node, field.span, scope)
+            }
             Expr::StructLit { name, fields, span } => {
                 self.infer_struct_lit(name.node.as_str(), name.span, fields, *span, scope)
             }
@@ -954,8 +956,20 @@ impl Checker {
         );
     }
 
-    fn infer_field(&mut self, base: &Expr, span: Span, scope: &mut Scope) -> Type {
+    fn infer_field(&mut self, base: &Expr, field_name: &str, span: Span, scope: &mut Scope) -> Type {
         let base_ty = self.infer_expr(base, scope);
+        // A `.face_<tag>` access (Pillar 2 Phase 1) on a solid/part names a
+        // TAG-defined SET of the solid's kernel faces (`b.face_top`), distinct from a
+        // construction-history interface name. It yields a `FaceSet` (consumed by
+        // `shell(...)`). The `face_` prefix is reserved for this scheme. Any tag is
+        // ACCEPTED here (like `inner`/`axis` today); an unknown tag for that builder
+        // is caught at lowering (E0434), because typeck does not know which solid
+        // produced the base.
+        if matches!(&base_ty, Type::Solid | Type::Part | Type::Face)
+            && field_name.starts_with("face_")
+        {
+            return Type::FaceSet;
+        }
         match &base_ty {
             Type::Error => Type::Error,
             // A symbolic named face/axis on a solid/part (`body.inner`,
@@ -1112,6 +1126,17 @@ impl Checker {
             return Type::count();
         }
 
+        // `shell(solid, open_faces, thickness) -> Solid` (Pillar 2 Phase 1). Its
+        // second parameter is OVERLOADED — a single `FaceSet` (`b.face_top`) OR a
+        // `[FaceSet]` (`[b.face_top, b.face_xmin]`), the single form being sugar for a
+        // one-element list. The fixed `Builtin` table can't express that union, so it
+        // is checked inline like `len`. The §3 tag resolution, the zero-match (E0434),
+        // degenerate-thickness (E0437) and open-set (E0438) checks all fire at
+        // geometry lowering — typeck only validates the argument SHAPES.
+        if name == "shell" {
+            return self.check_shell(&name, args, span, scope);
+        }
+
         // Reserved contract forms get bespoke handling.
         if is_reserved_callee(&name) {
             return self.check_reserved(&name, args, span, scope);
@@ -1140,6 +1165,73 @@ impl Checker {
         }
         self.error(format!("unknown function `{}`", name), callee.span());
         Type::Error
+    }
+
+    /// Type-check `shell(solid, open_faces, thickness) -> Solid`, whose second
+    /// parameter is OVERLOADED: a single `FaceSet` OR a `[FaceSet]` (the single form
+    /// is sugar for a one-element list). Every argument is typed (so its own errors
+    /// surface); the result is always `Solid`. Named arguments are rejected (`shell`
+    /// is positional, like every other builtin). The deeper semantic checks (tag
+    /// resolution, thickness fit, open-set non-emptiness) are LOWERING-time E-codes.
+    fn check_shell(&mut self, name: &str, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if args.iter().any(|a| a.is_named()) {
+            self.error(format!("`{}` does not take named arguments", name), span);
+        }
+        if args.len() != 3 {
+            self.error(
+                format!(
+                    "`{}` takes 3 arguments (solid, open faces, thickness), but {} were given",
+                    name,
+                    args.len()
+                ),
+                span,
+            );
+            return Type::Solid;
+        }
+        // arg 0: the solid to hollow.
+        let (t0, s0) = &arg_types[0];
+        if !t0.assignable_to(&Type::Solid) {
+            self.error(
+                format!(
+                    "argument 1 of `{}` must be a `Solid`, found `{}`",
+                    name,
+                    t0.display()
+                ),
+                *s0,
+            );
+        }
+        // arg 1: a `FaceSet` or a `[FaceSet]` (the open faces).
+        let (t1, s1) = &arg_types[1];
+        let open_ok = matches!(t1, Type::FaceSet | Type::Error)
+            || matches!(t1, Type::List(inner) if matches!(inner.as_ref(), Type::FaceSet | Type::Error));
+        if !open_ok {
+            self.error(
+                format!(
+                    "argument 2 of `{}` must be a face set (a `.face_*`) or a list of them, \
+                     found `{}`",
+                    name,
+                    t1.display()
+                ),
+                *s1,
+            );
+        }
+        // arg 2: the wall thickness (a Length).
+        let (t2, s2) = &arg_types[2];
+        if !t2.assignable_to(&Type::length()) {
+            self.error(
+                format!(
+                    "argument 3 of `{}` must be a `Length` (the wall thickness), found `{}`",
+                    name,
+                    t2.display()
+                ),
+                *s2,
+            );
+        }
+        Type::Solid
     }
 
     /// Check a call against a USER function's parameter specs, supporting POSITIONAL
@@ -2291,6 +2383,113 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "fillet with one arg must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn shell_type_checks_single_and_list_open_faces() {
+        // `shell(solid, FaceSet, Length) -> Solid` AND `shell(solid, [FaceSet], …)`
+        // both type-check: the open-face arg is a `.face_*` (a FaceSet) or a list of
+        // them. A `.face_*` access yields a FaceSet (the new Phase-1 type).
+        let single = r#"
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 2.0mm);
+            }
+            fn main() { process fdm; emit cup(); }
+        "#;
+        let r = typeck(single);
+        assert!(
+            error_messages(&r).is_empty(),
+            "shell(solid, FaceSet, Length) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+        let list = r#"
+            fn tray() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, [block.face_top, block.face_xmin], 1.5mm);
+            }
+            fn main() { process fdm; emit tray(); }
+        "#;
+        let r = typeck(list);
+        assert!(
+            error_messages(&r).is_empty(),
+            "shell(solid, [FaceSet], Length) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn shell_wrong_thickness_dimension_is_rejected() {
+        // The thickness must be a `Length`; an `Angle` in the slot is a static
+        // dimension error (NOT the runtime E0437 fired at lowering).
+        let bad = r#"
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 20deg);
+            }
+            fn main() { process fdm; emit cup(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in the thickness slot of shell must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn shell_non_face_open_argument_is_rejected() {
+        // The open-face arg must be a `FaceSet` (or list of them); a bare `Length`
+        // there is a static type error.
+        let bad = r#"
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, 5.0mm, 2.0mm);
+            }
+            fn main() { process fdm; emit cup(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a non-FaceSet open-face argument must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn shell_wrong_arity_is_rejected() {
+        // `shell` takes exactly 3 args (solid, open faces, thickness); dropping the
+        // thickness is an arity error.
+        let bad = r#"
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top);
+            }
+            fn main() { process fdm; emit cup(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "shell with two args must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn face_set_field_access_yields_a_face_set_not_a_face() {
+        // A `.face_<tag>` access on a solid yields a `FaceSet`, distinct from a plain
+        // `.fieldname` (a `Face`). We pin this by feeding it where a `FaceSet` is
+        // wanted (shell's open arg) — which type-checks — while a plain `.inner`
+        // (a `Face`) there does NOT.
+        let face_in_shell = r#"
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.inner, 2.0mm);
+            }
+            fn main() { process fdm; emit cup(); }
+        "#;
+        let r = typeck(face_in_shell);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a plain `.inner` Face (not a FaceSet) in shell's open slot must be rejected"
         );
     }
 

@@ -76,6 +76,18 @@ struct OcctCtx {
   // Err), never a crash.
   std::size_t extrude(std::size_t h, double height);
 
+  // HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named by
+  // `open_faces` so the cavity opens. `open_faces` is interleaved
+  // [px,py,pz, nx,ny,nz, …] — each a centroid + outward normal RESOLVED by
+  // datum-core's §3 rule. For each key, the shim selects the kernel face whose own
+  // centroid is NEAREST (a pure, TopExp-order-INDEPENDENT lookup — the deterministic
+  // selection already happened upstream), then runs BRepOffsetAPI_MakeThickSolid
+  // (negative offset = hollow inward) with those faces removed, REQUIRING IsDone()
+  // before returning. A thickness too large for the wall, a key that matches no
+  // face, or a kernel failure throws (-> a Rust Err), never a crash.
+  std::size_t shell(std::size_t h, rust::Slice<const double> open_faces,
+                    double thickness);
+
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
 

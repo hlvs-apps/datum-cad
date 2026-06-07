@@ -14,7 +14,7 @@
 //! evaluator owns (it returns a reference to a provided interface, not geometry),
 //! so the evaluator handles it directly. The pure-geometry stubs live here.
 
-use crate::ir::{Design, Profile, ProfileId, Quantity, ShapeId, ShapeKind};
+use crate::ir::{Design, Profile, ProfileId, Quantity, ShapeId, ShapeKind, SubShapeRef};
 use crate::span::Span;
 use crate::units::Dimension;
 
@@ -134,6 +134,28 @@ pub fn extrude(
     span: Span,
 ) -> ShapeId {
     design.add_shape(ShapeKind::Extrude { profile, height }, span, vec![axis])
+}
+
+/// `shell(solid, open_faces, thickness)` — HOLLOW `solid` to a uniform wall
+/// `thickness`, removing the faces named by `open` so the cavity opens. Returns
+/// the new shape's id, construction-history-linked to the base solid (`inputs[0]`)
+/// — the same single-shape-input shape a `bore_hole`/`fillet` uses (so `.inner`/
+/// `.axis` faces resolve through it). Records the open-face references + thickness
+/// for lowering.
+///
+/// `thickness` positivity / fit (E0437), the open-set non-emptiness / not-all-faces
+/// rule (E0438), and the §3 tag resolution (a zero-match tag is E0434) are all
+/// validated at geometry lowering — mirroring the box (E0422) positivity guard: the
+/// builder records the parameters; the kernel boundary rejects (or fails) the
+/// degenerate shell.
+pub fn shell(
+    design: &mut Design,
+    solid: ShapeId,
+    open: Vec<SubShapeRef>,
+    thickness: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::Shell { open, thickness }, span, vec![solid])
 }
 
 /// Build an axis-aligned rectangular box of the given extents, one corner at the
@@ -305,10 +327,13 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                     _ => Quantity::new(pd, Dimension::Length),
                 });
             }
-            ShapeKind::BoreHole { .. } | ShapeKind::Fillet { .. } | ShapeKind::Chamfer { .. } => {
+            ShapeKind::BoreHole { .. }
+            | ShapeKind::Fillet { .. }
+            | ShapeKind::Chamfer { .. }
+            | ShapeKind::Shell { .. } => {
                 // The blank / base solid is the first input; follow it for the outer
-                // size. Drilling a bore, rounding, or bevelling the edges does not
-                // change the (pitch) diameter the shape presents.
+                // size. Drilling a bore, rounding, bevelling, or hollowing the solid
+                // does not change the (pitch) diameter the shape presents.
                 if let Some(&base) = s.inputs.first() {
                     worklist.push(base);
                 }
@@ -421,6 +446,53 @@ mod tests {
                 if count.value == 5.0 && spacing.value == 10.0
         ));
         assert_eq!(s.inputs, vec![peg, ax]);
+    }
+
+    fn face_top_of(solid: ShapeId) -> SubShapeRef {
+        SubShapeRef {
+            shape: solid,
+            kind: crate::ir::SubShapeKind::Face,
+            tag: "top".to_string(),
+        }
+    }
+
+    #[test]
+    fn shell_records_its_base_as_input_and_its_open_faces() {
+        // The shell is `[base]`-linked (the same single-shape-input shape a
+        // bore_hole/fillet uses): input 0 is the base solid. It records the open-face
+        // refs + thickness for lowering.
+        let mut d = Design::default();
+        let block = box3(
+            &mut d,
+            Quantity::mm(50.0),
+            Quantity::mm(30.0),
+            Quantity::mm(20.0),
+            span(),
+        );
+        let open = face_top_of(block);
+        let cup = shell(&mut d, block, vec![open.clone()], Quantity::mm(2.0), span());
+        let s = &d.shapes[cup.0];
+        match &s.kind {
+            ShapeKind::Shell { open: o, thickness } => {
+                assert_eq!(thickness.value, 2.0);
+                assert_eq!(o, &vec![open]);
+            }
+            other => panic!("expected a Shell, got {other:?}"),
+        }
+        assert_eq!(s.inputs, vec![block]);
+    }
+
+    #[test]
+    fn shell_reports_its_base_pitch_diameter() {
+        // Hollowing a solid does not change the (pitch) diameter a shape presents, so
+        // a shell of a 34mm cylinder reads back 34mm — like a bore_hole/fillet.
+        let mut d = Design::default();
+        let ax = datum_z(&mut d, span());
+        let cyl = cylinder(&mut d, Quantity::mm(34.0), Quantity::mm(6.0), ax, span());
+        let open = face_top_of(cyl);
+        let hollow = shell(&mut d, cyl, vec![open], Quantity::mm(2.0), span());
+        let dia = pitch_diameter(&d, hollow).expect("a shell reports its base diameter");
+        assert_eq!(dia.value, 34.0);
     }
 
     #[test]

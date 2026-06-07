@@ -609,6 +609,9 @@ disambiguation.
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
 | E0432 | — | `a chamfer's distance must be positive` |
 | E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` |
+| E0434 | — | `.face_… names no faces on this solid` (a zero-match face/edge tag) |
+| E0437 | — | `a shell's wall thickness must be positive` / `… must be less than half the solid's smallest extent` / `could not shell the solid …` |
+| E0438 | — | `a shell must leave at least one face open` / `a shell cannot leave ALL faces open` |
 | E0439 | — | `a profile's … must be positive` / `a regular_profile needs at least 3 sides` |
 | E0441 | — | `an extrude's height must be positive` |
 | E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` |
@@ -667,6 +670,19 @@ disambiguation.
 - **`E0433` (geom): chamfer distance too large.** A `chamfer(...)` whose `distance` exceeds what the
   smallest edge can accommodate, so the kernel chamfer fails to converge. **Fix:** reduce the distance
   (a safe upper bound is well under half the solid's smallest extent / edge length).
+- **`E0434` (geom): a face/edge tag names nothing.** A `.face_<tag>` (or, later, `.edge_<tag>`) that
+  resolves to **zero** sub-shapes on this solid — e.g. `.face_top` of a non-box, or a typo'd tag. The
+  face-tag scheme is a finite, per-builder catalog; for a `box` it is `top` / `bottom` / `xmin` / `xmax`
+  / `ymin` / `ymax` / `all`. **Fix:** use a tag the builder defines, and reference faces on a primitive
+  `box` (Phase 1 supports the reference scheme on primitives, not post-boolean solids).
+- **`E0437` (geom): degenerate shell thickness.** A `shell(solid, open_faces, thickness)` with a zero or
+  negative `thickness`, a `thickness` ≥ half the solid's smallest extent (which would consume the whole
+  wall), or a thickness the kernel could not offset. **Fix:** give a positive thickness well under half
+  the solid's smallest extent.
+- **`E0438` (geom): degenerate shell open-face set.** A `shell(...)` whose open-face set is **empty**
+  (nothing to hollow into) or covers **ALL** the solid's faces (no closed wall left to hollow against).
+  **Fix:** open at least one face, but leave at least one face closed (e.g. open just `.face_top` for a
+  cup).
 - **`E0439` (geom): degenerate profile.** A profile builder with a non-positive/degenerate dimension
   (`rect_profile(0mm, 20mm)`), a `regular_profile(2, …)` (a polygon needs at least 3 sides), a
   `regular_profile` with an implausibly large side count (use `circle_profile` instead), or a

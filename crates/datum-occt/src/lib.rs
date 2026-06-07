@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
+use datum_core::geom::{FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle};
 
 #[cxx::bridge(namespace = "datum_occt")]
 mod ffi {
@@ -50,6 +50,12 @@ mod ffi {
         fn chamfer(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn profile(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
         fn extrude(self: Pin<&mut OcctCtx>, h: usize, height: f64) -> Result<usize>;
+        fn shell(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            open_faces: &[f64],
+            thickness: f64,
+        ) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -177,6 +183,27 @@ impl GeometryBackend for OcctBackend {
 
     fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {
         self.ctx.pin_mut().extrude(h.0, height).map(Handle).map_err(err)
+    }
+
+    fn shell(&mut self, h: Handle, open_faces: &[FaceKey], thickness: f64) -> GeometryResult<Handle> {
+        // Flatten each resolved face key to [px, py, pz, nx, ny, nz] — the centroid
+        // (the backend matches the kernel face nearest to it) plus the outward normal
+        // (a disambiguator). The SELECTION was already done deterministically by the
+        // lowerer (datum-core); the shim only locates each key's face and removes it.
+        let mut flat = Vec::with_capacity(open_faces.len() * 6);
+        for k in open_faces {
+            flat.push(k.point.0);
+            flat.push(k.point.1);
+            flat.push(k.point.2);
+            flat.push(k.normal.0);
+            flat.push(k.normal.1);
+            flat.push(k.normal.2);
+        }
+        self.ctx
+            .pin_mut()
+            .shell(h.0, &flat, thickness)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {

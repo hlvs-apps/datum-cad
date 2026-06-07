@@ -36,6 +36,16 @@ pub enum Type {
     /// pre-kernel; in M0 they have no geometry. `provide(...)` registers an
     /// interface on a `Face`, and `connect(...)` / `mesh(...)` operate over them.
     Face,
+    /// A deterministic SET of faces on one solid, named by a construction TAG
+    /// (Pillar 2 Phase 1) — the result of a `.face_<tag>` field access on a
+    /// `Solid`/`Part` (`b.face_top`, `b.face_xmin`). Consumed by `shell(...)`.
+    /// Follows the `Face` precedent EXACTLY: it arises only from field access /
+    /// a builtin and is NOT writable as a type annotation (so it is absent from
+    /// [`Type::from_builtin_name`]). The tag is symbolic and author-facing; the
+    /// canonical, ε-tie-broken GEOMETRIC resolution to concrete kernel faces lives
+    /// in [`crate::geom`] (owned by `datum-core`), never the backend — so the same
+    /// source names the same faces across OCCT versions (§3 determinism contract).
+    FaceSet,
     /// A fit class symbol (`H7`, `g6`). Distinct from a struct.
     FitClass,
     /// A named struct / interface signature (e.g. `Bore`, `GearMesh`), carrying
@@ -163,6 +173,7 @@ impl Type {
             Type::Axis => "Axis".to_string(),
             Type::Profile => "Profile".to_string(),
             Type::Face => "Face".to_string(),
+            Type::FaceSet => "FaceSet".to_string(),
             Type::FitClass => "FitClass".to_string(),
             Type::Struct(name) => name.clone(),
             Type::Target => "Target".to_string(),

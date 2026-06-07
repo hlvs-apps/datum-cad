@@ -902,6 +902,91 @@ fn box_with_negative_extent_is_rejected_e0422() {
 }
 
 #[test]
+fn shell_with_zero_thickness_is_rejected_e0437() {
+    // E0437 fires in `lower()`, not `compile()`: a zero-thickness shell type-checks
+    // and records a Shell IR node fine, but the lowering pass rejects the degenerate
+    // wall before calling the backend — mirroring the box positivity guard (E0422).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return shell(block, block.face_top, 0.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-thickness shell");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0437")),
+        "expected E0437, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn shell_opening_all_faces_is_rejected_e0438() {
+    // Opening the universal `all` set leaves no closed wall to hollow against — E0438
+    // at lowering, never a silent degenerate shell.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return shell(block, block.face_all, 2.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject opening all faces");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0438")),
+        "expected E0438, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn shell_face_tag_on_a_non_box_is_rejected_e0434() {
+    // A `.face_top` on a cylinder names no face under the §3 rule → E0434, never a
+    // silent empty open set (a zero-match tag is always a localized error).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let cyl = cylinder(34.0mm, 20.0mm, datum_z());
+            return shell(cyl, cyl.face_top, 2.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-match face tag");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0434")),
+        "expected E0434, got: {:?}",
+        diags
+    );
+}
+
+#[test]
 fn fillet_with_zero_radius_is_rejected_e0429() {
     // E0429 fires in `lower()`, not `compile()`: a zero-radius fillet type-checks
     // and records a Fillet IR node fine, but the lowering pass rejects the

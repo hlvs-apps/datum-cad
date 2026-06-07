@@ -64,6 +64,27 @@ fn build_fillet_box_to_step_exits_zero_and_writes_valid_header() {
 }
 
 #[test]
+fn build_shell_box_to_step_exits_zero_and_writes_valid_header() {
+    // The `shell` builder, end to end through the CLI: the open-top cup example must
+    // export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_shell_box.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("shell_box.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of shell_box should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
 fn build_chamfer_box_to_step_exits_zero_and_writes_valid_header() {
     // The `chamfer` builder, end to end through the CLI: the bevelled-block example
     // must export a valid ISO-10303-21 STEP and exit 0.

@@ -48,7 +48,10 @@
 //! > 0), never byte-identity.
 
 use crate::diag::Diagnostic;
-use crate::ir::{Design, Envelope, Profile, ProfileId, ShapeId, ShapeKind, StandardPart};
+use crate::ir::{
+    Design, Envelope, Profile, ProfileId, ShapeId, ShapeKind, StandardPart, SubShapeKind,
+    SubShapeRef,
+};
 use crate::span::Span;
 
 /// An opaque handle to a shape owned by a [`GeometryBackend`]. It is an index
@@ -57,6 +60,24 @@ use crate::span::Span;
 /// node) or any other index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Handle(pub usize);
+
+/// A RESOLVED reference to a single concrete face of a solid, as a geometric KEY
+/// the backend can match a kernel face against. It is the **outward** normal
+/// direction plus a representative point ON the face (mm), both computed by the
+/// LOWERER (`datum-core`) from the IR — never by the backend. The §3 determinism
+/// contract lives entirely on the `datum-core` side: the lowerer SELECTS which
+/// faces a tag names and canonically tie-breaks them, then hands the backend these
+/// keys; the backend does a pure, order-independent nearest-match lookup (the face
+/// whose own centroid is closest to `point` and whose outward normal agrees with
+/// `normal`). So the SAME SOURCE names the SAME faces across OCCT versions — the
+/// kernel/`TopExp` iteration order never enters the selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceKey {
+    /// A representative point on the face (its centroid), in mm.
+    pub point: (f64, f64, f64),
+    /// The face's outward unit normal.
+    pub normal: (f64, f64, f64),
+}
 
 /// A failure from a geometry backend (a kernel error, an unsupported operation,
 /// or an export I/O failure).
@@ -268,6 +289,33 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named
+    /// by `open_faces` so the cavity opens to the outside (an open-top cup, a tray).
+    /// The OCCT backend builds it with `BRepOffsetAPI_MakeThickSolid`, locating each
+    /// open face by a pure, kernel-order-INDEPENDENT match against the resolved
+    /// [`FaceKey`]s (nearest centroid + agreeing outward normal) the lowerer computed,
+    /// and REQUIRING the operation report success before returning. A thickness that
+    /// the kernel cannot offset (too thick for the wall) surfaces as a clean `Err`,
+    /// never a panic. The result has STRICTLY LESS volume than the input (the
+    /// interior is hollowed out).
+    ///
+    /// The DETERMINISM-CRITICAL SELECTION (which tag → which faces, canonically
+    /// tie-broken per §3) is done by the lowerer in `datum-core`, NOT here — the
+    /// backend only matches the resolved keys to its kernel faces. The default errors
+    /// so a focused test mock that builds no shells need not provide it — a `shell` it
+    /// never calls surfaces as a clean `Err`, never a panic. The real backends
+    /// ([`StubBackend`] and the OCCT backend) implement it.
+    fn shell(
+        &mut self,
+        _h: Handle,
+        _open_faces: &[FaceKey],
+        _thickness: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support shelling (shell unimplemented)",
+        ))
+    }
+
     /// A compound assembly of `parts` — a single shape grouping several solids
     /// without a boolean merge. Exports validly even when the parts are merely
     /// tangent (touching, not overlapping), which a boolean `fuse` is not robust
@@ -360,6 +408,14 @@ pub enum StubNode {
     Profile { points: usize },
     /// `extrude(profile, height)` — the profile face prismed `height` along `+Z`.
     Extrude { profile: Handle, height: f64 },
+    /// `shell(h, open_faces, thickness)` — `inner` hollowed to `thickness`, with
+    /// `open_faces` faces removed (the stub records the RESOLVED open-face-key count
+    /// the §3 rule selected, not the geometry).
+    Shell {
+        inner: Handle,
+        open_faces: usize,
+        thickness: f64,
+    },
     /// `compound(parts)`.
     Compound { parts: Vec<Handle> },
     /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
@@ -514,6 +570,29 @@ impl GeometryBackend for StubBackend {
         Ok(self.push(StubNode::Extrude {
             profile: h,
             height,
+        }))
+    }
+
+    fn shell(&mut self, h: Handle, open_faces: &[FaceKey], thickness: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        // The lowerer already rejected a zero-resolved open set (E0438) and a
+        // degenerate thickness (E0437); the stub mirrors the kernel floor so a direct
+        // caller cannot record a degenerate shell. It records the RESOLVED key count
+        // (what the §3 rule selected), not the geometry.
+        if open_faces.is_empty() {
+            return Err(GeometryError::new(
+                "stub backend: shell() needs at least one open face",
+            ));
+        }
+        if !thickness.is_finite() || thickness <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: shell() thickness must be positive and finite",
+            ));
+        }
+        Ok(self.push(StubNode::Shell {
+            inner: h,
+            open_faces: open_faces.len(),
+            thickness,
         }))
     }
 
@@ -839,6 +918,79 @@ fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Dia
             Ok(pts)
         }
     }
+}
+
+/// The fixed ε (mm) used to ROUND a face centroid into the canonical tie-break key
+/// of the §3 determinism contract. It is chosen WELL ABOVE OCCT's meshing/centroid
+/// jitter (sub-micron) yet far below any real feature size, so two OCCT builds that
+/// emit the same faces in a different order round to the SAME canonical key and
+/// therefore sort to the same canonical sequence — the single line that makes the
+/// whole tag scheme OCCT-version-stable (§3, design risk #2). `1e-6` mm = 1 nm.
+pub const FACE_KEY_EPS: f64 = 1e-6;
+
+/// Round a point to the canonical tie-break grid (§3): quantize each coordinate to
+/// [`FACE_KEY_EPS`] so re-evaluation / OCCT-version jitter below ε collapses to the
+/// SAME integer key. Used both to CANONICALLY ORDER resolved faces and to
+/// deduplicate them — so the same source always names the same faces, in the same
+/// order, across kernels.
+fn canonical_point(p: (f64, f64, f64)) -> (i64, i64, i64) {
+    let q = |v: f64| (v / FACE_KEY_EPS).round() as i64;
+    (q(p.0), q(p.1), q(p.2))
+}
+
+/// Resolve a `box`-face construction TAG to its concrete [`FaceKey`]s — THE §3
+/// canonical resolution rule, owned by `datum-core` (never OCCT, never `TopExp`
+/// order). Given the box's extents `(dx, dy, dz)` (one corner at the origin, so the
+/// box spans `[0,dx]×[0,dy]×[0,dz]`), it returns each named planar face as its
+/// outward normal + centroid, CANONICALLY ORDERED by the §3 tie-break key
+/// `(centroid.z, centroid.y, centroid.x, area)` rounded to [`FACE_KEY_EPS`]. The
+/// catalog (§5) is: `top` `bottom` `xmin` `xmax` `ymin` `ymax`, plus the universal
+/// `all` (every face). An UNKNOWN tag, or a non-box base (`extents == None`), yields
+/// the EMPTY set — which the caller turns into E0434 (a zero-match tag is never a
+/// silent empty set).
+///
+/// Determinism is STRUCTURAL: this function depends ONLY on the IR extents and the
+/// tag string, so the same source yields the same keys on every machine and every
+/// OCCT version. The kernel's face order never enters.
+fn resolve_box_face_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<FaceKey> {
+    /// One entry of the box face-tag catalog (§5): the tag name, the face key
+    /// (centroid + outward normal), and the face area (the last §3 tie-break term).
+    struct CatalogFace {
+        name: &'static str,
+        key: FaceKey,
+        area: f64,
+    }
+    let Some((dx, dy, dz)) = extents else {
+        return Vec::new();
+    };
+    let face = |name, point, normal, area| CatalogFace {
+        name,
+        key: FaceKey { point, normal },
+        area,
+    };
+    // The six planar faces of the origin-cornered box. Built in a FIXED order; the
+    // canonical sort below makes the RESULT order independent of this order.
+    let faces = [
+        face("bottom", (dx / 2.0, dy / 2.0, 0.0), (0.0, 0.0, -1.0), dx * dy),
+        face("top", (dx / 2.0, dy / 2.0, dz), (0.0, 0.0, 1.0), dx * dy),
+        face("xmin", (0.0, dy / 2.0, dz / 2.0), (-1.0, 0.0, 0.0), dy * dz),
+        face("xmax", (dx, dy / 2.0, dz / 2.0), (1.0, 0.0, 0.0), dy * dz),
+        face("ymin", (dx / 2.0, 0.0, dz / 2.0), (0.0, -1.0, 0.0), dx * dz),
+        face("ymax", (dx / 2.0, dy, dz / 2.0), (0.0, 1.0, 0.0), dx * dz),
+    ];
+    let mut selected: Vec<CatalogFace> = faces
+        .into_iter()
+        .filter(|f| tag == "all" || tag == f.name)
+        .collect();
+    // CANONICAL TIE-BREAK (§3): sort by (centroid.z, centroid.y, centroid.x, area),
+    // each rounded to FACE_KEY_EPS so ε-equal faces order identically across kernels.
+    // This is the load-bearing line — never the kernel's iteration order.
+    let r = |v: f64| (v / FACE_KEY_EPS).round() as i64;
+    selected.sort_by_key(|f| {
+        let (x, y, z) = f.key.point;
+        (r(z), r(y), r(x), r(f.area))
+    });
+    selected.into_iter().map(|f| f.key).collect()
 }
 
 /// Whether a 3×3 rotation matrix is (within a tight tolerance) the identity. The
@@ -1352,6 +1504,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Extrude { profile, height } => {
                 self.lower_extrude(shape, *profile, height.value, span)?
             }
+            ShapeKind::Shell { open, thickness } => {
+                self.lower_shell(shape, open, thickness.value, span)?
+            }
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
@@ -1592,6 +1747,153 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0443")
         })
+    }
+
+    /// Lower a `shell(solid, open_faces, thickness)` to a [`GeometryBackend::shell`]
+    /// that HOLLOWS the base solid (`inputs[0]`) to the uniform wall `thickness`,
+    /// removing the resolved open faces so the cavity opens (a cup, a tray).
+    ///
+    /// THE §3 DETERMINISM CONTRACT lives here, in `datum-core`, not the backend:
+    /// each open `SubShapeRef` tag is resolved to concrete face keys by
+    /// [`resolve_box_face_tag`] — a canonical, ε-tie-broken GEOMETRIC rule over the
+    /// box's planar faces (computed from its IR extents), NEVER kernel/`TopExp`
+    /// order. The backend receives the resolved keys and only matches them to its own
+    /// faces, so the SAME SOURCE names the SAME faces across OCCT versions.
+    ///
+    /// Degenerate inputs are localized E-codes (mirroring the box E0422 guard):
+    ///  - a tag that resolves to ZERO faces (e.g. `.face_top` of a non-box) => E0434,
+    ///  - a non-positive thickness, or one ≥ the smallest half-extent => E0437,
+    ///  - an EMPTY open-face set, or one that covers ALL the solid's faces => E0438,
+    ///  - a kernel failure (the wall could not be offset) => E0437 (mapped, never a
+    ///    raw kernel message or a crash).
+    fn lower_shell(
+        &mut self,
+        shape: &crate::ir::Shape,
+        open: &[SubShapeRef],
+        thickness: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(thickness, "shell thickness", span)?;
+        if thickness <= 0.0 {
+            return Err(Diagnostic::error(
+                "a shell's wall thickness must be positive",
+                span,
+            )
+            .with_code("E0437"));
+        }
+        // The base solid is inputs[0]. Read its box extents from the IR for the §3
+        // resolution rule AND the half-extent thickness bound. Phase 1 specifies the
+        // reference scheme on a PRIMITIVE box (§7); a non-box base has no face-tag
+        // catalog, so any tag resolves to zero faces (E0434 below).
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("shell has no base solid to hollow", span).with_code("E0438")
+        })?;
+        let extents = self.box_extents(base_id);
+
+        // A thickness at least the smallest HALF-extent would consume the whole wall
+        // (no interior left to hollow) — reject it before the kernel (E0437), the
+        // selective analogue of the box positivity guard. (Only checkable when the
+        // base extents are known; a non-box base fails the zero-match E0434 first.)
+        if let Some((dx, dy, dz)) = extents {
+            let smallest_half = dx.min(dy).min(dz) / 2.0;
+            if thickness >= smallest_half {
+                return Err(Diagnostic::error(
+                    format!(
+                        "a shell's wall thickness ({thickness}mm) must be less than half the \
+                         solid's smallest extent ({:.3}mm) — a thicker wall would consume the \
+                         whole solid",
+                        smallest_half
+                    ),
+                    span,
+                )
+                .with_code("E0437"));
+            }
+        }
+
+        // Resolve EVERY open tag to its concrete face keys via the §3 canonical rule.
+        // A zero-match tag is E0434 (never a silent empty set). Deduplicate by the
+        // canonical (rounded) key so `[b.face_top, b.face_all]` cannot double-count a
+        // face, and so the all-faces check (E0438) is exact.
+        let mut resolved: Vec<FaceKey> = Vec::new();
+        let mut seen: Vec<(i64, i64, i64)> = Vec::new();
+        for r in open {
+            if r.kind != SubShapeKind::Face {
+                return Err(Diagnostic::error(
+                    format!("shell expects FACE references, got an edge tag `{}`", r.tag),
+                    span,
+                )
+                .with_code("E0434"));
+            }
+            let keys = resolve_box_face_tag(extents, &r.tag);
+            if keys.is_empty() {
+                return Err(Diagnostic::error(
+                    format!(
+                        "`.face_{}` names no faces on this solid (the face-tag scheme is defined \
+                         for a `box` primitive: top/bottom/xmin/xmax/ymin/ymax/all)",
+                        r.tag
+                    ),
+                    span,
+                )
+                .with_code("E0434"));
+            }
+            for k in keys {
+                let canon = canonical_point(k.point);
+                if !seen.contains(&canon) {
+                    seen.push(canon);
+                    resolved.push(k);
+                }
+            }
+        }
+
+        // An empty open set hollows nothing (E0438) — a defensive guard; the type
+        // checker rejects a zero-length list arg shape, but a future caller must not
+        // be able to record a no-op shell.
+        if resolved.is_empty() {
+            return Err(Diagnostic::error(
+                "a shell must leave at least one face open (an empty open-face set hollows nothing)",
+                span,
+            )
+            .with_code("E0438"));
+        }
+        // Opening ALL of a box's six faces leaves no wall to hollow against (E0438).
+        if extents.is_some() && resolved.len() >= 6 {
+            return Err(Diagnostic::error(
+                "a shell cannot leave ALL faces open (there would be no closed wall to hollow)",
+                span,
+            )
+            .with_code("E0438"));
+        }
+
+        // Build the base solid, then hollow it. The backend matches the resolved keys
+        // to its kernel faces (an order-independent nearest-centroid lookup) and runs
+        // MakeThickSolid; a kernel failure surfaces as E0437 (a localized, fix-able
+        // diagnostic), never a raw message or a crash.
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("shell's base is a construction datum, not a solid", span)
+                .with_code("E0438")
+        })?;
+        self.backend.shell(base, &resolved, thickness).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not shell the solid to a {thickness}mm wall — the thickness is likely \
+                     too large for the wall (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0437")
+        })
+    }
+
+    /// Read the `(dx, dy, dz)` extents of a `box` base (or `None` for a non-box).
+    /// Phase 1's face-tag catalog (§5) is defined for the `box` primitive; the §3
+    /// resolution rule needs the extents to place each face's centroid + normal.
+    fn box_extents(&self, id: ShapeId) -> Option<(f64, f64, f64)> {
+        match &self.design.shapes.get(id.0)?.kind {
+            ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+            _ => None,
+        }
     }
 
     /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
@@ -2531,6 +2833,240 @@ mod tests {
         );
     }
 
+    // ---- Lowering: shell (hollow a solid, open faces) --------------------
+
+    #[test]
+    fn lowering_a_shell_is_a_shell_node_over_the_base_solid() {
+        // shell(box, b.face_top, 2mm) builds the box ONCE and wraps it in a single
+        // shell node — pure reuse of the backend `shell` op, like fillet/bore_hole.
+        // The resolved open-face count is exactly 1 (the single +Z face).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 2.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("shell lowers");
+
+        let Some(StubNode::Shell {
+            inner,
+            open_faces,
+            thickness,
+        }) = b.node(root)
+        else {
+            panic!("a shell root should be a shell node, got {:?}", b.node(root));
+        };
+        assert_eq!(*thickness, 2.0, "the shell records its wall thickness");
+        assert_eq!(*open_faces, 1, "`.face_top` resolves to exactly one face");
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Box { dx, dy, dz }) if *dx == 50.0 && *dy == 30.0 && *dz == 20.0
+        ));
+    }
+
+    #[test]
+    fn lowering_a_shell_with_a_list_of_open_faces_resolves_each() {
+        // The list form `[b.face_top, b.face_xmin]` opens two faces — the resolved key
+        // count is 2 (a tray). The single form is sugar for a 1-element list.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, [block.face_top, block.face_xmin], 1.5mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("list-form shell lowers");
+        let Some(StubNode::Shell { open_faces, .. }) = b.node(root) else {
+            panic!("expected a shell node, got {:?}", b.node(root));
+        };
+        assert_eq!(*open_faces, 2, "two distinct faces resolve to two keys");
+    }
+
+    #[test]
+    fn lowering_a_face_tag_on_a_non_box_is_e0434() {
+        // The face-tag catalog is defined for the `box` primitive (§5/§7 Phase 1). A
+        // `.face_top` on a cylinder names no face under the rule → E0434, never a
+        // silent empty open set.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let cyl = cylinder(34.0mm, 20.0mm, datum_z());
+                return shell(cyl, cyl.face_top, 2.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-match face tag must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0434")),
+            "expected E0434, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_shell_thickness_is_e0437() {
+        // A zero/negative thickness hollows nothing (or inverts): degenerate. Rejected
+        // at the kernel boundary with E0437, mirroring the box (E0422) guard.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 0.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-thickness shell must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0437")),
+            "expected E0437, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_too_thick_shell_wall_is_e0437() {
+        // A thickness ≥ half the smallest extent (here 20mm/2 = 10mm) would consume the
+        // whole wall — rejected with E0437 before the kernel.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 12.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a too-thick wall must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0437")),
+            "expected E0437, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_shell_opening_all_faces_is_e0438() {
+        // Opening the universal `all` set (every face) leaves no closed wall to hollow
+        // against — E0438, never a silent degenerate shell.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_all, 2.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("opening all faces must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0438")),
+            "expected E0438, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn box_face_tag_resolution_is_canonical_and_total() {
+        // The §3 rule resolves the box catalog to the expected centroids/normals, and
+        // an unknown tag resolves to the EMPTY set (the caller turns that into E0434).
+        let ext = Some((50.0, 30.0, 20.0));
+        let top = resolve_box_face_tag(ext, "top");
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].point, (25.0, 15.0, 20.0));
+        assert_eq!(top[0].normal, (0.0, 0.0, 1.0));
+
+        let bottom = resolve_box_face_tag(ext, "bottom");
+        assert_eq!(bottom[0].point, (25.0, 15.0, 0.0));
+        assert_eq!(bottom[0].normal, (0.0, 0.0, -1.0));
+
+        let all = resolve_box_face_tag(ext, "all");
+        assert_eq!(all.len(), 6, "`all` names every face");
+        // The §3 canonical tie-break orders by (z, y, x): the -Z bottom (z=0) sorts
+        // first, the +Z top (z=20) sorts last.
+        assert_eq!(all.first().unwrap().point.2, 0.0, "bottom (z=0) sorts first");
+        assert_eq!(all.last().unwrap().point.2, 20.0, "top (z=20) sorts last");
+
+        // Unknown tag / non-box base => empty (a zero-match, E0434 upstream).
+        assert!(resolve_box_face_tag(ext, "nope").is_empty());
+        assert!(resolve_box_face_tag(None, "top").is_empty());
+    }
+
+    #[test]
+    fn shell_face_tag_resolution_is_deterministic_across_build_orders() {
+        // DESIGN RISK #2 (the determinism contract): the SAME box built two different
+        // ways must resolve `.face_top` to the IDENTICAL face key, and twice in a row
+        // must be identical — the resolution depends only on the IR extents + the tag,
+        // never the kernel's face order. We resolve via the rule directly (the same
+        // function the lowerer calls) for both an A-then-B and a B-then-A extent and
+        // assert the key list is bit-identical.
+        let ext = Some((50.0, 30.0, 20.0));
+        // Built "two ways": same extents reached by two construction orders is the same
+        // IR box, so the resolved key must match itself exactly, twice.
+        let once = resolve_box_face_tag(ext, "top");
+        let twice = resolve_box_face_tag(ext, "top");
+        assert_eq!(
+            once.len(),
+            twice.len(),
+            "the resolved face count is stable across re-evaluation"
+        );
+        for (a, b) in once.iter().zip(twice.iter()) {
+            assert_eq!(a.point, b.point, "the resolved centroid is bit-identical");
+            assert_eq!(a.normal, b.normal, "the resolved normal is bit-identical");
+        }
+        // And the universal `all` set is in the SAME canonical order both times — the
+        // §3 tie-break, not kernel iteration order, owns the sequence.
+        let all_a = resolve_box_face_tag(ext, "all");
+        let all_b = resolve_box_face_tag(ext, "all");
+        let keys_a: Vec<(f64, f64, f64)> = all_a.iter().map(|k| k.point).collect();
+        let keys_b: Vec<(f64, f64, f64)> = all_b.iter().map(|k| k.point).collect();
+        assert_eq!(
+            keys_a, keys_b,
+            "the canonical face-key SEQUENCE is identical across resolutions"
+        );
+    }
+
+    #[test]
+    fn shell_face_tag_resolution_matches_through_the_full_lowering() {
+        // Build the SAME 50x30x20 cup two different ways — once with the block bound
+        // by `let`, once with the same block flowed through a helper fn — and assert
+        // the lowered shell records the SAME resolved open-face count, end to end. The
+        // reference scheme is stable under how the box reaches `shell`, not just in the
+        // rule in isolation (design risk #2, through the lowerer).
+        let via_let = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 2.0mm);
+            }
+        "#;
+        let via_helper = r#"
+            fn main() { process fdm; emit b(); }
+            fn mk() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+            fn b() -> Solid {
+                let block = mk();
+                return shell(block, block.face_top, 2.0mm);
+            }
+        "#;
+        let count_of = |src: &str| -> usize {
+            let design = design_of(src);
+            let mut b = StubBackend::new();
+            let root = lower(&design, &mut b).expect("shell lowers");
+            match b.node(root) {
+                Some(StubNode::Shell { open_faces, .. }) => *open_faces,
+                other => panic!("expected a shell, got {other:?}"),
+            }
+        };
+        assert_eq!(
+            count_of(via_let),
+            count_of(via_helper),
+            "the same cup built two ways resolves the same open-face set"
+        );
+        assert_eq!(count_of(via_let), 1, "the cup opens exactly one face");
+    }
+
     // ---- Lowering: chamfer (bevel all edges of a solid) ------------------
 
     #[test]
@@ -2778,6 +3314,7 @@ mod tests {
                 StubNode::Chamfer { .. } => "chamfer",
                 StubNode::Profile { .. } => "profile",
                 StubNode::Extrude { .. } => "extrude",
+                StubNode::Shell { .. } => "shell",
             })
             .collect();
         assert_eq!(

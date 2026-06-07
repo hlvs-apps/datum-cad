@@ -34,6 +34,7 @@ use crate::geom_stub;
 use crate::ir::{
     CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface, Metric,
     Obligation, ObligationPredicate, PartId, PartKind, Process, ProfileId, ShapeId, Signature,
+    SubShapeKind, SubShapeRef,
 };
 use crate::process::{is_process, seed_targets};
 use crate::span::{Span, Spanned};
@@ -206,6 +207,12 @@ enum Value {
     Profile(ProfileId),
     /// A reference to a symbolic named face/axis on a shape.
     Face(FaceRef),
+    /// A deterministic SET of faces on one solid, named by a construction TAG
+    /// (Pillar 2 Phase 1) — the result of a `.face_<tag>` field access. `shape` is
+    /// the base solid; `tag` is the construction tag (`top`, `xmin`, …, `all`) with
+    /// the `face_` prefix stripped. Consumed by `shell(...)`; resolved to concrete
+    /// kernel faces by the canonical §3 rule at geometry lowering, never here.
+    FaceSet { shape: ShapeId, tag: String },
     /// A reference to a *provided* interface, by index into [`Design::interfaces`].
     Interface(usize),
     /// A fit-class symbol (`H7`, `g6`).
@@ -236,6 +243,7 @@ impl Value {
             Value::Part { .. } => "part",
             Value::Profile(_) => "profile",
             Value::Face(_) => "face",
+            Value::FaceSet { .. } => "face set",
             Value::Interface(_) => "interface",
             Value::FitClass(_) => "fit class",
             Value::Signature(_) => "interface signature",
@@ -1162,6 +1170,18 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        // A `.face_<tag>` access (Pillar 2 Phase 1) names a TAG-defined SET of the
+        // solid's kernel faces (`b.face_top`, `b.face_xmin`), NOT an author-declared
+        // construction-history interface. The `face_` prefix is reserved for the
+        // sub-shape reference scheme; strip it to the bare tag and carry it as a
+        // `FaceSet` for `shell(...)`. The tag is resolved to concrete kernel faces by
+        // the canonical §3 rule at geometry lowering — never here, never the backend.
+        if let Some(tag) = field.strip_prefix("face_") {
+            return Ok(Value::FaceSet {
+                shape,
+                tag: tag.to_string(),
+            });
+        }
         let face = FaceRef {
             shape,
             name: field.to_string(),
@@ -1616,6 +1636,19 @@ impl<'a> Evaluator<'a> {
                 let height = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::extrude(&mut self.design, profile, height, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `shell(solid, open_faces, thickness)` HOLLOWS `solid` to a uniform wall
+            // `thickness`, removing the faces named by `open_faces` (a single
+            // `FaceSet` or a `[FaceSet]`) so the cavity opens — an open-top cup, a
+            // tray. A single IR node like `bore_hole`. The §3 tag resolution, the
+            // zero-match (E0434), degenerate-thickness (E0437) and open-set (E0438)
+            // checks all fire at geometry lowering.
+            "shell" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let open = self.arg_face_sets(name, argv, 1, solid, span)?;
+                let thickness = self.arg_number(name, argv, 2, span)?;
+                let id = geom_stub::shell(&mut self.design, solid, open, thickness, span);
                 Ok(Some(Value::Shape(id)))
             }
             // A real involute gear blank (teeth, not a plain disk). `spur_gear` has
@@ -2763,6 +2796,99 @@ impl<'a> Evaluator<'a> {
             }
         }
     }
+
+    /// Fetch argument `i` as the OPEN-FACE spec of `shell` — either a single
+    /// `FaceSet` (`b.face_top`) or a `[FaceSet]` (`[b.face_top, b.face_xmin]`), the
+    /// single form being sugar for a one-element list. Returns the open faces as a
+    /// `Vec<SubShapeRef>` carrying each face tag, all anchored to the same base
+    /// `solid`. A `FaceSet` referencing a DIFFERENT solid (`shell(a, b.face_top, …)`)
+    /// is rejected here — the open faces must belong to the solid being hollowed.
+    /// The static type checker already rejects a non-`FaceSet` in the slot; this is
+    /// the runtime safety net (mirrors `arg_profile`).
+    fn arg_face_sets(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        solid: ShapeId,
+        span: Span,
+    ) -> EvalOut<Vec<SubShapeRef>> {
+        // Collect the (FaceSet) values: a single one, or every element of a list.
+        let collected: Vec<(ShapeId, String, Span)> = match argv.get(i) {
+            Some((Value::FaceSet { shape, tag }, aspan)) => {
+                vec![(*shape, tag.clone(), *aspan)]
+            }
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match v {
+                        Value::FaceSet { shape, tag } => out.push((*shape, tag.clone(), *aspan)),
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `{}` must be a face set (a `.face_*`), \
+                                     found a list containing {}",
+                                    i + 1,
+                                    fname,
+                                    other.kind_name()
+                                ),
+                                *aspan,
+                                "E0329",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+                out
+            }
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a face set (a `.face_*`) or a list of them, \
+                         found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                return Err(Abort);
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                return Err(Abort);
+            }
+        };
+        let mut refs = Vec::with_capacity(collected.len());
+        for (shape, tag, aspan) in collected {
+            // Every open face must belong to the solid being hollowed (the §3
+            // resolution rule reads the base solid's geometry; a face of a different
+            // solid is meaningless here).
+            if shape != solid {
+                self.fatal(
+                    format!(
+                        "`{}`'s open faces must be faces of the solid being hollowed \
+                         (this `.face_{}` is on a different solid)",
+                        fname, tag
+                    ),
+                    aspan,
+                    "E0329",
+                );
+                return Err(Abort);
+            }
+            refs.push(SubShapeRef {
+                shape,
+                kind: SubShapeKind::Face,
+                tag,
+            });
+        }
+        Ok(refs)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2825,6 +2951,7 @@ fn is_builtin(name: &str) -> bool {
             | "regular_profile"
             | "rounded_rect_profile"
             | "extrude"
+            | "shell"
             | "spur_gear"
             | "helical_gear"
             | "union"

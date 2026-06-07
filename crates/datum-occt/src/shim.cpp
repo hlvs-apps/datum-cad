@@ -22,6 +22,7 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepGProp.hxx>
@@ -49,6 +50,7 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
@@ -489,6 +491,118 @@ std::size_t OcctCtx::extrude(std::size_t h, double height) {
     throw std::runtime_error(std::string("extrude: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT extrude: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::shell(std::size_t h, rust::Slice<const double> open_faces,
+                           double thickness) {
+  try {
+    // A non-finite/non-positive thickness offsets nothing (or inverts the wall) —
+    // the lowerer already rejects it (E0437), but the boundary guards too so a
+    // direct caller cannot FAULT the kernel.
+    if (!std::isfinite(thickness) || thickness <= 0.0) {
+      throw std::runtime_error("shell: thickness must be positive and finite");
+    }
+    // Each open face is 6 doubles: [px, py, pz, nx, ny, nz]. The centroid locates
+    // the face; the normal is carried for parity with datum-core but the centroid
+    // alone uniquely identifies a box face.
+    if (open_faces.empty() || (open_faces.size() % 6) != 0) {
+      throw std::runtime_error(
+          "shell: open-face keys must be a non-empty multiple of 6 doubles");
+    }
+    const std::size_t nkeys = open_faces.size() / 6;
+    for (std::size_t i = 0; i < open_faces.size(); ++i) {
+      if (!std::isfinite(open_faces[i])) {
+        throw std::runtime_error("shell: non-finite open-face key");
+      }
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("shell: base solid is null");
+    }
+    // For each resolved key, select the kernel face whose own centroid is NEAREST.
+    // This is a pure, TopExp-ORDER-INDEPENDENT lookup: the deterministic SELECTION
+    // (which tag -> which centroid) already happened in datum-core; the shim only
+    // resolves a centroid to its concrete face. Matching the nearest of the box's 6
+    // well-separated face centroids is unambiguous (a face-size epsilon guards it).
+    TopTools_ListOfShape faces_to_remove;
+    for (std::size_t k = 0; k < nkeys; ++k) {
+      const double px = open_faces[6 * k + 0];
+      const double py = open_faces[6 * k + 1];
+      const double pz = open_faces[6 * k + 2];
+      const gp_Pnt target(px, py, pz);
+      TopoDS_Face best;
+      double best_dist = 0.0;
+      bool found = false;
+      for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(face, props);
+        const gp_Pnt c = props.CentreOfMass();
+        const double d = c.Distance(target);
+        if (!found || d < best_dist) {
+          best = face;
+          best_dist = d;
+          found = true;
+        }
+      }
+      if (!found) {
+        throw std::runtime_error("shell: the solid has no faces to open");
+      }
+      // The match must be CLOSE: a resolved centroid that lands far from every
+      // kernel face means the upstream resolution disagrees with this geometry
+      // (a programming error, never a silent wrong pick). 1e-3 mm is far below any
+      // real feature yet well above kernel centroid jitter.
+      if (best_dist > 1e-3) {
+        throw std::runtime_error(
+            "shell: a resolved open face did not match any face of the solid");
+      }
+      faces_to_remove.Append(best);
+    }
+    // Hollow inward: a NEGATIVE offset keeps the outer wall and removes material to
+    // leave a `thickness` shell, with `faces_to_remove` left open (no wall there).
+    BRepOffsetAPI_MakeThickSolid mk;
+    mk.MakeThickSolidByJoin(solid, faces_to_remove, -thickness,
+                            /*Tol=*/1.0e-3);
+    mk.Build();
+    // REQUIRE success: a thickness too large for the wall makes the offset fail.
+    // Surface that as an Err (mapped to E0437 upstream), never a half-built shape.
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "shell: the operation failed (the thickness is likely too large for the "
+          "wall)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("shell: produced a null solid");
+    }
+    // VERIFY the shell actually HOLLOWED the solid: a thickness too large for the
+    // wall makes MakeThickSolidByJoin return IsDone() == true but with the solid
+    // EFFECTIVELY UNCHANGED (it cannot offset, so it hands back the input volume) —
+    // a SILENT no-op the kernel does not flag. Require the result to have STRICTLY
+    // LESS volume than the input (material was removed); otherwise the wall is too
+    // thick and we reject it (mapped to E0437 upstream), never a silent wrong shape.
+    GProp_GProps in_props;
+    BRepGProp::VolumeProperties(solid, in_props);
+    GProp_GProps out_props;
+    BRepGProp::VolumeProperties(result, out_props);
+    const double in_vol = in_props.Mass();
+    const double out_vol = out_props.Mass();
+    if (!(out_vol > 0.0) || out_vol >= in_vol * (1.0 - 1.0e-6)) {
+      throw std::runtime_error(
+          "shell: the wall is too thick — the solid could not be hollowed (the "
+          "result removed no material)");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT shell: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve shell's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("shell: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT shell: unknown C++ exception");
   }
 }
 

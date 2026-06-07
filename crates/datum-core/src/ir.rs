@@ -80,6 +80,37 @@ pub enum Profile {
     },
 }
 
+/// Whether a [`SubShapeRef`] names a set of EDGES or a set of FACES of a solid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SubShapeKind {
+    /// A set of edges (Pillar 2 Phase 2: selective fillet/chamfer).
+    Edge,
+    /// A set of faces (Pillar 2 Phase 1: `shell`'s open faces).
+    Face,
+}
+
+/// A deterministic, re-eval-stable reference to a SUBSET of a solid's edges or
+/// faces, named by a construction TAG (never a kernel index). Resolved to concrete
+/// kernel sub-shapes at lowering by a canonical, ε-tie-broken geometric rule owned
+/// by `datum-core` (§3 determinism contract), so the SAME SOURCE names the SAME
+/// sub-shapes across OCCT versions and re-evaluations.
+///
+/// This is the sibling of [`FaceRef`] (the symbolic construction-history NAME
+/// `body.inner`): a `FaceRef` names one author-declared interface face, while a
+/// `SubShapeRef` names a TAG-defined SET of kernel-generated faces/edges (e.g.
+/// `box`'s `top` = the single `+Z` planar face). The tag is symbolic and
+/// author-facing; the resolution is geometric, ours, and canonically ordered.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SubShapeRef {
+    /// The base shape the sub-shapes belong to.
+    pub shape: ShapeId,
+    /// Whether the tag names edges or faces.
+    pub kind: SubShapeKind,
+    /// The symbolic construction tag (`top`, `bottom`, `xmin`, …, or `all`) —
+    /// author-facing, NEVER a kernel index.
+    pub tag: String,
+}
+
 /// Which symbolic builder produced a [`Shape`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapeKind {
@@ -145,6 +176,21 @@ pub enum ShapeKind {
     Extrude {
         profile: ProfileId,
         height: Quantity,
+    },
+    /// `shell(solid, open_faces, thickness)` — HOLLOW the base solid (`inputs[0]`)
+    /// to a uniform wall `thickness`, removing the faces named by `open` so the
+    /// cavity opens to the outside (an open-top cup, a tray). Lowers to
+    /// [`crate::geom::GeometryBackend::shell`] (a `BRepOffsetAPI_MakeThickSolid`
+    /// with the open faces removed in the OCCT backend). Each [`SubShapeRef`] in
+    /// `open` names a TAG-defined set of faces (`box`'s `top`/`xmin`/…); the
+    /// canonical §3 resolution to concrete kernel faces is done at lowering, in
+    /// `datum-core`, never the backend. A tag that resolves to ZERO faces is E0434;
+    /// a non-positive thickness (or one ≥ the smallest half-extent) is E0437; an
+    /// empty open-face set, or one covering ALL faces, is E0438. The result has
+    /// STRICTLY LESS volume than the raw solid (the interior is hollowed out).
+    Shell {
+        open: Vec<SubShapeRef>,
+        thickness: Quantity,
     },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
