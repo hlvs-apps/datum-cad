@@ -699,4 +699,46 @@ mod tests {
         assert_eq!(hash.len(), 16, "FNV-1a content hash is 16 hex chars");
         let _ = std::fs::remove_file(&stl);
     }
+
+    // ---- Pillar 5 Phase 2: the imported solid as a boolean operand --------
+
+    #[test]
+    fn an_imported_solid_is_a_first_class_boolean_operand() {
+        // Phase 2: an imported B-rep is an ordinary `cut`/`fuse` operand at the KERNEL
+        // level. Export a 20mm cube, re-import it, then (a) CUT a smaller box out of it
+        // — the result has LESS volume than the cube — and (b) FUSE an overlapping box
+        // onto it — the result has MORE volume than the cube alone. The foreign handle
+        // behaves exactly like a built one; no special-casing.
+        let step = tmp("import_boolean_operand.step");
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("box");
+        b.write_step(cube, &step).expect("write step");
+
+        let mut b2 = OcctBackend::new();
+        let (imported, _hash) = b2.import_step(&step).expect("import step");
+        let v_imported = b2.volume(imported).expect("imported volume");
+
+        // (a) CUT a 10mm cutter out of the imported solid -> strictly less volume.
+        let cutter = b2.box3(10.0, 10.0, 30.0).expect("cutter");
+        let bored = b2.cut(imported, cutter).expect("cut against an imported solid");
+        let v_bored = b2.volume(bored).expect("bored volume");
+        assert!(
+            v_bored < v_imported,
+            "cutting the imported solid must remove material: {v_bored} < {v_imported}"
+        );
+
+        // (b) FUSE an overlapping box onto a FRESH import -> strictly more volume.
+        let mut b3 = OcctBackend::new();
+        let (imported2, _h) = b3.import_step(&step).expect("re-import step");
+        let v_imported2 = b3.volume(imported2).expect("imported2 volume");
+        let extra = b3.box3(20.0, 20.0, 20.0).expect("extra");
+        let shifted = b3.translate(extra, 10.0, 0.0, 0.0).expect("translate");
+        let fused = b3.fuse(imported2, shifted).expect("fuse with an imported solid");
+        let v_fused = b3.volume(fused).expect("fused volume");
+        assert!(
+            v_fused > v_imported2,
+            "fusing onto the imported solid must add material: {v_fused} > {v_imported2}"
+        );
+        let _ = std::fs::remove_file(&step);
+    }
 }

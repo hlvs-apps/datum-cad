@@ -1,0 +1,32 @@
+// import_boolean.datum — an imported solid as a first-class BOOLEAN operand (Pillar 5 Phase 2).
+//
+// An `import_geometry` solid is a FOREIGN, already-manufactured B-rep we did not
+// design and cannot edit in place — but it is still a full first-class `Solid`:
+// measurable, CONNECTABLE, and BOOLEAN-ABLE. Here we DERIVE a new part by booleaning
+// it against geometry we built:
+//
+//   - `union(blank, cube)` fuses our blank with the imported cube into one derived
+//     solid (the foreign cube is an ordinary operand);
+//   - `bore_hole(fused, …)` then drills the DERIVED result — editing the RESULT of a
+//     boolean is fine: that result is OUR solid, not the bought part. The foreign cube
+//     itself is never edited in place (that would be E0449).
+//
+// The committed `vendor/cube.step` fixture is a 20 x 20 x 20mm cube exported by the
+// STEP writer; the path passes through the SAME E0389 project-root sandbox `import`
+// uses, and is read ONLY at build time (never during `datum check`).
+//
+//   datum check examples/import_boolean.datum                         # type-checks, NO file read
+//   datum build examples/import_boolean.datum -o /tmp/fused.step      # reads the asset once, exports
+
+import_geometry cube "vendor/cube.step";
+
+fn main() {
+    process cnc_mill;
+    let axis: Axis = datum_z();
+    // Geometry WE build, then fuse the bought cube into it (the cube is an operand):
+    let blank = box(40.0mm, 40.0mm, 12.0mm);
+    let fused = union(blank, cube);
+    // Drill the DERIVED result (editing our boolean output, never the foreign cube):
+    let part  = bore_hole(fused, 6.0mm, axis);
+    emit part;
+}

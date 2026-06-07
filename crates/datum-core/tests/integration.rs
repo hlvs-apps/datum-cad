@@ -2092,3 +2092,217 @@ mod import_geometry {
         assert_eq!(a.len(), 16, "FNV-1a 64-bit renders as 16 hex chars");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Pillar 5 Phase 2: the imported solid as a first-class BOOLEAN + CONNECT operand
+// ---------------------------------------------------------------------------
+//
+// An `import_geometry` solid is immutable, but it is a FULL first-class `Solid`: a
+// `union`/`bore_hole` operand (the foreign part stays untouched; the boolean RESULT is
+// ours and is freely editable), and a connector endpoint that flows through the
+// assembly solver. The ONE illegal move is editing the bought part's construction
+// history in place — a tagged `shell`/selective fillet over a bare imported base is
+// E0449, never a generic zero-match. These tests prove all four without OCCT (the
+// StubBackend lowers + the committed `vendor/cube.step` fixture stands in for the
+// foreign B-rep).
+#[cfg(test)]
+mod import_geometry_phase2 {
+    use super::*;
+    use datum_core::geom::{lower, StubBackend, StubNode};
+    use datum_core::ir::{
+        AssetFormat, Design, ImportedAsset, Quantity, ShapeKind, SubShapeKind, SubShapeRef,
+    };
+    use datum_core::span::Span;
+
+    /// The committed in-tree fixture (a 20mm cube exported by the STEP writer). The
+    /// lower-time `is_file()` guard requires a real path, so success-path tests point
+    /// the asset at it; E0449 fires BEFORE any read, so the illegal-edit tests can use
+    /// any path.
+    fn fixture_path() -> String {
+        format!(
+            "{}/../../examples/vendor/cube.step",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    /// Build a design with a single `ImportedSolid` leaf over the given asset path and
+    /// return `(design, leaf_id)` so a test can hang a boolean / editor / connector off
+    /// it. The path is read only at lower time (and only on the success paths).
+    fn design_with_imported(path: String) -> (Design, datum_core::ir::ShapeId) {
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path,
+            format: AssetFormat::Step,
+            content_hash: None,
+            span: Span::new(0, 0),
+        });
+        let leaf = design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        (design, leaf)
+    }
+
+    // (2.1) BOOLEAN: union(box, imported) lowers + records a compound (the foreign solid
+    // is an ordinary operand; no special-casing).
+    #[test]
+    fn union_of_a_box_and_an_imported_solid_lowers() {
+        let (mut design, imported) = design_with_imported(fixture_path());
+        let blank = datum_core::geom_stub::box3(
+            &mut design,
+            Quantity::mm(40.0),
+            Quantity::mm(40.0),
+            Quantity::mm(12.0),
+            Span::new(0, 0),
+        );
+        let _root = datum_core::geom_stub::union(&mut design, &[blank, imported], Span::new(0, 0));
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("union(box, imported) must lower");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Compound { .. })),
+            "union lowers to a compound over both operands, got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // (2.1) BOOLEAN: bore_hole against the imported solid lowers (editing the RESULT of a
+    // boolean is fine — that result is our derived solid).
+    #[test]
+    fn bore_hole_against_an_imported_solid_lowers() {
+        let (mut design, imported) = design_with_imported(fixture_path());
+        let axis = design.add_shape(ShapeKind::Axis, Span::new(0, 0), Vec::new());
+        // bore_hole's IR carries the blank + axis as inputs (the geom_stub builder).
+        let _root = datum_core::geom_stub::bore_hole(
+            &mut design,
+            imported,
+            Quantity::mm(8.0),
+            axis,
+            Span::new(0, 0),
+        );
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("bore_hole against imported must lower");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Cut { .. })),
+            "bore_hole lowers to a cut, got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // (2.2) E0449: shelling a bought part in place is the illegal in-place edit — even
+    // the universal `all` tag (you cannot hollow a foreign part's history). Fires BEFORE
+    // the asset is read, so a nonexistent path still yields E0449 (not E0445).
+    #[test]
+    fn shell_of_a_bare_imported_solid_is_e0449() {
+        let (mut design, imported) =
+            design_with_imported("/no/such/asset/should/be/read.step".to_string());
+        let open = vec![SubShapeRef {
+            shape: imported,
+            kind: SubShapeKind::Face,
+            tag: "top".to_string(),
+        }];
+        let _root = datum_core::geom_stub::shell(
+            &mut design,
+            imported,
+            open,
+            Quantity::mm(2.0),
+            Span::new(0, 0),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("shelling a bought part must fail");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0449")),
+            "a tagged shell of an imported solid must be E0449 (not E0445/E0434), got: {err:?}"
+        );
+    }
+
+    // (2.2) E0449: a SELECTIVE fillet referencing a NAMED edge tag the bought part never
+    // built is the illegal in-place edit — never the generic zero-match E0434.
+    #[test]
+    fn selective_fillet_of_a_named_imported_edge_is_e0449() {
+        let (mut design, imported) =
+            design_with_imported("/no/such/asset/should/be/read.step".to_string());
+        let edges = SubShapeRef {
+            shape: imported,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let _root = datum_core::geom_stub::fillet_edges(
+            &mut design,
+            imported,
+            edges,
+            Quantity::mm(2.0),
+            Span::new(0, 0),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a named-tag fillet must fail");
+        let codes: Vec<_> = err.iter().filter_map(|d| d.code.as_deref()).collect();
+        assert!(
+            codes.contains(&"E0449"),
+            "a named-tag selective fillet of an imported solid must be E0449, got: {codes:?}"
+        );
+        assert!(
+            !codes.contains(&"E0434"),
+            "E0449 must REPLACE the generic zero-match E0434 for an imported base: {codes:?}"
+        );
+    }
+
+    // (2.2) ALLOWED: the universal `edge_all` rounds the WHOLE foreign body — no
+    // construction history needed — so it lowers (routes to the all-edges fillet). This
+    // is the explicit "all-edges fillet/chamfer via edge_all is fine" carve-out.
+    #[test]
+    fn all_edges_fillet_of_an_imported_solid_lowers() {
+        let (mut design, imported) = design_with_imported(fixture_path());
+        let edges = SubShapeRef {
+            shape: imported,
+            kind: SubShapeKind::Edge,
+            tag: "all".to_string(),
+        };
+        let _root = datum_core::geom_stub::fillet_edges(
+            &mut design,
+            imported,
+            edges,
+            Quantity::mm(1.0),
+            Span::new(0, 0),
+        );
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("edge_all fillet of imported must lower");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Fillet { .. })),
+            "edge_all over an imported base routes to the all-edges fillet, got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // The two shipped Phase-2 examples compile through the module-aware (sandboxed) path.
+    #[test]
+    fn import_boolean_example_compiles() {
+        let r = compile_example("import_boolean.datum");
+        assert!(
+            r.accepted(),
+            "import_boolean.datum must compile, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn import_connect_example_compiles_and_places_via_a_connector() {
+        let r = compile_example("import_connect.datum");
+        assert!(
+            r.accepted(),
+            "import_connect.datum must compile, got: {:?}",
+            error_messages(&r)
+        );
+        // The imported solid flows through the assembly solver: the design records an
+        // assembly part joined by exactly the one connector that places the foreign pin.
+        let design = r.design.expect("import_connect compiles to IR");
+        assert_eq!(
+            design.connectors.len(),
+            1,
+            "the imported solid is placed by exactly one connector"
+        );
+        assert!(
+            design
+                .shapes
+                .iter()
+                .any(|s| matches!(s.kind, ShapeKind::ImportedSolid { .. })),
+            "the placed assembly contains the imported solid as a node"
+        );
+    }
+}

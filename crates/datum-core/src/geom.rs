@@ -1418,6 +1418,37 @@ fn canonical_point(p: (f64, f64, f64)) -> (i64, i64, i64) {
     (q(p.0), q(p.1), q(p.2))
 }
 
+/// Build the E0449 "illegal in-place edit of an imported solid" diagnostic (Pillar 5
+/// §2.1, §4.6). An `import_geometry` solid is a FOREIGN, already-manufactured B-rep
+/// with NO construction history, so it exposes only the universal `all` tag (and,
+/// from Phase 3, the `mate_*` tags) — never a named box edge/face tag it never built.
+/// Using it as the base of a tagged in-place editor (selective `fillet_edges` /
+/// `chamfer_edges`, or `shell`) that references such a tag is rejected HERE with a
+/// clear "you cannot edit a bought part's construction history" message — never the
+/// generic zero-match E0434 (which would read as "wrong tag" rather than "wrong
+/// operand"). `is_edge` selects the edge vs face wording; `tag` is the offending
+/// construction tag (already prefix-stripped). The legal moves are spelled out so the
+/// fix is obvious: a boolean (`union`/`bore_hole`) makes a NEW derived solid, and the
+/// all-edges `fillet`/`chamfer` (or `.edge_all`) round the whole foreign part.
+fn imported_in_place_edit_error(tag: &str, is_edge: bool, span: Span) -> Diagnostic {
+    let (kind, sub, allset) = if is_edge {
+        ("edge", "edge", "edge_all")
+    } else {
+        ("face", "face", "face_all")
+    };
+    Diagnostic::error(
+        format!(
+            "`.{sub}_{tag}` names a construction {kind} of an IMPORTED solid, but an imported \
+             solid is a foreign, already-manufactured part with no construction history to \
+             reference — you cannot edit a bought part in place. Derive a NEW solid instead: \
+             boolean it (`union`/`bore_hole`/`cut`) or round its whole body with the all-edges \
+             `fillet`/`chamfer` (or `.{allset}`)."
+        ),
+        span,
+    )
+    .with_code("E0449")
+}
+
 /// Resolve a `box`-face construction TAG to its concrete [`FaceKey`]s — THE §3
 /// canonical resolution rule, owned by `datum-core` (never OCCT, never `TopExp`
 /// order). Given the box's extents `(dx, dy, dz)` (one corner at the origin, so the
@@ -2654,6 +2685,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let base_id = *shape.inputs.first().ok_or_else(|| {
             Diagnostic::error("shell has no base solid to hollow", span).with_code("E0438")
         })?;
+        // E0449 (Pillar 5 §2.1): `shell` HOLLOWS a solid in place against its named
+        // faces — an edit of the base's construction history. A bought (`import_geometry`)
+        // part has no such history, so shelling it is illegal regardless of the tag
+        // (even the universal `all`): reject with the clear "cannot edit a bought part"
+        // diagnostic, never the generic zero-match E0434. (The author derives a tray by
+        // shelling a `box` and then booleans the imported part against it.)
+        if self.is_imported_solid(base_id) {
+            let tag = open.first().map(|r| r.tag.as_str()).unwrap_or("all");
+            return Err(imported_in_place_edit_error(tag, false, span));
+        }
         let extents = self.box_extents(base_id);
 
         // A thickness at least the smallest HALF-extent would consume the whole wall
@@ -2762,6 +2803,24 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
     }
 
+    /// Whether `id` names a FOREIGN [`ShapeKind::ImportedSolid`] (a bought part
+    /// brought in by `import_geometry`, Pillar 5). The imported solid is an IMMUTABLE
+    /// leaf: it carries NO construction history, so it exposes only the universal
+    /// `all` tag (and, from Phase 3, the `mate_*` tags) — never a named box face/edge
+    /// tag (`top`/`xmin`/`vertical`/…) it never built. A tagged in-place editor
+    /// (`shell` / selective `fillet_edges`/`chamfer_edges`) over such a base is the
+    /// E0449 illegal-edit case (Pillar 5 §2.1, §4.6): we reject it with a CLEAR
+    /// "you cannot edit a bought part's construction history" diagnostic, NEVER the
+    /// generic zero-match E0434 (which would read as "wrong tag" rather than "wrong
+    /// operand"). The all-edges `fillet`/`chamfer` and the booleans stay legal — they
+    /// produce a NEW derived solid and never name the foreign part's history.
+    fn is_imported_solid(&self, id: ShapeId) -> bool {
+        matches!(
+            self.design.shapes.get(id.0).map(|s| &s.kind),
+            Some(ShapeKind::ImportedSolid { .. })
+        )
+    }
+
     /// Resolve an edge [`SubShapeRef`] to its concrete [`EdgeKey`]s via the §3
     /// canonical rule (owned by `datum-core`, never the backend, never `TopExp`
     /// order). Shared by `fillet_edges` and `chamfer_edges`. Reads the base solid's
@@ -2776,6 +2835,15 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         edges: &SubShapeRef,
         span: Span,
     ) -> Result<Vec<EdgeKey>, Diagnostic> {
+        // E0449 (Pillar 5 §2.1): a bought part has no construction history, so a NAMED
+        // edge tag (`top`/`vertical`/`between:…`/…) over an imported base is an illegal
+        // in-place edit — never a generic zero-match. The universal `all` is the only
+        // legal tag on an imported solid and is routed to the all-edges path by the
+        // callers BEFORE this point, so any tag reaching here over an imported base is
+        // illegal. (Guarded on `!= "all"` defensively in case of a direct caller.)
+        if self.is_imported_solid(base_id) && edges.tag != "all" {
+            return Err(imported_in_place_edit_error(&edges.tag, true, span));
+        }
         let extents = self.box_extents(base_id);
         // A derived `edge_between(faceA, faceB)` reference (Approach C) gets its own
         // ambiguity diagnostic (E0444): the two faces must share EXACTLY one edge.
@@ -2838,6 +2906,28 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let base_id = *shape.inputs.first().ok_or_else(|| {
             Diagnostic::error("fillet_edges has no base solid to round", span).with_code("E0435")
         })?;
+        // The universal `edge_all` is the ONE legal tag on an imported solid (Pillar 5
+        // §2.1): rounding the whole foreign body needs no construction history, so it
+        // is the all-edges `fillet` and lowers to the all-edges `backend.fillet`. (A
+        // NAMED tag over an imported base is E0449, raised in `resolve_selected_edges`.)
+        if self.is_imported_solid(base_id) && edges.tag == "all" {
+            let base = self.lower_shape(base_id)?.ok_or_else(|| {
+                Diagnostic::error("fillet_edges's base is a construction datum, not a solid", span)
+                    .with_code("E0407")
+            })?;
+            return self.backend.fillet(base, radius).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not fillet all edges of the imported solid at radius {radius}mm — \
+                         the radius is likely too large for its smallest edge (kernel: {})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0436")
+            });
+        }
         // The §3 determinism contract: resolve the edge tag to canonical keys HERE.
         let keys = self.resolve_selected_edges(base_id, edges, span)?;
         let base = self.lower_shape(base_id)?.ok_or_else(|| {
@@ -2879,6 +2969,31 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let base_id = *shape.inputs.first().ok_or_else(|| {
             Diagnostic::error("chamfer_edges has no base solid to bevel", span).with_code("E0435")
         })?;
+        // `edge_all` is the ONE legal tag on an imported solid (Pillar 5 §2.1):
+        // bevelling the whole foreign body is the all-edges `chamfer` and lowers to the
+        // all-edges `backend.chamfer`. A NAMED tag is E0449 (in `resolve_selected_edges`).
+        if self.is_imported_solid(base_id) && edges.tag == "all" {
+            let base = self.lower_shape(base_id)?.ok_or_else(|| {
+                Diagnostic::error(
+                    "chamfer_edges's base is a construction datum, not a solid",
+                    span,
+                )
+                .with_code("E0407")
+            })?;
+            return self.backend.chamfer(base, distance).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not chamfer all edges of the imported solid at distance \
+                         {distance}mm — the distance is likely too large for its smallest edge \
+                         (kernel: {})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0436")
+            });
+        }
         let keys = self.resolve_selected_edges(base_id, edges, span)?;
         let base = self.lower_shape(base_id)?.ok_or_else(|| {
             Diagnostic::error(

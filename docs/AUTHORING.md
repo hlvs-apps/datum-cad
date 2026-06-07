@@ -87,18 +87,46 @@ import cycle is `E0387`.
 `import_geometry <name> "path";` references an external **STEP/STL** B-rep as an
 **immutable** module-scoped `Solid` (Pillar 5) — a bought connector, a customer's
 casting, a PCB you did not design and cannot edit. The bound name is a full
-first-class `Solid` (measurable, boolean-able, connectable in later phases), but it
-is never **edited** in place (no `fillet`/`shell`/`chamfer` *into* it — those need a
-solid you built with tags).
+first-class `Solid`: **measurable**, a **boolean operand** (`union`/`bore_hole`/`cut`),
+and a **connector endpoint** (placed by `connect`/`bolt`, never coordinates). The one
+thing it is **not** is editable in place — see the E0449 note below.
 
 ```datum
 import_geometry cube "vendor/cube.step";   // project-relative, SAME E0389 sandbox as `import`
 
 fn main() {
-    process fdm;
-    emit cube;                              // re-export the foreign B-rep unchanged
+    process cnc_mill;
+    // Boolean it against geometry YOU built (the foreign cube is an ordinary operand);
+    // editing the RESULT of the boolean is fine — that result is your derived solid:
+    let blank = box(40.0mm, 40.0mm, 12.0mm);
+    let part  = bore_hole(union(blank, cube), 6.0mm, datum_z());
+    emit part;
 }
 ```
+
+You also place it like any part — a **connector**, never x/y/z:
+
+```datum
+struct Bore  { d: Length, fit: FitClass }
+struct Shaft { d: Length, fit: FitClass }
+import_geometry pin "vendor/cube.step";
+
+fn main() {
+    process cnc_mill;
+    let sock = bore_hole(cylinder(40.0mm, 12.0mm, datum_z()), 8.0mm, datum_z());
+    provide(sock.inner, Bore  { d: 8.0mm, fit: H7 });
+    provide(pin.seat,   Shaft { d: 8.0mm, fit: g6 });
+    connect(sock.inner, pin.seat);          // the pin's position is DERIVED, never authored
+    emit assembly(sock, pin);               // flows through the DOF/collision/insertion solver
+}
+```
+
+- **No in-place edit (`E0449`).** A bought part has no construction history, so you
+  cannot `shell` it or run a **selective** `fillet_edges`/`chamfer_edges` against a
+  named tag (`cube.face_top`, `cube.edge_vertical`) it never built — that is `E0449`.
+  Booleans are fine (they make a *new* solid), and the **all-edges** `fillet`/`chamfer`
+  (or `.edge_all`) rounds the *whole* foreign body. Design the tray/socket from a
+  `box`/`cylinder` you *can* tag, then boolean or connect the imported part to it.
 
 - The path is **only** a string in this item (never a value) and the placement is
   **only** via connectors — both hard limits stay intact.

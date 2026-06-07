@@ -1167,3 +1167,62 @@ fn every_file_subcommand_maps_a_missing_file_to_exit_two() {
         );
     }
 }
+
+// ---- Pillar 5 Phase 2: imported solid as a boolean operand + connector ------
+
+#[test]
+fn build_import_boolean_unions_and_drills_the_imported_solid() {
+    // Pillar 5 Phase 2: an imported solid is a first-class BOOLEAN operand end to end.
+    // `union(blank, cube)` fuses the foreign cube into geometry we built, then
+    // `bore_hole` drills the DERIVED result — exporting a valid STEP and exiting 0.
+    let out = std::env::temp_dir().join("datum_cli_import_boolean.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("import_boolean.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(
+        status.success(),
+        "datum build of import_boolean should exit 0"
+    );
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(
+        text.contains("ISO-10303-21"),
+        "the derived boolean solid must export as a valid STEP"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_import_connect_places_the_imported_solid_by_a_connector() {
+    // Pillar 5 Phase 2: the imported solid is a CONNECTOR endpoint — placed by
+    // `connect` and lowered through the assembly solver (no coordinates). `build -o`
+    // exports the placed assembly (both the machined socket and the foreign pin) as a
+    // valid STEP, exiting 0.
+    let out = std::env::temp_dir().join("datum_cli_import_connect.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("import_connect.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(
+        status.success(),
+        "datum build of import_connect should exit 0"
+    );
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(
+        text.contains("ISO-10303-21"),
+        "the placed assembly must export as a valid STEP"
+    );
+    let _ = std::fs::remove_file(&out);
+}

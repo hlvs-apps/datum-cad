@@ -629,6 +629,7 @@ disambiguation.
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
 | E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`) — caught in the evaluator before any file read |
+| E0449 | — | `.face_…/.edge_… names a construction face/edge of an IMPORTED solid` (a tagged in-place edit — `shell`, selective `fillet_edges`/`chamfer_edges` — of a bought part with no construction history; `union`/`bore_hole`/`cut` and the all-edges `fillet`/`chamfer` via `.edge_all` are fine) |
 | E0457 | — | `could not compute a content hash for imported geometry …` (the asset's bytes are not reproducibly pinned — a determinism guard) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -745,6 +746,14 @@ disambiguation.
   `.step`/`.stp` (STEP) or `.stl` (STL). This is caught in the evaluator (a pure path-string check, no file
   read), so even `datum check` reports it. **Fix:** export the part as STEP (preferred — a true B-rep with
   nameable features) or STL (a mesh; measure/boolean only), and give the file the matching extension.
+- **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
+  already-manufactured B-rep** with no construction history, so you cannot edit it in place — a `shell` or a
+  **selective** `fillet_edges`/`chamfer_edges` that references a named construction tag (`.face_top`,
+  `.edge_vertical`, …) it never built is rejected here, never a wrong geometric pick (Pillar 5 §2.1). The
+  imported solid is still a full first-class `Solid`: **Fix:** derive a NEW solid instead — boolean it
+  (`union`/`bore_hole`/`cut`; editing the *result* of the boolean is fine, it is *your* solid), or round its
+  *whole* body with the all-edges `fillet`/`chamfer` (or `.edge_all`). Build the tray/socket/fixture from a
+  `box`/`cylinder` you can tag, then boolean or connect the foreign part against it.
 - **`E0457` (geom): imported geometry's content hash could not be computed.** The asset was read but its
   bytes could not be hashed into the build fingerprint (an I/O error after the read, or an empty hash) — a
   **determinism guard** so a build can never silently depend on un-pinned external bytes. **Fix:** ensure
