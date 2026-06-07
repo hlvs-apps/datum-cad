@@ -1,0 +1,32 @@
+// bad_dfm_min_wall.datum — a bored tube REJECTED by the min-wall DFM check (E0500).
+//
+// The buildability pillar (VISION.md Pillar 6): the compiler MEASURES a
+// manufacturability obligation off the symbolic IR and REJECTS a part its declared
+// process cannot make. This tube is printed on `fdm`, whose minimum wall is 1.2mm.
+// Its wall is
+//
+//     wall = (outer_d - bore_d) / 2 = (12 - 10) / 2 = 1.0mm
+//
+// 1.0mm < 1.2mm, so the part is UNMANUFACTURABLE for fdm. `datum check` rejects it
+// with E0500 at the `bore_hole(...)` call and exits 1 — a real compiler rejection, not
+// a runtime surprise. The static `require(bore_d < outer_d)` still HOLDS (it is a tube,
+// not a ring of air); DFM is a STRICTER, process-aware obligation on top of it.
+//
+// To repair: widen `outer_d` to at least 12.4mm (a 1.2mm wall), shrink `bore_d`, or
+// print it on a finer process (`sla`, min_wall 0.6mm, would accept a 1.0mm wall).
+//
+//   datum check examples/bad_dfm_min_wall.datum    # exits 1, prints E0500
+
+fn main() {
+    process fdm;                                    // fdm min_wall = 1.2mm
+    emit tube(outer_d: 12.0mm, bore_d: 10.0mm, height: 12.0mm);
+}
+
+fn tube(outer_d: Length = 12.0mm, bore_d: Length = 10.0mm, height: Length = 12.0mm) -> Solid {
+    require(bore_d < outer_d);                      // HOLDS: still a tube, not air
+
+    let axis: Axis = datum_z();
+    let blank = cylinder(outer_d, height, axis);
+    let body  = bore_hole(blank, bore_d, axis);     // 1.0mm wall — below fdm's 1.2mm
+    return body;
+}

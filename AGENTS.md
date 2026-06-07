@@ -168,6 +168,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     standard.rs norms.rs     ISO/DIN norm parts
     material.rs fit.rs       material library + fit-class arithmetic
     check.rs diag.rs         static checks + ariadne diagnostics
+    dfm.rs                   design-for-manufacture checks (min wall) — buildability pillar
     pipeline.rs process.rs   end-to-end driver + process annotations
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests

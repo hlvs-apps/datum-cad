@@ -1345,29 +1345,34 @@ mod tests {
 
     #[test]
     fn finds_the_thinnest_feasible_wall_at_the_boundary() {
-        // Obligation: clearance(a, b) >= 1.0mm, where clearance IS the wall
-        // half-thickness = (outer_d - 4) / 2. Feasible iff (outer_d - 4)/2 >= 1.0,
-        // i.e. outer_d >= 6.0mm (with the near-boundary band, slightly above 6).
-        // Minimizing outer_d over [4, 12] must land at ~6.0mm, and that value is
-        // feasible while just-below (5.9) is infeasible.
+        // The fixture has TWO feasibility constraints on the wall = (outer_d - 4)/2:
+        //   - the obligation `clearance(a, b) >= 1.0mm` (wall >= 1.0 => outer_d >= 6.0);
+        //   - the DFM min-wall rule: fdm needs a 1.2mm wall (`process fdm`), so
+        //     wall >= 1.2 => outer_d >= 6.4mm, rejected at COMPILE time below that.
+        // The DFM rule is the STRICTER (buildability) boundary, so the thinnest
+        // MANUFACTURABLE wall is outer_d = 6.4mm (wall = 1.2mm, exactly fdm's
+        // minimum — `>=` passes). Minimizing outer_d over [4, 12] lands at ~6.4mm;
+        // anything thinner fails DFM (a too-thin wall is not just unmeasured — it is
+        // a hard compile rejection).
         let src = wall_fixture(1.0);
         let config = OptimizeConfig::new(&src, "outer_d", 4.0, 12.0, Objective::minimize_param());
         let mut make = WallBackend::new;
         let outcome = optimize(&config, &mut make);
         let p = outcome.point().expect("a feasible optimum");
-        // The boundary is outer_d = 6.0 (wall = 1.0); the near-boundary band pushes
-        // the confident-pass threshold a hair above 6.0. The optimum is close to 6.
+        // The buildability boundary is outer_d = 6.4 (a 1.2mm fdm-min wall). The
+        // optimum is close to it.
         assert!(
-            (p.value - 6.0).abs() < 0.05,
-            "thinnest feasible outer_d should be ~6.0mm, got {}",
+            (p.value - 6.4).abs() < 0.05,
+            "thinnest manufacturable outer_d should be ~6.4mm (fdm min-wall), got {}",
             p.value
         );
         assert_eq!(p.feasibility, Feasibility::Feasible);
-        // The returned optimum is FEASIBLE; a value just below it is NOT.
+        // The returned optimum is FEASIBLE; a value just below it is NOT (it fails
+        // the DFM min-wall check, an Infeasible compile rejection).
         assert!(feasibility_at(&config, p.value, &mut make).is_feasible_for_search());
         assert!(
             !feasibility_at(&config, p.value - 0.2, &mut make).is_feasible_for_search(),
-            "a value 0.2mm below the optimum must be infeasible"
+            "a value 0.2mm below the optimum must be infeasible (too thin to manufacture)"
         );
     }
 

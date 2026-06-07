@@ -336,6 +336,18 @@ fn run_compile(file: &Path) -> ExitCode {
             plural,
             describe_default_process(&result),
         );
+        // Buildability coverage: every deliverable that WAS judged for
+        // design-for-manufacture (it named a known process) accepted the DFM
+        // checks, since `accepted()` is true here. Surface which parts were judged
+        // and against which process, deterministically (BTreeMap order).
+        let judged = datum_core::dfm::measured_processes(&result.emits);
+        if !judged.is_empty() {
+            let parts: Vec<String> = judged
+                .iter()
+                .map(|(name, process)| format!("{name} ({process})"))
+                .collect();
+            println!("DFM: manufacturability checks passed for {}", parts.join(", "));
+        }
         ExitCode::SUCCESS
     } else {
         // Render all diagnostics (errors + any notes) in deterministic source

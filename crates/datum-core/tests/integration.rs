@@ -1334,3 +1334,105 @@ fn gear_chain_matches_hand_unrolled_gear_train() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// DFM (buildability pillar): process-aware min-wall manufacturability checks
+// ---------------------------------------------------------------------------
+
+/// The shipped OK example PASSES — a 3mm wall clears fdm's 1.2mm threshold, so
+/// the part is accepted with no DFM error.
+#[test]
+fn dfm_min_wall_ok_example_is_accepted() {
+    let r = compile_example("dfm_min_wall_ok.datum");
+    assert!(
+        r.accepted(),
+        "dfm_min_wall_ok must compile (3mm wall clears fdm's 1.2mm), got: {:?}",
+        error_messages(&r)
+    );
+    // No E0500 in the diagnostics.
+    assert!(
+        !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0500")),
+        "the ok example must not raise any min-wall violation"
+    );
+}
+
+/// The shipped BAD example is REJECTED by the min-wall DFM rule with E0500,
+/// localized to the `bore_hole(...)` call.
+#[test]
+fn bad_dfm_min_wall_example_is_rejected_with_e0500() {
+    let src = example("bad_dfm_min_wall.datum");
+    let r = compile(&src);
+
+    assert!(!r.accepted(), "a 1mm wall on fdm (1.2mm) must be rejected");
+
+    let dfm_err = r
+        .diagnostics
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E0500"))
+        .expect("an E0500 min-wall violation");
+    assert_eq!(dfm_err.severity, Severity::Error);
+    // The message names the measured wall, the process, and the threshold.
+    assert!(
+        dfm_err.message.contains("1mm")
+            && dfm_err.message.contains("fdm")
+            && dfm_err.message.contains("1.2mm"),
+        "E0500 message should name the wall/process/threshold, got: {}",
+        dfm_err.message
+    );
+    // It localizes to the `bore_hole(...)` call.
+    let text = span_text(&src, dfm_err);
+    assert!(
+        text.contains("bore_hole"),
+        "the min-wall error must point at the bore_hole call, got span text: {text:?}"
+    );
+}
+
+/// The DFM rule fires ONLY when a process is declared: every shipped example that
+/// names no process (or whose bored shapes are gear blanks / non-cylinders) is
+/// untouched. Concretely, no PRE-EXISTING example regresses to an E0500.
+#[test]
+fn no_existing_example_regresses_to_a_min_wall_violation() {
+    // Every shipped single-file example EXCEPT the intentionally-bad new one.
+    let names = [
+        "ball_bearing.datum",
+        "blocked_screw.datum",
+        "bolt_circle.datum",
+        "bolted_plate.datum",
+        "box_plate.datum",
+        "bushing.datum",
+        "cap_screw.datum",
+        "chamfer_box.datum",
+        "circular_pattern.datum",
+        "colliding_gears.datum",
+        "dfm_min_wall_ok.datum",
+        "fillet_box.datum",
+        "gear_chain.datum",
+        "gear_train.datum",
+        "helical_gear.datum",
+        "indeterminate_obligation.datum",
+        "interference_demo.datum",
+        "linear_pattern.datum",
+        "loose_bracket.datum",
+        "optimize_clearance.datum",
+        "optimize_material.datum",
+        "per_part_process.datum",
+        "revolve_disc.datum",
+        "spaced_gears.datum",
+        "sub_assembly.datum",
+    ];
+    for name in names {
+        let r = compile(&example(name));
+        assert!(
+            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0500")),
+            "{name} must not raise a min-wall (E0500) violation — DFM regressed it"
+        );
+    }
+    // Module-directory examples too (compiled through the module-aware path).
+    for dir in ["gear_pair", "drivetrain", "gearbox", "bolted_assembly"] {
+        let r = compile_example(dir);
+        assert!(
+            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0500")),
+            "module example {dir} must not raise a min-wall (E0500) violation"
+        );
+    }
+}

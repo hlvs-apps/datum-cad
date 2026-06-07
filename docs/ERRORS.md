@@ -671,6 +671,32 @@ disambiguation.
 
 ---
 
+## 6b. Phase: check / DFM — the buildability `E05xx` band
+
+Design-for-manufacture (DFM) checks are the buildability pillar (VISION.md Pillar 6): the compiler
+MEASURES a manufacturability obligation directly off the symbolic IR and **REJECTS** a part its
+**declared** fabrication process cannot make. They run in the `check` phase (so `datum check` and
+`datum build` both honor them) and produce localized `E05xx` codes. Unlike the obligation engine, a
+DFM violation is a **hard compile error** — an unmanufacturable part is not shipped.
+
+A DFM rule fires **only** when the emitted deliverable names a known built-in process that declares
+the relevant threshold, and only on the robust symbolic pattern it measures — so a process-less
+program (or a shape the rule cannot unambiguously measure) is never falsely rejected.
+
+| code | meaning in **check** (DFM) |
+|---|---|
+| E0500 | `minimum wall …mm is below <process> min_wall …mm` (a bored cylinder's wall is too thin for its process) |
+
+- **`E0500` (check, DFM): minimum wall too thin.** A `bore_hole(cylinder(outer_d, …), bore_d, …)`
+  whose remaining wall `(outer_d − bore_d) / 2` is below the declared process's `min_wall`
+  (`fdm` 1.2mm, `sla` 0.6mm, `cnc_mill`/`turning` 0.8mm, `casting` 3.0mm). The part cannot be made on
+  that process. **Fix:** widen the outer diameter, shrink the bore, or choose a finer process (e.g.
+  `sla`). The error localizes to the `bore_hole(...)` call. A wall exactly at the threshold passes
+  (`>=` semantics). Only a bore drilled into a **plain cylinder** is measured — a gear-blank bore or a
+  compound has no single wall and is conservatively skipped.
+
+---
+
 ## 7. Notes, warnings, and discharge results
 
 ### N0001 — obligations deferred (informational, NOT an error)

@@ -206,6 +206,65 @@ fn run(args: &[&str]) -> (bool, String) {
     (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Run `datum <args...>` and return (exit code, stdout, stderr).
+fn run_full(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(args)
+        .output()
+        .expect("run datum");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+// ---- DFM (buildability): process-aware min-wall checks through the CLI -----
+
+#[test]
+fn check_dfm_ok_example_exits_zero_and_reports_passed() {
+    // A 3mm wall on fdm (1.2mm) is manufacturable: exit 0, and the headline
+    // reports the DFM checks passed for the deliverable.
+    let (code, stdout, _stderr) = run_full(&["check", &example("dfm_min_wall_ok.datum")]);
+    assert_eq!(code, Some(0), "the ok DFM example must exit 0");
+    assert!(
+        stdout.contains("DFM: manufacturability checks passed"),
+        "the ok example should report a passing DFM line, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn check_bad_dfm_min_wall_exits_one_and_prints_e0500() {
+    // A 1mm wall on fdm (1.2mm) is UNMANUFACTURABLE: exit 1, with the E0500
+    // min-wall diagnostic on stderr naming the wall, process, and threshold.
+    let (code, _stdout, stderr) = run_full(&["check", &example("bad_dfm_min_wall.datum")]);
+    assert_eq!(code, Some(1), "the bad DFM example must exit 1");
+    assert!(stderr.contains("E0500"), "stderr must carry the E0500 code:\n{stderr}");
+    assert!(
+        stderr.contains("minimum wall") && stderr.contains("fdm") && stderr.contains("1.2mm"),
+        "stderr must explain the min-wall violation:\n{stderr}"
+    );
+}
+
+#[test]
+fn build_bad_dfm_min_wall_exits_one_and_writes_nothing() {
+    // `datum build` honors the DFM rejection too: a min-wall-violating part is
+    // never exported (exit 1, no geometry file written).
+    let out = std::env::temp_dir().join("datum_cli_bad_dfm_should_not_exist.stl");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("bad_dfm_min_wall.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(!status.success(), "a DFM-rejected program must not exit 0");
+    assert!(!out.exists(), "no geometry file should be written on a DFM rejection");
+}
+
 #[test]
 fn verify_passing_clearance_exits_zero_and_reports_pass() {
     // spaced_gears: ~6mm clearance satisfies >= 0.2mm => PASS, exit 0.

@@ -79,6 +79,12 @@ pub mod standard;
 pub mod check;
 pub mod eval;
 pub mod fit;
+
+// Buildability pillar (VISION.md Pillar 6): design-for-manufacture (DFM) checks.
+// Kernel-agnostic — measures a manufacturability obligation (v1: minimum wall of a
+// bored cylinder) directly off the evaluated symbolic IR and REJECTS a part its
+// declared process cannot make, with a localized E-code. Runs in the `check` phase.
+pub mod dfm;
 pub mod geom;
 pub mod geom_stub;
 pub mod typeck;

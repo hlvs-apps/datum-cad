@@ -102,10 +102,13 @@ fn an_impossible_clearance_range_reports_no_feasible_value() {
 #[test]
 fn mass_objective_minimizes_real_measured_material() {
     // Vary `outer_d` on the bushing and MINIMIZE PLA mass (volume * density). The
-    // bushing has no obligation, so every value where `bore_d < outer_d` is
-    // feasible; the least material is the smallest outer_d (the thinnest wall over
-    // the 12mm bore). The optimizer returns the lower bound with a real measured
-    // mass (a tolerance band, never bit-exact).
+    // bushing has no OBLIGATION, but it IS a bored cylinder (12mm bore) printed on
+    // `fdm`, so the design-for-manufacture min-wall rule applies: the wall
+    // (outer_d - 12)/2 must be >= fdm's 1.2mm, i.e. outer_d >= 14.4mm — anything
+    // thinner is rejected at COMPILE time as unmanufacturable. The least material is
+    // therefore the thinnest MANUFACTURABLE wall, outer_d = 14.4mm. The optimizer
+    // returns that buildability boundary with a real measured mass (a tolerance
+    // band, never bit-exact).
     let pla = *material_by_name("PLA").expect("PLA is tabulated");
     let config = OptimizeConfig {
         input: CompileInput::Source(OPTIMIZE_MATERIAL),
@@ -121,8 +124,9 @@ fn mass_objective_minimizes_real_measured_material() {
     let outcome = optimize(&config, &mut OcctBackend::new);
     let p = outcome.point().expect("a feasible mass optimum");
     assert!(
-        (p.value - 13.0).abs() < 0.01,
-        "min PLA mass should pick the smallest outer_d (13mm), got {}",
+        (p.value - 14.4).abs() < 0.05,
+        "min PLA mass should pick the thinnest MANUFACTURABLE outer_d (14.4mm, an \
+         fdm-min 1.2mm wall over the 12mm bore), got {}",
         p.value
     );
     // The reported objective is a real, positive measured mass.
