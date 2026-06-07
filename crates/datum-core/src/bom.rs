@@ -270,7 +270,9 @@ mod tests {
 
     #[test]
     fn render_is_byte_identical_across_runs() {
-        // Determinism: the SAME design renders byte-for-byte the same BOM, twice.
+        // Determinism: the SAME parts render byte-for-byte the same BOM regardless of
+        // INSERTION ORDER. The second run reverses the input vec, so a byte-identical
+        // result proves the BTreeMap sort — not insertion order — fixes the output.
         let parts = || {
             vec![
                 cap_screw("M8x20"),
@@ -280,8 +282,15 @@ mod tests {
             ]
         };
         let a = Bom::of(&design_with(parts())).render();
-        let b = Bom::of(&design_with(parts())).render();
-        assert_eq!(a, b, "the BOM render must be byte-identical across runs");
+        // Feed the second run the SAME parts in REVERSED order: if the table were
+        // insertion-order dependent this would diverge; the BTreeMap makes it identical.
+        let mut reversed = parts();
+        reversed.reverse();
+        let b = Bom::of(&design_with(reversed)).render();
+        assert_eq!(
+            a, b,
+            "the BOM render must be byte-identical across runs regardless of input order"
+        );
 
         // And it actually contains the expected, aligned content + totals.
         assert!(a.contains("Qty"));

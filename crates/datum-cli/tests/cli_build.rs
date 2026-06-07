@@ -1097,3 +1097,31 @@ fn bom_missing_file_exits_two() {
     assert_eq!(code, Some(2), "a missing file must exit 2");
     assert!(stderr.contains("cannot read"), "stderr must report the read failure:\n{stderr}");
 }
+
+#[test]
+fn every_file_subcommand_maps_a_missing_file_to_exit_two() {
+    // The "missing file = exit 2" convention is UNIFORM across the file-consuming
+    // subcommands — not just `bom`. Without the shared guard, a missing entry path
+    // reaches `module::load` and surfaces as the E0380 *rejection* (exit 1),
+    // conflating "bad path" (usage / I/O, exit 2) with "broken design" (exit 1).
+    let missing = example("no_such_file_at_all_67890.datum");
+    for cmd in [
+        vec!["check", missing.as_str()],
+        vec!["verify", missing.as_str()],
+        vec!["assembly", missing.as_str()],
+        // `build` WITH an output path takes the export branch.
+        vec!["build", missing.as_str(), "-o", "/tmp/datum_missing_out.stl"],
+    ] {
+        let label = cmd[0];
+        let (code, _stdout, stderr) = run_full(&cmd);
+        assert_eq!(
+            code,
+            Some(2),
+            "`datum {label} <missing>` must exit 2 (usage/IO), not 1 (rejection); stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("cannot read"),
+            "`datum {label} <missing>` must report the read failure:\n{stderr}"
+        );
+    }
+}

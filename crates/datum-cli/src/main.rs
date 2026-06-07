@@ -263,6 +263,24 @@ fn compile_input(file: &Path) -> CompileResult {
     compile_path(file)
 }
 
+/// Guard the documented "missing file = exit 2" convention BEFORE compiling.
+///
+/// Without this, a missing entry path reaches `module::load`, which reports it as the
+/// diagnostic `E0380` — a *rejection* (exit 1), conflating "you typed a bad path" (a
+/// usage / I/O error, exit 2) with "your design is broken" (exit 1). Every
+/// file-consuming subcommand calls this first so the two are never confused.
+/// Returns `Some(exit 2)` when the path does not exist, else `None` (proceed).
+fn missing_file_guard(file: &Path) -> Option<ExitCode> {
+    if file.exists() {
+        return None;
+    }
+    eprintln!(
+        "error: cannot read `{}`: no such file or directory",
+        file.display()
+    );
+    Some(ExitCode::from(2))
+}
+
 /// Render the success headline listing EVERY emitted deliverable with its name and
 /// EFFECTIVE fabrication process (the part's `process` if set, else `main`'s default
 /// — exactly what [`datum_core::eval::EmittedDeliverable::process`] resolves to).
@@ -330,6 +348,10 @@ fn describe_default_process(result: &CompileResult) -> String {
 /// post-build` to stdout and exit `0`. On failure: render every diagnostic with
 /// ariadne (carets) to stderr and exit `1`.
 fn run_compile(file: &Path) -> ExitCode {
+    // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
     let filename = file.display().to_string();
     let result = compile_input(file);
     let source = result.source.clone();
@@ -400,6 +422,10 @@ fn run_build(
         return run_compile(file);
     };
 
+    // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
     let filename = file.display().to_string();
     let result = compile_input(file);
     let source = result.source.clone();
@@ -525,6 +551,10 @@ fn select_export_target(
 /// Compile, build geometry, and discharge obligations only (no export). Exits
 /// nonzero on a rejected program or a hard-FAILing obligation.
 fn run_verify(file: &Path) -> ExitCode {
+    // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
     let filename = file.display().to_string();
     let result = compile_input(file);
     let source = result.source.clone();
@@ -577,6 +607,10 @@ fn run_verify(file: &Path) -> ExitCode {
 fn run_assembly(file: &Path) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
 
+    // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
     let filename = file.display().to_string();
     let result = compile_input(file);
     let source = result.source.clone();
@@ -798,15 +832,13 @@ fn run_assembly(file: &Path) -> ExitCode {
 fn run_bom(file: &Path) -> ExitCode {
     use datum_core::bom::Bom;
 
-    let filename = file.display().to_string();
-
     // A usage / I/O error (a missing path) is exit 2, distinct from a compile
     // rejection (exit 1): the design was never even read, so it was not "rejected".
-    if !file.exists() {
-        eprintln!("error: cannot read `{filename}`: no such file or directory");
-        return ExitCode::from(2);
+    if let Some(code) = missing_file_guard(file) {
+        return code;
     }
 
+    let filename = file.display().to_string();
     let result = compile_input(file);
     let source = result.source.clone();
 
