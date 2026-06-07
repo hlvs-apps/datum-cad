@@ -1121,12 +1121,22 @@ struct MateCandidate {
   double cx, cy, cz; // centroid, the canonical tie-break key
 };
 
-// A strict canonical ordering of two same-area candidates by centroid (z, then y, then x),
-// mirroring datum-core's §3 face tie-break. Returns true if `a` sorts BEFORE `b`.
+// A strict canonical ordering of two within-ε-area candidates by centroid (z, then y,
+// then x), mirroring datum-core's §3 face tie-break. Returns true if `a` sorts BEFORE
+// `b`. Two candidates whose centroids agree on all three axes are canonically EQUAL
+// (an unbreakable tie — the E0451 ambiguity case).
 static bool canonical_before(const MateCandidate& a, const MateCandidate& b) {
   if (a.cz != b.cz) return a.cz < b.cz;
   if (a.cy != b.cy) return a.cy < b.cy;
   return a.cx < b.cx;
+}
+
+// Whether two candidates are canonically INDISTINGUISHABLE: same centroid on all three
+// axes (so neither `canonical_before(a,b)` nor `canonical_before(b,a)` holds). A pair
+// that is within the area ε-band AND canonically equal is a genuine, unbreakable
+// ambiguity (E0451) — including two identical-diameter twins at the SAME location.
+static bool canonical_equal(const MateCandidate& a, const MateCandidate& b) {
+  return a.cz == b.cz && a.cy == b.cy && a.cx == b.cx;
 }
 
 MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
@@ -1195,30 +1205,41 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
       throw std::runtime_error(
           "E0450: no mate feature of the requested kind on the imported solid");
     }
-    // Pick the dominant (max-area) candidate; the canonical centroid key breaks an exact
-    // tie deterministically. Then check AMBIGUITY: a SECOND candidate within ε of the max
-    // area (and not the same feature) is an E0451 — never a silent pick.
-    std::size_t best = 0;
+    // Pick the dominant feature. The §3 rule is area-dominance, but kernel area has
+    // JITTER across OCCT versions, so a pure max-area pick (or one that only tie-breaks
+    // on EXACT float-equal area) could let the larger-by-a-hair candidate win and flip
+    // across versions. Instead: find the max area, define an ε-band around it, and WITHIN
+    // that band ALWAYS apply the canonical centroid tie-break — so two candidates whose
+    // areas differ only by jitter are ordered by their stable centroids, not by the jitter.
+    // ε-band on area: a relative 0.1% tolerance, well above kernel jitter yet far below a
+    // meaningful feature difference.
+    double max_area = candidates[0].area;
     for (std::size_t i = 1; i < candidates.size(); ++i) {
-      const MateCandidate& a = candidates[i];
-      const MateCandidate& b = candidates[best];
-      if (a.area > b.area ||
-          (a.area == b.area && canonical_before(a, b))) {
+      if (candidates[i].area > max_area) max_area = candidates[i].area;
+    }
+    const double eps = max_area * 1e-3;
+    // The winner is the candidate within ε of the max area that sorts FIRST canonically.
+    std::size_t best = 0;
+    bool best_set = false;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+      if (std::fabs(candidates[i].area - max_area) > eps) continue; // outside the band
+      if (!best_set || canonical_before(candidates[i], candidates[best])) {
         best = i;
+        best_set = true;
       }
     }
-    const double best_area = candidates[best].area;
-    // ε-band on area: a relative 0.1% tolerance, well above kernel jitter yet far below a
-    // meaningful feature difference. A near-equal-area competitor with a DIFFERENT diameter
-    // is a genuine ambiguity (two equally-dominant mating envelopes).
-    const double eps = best_area * 1e-3;
+    // AMBIGUITY (E0451): another candidate is within ε of the max area AND canonically
+    // EQUAL to the winner (same centroid on all three axes) — an unbreakable tie, so we
+    // cannot deterministically name one over the other. This now also catches identical
+    // same-diameter twins that coincide; distinct competitors (different centroid) are
+    // resolved by the canonical tie-break above, never a silent jitter-dependent pick.
     for (std::size_t i = 0; i < candidates.size(); ++i) {
       if (i == best) continue;
-      if (std::fabs(candidates[i].area - best_area) <= eps &&
-          std::fabs(candidates[i].diameter - candidates[best].diameter) > 1e-6) {
+      if (std::fabs(candidates[i].area - max_area) <= eps &&
+          canonical_equal(candidates[i], candidates[best])) {
         throw std::runtime_error(
-            "E0451: the mate feature is ambiguous — two equally-dominant features of "
-            "different size (the part has no single dominant mating envelope)");
+            "E0451: the mate feature is ambiguous — two equally-dominant features at the "
+            "same location (the part has no single distinguishable mating envelope)");
       }
     }
     MateResult r;

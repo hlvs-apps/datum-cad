@@ -218,8 +218,12 @@ impl MateKind {
 ///
 /// The evaluator records the (sandbox-validated) `path` and stops — it does NO I/O
 /// (the no-I/O-in-eval rule). The file is read only at LOWER time, where the backend
-/// computes the [`ImportedAsset::content_hash`] of the file bytes so the same bytes
-/// always yield the same geometry (the determinism / content-addressing rule §4.2).
+/// computes a content hash of the file bytes as a per-build DETERMINISM GUARD: a hash
+/// that cannot be taken is the hard error `E0457`, so a build never silently proceeds
+/// on un-pinned bytes (the determinism / content-addressing rule §4.2). A persisted
+/// cross-run build-fingerprint that records the hash to reject a stale build is future
+/// work (the Approach-C manifest, §6 Phase 4); today the bytes are re-read and
+/// re-hashed every build, so `content_hash` on this descriptor stays `None`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportedAsset {
     /// The asset path. After module loading this is the sandbox-validated canonical
@@ -229,9 +233,12 @@ pub struct ImportedAsset {
     /// The asset format, from the file extension (validated at lower time; an
     /// unsupported extension is E0447).
     pub format: AssetFormat,
-    /// A deterministic content hash (FNV-1a over the file bytes) recorded at lower
-    /// time, so a changed asset is a changed build. `None` pre-build (the evaluator
-    /// never reads the file); E0457 if it cannot be computed at lower time.
+    /// A deterministic content hash (FNV-1a over the file bytes) of the asset. The
+    /// evaluator never reads the file, so this is always `None` on the descriptor; the
+    /// hash is (re)computed at LOWER time as a per-build determinism guard (E0457 if it
+    /// cannot be taken) and consumed there, not stored back. A persisted build-
+    /// fingerprint that records it across runs is future work (§6 Phase 4). The field
+    /// is retained as the descriptor slot that future layer will populate.
     pub content_hash: Option<String>,
     /// The `import_geometry` item's span, for localized build-time E-codes
     /// (E0445/E0446/E0447/E0457).

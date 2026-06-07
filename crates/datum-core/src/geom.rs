@@ -62,12 +62,19 @@ use crate::span::Span;
 pub struct Handle(pub usize);
 
 /// A DETERMINISTIC, dependency-free content hash (FNV-1a, 64-bit) of `bytes`,
-/// rendered as a fixed 16-char lowercase-hex string (Pillar 5 §4.2). Used to pin an
-/// imported asset's BYTES into the build fingerprint so the same bytes always yield
-/// the same geometry — and NEVER a randomly-seeded / SipHash-default hasher (which
-/// would break determinism). The OCCT backend hashes the asset's file bytes with
-/// this; the dependency-free [`StubBackend`] hashes the asset PATH with it (it does
-/// no file I/O), so both record a stable, reproducible hash.
+/// rendered as a fixed 16-char lowercase-hex string (Pillar 5 §4.2). It is a
+/// per-build DETERMINISM GUARD: every build re-reads the asset bytes and recomputes
+/// this hash, and a hash that cannot be taken is the hard error `E0457` — so a build
+/// never silently proceeds on bytes it could not pin. It is a stable, reproducible
+/// hash (NEVER a randomly-seeded / SipHash-default hasher, which would break
+/// determinism). The OCCT backend hashes the asset's file bytes with this; the
+/// dependency-free [`StubBackend`] hashes the asset PATH with it (it does no file
+/// I/O), so both record a stable, reproducible hash.
+///
+/// (A persisted build-fingerprint *layer* that records this hash across runs to
+/// reject a stale build is future work — the Approach-C asset manifest, §4.2/§6
+/// Phase 4. Today the guard is per-build: the bytes are re-read and re-hashed every
+/// build, so practical determinism — same bytes ⇒ same geometry — already holds.)
 pub fn fnv1a_hex(bytes: &[u8]) -> String {
     // FNV-1a 64-bit: offset basis 0xcbf29ce484222325, prime 0x100000001b3.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -2446,9 +2453,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0446")
         })?;
-        // The content hash pins the asset BYTES into the build (the determinism /
-        // content-addressing rule §4.2). An empty hash means it could not be computed
-        // — a determinism guard, never a silent skip.
+        // The content hash is the per-build DETERMINISM GUARD (§4.2): the bytes are
+        // re-read and re-hashed every build, and a hash that cannot be taken is a hard
+        // E0457 (below), never a silent skip. The hash itself is otherwise advisory at
+        // this slice — a persisted cross-run build-fingerprint that records it to reject
+        // a stale build is future work (the Approach-C manifest, §6 Phase 4), so the
+        // value is consumed for the E0457 check, not stored back on the IR node.
         if hash.is_empty() {
             return Err(Diagnostic::error(
                 format!(

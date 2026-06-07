@@ -2445,6 +2445,15 @@ impl<'a> Evaluator<'a> {
     /// hope — measured against the real imported B-rep at `verify`/`build`. The target is
     /// the design's default process (the one `main` sets); with none, the obligation is
     /// still recorded (it discharges against the geometry regardless of the process tag).
+    // Auto-emit the fit-verification obligation pair (§3.4). These are the SAFETY NET,
+    // not the headline gate: both ride the `discharge.rs` near-boundary ε band, so a
+    // sub-ε positive common-volume / a near-tangent gap is reported INDETERMINATE
+    // (exit 3), not a hard Fail (the design §3.4 "hard-fail" applies OUTSIDE that band).
+    // The actual compiler GATE for a too-tight fit is the author's EXPLICIT, tighter
+    // obligation (e.g. `clearance(...) >= 0.10mm`), which clears the ε band and so
+    // hard-fails (exit 1) with a measured value. The packaging test encodes exactly
+    // this split: the explicit `>= 0.50mm` obligation is what hard-fails, this pair is
+    // the always-on backstop against gross interpenetration.
     fn emit_fit_obligations(&mut self, pocket: ShapeId, imported: ShapeId, span: Span) {
         let target = self.default_process.clone().unwrap_or_default();
         // interference(pocket, imported) <= 0.0 — the hard fit gate.

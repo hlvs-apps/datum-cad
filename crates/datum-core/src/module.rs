@@ -841,6 +841,49 @@ fn canonicalize(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| lexical_clean(p))
 }
 
+/// Canonicalize the DEEPEST EXISTING ANCESTOR of `p` (resolving every symlink in the
+/// components that are on disk) and lexically append the still-missing tail. Used by
+/// the import-geometry sandbox when the asset file itself does not yet exist (the
+/// no-I/O-in-eval rule means `check` does not require it): a plain `lexical_clean`
+/// would leave a SYMLINKED INTERMEDIATE DIRECTORY in the path unresolved, so an
+/// out-of-tree symlink could masquerade as in-tree. By truly canonicalizing as far
+/// down as the filesystem allows, a symlinked existing component is resolved to its
+/// real target before the `is_within` boundary check, so a symlink escape is caught
+/// even when the leaf asset is absent. The remaining (non-existent) tail is cleaned
+/// lexically, so `..`/`.` in it are still resolved textually. Never panics: a path
+/// with no existing ancestor falls back to a fully-lexical clean.
+fn canonicalize_existing_prefix(p: &Path) -> PathBuf {
+    // Walk up to the deepest ancestor that exists on disk; canonicalize THAT (resolving
+    // its symlinks), then re-attach the components below it lexically.
+    let mut existing = p;
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if existing.exists() {
+            break;
+        }
+        match (existing.file_name(), existing.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name.to_os_string());
+                existing = parent;
+            }
+            // No existing ancestor at all (e.g. a bare relative tail): fully lexical.
+            _ => return lexical_clean(p),
+        }
+    }
+    let mut out = canonicalize(existing);
+    // `tail` was pushed leaf-first; re-attach root-first, cleaning `.`/`..` lexically.
+    for name in tail.iter().rev() {
+        match name.to_str() {
+            Some(".") => {}
+            Some("..") => {
+                out.pop();
+            }
+            _ => out.push(name),
+        }
+    }
+    out
+}
+
 /// A dependency-free lexical path cleanup (resolve `.` / `..` textually) for the
 /// fallback when `canonicalize` cannot stat the path.
 fn lexical_clean(p: &Path) -> PathBuf {
@@ -885,7 +928,13 @@ fn project_root_of(entry_key: &Path) -> PathBuf {
 /// CANONICAL (absolute) path string on success, or `Err(())` if the path escapes the
 /// project tree — an absolute path, a `../..` climb, or a symlink whose real target
 /// is outside the root (`canonicalize` resolves symlinks, so the real target is what
-/// is bounded). The returned string is what the lowerer reads at build time.
+/// is bounded). The symlink guard holds even when the asset FILE is missing at
+/// load/check time (the common case, since `check` does no I/O): a symlinked
+/// intermediate directory is resolved to its real target via the deepest-existing-
+/// ancestor canonicalization (see [`canonicalize_existing_prefix`]) before the
+/// boundary check, so a symlinked subdir pointing out of the tree is rejected here
+/// rather than slipping through to a build-time read. The returned string is what the
+/// lowerer reads at build time.
 ///
 /// `dir` is the importing module's directory (the asset path resolves against it,
 /// exactly as a module `import` path does); `root` is the project root (`None` only
@@ -900,15 +949,21 @@ fn resolve_asset_within_root(dir: &Path, root: Option<&Path>, asset_path: &str) 
     let resolved = dir.join(asset_path);
     // Prefer a TRUE canonicalization (resolves symlinks) when the asset FILE exists
     // — the strongest sandbox check, identical to `import`'s. When it does NOT exist,
-    // fall back to a lexical resolution against the canonical (symlink-resolved)
-    // module directory: we do NOT require the asset to exist at load time, so a
-    // missing-but-in-tree asset passes the sandbox and surfaces its absence as E0445
-    // at BUILD time (the no-I/O-in-eval rule — `check` reads nothing). `lexical_clean`
-    // resolves `..`/`.` textually, so a `../..` climb still escapes and is rejected.
+    // fall back to canonicalizing the DEEPEST EXISTING ANCESTOR (which resolves every
+    // symlink up to and including the last component that is on disk) and lexically
+    // appending only the still-missing tail. We do NOT require the asset to exist at
+    // load time, so a missing-but-in-tree asset passes the sandbox and surfaces its
+    // absence as E0445 at BUILD time (the no-I/O-in-eval rule — `check` reads nothing).
+    // Critically, this resolves a SYMLINKED INTERMEDIATE DIRECTORY in `asset_path`
+    // (e.g. `subdir/missing.step` where `subdir` is a symlink out of the root) to its
+    // REAL target before `is_within`, closing the gap where a plain `lexical_clean`
+    // would leave such a symlink unresolved and accept an out-of-tree path. `..`/`.`
+    // climbs are still resolved textually in the missing tail, so a `../..` escape is
+    // rejected too.
     let canonical = if resolved.exists() {
         canonicalize(&resolved)
     } else {
-        lexical_clean(&canonicalize(dir).join(asset_path))
+        canonicalize_existing_prefix(&resolved)
     };
     match root {
         Some(root) if !is_within(root, &canonical) => Err(()),
@@ -1718,6 +1773,70 @@ mod tests {
             !loaded.has_errors(),
             "distinct aliases must load cleanly, got: {:?}",
             error_messages(&loaded)
+        );
+    }
+
+    // Pillar-5 review fix (c): the import-geometry sandbox must reject a symlinked
+    // INTERMEDIATE DIRECTORY that escapes the root EVEN WHEN THE LEAF ASSET IS MISSING
+    // (the common path, since `check` does no I/O). Before the fix, the missing-file
+    // fallback only `lexical_clean`ed the path, leaving an intermediate symlink
+    // unresolved so an out-of-tree target masqueraded as in-tree. `canonicalize_-
+    // existing_prefix` now resolves the symlinked existing component to its real
+    // target before `is_within`, so the escape is caught.
+    #[cfg(unix)]
+    #[test]
+    fn asset_path_through_a_symlinked_subdir_escaping_the_root_is_rejected() {
+        let t = TempTree::new();
+        // The project root the asset must stay inside. Create it FIRST, then
+        // canonicalize (so the root is symlink-resolved, exactly as the real loader's
+        // canonical entry key is — a temp dir may live under a symlinked `/tmp`).
+        std::fs::create_dir_all(t.path("project")).expect("create project root");
+        let root = canonicalize(&t.path("project"));
+        let module_dir = root.join("main");
+        std::fs::create_dir_all(&module_dir).expect("create module dir");
+        // A real directory OUTSIDE the root that holds secrets.
+        std::fs::create_dir_all(t.path("outside_secret")).expect("create outside dir");
+        let outside = canonicalize(&t.path("outside_secret"));
+        // A symlink INSIDE the module dir whose target is the out-of-tree directory.
+        let link = module_dir.join("vendor");
+        std::os::unix::fs::symlink(&outside, &link).expect("create symlink");
+
+        // The leaf asset DOES NOT EXIST (the missing-file fallback path). Resolving
+        // `vendor/secret.step` must be REJECTED: `vendor` resolves to the out-of-tree
+        // directory, so the path escapes the root.
+        let escaped = resolve_asset_within_root(&module_dir, Some(&root), "vendor/secret.step");
+        assert!(
+            escaped.is_err(),
+            "a missing asset reached through a symlinked subdir that escapes the root must be \
+             rejected, got: {escaped:?}"
+        );
+
+        // Positive control: a missing asset in a PLAIN (non-symlinked) in-tree subdir
+        // is ACCEPTED (its absence surfaces as E0445 at build time, not a sandbox
+        // rejection), so the fix does not over-reject the normal case.
+        let in_tree =
+            resolve_asset_within_root(&module_dir, Some(&root), "assets/part.step");
+        assert!(
+            in_tree.is_ok(),
+            "a missing but in-tree asset must pass the sandbox (E0445 fires at build), got: {in_tree:?}"
+        );
+    }
+
+    // The deepest-existing-ancestor canonicalization must also still reject a textual
+    // `../..` climb in the missing tail (no symlink involved) — the lexical guard is
+    // preserved end-to-end.
+    #[test]
+    fn asset_path_climbing_out_with_dotdot_is_rejected_even_when_missing() {
+        let t = TempTree::new();
+        std::fs::create_dir_all(t.path("project")).expect("create project root");
+        let root = canonicalize(&t.path("project"));
+        let module_dir = root.join("main");
+        std::fs::create_dir_all(&module_dir).expect("create module dir");
+        let escaped =
+            resolve_asset_within_root(&module_dir, Some(&root), "../../escape/part.step");
+        assert!(
+            escaped.is_err(),
+            "a `../..` climb out of the root must be rejected even for a missing asset, got: {escaped:?}"
         );
     }
 }
