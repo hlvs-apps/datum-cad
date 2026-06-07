@@ -617,6 +617,7 @@ All take **positional arguments only**.
 | `revolve(width, height, angle, axis)` | `(Length, Length, Angle, Axis)` | `Solid` |
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
 | `fillet(solid, radius)` | `(Solid, Length)` | `Solid` |
+| `chamfer(solid, distance)` | `(Solid, Length)` | `Solid` |
 | `linear_pattern(solid, count, spacing, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
 | `circular_pattern(solid, count, radius, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
@@ -636,6 +637,11 @@ All take **positional arguments only**.
   has strictly **less** volume (material removed). radius must be **positive** (`E0429`); a radius
   too large for the smallest edge fails the kernel fillet and is reported as `E0430`. Example:
   `fillet(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)`.
+- `chamfer(solid, distance)` bevels **every** edge of `solid` with one uniform setback `distance`
+  (the angled counterpart of `fillet`'s round); the result has strictly **less** volume (material
+  removed). distance must be **positive** (`E0432`); a distance too large for the smallest edge fails
+  the kernel chamfer and is reported as `E0433`. Example:
+  `chamfer(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)`.
 - `linear_pattern(solid, count, spacing, axis)` makes a **compound** of `count` copies of `solid`,
   copy `k` translated `k·spacing` along `axis` (`+Z`) — a row. It is a compound (never a boolean
   fuse), robust even when copies touch; `count == 1` is just the base. `count >= 1` (`E0423`),
@@ -779,6 +785,23 @@ parameters (mm / radians):
 Any other ident in a `process` statement is rejected ("expected one of fdm, sla, cnc_mill,
 turning, casting").
 
+### 11.1 Design-for-manufacture (DFM) checks
+
+A part's declared process is not only metadata — the compiler **measures manufacturability
+obligations off the IR and rejects a part its process cannot make**, the same way it rejects a
+malformed one. DFM checks run in the `check` phase (so `datum check` and `datum build` both honor
+them); unlike an `obligation(...)` (which is *deferred* and measured against built geometry), a DFM
+violation is a **hard compile error** (exit `1`).
+
+A DFM rule fires **only** when the emitted deliverable names a built-in process that declares the
+relevant threshold, and only on the robust symbolic pattern it can measure unambiguously — so a
+process-less program (or a shape the rule cannot measure) is never falsely rejected. On success the
+CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` coverage line.
+
+| code | rule (v1) |
+|---|---|
+| `E0500` | **minimum wall.** A `bore_hole(cylinder(outer_d, …), bore_d, …)` whose remaining wall `(outer_d − bore_d)/2` is below the process `min_wall` (see the table above). A wall exactly at the threshold passes (`>=`). Only a bore drilled into a **plain cylinder** is measured — a gear-blank bore or a compound is conservatively skipped. **Fix:** widen the outer diameter, shrink the bore, or pick a finer process (e.g. `sla`). Localizes to the `bore_hole(...)` call. |
+
 ---
 
 ## 12. ISO fit classes
@@ -836,6 +859,17 @@ unknown size/designation), `E0350`/`E0351` `bolt`, `E0372`–`E0378` assignment 
 `E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0390` no
 `fn main`, `E0391` `main` emits nothing, `E0392`/`E0393`/`E0394` `if`/`for` eval,
 `E0395` bad spread, `E0396`–`E0398` index/list eval, `E0399` empty tuple.
+
+**Geometry-builder guards (`E04xx`)** — every degenerate input to a deep-modeling builder gets a
+localized code at the kernel boundary (each is also documented inline at its builder in §8.1):
+`E0422` non-positive `box` extent, `E0423`/`E0424` empty `linear_pattern` count / non-positive
+spacing, `E0425`/`E0426` empty `circular_pattern` count / non-positive radius, `E0427`/`E0428`
+degenerate `revolve` width-or-height / angle outside `(0, 2π]`, `E0429`/`E0430` non-positive
+`fillet` radius / radius too large for the smallest edge, `E0432`/`E0433` non-positive `chamfer`
+distance / distance too large for the smallest edge, `E0431` pattern count over the 10000-copy cap.
+
+**Buildability / DFM (`E05xx`)** — a hard manufacturability rejection in the `check` phase (see
+§11.1): `E0500` minimum wall below the declared process `min_wall`.
 
 ---
 

@@ -222,6 +222,15 @@ Notes:
 - **Processes** (bare idents): `fdm`, `sla`, `cnc_mill`, `turning`, `casting`. Use in
   `process fdm;`, `part.process = cnc_mill;`, and as the 2nd arg of `obligation`. Any
   other ident is `E0100` ("expected one of fdm, sla, cnc_mill, turning, casting").
+  Declaring a process also enables **DFM (buildability) checks** — the compiler measures
+  manufacturability off the IR and *rejects* a part its process cannot make (a hard
+  `check`-phase error, not a deferred obligation). v1: the **minimum wall** of a bored
+  cylinder, `(outer_d − bore_d)/2`, must be `>=` the process `min_wall` (`fdm` 1.2,
+  `sla` 0.6, `cnc_mill`/`turning` 0.8, `casting` 3.0mm) or it is `E0500` at the
+  `bore_hole(...)`. Example: `bore_hole(cylinder(10.0mm, 20.0mm, axis), 9.0mm, axis)`
+  under `process fdm;` is rejected (0.5mm wall < 1.2mm) — widen the OD, shrink the bore,
+  or pick `sla`. Fires only for a known process on a bore-in-a-plain-cylinder; a
+  process-less program or a non-measurable shape is never falsely rejected.
 - **Fit classes** (idents matching 1–2 letters + 1–2 digits): hole = uppercase lead
   (`H7`, `H6`), shaft = lowercase lead (`g6`, `f7`, `h6`, `k6`, `p6`, `s6`). Used as
   the `fit: FitClass` field of an interface struct: `Bore { d: 8.0mm, fit: H7 }`. A

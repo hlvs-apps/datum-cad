@@ -6,7 +6,7 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M10 pipeline**:
+This repository contains the **complete M0→M10.5 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
@@ -23,6 +23,7 @@ This repository contains the **complete M0→M10 pipeline**:
 | **D** | **Hardening: no silent CI green-lights.** Exit code **`3`** for indeterminate (unmeasured) results; project-relative `import` **sandbox** (**`E0389`**, path traversal rejected); `emit` controls what `build -o` exports |
 | **M9** | **Language depth (front-end only, no IR change):** control flow (`if`/`else`, bounded `for` over a range or list), collections (`[T]` lists, literals, indexing, `len`, iteration), multi-value returns (`(T, U)` tuples, `let (a, b) = …` destructuring), and the `..` spread into variadic builtins — the std-lib (bolt circles, gear chains) is now writable in datum itself |
 | **M10** | **Deep-modeling primitives:** `box` (axis-aligned block), `revolve` (rectangular section → shaft/disc/cone, no sketch grammar), `fillet` (round all edges of a solid), `chamfer` (bevel all edges of a solid), and `linear_pattern` / `circular_pattern` (compound of spaced / bolt-circle copies) — each a single IR node lowering to the same `GeometryBackend`, with localized positivity guards (`E0422`–`E0433`) for every degenerate input |
+| **M10.5** | **Buildability (DFM) v1:** the compiler measures a manufacturability obligation off the IR and **rejects** a part its declared process cannot make — minimum-wall of a bored cylinder vs. the process `min_wall` (**`E0500`**), a hard `check`-phase error, false-positive-free by construction |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
@@ -182,14 +183,15 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     standard.rs norms.rs     ISO/DIN norm parts
     material.rs fit.rs       material library + fit-class arithmetic
     check.rs diag.rs         static checks + ariadne diagnostics
+    dfm.rs                   design-for-manufacture (buildability) checks
     pipeline.rs process.rs   end-to-end driver + process annotations
-  (src/ unit tests)          424 unit tests across the modules above
-  tests/integration.rs       28 end-to-end integration tests
+  (src/ unit tests)          479 unit tests across the modules above
+  tests/integration.rs       41 end-to-end integration tests
 crates/datum-cli/     binary `datum`: CLI driver
-  tests/cli_build.rs         40 CLI pipeline tests
+  tests/cli_build.rs         44 CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
-  tests/                     41 discharge, export, optimize, assembly tests
-examples/             29 example programs (25 single-file + 4 directory modules; 31 .datum files)
+  tests/                     44 discharge, export, optimize, assembly tests
+examples/             32 example programs (28 single-file + 4 directory modules; 34 .datum files)
 artifacts/            built STL + STEP outputs committed for reference
 ```
 
@@ -202,7 +204,7 @@ Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate).
 
 ```sh
 cargo build --workspace
-cargo test --workspace    # 528 tests
+cargo test --workspace    # 622 tests
 cargo clippy --all-targets -D warnings
 ```
 

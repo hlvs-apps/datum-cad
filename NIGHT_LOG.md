@@ -462,3 +462,101 @@ assembly 9 + discharge 5 + optimize 7 + CLI 40). **Both gates green: `cargo test
 --workspace` and `cargo clippy --all-targets -- -D warnings`; datum-core still builds with
 no OCCT.** Tests assert STRUCTURE / volume relationships, never byte-identity (the
 determinism invariant lives at the IR level).
+
+---
+
+## 2026-06-07 (cont.) — chamfer + DFM checks v1 + Pillar-2 vocabulary design ✅
+
+Same fourth run, continued straight off M10. The M10 section closed by *deferring* chamfer
+(needs no edge selection for "all edges", but was held back with shell as overnight-risky) and
+naming DFM checks as a recommended follow-on. Both shipped tonight, plus the design doc that
+unblocks the rest of Pillar 2. Three commits, each green-gated and committed locally (no push),
+on top of `next-steps-base` (`c843863`, the M10 docs commit).
+
+**What shipped:**
+- **`chamfer(solid, distance) -> Solid`** [`70399f0`] — bevels EVERY edge of a base solid at one
+  uniform setback `distance` (the angled counterpart of `fillet`'s round); the result has strictly
+  **less** volume (material removed at the bevelled edges — the defining property of a chamfer). It
+  is the EXACT `fillet` vertical slice swapping `BRepFilletAPI_MakeFillet` → `BRepFilletAPI_MakeChamfer`
+  (same `TKFillet` toolkit, already linked by the fillet commit — **no `build.rs` change**).
+  SAME-IR: a single `ShapeKind::Chamfer { distance }` over the single base shape (like `fillet`'s
+  base), built ONCE in `geom::lower_shape` via the new `GeometryBackend::chamfer` trait method
+  (mirrored in `StubBackend` + the OCCT backend), NOT an eval-time expansion. The shim `Add(distance,
+  edge)` over every `TopAbs_EDGE` and REQUIRES `IsDone()` before returning, under the standard
+  `Standard_Failure`/`std::exception`/catch-all guards — a too-large distance is a clean Err, never a
+  half-built shape or a crash. `pitch_diameter` follows `inputs[0]` (bevelling does not change the
+  diameter a shape presents), like `fillet`/`bore_hole`. Example `examples/chamfer_box.datum`
+  (a 50×30×20mm block, all edges bevelled 4mm).
+- **DFM (buildability) checks v1 — process-aware minimum wall** [`029e13a`] — the first step of
+  the buildability pillar (VISION Pillar 6): the compiler now MEASURES a design-for-manufacture
+  obligation directly off the symbolic IR and **REJECTS** an unmanufacturable part for its DECLARED
+  process, the same way it rejects a malformed one. v1 scope is the one robust, false-positive-free
+  rule: the minimum wall of a bored cylinder. A `bore_hole(cylinder(outer_d, …), bore_d, …)` whose
+  remaining wall `(outer_d − bore_d)/2` is below the emit process's `min_wall` is rejected with the
+  new `E0500` at the `bore_hole(...)` span. Wiring is SAME-IR, no parallel path: a new kernel-agnostic
+  `dfm` module reads the already-evaluated `Design` + per-emit effective process and traverses the
+  shapes reachable from each emit root deterministically (Vec inputs, BTreeSet visited, sorted by
+  ShapeId — never a HashMap; bounded by the shape count the fuel-limited evaluator already bounded,
+  so no new untrusted loop/cap). It runs in `pipeline::run_semantic_phases`' Check phase, so `datum
+  check` and `datum build` both honor it; `process.rs` gains a typed `BuiltinProcess::min_wall()`.
+  The CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` coverage line on
+  success (the buildability counterpart of "N obligations deferred").
+- **Pillar-2 modeling-vocabulary design doc** [`6826997`] — `docs/design/pillar2-modeling-vocabulary.md`
+  (581 lines, docs-only): a rigorous design for the language vocabulary that unblocks the rest of
+  Pillar 2 — selective fillet/chamfer, sweep, loft, shell. Recommendation: build edge/face references
+  by generalizing the construction-tag `FaceRef` into deterministic `EdgeSet`/`FaceSet` selectors
+  named by author-facing tags (`b.face_top`, edges named as the edge BETWEEN two tagged faces),
+  rejecting open geometric-predicate queries as a grammar + determinism-of-intent hazard;
+  determinism comes from a canonical eps-tie-broken geometric rule owned by `datum-core`, never
+  kernel iteration order. For sweep/loft, two opaque types (`Profile`, `Path`) produced ONLY by
+  dimensioned-scalar builtins — a vocabulary addition, not a grammar one, keeping the
+  absolute-coordinate ban intact. Everything lowers to the SAME backend/IR; a contiguous
+  `E0434`–`E0444` band is reserved. Phased smallest-first; boolean tag propagation deferred last.
+  Added a one-line **M10.5** pointer in VISION's roadmap.
+
+**False-positive-free by construction (the DFM gate):** fires ONLY when the deliverable names a
+KNOWN built-in process that declares a `min_wall` (a process-less program is never touched — no
+shipped example regresses, verified against the FULL suite + every example); measures ONLY the
+robust symbolic pattern *bore drilled into a plain cylinder* (a gear-blank bore or a compound has
+no single wall and is conservatively skipped); the conservative thresholds (`fdm` 1.2, `sla` 0.6,
+`cnc_mill`/`turning` 0.8, `casting` 3.0mm) pass every current example; a wall exactly at the
+threshold passes (`>=`).
+
+**New E-codes (3):** `E0432` non-positive (or non-finite) chamfer distance · `E0433` chamfer
+distance too large for the smallest edge (the kernel chamfer failure MAPPED to a fix-able
+diagnostic, never a raw kernel message) · `E0500` minimum wall below the declared process
+`min_wall` (the first `E05xx` buildability code; a hard `check`-phase rejection). All documented in
+`docs/ERRORS.md` (table + fix list, with a new "6b. check / DFM — buildability `E05xx` band"
+section).
+
+**Examples (+3):** `chamfer_box.datum`; `dfm_min_wall_ok.datum` (3mm wall, fdm — accepted, exit 0)
+and `bad_dfm_min_wall.datum` (1mm wall, fdm — REJECTED with `E0500`, exit 1). Example count now
+**32 programs** (28 single-file + 4 directory modules; 34 `.datum` files).
+
+**Two optimizer boundary tests legitimately tightened** [in `029e13a`]: minimizing a bored-cylinder
+wall now lands on the BUILDABILITY boundary (the `fdm`-min 1.2mm wall) instead of the looser
+clearance boundary, since a too-thin wall is now a hard compile rejection — updated
+`optimize::finds_the_thinnest_feasible_wall_at_the_boundary` (6.0 → 6.4mm) and datum-occt
+`mass_objective_minimizes_real_measured_material` (13 → 14.4mm) with the manufacturability
+rationale. (Not a regression — the optimizer correctly now respects the new hard constraint.)
+
+**Deferred / WHY (unchanged from M10's reasoning, now formalized in the design doc):** selective
+fillet/chamfer (needs the edge/face-selection grammar), sweep + loft (need the profile/path
+grammar), and shell — all blocked on vocabulary datum lacks, which the `pillar2-modeling-vocabulary`
+doc now specifies as the next layer (M10.5). Further DFM rules (overhang/draft/tool-radius) are the
+natural follow-ons now that the `dfm` engine + the `E05xx` band exist.
+
+**Tests: +30** (592 → **622**: datum-core unit 461→479, integration 36→41, CLI 40→44, datum-occt
+export 20→23). Chamfer added typeck signature/arity + Angle-distance rejection, eval dispatch,
+stub-lowering degenerate-guard (distance 0 → `E0432`), integration lowering-guard, OCCT
+volume-strictly-smaller + over-large-distance-is-Err-not-crash + valid STL/STEP export, and a CLI
+`ISO-10303-21`-header export test. DFM added datum-core unit tests for the wall math + deterministic
+traversal (through a union, per-process thresholds, threshold boundary, gear-blank skip,
+process-gating), integration tests that the ok example is accepted and the bad one rejected with
+`E0500` localized to the `bore_hole` plus an assertion that NO existing example regresses to an
+`E0500`, and CLI tests that the ok example exits 0 + prints the DFM line, the bad one exits 1 with
+`E0500` on stderr, and `build` writes nothing on a DFM rejection. **Both gates green: `cargo test
+--workspace` (622 pass) and `cargo clippy --all-targets -- -D warnings` (clean); datum-core still
+builds with no OCCT.** Tests assert STRUCTURE / volume relationships, never byte-identity.
+
+**Nothing reverted.** All three slices passed both gates on the first green and were committed.
