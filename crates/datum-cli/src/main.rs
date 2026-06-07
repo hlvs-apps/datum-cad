@@ -16,6 +16,9 @@
 //! - `datum verify <FILE>` — compile and discharge obligations only (no export):
 //!   build the geometry, MEASURE it, report per-obligation, exit nonzero on a hard
 //!   FAIL.
+//! - `datum bom <FILE>` — emit a deterministic BILL OF MATERIALS of the design's
+//!   purchasable standard parts (grouped, counted, sorted). Exit 0 on success (an
+//!   empty BOM is still success); 1 if rejected at compile time; 2 on a missing file.
 //! - `datum lex <FILE>` — print the token stream (front-end debugging).
 //!
 //! Exit codes:
@@ -185,6 +188,20 @@ enum Command {
         material: Option<f64>,
     },
 
+    /// Emit a deterministic BILL OF MATERIALS of the design's purchasable parts.
+    ///
+    /// Compiles the source (same checks as `check`), then walks the design's
+    /// standard parts, GROUPS identical parts into counted line items, sorts them
+    /// deterministically by designation, and prints a stable columnar table
+    /// (`Qty | Norm | Designation | Kind`) with a total line-item + total-quantity
+    /// count — the orderable parts, straight out of the compiler. A design with NO
+    /// standard parts prints an empty-BOM line and exits 0 (not an error). Exits 1
+    /// if the design is rejected at compile time; 2 on a usage / I/O error.
+    Bom {
+        /// The .datum source file (or module directory) to bill.
+        file: PathBuf,
+    },
+
     /// Print the token stream for a source file (front-end debugging).
     Lex {
         /// The .datum source file to tokenize.
@@ -222,6 +239,7 @@ fn main() -> ExitCode {
             &material_name,
             material,
         ),
+        Command::Bom { file } => run_bom(&file),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -766,6 +784,58 @@ fn run_assembly(file: &Path) -> ExitCode {
             ExitCode::SUCCESS
         }
     }
+}
+
+/// Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts.
+///
+/// Compiles the source through the same front end as `check` (rejecting a malformed
+/// design with localized diagnostics + exit 1), then groups the design's standard
+/// parts into counted, deterministically-sorted line items and prints the BOM table
+/// to stdout. A design with ZERO standard parts prints an empty-BOM line and exits 0
+/// (not an error). Exit codes: 0 on success, 1 if the design is rejected at compile
+/// time, 2 on a usage / I/O error (missing file — surfaced by the pipeline as a read
+/// failure) or the defensive "compiled but no IR" internal case.
+fn run_bom(file: &Path) -> ExitCode {
+    use datum_core::bom::Bom;
+
+    let filename = file.display().to_string();
+
+    // A usage / I/O error (a missing path) is exit 2, distinct from a compile
+    // rejection (exit 1): the design was never even read, so it was not "rejected".
+    if !file.exists() {
+        eprintln!("error: cannot read `{filename}`: no such file or directory");
+        return ExitCode::from(2);
+    }
+
+    let result = compile_input(file);
+    let source = result.source.clone();
+
+    if !result.accepted() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        return ExitCode::FAILURE;
+    }
+    // Surface non-fatal diagnostics (warnings) to stderr, leaving stdout for the BOM.
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+    }
+
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to bill");
+        return ExitCode::from(2);
+    };
+
+    // Pure datum-core: group → sort → render. Deterministic by construction (a
+    // BTreeMap-keyed grouping), so two runs print a byte-identical table.
+    let bom = Bom::of(design);
+    print!("{}", bom.render());
+    ExitCode::SUCCESS
 }
 
 /// Run the Milestone-5 OPTIMIZER: either a PARAM search (`--var/--range/--minimize|

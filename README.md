@@ -70,6 +70,7 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs; exit `3` if any obligation could not be MEASURED (indeterminate). |
 | `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Exit `1` on a loose/colliding/obstructed part or no insertion order; exit `3` if a collision / accessibility / insertion result could not be MEASURED (indeterminate). |
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
+| `datum bom <PATH>`               | Emit a deterministic **bill of materials** of the design's purchasable standard parts — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`); exit `1` if rejected at compile time, `2` on a missing file. |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
 
 Exit codes:

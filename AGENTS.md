@@ -94,6 +94,7 @@ against `datum --help`.
 | `datum verify <PATH>` | Compile and discharge obligations against built geometry (no export). |
 | `datum assembly <PATH>` | Solve the connector graph: assembly instructions, no-loose-parts (DOF), collision, fastener tool-accessibility, collision-free insertion order. |
 | `datum optimize <PATH> ...` | Choose a design parameter (`--var <p> --range <lo>..<hi> --minimize\|--maximize <param\|mass>`) or a material (`--material <grams>`) from declared constraints. |
+| `datum bom <PATH>` | Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`). |
 | `datum lex <PATH>` | Print the token stream (front-end debugging). |
 
 ### Exit codes

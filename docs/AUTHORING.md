@@ -598,7 +598,10 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 5. When `check` is green and the design has obligations, run **`datum verify <path>`**
    (measures real geometry: PASS/FAIL/INDETERMINATE) or **`datum build <path> -o
    out.stl`** (also exports). For assemblies, run **`datum assembly <path>`** (loose
-   parts / collisions / fastener access / insertion order).
+   parts / collisions / fastener access / insertion order). To order the design's
+   purchasable parts, run **`datum bom <path>`** — a deterministic, counted, sorted
+   bill of materials (`Qty | Norm | Designation | Kind`) of its standard parts (an
+   empty BOM is still exit 0).
 
 CLI exit codes: `0` accepted (and all obligations measured + passing); `1` rejected
 (hard errors) **or** a measured obligation/collision hard-FAILs; `2` usage/I/O (file

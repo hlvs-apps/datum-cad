@@ -133,6 +133,13 @@ pub mod insertion;
 pub mod material;
 pub mod optimize;
 
+// The BUILDABILITY pillar: the BILL OF MATERIALS. `bom` walks a design's purchasable
+// standard parts, groups identical parts into deterministically-ordered counted line
+// items, and renders a stable columnar table the CLI prints — so a design's
+// orderable parts come straight out of the compiler. Pure (no OCCT, no I/O): a
+// standard part is a norm reference, not a fabrication model.
+pub mod bom;
+
 // Orchestration.
 pub mod pipeline;
 

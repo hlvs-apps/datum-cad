@@ -1027,3 +1027,73 @@ fn build_loft_transition_to_step_exits_zero_and_writes_valid_header() {
     assert!(text.contains("ISO-10303-21"));
     let _ = std::fs::remove_file(&out);
 }
+
+// ---- bom (buildability): the deterministic bill of materials --------------
+//
+// These tests read STDOUT only (no `-o` output file), so they sidestep the
+// temp-file race entirely.
+
+#[test]
+fn bom_bolt_circle_lists_the_screw_line_item_and_exits_zero() {
+    // `bolt_circle.datum` bolts SIX ISO 4762 M8x20 cap screws round a flange. The
+    // BOM must collapse them into ONE counted line item (qty 6) and exit 0, with the
+    // norm, designation, and kind all present in the columnar table.
+    let (code, stdout, _stderr) = run_full(&["bom", &example("bolt_circle.datum")]);
+    assert_eq!(code, Some(0), "a valid design's BOM must exit 0, stdout:\n{stdout}");
+    assert!(stdout.contains("Qty"), "the table header must appear:\n{stdout}");
+    assert!(stdout.contains("ISO 4762"), "the screw norm must appear:\n{stdout}");
+    assert!(stdout.contains("M8x20"), "the screw designation must appear:\n{stdout}");
+    assert!(stdout.contains("cap screw"), "the kind must appear:\n{stdout}");
+    // Six identical screws ⇒ one line item with quantity 6 (the M8x20 data row
+    // carries both the count and every column, regardless of exact padding).
+    assert!(
+        stdout.lines().any(|l| {
+            l.contains("M8x20") && l.contains("ISO 4762") && l.contains("cap screw") && l.contains('6')
+        }),
+        "the M8x20 line item must show quantity 6:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("total: 1 line item, 6 parts"),
+        "the totals line must report 1 line item / 6 parts:\n{stdout}"
+    );
+}
+
+#[test]
+fn bom_output_is_byte_identical_across_two_runs() {
+    // Determinism: two runs of the SAME design produce byte-identical BOM output.
+    let (c1, out1, _e1) = run_full(&["bom", &example("bolt_circle.datum")]);
+    let (c2, out2, _e2) = run_full(&["bom", &example("bolt_circle.datum")]);
+    assert_eq!(c1, Some(0));
+    assert_eq!(c2, Some(0));
+    assert_eq!(out1, out2, "the BOM must be byte-identical across runs");
+}
+
+#[test]
+fn bom_design_with_no_standard_parts_prints_empty_line_and_exits_zero() {
+    // A made-only design (a plain box, no purchasable parts) is NOT an error: the
+    // BOM prints an empty-BOM line and exits 0.
+    let (code, stdout, _stderr) = run_full(&["bom", &example("box_plate.datum")]);
+    assert_eq!(code, Some(0), "an empty BOM is still success, stdout:\n{stdout}");
+    assert!(
+        stdout.contains("empty") && stdout.contains("no purchasable standard parts"),
+        "an empty BOM must print the empty-BOM line:\n{stdout}"
+    );
+}
+
+#[test]
+fn bom_rejected_design_exits_one() {
+    // A design rejected at compile time exits 1 (the rejection path), not 0/2.
+    let (code, _stdout, stderr) = run_full(&["bom", &example("bad_module.datum")]);
+    assert_eq!(code, Some(1), "a rejected design's BOM must exit 1");
+    assert!(stderr.contains("rejected"), "stderr must report the rejection:\n{stderr}");
+}
+
+#[test]
+fn bom_missing_file_exits_two() {
+    // A missing path is a usage / I/O error: exit 2, distinct from a compile
+    // rejection (exit 1).
+    let (code, _stdout, stderr) =
+        run_full(&["bom", &example("no_such_file_at_all_12345.datum")]);
+    assert_eq!(code, Some(2), "a missing file must exit 2");
+    assert!(stderr.contains("cannot read"), "stderr must report the read failure:\n{stderr}");
+}
