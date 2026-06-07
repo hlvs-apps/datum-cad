@@ -613,13 +613,39 @@ All take **positional arguments only**.
 |---|---|---|
 | `datum_z()` | `()` | `Axis` |
 | `cylinder(diameter, height, axis)` | `(Length, Length, Axis)` | `Solid` |
+| `box(x, y, z)` | `(Length, Length, Length)` | `Solid` |
+| `revolve(width, height, angle, axis)` | `(Length, Length, Angle, Axis)` | `Solid` |
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
+| `fillet(solid, radius)` | `(Solid, Length)` | `Solid` |
+| `linear_pattern(solid, count, spacing, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
+| `circular_pattern(solid, count, radius, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
 
 - `cylinder`'s first argument is a **diameter**, not a radius.
+- `box(x, y, z)` is an axis-aligned block with one corner at the origin; every extent must be
+  **positive** (else `E0422`). Example: `box(60.0mm, 40.0mm, 5.0mm)` — a rectangular plate.
+- `revolve(width, height, angle, axis)` spins a `width`×`height` rectangular section (inner edge
+  on the axis) about `axis` (`+Z`) by `angle` — a shaft/disc/cone primitive with **no sketch
+  grammar**. A full `360deg` is a solid disc of radius `width`, height `height` (volume
+  `π·width²·height`); a partial angle is a wedge. width/height must be **positive** (`E0427`);
+  angle must be in `(0, 2π]` (`E0428`). Example: `revolve(20.0mm, 6.0mm, 360deg, axis)`.
+- `fillet(solid, radius)` rounds **every** edge of `solid` with one uniform `radius`; the result
+  has strictly **less** volume (material removed). radius must be **positive** (`E0429`); a radius
+  too large for the smallest edge fails the kernel fillet and is reported as `E0430`. Example:
+  `fillet(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)`.
+- `linear_pattern(solid, count, spacing, axis)` makes a **compound** of `count` copies of `solid`,
+  copy `k` translated `k·spacing` along `axis` (`+Z`) — a row. It is a compound (never a boolean
+  fuse), robust even when copies touch; `count == 1` is just the base. `count >= 1` (`E0423`),
+  `spacing` **positive** (`E0424`). Example: `linear_pattern(peg, 5, 10.0mm, axis)`.
+- `circular_pattern(solid, count, radius, axis)` makes a **bolt circle**: a compound of `count`
+  copies of `solid` spaced evenly around a full circle of `radius` centred on `axis` (`+Z`), copy
+  `k` at angle `k·2π/count`. `count >= 1` (`E0425`), `radius` **positive** (`E0426`). Example:
+  `circular_pattern(boss, 6, 25.0mm, axis)`.
+- Both patterns cap the copy count at **10000** (`E0431`): the fuel limiter bounds evaluation
+  steps, not the un-fuelled geometry lowering, so a runaway count is rejected before the loop.
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)

@@ -373,3 +373,92 @@ Reproduced every fix against the CLI (angle→reject, −56mm→E0331, dup provi
 exit 0). Remaining "thing": multi-value returns (tuple/list/map — large grammar work, and
 partly subsumed by `assembly(...)` now returning a multi-part composite); and the still-deferred
 general-gear-train phase/layout decoupling (now WARNED, not silent).
+
+---
+
+## M10 — deep-modeling primitives (box / revolve / fillet / linear+circular pattern) ✅
+
+Fourth autonomous run (2026-06-07), scoped by `/office-hours` after the user committed
+`VISION.md`. Pillar 2 (deep modeling) was the #1 usability gap — before tonight the only
+shapes were `cylinder`/`bore_hole`/`gear`/`union`. A parallel-agent evaluation ranked deep
+modeling highest; the cross-model (codex) and adversarial verifiers converged on a SAFE
+subset (box + patterns + revolve, fillet-all-edges as the stretch) over a broad
+sweep/loft/chamfer/shell push that was judged overnight-risky. See
+`~/.claude/.../memory/night-run-2026-06-07-deep-modeling.md`. Each builder followed the
+same vertical-slice template the `box()` and `linear_pattern()` commits established
+(typeck signature → eval dispatch + `is_builtin` → `ShapeKind` variant + `pitch_diameter`
+arm → `geom_stub` ctor → `geom::lower_*` to the existing `GeometryBackend` trait → example
+→ tests), and lowers to the **same IR** the discharge/optimize/assembly layers already
+consume — no parallel path.
+
+**What shipped (5 builders, each green-gated and committed):**
+- **`box(x, y, z) -> Solid`** [`0e9d98a`] — surfaces the already-implemented `box3` backend
+  primitive as a language builtin (axis-aligned block, one corner at the origin). NO shim
+  edit. Example `examples/box_plate.datum`.
+- **`linear_pattern(solid, count, spacing, axis) -> Solid`** [`7d7bbb6`] — a COMPOUND of
+  `count` copies, copy `k` translated `k·spacing` along `axis` (`+Z`). Pure reuse of
+  `translate` + `compound` (never a boolean fuse — robust when copies touch); the base is
+  built ONCE and each copy reuses the handle. `count == 1` short-circuits to the base. NO
+  shim edit. Example `examples/linear_pattern.datum` (a row of 5 pegs).
+- **`circular_pattern(solid, count, radius, axis) -> Solid`** [`2205813`] — a bolt circle:
+  a compound of `count` copies arranged evenly around a full circle of `radius` centred on
+  `axis`, copy `k` translated out `radius` along `+X` then rotated `k·2π/count` about Z.
+  Mirrors the linear slice (translate → rotate). NO shim edit. Example
+  `examples/circular_pattern.datum` (a 6-hole bolt circle of bosses).
+- **`revolve(width, height, angle, axis) -> Solid`** [`bee6843`] — a `width`×`height`
+  rectangular section (inner edge on the axis) revolved by `angle` about `axis` — a
+  shaft/disc/cone primitive with NO sketch grammar. ONE shim edit (batched relink): a new
+  OCCT `revolve` method (`MakePolygon`+`MakeFace`+`MakeRevol` in TKPrim, already linked, so
+  no `build.rs` change), `Standard_Failure`-guarded and finiteness/range-checked. Verified:
+  a full 2π turn matches the analytic disc volume `π·width²·height`; a 90° sweep is exactly
+  a quarter of it. Example `examples/revolve_disc.datum`.
+- **`fillet(solid, radius) -> Solid`** [`4ae1dd7`] — rounds EVERY edge of a solid at a
+  uniform radius (result has strictly LESS volume). The stretch goal: it shipped because
+  "all edges" needs no edge-selection grammar. ONE shim edit (forced relink): OCCT
+  `BRepFilletAPI_MakeFillet` over every `TopAbs_EDGE`, REQUIRING `IsDone()` before returning
+  (a too-large radius is a clean Err, never a half-built shape). Added **`TKFillet`** to
+  `build.rs` `TK_LIBS` (it was the absent toolkit the office-hours doc flagged). Example
+  `examples/fillet_box.datum`.
+
+**New E-codes (10 — every degenerate input gets a localized E#### at the kernel boundary,
+mirroring the box positivity guard; all documented in `docs/ERRORS.md` table + fix list):**
+`E0422` non-positive box extent · `E0423` empty linear_pattern count · `E0424` non-positive
+linear_pattern spacing · `E0425` empty circular_pattern count · `E0426` non-positive
+circular_pattern radius · `E0427` degenerate revolve width/height · `E0428` revolve angle
+outside `(0, 2π]` · `E0429` non-positive fillet radius · `E0430` fillet radius too large for
+the smallest edge (the kernel fillet failure is MAPPED to a fix-able diagnostic, never a raw
+kernel message) · `E0431` pattern count over the 10000-copy cap.
+
+**Adversarial-review fix [`da124cd`] — one real defect (no false alarms), invariant #2.**
+The fuel limiter bounds EVALUATION steps, but a pattern node costs ~1 fuel to evaluate and
+store; `lower()` (run by `datum build`) is NOT fuel-limited, so a literal like
+`linear_pattern(boss, 1_000_000_000, 1mm, axis)` would loop a billion times below the fuel
+boundary — exactly the untrusted-AI runaway the fuel invariant exists to prevent. Fixed with
+a deterministic `MAX_PATTERN_COPIES = 10_000` cap (`E0431`) enforced through a shared
+`pattern_count()` chokepoint that validates + clamps to a bounded `u64` BEFORE any
+`Vec::with_capacity`/loop, applied to BOTH pattern builders so the guard can't be
+re-introduced piecemeal. The cap is INCLUSIVE (exactly 10000 copies still lowers). Two
+findings left unchanged with justification: the `<cmath>` M_PI finding was a false positive
+(shim.cpp includes it directly), and the +Z-only axis is the documented, intentional
+limitation shared with `cylinder`/`bore_hole`/`gear` (`datum_z()` is the only Axis
+constructor).
+
+**Deferred and WHY (the broad deep-modeling set the verifiers held back):**
+- **chamfer + shell** — need an **edge/face-selection grammar** that doesn't exist yet
+  (fillet shipped ONLY because "all edges" needs no selection; a chamfer that selects which
+  edges, or a shell that selects which faces to remove, has no surface syntax to name them).
+- **sweep + loft** — need a **profile/path grammar** (a 2D sketch profile and a guide
+  path/curve); datum has no sketch surface, so there is nothing to sweep or loft between.
+- These (plus DFM checks and PDF drawings) are the recommended follow-ons now that the
+  primitive set exists.
+
+**Tests: +64 across the 6 commits** (typeck signature/arity, eval, stub-lowering
+degenerate-guard, integration lowering-guard, OCCT volume relationships — box volume
+`= x·y·z`, revolve `= π·width²·height`, pattern `= count·single-copy`, filleted box
+strictly smaller — plus a CLI export test per builder asserting exit 0 + a valid
+`ISO-10303-21` header, and the two E0431 runaway/inclusive-boundary tests). Full suite now
+**592 passing** (datum-core unit 461 + integration 36 + datum-occt unit 14 + export 20 +
+assembly 9 + discharge 5 + optimize 7 + CLI 40). **Both gates green: `cargo test
+--workspace` and `cargo clippy --all-targets -- -D warnings`; datum-core still builds with
+no OCCT.** Tests assert STRUCTURE / volume relationships, never byte-identity (the
+determinism invariant lives at the IR level).
