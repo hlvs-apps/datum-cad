@@ -675,3 +675,69 @@ currently covers the box primitive (+ `all` on any solid) and grows per builder 
 lands.
 
 **Nothing reverted.** All five slices passed both gates on the first green and were committed.
+
+---
+
+## 2026-06-07 — `datum bom` (the buildability BOM) + Pillar-5 import design ✅
+
+**Status:** DONE, both gates green, committed (no push). Two slices: a shipped CLI subcommand and a
+design doc; one review-fix slice in between.
+
+**`datum bom <PATH>` — a deterministic bill of materials** [`55b938d`, fix `37d0ef2`]. A design's
+purchasable standard parts come straight out of the compiler, orderable. New PURE `datum-core::bom`
+module (no OCCT, no I/O — a standard part is a norm reference, not a fabrication model, so the BOM
+needs no kernel): `Bom::of` walks `Design.standard_parts` and GROUPS identical parts — same
+`(designation, norm, kind)` — into counted line items via a **`BTreeMap` (never a `HashMap`)**, so
+the order is a deterministic function of the key. The sort is `(designation, norm, kind-name)` —
+designation first because that is what a buyer scans, with the norm + kind name as total tie-breakers
+so two kinds that happen to share a designation never collapse or reorder. `Bom::render` emits a
+stable column-aligned `Qty | Norm | Designation | Kind` table (+ a total line-item / total-quantity
+count) as a pure function of the BOM — byte-identical across runs of the same design. An **empty
+design yields an empty BOM, not an error** (`Bill of materials: (empty — …)`, still exit `0`).
+
+New `datum bom` CLI handler mirroring `run_assembly`: compile to IR, print the BOM to stdout, write
+no file. **Exit `0`** on success (empty BOM included), **`1`** if the design is rejected at compile
+time, **`2`** on a missing file. Registered in the clap table + `--help`.
+
+**Determinism (§1) is the whole point of this slice and is proven, not asserted:** the byte-identical
+render test feeds the second run the SAME parts in REVERSED insertion order, so a byte-identical
+result proves the **`BTreeMap` SORT** — not input order — fixes the output. (The review caught the
+first version of that test as insertion-order-symmetric; this is the fix.)
+
+**Review fix — the "missing file = exit 2" convention made UNIFORM** [`37d0ef2`]. The adversarial
+review found the new `run_bom` guarded a missing path to exit 2, but the OTHER file-consuming
+handlers (`check`/`build`/`verify`/`assembly`) still let a missing entry path reach `module::load`,
+where it surfaced as the **`E0380` *rejection* (exit 1)** — conflating "you typed a bad path" (usage
+/ I/O, exit 2) with "your design is broken" (exit 1). Lifted `run_bom`'s inline `file.exists()` into
+a shared `missing_file_guard` and applied it to all five handlers BEFORE the loader. A new test
+(`every_file_subcommand_maps_a_missing_file_to_exit_two`) locks the convention in. `E0380` (exit 1)
+is now reserved for a module reached _from inside_ a loadable design — a dangling `import`, a vanished
+directory member — which is a genuine rejection. (Docs synced: `README.md` / `AGENTS.md` exit-code
+tables + `docs/ERRORS.md` §5/§8 previously documented the old E0380→exit-1 behavior for the entry
+file; corrected here.)
+
+**Pillar-5 design doc — STEP/STL import + insertion-bevel** [`9373932`, docs only]. The rationale of
+record for the M12 slice: import an externally-supplied B-rep as a **fixed, already-manufactured**
+reference solid and **derive new features against it** — chiefly an **insertion bevel / lead-in
+chamfer** parameterized by clearance, lead-in distance, and a fit class, so an author can design
+*packaging* (trays, fixtures, sockets) that accepts the foreign part with a **compiler-verified**
+fit. Recommends a dedicated `import_geometry "path"` item reusing the existing `import` Str token +
+the **E0389** project-root sandbox; an immutable-leaf `ImportedSolid` that is still
+measurable / boolean-able / connectable; the file read at LOWER time (never in the fuel-limited
+evaluator — invariant 2) with a content-hash for determinism; and the bevel COMPOSED from existing
+`ChamferEdges` + the edge-tag scheme + the `fit.rs` clearance band, with auto-emitted
+clearance / interference obligations so the fit is `discharge.rs`-verified, **not hoped**. Reserves a
+new `E0445`–`E0457` block (live geom band maxes at `E0444`). Phased: import + measure + export →
+boolean + connect → verified bevel. Adds the M12 roadmap pointer in `VISION.md`. This pillar is
+unusually well-supported by existing machinery — mostly a new input source + new builders, not new
+compiler theory.
+
+**Tests: +11** (727 → **738**: datum-core unit 541→546 — grouping / counting / sorting (4 screws / 2
+designations → 2 sorted line items, counts 3 + 1), mixed kinds, empty BOM, the reversed-input
+byte-identity proof; CLI 49→55 — the screw line item + count + exit 0, byte-identical determinism
+across two runs, the empty-BOM exit-0 case, a rejected design exit 1, a missing file exit 2, and the
+every-subcommand missing-file convention test). integration 55 and datum-occt 82 unchanged. **Both
+gates green: `cargo test --workspace` (738 pass) and `cargo clippy --all-targets -- -D warnings`
+(clean); `datum-core` (so `bom`) still builds with no OCCT.**
+
+**Nothing reverted.** Both shipped slices passed both gates on the first green and were committed.

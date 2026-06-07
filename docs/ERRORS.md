@@ -505,18 +505,24 @@ indexing.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
-These fire when resolving `import "…";` and `module::name` references. Note: a **missing entry file**
-for `check`/`build`/`verify`/`assembly` is reported here as **`E0380`** (exit 1), not as a usage
-error — see §8.
+These fire when resolving `import "…";` and `module::name` references. Note: a **missing _entry_
+file** (the `<PATH>` you pass on the command line) is caught BEFORE the loader by a shared
+`missing_file_guard` and is a usage / I/O error — **exit `2`** — uniformly across every
+file-consuming subcommand (`check`/`build`/`verify`/`assembly`/`bom`/`lex`). `E0380` below is for a
+missing/unreadable module reached _from inside_ a loadable design (a broken `import`, or a directory
+member that vanished) — a genuine compile rejection (exit `1`). See §8.
 
 ### E0380 — I/O error reading a module
-Cannot read a file/dir (metadata/read/read_dir error). Message: `` cannot read module `P`: E `` /
-`` cannot read `P`: E `` / `` cannot read module directory `P`: E ``.
+Cannot read a file/dir (metadata/read/read_dir error) while loading a module REFERENCED from a
+design that was itself read — a broken `import "…";`, or a directory module whose member became
+unreadable. (A missing top-level `<PATH>` never reaches here; the CLI's `missing_file_guard` returns
+exit `2` first — §8.) Message: `` cannot read module `P`: E `` / `` cannot read `P`: E `` /
+`` cannot read module directory `P`: E ``.
 ```
-$ datum check /tmp/does-not-exist.datum
-[E0380] cannot read module `/tmp/does-not-exist.datum`: No such file or directory (os error 2)
+$ datum check existing_entry_with_a_dangling_import.datum
+[E0380] cannot read module `./missing_sibling.datum`: No such file or directory (os error 2)
 ```
-**Fix:** point at a real file or module directory.
+**Fix:** point the `import` (or directory member) at a real file or module directory.
 
 ### E0381 — cannot load an imported module
 An import resolved but `read_module` returned None. Message: `` cannot load imported module `X` ``.
@@ -788,16 +794,22 @@ measured failure — not a false alarm.
 |---|---|---|
 | **0** | `ExitCode::SUCCESS` | Accepted / verified: compiled, and (for verify/build/assembly) every obligation/check was **measured and PASSED**. |
 | **1** | `ExitCode::FAILURE` | Rejected (**any** compile diagnostic of severity Error), OR a measured **hard FAIL**: a failed obligation discharge (D0001), a loose part / collision / obstructed fastener / no insertion order, OR a geometry build failure (including an unsupported `-o` extension). |
-| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: `lex` on an unreadable file; the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
+| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: a **missing entry `<PATH>`** (caught uniformly by `missing_file_guard` for `check`/`build`/`verify`/`assembly`/`bom`, and by `read_source` for `lex`, BEFORE the loader); the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
 | **3** | `EXIT_INDETERMINATE` | **INDETERMINATE — unmeasured**: no hard fail, but one or more obligations/checks could not be confidently measured (geometry build failed to measure, a kernel-free build, or a near-boundary result). Distinct from 1 so CI never green-lights an unmeasured design. |
 
 ### Per-command behavior (verified)
 
-- **`datum check FILE`** — compile + static checks, no output. **0** accepted, **1** rejected. (A
-  missing/unreadable entry file is reported as a compile diagnostic `E0380` → exit **1**, *not* 2.)
-  The `N0001` deferral note does not change a 0.
-- **`datum lex FILE`** — token dump. **0** no lex errors, **1** lex errors present. A missing file
-  uses `read_source` → exit **2** (this is the one command where a missing file is exit 2).
+- **A missing _entry_ `<PATH>`** is exit **2** UNIFORMLY across `check`/`build`/`verify`/`assembly`/
+  `bom` (a shared `missing_file_guard` runs before the loader) and `lex` (`read_source`). It is a
+  usage / I/O error ("you typed a bad path"), never conflated with a **rejection** (exit 1, "your
+  design is broken"). `E0380` (exit 1) is reserved for a module reached _from inside_ a loadable
+  design — a dangling `import`, a vanished directory member.
+- **`datum check FILE`** — compile + static checks, no output. **0** accepted, **1** rejected. The
+  `N0001` deferral note does not change a 0.
+- **`datum lex FILE`** — token dump. **0** no lex errors, **1** lex errors present.
+- **`datum bom FILE`** — print a deterministic bill of materials of the design's purchasable standard
+  parts (no file written). **0** on success — INCLUDING an empty BOM (a design with no standard parts
+  prints the empty-BOM line, not an error); **1** if the design is rejected at compile time.
 - **`datum build FILE -o out.stl|.step|.stp`** — compile + lower + export + discharge.
   - With **no** `-o`: behaves exactly like `check` (0/1).
   - Rejected program → **1**. No-IR internal guard → **2**. Multiple `emit`s + one `-o` → **2**

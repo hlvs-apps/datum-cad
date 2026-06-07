@@ -103,12 +103,14 @@ against `datum --help`.
 | --- | --- |
 | `0` | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
 | `1` | Rejected (any Error-severity diagnostic), a measured hard-FAIL obligation (`D0001`), or a loose / colliding / obstructed assembly / geometry build failure. **This is a source target — fix the design.** |
-| `2` | Usage / I/O error in the invocation itself (ambiguous `-o` over multiple emits, optimizer arg errors). **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
+| `2` | Usage / I/O error in the invocation itself: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`bom`/`lex`), ambiguous `-o` over multiple emits, optimizer arg errors. **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
 | `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without OCCT). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
 
-(Note: a missing entry file is reported as compile diagnostic `E0380` → exit `1`
-for `check`/`build`/`verify`/`assembly`; only `lex` reports a missing file as
-exit `2`. See `docs/ERRORS.md` §8 for the full per-command table.)
+(Note: a missing _entry_ file is caught uniformly by `missing_file_guard` → exit
+`2` for `check`/`build`/`verify`/`assembly`/`bom` (and `read_source` for `lex`),
+BEFORE the loader. The compile diagnostic `E0380` → exit `1` is reserved for a
+broken `import` / vanished member reached _from inside_ a loadable design. See
+`docs/ERRORS.md` §8 for the full per-command table.)
 
 ### Language hard limits (never generate these)
 

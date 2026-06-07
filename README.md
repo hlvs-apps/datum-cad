@@ -13,7 +13,7 @@ This repository contains the **complete M0→M11 pipeline**:
 | **M0** | Compiler front-end: lex → parse → typeck → fuel-limited eval → IR → **static rejection** of malformed composition before any geometry |
 | **M1** | OpenCASCADE backend + **STL/STEP export** — `datum build -o part.stl` |
 | **M2** | Obligation discharge against real geometry (clearance, interference) with Pass/Fail/**Indeterminate** lattice |
-| **M3** | ISO/DIN norm std-lib: cap screws, hex nuts, ball bearings — purchased parts with mounting interfaces |
+| **M3** | ISO/DIN norm std-lib: cap screws, hex nuts, ball bearings — purchased parts with mounting interfaces; `datum bom` emits a deterministic, counted bill of materials of them |
 | **M4** | Assembly: connector-derived positioning, no-loose-parts DOF check, collision, assembly instructions |
 | **M4-checks** | Human assemblability: fastener tool-accessibility + collision-free insertion-order |
 | **M5** | Optimizers: constraint-driven parameter + material selection, using obligation-discharge as the feasibility oracle |
@@ -78,8 +78,8 @@ Exit codes:
 | Code | Meaning |
 | ---- | ------- |
 | `0`  | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
-| `1`  | Rejected with hard errors, a hard-FAILing obligation (a measured violation), a loose/colliding/obstructed assembly, a geometry build failure (including an unsupported `-o` extension), or a missing entry file (`E0380`) for `check`/`build`/`verify`/`assembly`. |
-| `2`  | Usage error in the invocation: ambiguous `-o` over multiple emits, optimizer argument errors, or a missing file passed to `lex`. |
+| `1`  | Rejected with hard errors, a hard-FAILing obligation (a measured violation), a loose/colliding/obstructed assembly, or a geometry build failure (including an unsupported `-o` extension). |
+| `2`  | Usage / I/O error in the invocation: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`bom`/`lex`), ambiguous `-o` over multiple emits, or optimizer argument errors. |
 | `3`  | INDETERMINATE — a check could not be MEASURED (geometry build failed, or this `datum` was built without OCCT), so the design was never verified. Distinct from `1` so CI never green-lights an unmeasured design and can tell a violation (`1`) apart from an unmeasured result (`3`). Applies to `verify`, `build` (obligations) and `assembly` (collision / accessibility / insertion). |
 
 ---
