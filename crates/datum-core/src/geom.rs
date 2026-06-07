@@ -97,6 +97,56 @@ pub struct EdgeKey {
     pub length: f64,
 }
 
+/// A RESOLVED sweep path — the EXACT, fully-parameterized spine the backend threads
+/// a profile along (Pillar 2 Phase 3). The lowerer (`datum-core`) VALIDATES the path
+/// (E0440 on a degenerate one) and hands the backend the canonical parameters; the
+/// backend builds the EXACT analytic curve (a true circular arc / a B-spline helix
+/// through fixed sample points), NOT a polyline. This is BOTH determinism-correct
+/// (the curve is fully determined by the parameters — there is no kernel-order or
+/// segment-count freedom, the §3 contract) AND geometry-correct (a true arc sweeps a
+/// true torus segment; a polyline spine would mis-measure on the kinks). The path
+/// STARTS at the local origin (where the profile's `Z = 0` section sits), so the
+/// swept solid begins at the profile plane.
+///
+/// The `points` field carries a deterministic, FIXED-resolution sampling of the
+/// spine that the lowerer also computes (for the stub backend, which records the
+/// point count, and as the helix sample set the OCCT backend interpolates). The
+/// `kind` carries the exact analytic parameters the OCCT backend uses to build the
+/// precise curve.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathSpec {
+    /// The exact analytic shape of the spine (an arc or a helix), with its canonical
+    /// parameters, so the OCCT backend can build the PRECISE curve.
+    pub kind: PathSpecKind,
+    /// A deterministic, FIXED-resolution `(x, y, z)` mm sampling of the spine, the
+    /// first AT the origin. Used by the stub backend (records the count) and as the
+    /// helix interpolation points the OCCT backend builds a B-spline through. At least
+    /// two points (a degenerate single-point path is rejected upstream as E0440).
+    pub points: Vec<(f64, f64, f64)>,
+}
+
+/// The exact analytic shape + parameters of a resolved sweep [`PathSpec`], so the
+/// backend builds the PRECISE spine curve (not a polyline). All lengths/angles are
+/// the validated, canonical values the lowerer computed from the IR.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PathSpecKind {
+    /// A circular arc of `radius` (mm) swept through `angle` (rad), in the X-Z plane,
+    /// starting at the origin tangent to `+Z`, curving toward `+X` (centre at
+    /// `(radius, 0, 0)`). The OCCT backend builds it as a single exact circular-arc
+    /// edge.
+    Arc { radius: f64, angle: f64 },
+    /// A helix about an axis parallel to `+Z` through `(-radius, 0, 0)`: `radius`
+    /// (mm), axial rise `pitch` (mm) per turn, for `turns` revolutions, starting at
+    /// the origin. The OCCT backend builds it as a B-spline through the sampled
+    /// `points` (a helix is not a single analytic OCCT edge primitive, but its sample
+    /// set is exact and fixed-resolution, so it stays deterministic).
+    Helix {
+        radius: f64,
+        pitch: f64,
+        turns: f64,
+    },
+}
+
 /// A failure from a geometry backend (a kernel error, an unsupported operation,
 /// or an export I/O failure).
 ///
@@ -382,6 +432,40 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Drag profile face `h` along `path` (a deterministic polyline computed by the
+    /// lowerer), producing a swept solid — a pipe / elbow / spring (Pillar 2 Phase
+    /// 3). The OCCT backend builds the path WIRE through the [`PathSpec`] points and
+    /// runs `BRepOffsetAPI_MakePipeShell` (with `MakeSolid`), REQUIRING `IsDone()`
+    /// before returning. A self-intersecting sweep (a path that bends tighter than the
+    /// section) surfaces as a clean `Err` (mapped to E0443 upstream), never a panic.
+    ///
+    /// The DETERMINISM-CRITICAL path discretization is done by the lowerer
+    /// (`datum-core`), NOT here. The default errors so a focused test mock that sweeps
+    /// nothing need not provide it — a `sweep` it never calls surfaces as a clean
+    /// `Err`. The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn sweep(&mut self, _h: Handle, _path: &PathSpec) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support sweeping (sweep unimplemented)",
+        ))
+    }
+
+    /// Blend between the ordered profile-face `sections` (each already placed at its
+    /// own height by the lowerer), producing a lofted solid — a smoothly
+    /// transitioning horn (Pillar 2 Phase 3). The OCCT backend runs
+    /// `BRepOffsetAPI_ThruSections` (with `isSolid`) over the section wires, REQUIRING
+    /// `IsDone()` before returning. Needs ≥ 2 sections (enforced upstream as E0442);
+    /// incompatible/non-coplanar sections surface as a clean `Err` (mapped to E0443
+    /// upstream), never a panic.
+    ///
+    /// The default errors so a focused test mock that lofts nothing need not provide
+    /// it — a `loft` it never calls surfaces as a clean `Err`. The real backends
+    /// ([`StubBackend`] and the OCCT backend) implement it.
+    fn loft(&mut self, _sections: &[Handle]) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support lofting (loft unimplemented)",
+        ))
+    }
+
     /// A compound assembly of `parts` — a single shape grouping several solids
     /// without a boolean merge. Exports validly even when the parts are merely
     /// tangent (touching, not overlapping), which a boolean `fuse` is not robust
@@ -497,6 +581,12 @@ pub enum StubNode {
         edges: usize,
         distance: f64,
     },
+    /// `sweep(profile, path)` — the profile face `inner` swept along a path (the stub
+    /// records the path polyline's point count, not the geometry).
+    Sweep { inner: Handle, path_points: usize },
+    /// `loft(sections)` — the ordered profile-face sections blended (the stub records
+    /// the section count, not the geometry).
+    Loft { sections: Vec<Handle> },
     /// `compound(parts)`.
     Compound { parts: Vec<Handle> },
     /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
@@ -724,6 +814,47 @@ impl GeometryBackend for StubBackend {
         }))
     }
 
+    fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {
+        self.require(h)?;
+        // The lowerer already rejected a degenerate path (E0440); the stub mirrors the
+        // kernel floor so a direct caller cannot record a degenerate sweep. A path
+        // needs at least two points (a segment to sweep along). It records the path's
+        // point count, not the geometry.
+        if path.points.len() < 2 {
+            return Err(GeometryError::new(
+                "stub backend: sweep() path needs at least two points",
+            ));
+        }
+        for (x, y, z) in &path.points {
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                return Err(GeometryError::new(
+                    "stub backend: sweep() path has a non-finite point",
+                ));
+            }
+        }
+        Ok(self.push(StubNode::Sweep {
+            inner: h,
+            path_points: path.points.len(),
+        }))
+    }
+
+    fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
+        // The lowerer already rejected a <2-section loft (E0442); the stub mirrors the
+        // kernel floor so a direct caller cannot record a degenerate loft. It records
+        // the section count, not the geometry.
+        if sections.len() < 2 {
+            return Err(GeometryError::new(
+                "stub backend: loft() needs at least two sections",
+            ));
+        }
+        for s in sections {
+            self.require(*s)?;
+        }
+        Ok(self.push(StubNode::Loft {
+            sections: sections.to_vec(),
+        }))
+    }
+
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
         if parts.is_empty() {
             return Err(GeometryError::new(
@@ -924,6 +1055,33 @@ pub const PROFILE_ARC_SEGMENTS: u32 = 64;
 /// author should use instead) while bounding the lowering cost.
 pub const MAX_PROFILE_SIDES: u32 = 4096;
 
+/// The hard ceiling on a `loft`'s section count (Pillar 2 Phase 3). A loft's
+/// profile list is an UNTRUSTED input that drives a `lower()`-time loop (one face
+/// built + placed per section), and `lower()` is NOT fuel-limited — so a list of a
+/// billion profiles would allocate/iterate without bound, exactly the
+/// below-the-fuel-boundary runaway [`MAX_PATTERN_COPIES`] guards for patterns. A
+/// deterministic const cap turns it into a clean E0442 instead of a hang. 256
+/// sections is far beyond any real loft (a transition that needs more than a handful
+/// of stages is better modeled another way) while bounding the lowering cost.
+pub const MAX_PROFILE_SECTIONS: usize = 256;
+
+/// The number of straight segments used to discretize a sweep PATH per quarter-turn
+/// (a 90° arc, or one quarter of a helix turn). Fixed and deterministic so the SAME
+/// source yields the SAME path wire — and therefore the same swept geometry — across
+/// OCCT versions and re-evaluations (§3 determinism contract). 16 segments per
+/// quarter-turn (64 per full turn) tracks a circular arc to well under meshing
+/// tolerance at any practical bend radius.
+pub const PATH_ARC_SEGMENTS_PER_QUARTER: u32 = 16;
+
+/// The hard ceiling on a discretized path's segment count. A `helix_path`'s `turns`
+/// is an UNTRUSTED input that drives a `lower()`-time loop (one polyline point per
+/// path segment), and `lower()` is NOT fuel-limited — so `helix_path(…, 1e9)` would
+/// allocate/iterate billions of points. A deterministic const cap turns it into a
+/// clean E0440 instead of a hang, the same below-the-fuel-boundary runaway guard as
+/// patterns/profiles. 100 000 segments is far beyond any real spring/thread (a
+/// helix that long is better split) while bounding the lowering cost.
+pub const MAX_PATH_SEGMENTS: u32 = 100_000;
+
 /// Discretize a 2D [`Profile`] into a CLOSED polygon — a CCW list of `(x, y)` mm
 /// vertices in the local `Z = 0` plane, centred on the origin, with the first point
 /// NOT repeated (the backend closes the wire). This is the DETERMINISM-CRITICAL step
@@ -1044,6 +1202,119 @@ fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Dia
                 }
             }
             Ok(pts)
+        }
+    }
+}
+
+/// Discretize a sweep [`Path`] into a polyline of `(x, y, z)` mm points — the spine
+/// wire a profile is dragged along. This is the DETERMINISM-CRITICAL step (§3): it
+/// lives here in `datum-core`, NOT the backend, with a FIXED segment count (never a
+/// kernel default), so the same source yields the same path wire across OCCT
+/// versions. The path STARTS at the local origin (where the profile's `Z = 0`
+/// section sits), so the swept solid begins at the profile plane; the backend
+/// (`MakePipeShell`) orients the section along the spine automatically.
+///
+/// Degeneracy is rejected with E0440 (mirroring the revolve E0427/E0428 guards):
+///  - `arc_path`: a non-positive/non-finite `radius`, or an `angle` outside
+///    `(0, 2π]` (a non-positive arc sweeps nothing; beyond a full turn self-overlaps),
+///  - `helix_path`: a non-positive/non-finite `radius`, `pitch`, or `turns`,
+///  - a path whose segment count would exceed [`MAX_PATH_SEGMENTS`] (the lowering
+///    runaway guard — a `helix_path(…, 1e9)` cannot make this loop hang).
+fn path_wire(path: &crate::ir::Path, span: Span) -> Result<PathSpec, Diagnostic> {
+    use crate::ir::Path;
+    let degenerate = |what: &str| {
+        Diagnostic::error(
+            format!("a path's {what} must be positive (a degenerate path sweeps nothing)"),
+            span,
+        )
+        .with_code("E0440")
+    };
+    match path {
+        Path::Arc { radius, angle } => {
+            finite_param(radius.value, "arc_path radius", span)?;
+            finite_param(angle.value, "arc_path angle", span)?;
+            if radius.value <= 0.0 {
+                return Err(degenerate("radius"));
+            }
+            // The arc must sweep a real angle in (0, 2π]: ≤ 0 sweeps nothing; beyond a
+            // full turn the spine would self-overlap (an invalid sweep). Mirrors the
+            // revolve E0428 angle guard.
+            if angle.value <= 0.0 || angle.value > std::f64::consts::TAU + 1e-9 {
+                return Err(Diagnostic::error(
+                    "an arc_path's angle must be greater than 0 and at most 2π (a full turn)",
+                    span,
+                )
+                .with_code("E0440"));
+            }
+            // One segment per (1/quarter-turn) slice of the arc, with a fixed
+            // resolution; at least 2 points (a segment). The arc lies in the X-Z plane,
+            // starting at the origin heading +Z, curving toward +X (an elbow): centre
+            // at (radius, 0, 0), position (radius·(1−cos t), 0, radius·sin t). The OCCT
+            // backend builds an EXACT arc edge from `kind`; these points are the stub's
+            // record + a fixed sampling.
+            let quarters = angle.value / std::f64::consts::FRAC_PI_2;
+            let segs = ((quarters * PATH_ARC_SEGMENTS_PER_QUARTER as f64).ceil() as u32).max(2);
+            let r = radius.value;
+            let mut pts = Vec::with_capacity(segs as usize + 1);
+            for i in 0..=segs {
+                let t = angle.value * (i as f64) / (segs as f64);
+                pts.push((r * (1.0 - t.cos()), 0.0, r * t.sin()));
+            }
+            Ok(PathSpec {
+                kind: PathSpecKind::Arc {
+                    radius: r,
+                    angle: angle.value,
+                },
+                points: pts,
+            })
+        }
+        Path::Helix {
+            radius,
+            pitch,
+            turns,
+        } => {
+            finite_param(radius.value, "helix_path radius", span)?;
+            finite_param(pitch.value, "helix_path pitch", span)?;
+            finite_param(turns.value, "helix_path turns", span)?;
+            if radius.value <= 0.0 || pitch.value <= 0.0 || turns.value <= 0.0 {
+                return Err(degenerate("radius, pitch and turns"));
+            }
+            // A helix about the +Z axis, starting at the origin and rising `pitch` per
+            // turn for `turns` revolutions (a spring / thread). Position:
+            // (radius·(cos θ − 1), radius·sin θ, pitch·θ/2π), θ ∈ [0, turns·2π].
+            // BOUND the segment count: `turns` is untrusted and drives this loop, and
+            // lowering is not fuel-limited (E0440 runaway guard, like MAX_PROFILE_SIDES).
+            // The OCCT backend builds an EXACT B-spline through these fixed-resolution
+            // sample points (a helix is not a single OCCT edge primitive, but its
+            // fixed sampling is deterministic).
+            let total_segs = (turns.value * PATH_ARC_SEGMENTS_PER_QUARTER as f64 * 4.0).ceil();
+            if !total_segs.is_finite() || total_segs > MAX_PATH_SEGMENTS as f64 {
+                return Err(Diagnostic::error(
+                    format!(
+                        "a helix_path's segment count exceeds the maximum of {MAX_PATH_SEGMENTS} \
+                         (too many turns — split the helix or reduce `turns`)"
+                    ),
+                    span,
+                )
+                .with_code("E0440"));
+            }
+            let segs = (total_segs as u32).max(2);
+            let r = radius.value;
+            let rise = pitch.value / std::f64::consts::TAU;
+            let theta_max = turns.value * std::f64::consts::TAU;
+            let mut pts = Vec::with_capacity(segs as usize + 1);
+            for i in 0..=segs {
+                let theta = theta_max * (i as f64) / (segs as f64);
+                pts.push((r * (theta.cos() - 1.0), r * theta.sin(), rise * theta));
+            }
+            Ok(PathSpec {
+                kind: PathSpecKind::Helix {
+                    radius: r,
+                    pitch: pitch.value,
+                    turns: turns.value,
+                },
+                points: pts,
+            })
         }
     }
 }
@@ -1765,6 +2036,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::ChamferEdges { edges, distance } => {
                 self.lower_chamfer_edges(shape, edges, distance.value, span)?
             }
+            ShapeKind::Sweep { profile, path } => self.lower_sweep(*profile, *path, span)?,
+            ShapeKind::Loft { profiles, height } => {
+                self.lower_loft(shape, profiles, height.value, span)?
+            }
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
@@ -2001,6 +2276,176 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
                 format!("could not extrude the profile to a solid (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
+        })
+    }
+
+    /// Lower a `sweep(profile, path)` to a [`GeometryBackend::profile`] (a planar
+    /// face from the profile's deterministic discretized polygon) followed by a
+    /// [`GeometryBackend::sweep`] (drag the face along the path's deterministic
+    /// polyline). Both the profile polygon (§3) and the path wire (§3) are computed
+    /// HERE, in `datum-core`, so the same source yields the same swept solid across
+    /// OCCT versions.
+    ///
+    /// Degeneracy is enforced HERE, at the kernel boundary:
+    ///  - a degenerate profile dimension / a `< 3`-sided regular profile => E0439
+    ///    (raised inside [`profile_polygon`]),
+    ///  - a degenerate path (arc radius ≤ 0 / angle outside (0, 2π]; helix non-positive
+    ///    radius/pitch/turns) => E0440 (raised inside [`path_wire`]),
+    ///  - a kernel build failure (a self-intersecting sweep) => E0443.
+    fn lower_sweep(
+        &mut self,
+        profile_id: ProfileId,
+        path_id: crate::ir::PathId,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // The DETERMINISM-CRITICAL discretizations (the §3 contract) are done here, in
+        // datum-core. We compute the owned polygon + path polyline and release the
+        // `&Design` borrows before touching the backend. A degenerate profile is E0439;
+        // a degenerate path is E0440.
+        let polygon = {
+            let profile = self.design.profiles.get(profile_id.0).ok_or_else(|| {
+                Diagnostic::error(
+                    format!("internal error: dangling profile id {}", profile_id.0),
+                    span,
+                )
+                .with_code("E0439")
+            })?;
+            profile_polygon(profile, span)?
+        };
+        let spec = {
+            let path = self.design.paths.get(path_id.0).ok_or_else(|| {
+                Diagnostic::error(
+                    format!("internal error: dangling path id {}", path_id.0),
+                    span,
+                )
+                .with_code("E0440")
+            })?;
+            path_wire(path, span)?
+        };
+        // Build the planar section face, then sweep it along the path. A kernel failure
+        // on either step (a self-touching section, a self-intersecting sweep) surfaces
+        // as E0443 — a localized, fix-able diagnostic, never a raw kernel message.
+        let face = self.backend.profile(&polygon).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not build the sweep profile face (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
+        })?;
+        self.backend.sweep(face, &spec).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not sweep the profile along the path (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
+        })
+    }
+
+    /// Lower a `loft(profiles, height, axis)` to one [`GeometryBackend::profile`] per
+    /// section (each a planar face from that profile's deterministic discretized
+    /// polygon, raised to its even height along `+Z` via a translate) followed by a
+    /// [`GeometryBackend::loft`] over the placed faces. The axis is `inputs[0]`, a
+    /// pure datum (not built); the sections rise along `+Z`, the shared builder
+    /// convention. Every profile polygon (§3) is computed HERE, in `datum-core`, so
+    /// the same source yields the same lofted solid across OCCT versions.
+    ///
+    /// Degeneracy is enforced HERE, at the kernel boundary:
+    ///  - fewer than 2 profiles, OR more than [`MAX_PROFILE_SECTIONS`] (the runaway
+    ///    guard, since lowering is NOT fuel-limited) => E0442,
+    ///  - a non-positive (or non-finite) `height` => E0441,
+    ///  - a degenerate profile dimension / a `< 3`-sided regular profile => E0439
+    ///    (raised inside [`profile_polygon`]),
+    ///  - a kernel build failure (incompatible/non-coplanar sections) => E0443.
+    fn lower_loft(
+        &mut self,
+        // The axis is `inputs[0]`, a pure datum (not built); the sections are always
+        // raised along `+Z` (the shared builder convention), so the shape's inputs are
+        // not consulted — the profiles + height fully determine the solid.
+        _shape: &crate::ir::Shape,
+        profiles: &[ProfileId],
+        height: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // A loft needs ≥ 2 sections to blend; and the list is an UNTRUSTED input that
+        // drives a (non-fuel-limited) lowering loop, so it is bounded by the runaway
+        // MAX_PROFILE_SECTIONS cap (the analogue of MAX_PATTERN_COPIES / E0431).
+        if profiles.len() < 2 {
+            return Err(Diagnostic::error(
+                format!(
+                    "a loft needs at least 2 profiles to blend between (got {})",
+                    profiles.len()
+                ),
+                span,
+            )
+            .with_code("E0442"));
+        }
+        if profiles.len() > MAX_PROFILE_SECTIONS {
+            return Err(Diagnostic::error(
+                format!(
+                    "a loft's section count ({}) exceeds the maximum of {MAX_PROFILE_SECTIONS}",
+                    profiles.len()
+                ),
+                span,
+            )
+            .with_code("E0442"));
+        }
+        finite_param(height, "loft height", span)?;
+        if height <= 0.0 {
+            return Err(
+                Diagnostic::error("a loft's height must be positive", span).with_code("E0441"),
+            );
+        }
+        // The DETERMINISM-CRITICAL discretization (the §3 contract) is done here, in
+        // datum-core: compute every section polygon up front (releasing the `&Design`
+        // borrow) so the backend only builds faces. A degenerate profile is E0439.
+        let polygons: Vec<Vec<(f64, f64)>> = {
+            let mut out = Vec::with_capacity(profiles.len());
+            for pid in profiles {
+                let profile = self.design.profiles.get(pid.0).ok_or_else(|| {
+                    Diagnostic::error(
+                        format!("internal error: dangling profile id {}", pid.0),
+                        span,
+                    )
+                    .with_code("E0439")
+                })?;
+                out.push(profile_polygon(profile, span)?);
+            }
+            out
+        };
+        // Build each section face and place it at its even height along `+Z`: section
+        // `k` of `n` sits at `k/(n-1) · height`, so the first is at `Z = 0` and the
+        // last at `Z = height`. A kernel failure on any step surfaces as E0443.
+        let n = polygons.len();
+        let mut sections = Vec::with_capacity(n);
+        for (k, polygon) in polygons.iter().enumerate() {
+            let face = self.backend.profile(polygon).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!("could not build a loft section face (kernel: {})", e.message),
+                    span,
+                )
+                .with_code("E0443")
+            })?;
+            let z = height * (k as f64) / ((n - 1) as f64);
+            let placed = self.backend.translate(face, 0.0, 0.0, z).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!("could not place a loft section (kernel: {})", e.message),
+                    span,
+                )
+                .with_code("E0443")
+            })?;
+            sections.push(placed);
+        }
+        self.backend.loft(&sections).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not loft the sections into a solid (kernel: {})", e.message),
                 span,
             )
             .with_code("E0443")
@@ -3888,6 +4333,259 @@ mod tests {
         assert_eq!(c1.len(), PROFILE_ARC_SEGMENTS as usize);
     }
 
+    // ---- Lowering: sweep (a profile dragged along a path) ----------------
+
+    #[test]
+    fn lowering_a_sweep_is_a_profile_then_a_sweep_node() {
+        // sweep(circle_profile(10), arc_path(30mm, 90deg)) discretizes the section to a
+        // planar face (a `profile` node) then sweeps it along the arc polyline (a
+        // `sweep` node wrapping that face) — the two backend ops the design specifies.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let sect = circle_profile(10.0mm);
+                let path = arc_path(30.0mm, 90deg);
+                return sweep(sect, path);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("sweep lowers");
+
+        let Some(StubNode::Sweep { inner, path_points }) = b.node(root) else {
+            panic!("a sweep root should be a sweep node, got {:?}", b.node(root));
+        };
+        // The wrapped node is the circle section face (PROFILE_ARC_SEGMENTS vertices).
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Profile { points }) if *points == PROFILE_ARC_SEGMENTS as usize
+        ));
+        // The arc spine has at least two points (a 90° arc => one quarter-turn worth).
+        assert!(*path_points >= 2, "the path has at least two points");
+    }
+
+    #[test]
+    fn lowering_a_helix_sweep_builds_a_coarse_spring() {
+        // A helix_path sweep lowers to a profile + sweep with a many-point spine (one
+        // per path segment over the turns) — a coarse spring. It must lower cleanly.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return sweep(circle_profile(3.0mm), helix_path(20.0mm, 8.0mm, 3));
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("helix sweep lowers");
+        let Some(StubNode::Sweep { path_points, .. }) = b.node(root) else {
+            panic!("expected a sweep node");
+        };
+        // 3 turns × 64 segments/turn => ~192 spine points: a genuine coarse helix.
+        assert!(
+            *path_points > 100,
+            "a 3-turn helix should have many spine points, got {path_points}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_degenerate_arc_path_is_e0440() {
+        // arc_path with a zero radius (or an angle outside (0, 2π]) sweeps nothing:
+        // degenerate. Rejected at the kernel boundary with E0440, mirroring revolve.
+        let zero_radius = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return sweep(circle_profile(5.0mm), arc_path(0.0mm, 90deg)); }
+        "#;
+        let design = design_of(zero_radius);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-radius arc must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0440")),
+            "got: {err:?}"
+        );
+
+        // An angle beyond a full turn (> 2π) would self-overlap: also E0440.
+        let big_angle = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return sweep(circle_profile(5.0mm), arc_path(30.0mm, 7.0rad)); }
+        "#;
+        let design = design_of(big_angle);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a >2π arc angle must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0440")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_degenerate_helix_path_is_e0440() {
+        // helix_path with a non-positive pitch (or turns) sweeps nothing: E0440.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return sweep(circle_profile(3.0mm), helix_path(20.0mm, 0.0mm, 3)); }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-pitch helix must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0440")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_huge_helix_turns_is_e0440_not_a_hang() {
+        // RUNAWAY GUARD (invariant 2): `turns` is an untrusted input that drives the
+        // (non-fuel-limited) path discretization loop. A gigantic turns count must be a
+        // clean E0440 (the MAX_PATH_SEGMENTS cap), NEVER a hang / OOM.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return sweep(circle_profile(1.0mm), helix_path(10.0mm, 2.0mm, 1000000000)); }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a runaway helix must be capped");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0440")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn path_wire_is_deterministic_across_evaluations() {
+        // DETERMINISM (design risk #2): the same source must discretize the same path
+        // to the SAME polyline, point-for-point, every time — the §3 contract. Build the
+        // same arc and helix twice and assert the polylines are byte-identical.
+        let arc = crate::ir::Path::Arc {
+            radius: crate::ir::Quantity::mm(30.0),
+            angle: crate::ir::Quantity::new(
+                std::f64::consts::FRAC_PI_2,
+                crate::units::Dimension::Angle,
+            ),
+        };
+        let a1 = path_wire(&arc, Span::new(0, 0)).expect("arc 1");
+        let a2 = path_wire(&arc, Span::new(0, 0)).expect("arc 2");
+        assert_eq!(a1, a2, "the same arc path must discretize identically");
+        assert!(a1.points.len() >= 2, "an arc has at least two points");
+        // The first point is at the origin (where the profile section sits).
+        assert_eq!(a1.points[0], (0.0, 0.0, 0.0), "the path starts at the origin");
+
+        let helix = crate::ir::Path::Helix {
+            radius: crate::ir::Quantity::mm(20.0),
+            pitch: crate::ir::Quantity::mm(8.0),
+            turns: crate::ir::Quantity::count(3.0),
+        };
+        let h1 = path_wire(&helix, Span::new(0, 0)).expect("helix 1");
+        let h2 = path_wire(&helix, Span::new(0, 0)).expect("helix 2");
+        assert_eq!(h1, h2, "the same helix path must discretize identically");
+        assert_eq!(h1.points[0], (0.0, 0.0, 0.0), "the helix starts at the origin");
+    }
+
+    // ---- Lowering: loft (a list of profiles blended along an axis) -------
+
+    #[test]
+    fn lowering_a_loft_is_placed_profiles_then_a_loft_node() {
+        // loft([rect, circle], 30mm, datum_z()) builds one profile face per section,
+        // places each at its even height (a translate), then blends them (a `loft` node).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("loft lowers");
+
+        let Some(StubNode::Loft { sections }) = b.node(root) else {
+            panic!("a loft root should be a loft node, got {:?}", b.node(root));
+        };
+        assert_eq!(sections.len(), 2, "two sections");
+        // Each section is a placed (translated) profile face. The first is at Z=0, the
+        // last at Z=30mm.
+        let Some(StubNode::Translate { inner: f0, dz: z0, .. }) = b.node(sections[0]) else {
+            panic!("section 0 should be a placed face");
+        };
+        let Some(StubNode::Translate { dz: z1, .. }) = b.node(sections[1]) else {
+            panic!("section 1 should be a placed face");
+        };
+        assert_eq!(*z0, 0.0, "the first section sits at Z=0");
+        assert_eq!(*z1, 30.0, "the last section sits at Z=height");
+        // The first wrapped face is the rectangle (4 vertices).
+        assert!(matches!(
+            b.node(*f0),
+            Some(StubNode::Profile { points }) if *points == 4
+        ));
+    }
+
+    #[test]
+    fn lowering_a_one_profile_loft_is_e0442() {
+        // A loft needs at least 2 profiles to blend between. One is degenerate: E0442.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return loft([rect_profile(40.0mm, 20.0mm)], 30.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a 1-profile loft must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0442")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_runaway_loft_profile_list_is_e0442_not_a_hang() {
+        // RUNAWAY GUARD (invariant 2): the profile list is an untrusted input that
+        // drives the (non-fuel-limited) lowering loop. A list far over
+        // MAX_PROFILE_SECTIONS must be a clean E0442, NEVER a hang. Build a list of
+        // (MAX_PROFILE_SECTIONS + 1) profiles directly on the design and lower it.
+        let mut design = Design::default();
+        let mut profiles = Vec::new();
+        for _ in 0..(MAX_PROFILE_SECTIONS + 1) {
+            profiles.push(design.add_profile(Profile::Circle {
+                d: crate::ir::Quantity::mm(10.0),
+            }));
+        }
+        let axis = design.add_shape(ShapeKind::Axis, Span::new(0, 0), Vec::new());
+        let root = design.add_shape(
+            ShapeKind::Loft {
+                profiles,
+                height: crate::ir::Quantity::mm(30.0),
+            },
+            Span::new(0, 0),
+            vec![axis],
+        );
+        // Lower the loft root directly (it is the emitted deliverable).
+        let mut b = StubBackend::new();
+        let err =
+            lower_shape_to(&design, &mut b, root).expect_err("a runaway loft must be capped");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0442")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_loft_height_is_e0441() {
+        // A zero/negative height lofts nothing: degenerate. Rejected with E0441.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 0.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-height loft must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0441")),
+            "got: {err:?}"
+        );
+    }
+
     // ---- Lowering: gear_pair (placement at center distance) --------------
 
     #[test]
@@ -3956,6 +4654,8 @@ mod tests {
                 StubNode::Shell { .. } => "shell",
                 StubNode::FilletEdges { .. } => "fillet_edges",
                 StubNode::ChamferEdges { .. } => "chamfer_edges",
+                StubNode::Sweep { .. } => "sweep",
+                StubNode::Loft { .. } => "loft",
             })
             .collect();
         assert_eq!(

@@ -1036,3 +1036,191 @@ fn selective_fillet_edge_selection_is_deterministic_across_build_orders() {
         "the same selective fillet built two ways must measure the same volume: {a} vs {b}"
     );
 }
+
+// ---- Sweep + loft (Pillar 2 Phase 3) -------------------------------------
+
+#[test]
+fn sweep_pipe_example_exports_valid_stl_and_step() {
+    // The `sweep` builder, end to end: the elbow pipe example exports as a valid
+    // STL/STEP through the real OCCT MakePipeShell.
+    build_and_validate(
+        include_str!("../../../examples/sweep_pipe.datum"),
+        "sweep_pipe",
+    );
+}
+
+#[test]
+fn loft_transition_example_exports_valid_stl_and_step() {
+    // The `loft` builder, end to end: the square-to-round transition example exports
+    // as a valid STL/STEP through the real OCCT ThruSections.
+    build_and_validate(
+        include_str!("../../../examples/loft_transition.datum"),
+        "loft_transition",
+    );
+}
+
+#[test]
+fn swept_pipe_volume_is_approximately_section_area_times_path_length() {
+    // `sweep(circle_profile(d), arc_path(r, angle))` lowers to a real OCCT
+    // MakePipeShell. By Pappus's theorem the swept solid's volume is the section AREA
+    // times the path's CENTERLINE length: π·(d/2)² · (r·angle). For d = 10mm, r = 30mm,
+    // angle = 90° (π/2): area ≈ 78.54 mm², centerline ≈ 47.12 mm, volume ≈ 3701 mm³.
+    // This is the M1 "real geometry, not a stub" check for sweep. (Generous tolerance:
+    // the polyline-approximated path and the pipe end-caps perturb the exact value.)
+    let src = r#"
+        fn main() { process fdm; emit p(); }
+        fn p() -> Solid {
+            return sweep(circle_profile(10.0mm), arc_path(30.0mm, 90deg));
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    let design = result.design.as_ref().expect("sweep produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("sweep lowers");
+    let vol = backend.volume(handle).expect("OCCT measures swept volume");
+
+    let area = std::f64::consts::PI * 5.0 * 5.0; // π·r², r = d/2 = 5mm
+    let centerline = 30.0 * std::f64::consts::FRAC_PI_2; // r·angle, 90°
+    let expected = area * centerline; // ≈ 3701 mm³
+    assert!(
+        vol.is_finite() && vol > 0.0,
+        "a swept pipe has positive, finite volume, got {vol}"
+    );
+    assert!(
+        (vol - expected).abs() < expected * 0.1,
+        "swept pipe volume {vol} should be ~ section_area*path_length {expected} (within 10%)"
+    );
+}
+
+#[test]
+fn lofted_volume_is_between_its_two_section_extrusions() {
+    // `loft([rect, circle], height, axis)` blends the two sections over the height. A
+    // blended solid's volume must lie BETWEEN the two degenerate cases — extruding the
+    // SMALLER section the whole height (a lower bound) and extruding the LARGER section
+    // the whole height (an upper bound). This proves the loft really runs the kernel
+    // ThruSections (real geometry, not a stub) AND blends (it is neither prism). Here
+    // rect 40x20 (area 800) and circle d=15 (area ≈ 176.7) over 30mm.
+    let loft_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            return loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z());
+        }
+    "#;
+    // The lower-bound prism: the smaller (circle) section the whole height.
+    let small_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return extrude(circle_profile(15.0mm), 30.0mm, datum_z()); }
+    "#;
+    // The upper-bound prism: the larger (rect) section the whole height.
+    let big_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return extrude(rect_profile(40.0mm, 20.0mm), 30.0mm, datum_z()); }
+    "#;
+    let mut backend = OcctBackend::new();
+    let lofted = volume_of(loft_src, &mut backend);
+    let small = volume_of(small_src, &mut backend);
+    let big = volume_of(big_src, &mut backend);
+    assert!(
+        lofted.is_finite() && lofted > 0.0,
+        "a lofted solid has positive, finite volume, got {lofted}"
+    );
+    assert!(
+        lofted > small && lofted < big,
+        "lofted volume {lofted} should be between the small {small} and large {big} extrusions"
+    );
+}
+
+#[test]
+fn helix_sweep_builds_a_coarse_spring_with_positive_volume() {
+    // A `helix_path` sweep is a spring/thread: the real OCCT MakePipeShell over a
+    // multi-turn helical spine must yield a valid, positive-volume solid that exports.
+    // (Coarse: a small section and a few turns keep the test fast.)
+    let src = r#"
+        fn main() { process fdm; emit s(); }
+        fn s() -> Solid {
+            return sweep(circle_profile(3.0mm), helix_path(20.0mm, 8.0mm, 3));
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    let design = result.design.as_ref().expect("helix sweep produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("helix sweep lowers");
+    let vol = backend.volume(handle).expect("OCCT measures spring volume");
+    assert!(
+        vol.is_finite() && vol > 0.0,
+        "a helical spring has positive, finite volume, got {vol}"
+    );
+
+    // It exports a valid STL with many triangles (a helix is geometrically rich).
+    let dir = std::env::temp_dir();
+    let stl = dir.join("datum_m1_export_spring.stl");
+    let tris = backend.write_stl(handle, &stl, 0.2).expect("STL export");
+    assert!(tris > 50, "a helical spring has many triangles, got {tris}");
+    let _ = std::fs::remove_file(&stl);
+}
+
+#[test]
+fn lofted_solid_built_two_ways_measures_the_same_volume() {
+    // DETERMINISM (design risk #2): the same loft, expressed two ways (inline vs via a
+    // helper that returns the profiles' base solid path), must lower to the SAME
+    // measured volume — the section discretization + even placement depend only on the
+    // IR (the §3 contract), never the kernel's section order.
+    let via_inline = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            return loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z());
+        }
+    "#;
+    let via_let = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let a: Profile = rect_profile(40.0mm, 20.0mm);
+            let c: Profile = circle_profile(15.0mm);
+            let axis: Axis = datum_z();
+            return loft([a, c], 30.0mm, axis);
+        }
+    "#;
+    let mut backend = OcctBackend::new();
+    let a = volume_of(via_inline, &mut backend);
+    let b = volume_of(via_let, &mut backend);
+    assert!(
+        (a - b).abs() < a * 1e-9,
+        "the same loft built two ways must measure the same volume: {a} vs {b}"
+    );
+}
+
+#[test]
+fn sweep_and_loft_reject_degenerate_inputs_not_crashing() {
+    // The kernel boundary re-guards degenerate inputs (the lowerer already rejects
+    // them as E0440/E0442, but a direct backend call must surface a clean Err, never a
+    // crash). A single-point path and a <2-section loft are both rejected.
+    use datum_core::geom::{PathSpec, PathSpecKind};
+    let mut backend = OcctBackend::new();
+    let square = backend
+        .profile(&[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)])
+        .expect("a square profile builds a face");
+    // A degenerate helix-sampled path with a single point cannot be swept (the
+    // B-spline fit needs at least two distinct points).
+    let one_point = PathSpec {
+        kind: PathSpecKind::Helix {
+            radius: 10.0,
+            pitch: 2.0,
+            turns: 1.0,
+        },
+        points: vec![(0.0, 0.0, 0.0)],
+    };
+    assert!(
+        backend.sweep(square, &one_point).is_err(),
+        "a single-point path must surface as an Err, not a crash"
+    );
+    // A <2-section loft is degenerate.
+    let one_section = [square];
+    assert!(
+        backend.loft(&one_section).is_err(),
+        "a 1-section loft must surface as an Err, not a crash"
+    );
+}

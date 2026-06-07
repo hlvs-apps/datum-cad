@@ -14,7 +14,9 @@
 //! evaluator owns (it returns a reference to a provided interface, not geometry),
 //! so the evaluator handles it directly. The pure-geometry stubs live here.
 
-use crate::ir::{Design, Profile, ProfileId, Quantity, ShapeId, ShapeKind, SubShapeRef};
+use crate::ir::{
+    Design, Path, PathId, Profile, ProfileId, Quantity, ShapeId, ShapeKind, SubShapeRef,
+};
 use crate::span::Span;
 use crate::units::Dimension;
 
@@ -134,6 +136,58 @@ pub fn extrude(
     span: Span,
 ) -> ShapeId {
     design.add_shape(ShapeKind::Extrude { profile, height }, span, vec![axis])
+}
+
+// --- Path builders + sweep/loft (Pillar 2 Phase 3) -------------------------
+
+/// `arc_path(radius, angle)` — a circular arc path (an elbow/bend). Records the
+/// `Path::Arc` in the path arena; the §3 discretization to a wire and the
+/// degeneracy check (E0440: radius ≤ 0 or angle outside (0, 2π]) fire at lowering.
+pub fn arc_path(design: &mut Design, radius: Quantity, angle: Quantity) -> PathId {
+    design.add_path(Path::Arc { radius, angle })
+}
+
+/// `helix_path(radius, pitch, turns)` — a helical path (a spring/thread). Records
+/// the `Path::Helix` in the path arena; the §3 discretization to a wire and the
+/// degeneracy check (E0440: non-positive radius/pitch/turns) fire at lowering.
+pub fn helix_path(design: &mut Design, radius: Quantity, pitch: Quantity, turns: Quantity) -> PathId {
+    design.add_path(Path::Helix {
+        radius,
+        pitch,
+        turns,
+    })
+}
+
+/// `sweep(profile, path)` — drag a 2D `profile` along `path`, producing a swept
+/// solid (a pipe/elbow/spring). A primitive (NO solid inputs, like `extrude`'s axis
+/// is its only input — `sweep` has none, the path fully determines the trajectory).
+/// Records the `profile` + `path` ids for lowering.
+///
+/// The profile's degeneracy (E0439), the path's degeneracy (E0440), and a kernel
+/// build failure — a self-intersecting sweep — (E0443) are validated at geometry
+/// lowering, mirroring the box (E0422) positivity guard.
+pub fn sweep(design: &mut Design, profile: ProfileId, path: PathId, span: Span) -> ShapeId {
+    design.add_shape(ShapeKind::Sweep { profile, path }, span, Vec::new())
+}
+
+/// `loft(profiles, height, axis)` — blend between the 2+ `profiles` placed evenly
+/// along `axis` over `height`, producing a transitioning solid (a rect→circle
+/// horn). Returns the new shape's id, linked to the axis datum (`inputs[0]`, the
+/// same single-axis input shape `extrude`/`revolve` use). Records the `profiles` +
+/// `height` for lowering.
+///
+/// The ≥2-and-bounded profile-count check (E0442, the runaway guard), the
+/// non-positive `height` (E0441), each profile's degeneracy (E0439), and a kernel
+/// build failure (E0443) are all validated at geometry lowering, mirroring the box
+/// (E0422) positivity guard.
+pub fn loft(
+    design: &mut Design,
+    profiles: Vec<ProfileId>,
+    height: Quantity,
+    axis: ShapeId,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::Loft { profiles, height }, span, vec![axis])
 }
 
 /// `shell(solid, open_faces, thickness)` — HOLLOW `solid` to a uniform wall
@@ -397,14 +451,16 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                     worklist.push(base);
                 }
             }
-            // A box, a revolve, or an extrude has no gear PITCH diameter — none is a
-            // meshing primitive, so each contributes nothing to a gear
-            // center-distance read (like an axis / opaque node). Their geometric
+            // A box, a revolve, an extrude, a sweep, or a loft has no gear PITCH
+            // diameter — none is a meshing primitive, so each contributes nothing to a
+            // gear center-distance read (like an axis / opaque node). Their geometric
             // outer size is a freeform read the gear-mesh accessor deliberately does
             // not infer.
             ShapeKind::Box { .. }
             | ShapeKind::Revolve { .. }
             | ShapeKind::Extrude { .. }
+            | ShapeKind::Sweep { .. }
+            | ShapeKind::Loft { .. }
             | ShapeKind::Axis
             | ShapeKind::Opaque => {}
         }

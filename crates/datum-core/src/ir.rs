@@ -80,6 +80,40 @@ pub enum Profile {
     },
 }
 
+/// A stable index into [`Design::paths`] — the path arena (Pillar 2 Phase 3).
+/// Newtyped (like [`ProfileId`]) so a path handle can't be confused with a profile
+/// or shape handle. Indices are assigned in deterministic evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PathId(pub usize);
+
+/// A sweep PATH produced by a path-builder builtin (`arc_path`, `helix_path`)
+/// (Pillar 2 Phase 3). Like [`Profile`], it is OPAQUE, produced only by builtins,
+/// and carries NO authored coordinates — only dimensioned builder parameters — so
+/// the absolute-coordinate ban (LANGUAGE §0) is preserved. A `sweep(profile, path)`
+/// drags a 2D [`Profile`] section along the path.
+///
+/// The DETERMINISM-CRITICAL discretization (turning a path into a concrete wire of
+/// `(x, y, z)` points for the kernel) lives in [`crate::geom`] (owned by
+/// `datum-core`), NOT the backend, so the same source yields the same path across
+/// OCCT versions. Free polyline/spline paths are deliberately deferred (they would
+/// want an authored coordinate list).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Path {
+    /// `arc_path(radius, angle)` — a circular arc of the given `radius` swept
+    /// through `angle`, lying in a plane that starts tangent to `+Z` at the origin
+    /// (so the section rises and curves over — an elbow / bend). A degenerate
+    /// `radius <= 0`, or an `angle` outside `(0, 2π]`, is E0440 at lowering.
+    Arc { radius: Quantity, angle: Quantity },
+    /// `helix_path(radius, pitch, turns)` — a helix of the given `radius`, axial
+    /// rise `pitch` per turn, for `turns` revolutions (a spring / thread). A
+    /// non-positive `radius`/`pitch`/`turns` is E0440 at lowering.
+    Helix {
+        radius: Quantity,
+        pitch: Quantity,
+        turns: Quantity,
+    },
+}
+
 /// Whether a [`SubShapeRef`] names a set of EDGES or a set of FACES of a solid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SubShapeKind {
@@ -226,6 +260,34 @@ pub enum ShapeKind {
     ChamferEdges {
         edges: SubShapeRef,
         distance: Quantity,
+    },
+    /// `sweep(profile, path)` — drag a 2D [`Profile`] (by `profile`, an index into
+    /// [`Design::profiles`]) along a [`Path`] (by `path`, an index into
+    /// [`Design::paths`]), producing a swept solid (a pipe/elbow/spring) (Pillar 2
+    /// Phase 3). A primitive: it has NO solid inputs (it only PRODUCES a solid),
+    /// like `box`/`extrude`. Lowers to [`crate::geom::GeometryBackend::profile`] (a
+    /// planar face from the profile's discretized polygon) then
+    /// [`crate::geom::GeometryBackend::sweep`] (a `BRepOffsetAPI_MakePipeShell` over
+    /// the path wire datum-core builds from the arc/helix params). A degenerate
+    /// profile (E0439), a degenerate path (E0440), or a kernel build failure — a
+    /// self-intersecting sweep — (E0443) is rejected at lowering, mirroring the box
+    /// (E0422) positivity guard.
+    Sweep { profile: ProfileId, path: PathId },
+    /// `loft(profiles, height, axis)` — blend between 2+ 2D [`Profile`] sections
+    /// (by `profiles`, indices into [`Design::profiles`]) placed evenly along the
+    /// `axis` (`inputs[0]`, the `+Z` datum) over `height`, producing a smoothly
+    /// transitioning solid (a rect→circle horn) (Pillar 2 Phase 3). Lowers to one
+    /// [`crate::geom::GeometryBackend::profile`] per section then
+    /// [`crate::geom::GeometryBackend::loft`] (a `BRepOffsetAPI_ThruSections` over
+    /// the placed section faces). `loft` needs ≥ 2 profiles and ≤
+    /// [`crate::geom::MAX_PROFILE_SECTIONS`] (the runaway guard, since lowering is
+    /// NOT fuel-limited — analogue of `MAX_PATTERN_COPIES`); fewer/more is E0442. A
+    /// degenerate profile (E0439), a non-positive `height` (E0441), or a kernel
+    /// build failure — non-coplanar/incompatible sections — (E0443) is rejected at
+    /// lowering, mirroring the box (E0422) positivity guard.
+    Loft {
+        profiles: Vec<ProfileId>,
+        height: Quantity,
     },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
@@ -1192,6 +1254,11 @@ pub struct Design {
     /// mirroring `shapes` / `connectors` / `standard_parts`. An `extrude`/`sweep`/
     /// `loft` node references a profile by its [`ProfileId`].
     pub profiles: Vec<Profile>,
+    /// All sweep paths produced by path-builder builtins (Pillar 2 Phase 3),
+    /// indexed by `PathId.0`. Insertion-ordered, deterministic (`Vec`, never a
+    /// `HashMap`), mirroring `profiles`. A `sweep` node references a path by its
+    /// [`PathId`].
+    pub paths: Vec<Path>,
     /// All provided interfaces, in `provide(...)` order.
     pub interfaces: Vec<Interface>,
     /// All recorded `connect(...)` pairings, in source order. These drive the
@@ -1240,6 +1307,14 @@ impl Design {
     pub fn add_profile(&mut self, profile: Profile) -> ProfileId {
         let id = ProfileId(self.profiles.len());
         self.profiles.push(profile);
+        id
+    }
+
+    /// Record a sweep [`Path`], returning its [`PathId`] into [`Design::paths`]
+    /// (Pillar 2 Phase 3). Deterministic: ids are assigned in evaluation order.
+    pub fn add_path(&mut self, path: Path) -> PathId {
+        let id = PathId(self.paths.len());
+        self.paths.push(path);
         id
     }
 

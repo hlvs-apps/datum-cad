@@ -33,8 +33,8 @@ use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
     CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface, Metric,
-    Obligation, ObligationPredicate, PartId, PartKind, Process, ProfileId, ShapeId, Signature,
-    SubShapeKind, SubShapeRef,
+    Obligation, ObligationPredicate, PartId, PartKind, PathId, Process, ProfileId, ShapeId,
+    Signature, SubShapeKind, SubShapeRef,
 };
 use crate::process::{is_process, seed_targets};
 use crate::span::{Span, Spanned};
@@ -205,6 +205,9 @@ enum Value {
     /// A 2D profile (Pillar 2), by id into [`Design::profiles`]. Produced only by
     /// a `*_profile(...)` builtin; consumed by `extrude(...)`.
     Profile(ProfileId),
+    /// A sweep path (Pillar 2 Phase 3), by id into [`Design::paths`]. Produced only
+    /// by a `*_path(...)` builtin; consumed by `sweep(...)`.
+    Path(PathId),
     /// A reference to a symbolic named face/axis on a shape.
     Face(FaceRef),
     /// A deterministic SET of faces on one solid, named by a construction TAG
@@ -250,6 +253,7 @@ impl Value {
             Value::Shape(_) => "solid",
             Value::Part { .. } => "part",
             Value::Profile(_) => "profile",
+            Value::Path(_) => "path",
             Value::Face(_) => "face",
             Value::FaceSet { .. } => "face set",
             Value::EdgeSet { .. } => "edge set",
@@ -1658,6 +1662,46 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::extrude(&mut self.design, profile, height, axis, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // --- Path builders + sweep/loft (Pillar 2 Phase 3) ----------------
+            // Each path builder records a `Path` in the path arena and returns its id
+            // as a `Value::Path`. Degeneracy (radius ≤ 0, angle outside (0, 2π],
+            // non-positive pitch/turns) is rejected at geometry lowering (E0440),
+            // mirroring the revolve (E0427/E0428) positivity guards.
+            "arc_path" => {
+                let radius = self.arg_number(name, argv, 0, span)?;
+                let angle = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::arc_path(&mut self.design, radius, angle);
+                Ok(Some(Value::Path(id)))
+            }
+            "helix_path" => {
+                let radius = self.arg_number(name, argv, 0, span)?;
+                let pitch = self.arg_number(name, argv, 1, span)?;
+                let turns = self.arg_number(name, argv, 2, span)?;
+                let id = geom_stub::helix_path(&mut self.design, radius, pitch, turns);
+                Ok(Some(Value::Path(id)))
+            }
+            // `sweep(profile, path)` drags the 2D `profile` along `path`, producing a
+            // swept solid (a pipe/elbow/spring). A single IR node like `extrude`. A
+            // degenerate profile (E0439), a degenerate path (E0440), or a kernel build
+            // failure (E0443) is rejected at lowering.
+            "sweep" => {
+                let profile = self.arg_profile(name, argv, 0, span)?;
+                let path = self.arg_path(name, argv, 1, span)?;
+                let id = geom_stub::sweep(&mut self.design, profile, path, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `loft(profiles, height, axis)` blends between the 2+ `profiles` placed
+            // evenly along `axis` over `height`. A single IR node. The ≥2-and-bounded
+            // profile-count check (E0442), the non-positive-height (E0441), the
+            // degenerate-profile (E0439) and the kernel-build (E0443) checks all fire
+            // at geometry lowering.
+            "loft" => {
+                let profiles = self.arg_profile_list(name, argv, 0, span)?;
+                let height = self.arg_number(name, argv, 1, span)?;
+                let axis = self.arg_shape(name, argv, 2, span)?;
+                let id = geom_stub::loft(&mut self.design, profiles, height, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `shell(solid, open_faces, thickness)` HOLLOWS `solid` to a uniform wall
             // `thickness`, removing the faces named by `open_faces` (a single
             // `FaceSet` or a `[FaceSet]`) so the cavity opens — an open-top cup, a
@@ -2865,6 +2909,103 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Fetch argument `i` as a `Path` id (the result of an `arc_path`/`helix_path`).
+    /// Used by `sweep(profile, path)`. The static type checker already rejects a
+    /// non-`Path` in the slot; this is the runtime safety net (mirrors `arg_profile`).
+    fn arg_path(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<PathId> {
+        match argv.get(i) {
+            Some((Value::Path(id), _)) => Ok(*id),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a path, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as a list of `Profile` ids — every element of a `[Profile]`
+    /// (`[rect_profile(...), circle_profile(...)]`). Used by `loft(profiles, …)`. The
+    /// ≥2-and-bounded count check is a LOWERING-time E0442; this only collects the
+    /// ids (or rejects a non-profile/non-list at runtime). The static type checker
+    /// already rejects a non-`[Profile]` in the slot; this is the runtime safety net
+    /// (mirrors `arg_face_sets`).
+    fn arg_profile_list(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<Vec<ProfileId>> {
+        match argv.get(i) {
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match v {
+                        Value::Profile(id) => out.push(*id),
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `{}` must be a list of profiles, found a list \
+                                     containing {}",
+                                    i + 1,
+                                    fname,
+                                    other.kind_name()
+                                ),
+                                *aspan,
+                                "E0329",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a list of profiles, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
     /// Fetch argument `i` as a single `FaceSet` (`b.face_top`) — its base `ShapeId`
     /// and bare construction tag. Used by `edge_between(faces_a, faces_b)` (Approach
     /// C). The static type checker already rejects a non-`FaceSet` in the slot; this
@@ -3103,6 +3244,10 @@ fn is_builtin(name: &str) -> bool {
             | "regular_profile"
             | "rounded_rect_profile"
             | "extrude"
+            | "arc_path"
+            | "helix_path"
+            | "sweep"
+            | "loft"
             | "shell"
             | "fillet_edges"
             | "chamfer_edges"

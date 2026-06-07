@@ -1,0 +1,41 @@
+// sweep_pipe.datum — an elbow pipe, a 2D section dragged along a curved path.
+//
+// `sweep(profile, path)` drags a closed 2D `Profile` along a `Path` (a curved
+// trajectory), producing a swept solid. Here a `circle_profile(diameter)` is swept
+// along an `arc_path(radius, angle)` — a 90° quarter-circle bend — yielding an
+// elbow pipe. Both the section and the path are built by builtins from dimensioned
+// scalars ONLY: no coordinates, no sketch grammar.
+//
+// The OCCT backend discretizes the arc to a deterministic polyline (the §3
+// discretization is owned by datum-core, not the kernel, so the same source names
+// the same geometry across OCCT versions), builds the spine wire, and runs
+// `BRepOffsetAPI_MakePipeShell` to sweep the section along it. `datum build
+// sweep_pipe.datum -o out.step` exports a real, watertight STL/STEP. Change the
+// section diameter, the bend radius, or the angle and the pipe re-derives.
+//
+// The profile must be non-degenerate (a positive diameter — else E0439); the path
+// must be non-degenerate (a positive radius and an angle in (0, 2π] — else E0440);
+// and the bend must be wider than the section, else the sweep self-intersects
+// (a kernel failure surfaced as E0443).
+//
+// Like `box_plate`, `fn main` sets the build process and emits the deliverable; the
+// part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit elbow_pipe(section_diameter: 10.0mm, bend_radius: 30.0mm, bend: 90deg);
+}
+
+fn elbow_pipe(
+    section_diameter: Length = 10.0mm,
+    bend_radius: Length = 30.0mm,
+    bend: Angle = 90deg,
+) -> Solid {
+    require(section_diameter > 0.0mm);          // a section needs a positive diameter
+    require(bend_radius > 0.0mm);               // a bend needs a positive radius
+    require(bend_radius * 2.0 > section_diameter); // keep the bend wider than the section
+
+    let section: Profile = circle_profile(section_diameter);
+    let path: Path = arc_path(bend_radius, bend);
+    return sweep(section, path);
+}

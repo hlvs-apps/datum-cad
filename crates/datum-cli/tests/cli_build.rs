@@ -985,3 +985,45 @@ fn build_gear_chain_to_stl_exits_zero_and_writes_solid() {
         "the exported STL must contain geometry"
     );
 }
+
+#[test]
+fn build_sweep_pipe_to_step_exits_zero_and_writes_valid_header() {
+    // The `sweep` builder, end to end through the CLI: the elbow-pipe example must
+    // export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_sweep_pipe.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("sweep_pipe.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of sweep_pipe should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_loft_transition_to_step_exits_zero_and_writes_valid_header() {
+    // The `loft` builder, end to end through the CLI: the square-to-round transition
+    // example must export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_loft_transition.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("loft_transition.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of loft_transition should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}

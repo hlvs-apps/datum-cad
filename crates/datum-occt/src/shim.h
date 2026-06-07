@@ -108,6 +108,31 @@ struct OcctCtx {
   std::size_t chamfer_edges(std::size_t h, rust::Slice<const double> edges,
                             double distance);
 
+  // Sweep + loft (Pillar 2 Phase 3).
+  // Drag the planar profile FACE `h` along an EXACT spine the lowerer parameterized:
+  //   `kind` 0 = ARC: a true circular-arc edge of `radius` swept through `angle`
+  //     (rad), in the X-Z plane, starting at the origin tangent to +Z, centre at
+  //     (radius, 0, 0). Built as one Geom_Circle arc edge (a true torus segment — a
+  //     polyline spine would mis-measure on the kinks).
+  //   `kind` 1 = HELIX: a B-spline interpolated through `path_pts` (interleaved
+  //     [x0,y0,z0, …] mm, the §3 fixed-resolution sampling computed in datum-core),
+  //     the first AT the origin. A helix is not a single OCCT edge primitive, but its
+  //     sampling is exact + deterministic.
+  // Runs BRepOffsetAPI_MakePipeShell (with SetMode(IsFrenet) for a smooth frame and
+  // MakeSolid), REQUIRING IsDone() (and a non-null solid) before returning. A
+  // self-intersecting sweep, or a kernel failure, throws (-> a Rust Err), never a
+  // crash.
+  std::size_t sweep(std::size_t h, std::size_t kind, double radius, double angle,
+                    rust::Slice<const double> path_pts);
+
+  // Blend between the ordered profile-face sections `sections` (handles, each already
+  // PLACED at its height by datum-core) into a lofted solid. Runs
+  // BRepOffsetAPI_ThruSections (isSolid) over the section wires, REQUIRING IsDone()
+  // (and a non-null solid) before returning. Needs >= 2 sections (the caller enforces
+  // it; the shim re-guards). An incompatible/non-coplanar set, or a kernel failure,
+  // throws (-> a Rust Err), never a crash.
+  std::size_t loft(rust::Slice<const std::size_t> sections);
+
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
 

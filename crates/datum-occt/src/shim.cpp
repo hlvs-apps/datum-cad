@@ -16,12 +16,15 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -32,7 +35,13 @@
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAPI_PointsToBSpline.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <TColgp_Array1OfPnt.hxx>
+#include <gp_Circ.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
@@ -741,6 +750,153 @@ std::size_t OcctCtx::chamfer_edges(std::size_t h, rust::Slice<const double> edge
     throw std::runtime_error(std::string("chamfer_edges: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT chamfer_edges: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::sweep(std::size_t h, std::size_t kind, double radius,
+                           double angle, rust::Slice<const double> path_pts) {
+  try {
+    // Build the spine as an EXACT curve the lowerer parameterized: a true arc edge
+    // (kind 0) or a B-spline interpolated through the §3 fixed-resolution samples
+    // (kind 1, a helix). A true arc spine sweeps a true torus segment; a polyline
+    // spine would mis-measure on its kinks.
+    TopoDS_Edge spine_edge;
+    if (kind == 0) {
+      // ARC: a circular arc of `radius` swept through `angle` (rad) in the X-Z plane,
+      // origin -> (r(1-cos a), 0, r sin a), centre (radius, 0, 0). Build it from three
+      // points (start, mid, end) — robust and exactly on the circle.
+      if (!std::isfinite(radius) || radius <= 0.0 || !std::isfinite(angle) ||
+          angle <= 0.0) {
+        throw std::runtime_error("sweep: degenerate arc parameters");
+      }
+      const gp_Pnt p0(0.0, 0.0, 0.0);
+      const gp_Pnt pm(radius * (1.0 - std::cos(angle * 0.5)), 0.0,
+                      radius * std::sin(angle * 0.5));
+      const gp_Pnt p1(radius * (1.0 - std::cos(angle)), 0.0,
+                      radius * std::sin(angle));
+      GC_MakeArcOfCircle mkarc(p0, pm, p1);
+      if (!mkarc.IsDone()) {
+        throw std::runtime_error("sweep: could not build the arc spine");
+      }
+      BRepBuilderAPI_MakeEdge mke(mkarc.Value());
+      if (!mke.IsDone()) {
+        throw std::runtime_error("sweep: could not build the arc edge");
+      }
+      spine_edge = mke.Edge();
+    } else {
+      // HELIX (or any sampled spine): interpolate a smooth C2 B-spline through the
+      // sample points. The sampling is exact + deterministic (computed in datum-core);
+      // the B-spline gives a smooth frame so MakePipeShell measures correctly.
+      if (path_pts.size() < 6 || (path_pts.size() % 3) != 0) {
+        throw std::runtime_error("sweep: path needs at least two (x, y, z) points");
+      }
+      const std::size_t npts = path_pts.size() / 3;
+      TColgp_Array1OfPnt pts(1, static_cast<Standard_Integer>(npts));
+      for (std::size_t i = 0; i < npts; ++i) {
+        const double x = path_pts[3 * i];
+        const double y = path_pts[3 * i + 1];
+        const double z = path_pts[3 * i + 2];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+          throw std::runtime_error("sweep: non-finite path point");
+        }
+        pts.SetValue(static_cast<Standard_Integer>(i + 1), gp_Pnt(x, y, z));
+      }
+      GeomAPI_PointsToBSpline fit(pts);
+      Handle(Geom_BSplineCurve) curve = fit.Curve();
+      if (curve.IsNull()) {
+        throw std::runtime_error("sweep: could not fit the path spline");
+      }
+      BRepBuilderAPI_MakeEdge mke(curve);
+      if (!mke.IsDone()) {
+        throw std::runtime_error("sweep: could not build the path edge");
+      }
+      spine_edge = mke.Edge();
+    }
+    BRepBuilderAPI_MakeWire wire(spine_edge);
+    if (!wire.IsDone()) {
+      throw std::runtime_error("sweep: could not build the path wire");
+    }
+    // The profile is a planar FACE; MakePipeShell wants the section as a WIRE. Take
+    // the face's outer wire (the profile boundary).
+    const TopoDS_Shape& face = at(h);
+    if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
+      throw std::runtime_error("sweep: profile is not a face");
+    }
+    TopExp_Explorer wexp(face, TopAbs_WIRE);
+    if (!wexp.More()) {
+      throw std::runtime_error("sweep: profile face has no wire");
+    }
+    const TopoDS_Wire section = TopoDS::Wire(wexp.Current());
+    // Sweep the section along the spine. SetMode(IsFrenet) gives a smooth frame that
+    // tracks the curve (so a circular spine sweeps a true torus segment). MakeSolid
+    // caps the ends into a solid. REQUIRE IsDone() at every stage — a
+    // self-intersecting sweep (a bend tighter than the section) fails here, never a
+    // half-built shape.
+    BRepOffsetAPI_MakePipeShell mk(wire.Wire());
+    mk.SetMode(/*IsFrenet=*/Standard_True);
+    mk.Add(section);
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "sweep: the pipe operation failed (the path likely bends tighter than the "
+          "section)");
+    }
+    if (!mk.MakeSolid()) {
+      throw std::runtime_error("sweep: could not cap the swept shell into a solid");
+    }
+    TopoDS_Shape solid = mk.Shape();
+    if (solid.IsNull()) {
+      throw std::runtime_error("sweep: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT sweep: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("sweep: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT sweep: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::loft(rust::Slice<const std::size_t> sections) {
+  try {
+    // A loft needs >= 2 sections to blend. The lowerer already rejects a <2-section
+    // loft (E0442), but the boundary re-guards so a direct caller cannot FAULT the
+    // kernel.
+    if (sections.size() < 2) {
+      throw std::runtime_error("loft: needs at least two sections");
+    }
+    BRepOffsetAPI_ThruSections mk(/*isSolid=*/Standard_True, /*ruled=*/Standard_False);
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+      const TopoDS_Shape& face = at(sections[i]);
+      if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
+        throw std::runtime_error("loft: a section is not a face");
+      }
+      // ThruSections blends WIRES; take each placed face's outer boundary wire.
+      TopExp_Explorer wexp(face, TopAbs_WIRE);
+      if (!wexp.More()) {
+        throw std::runtime_error("loft: a section face has no wire");
+      }
+      mk.AddWire(TopoDS::Wire(wexp.Current()));
+    }
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "loft: the operation failed (the sections are likely incompatible)");
+    }
+    TopoDS_Shape solid = mk.Shape();
+    if (solid.IsNull()) {
+      throw std::runtime_error("loft: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT loft: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("loft: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT loft: unknown C++ exception");
   }
 }
 

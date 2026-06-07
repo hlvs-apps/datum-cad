@@ -11,7 +11,10 @@
 
 use std::path::Path;
 
-use datum_core::geom::{EdgeKey, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle};
+use datum_core::geom::{
+    EdgeKey, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle, PathSpec,
+    PathSpecKind,
+};
 
 #[cxx::bridge(namespace = "datum_occt")]
 mod ffi {
@@ -68,6 +71,15 @@ mod ffi {
             edges: &[f64],
             distance: f64,
         ) -> Result<usize>;
+        fn sweep(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            kind: usize,
+            radius: f64,
+            angle: f64,
+            path_pts: &[f64],
+        ) -> Result<usize>;
+        fn loft(self: Pin<&mut OcctCtx>, sections: &[usize]) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -255,6 +267,36 @@ impl GeometryBackend for OcctBackend {
             .chamfer_edges(h.0, &flat, distance)
             .map(Handle)
             .map_err(err)
+    }
+
+    fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {
+        // Pass the EXACT spine parameters the lowerer resolved: an arc (kind 0) builds
+        // a true circular-arc edge from `radius`/`angle`; a helix (kind 1) builds a
+        // B-spline through the §3 fixed-resolution sample points. Both are fully
+        // determined by datum-core (no kernel-order freedom); the shim only builds the
+        // precise curve and runs the kernel sweep.
+        let (kind, radius, angle) = match path.kind {
+            PathSpecKind::Arc { radius, angle } => (0usize, radius, angle),
+            PathSpecKind::Helix { .. } => (1usize, 0.0, 0.0),
+        };
+        let mut flat = Vec::with_capacity(path.points.len() * 3);
+        for (x, y, z) in &path.points {
+            flat.push(*x);
+            flat.push(*y);
+            flat.push(*z);
+        }
+        self.ctx
+            .pin_mut()
+            .sweep(h.0, kind, radius, angle, &flat)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
+        // The sections are already PLACED at their heights by datum-core; the shim
+        // only blends them. Pass the section handles through.
+        let idx: Vec<usize> = sections.iter().map(|h| h.0).collect();
+        self.ctx.pin_mut().loft(&idx).map(Handle).map_err(err)
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {

@@ -1876,6 +1876,37 @@ fn builtin(name: &str) -> Option<Builtin> {
         // failure (E0443) is rejected at geometry lowering, mirroring the box (E0422)
         // positivity guard.
         "extrude" => b(vec![Type::Profile, Type::length(), Type::Axis], Type::Solid),
+        // --- Path builders + sweep/loft (Pillar 2 Phase 3) ----------------------
+        // `arc_path(radius, angle)` / `helix_path(radius, pitch, turns)` -> a `Path`
+        // (annotatable, like `Profile`/`Solid`). Built from dimensioned scalars only;
+        // a degenerate path (radius ≤ 0, angle outside (0, 2π], non-positive
+        // pitch/turns) is rejected at geometry lowering (E0440), mirroring the
+        // revolve (E0427/E0428) positivity guards. The dimension checks are the
+        // EXISTING dimensioned-type checker.
+        "arc_path" => b(vec![Type::length(), Type::angle()], Type::Path),
+        "helix_path" => b(
+            vec![Type::length(), Type::length(), Type::count()],
+            Type::Path,
+        ),
+        // `sweep(profile, path)` -> a Solid: the 2D `profile` dragged along `path`
+        // (a pipe/elbow/spring). A degenerate profile (E0439), a degenerate path
+        // (E0440), or a kernel build failure — a self-intersecting sweep — (E0443) is
+        // rejected at geometry lowering.
+        "sweep" => b(vec![Type::Profile, Type::Path], Type::Solid),
+        // `loft(profiles, height, axis)` -> a Solid: blend between the 2+ `profiles`
+        // placed evenly along `axis` over `height`. `profiles` is a `[Profile]`;
+        // `height` a Length. Fewer than 2 profiles (or more than MAX_PROFILE_SECTIONS,
+        // the runaway guard) is E0442; a non-positive height (E0441), a degenerate
+        // profile (E0439), or a kernel build failure — non-coplanar/incompatible
+        // sections — (E0443) is rejected at geometry lowering.
+        "loft" => b(
+            vec![
+                Type::List(Box::new(Type::Profile)),
+                Type::length(),
+                Type::Axis,
+            ],
+            Type::Solid,
+        ),
         // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
         // width); helical: + a helix angle. Both yield a Solid.
         "spur_gear" => b(
@@ -2760,6 +2791,85 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "an Angle in extrude's height slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn path_builders_sweep_and_loft_type_check() {
+        // `arc_path(Length, Angle)`/`helix_path(Length, Length, Count)` yield a `Path`
+        // (annotatable, like `Profile`); `sweep(Profile, Path) -> Solid` and
+        // `loft([Profile], Length, Axis) -> Solid` accept them.
+        let ok = r#"
+            fn pipe() -> Solid {
+                let p: Path = arc_path(30.0mm, 90deg);
+                return sweep(circle_profile(10.0mm), p);
+            }
+            fn spring() -> Solid {
+                let h: Path = helix_path(20.0mm, 8.0mm, 5);
+                return sweep(circle_profile(3.0mm), h);
+            }
+            fn horn() -> Solid {
+                return loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z());
+            }
+            fn main() { process fdm; emit pipe(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "the path builders + sweep + loft must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn arc_path_with_a_length_angle_is_rejected() {
+        // `arc_path`'s second argument must be an `Angle`; a `Length` there is a static
+        // dimension error (the same the existing dimensioned-type checker gives).
+        let bad = r#"
+            fn p() -> Path {
+                return arc_path(30.0mm, 10.0mm);
+            }
+            fn main() { process fdm; emit sweep(circle_profile(5.0mm), p()); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Length in arc_path's angle slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn sweep_with_a_solid_in_the_path_slot_is_rejected() {
+        // `sweep`'s second argument must be a `Path`, not a `Solid`.
+        let bad = r#"
+            fn s() -> Solid {
+                let block = box(10.0mm, 10.0mm, 10.0mm);
+                return sweep(circle_profile(5.0mm), block);
+            }
+            fn main() { process fdm; emit s(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Solid in sweep's path slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn loft_with_a_non_profile_list_is_rejected() {
+        // `loft`'s first argument must be a `[Profile]`; a list of solids is rejected.
+        let bad = r#"
+            fn s() -> Solid {
+                let a = box(10.0mm, 10.0mm, 10.0mm);
+                let b = box(8.0mm, 8.0mm, 8.0mm);
+                return loft([a, b], 30.0mm, datum_z());
+            }
+            fn main() { process fdm; emit s(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a [Solid] in loft's profiles slot must be rejected by typeck"
         );
     }
 

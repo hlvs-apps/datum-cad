@@ -615,8 +615,10 @@ disambiguation.
 | E0437 | — | `a shell's wall thickness must be positive` / `… must be less than half the solid's smallest extent` / `could not shell the solid …` |
 | E0438 | — | `a shell must leave at least one face open` / `a shell cannot leave ALL faces open` |
 | E0439 | — | `a profile's … must be positive` / `a regular_profile needs at least 3 sides` |
-| E0441 | — | `an extrude's height must be positive` |
-| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` |
+| E0440 | — | `a path's … must be positive` / `an arc_path's angle must be greater than 0 and at most 2π` / `a helix_path's segment count exceeds the maximum` (a degenerate or runaway sweep path) |
+| E0441 | — | `an extrude's height must be positive` / `a loft's height must be positive` |
+| E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
+| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` |
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -699,11 +701,22 @@ disambiguation.
   `regular_profile` with an implausibly large side count (use `circle_profile` instead), or a
   `rounded_rect_profile` whose corner radius is too large for its width/height. **Fix:** give positive
   dimensions, at least 3 sides, and a corner radius under half the smallest extent.
-- **`E0441` (geom): degenerate extrude height.** An `extrude(profile, height, axis)` with a zero or
-  negative `height` (a zero-volume prism). **Fix:** give a positive height length.
-- **`E0443` (geom): extrude kernel build failed.** The profile face or the prism could not be formed by
-  the kernel (e.g. a self-touching profile wire). **Fix:** simplify the profile (a non-degenerate,
-  non-self-intersecting section) so the kernel can build a clean planar face and prism.
+- **`E0440` (geom): degenerate or runaway sweep path.** An `arc_path(radius, angle)` with a non-positive
+  `radius` or an `angle` outside `(0, 2π]`, or a `helix_path(radius, pitch, turns)` with a non-positive
+  `radius`/`pitch`/`turns` (a path that sweeps nothing), OR a helix with so many `turns` that its
+  fixed-resolution sampling would exceed the 100 000-segment cap (the runaway guard). **Fix:** give the arc
+  a positive radius and an angle in `(0, 2π]`; give the helix positive radius/pitch/turns; split or shorten
+  a giant helix.
+- **`E0441` (geom): degenerate extrude/loft height.** An `extrude(profile, height, axis)` or
+  `loft(profiles, height, axis)` with a zero or negative `height` (a zero-volume solid). **Fix:** give a
+  positive height length.
+- **`E0442` (geom): too few or too many loft profiles.** A `loft(profiles, …)` with fewer than 2 profiles
+  (nothing to blend between) or more than 256 (the runaway guard — the section list is an untrusted input
+  that drives a non-fuel-limited lowering loop). **Fix:** give the loft 2 to 256 profiles to blend.
+- **`E0443` (geom): extrude/sweep/loft kernel build failed.** The profile face, prism, swept pipe, or
+  lofted solid could not be formed by the kernel (e.g. a self-touching profile wire, a sweep whose path
+  bends tighter than the section, or incompatible loft sections). **Fix:** simplify the profile / widen the
+  bend relative to the section / make the loft sections compatible so the kernel can build a clean solid.
 - **`E0444` (geom): `edge_between` does not name exactly one edge.** An `edge_between(a, b)` whose two
   FACE sets share **zero** edges (they are opposite faces, e.g. `top` + `bottom`) or **more than one**, or
   whose two faces are on **different solids**. An edge is the intersection of exactly two ADJACENT faces.

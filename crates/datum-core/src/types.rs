@@ -31,6 +31,12 @@ pub enum Type {
     /// `sweep`/`loft`). It carries no authored coordinates — only dimensioned
     /// builder parameters — keeping the absolute-coordinate ban intact.
     Profile,
+    /// An opaque sweep PATH (Pillar 2 Phase 3), produced ONLY by a path-builder
+    /// builtin (`arc_path`, `helix_path`). Follows the `Profile`/`Solid` precedent:
+    /// first-class and ANNOTATABLE, so a helper can return one (`fn bend() -> Path`).
+    /// Consumed by `sweep(profile, path)`. It carries no authored coordinates — only
+    /// dimensioned builder parameters — keeping the absolute-coordinate ban intact.
+    Path,
     /// A symbolic named face / construction-history reference, the result of
     /// field access on a solid (`body.inner`, `body.axis`). These are resolved
     /// pre-kernel; in M0 they have no geometry. `provide(...)` registers an
@@ -121,6 +127,8 @@ impl Type {
             "Axis" => Some(Type::Axis),
             // A 2D section, annotatable like `Solid` (a helper may return one).
             "Profile" => Some(Type::Profile),
+            // A sweep path, annotatable like `Solid`/`Profile`.
+            "Path" => Some(Type::Path),
             "FitClass" => Some(Type::FitClass),
             // A norm-referenced purchased part (the result of a standard-part
             // builder). Usable as a `let`/return annotation.
@@ -184,6 +192,7 @@ impl Type {
             Type::Part => "Part".to_string(),
             Type::Axis => "Axis".to_string(),
             Type::Profile => "Profile".to_string(),
+            Type::Path => "Path".to_string(),
             Type::Face => "Face".to_string(),
             Type::FaceSet => "FaceSet".to_string(),
             Type::EdgeSet => "EdgeSet".to_string(),
