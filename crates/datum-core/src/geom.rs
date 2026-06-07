@@ -201,6 +201,23 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Round ALL edges of solid `h` with a single uniform `radius` (mm). The OCCT
+    /// backend builds it with `BRepFilletAPI_MakeFillet`, adding every edge of the
+    /// solid at the given radius and REQUIRING the operation report success before
+    /// returning. A non-positive/non-finite radius, or a radius too large for the
+    /// smallest edge (the kernel fillet fails to converge), surfaces as a clean
+    /// `Err`, never a panic. The result has STRICTLY LESS volume than the input
+    /// (material is removed at the rounded edges).
+    ///
+    /// The default errors so a focused test mock that builds no fillets need not
+    /// provide it — a `fillet` it never calls surfaces as a clean `Err`, never a
+    /// panic. The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn fillet(&mut self, _h: Handle, _radius: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support filleting (fillet unimplemented)",
+        ))
+    }
+
     /// A compound assembly of `parts` — a single shape grouping several solids
     /// without a boolean merge. Exports validly even when the parts are merely
     /// tangent (touching, not overlapping), which a boolean `fuse` is not robust
@@ -284,6 +301,8 @@ pub enum StubNode {
     },
     /// `rotate_z(h, angle)`.
     RotateZ { inner: Handle, angle: f64 },
+    /// `fillet(h, radius)` — all edges of `inner` rounded at `radius`.
+    Fillet { inner: Handle, radius: f64 },
     /// `compound(parts)`.
     Compound { parts: Vec<Handle> },
     /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
@@ -407,6 +426,11 @@ impl GeometryBackend for StubBackend {
     fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
         self.require(h)?;
         Ok(self.push(StubNode::RotateZ { inner: h, angle }))
+    }
+
+    fn fillet(&mut self, h: Handle, radius: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Fillet { inner: h, radius }))
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -1040,6 +1064,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .map_err(|e| e.into_diagnostic(span))?
             }
             ShapeKind::BoreHole { bore } => self.lower_bore_hole(shape, bore.value, span)?,
+            ShapeKind::Fillet { radius } => self.lower_fillet(shape, radius.value, span)?,
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
@@ -1103,6 +1128,61 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.backend
             .cut(blank, cutter)
             .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `fillet(solid, radius)` to a [`GeometryBackend::fillet`] that rounds
+    /// ALL edges of the base solid (`inputs[0]`) with the uniform `radius`. The base
+    /// solid is built first; the fillet is applied to that single handle.
+    ///
+    /// Positivity is enforced HERE, at the kernel boundary, mirroring the box
+    /// (E0422) and gear (E0404) positivity guards (`radius` is a runtime value, so
+    /// this is the same lowering-time guard those use, not a static type-check):
+    ///  - a non-positive (or non-finite) `radius` => E0429 (a degenerate round).
+    ///
+    /// A radius too large for the smallest edge makes the kernel fillet fail to
+    /// converge; the backend reports that as an `Err`, which becomes E0430 here — a
+    /// clean, localized diagnostic, never a crash.
+    fn lower_fillet(
+        &mut self,
+        shape: &crate::ir::Shape,
+        radius: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(radius, "fillet radius", span)?;
+        // A non-positive radius rounds nothing (or inverts): degenerate. Reject it
+        // before the kernel, like the box positivity guard (E0422) does.
+        if radius <= 0.0 {
+            return Err(
+                Diagnostic::error("a fillet's radius must be positive", span)
+                    .with_code("E0429"),
+            );
+        }
+        // The base solid is inputs[0]; build it, then round all its edges.
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("fillet has no base solid to round", span).with_code("E0429")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "fillet's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        // A radius too large for the smallest edge makes the kernel fillet fail; map
+        // that backend failure to E0430 (a localized, fix-able diagnostic) rather
+        // than letting it surface as a raw kernel message — never a crash.
+        self.backend.fillet(base, radius).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not fillet all edges at radius {radius}mm — the radius is likely too \
+                     large for the smallest edge (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0430")
+        })
     }
 
     /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
@@ -1926,6 +2006,55 @@ mod tests {
         );
     }
 
+    // ---- Lowering: fillet (round all edges of a solid) -------------------
+
+    #[test]
+    fn lowering_a_fillet_is_a_fillet_node_over_the_base_solid() {
+        // fillet(box, 4mm) builds the box ONCE and wraps it in a single fillet node
+        // at the given radius — pure reuse of the backend `fillet` op, like the way
+        // bore_hole wraps its blank.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet(block, 4.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("fillet lowers");
+
+        let Some(StubNode::Fillet { inner, radius }) = b.node(root) else {
+            panic!("a fillet root should be a fillet node, got {:?}", b.node(root));
+        };
+        assert_eq!(*radius, 4.0, "the fillet records its uniform radius");
+        // The wrapped node is the base box (50 x 30 x 20).
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Box { dx, dy, dz }) if *dx == 50.0 && *dy == 30.0 && *dz == 20.0
+        ));
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_fillet_radius_is_e0429() {
+        // A zero/negative radius rounds nothing (or inverts): degenerate. Rejected at
+        // the kernel boundary with E0429, mirroring the box (E0422) positivity guard.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet(block, 0.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-radius fillet must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0429")),
+            "got: {err:?}"
+        );
+    }
+
     // ---- Lowering: gear_pair (placement at center distance) --------------
 
     #[test]
@@ -1987,6 +2116,7 @@ mod tests {
                 StubNode::Compound { .. } => "compound",
                 StubNode::GearPrism { .. } => "gear",
                 StubNode::RotateZ { .. } => "rotate_z",
+                StubNode::Fillet { .. } => "fillet",
             })
             .collect();
         assert_eq!(

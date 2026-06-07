@@ -1729,6 +1729,11 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Solid,
         ),
         "bore_hole" => b(vec![Type::Solid, Type::length(), Type::Axis], Type::Solid),
+        // `fillet(solid, radius)` -> a Solid with ALL edges rounded at `radius`.
+        // `radius` is a Length. A non-positive radius (E0429), or a radius too large
+        // for the smallest edge (E0430), is rejected/failed at geometry lowering,
+        // mirroring the box (E0422) positivity guard.
+        "fillet" => b(vec![Type::Solid, Type::length()], Type::Solid),
         // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
         // width); helical: + a helix angle. Both yield a Solid.
         "spur_gear" => b(
@@ -2206,6 +2211,61 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "revolve with three args must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn fillet_type_checks() {
+        // `fillet(solid, radius) -> Solid` with the right dimensions accepts: a Solid
+        // and a Length radius.
+        let ok = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet(block, 4.0mm);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "fillet(solid, radius) -> Solid must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn fillet_wrong_radius_dimension_is_rejected() {
+        // The radius must be a `Length`; an `Angle` in the radius slot is a static
+        // dimension error (the generic builtin-arg-type check), NOT the runtime
+        // positivity guard (E0429, fired at geometry lowering).
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet(block, 20deg);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in the radius slot of fillet must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn fillet_wrong_arity_is_rejected() {
+        // `fillet` is fixed-arity (solid, radius); dropping the radius is an arity error.
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet(block);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "fillet with one arg must be rejected by typeck"
         );
     }
 

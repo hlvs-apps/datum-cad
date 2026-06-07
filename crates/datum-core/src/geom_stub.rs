@@ -59,6 +59,19 @@ pub fn bore_hole(
     )
 }
 
+/// Round ALL edges of `solid` with a uniform `radius`. Returns the new shape's
+/// id, construction-history-linked to the base solid (`inputs[0]`) — the same
+/// single-shape-input shape a `bore_hole`'s blank uses (so `.inner`/`.axis` faces
+/// resolve through it). Records the radius for lowering.
+///
+/// `radius` positivity is validated at geometry lowering (E0429), and a radius too
+/// large for the smallest edge surfaces the kernel fillet failure as E0430 —
+/// mirroring the box (E0422) positivity guard: the builder records the parameter;
+/// the kernel boundary rejects (or fails) the degenerate fillet.
+pub fn fillet(design: &mut Design, solid: ShapeId, radius: Quantity, span: Span) -> ShapeId {
+    design.add_shape(ShapeKind::Fillet { radius }, span, vec![solid])
+}
+
 /// Build an axis-aligned rectangular box of the given extents, one corner at the
 /// origin. Returns the new shape's id. Like `cylinder`, it has no construction
 /// inputs (it is a primitive) and records its dimensions for lowering.
@@ -228,10 +241,12 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                     _ => Quantity::new(pd, Dimension::Length),
                 });
             }
-            ShapeKind::BoreHole { .. } => {
-                // The blank is the first input; follow it for the outer size.
-                if let Some(&blank) = s.inputs.first() {
-                    worklist.push(blank);
+            ShapeKind::BoreHole { .. } | ShapeKind::Fillet { .. } => {
+                // The blank / base solid is the first input; follow it for the outer
+                // size. Drilling a bore or rounding the edges does not change the
+                // (pitch) diameter the shape presents.
+                if let Some(&base) = s.inputs.first() {
+                    worklist.push(base);
                 }
             }
             ShapeKind::Union => {
@@ -371,6 +386,33 @@ mod tests {
                 if count.value == 6.0 && radius.value == 25.0
         ));
         assert_eq!(s.inputs, vec![boss, ax]);
+    }
+
+    #[test]
+    fn fillet_records_its_base_as_input() {
+        // The fillet is `[base]`-linked (the same single-shape-input shape a
+        // bore_hole's blank uses): input 0 is the base solid.
+        let mut d = Design::default();
+        let block = box3(&mut d, Quantity::mm(50.0), Quantity::mm(30.0), Quantity::mm(20.0), span());
+        let rounded = fillet(&mut d, block, Quantity::mm(4.0), span());
+        let s = &d.shapes[rounded.0];
+        assert!(matches!(
+            s.kind,
+            ShapeKind::Fillet { radius } if radius.value == 4.0
+        ));
+        assert_eq!(s.inputs, vec![block]);
+    }
+
+    #[test]
+    fn fillet_reports_its_base_pitch_diameter() {
+        // Rounding the edges does not change the (pitch) diameter a shape presents,
+        // so a fillet of a 34mm cylinder reads back 34mm — like a bore_hole.
+        let mut d = Design::default();
+        let ax = datum_z(&mut d, span());
+        let cyl = cylinder(&mut d, Quantity::mm(34.0), Quantity::mm(6.0), ax, span());
+        let rounded = fillet(&mut d, cyl, Quantity::mm(2.0), span());
+        let dia = pitch_diameter(&d, rounded).expect("a fillet reports its base diameter");
+        assert_eq!(dia.value, 34.0);
     }
 
     #[test]

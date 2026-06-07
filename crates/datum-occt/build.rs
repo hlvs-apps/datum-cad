@@ -27,6 +27,7 @@ const TK_LIBS: &[&str] = &[
     "TKTopAlgo",
     "TKPrim",
     "TKOffset", // BRepOffsetAPI_ThruSections (helical gear loft)
+    "TKFillet", // BRepFilletAPI_MakeFillet (the `fillet` builder, round all edges)
     "TKBO",
     "TKBool",
     "TKShHealing",

@@ -217,6 +217,79 @@ fn revolve_partial_angle_is_proportionally_smaller_and_positive() {
 }
 
 #[test]
+fn fillet_box_example_exports_valid_stl_and_step() {
+    // The `fillet` builder, end to end: a rounded block exports as a valid STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/fillet_box.datum"),
+        "fillet_box",
+    );
+}
+
+#[test]
+fn filleted_box_volume_is_strictly_less_than_the_raw_box() {
+    // `fillet(solid, radius)` lowers to a real OCCT `BRepFilletAPI_MakeFillet` that
+    // ROUNDS all edges, removing material at the corners/edges. The filleted solid
+    // therefore has STRICTLY LESS volume than the raw box — the defining property of
+    // a fillet (and the M1 "real geometry, not a stub" check for the builder).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let filleted_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet(block, 4.0mm);
+        }
+    "#;
+
+    let raw_design = compile(raw_src);
+    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    let filleted_design = compile(filleted_src);
+    assert!(
+        filleted_design.accepted(),
+        "filleted box compile: {:?}",
+        filleted_design.diagnostics
+    );
+
+    let mut backend = OcctBackend::new();
+    let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
+    let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
+
+    let filleted = lower(filleted_design.design.as_ref().unwrap(), &mut backend)
+        .expect("filleted box lowers");
+    let filleted_vol = backend.volume(filleted).expect("OCCT measures filleted box volume");
+
+    assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
+    assert!(filleted_vol > 0.0, "filleted box has positive volume, got {filleted_vol}");
+    assert!(
+        filleted_vol < raw_vol,
+        "filleting must REMOVE material: filleted {filleted_vol} should be < raw {raw_vol}"
+    );
+}
+
+#[test]
+fn fillet_radius_too_large_for_the_smallest_edge_is_an_error_not_a_crash() {
+    // A radius larger than the smallest edge can accommodate makes the kernel fillet
+    // fail to converge. The shim REQUIRES IsDone() before returning, so this surfaces
+    // as a clean Err (E0430 upstream), never a crash / invalid shape. A 60mm radius
+    // on a 20 x 20 x 20mm cube (half-edge 10mm) is far too large.
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    let result = backend.fillet(cube, 60.0);
+    assert!(
+        result.is_err(),
+        "an over-large fillet radius must surface as an Err, not a crash"
+    );
+    // A sane radius on the same cube succeeds and removes material.
+    let cube2 = backend.box3(20.0, 20.0, 20.0).expect("cube2");
+    let raw = backend.volume(cube2).expect("raw cube volume");
+    let rounded = backend.fillet(cube2, 3.0).expect("a 3mm fillet on a 20mm cube succeeds");
+    let rounded_vol = backend.volume(rounded).expect("rounded volume");
+    assert!(rounded_vol < raw, "a real fillet removes material: {rounded_vol} < {raw}");
+}
+
+#[test]
 fn linear_pattern_example_exports_valid_stl_and_step() {
     // The `linear_pattern` builder, end to end: a row of pegs exports as a valid
     // compound STL/STEP.

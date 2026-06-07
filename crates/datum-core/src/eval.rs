@@ -1551,6 +1551,17 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::bore_hole(&mut self.design, blank, bore, axis, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `fillet(solid, radius)` rounds ALL edges of `solid` with a uniform
+            // `radius` — a single IR node like `bore_hole`, lowering to the OCCT
+            // `BRepFilletAPI_MakeFillet` over every edge. A non-positive radius
+            // (E0429) or a radius too large for the smallest edge (E0430) is
+            // rejected/failed at lowering.
+            "fillet" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let radius = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::fillet(&mut self.design, solid, radius, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // A real involute gear blank (teeth, not a plain disk). `spur_gear` has
             // a zero helix angle; `helical_gear` takes one. The backend extrudes the
             // tooth profile derived from (module, teeth, pressure angle).
@@ -2715,6 +2726,7 @@ fn is_builtin(name: &str) -> bool {
             | "box"
             | "revolve"
             | "bore_hole"
+            | "fillet"
             | "spur_gear"
             | "helical_gear"
             | "union"

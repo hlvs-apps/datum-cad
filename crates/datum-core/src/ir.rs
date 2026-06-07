@@ -76,6 +76,14 @@ pub enum ShapeKind {
     },
     /// `bore_hole(blank, bore_diameter, axis)`.
     BoreHole { bore: Quantity },
+    /// `fillet(solid, radius)` — round ALL edges of the base solid (`inputs[0]`)
+    /// with a uniform `radius`. Lowers to [`crate::geom::GeometryBackend::fillet`]
+    /// (an `BRepFilletAPI_MakeFillet` over every edge in the OCCT backend). A
+    /// non-positive `radius` is degenerate (E0429); a radius too large for the
+    /// smallest edge makes the kernel fillet fail, surfaced as E0430 — mirroring
+    /// the box (E0422) positivity guard. The result is always SMALLER in volume
+    /// than the raw solid (material is removed at the rounded edges).
+    Fillet { radius: Quantity },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
     /// involute tooth profile (straight, or twisted for a non-zero helix angle).

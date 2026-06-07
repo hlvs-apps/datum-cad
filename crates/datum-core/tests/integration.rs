@@ -902,6 +902,67 @@ fn box_with_negative_extent_is_rejected_e0422() {
 }
 
 #[test]
+fn fillet_with_zero_radius_is_rejected_e0429() {
+    // E0429 fires in `lower()`, not `compile()`: a zero-radius fillet type-checks
+    // and records a Fillet IR node fine, but the lowering pass rejects the
+    // degenerate round before calling the backend — mirroring the box positivity
+    // guard (E0422).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet(block, 0.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-radius fillet");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0429") || d.message.contains("positive")),
+        "expected E0429 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn fillet_with_negative_radius_is_rejected_e0429() {
+    // The same positivity guard rejects a negative radius.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet(block, -2.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a negative-radius fillet");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0429") || d.message.contains("positive")),
+        "expected E0429 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
 fn revolve_with_zero_height_is_rejected_e0427() {
     // E0427 fires in `lower()`, not `compile()`: a zero-height revolve type-checks
     // and records a Revolve IR node fine, but the lowering pass rejects the

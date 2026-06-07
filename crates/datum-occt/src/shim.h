@@ -46,6 +46,14 @@ struct OcctCtx {
   // radians. Used to PHASE a meshing gear (seat a tooth into the mate's gap).
   std::size_t rotate_z(std::size_t h, double angle);
 
+  // Modification.
+  // Round ALL edges of solid `h` with a single uniform `radius` (mm). Adds every
+  // edge of the solid to a BRepFilletAPI_MakeFillet at the given radius and
+  // REQUIRES the operation to report success (IsDone) before returning. A
+  // non-positive/non-finite radius, or a radius too large for the smallest edge
+  // (the fillet fails to converge), throws (-> a Rust Err), never a crash.
+  std::size_t fillet(std::size_t h, double radius);
+
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
 

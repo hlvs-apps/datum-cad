@@ -20,6 +20,7 @@
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepGProp.hxx>
@@ -307,6 +308,54 @@ std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
     throw std::runtime_error(std::string("rotate_z: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT rotate_z: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::fillet(std::size_t h, double radius) {
+  try {
+    // A non-finite radius would make BRepFilletAPI build a degenerate round (or
+    // FAULT deep in the kernel); a non-positive radius rounds nothing/inverts.
+    // Reject both at the boundary so they surface as a clean Err, never a crash.
+    if (!std::isfinite(radius) || radius <= 0.0) {
+      throw std::runtime_error("fillet: radius must be positive and finite");
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("fillet: base solid is null");
+    }
+    BRepFilletAPI_MakeFillet mk(solid);
+    // Add EVERY edge of the solid at the uniform radius.
+    std::size_t edges = 0;
+    for (TopExp_Explorer ex(solid, TopAbs_EDGE); ex.More(); ex.Next()) {
+      mk.Add(radius, TopoDS::Edge(ex.Current()));
+      ++edges;
+    }
+    if (edges == 0) {
+      throw std::runtime_error("fillet: the solid has no edges to round");
+    }
+    mk.Build();
+    // REQUIRE success: a radius too large for the smallest edge makes the fillet
+    // fail to converge. Surface that as an Err (mapped to E0430 upstream), never a
+    // half-built / invalid shape.
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "fillet: the operation failed (the radius is likely too large for the "
+          "smallest edge)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("fillet: produced a null solid");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT fillet: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve fillet's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("fillet: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT fillet: unknown C++ exception");
   }
 }
 

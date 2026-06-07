@@ -604,6 +604,8 @@ disambiguation.
 | E0426 | — | `a circular_pattern's radius must be positive` |
 | E0427 | — | `a revolve's width and height must both be positive` |
 | E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` |
+| E0429 | — | `a fillet's radius must be positive` |
+| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -644,6 +646,11 @@ disambiguation.
 - **`E0428` (geom): degenerate revolve angle.** A `revolve(...)` with an `angle` of zero or less, or
   greater than `2π` (a full turn, where the section would self-overlap). **Fix:** give an angle in
   `(0, 2π]` — e.g. `360deg` for a full disc, `90deg` for a quarter wedge.
+- **`E0429` (geom): degenerate fillet radius.** A `fillet(solid, radius)` with a zero or negative
+  `radius` (rounds nothing / inverts). **Fix:** give a positive radius length.
+- **`E0430` (geom): fillet radius too large.** A `fillet(...)` whose `radius` exceeds what the
+  smallest edge can accommodate, so the kernel fillet fails to converge. **Fix:** reduce the radius
+  (a safe upper bound is well under half the solid's smallest extent / edge length).
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build
