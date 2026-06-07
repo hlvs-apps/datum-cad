@@ -626,6 +626,10 @@ disambiguation.
 | E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
 | E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` |
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
+| E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
+| E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
+| E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`) — caught in the evaluator before any file read |
+| E0457 | — | `could not compute a content hash for imported geometry …` (the asset's bytes are not reproducibly pinned — a determinism guard) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -728,6 +732,23 @@ disambiguation.
   whose two faces are on **different solids**. An edge is the intersection of exactly two ADJACENT faces.
   **Fix:** name two adjacent faces of the SAME box (e.g. `edge_between(b.face_top, b.face_xmin)`), or use a
   `.edge_<tag>` group selector (`b.edge_vertical`) when you want several edges.
+- **`E0445` (geom): imported geometry is missing or unreadable.** An `import_geometry <name> "path";`
+  (Pillar 5) whose path resolved and passed the project-root sandbox, but the asset **file** is missing or
+  unreadable at **build** time. This fires at `build`/`verify` (which read the asset), never at `check`
+  (which reads nothing — the no-I/O-in-eval rule). **Fix:** make sure the asset exists at the
+  project-relative path (commit it inside the repo, e.g. under `examples/vendor/`), or fix the path.
+- **`E0446` (geom): imported geometry is malformed or has no solid.** The asset file is present but the
+  kernel reader rejects it (a malformed STEP — the `IsDone`/`TransferRoots` gate fails — or a read that
+  yields no/null solid). **Fix:** re-export the asset from its source CAD as a clean STEP/STL; a truncated
+  or corrupt file cannot be imported.
+- **`E0447` (geom): unsupported asset format.** The `import_geometry` path's extension is not
+  `.step`/`.stp` (STEP) or `.stl` (STL). This is caught in the evaluator (a pure path-string check, no file
+  read), so even `datum check` reports it. **Fix:** export the part as STEP (preferred — a true B-rep with
+  nameable features) or STL (a mesh; measure/boolean only), and give the file the matching extension.
+- **`E0457` (geom): imported geometry's content hash could not be computed.** The asset was read but its
+  bytes could not be hashed into the build fingerprint (an I/O error after the read, or an empty hash) — a
+  **determinism guard** so a build can never silently depend on un-pinned external bytes. **Fix:** ensure
+  the asset file is stable and readable for the whole build (do not edit/replace it mid-build).
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build

@@ -32,6 +32,12 @@ pub enum Token {
     // ---- keywords (language constructs) ----
     #[token("import")]
     Import,
+    // `import_geometry <name> "path";` — reference an external B-rep asset
+    // (Pillar 5). An EXPLICIT token (longer than `import`); logos prefers the
+    // longest match, so `import_geometry` lexes here, never as `import` + an
+    // `_geometry` ident.
+    #[token("import_geometry")]
+    ImportGeometry,
     #[token("pub")]
     Pub,
     #[token("struct")]
@@ -161,6 +167,7 @@ impl Token {
     pub fn describe(&self) -> &'static str {
         match self {
             Token::Import => "`import`",
+            Token::ImportGeometry => "`import_geometry`",
             Token::Pub => "`pub`",
             Token::Struct => "`struct`",
             Token::Fn => "`fn`",

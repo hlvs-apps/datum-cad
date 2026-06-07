@@ -1,0 +1,23 @@
+// import_demo.datum — reference a FOREIGN, already-manufactured B-rep (Pillar 5).
+//
+// `import_geometry <name> "path";` brings an external STEP/STL file in as an
+// IMMUTABLE reference `Solid`: measurable, boolean-able, connectable — but never
+// edited in place (it is a bought part). The path reuses the same string literal
+// `import` uses and passes through the SAME E0389 project-root sandbox, so it must
+// resolve to a file INSIDE the project tree (here the committed `vendor/cube.step`
+// fixture, a 20 x 20 x 20mm cube exported by the STEP writer).
+//
+// The file is read at BUILD time, never during `datum check`:
+//   - `datum check examples/import_demo.datum`  -> type-checks, NO file read (fast).
+//   - `datum build examples/import_demo.datum -o out.step` -> reads the asset once,
+//     re-exports it. A missing asset is E0445; a malformed one E0446; an
+//     unsupported extension E0447 — each a localized, fix-able diagnostic.
+
+import_geometry cube "vendor/cube.step";
+
+fn main() {
+    process fdm;
+    // The imported solid is a full first-class `Solid`: emit it as the deliverable,
+    // so `build -o` re-exports the foreign B-rep unchanged.
+    emit cube;
+}

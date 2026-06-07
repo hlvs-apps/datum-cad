@@ -209,6 +209,23 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             })
         });
 
+    // import_geometry <name> "relative/path";  (Pillar 5)
+    //
+    // Binds a module-scoped, immutable `Solid` from an external STEP/STL asset,
+    // reusing the same `Str` token `import` uses. The path is validated against the
+    // E0389 project-root sandbox at module load (the loader), never here.
+    let import_geometry = just(Token::ImportGeometry)
+        .ignore_then(ident())
+        .then(string_lit())
+        .then_ignore(just(Token::Semi))
+        .map_with_span(|(name, path), span: std::ops::Range<usize>| {
+            Item::ImportGeometry(ImportGeometryDecl {
+                name,
+                path,
+                span: span.into(),
+            })
+        });
+
     // pub? struct Name { field: Type, ... }
     let struct_field = ident()
         .then_ignore(just(Token::Colon))
@@ -277,7 +294,7 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             },
         );
 
-    choice((import, struct_decl, fn_decl))
+    choice((import_geometry, import, struct_decl, fn_decl))
 }
 
 /// Map a `pub`-present flag to a [`Visibility`].
@@ -898,6 +915,40 @@ mod tests {
         match &prog[0] {
             Item::Import(d) => assert_eq!(d.module, "parts"),
             other => panic!("expected Import, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_import_geometry_decl() {
+        // `import_geometry <name> "path";` (Pillar 5) binds `<name>` to an asset
+        // path. It must lex as ONE `ImportGeometry` token (longest match), never as
+        // `import` + an `_geometry` ident.
+        let prog = parse_ok(r#"import_geometry connector_x "vendor/connector_x.step";"#);
+        assert_eq!(prog.len(), 1);
+        match &prog[0] {
+            Item::ImportGeometry(d) => {
+                assert_eq!(d.name.node, "connector_x");
+                assert_eq!(d.path.node, "vendor/connector_x.step");
+            }
+            other => panic!("expected ImportGeometry, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn import_keyword_still_parses_after_adding_import_geometry() {
+        // Adding `import_geometry` must not break the plain `import` item — they are
+        // distinguished by the longest-match lexer.
+        let prog = parse_ok(
+            "import \"a/b\";\nimport_geometry part \"vendor/p.stl\";\n",
+        );
+        assert_eq!(prog.len(), 2);
+        assert!(matches!(prog[0], Item::Import(_)));
+        match &prog[1] {
+            Item::ImportGeometry(d) => {
+                assert_eq!(d.name.node, "part");
+                assert_eq!(d.path.node, "vendor/p.stl");
+            }
+            other => panic!("expected ImportGeometry, got {:?}", other),
         }
     }
 

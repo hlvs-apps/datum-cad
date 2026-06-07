@@ -61,6 +61,23 @@ use crate::span::Span;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Handle(pub usize);
 
+/// A DETERMINISTIC, dependency-free content hash (FNV-1a, 64-bit) of `bytes`,
+/// rendered as a fixed 16-char lowercase-hex string (Pillar 5 §4.2). Used to pin an
+/// imported asset's BYTES into the build fingerprint so the same bytes always yield
+/// the same geometry — and NEVER a randomly-seeded / SipHash-default hasher (which
+/// would break determinism). The OCCT backend hashes the asset's file bytes with
+/// this; the dependency-free [`StubBackend`] hashes the asset PATH with it (it does
+/// no file I/O), so both record a stable, reproducible hash.
+pub fn fnv1a_hex(bytes: &[u8]) -> String {
+    // FNV-1a 64-bit: offset basis 0xcbf29ce484222325, prime 0x100000001b3.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// A RESOLVED reference to a single concrete face of a solid, as a geometric KEY
 /// the backend can match a kernel face against. It is the **outward** normal
 /// direction plus a representative point ON the face (mm), both computed by the
@@ -466,6 +483,40 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Read a foreign STEP B-rep from `path` (Pillar 5), returning the imported
+    /// solid's [`Handle`] AND a deterministic content hash of the file BYTES (so the
+    /// same bytes always yield the same geometry — the determinism / content-
+    /// addressing rule §4.2). The OCCT backend reads it with `STEPControl_Reader`
+    /// (`ReadFile` -> gate on `IFSelect_RetDone` -> `TransferRoots` -> `OneShape`,
+    /// REQUIRING a non-null solid), so a missing/unreadable file, a malformed STEP, or
+    /// a reader that yields no solid surfaces as a clean `Err` (mapped to E0445/E0446
+    /// upstream), never a panic or half/null shape. This is the ONLY place the asset
+    /// file is read — never in the fuel-limited evaluator (the no-I/O-in-eval rule).
+    ///
+    /// The default errors so a backend that imports nothing need not provide it — an
+    /// `import_step` it never calls surfaces as a clean `Err`. The real backends
+    /// ([`StubBackend`] and the OCCT backend) implement it.
+    fn import_step(&mut self, _path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+        Err(GeometryError::new(
+            "this backend does not support importing STEP (import_step unimplemented)",
+        ))
+    }
+
+    /// Read a foreign STL mesh from `path` (Pillar 5), returning the imported solid's
+    /// [`Handle`] AND a deterministic content hash of the file BYTES (§4.2). The OCCT
+    /// backend reads it with `RWStl::ReadFile` (gated on success), so a missing/
+    /// unreadable/malformed file surfaces as a clean `Err` (E0445/E0446 upstream),
+    /// never a panic. Like [`GeometryBackend::import_step`] this is the ONLY place the
+    /// asset is read — never in the evaluator.
+    ///
+    /// The default errors so a backend that imports nothing need not provide it. The
+    /// real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn import_stl(&mut self, _path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+        Err(GeometryError::new(
+            "this backend does not support importing STL (import_stl unimplemented)",
+        ))
+    }
+
     /// A compound assembly of `parts` — a single shape grouping several solids
     /// without a boolean merge. Exports validly even when the parts are merely
     /// tangent (touching, not overlapping), which a boolean `fuse` is not robust
@@ -596,6 +647,12 @@ pub enum StubNode {
         height: f64,
         twist: f64,
     },
+    /// `import_step(path)` / `import_stl(path)` (Pillar 5) — a foreign B-rep brought
+    /// in from `path`. The dependency-free stub does NO file read; it records the
+    /// path + the deterministic placeholder content hash it synthesized (so
+    /// `datum-core` builds/tests with NO OCCT, and the determinism of the recorded
+    /// hash is exercised without a kernel). The real OCCT backend reads the file.
+    Imported { path: String, hash: String },
 }
 
 /// A dependency-free [`GeometryBackend`] that records the construction graph
@@ -647,6 +704,22 @@ impl StubBackend {
                 h.0
             )))
         }
+    }
+
+    /// Record an imported foreign B-rep (Pillar 5) WITHOUT reading the file — the
+    /// dependency-free stub does no I/O. It synthesizes a DETERMINISTIC content hash
+    /// from the asset PATH (so the same source always records the same hash, exercising
+    /// the determinism contract kernel-free), and pushes a placeholder node. The real
+    /// OCCT backend reads the bytes and hashes those; here the path is a stable,
+    /// reproducible stand-in.
+    fn import_stub(&mut self, path: &std::path::Path) -> (Handle, String) {
+        let path_str = path.to_string_lossy().into_owned();
+        let hash = fnv1a_hex(path_str.as_bytes());
+        let h = self.push(StubNode::Imported {
+            path: path_str,
+            hash: hash.clone(),
+        });
+        (h, hash)
     }
 }
 
@@ -853,6 +926,14 @@ impl GeometryBackend for StubBackend {
         Ok(self.push(StubNode::Loft {
             sections: sections.to_vec(),
         }))
+    }
+
+    fn import_step(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+        Ok(self.import_stub(path))
+    }
+
+    fn import_stl(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+        Ok(self.import_stub(path))
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -2047,6 +2128,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::CircularPattern { count, radius } => {
                 self.lower_circular_pattern(shape, count.value, radius.value, span)?
             }
+            ShapeKind::ImportedSolid { asset } => self.lower_imported_solid(*asset, span)?,
             ShapeKind::Opaque => {
                 return Err(Diagnostic::error(
                     "cannot build geometry for an opaque shape (no kernel lowering defined)",
@@ -2158,6 +2240,87 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0430")
         })
+    }
+
+    /// Lower a [`ShapeKind::ImportedSolid`] (Pillar 5) to a real B-rep by READING the
+    /// asset file — the ONLY place the file is touched (never the fuel-limited
+    /// evaluator: the no-I/O-in-eval rule §4.1). The asset descriptor (path + format)
+    /// lives in [`Design::imported_assets`]; the recorded path was already
+    /// sandbox-validated (E0389) at module load.
+    ///
+    /// Dispatches by format to [`GeometryBackend::import_step`] /
+    /// [`GeometryBackend::import_stl`], each of which gates on the kernel reader's
+    /// done-flag and a non-null solid. Every failure is a localized, fix-able E-code,
+    /// never a panic or half/null shape:
+    ///  - a MISSING / UNREADABLE file => E0445;
+    ///  - a present-but-MALFORMED file, or a reader that yields NO solid => E0446;
+    ///  - an asset whose content hash could NOT be computed (an I/O error after the
+    ///    read, or an empty hash) => E0457 (a determinism guard, never a silent skip).
+    ///
+    /// (An UNSUPPORTED extension is E0447, already caught in the evaluator before any
+    /// read — a pure path-string check — so a malformed-format asset never reaches a
+    /// kernel reader.)
+    fn lower_imported_solid(
+        &mut self,
+        asset: crate::ir::AssetId,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let desc = self.design.imported_assets.get(asset.0).ok_or_else(|| {
+            Diagnostic::error(
+                format!("internal error: dangling imported-asset id {}", asset.0),
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let path = std::path::Path::new(&desc.path);
+        // A missing/unreadable file is E0445 — caught BEFORE the kernel reader, so a
+        // resolved-but-absent asset is a clean, localized diagnostic (the design's
+        // build-time guard), distinct from a malformed-but-present file (E0446).
+        if !path.is_file() {
+            return Err(Diagnostic::error(
+                format!(
+                    "cannot read imported geometry `{}`: the asset file is missing or unreadable \
+                     at build time",
+                    desc.path
+                ),
+                span,
+            )
+            .with_code("E0445"));
+        }
+        // Read the B-rep via the format-appropriate backend reader. A present file
+        // that the reader rejects (malformed STEP / empty STL / no solid) is E0446.
+        let format = desc.format;
+        let result = match format {
+            crate::ir::AssetFormat::Step => self.backend.import_step(path),
+            crate::ir::AssetFormat::Stl => self.backend.import_stl(path),
+        };
+        let (handle, hash) = result.map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not read imported geometry `{}`: the file is malformed or contains no \
+                     solid (kernel: {})",
+                    desc.path, e.message
+                ),
+                span,
+            )
+            .with_code("E0446")
+        })?;
+        // The content hash pins the asset BYTES into the build (the determinism /
+        // content-addressing rule §4.2). An empty hash means it could not be computed
+        // — a determinism guard, never a silent skip.
+        if hash.is_empty() {
+            return Err(Diagnostic::error(
+                format!(
+                    "could not compute a content hash for imported geometry `{}`: the asset's \
+                     bytes are not reproducibly pinned, so the build is not deterministic",
+                    desc.path
+                ),
+                span,
+            )
+            .with_code("E0457"));
+        }
+        Ok(handle)
     }
 
     /// Lower a `chamfer(solid, distance)` to a [`GeometryBackend::chamfer`] that
@@ -4688,6 +4851,7 @@ mod tests {
                 StubNode::ChamferEdges { .. } => "chamfer_edges",
                 StubNode::Sweep { .. } => "sweep",
                 StubNode::Loft { .. } => "loft",
+                StubNode::Imported { .. } => "imported",
             })
             .collect();
         assert_eq!(

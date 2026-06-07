@@ -285,11 +285,19 @@ impl Value {
 // ---------------------------------------------------------------------------
 
 struct Evaluator<'a> {
+    /// The program being evaluated (for `import_geometry` item discovery).
+    program: &'a Program,
     /// Runtime ARGUMENT overrides for `fn main`'s emitted calls (Milestone 5), by
     /// name. Key-ordered for determinism. Empty for an ordinary compile.
     overrides: BTreeMap<String, Quantity>,
     /// Function declarations, by name, for call dispatch.
     fns: BTreeMap<String, &'a FnDecl>,
+    /// Module-scoped `import_geometry` bindings (Pillar 5): name -> the
+    /// [`ShapeId`] of its immutable [`crate::ir::ShapeKind::ImportedSolid`] leaf.
+    /// Populated once, before `main`, in [`Evaluator::run`]. Key-ordered for
+    /// determinism. A free identifier matching one resolves to that solid — the
+    /// imported binding is module-global, like a fn name.
+    imports: BTreeMap<String, ShapeId>,
     /// The design graph being built.
     design: Design,
     /// Accumulated diagnostics.
@@ -355,8 +363,10 @@ impl<'a> Evaluator<'a> {
             ..Design::default()
         };
         Evaluator {
+            program,
             overrides: BTreeMap::new(),
             fns,
+            imports: BTreeMap::new(),
             design,
             diagnostics: Vec::new(),
             emits: Vec::new(),
@@ -391,8 +401,60 @@ impl<'a> Evaluator<'a> {
         seen
     }
 
+    /// Record every `import_geometry <name> "path";` item as an immutable
+    /// [`crate::ir::ShapeKind::ImportedSolid`] leaf bound to `name` at module scope
+    /// (Pillar 5). Runs ONCE, before `main`, so the bindings are visible to every fn.
+    ///
+    /// This does NO I/O — the load-bearing rule (design §4.1): it records the
+    /// (already-sandbox-validated) path on a leaf IR node and stops. The file is read
+    /// only at LOWER time. The asset FORMAT is derived from the path EXTENSION (a pure
+    /// string op, no file read); an unsupported extension is E0447 here (caught before
+    /// any read), every other asset error (missing/malformed/un-hashable) is a
+    /// lower-time E-code.
+    fn seed_imports(&mut self) {
+        for item in self.program {
+            let Item::ImportGeometry(d) = item else {
+                continue;
+            };
+            let Some(format) = crate::ir::AssetFormat::from_path(&d.path.node) else {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "import_geometry asset `{}` has an unsupported format: only \
+                             `.step`/`.stp` (STEP) and `.stl` (STL) assets are supported",
+                            d.path.node
+                        ),
+                        d.span,
+                    )
+                    .with_code("E0447"),
+                );
+                continue;
+            };
+            // Record the asset descriptor (path + format + span); the content hash is
+            // filled at LOWER time (the evaluator never reads the file).
+            let asset = self.design.add_imported_asset(crate::ir::ImportedAsset {
+                path: d.path.node.clone(),
+                format,
+                content_hash: None,
+                span: d.span,
+            });
+            // The immutable LEAF solid (no solid inputs — like a `box`).
+            let shape = self.design.add_shape(
+                crate::ir::ShapeKind::ImportedSolid { asset },
+                d.span,
+                Vec::new(),
+            );
+            // Bind the name at module scope (last write wins; a duplicate name was
+            // already rejected by the module loader's E0383).
+            self.imports.insert(d.name.node.clone(), shape);
+        }
+    }
+
     /// The driver: find and evaluate `fn main` (the v2 entry point).
     fn run(&mut self) {
+        // Seed module-scoped `import_geometry` bindings BEFORE `main` so every fn
+        // sees them (Pillar 5). No I/O — only a leaf IR node + a descriptor.
+        self.seed_imports();
         let Some(main) = self.fns.get("main").copied() else {
             // No entry point: a program with no `fn main` builds nothing. For an
             // ENTRY compilation (the CLI / pipeline) this is a HARD ERROR — an entry
@@ -1018,6 +1080,12 @@ impl<'a> Evaluator<'a> {
     fn eval_ident(&mut self, name: &str, span: Span, scope: &Scope) -> EvalOut<Value> {
         if let Some(v) = scope.lookup(name) {
             return Ok(v.clone());
+        }
+        // A module-scoped `import_geometry` binding is an immutable `Solid`
+        // (Pillar 5). It is module-global (like a fn name), so it resolves here even
+        // when not in the local `scope`.
+        if let Some(&shape) = self.imports.get(name) {
+            return Ok(Value::Shape(shape));
         }
         // A built-in process ident is a process target (the v1 `target` repl.).
         if is_process(name) {

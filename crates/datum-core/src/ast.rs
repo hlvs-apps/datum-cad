@@ -55,6 +55,9 @@ impl Visibility {
 pub enum Item {
     /// `import "relative/path";`
     Import(ImportDecl),
+    /// `import_geometry <name> "relative/path";` — bind a module-scoped, immutable
+    /// foreign B-rep (a `Solid`) from an external STEP/STL asset (Pillar 5).
+    ImportGeometry(ImportGeometryDecl),
     /// `pub? struct Name { field: Type, ... }`
     Struct(StructDecl),
     /// `pub? fn name(args) -> Ret { body }`
@@ -66,6 +69,7 @@ impl Item {
     pub fn span(&self) -> Span {
         match self {
             Item::Import(d) => d.span,
+            Item::ImportGeometry(d) => d.span,
             Item::Struct(d) => d.span,
             Item::Fn(d) => d.span,
         }
@@ -76,16 +80,18 @@ impl Item {
     pub fn name(&self) -> Option<&str> {
         match self {
             Item::Import(_) => None,
+            Item::ImportGeometry(d) => Some(&d.name.node),
             Item::Struct(d) => Some(&d.name.node),
             Item::Fn(d) => Some(&d.name.node),
         }
     }
 
     /// This item's visibility. `import` is always considered private (it binds
-    /// nothing exportable).
+    /// nothing exportable); an `import_geometry` binding is module-private (it is a
+    /// fixed local asset, like a private `let`, not an exported symbol).
     pub fn visibility(&self) -> Visibility {
         match self {
-            Item::Import(_) => Visibility::Private,
+            Item::Import(_) | Item::ImportGeometry(_) => Visibility::Private,
             Item::Struct(d) => d.vis,
             Item::Fn(d) => d.vis,
         }
@@ -104,6 +110,28 @@ pub struct ImportDecl {
     /// The module alias derived from the path's last segment (the name used in
     /// `alias::item`). Computed by the parser from `path`.
     pub module: String,
+    pub span: Span,
+}
+
+/// `import_geometry <name> "relative/path";`
+///
+/// Reference an externally-supplied B-rep (STEP/STL) as an IMMUTABLE, module-scoped
+/// reference `Solid` (Pillar 5 Approach A). The path reuses the same [`Token::Str`]
+/// (the only legal string literal) and passes through the same E0389 project-root
+/// sandbox as `import`; the bound `name` is a full first-class `Solid` (measurable,
+/// boolean-able, connectable) that no in-place editor may mutate.
+///
+/// The file is read at LOWER time, never in the evaluator (the no-I/O-in-eval rule);
+/// the evaluator only records the (sandbox-validated) path on a leaf IR node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportGeometryDecl {
+    /// The module-scoped name the imported solid binds to.
+    pub name: Spanned<String>,
+    /// The asset path. As parsed it is the raw project-relative path exactly as
+    /// written; the module loader REWRITES it in place to the sandbox-validated
+    /// canonical (absolute) path, so the lowerer can read it at build time without
+    /// re-resolving the project root.
+    pub path: Spanned<String>,
     pub span: Span,
 }
 

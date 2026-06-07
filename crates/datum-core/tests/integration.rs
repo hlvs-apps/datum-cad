@@ -1804,3 +1804,291 @@ fn no_existing_example_regresses_to_a_min_wall_violation() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Pillar 5 Phase 1: import_geometry — an immutable foreign-solid reference
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod import_geometry {
+    use super::*;
+    use datum_core::geom::{lower, StubBackend, StubNode};
+    use datum_core::ir::{AssetFormat, Design, ImportedAsset, ShapeKind};
+    use datum_core::span::Span;
+
+    /// A throwaway temp directory under the OS temp dir, cleaned on drop, used to
+    /// stage a module file whose `import_geometry` path escapes the project root
+    /// (the E0389 sandbox test). The module file lives here; only the ASSET path is
+    /// what the sandbox bounds.
+    struct TempDir {
+        path: std::path::PathBuf,
+    }
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let mut path = std::env::temp_dir();
+            let nonce = format!(
+                "datum_import_test_{tag}_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            );
+            path.push(nonce);
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            TempDir { path }
+        }
+        fn write(&self, name: &str, contents: &str) -> std::path::PathBuf {
+            let p = self.path.join(name);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).expect("create parent");
+            }
+            std::fs::write(&p, contents).expect("write file");
+            p
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    // (i) parse + typeck: import_geometry binds a Solid; the name is usable.
+    #[test]
+    fn import_geometry_binds_a_solid_usable_as_a_solid() {
+        // The bound name is a Solid: `emit cube;` and a `Solid`-typed let both
+        // type-check. A bad use (treating it as a number) is a type error.
+        let r = compile(
+            r#"
+            import_geometry cube "vendor/part.step";
+            fn main() {
+                process fdm;
+                let s: Solid = cube;
+                emit s;
+            }
+            "#,
+        );
+        assert!(
+            r.accepted(),
+            "import_geometry must bind a Solid usable as a Solid, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn import_geometry_name_is_not_a_number() {
+        // The imported name is a Solid, NOT a scalar: using it where a Length is
+        // wanted is a dimension/type error (no special-casing — same-IR).
+        let r = compile(
+            r#"
+            import_geometry cube "vendor/part.step";
+            fn main() {
+                process fdm;
+                let bad: Length = cube;
+                emit cube;
+            }
+            "#,
+        );
+        assert!(
+            !r.accepted(),
+            "binding the imported Solid to a Length must be rejected"
+        );
+    }
+
+    // (i) the E0389 sandbox rejects an asset path that escapes the project root.
+    #[test]
+    fn import_geometry_path_escaping_the_root_is_e0389() {
+        // A `../../..`-style climb out of the project tree is rejected by the SAME
+        // E0389 sandbox `import` uses — never loaded, never read.
+        let dir = TempDir::new("escape");
+        let entry = dir.write(
+            "main.datum",
+            "import_geometry secret \"../../../../../../etc/passwd\";\n\
+             fn main() { process fdm; emit secret; }\n",
+        );
+        let r = compile_path(&entry);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0389")),
+            "an asset path escaping the project root must be E0389, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn import_geometry_absolute_path_is_e0389() {
+        // An absolute asset path is never project-relative: rejected with E0389.
+        let dir = TempDir::new("abs");
+        let entry = dir.write(
+            "main.datum",
+            "import_geometry secret \"/etc/passwd\";\n\
+             fn main() { process fdm; emit secret; }\n",
+        );
+        let r = compile_path(&entry);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0389")),
+            "an absolute asset path must be E0389, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    // (iv) an unsupported extension is E0447 (caught in eval, no file read).
+    #[test]
+    fn import_geometry_unsupported_extension_is_e0447() {
+        let r = compile(
+            r#"
+            import_geometry data "vendor/notes.txt";
+            fn main() { process fdm; emit data; }
+            "#,
+        );
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0447")),
+            "a `.txt` asset must be E0447, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    // (ii) the CRITICAL no-I/O property: `check` (compile to Check) reads NO asset.
+    // The committed fixture exists, but even pointing at a MISSING in-tree asset,
+    // `compile` (static) accepts — only `lower` (build) would read it.
+    #[test]
+    fn check_reads_no_asset_even_when_missing() {
+        // A missing-but-in-tree asset still type-checks (the evaluator records the
+        // path on a leaf and stops — it never reads the file). The shipped example
+        // points at a real fixture; here we use a string compile to assert the
+        // STATIC pipeline never touches the filesystem for the asset.
+        let r = compile(
+            r#"
+            import_geometry cube "vendor/this_asset_does_not_exist.step";
+            fn main() { process fdm; emit cube; }
+            "#,
+        );
+        assert!(
+            r.accepted(),
+            "static check must NOT read the asset (a missing asset still checks), got: {:?}",
+            error_messages(&r)
+        );
+        // The leaf IR node exists with NO solid inputs (an immutable leaf, like Box).
+        let design = r.design.as_ref().expect("IR");
+        let imported: Vec<_> = design
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.kind, ShapeKind::ImportedSolid { .. }))
+            .collect();
+        assert_eq!(imported.len(), 1, "exactly one ImportedSolid leaf");
+        assert!(
+            imported[0].inputs.is_empty(),
+            "an ImportedSolid is a LEAF — no solid inputs"
+        );
+        assert_eq!(design.imported_assets.len(), 1, "one asset descriptor");
+        assert_eq!(design.imported_assets[0].format, AssetFormat::Step);
+        assert!(
+            design.imported_assets[0].content_hash.is_none(),
+            "the content hash is None pre-build (eval does NO I/O)"
+        );
+    }
+
+    // The committed example compiles through the module-aware path (sandbox OK).
+    #[test]
+    fn import_demo_example_compiles() {
+        let r = compile_example("import_demo.datum");
+        assert!(
+            r.accepted(),
+            "the import_demo example must compile, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    // (iii)/(iv) lower-time E-codes through the StubBackend (no OCCT). A design with
+    // an ImportedSolid leaf whose asset path is MISSING fails to LOWER with E0445.
+    #[test]
+    fn lowering_a_missing_asset_is_e0445() {
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: "/this/path/does/not/exist/part.step".to_string(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            span: Span::new(0, 0),
+        });
+        design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a missing asset must not lower");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0445")),
+            "a missing asset must be E0445 at lower, got: {err:?}"
+        );
+    }
+
+    // The committed fixture lowers through the stub: it records an Imported node and
+    // synthesizes a deterministic content hash (no OCCT needed).
+    #[test]
+    fn lowering_the_fixture_records_an_imported_node_with_a_hash() {
+        let fixture = format!(
+            "{}/../../examples/vendor/cube.step",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: fixture,
+            format: AssetFormat::Step,
+            content_hash: None,
+            span: Span::new(0, 0),
+        });
+        let root = design.add_shape(
+            ShapeKind::ImportedSolid { asset },
+            Span::new(0, 0),
+            Vec::new(),
+        );
+        let _ = root;
+        let mut backend = StubBackend::new();
+        let h = lower(&design, &mut backend).expect("the fixture lowers through the stub");
+        match backend.node(h) {
+            Some(StubNode::Imported { hash, .. }) => {
+                assert!(!hash.is_empty(), "the stub synthesizes a non-empty content hash");
+            }
+            other => panic!("the imported root must be an Imported node, got {other:?}"),
+        }
+    }
+
+    // (v) DETERMINISM: the synthesized content hash is identical across two lowers of
+    // the SAME asset (the deterministic content-addressing rule §4.2 — never a
+    // randomly-seeded hasher).
+    #[test]
+    fn content_hash_is_deterministic_across_two_lowers() {
+        // Use the committed fixture's absolute path so the lower-time `is_file()`
+        // guard passes and the stub reaches the hash synthesis (the stub computes a
+        // DETERMINISTIC hash from the path bytes — no file read — so two lowers of
+        // the same asset yield the same hash).
+        let fixture = format!(
+            "{}/../../examples/vendor/cube.step",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let make_design = || {
+            let mut design = Design::default();
+            let asset = design.add_imported_asset(ImportedAsset {
+                path: fixture.clone(),
+                format: AssetFormat::Step,
+                content_hash: None,
+                span: Span::new(0, 0),
+            });
+            design.add_shape(
+                ShapeKind::ImportedSolid { asset },
+                Span::new(0, 0),
+                Vec::new(),
+            );
+            design
+        };
+        let hash_of = || {
+            let design = make_design();
+            let mut backend = StubBackend::new();
+            let h = lower(&design, &mut backend).expect("lowers");
+            match backend.node(h) {
+                Some(StubNode::Imported { hash, .. }) => hash.clone(),
+                other => panic!("expected an Imported node, got {other:?}"),
+            }
+        };
+        let a = hash_of();
+        let b = hash_of();
+        assert_eq!(a, b, "the content hash must be deterministic across reads");
+        assert_eq!(a.len(), 16, "FNV-1a 64-bit renders as 16 hex chars");
+    }
+}

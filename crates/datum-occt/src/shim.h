@@ -17,6 +17,12 @@
 
 namespace datum_occt {
 
+// The shared `ImportResult` struct (handle + content hash) is DEFINED by the cxx
+// bridge (lib.rs.h); forward-declare it here so the free-function import readers can
+// be DECLARED returning it by value (a declaration needs only the incomplete type;
+// the complete definition is included where they are defined / called).
+struct ImportResult;
+
 struct OcctCtx {
   // The shape arena. A handle is an index into this vector.
   std::vector<TopoDS_Shape> shapes;
@@ -144,6 +150,11 @@ struct OcctCtx {
   // Volume of a single solid (M5 mass objective). Finite and non-negative.
   double volume(std::size_t h);
 
+  // (Import — `import_step` / `import_stl` — is declared as a FREE function in the
+  // cxx bridge, not a member here, because it returns the shared `ImportResult`
+  // struct which is only defined AFTER this header is included in the generated
+  // bridge. See `import_step`/`import_stl` in lib.rs + shim.cpp.)
+
   // Export.
   void write_step(std::size_t h, rust::Str path);
   std::size_t write_stl(std::size_t h, rust::Str path, double deflection);
@@ -153,5 +164,15 @@ struct OcctCtx {
 };
 
 std::unique_ptr<OcctCtx> new_ctx();
+
+// Import readers (Pillar 5) — FREE functions (see the note in `OcctCtx`). Read a
+// foreign B-rep from `path` into `ctx`'s arena, returning {handle, content_hash}:
+// the imported solid's arena index + a deterministic FNV-1a hash of the file BYTES.
+// `import_step` gates on STEPControl_Reader's done-flag + a non-null OneShape;
+// `import_stl` reads the mesh into a TopoDS_Shape via StlAPI_Reader. A missing/
+// malformed file, or a reader yielding no solid, throws (-> a Rust Err), never a
+// crash or half/null shape.
+ImportResult import_step(OcctCtx& ctx, rust::Str path);
+ImportResult import_stl(OcctCtx& ctx, rust::Str path);
 
 } // namespace datum_occt

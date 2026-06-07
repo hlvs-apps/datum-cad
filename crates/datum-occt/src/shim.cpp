@@ -7,8 +7,15 @@
 // can never crash the kernel.
 
 #include "src/shim.h"
+// The cxx-generated bridge header — for the shared `ImportResult` struct returned by
+// the free-function import readers (Pillar 5). Included here (not in shim.h) so the
+// struct's definition is visible to their implementations below.
+#include "datum-occt/src/lib.rs.h"
 
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -48,6 +55,9 @@
 #include <Message_PrinterOStream.hxx>
 #include <OSD.hxx>
 #include <Poly_Triangulation.hxx>
+#include <RWStl.hxx>
+#include <STEPControl_Reader.hxx>
+#include <StlAPI_Reader.hxx>
 #include <STEPControl_StepModelType.hxx>
 #include <STEPControl_Writer.hxx>
 #include <Standard_Failure.hxx>
@@ -1004,6 +1014,96 @@ double OcctCtx::volume(std::size_t h) {
     throw std::runtime_error(std::string("OCCT volume: ") + e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT volume: unknown C++ exception");
+  }
+}
+
+// A DETERMINISTIC FNV-1a (64-bit) hash of a file's BYTES, rendered as 16-char
+// lowercase hex — IDENTICAL to datum-core's `fnv1a_hex` (same offset basis / prime /
+// formatting), so the recorded hash is stable and reproducible across both sides.
+// Throws std::runtime_error if the file cannot be opened/read (mapped to E0445/E0446
+// upstream). Pinning the bytes into the build is the determinism rule (Pillar 5 §4.2).
+static std::string hash_file_bytes(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    throw std::runtime_error("could not open asset for hashing");
+  }
+  std::uint64_t hash = 0xcbf29ce484222325ULL;
+  char buf[65536];
+  while (in) {
+    in.read(buf, sizeof(buf));
+    std::streamsize n = in.gcount();
+    for (std::streamsize i = 0; i < n; ++i) {
+      hash ^= static_cast<std::uint8_t>(buf[i]);
+      hash *= 0x100000001b3ULL;
+    }
+  }
+  if (in.bad()) {
+    throw std::runtime_error("I/O error while hashing asset bytes");
+  }
+  char hex[17];
+  std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(hash));
+  return std::string(hex, 16);
+}
+
+ImportResult import_step(OcctCtx& ctx, rust::Str path) {
+  try {
+    const std::string p = to_std(path);
+    // Hash the BYTES first (also validates the file is openable) — the content
+    // hash pins the exact asset that is built (Pillar 5 §4.2).
+    std::string hash = hash_file_bytes(p);
+    STEPControl_Reader reader;
+    // ReadFile -> gate on IFSelect_RetDone: a missing/unreadable/malformed STEP
+    // never proceeds (throws -> a Rust Err), never a half/null shape.
+    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
+      throw std::runtime_error("STEP read failed (file missing or malformed)");
+    }
+    // TransferRoots returns the number of transferred roots; zero means no solid.
+    if (reader.TransferRoots() < 1) {
+      throw std::runtime_error("STEP transfer produced no solid");
+    }
+    TopoDS_Shape shape = reader.OneShape();
+    if (shape.IsNull()) {
+      throw std::runtime_error("STEP read produced a null shape");
+    }
+    ImportResult r;
+    r.handle = ctx.shapes.size();
+    r.hash = rust::String(hash);
+    ctx.shapes.push_back(shape);
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT STEP import: ") +
+                             e.GetMessageString());
+  } catch (const std::exception&) {
+    throw; // already a std::runtime_error with a clear message
+  } catch (...) {
+    throw std::runtime_error("OCCT STEP import: unknown C++ exception");
+  }
+}
+
+ImportResult import_stl(OcctCtx& ctx, rust::Str path) {
+  try {
+    const std::string p = to_std(path);
+    std::string hash = hash_file_bytes(p);
+    // StlAPI_Reader reads the mesh into a TopoDS_Shape (a shell of triangle faces),
+    // which is measurable (bbox/volume) and exportable. A missing/unreadable/
+    // malformed file leaves the shape null, which we reject (-> a Rust Err).
+    TopoDS_Shape shape;
+    StlAPI_Reader reader;
+    if (!reader.Read(shape, p.c_str()) || shape.IsNull()) {
+      throw std::runtime_error("STL read failed (file missing, malformed, or empty)");
+    }
+    ImportResult r;
+    r.handle = ctx.shapes.size();
+    r.hash = rust::String(hash);
+    ctx.shapes.push_back(shape);
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT STL import: ") +
+                             e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT STL import: unknown C++ exception");
   }
 }
 

@@ -38,8 +38,8 @@ syntax. If a form is not shown here, it does not exist.
 
 ## 2. Program skeleton
 
-A program is a set of top-level **items**: `import`, `struct`, and `fn` (in any
-order, no top-level header). The entry point is `fn main`, which:
+A program is a set of top-level **items**: `import`, `import_geometry`, `struct`,
+and `fn` (in any order, no top-level header). The entry point is `fn main`, which:
 
 - takes **no parameters** and returns unit;
 - is the **only** function where `process <id>;` and `emit <expr>;` are allowed;
@@ -81,6 +81,36 @@ gear_pair/
 Pass the **directory** to the CLI: `datum check gear_pair`. Imports are sandboxed to
 the project root: an absolute path, a `..` escape, or a symlink out is `E0389`; an
 import cycle is `E0387`.
+
+### Importing foreign geometry (`import_geometry`)
+
+`import_geometry <name> "path";` references an external **STEP/STL** B-rep as an
+**immutable** module-scoped `Solid` (Pillar 5) — a bought connector, a customer's
+casting, a PCB you did not design and cannot edit. The bound name is a full
+first-class `Solid` (measurable, boolean-able, connectable in later phases), but it
+is never **edited** in place (no `fillet`/`shell`/`chamfer` *into* it — those need a
+solid you built with tags).
+
+```datum
+import_geometry cube "vendor/cube.step";   // project-relative, SAME E0389 sandbox as `import`
+
+fn main() {
+    process fdm;
+    emit cube;                              // re-export the foreign B-rep unchanged
+}
+```
+
+- The path is **only** a string in this item (never a value) and the placement is
+  **only** via connectors — both hard limits stay intact.
+- The asset must live **inside the project tree** (the E0389 sandbox forbids an
+  absolute path / a `..` climb / a symlink out). Commit small fixtures under e.g.
+  `examples/vendor/`; you cannot import a file in `/tmp`.
+- The file extension picks the format: `.step`/`.stp` → STEP, `.stl` → STL; anything
+  else is `E0447`.
+- **`datum check` reads NO file** — it only type-checks the binding. The asset is read
+  once at `datum build`/`datum verify`. A missing file at build is `E0445`, a
+  malformed one `E0446`. The bytes are pinned by a deterministic content hash so the
+  *same file* always yields the *same geometry*.
 
 ---
 

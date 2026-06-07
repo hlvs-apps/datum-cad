@@ -126,6 +126,9 @@ struct Checker {
     /// A `module::name` path into a known alias is typed opaquely; an unknown
     /// alias is an error. (Cross-module resolution is the module-loader's job.)
     imports: BTreeSet<String>,
+    /// Names bound by `import_geometry <name> "path";` (Pillar 5) — module-scoped,
+    /// immutable `Solid`s. A free identifier matching one types as `Type::Solid`.
+    module_solids: BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
     /// Current expression-nesting depth (for the stack-overflow guard).
     expr_depth: usize,
@@ -140,6 +143,7 @@ impl Checker {
             structs: BTreeMap::new(),
             fns: BTreeMap::new(),
             imports: BTreeSet::new(),
+            module_solids: BTreeSet::new(),
             diagnostics: Vec::new(),
             expr_depth: 0,
             depth_exceeded: false,
@@ -176,6 +180,12 @@ impl Checker {
                 Item::Fn(f) => self.collect_fn(f),
                 Item::Import(i) => {
                     self.imports.insert(i.module.clone());
+                }
+                Item::ImportGeometry(d) => {
+                    // `import_geometry <name> "path";` binds a module-scoped,
+                    // immutable `Solid`. Record the name so a free identifier
+                    // referencing it types as `Solid` (Pillar 5).
+                    self.module_solids.insert(d.name.node.clone());
                 }
             }
         }
@@ -270,9 +280,11 @@ impl Checker {
         for item in program {
             match item {
                 Item::Fn(f) => self.check_fn(f),
-                // Struct field types were validated during collection; imports
-                // bind nothing checkable in a single-module compile.
-                Item::Struct(_) | Item::Import(_) => {}
+                // Struct field types were validated during collection; imports and
+                // import_geometry bind nothing further checkable here (the asset
+                // path is sandbox-validated by the loader, the name is collected as
+                // a module Solid above).
+                Item::Struct(_) | Item::Import(_) | Item::ImportGeometry(_) => {}
             }
         }
     }
@@ -809,6 +821,12 @@ impl Checker {
     fn infer_ident(&mut self, name: &str, span: Span, scope: &Scope) -> Type {
         if let Some(t) = scope.lookup(name) {
             return t.clone();
+        }
+        // A module-scoped `import_geometry` binding is an immutable `Solid`
+        // (Pillar 5). It is module-global (like a fn name), so it resolves here even
+        // when not in the local `scope`.
+        if self.module_solids.contains(name) {
+            return Type::Solid;
         }
         // A built-in process ident (`fdm`, `cnc_mill`, ...) is an obligation
         // target — the v2 replacement for v1's `target` decls.
@@ -3309,6 +3327,37 @@ mod tests {
     fn no_panic_on_empty_program() {
         let r = check_program(&Vec::new());
         assert!(!r.has_errors());
+    }
+
+    #[test]
+    fn import_geometry_binds_a_module_scoped_solid() {
+        // The bound name types as `Solid` at module scope (visible to any fn, like a
+        // fn name) — assigning it to a `Solid` let and emitting it both check.
+        let ok = r#"
+            import_geometry cube "vendor/cube.step";
+            fn main() { process fdm; let s: Solid = cube; emit s; }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            !r.has_errors(),
+            "import_geometry must bind a Solid, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn imported_solid_is_not_a_length() {
+        // The imported binding is a `Solid`, NOT a scalar: binding it to a `Length`
+        // is a type error (no special-casing — it is an ordinary Solid).
+        let bad = r#"
+            import_geometry cube "vendor/cube.step";
+            fn main() { process fdm; let bad: Length = cube; emit cube; }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            r.has_errors(),
+            "binding an imported Solid to a Length must be a type error"
+        );
     }
 
     #[test]

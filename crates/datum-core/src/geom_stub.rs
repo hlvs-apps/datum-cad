@@ -462,6 +462,10 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             | ShapeKind::Sweep { .. }
             | ShapeKind::Loft { .. }
             | ShapeKind::Axis
+            // A foreign imported B-rep (Pillar 5) is freeform geometry with no
+            // inferable pitch diameter — like a box/extrude, it contributes nothing
+            // to a gear center-distance read.
+            | ShapeKind::ImportedSolid { .. }
             | ShapeKind::Opaque => {}
         }
     }

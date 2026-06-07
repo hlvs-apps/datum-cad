@@ -604,8 +604,10 @@ impl Loader {
         // Flatten: parse each file, rebase its spans, mangle its module's names,
         // rewrite its paths, and collect the items.
         let mut program: Program = Vec::new();
+        let root = self.root.clone();
         for mi in 0..self.modules.len() {
             let prefix = self.modules[mi].prefix.clone();
+            let dir = self.modules[mi].dir.clone();
             let local = &exports[mi].local; // every top-level name in this module
             let module_aliases = &aliases[mi];
             let files: Vec<(usize, String)> = self.modules[mi]
@@ -628,6 +630,8 @@ impl Loader {
                     local,
                     module_aliases,
                     exports: &exports,
+                    dir: &dir,
+                    root: root.as_deref(),
                     diagnostics: &mut self.diagnostics,
                 };
                 for item in parsed.program {
@@ -672,6 +676,11 @@ impl Loader {
                     let (name, span, is_pub) = match item {
                         Item::Fn(f) => (f.name.node.clone(), f.name.span, f.vis.is_public()),
                         Item::Struct(s) => (s.name.node.clone(), s.name.span, s.vis.is_public()),
+                        // `import_geometry <name> "path";` binds a module-scoped
+                        // name (an immutable `Solid`). Register it like any other
+                        // top-level binding so it is mangled per-module and a
+                        // duplicate is caught — but it is module-private (never `pub`).
+                        Item::ImportGeometry(d) => (d.name.node.clone(), d.name.span, false),
                         Item::Import(_) => continue,
                     };
                     let mangled = mangle(&prefix, &name);
@@ -871,6 +880,42 @@ fn project_root_of(entry_key: &Path) -> PathBuf {
         .unwrap_or(module_dir)
 }
 
+/// Resolve an `import_geometry` ASSET path against the project-root sandbox
+/// (Pillar 5), reusing the SAME E0389 rule `import` enforces. Returns the validated
+/// CANONICAL (absolute) path string on success, or `Err(())` if the path escapes the
+/// project tree — an absolute path, a `../..` climb, or a symlink whose real target
+/// is outside the root (`canonicalize` resolves symlinks, so the real target is what
+/// is bounded). The returned string is what the lowerer reads at build time.
+///
+/// `dir` is the importing module's directory (the asset path resolves against it,
+/// exactly as a module `import` path does); `root` is the project root (`None` only
+/// for a not-yet-rooted loader, which bounds nothing — but the loader always sets the
+/// root before any item is rewritten).
+fn resolve_asset_within_root(dir: &Path, root: Option<&Path>, asset_path: &str) -> Result<String, ()> {
+    // An absolute asset path is never project-relative: reject outright, before
+    // resolution (so `import_geometry x "/abs"` is rejected even if `/abs` is inside).
+    if Path::new(asset_path).is_absolute() {
+        return Err(());
+    }
+    let resolved = dir.join(asset_path);
+    // Prefer a TRUE canonicalization (resolves symlinks) when the asset FILE exists
+    // — the strongest sandbox check, identical to `import`'s. When it does NOT exist,
+    // fall back to a lexical resolution against the canonical (symlink-resolved)
+    // module directory: we do NOT require the asset to exist at load time, so a
+    // missing-but-in-tree asset passes the sandbox and surfaces its absence as E0445
+    // at BUILD time (the no-I/O-in-eval rule — `check` reads nothing). `lexical_clean`
+    // resolves `..`/`.` textually, so a `../..` climb still escapes and is rejected.
+    let canonical = if resolved.exists() {
+        canonicalize(&resolved)
+    } else {
+        lexical_clean(&canonicalize(dir).join(asset_path))
+    };
+    match root {
+        Some(root) if !is_within(root, &canonical) => Err(()),
+        _ => Ok(canonical.to_string_lossy().into_owned()),
+    }
+}
+
 /// Whether `path` is the SAME as `root` or a descendant of it. Both should already
 /// be canonical (symlink-resolved); the comparison is a prefix check over path
 /// COMPONENTS (not raw bytes, so `/a/b` is correctly NOT a prefix of `/a/bc`).
@@ -918,6 +963,12 @@ struct Rewriter<'a> {
     module_aliases: &'a BTreeMap<String, usize>,
     /// Every module's export table (for resolving a path's target).
     exports: &'a [ModuleExports],
+    /// This module's directory — the base an `import_geometry` ASSET path resolves
+    /// against (Pillar 5), exactly as an `import` module path resolves against it.
+    dir: &'a Path,
+    /// The project root the asset path must stay inside (the same E0389 sandbox
+    /// boundary `import` uses). `None` only for a not-yet-rooted loader.
+    root: Option<&'a Path>,
     diagnostics: &'a mut Vec<Diagnostic>,
 }
 
@@ -936,8 +987,50 @@ impl Rewriter<'_> {
     fn rewrite_item(&mut self, item: Item) -> Option<Item> {
         match item {
             Item::Import(_) => None,
+            Item::ImportGeometry(d) => self.rewrite_import_geometry(d).map(Item::ImportGeometry),
             Item::Struct(s) => Some(Item::Struct(self.rewrite_struct(s))),
             Item::Fn(f) => Some(Item::Fn(self.rewrite_fn(f))),
+        }
+    }
+
+    /// Rewrite an `import_geometry <name> "path";` item (Pillar 5): mangle the bound
+    /// name (so two modules may import distinct assets under the same name), rebase
+    /// every span, and RESOLVE + SANDBOX-VALIDATE the asset path against the project
+    /// root — the SAME E0389 machinery `import` uses. The path is rewritten in place
+    /// to the validated CANONICAL (absolute) path so the lowerer can read it at build
+    /// time without re-resolving the root. An asset path that escapes the project
+    /// tree (an absolute path, a `../..` climb, or a symlink out) is rejected with
+    /// E0389 and the item is DROPPED, never loaded.
+    fn rewrite_import_geometry(
+        &mut self,
+        d: crate::ast::ImportGeometryDecl,
+    ) -> Option<crate::ast::ImportGeometryDecl> {
+        let name_span = self.sp(d.name.span);
+        let path_span = self.sp(d.path.span);
+        let item_span = self.sp(d.span);
+
+        // Validate + resolve against the E0389 sandbox (reusing `import`'s rule).
+        match resolve_asset_within_root(self.dir, self.root, &d.path.node) {
+            Ok(abs) => Some(crate::ast::ImportGeometryDecl {
+                name: Spanned::new(mangle(self.prefix, &d.name.node), name_span),
+                // Record the validated ABSOLUTE path; the raw written path was only
+                // ever needed for resolution + the sandbox check, both done now.
+                path: Spanned::new(abs, path_span),
+                span: item_span,
+            }),
+            Err(()) => {
+                self.err(
+                    format!(
+                        "import_geometry asset `{}` escapes the project root: an asset path must \
+                         resolve to a file INSIDE the project tree (no absolute paths, no `..` \
+                         that climbs out, no symlink out of the tree)",
+                        d.path.node
+                    ),
+                    path_span,
+                    "E0389",
+                );
+                None
+            }
         }
     }
 

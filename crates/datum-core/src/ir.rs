@@ -114,6 +114,74 @@ pub enum Path {
     },
 }
 
+/// A stable index into [`Design::imported_assets`] — the imported-asset arena
+/// (Pillar 5). Newtyped (like [`ProfileId`]/[`PathId`]) so an asset handle can't be
+/// confused with a profile/path/shape handle. Indices are assigned in deterministic
+/// evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AssetId(pub usize);
+
+/// The on-disk format of an imported asset, derived from its file extension at
+/// lower time (`.step`/`.stp` -> [`AssetFormat::Step`], `.stl` -> [`AssetFormat::Stl`];
+/// any other extension is E0447). STEP is a true B-rep (measurable, boolean-able,
+/// with nameable analytic mate features); STL is a triangle mesh (measurable +
+/// boolean-able only). The `Solid` TYPE is the same for both; the capability
+/// difference is enforced at lowering with an E-code (Pillar 5 §2.2), never the type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AssetFormat {
+    /// An ISO-10303-21 STEP file (`.step` / `.stp`).
+    Step,
+    /// An STL triangle mesh (`.stl`).
+    Stl,
+}
+
+impl AssetFormat {
+    /// Classify an asset path by its (case-insensitive) file extension:
+    /// `.step`/`.stp` -> [`AssetFormat::Step`], `.stl` -> [`AssetFormat::Stl`], any
+    /// other (or none) -> `None` (an unsupported format -> E0447). This is a PURE
+    /// string operation (NO file I/O), so it is safe to call in the evaluator.
+    pub fn from_path(path: &str) -> Option<AssetFormat> {
+        let ext = path.rsplit('.').next().unwrap_or("");
+        // The extension must follow a `.` actually in the last segment: a path with
+        // no dot (`rsplit` yields the whole string) must not match.
+        if !path.contains('.') {
+            return None;
+        }
+        match ext.to_ascii_lowercase().as_str() {
+            "step" | "stp" => Some(AssetFormat::Step),
+            "stl" => Some(AssetFormat::Stl),
+            _ => None,
+        }
+    }
+}
+
+/// A deterministic descriptor of an external B-rep asset referenced by
+/// `import_geometry` (Pillar 5). Lives in the [`Design::imported_assets`] `Vec`
+/// arena (insertion-ordered, never a `HashMap`), indexed by [`AssetId`] — exactly
+/// like [`Design::profiles`] / [`Design::paths`].
+///
+/// The evaluator records the (sandbox-validated) `path` and stops — it does NO I/O
+/// (the no-I/O-in-eval rule). The file is read only at LOWER time, where the backend
+/// computes the [`ImportedAsset::content_hash`] of the file bytes so the same bytes
+/// always yield the same geometry (the determinism / content-addressing rule §4.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedAsset {
+    /// The asset path. After module loading this is the sandbox-validated canonical
+    /// (absolute) path the lowerer reads; before loading it is the raw written path.
+    /// Either way the evaluator never reads it — only the lowerer does.
+    pub path: String,
+    /// The asset format, from the file extension (validated at lower time; an
+    /// unsupported extension is E0447).
+    pub format: AssetFormat,
+    /// A deterministic content hash (FNV-1a over the file bytes) recorded at lower
+    /// time, so a changed asset is a changed build. `None` pre-build (the evaluator
+    /// never reads the file); E0457 if it cannot be computed at lower time.
+    pub content_hash: Option<String>,
+    /// The `import_geometry` item's span, for localized build-time E-codes
+    /// (E0445/E0446/E0447/E0457).
+    pub span: Span,
+}
+
 /// Whether a [`SubShapeRef`] names a set of EDGES or a set of FACES of a solid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SubShapeKind {
@@ -324,6 +392,17 @@ pub enum ShapeKind {
     /// degenerate and rejected at lowering (E0425 / E0426), mirroring the
     /// linear_pattern (E0423 / E0424) and box (E0422) positivity guards.
     CircularPattern { count: Quantity, radius: Quantity },
+    /// A FOREIGN, already-manufactured B-rep brought in by `import_geometry`
+    /// (Pillar 5). An IMMUTABLE LEAF `Solid` — it has NO solid inputs (like
+    /// [`ShapeKind::Box`]/[`ShapeKind::Cylinder`]): measurable, boolean-able,
+    /// connectable, but never edited in place. The `asset` indexes a deterministic
+    /// descriptor ([`ImportedAsset`]: path + format + content hash) in
+    /// [`Design::imported_assets`]. The file is read at LOWER time (not in the
+    /// fuel-limited evaluator) via [`crate::geom::GeometryBackend::import_step`] /
+    /// [`crate::geom::GeometryBackend::import_stl`]; a missing/unreadable file is
+    /// E0445, a malformed/empty read is E0446, an unsupported extension is E0447,
+    /// and an un-hashable asset is E0457 — each a localized diagnostic, never a panic.
+    ImportedSolid { asset: AssetId },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,
 }
@@ -1259,6 +1338,11 @@ pub struct Design {
     /// `HashMap`), mirroring `profiles`. A `sweep` node references a path by its
     /// [`PathId`].
     pub paths: Vec<Path>,
+    /// All external B-rep assets referenced by `import_geometry` (Pillar 5), indexed
+    /// by `AssetId.0`. Insertion-ordered, deterministic (`Vec`, never a `HashMap`),
+    /// mirroring `profiles`/`paths`. An [`ShapeKind::ImportedSolid`] node references
+    /// an asset by its [`AssetId`].
+    pub imported_assets: Vec<ImportedAsset>,
     /// All provided interfaces, in `provide(...)` order.
     pub interfaces: Vec<Interface>,
     /// All recorded `connect(...)` pairings, in source order. These drive the
@@ -1315,6 +1399,15 @@ impl Design {
     pub fn add_path(&mut self, path: Path) -> PathId {
         let id = PathId(self.paths.len());
         self.paths.push(path);
+        id
+    }
+
+    /// Record an imported asset descriptor, returning its [`AssetId`] into
+    /// [`Design::imported_assets`] (Pillar 5). Deterministic: ids are assigned in
+    /// evaluation order.
+    pub fn add_imported_asset(&mut self, asset: ImportedAsset) -> AssetId {
+        let id = AssetId(self.imported_assets.len());
+        self.imported_assets.push(asset);
         id
     }
 

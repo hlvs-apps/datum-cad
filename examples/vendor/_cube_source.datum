@@ -1,0 +1,19 @@
+// _cube_source.datum — the SOURCE used to generate the committed `cube.step`
+// fixture for the Pillar-5 import_geometry tests/example. A plain 20 x 20 x 20mm
+// cube. It is NOT itself imported anywhere; it only documents how the fixture was
+// produced, so the binary B-rep `cube.step` is reproducible:
+//
+//   cargo run -p datum-cli -- build examples/vendor/_cube_source.datum -o examples/vendor/cube.step
+//
+// (Committing the generated `cube.step` lets `import_geometry` reference an asset
+// INSIDE the project root — the E0389 sandbox forbids importing a file outside it,
+// so the fixture cannot live in /tmp.)
+
+fn main() {
+    process fdm;
+    emit cube();
+}
+
+fn cube() -> Solid {
+    return box(20.0mm, 20.0mm, 20.0mm);
+}

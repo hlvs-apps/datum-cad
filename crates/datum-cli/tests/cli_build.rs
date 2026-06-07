@@ -64,6 +64,48 @@ fn build_fillet_box_to_step_exits_zero_and_writes_valid_header() {
 }
 
 #[test]
+fn build_import_demo_reads_the_asset_and_reexports_it() {
+    // Pillar 5: `import_geometry` end to end through the CLI. `build -o` reads the
+    // committed `vendor/cube.step` fixture (the ONLY place the asset is read) and
+    // re-exports the foreign B-rep as a valid ISO-10303-21 STEP, exiting 0.
+    let out = std::env::temp_dir().join("datum_cli_import_demo.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("import_demo.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of import_demo should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(
+        text.contains("ISO-10303-21"),
+        "the re-exported imported solid must be a valid STEP"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn check_import_demo_reads_no_asset_and_exits_zero() {
+    // The no-I/O-in-eval property end to end: `datum check` on the import example
+    // type-checks WITHOUT reading the asset, exiting 0 with an `OK:` line. (The
+    // asset is read only at `build`.)
+    let (code, stdout, stderr) = run_full(&["check", &example("import_demo.datum")]);
+    assert_eq!(
+        code,
+        Some(0),
+        "`datum check import_demo` must exit 0; stderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("OK:"),
+        "check must print an OK line; stdout:\n{stdout}"
+    );
+}
+
+#[test]
 fn build_shell_box_to_step_exits_zero_and_writes_valid_header() {
     // The `shell` builder, end to end through the CLI: the open-top cup example must
     // export a valid ISO-10303-21 STEP and exit 0.
