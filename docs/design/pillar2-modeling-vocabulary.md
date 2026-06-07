@@ -1,11 +1,18 @@
 # Design: edge/face + profile/path vocabulary for deep modeling (Pillar 2)
 
-> **Status:** design only — no `src/` changes land with this doc. It scopes the
-> *next* layer of Pillar 2 (deep 3D modeling): **selective fillet/chamfer**,
-> **sweep**, **loft**, and **shell**. These four were correctly deferred from M10
-> because datum lacks the *vocabulary* to express them, not because the kernel
-> can't build them. This document proposes that vocabulary, holds the four
-> invariants, and lays out a phased implementation an engineer can execute.
+> **Status (updated 2026-06-07):** **Phases 0–3 are DONE** (shipped green as M11 —
+> `Profile`+`extrude` `0334b91`, face-tags+`shell` `55cb1fb`, selective
+> `fillet_edges`/`chamfer_edges`+edge-tags `4ca6de9`, `sweep`+`loft`+`Path`
+> `e8007ca`, review-fix `ac0d747`). The reserved `E0434`–`E0444` band is fully
+> used. **Phase 4 (boolean tag propagation) remains DEFERRED** as designed — a
+> reference into a post-boolean solid is a clean `E0434`. The text below is the
+> original design (preserved as the rationale of record).
+>
+> It scopes the *next* layer of Pillar 2 (deep 3D modeling): **selective
+> fillet/chamfer**, **sweep**, **loft**, and **shell**. These four were correctly
+> deferred from M10 because datum lacks the *vocabulary* to express them, not
+> because the kernel can't build them. This document proposes that vocabulary, holds
+> the four invariants, and lays out a phased implementation an engineer can execute.
 >
 > Read first: [`VISION.md`](../../VISION.md) Pillar 2; [`LANGUAGE.md`](../../LANGUAGE.md)
 > §0 (limits), §2 (types), §5.4 (field access); the fillet vertical slice
@@ -513,7 +520,7 @@ Each phase is a green-gate-passing vertical slice on the **fillet template**
 `geom.rs` lower → `GeometryBackend` trait method + `StubBackend` mirror → OCCT shim
 → example `.datum` → tests → E-codes + `docs/ERRORS.md` + `docs/AUTHORING.md`.
 
-**Phase 0 — `Profile` + `extrude` (the wedge; smallest, no references at all).**
+**Phase 0 — `Profile` + `extrude` (the wedge; smallest, no references at all). ✅ DONE (`0334b91`).**
 Add the `Profile` type, the four `*_profile` builtins, and `extrude(Profile,
 Length, Axis)`. This needs **no edge/face reference scheme** (it only *produces*
 solids) and **no path type** (the path is the existing `Axis`). It proves the
@@ -521,13 +528,13 @@ profile arena, the new type, and the `MakePrism` shim in isolation. *Smallest sa
 slice; lands first.* Example: a hex post via `extrude(regular_profile(6, 12mm),
 25mm, datum_z())`.
 
-**Phase 1 — `shell`.** Add `FaceSet`, the `.face_*` field access + the **box
+**Phase 1 — `shell`. ✅ DONE (`55cb1fb`).** Add `FaceSet`, the `.face_*` field access + the **box
 face-tag catalog** (§5), and `shell(Solid, FaceSet, Length)`. Introduces the
 construction-tag scheme and the §3 canonical-resolution rule on the *easiest*
 target (a box's 6 planar faces — trivial tie-break), plus the `MakeThickSolid`
 shim. First real use of the reference scheme, on a primitive only.
 
-**Phase 2 — selective `fillet_edges`/`chamfer_edges`.** Add `EdgeSet`, the
+**Phase 2 — selective `fillet_edges`/`chamfer_edges`. ✅ DONE (`4ca6de9`).** Add `EdgeSet`, the
 `.edge_*` field access + edge-tag catalog, `edge_between(FaceSet, FaceSet)` (the
 Approach-C operator), and the selective fillet/chamfer (a *subset* of edges into
 the same OCCT `MakeFillet`/`MakeChamfer` the M10 all-edges builder already uses —
@@ -535,13 +542,13 @@ the smallest possible kernel delta). Redefine M10's `fillet`/`chamfer` as sugar 
 `edge_all`. Highest user value (selective rounding is the most-requested deep-model
 op) and reuses the most existing kernel code.
 
-**Phase 3 — `sweep` + `loft`.** Add `Path`, `arc_path`/`helix_path`,
+**Phase 3 — `sweep` + `loft`. ✅ DONE (`e8007ca`).** Add `Path`, `arc_path`/`helix_path`,
 `sweep(Profile, Path)`, and `loft([Profile], Length, Axis)` (the `MakePipeShell` /
 `ThruSections` shims, the `MAX_PROFILE_SECTIONS` cap + E0442). Depends on Phase 0's
 `Profile`. Unlocks threads/springs (helix sweep) and blended transitions — the
 showcase deep-modeling features.
 
-**Phase 4 — boolean tag propagation (the hard part, deferred deliberately).** Make
+**Phase 4 — boolean tag propagation (the hard part, deferred deliberately). ⏸ DEFERRED (not yet started).** Make
 `.face_*`/`.edge_*` tags survive `union`/`bore_hole`/`cut` with a documented,
 tested propagation rule and E0434 on ambiguity. Only attempt this once Phases 1–2
 have proven the reference scheme on primitives. Until Phase 4 lands, selective

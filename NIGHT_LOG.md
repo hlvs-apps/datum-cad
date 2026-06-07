@@ -560,3 +560,118 @@ process-gating), integration tests that the ok example is accepted and the bad o
 builds with no OCCT.** Tests assert STRUCTURE / volume relationships, never byte-identity.
 
 **Nothing reverted.** All three slices passed both gates on the first green and were committed.
+
+---
+
+## 2026-06-07 (cont.) — Pillar-2 deep-modeling vocabulary (profiles/shell/selective fillet/sweep/loft) ✅
+
+**Status:** DONE, green, committed. The four phases of `docs/design/pillar2-modeling-vocabulary.md`
+(§7) landed as four template-following vertical slices (Phase 0–3) plus an adversarial-review fix
+slice. **Phase 4 (boolean tag propagation) is deferred as the design prescribes** — a reference
+into a post-boolean solid is a clean `E0434`, a documented limitation, never a silent wrong pick.
+Each slice followed the fillet template (`4ae1dd7`) end to end: typeck signature → `eval` dispatch
+→ `ir.rs` variant → `geom.rs` `lower()` + a resolver in `datum-core` → a defaulted
+`GeometryBackend` method + `StubBackend` mirror → OCCT shim (`IsDone()`-gated) → example `.datum`
+→ tests → localized E-codes + `docs/ERRORS.md` + `docs/AUTHORING.md`. **No `build.rs` change** —
+`TKPrim`/`TKOffset`/`TKFillet`/`TKBO` were already linked.
+
+**Phase 0 — `Profile` + `extrude` (the wedge)** [`0334b91`]. New opaque `Profile` type
+(annotatable like `Solid`, so a helper may `-> Profile`), the four `*_profile` builtins
+(`rect`/`circle`/`regular`/`rounded_rect`), and `extrude(Profile, Length, Axis) -> Solid` — the
+path-free degenerate sweep (the axis IS the path, so NO reference scheme and NO `Path` type yet). A
+fresh insertion-ordered `profiles: Vec<Profile>` arena on `Design` (`ProfileId`, Vec not HashMap),
+a `Profile` param enum (Rect/Circle/Regular/RoundedRect), `ShapeKind::Extrude { profile, height }`,
+two new defaulted trait methods (`profile(&[(f64,f64)])` → a planar face, `extrude(Handle, f64)` →
+a +Z prism). **Determinism (§3):** the circle/rounded-corner discretization lives in `datum-core`
+(`profile_polygon`) at a FIXED `PROFILE_ARC_SEGMENTS = 64`, so the same source yields the same
+polygon across OCCT versions (a determinism test builds the same hex/circle twice and asserts
+byte-identical polygons). `regular_profile`'s untrusted side count is bounded by
+`MAX_PROFILE_SIDES = 4096` + `E0439` (lowering is not fuel-limited — the `MAX_PATTERN_COPIES`
+pattern). Example: `extrude_hexpost.datum`.
+
+**Phase 1 — face-tag scheme + `shell`** [`55cb1fb`]. The first real use of the deterministic
+sub-shape reference scheme (Approach A), on a box's easy planar faces. A `.face_<tag>` access on a
+Solid/Part yields a new `FaceSet` type (NOT writable as an annotation, the `Face` precedent),
+carried in the IR as `SubShapeRef { shape, kind: Face|Edge, tag }` — a symbolic construction tag,
+NEVER a kernel index. **The §3 contract, owned by `datum-core` not OCCT:** `resolve_box_face_tag`
+resolves a tag to concrete `FaceKey`s (centroid + outward normal computed from the box IR extents),
+CANONICALLY TIE-BROKEN by `(centroid.z, centroid.y, centroid.x, area)` rounded to `FACE_KEY_EPS`
+(1nm) — never `TopExp` order; the backend only does an order-independent nearest-centroid match.
+Catalog (§5): `top`/`bottom`/`xmin`/`xmax`/`ymin`/`ymax`/`all`. `shell(solid, FaceSet|[FaceSet],
+thickness)` (the single form is sugar for a 1-list, typeck special-cases the overloaded arg like
+`len`) lowers to `GeometryBackend::shell` via `BRepOffsetAPI_MakeThickSolid`. **No silent
+failures:** `MakeThickSolidByJoin` silently returns the solid UNCHANGED when the wall is too thick
+(`IsDone()==true`, equal volume), so the shim REQUIRES strictly-less volume, mapping a no-op hollow
+to `E0437`, never a silent wrong shape. Example: `shell_box.datum`.
+
+**Phase 2 — selective `fillet_edges`/`chamfer_edges` + edge tags** [`4ca6de9`]. Extends the
+reference scheme to EDGES. `.edge_<tag>` yields an `EdgeSet`; the box edge catalog (§5): `top`
+(4 top-rim), `bottom` (4 bottom-rim), `vertical` (4 uprights), `all` (12). `edge_between(FaceSet,
+FaceSet) -> EdgeSet` (Approach C) names the single edge shared by two adjacent faces (a synthesized
+`between:` tag). `fillet_edges`/`chamfer_edges(EdgeSet, Length) -> Solid` round/bevel ONLY the named
+SUBSET — the most-requested deep-model op. **Determinism:** `box_edge_catalog` is the single source
+of truth both the tag resolver and the `edge_between` resolver read (so they cannot disagree),
+sorted by `(midpoint.z, midpoint.y, midpoint.x, length)`; the backend does a pure
+nearest-midpoint lookup. The OCCT shim adds ONLY the keyed edges into the SAME
+`BRepFilletAPI_MakeFillet`/`MakeChamfer` the M10 all-edges builder uses (the smallest kernel delta).
+**M10 note:** the M10 all-edges `fillet`/`chamfer` paths are kept INTACT (not unified to
+`edge_all`) — full unification would route them through the box-only edge catalog, regressing
+fillet/chamfer of non-box solids (cylinders, gears). Example: `fillet_edges_box.datum`.
+
+**Phase 3 — `sweep` + `loft` + `Path`** [`e8007ca`]. The two showcase builders, reusing Phase 0's
+`Profile`. New opaque `Path` type (annotatable like `Profile`), a `paths: Vec<Path>` arena
+(`PathId`), a `Path` param enum (`Arc { radius, angle }`, `Helix { radius, pitch, turns }`),
+`arc_path`/`helix_path` builtins, `sweep(Profile, Path) -> Solid`,
+`loft([Profile], Length, Axis) -> Solid`. `ShapeKind::Sweep`/`Loft` lower to defaulted
+`sweep(Handle, &PathSpec)`/`loft(&[Handle])`. **Determinism (§3):** the path is carried as EXACT
+analytic parameters (`PathSpec`) computed in `datum-core` (`path_wire`); the shim builds a TRUE
+circular-arc edge (`GC_MakeArcOfCircle`, so an arc sweeps a Pappus-correct torus segment — a
+polyline spine would mis-measure on its kinks) and a B-spline through fixed helix samples. **Runaway
+guards (lowering is not fuel-limited):** loft's profile list is bounded by `MAX_PROFILE_SECTIONS =
+256` (`E0442`); a helix's untrusted `turns` by `MAX_PATH_SEGMENTS = 100_000` (`E0440`). Examples:
+`sweep_pipe.datum`, `loft_transition.datum`.
+
+**Adversarial-review fix slice** [`ac0d747`]. The review found **no crit/high/med defects** — all
+four invariants hold. Three low items addressed without weakening any test: the
+across-build-orders face-tag determinism test now reaches the same extents via two genuinely
+different arithmetic paths and asserts the full canonical `(centroid, normal)` key SEQUENCE is
+bit-identical; the through-lowering test compares the resolved open-face KEY SEQUENCE at the
+`datum-core` boundary (design risk #2), not just a count; and the shim nearest-match strict-`<`
+tie-break is documented as correct within the box-primitive scope (well-separated centroids never
+tie) with a caveat for extending the catalog to non-box primitives.
+
+**New E-codes (11, the contiguous `E0434`–`E0444` band the design reserved):** `E0434` a
+`.face_*`/`.edge_*` tag names no sub-shape (a zero-match selector, NEVER a silent empty set) ·
+`E0435` non-positive selective fillet/chamfer size · `E0436` selective size too large for the
+smallest selected edge (kernel non-convergence MAPPED, not a raw message) · `E0437`/`E0438`
+degenerate `shell` thickness / open-face set · `E0439` degenerate profile dimension (incl. a
+`regular_profile` with < 3 sides) · `E0440` degenerate-or-runaway path · `E0441` non-positive
+`extrude`/`loft` height · `E0442` a `loft` with < 2 (or > 256) profiles · `E0443` an
+`extrude`/`sweep`/`loft` kernel build failure (`IsDone()==false`) · `E0444` an `edge_between` that
+does not name exactly one shared edge. All documented in `docs/ERRORS.md` (table + fix list) and
+each builder in `docs/AUTHORING.md` / `LANGUAGE.md`.
+
+**Examples (+5):** `extrude_hexpost.datum`, `shell_box.datum`, `fillet_edges_box.datum`,
+`sweep_pipe.datum`, `loft_transition.datum`. Example count now **37 programs** (33 single-file + 4
+directory modules; 39 `.datum` files).
+
+**Tests: +105** (622 → **727**: datum-core unit 479→541, integration 41→55, CLI 44→49, datum-occt
+23→82 across unit/export/assembly/discharge/optimize). Each slice added: typeck signature/arity +
+wrong-dimension rejection, eval dispatch, a stub-lowering degenerate-guard test per new E-code, a
+DETERMINISM test (design risk #2 — same solid built two ways / twice, asserting an identical
+resolved face/edge key SEQUENCE, and a profile/path discretized identically across evaluations), and
+an OCCT structural test (valid STL `solid` / STEP `ISO-10303-21` header, non-empty, the right
+volume relationship — a shell strictly smaller, an arc sweep Pappus-correct — and the over-large /
+self-intersecting case mapped to an `Err`, never a crash). Tests assert STRUCTURE / volume
+relationships, NEVER byte-identity. **Both gates green: `cargo test --workspace` (727 pass) and
+`cargo clippy --all-targets -- -D warnings` (clean); datum-core still builds with no OCCT.**
+
+**Deferred / WHY:** **Phase 4 — boolean tag propagation** (`.face_*`/`.edge_*` tags surviving
+`union`/`bore_hole`/`cut`) stays deferred as the design's hardest sub-problem (the topological-
+naming core). Until it lands, selective references are SPECIFIED to work on primitive/single-builder
+solids, and a reference into a post-boolean solid is a clean `E0434` — a documented limitation with
+a fixable code, never a silent wrong result (invariant 3 holds throughout). The tag catalog
+currently covers the box primitive (+ `all` on any solid) and grows per builder as deeper modeling
+lands.
+
+**Nothing reverted.** All five slices passed both gates on the first green and were committed.

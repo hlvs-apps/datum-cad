@@ -6,7 +6,7 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M10.5 pipeline**:
+This repository contains the **complete M0→M11 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
@@ -24,6 +24,7 @@ This repository contains the **complete M0→M10.5 pipeline**:
 | **M9** | **Language depth (front-end only, no IR change):** control flow (`if`/`else`, bounded `for` over a range or list), collections (`[T]` lists, literals, indexing, `len`, iteration), multi-value returns (`(T, U)` tuples, `let (a, b) = …` destructuring), and the `..` spread into variadic builtins — the std-lib (bolt circles, gear chains) is now writable in datum itself |
 | **M10** | **Deep-modeling primitives:** `box` (axis-aligned block), `revolve` (rectangular section → shaft/disc/cone, no sketch grammar), `fillet` (round all edges of a solid), `chamfer` (bevel all edges of a solid), and `linear_pattern` / `circular_pattern` (compound of spaced / bolt-circle copies) — each a single IR node lowering to the same `GeometryBackend`, with localized positivity guards (`E0422`–`E0433`) for every degenerate input |
 | **M10.5** | **Buildability (DFM) v1:** the compiler measures a manufacturability obligation off the IR and **rejects** a part its declared process cannot make — minimum-wall of a bored cylinder vs. the process `min_wall` (**`E0500`**), a hard `check`-phase error, false-positive-free by construction |
+| **M11** | **Deep-modeling vocabulary (Pillar 2):** opaque 2D `Profile` + `Path` types (from dimensioned-scalar builtins only — no sketcher, no coordinates) feeding `extrude` / `sweep` / `loft`; a deterministic `.face_*`/`.edge_*` sub-shape reference scheme (`EdgeSet`/`FaceSet`, tag-resolved by a canonical ε-tie-broken geometric rule in `datum-core`, OCCT-version-stable) feeding `shell` and **selective** `fillet_edges` / `chamfer_edges` + `edge_between` — a contiguous `E0434`–`E0444` guard band; boolean tag propagation deferred |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
@@ -185,13 +186,13 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     check.rs diag.rs         static checks + ariadne diagnostics
     dfm.rs                   design-for-manufacture (buildability) checks
     pipeline.rs process.rs   end-to-end driver + process annotations
-  (src/ unit tests)          479 unit tests across the modules above
-  tests/integration.rs       41 end-to-end integration tests
+  (src/ unit tests)          541 unit tests across the modules above
+  tests/integration.rs       55 end-to-end integration tests
 crates/datum-cli/     binary `datum`: CLI driver
-  tests/cli_build.rs         44 CLI pipeline tests
+  tests/cli_build.rs         49 CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
-  tests/                     44 discharge, export, optimize, assembly tests
-examples/             32 example programs (28 single-file + 4 directory modules; 34 .datum files)
+  tests/                     82 discharge, export, optimize, assembly tests
+examples/             37 example programs (33 single-file + 4 directory modules; 39 .datum files)
 artifacts/            built STL + STEP outputs committed for reference
 ```
 
@@ -204,7 +205,7 @@ Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate).
 
 ```sh
 cargo build --workspace
-cargo test --workspace    # 622 tests
+cargo test --workspace    # 727 tests
 cargo clippy --all-targets -D warnings
 ```
 
