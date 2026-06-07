@@ -20,6 +20,7 @@
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -356,6 +357,56 @@ std::size_t OcctCtx::fillet(std::size_t h, double radius) {
     throw std::runtime_error(std::string("fillet: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT fillet: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::chamfer(std::size_t h, double distance) {
+  try {
+    // A non-finite distance would make BRepFilletAPI build a degenerate bevel (or
+    // FAULT deep in the kernel); a non-positive distance bevels nothing/inverts.
+    // Reject both at the boundary so they surface as a clean Err, never a crash.
+    if (!std::isfinite(distance) || distance <= 0.0) {
+      throw std::runtime_error("chamfer: distance must be positive and finite");
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("chamfer: base solid is null");
+    }
+    BRepFilletAPI_MakeChamfer mk(solid);
+    // Add EVERY edge of the solid at the uniform setback distance. The single-arg
+    // Add(dist, edge) applies a symmetric chamfer (the same setback on both faces
+    // adjacent to the edge).
+    std::size_t edges = 0;
+    for (TopExp_Explorer ex(solid, TopAbs_EDGE); ex.More(); ex.Next()) {
+      mk.Add(distance, TopoDS::Edge(ex.Current()));
+      ++edges;
+    }
+    if (edges == 0) {
+      throw std::runtime_error("chamfer: the solid has no edges to bevel");
+    }
+    mk.Build();
+    // REQUIRE success: a distance too large for the smallest edge makes the chamfer
+    // fail to converge. Surface that as an Err (mapped to E0433 upstream), never a
+    // half-built / invalid shape.
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "chamfer: the operation failed (the distance is likely too large for the "
+          "smallest edge)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("chamfer: produced a null solid");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT chamfer: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve chamfer's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("chamfer: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT chamfer: unknown C++ exception");
   }
 }
 

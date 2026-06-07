@@ -72,6 +72,19 @@ pub fn fillet(design: &mut Design, solid: ShapeId, radius: Quantity, span: Span)
     design.add_shape(ShapeKind::Fillet { radius }, span, vec![solid])
 }
 
+/// Bevel ALL edges of `solid` with a uniform setback `distance`. Returns the new
+/// shape's id, construction-history-linked to the base solid (`inputs[0]`) — the
+/// same single-shape-input shape a `fillet`'s base uses (so `.inner`/`.axis` faces
+/// resolve through it). Records the distance for lowering.
+///
+/// `distance` positivity is validated at geometry lowering (E0432), and a distance
+/// too large for the smallest edge surfaces the kernel chamfer failure as E0433 —
+/// mirroring the fillet (E0429) positivity guard: the builder records the
+/// parameter; the kernel boundary rejects (or fails) the degenerate chamfer.
+pub fn chamfer(design: &mut Design, solid: ShapeId, distance: Quantity, span: Span) -> ShapeId {
+    design.add_shape(ShapeKind::Chamfer { distance }, span, vec![solid])
+}
+
 /// Build an axis-aligned rectangular box of the given extents, one corner at the
 /// origin. Returns the new shape's id. Like `cylinder`, it has no construction
 /// inputs (it is a primitive) and records its dimensions for lowering.
@@ -241,10 +254,10 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                     _ => Quantity::new(pd, Dimension::Length),
                 });
             }
-            ShapeKind::BoreHole { .. } | ShapeKind::Fillet { .. } => {
+            ShapeKind::BoreHole { .. } | ShapeKind::Fillet { .. } | ShapeKind::Chamfer { .. } => {
                 // The blank / base solid is the first input; follow it for the outer
-                // size. Drilling a bore or rounding the edges does not change the
-                // (pitch) diameter the shape presents.
+                // size. Drilling a bore, rounding, or bevelling the edges does not
+                // change the (pitch) diameter the shape presents.
                 if let Some(&base) = s.inputs.first() {
                     worklist.push(base);
                 }
@@ -412,6 +425,33 @@ mod tests {
         let cyl = cylinder(&mut d, Quantity::mm(34.0), Quantity::mm(6.0), ax, span());
         let rounded = fillet(&mut d, cyl, Quantity::mm(2.0), span());
         let dia = pitch_diameter(&d, rounded).expect("a fillet reports its base diameter");
+        assert_eq!(dia.value, 34.0);
+    }
+
+    #[test]
+    fn chamfer_records_its_base_as_input() {
+        // The chamfer is `[base]`-linked (the same single-shape-input shape a
+        // fillet's base uses): input 0 is the base solid.
+        let mut d = Design::default();
+        let block = box3(&mut d, Quantity::mm(50.0), Quantity::mm(30.0), Quantity::mm(20.0), span());
+        let bevelled = chamfer(&mut d, block, Quantity::mm(4.0), span());
+        let s = &d.shapes[bevelled.0];
+        assert!(matches!(
+            s.kind,
+            ShapeKind::Chamfer { distance } if distance.value == 4.0
+        ));
+        assert_eq!(s.inputs, vec![block]);
+    }
+
+    #[test]
+    fn chamfer_reports_its_base_pitch_diameter() {
+        // Bevelling the edges does not change the (pitch) diameter a shape presents,
+        // so a chamfer of a 34mm cylinder reads back 34mm — like a fillet.
+        let mut d = Design::default();
+        let ax = datum_z(&mut d, span());
+        let cyl = cylinder(&mut d, Quantity::mm(34.0), Quantity::mm(6.0), ax, span());
+        let bevelled = chamfer(&mut d, cyl, Quantity::mm(2.0), span());
+        let dia = pitch_diameter(&d, bevelled).expect("a chamfer reports its base diameter");
         assert_eq!(dia.value, 34.0);
     }
 

@@ -1562,6 +1562,17 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::fillet(&mut self.design, solid, radius, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `chamfer(solid, distance)` bevels ALL edges of `solid` with a uniform
+            // setback `distance` — a single IR node like `fillet`, lowering to the
+            // OCCT `BRepFilletAPI_MakeChamfer` over every edge. A non-positive
+            // distance (E0432) or a distance too large for the smallest edge (E0433)
+            // is rejected/failed at lowering.
+            "chamfer" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let distance = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::chamfer(&mut self.design, solid, distance, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // A real involute gear blank (teeth, not a plain disk). `spur_gear` has
             // a zero helix angle; `helical_gear` takes one. The backend extrudes the
             // tooth profile derived from (module, teeth, pressure angle).
@@ -2727,6 +2738,7 @@ fn is_builtin(name: &str) -> bool {
             | "revolve"
             | "bore_hole"
             | "fillet"
+            | "chamfer"
             | "spur_gear"
             | "helical_gear"
             | "union"

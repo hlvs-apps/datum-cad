@@ -54,6 +54,14 @@ struct OcctCtx {
   // (the fillet fails to converge), throws (-> a Rust Err), never a crash.
   std::size_t fillet(std::size_t h, double radius);
 
+  // Bevel ALL edges of solid `h` with a single uniform setback `distance` (mm).
+  // Adds every edge of the solid to a BRepFilletAPI_MakeChamfer at the given
+  // distance and REQUIRES the operation to report success (IsDone) before
+  // returning. A non-positive/non-finite distance, or a distance too large for the
+  // smallest edge (the chamfer fails to converge), throws (-> a Rust Err), never a
+  // crash.
+  std::size_t chamfer(std::size_t h, double distance);
+
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
 

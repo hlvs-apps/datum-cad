@@ -290,6 +290,80 @@ fn fillet_radius_too_large_for_the_smallest_edge_is_an_error_not_a_crash() {
 }
 
 #[test]
+fn chamfer_box_example_exports_valid_stl_and_step() {
+    // The `chamfer` builder, end to end: a bevelled block exports as a valid STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/chamfer_box.datum"),
+        "chamfer_box",
+    );
+}
+
+#[test]
+fn chamfered_box_volume_is_strictly_less_than_the_raw_box() {
+    // `chamfer(solid, distance)` lowers to a real OCCT `BRepFilletAPI_MakeChamfer`
+    // that BEVELS all edges, removing material at the corners/edges. The chamfered
+    // solid therefore has STRICTLY LESS volume than the raw box — the defining
+    // property of a chamfer (and the M1 "real geometry, not a stub" check for the
+    // builder).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let chamfered_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return chamfer(block, 4.0mm);
+        }
+    "#;
+
+    let raw_design = compile(raw_src);
+    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    let chamfered_design = compile(chamfered_src);
+    assert!(
+        chamfered_design.accepted(),
+        "chamfered box compile: {:?}",
+        chamfered_design.diagnostics
+    );
+
+    let mut backend = OcctBackend::new();
+    let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
+    let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
+
+    let chamfered = lower(chamfered_design.design.as_ref().unwrap(), &mut backend)
+        .expect("chamfered box lowers");
+    let chamfered_vol = backend.volume(chamfered).expect("OCCT measures chamfered box volume");
+
+    assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
+    assert!(chamfered_vol > 0.0, "chamfered box has positive volume, got {chamfered_vol}");
+    assert!(
+        chamfered_vol < raw_vol,
+        "chamfering must REMOVE material: chamfered {chamfered_vol} should be < raw {raw_vol}"
+    );
+}
+
+#[test]
+fn chamfer_distance_too_large_for_the_smallest_edge_is_an_error_not_a_crash() {
+    // A distance larger than the smallest edge can accommodate makes the kernel
+    // chamfer fail to converge. The shim REQUIRES IsDone() before returning, so this
+    // surfaces as a clean Err (E0433 upstream), never a crash / invalid shape. A 60mm
+    // distance on a 20 x 20 x 20mm cube (half-edge 10mm) is far too large.
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    let result = backend.chamfer(cube, 60.0);
+    assert!(
+        result.is_err(),
+        "an over-large chamfer distance must surface as an Err, not a crash"
+    );
+    // A sane distance on the same cube succeeds and removes material.
+    let cube2 = backend.box3(20.0, 20.0, 20.0).expect("cube2");
+    let raw = backend.volume(cube2).expect("raw cube volume");
+    let bevelled = backend.chamfer(cube2, 3.0).expect("a 3mm chamfer on a 20mm cube succeeds");
+    let bevelled_vol = backend.volume(bevelled).expect("bevelled volume");
+    assert!(bevelled_vol < raw, "a real chamfer removes material: {bevelled_vol} < {raw}");
+}
+
+#[test]
 fn linear_pattern_example_exports_valid_stl_and_step() {
     // The `linear_pattern` builder, end to end: a row of pegs exports as a valid
     // compound STL/STEP.

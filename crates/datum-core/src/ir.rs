@@ -84,6 +84,15 @@ pub enum ShapeKind {
     /// the box (E0422) positivity guard. The result is always SMALLER in volume
     /// than the raw solid (material is removed at the rounded edges).
     Fillet { radius: Quantity },
+    /// `chamfer(solid, distance)` — bevel ALL edges of the base solid (`inputs[0]`)
+    /// with a uniform setback `distance`. Lowers to
+    /// [`crate::geom::GeometryBackend::chamfer`] (a `BRepFilletAPI_MakeChamfer` over
+    /// every edge in the OCCT backend). A non-positive `distance` is degenerate
+    /// (E0432); a distance too large for the smallest edge makes the kernel chamfer
+    /// fail, surfaced as E0433 — mirroring the fillet (E0429/E0430) guards. The
+    /// result is always SMALLER in volume than the raw solid (material is removed at
+    /// the bevelled edges).
+    Chamfer { distance: Quantity },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
     /// involute tooth profile (straight, or twisted for a non-zero helix angle).

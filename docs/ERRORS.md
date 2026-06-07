@@ -607,6 +607,8 @@ disambiguation.
 | E0429 | — | `a fillet's radius must be positive` |
 | E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` |
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
+| E0432 | — | `a chamfer's distance must be positive` |
+| E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -657,6 +659,11 @@ disambiguation.
   (un-fuelled) geometry lowering, so a huge pattern count is capped here to keep the build bounded
   instead of looping for a very long time. **Fix:** reduce the count to 10000 or fewer copies (a real
   bolt circle / row is far smaller); if you genuinely need more, emit several patterns.
+- **`E0432` (geom): degenerate chamfer distance.** A `chamfer(solid, distance)` with a zero or negative
+  `distance` (bevels nothing / inverts). **Fix:** give a positive distance length.
+- **`E0433` (geom): chamfer distance too large.** A `chamfer(...)` whose `distance` exceeds what the
+  smallest edge can accommodate, so the kernel chamfer fails to converge. **Fix:** reduce the distance
+  (a safe upper bound is well under half the solid's smallest extent / edge length).
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build

@@ -218,6 +218,23 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Bevel ALL edges of solid `h` with a single uniform setback `distance` (mm).
+    /// The OCCT backend builds it with `BRepFilletAPI_MakeChamfer`, adding every
+    /// edge of the solid at the given distance and REQUIRING the operation report
+    /// success before returning. A non-positive/non-finite distance, or a distance
+    /// too large for the smallest edge (the kernel chamfer fails to converge),
+    /// surfaces as a clean `Err`, never a panic. The result has STRICTLY LESS volume
+    /// than the input (material is removed at the bevelled edges).
+    ///
+    /// The default errors so a focused test mock that builds no chamfers need not
+    /// provide it — a `chamfer` it never calls surfaces as a clean `Err`, never a
+    /// panic. The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn chamfer(&mut self, _h: Handle, _distance: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support chamfering (chamfer unimplemented)",
+        ))
+    }
+
     /// A compound assembly of `parts` — a single shape grouping several solids
     /// without a boolean merge. Exports validly even when the parts are merely
     /// tangent (touching, not overlapping), which a boolean `fuse` is not robust
@@ -303,6 +320,8 @@ pub enum StubNode {
     RotateZ { inner: Handle, angle: f64 },
     /// `fillet(h, radius)` — all edges of `inner` rounded at `radius`.
     Fillet { inner: Handle, radius: f64 },
+    /// `chamfer(h, distance)` — all edges of `inner` bevelled at `distance`.
+    Chamfer { inner: Handle, distance: f64 },
     /// `compound(parts)`.
     Compound { parts: Vec<Handle> },
     /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
@@ -431,6 +450,11 @@ impl GeometryBackend for StubBackend {
     fn fillet(&mut self, h: Handle, radius: f64) -> GeometryResult<Handle> {
         self.require(h)?;
         Ok(self.push(StubNode::Fillet { inner: h, radius }))
+    }
+
+    fn chamfer(&mut self, h: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Chamfer { inner: h, distance }))
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -1120,6 +1144,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             ShapeKind::BoreHole { bore } => self.lower_bore_hole(shape, bore.value, span)?,
             ShapeKind::Fillet { radius } => self.lower_fillet(shape, radius.value, span)?,
+            ShapeKind::Chamfer { distance } => {
+                self.lower_chamfer(shape, distance.value, span)?
+            }
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
@@ -1237,6 +1264,62 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 span,
             )
             .with_code("E0430")
+        })
+    }
+
+    /// Lower a `chamfer(solid, distance)` to a [`GeometryBackend::chamfer`] that
+    /// bevels ALL edges of the base solid (`inputs[0]`) with the uniform setback
+    /// `distance`. The base solid is built first; the chamfer is applied to that
+    /// single handle.
+    ///
+    /// Positivity is enforced HERE, at the kernel boundary, mirroring the fillet
+    /// (E0429) positivity guard (`distance` is a runtime value, so this is the same
+    /// lowering-time guard, not a static type-check):
+    ///  - a non-positive (or non-finite) `distance` => E0432 (a degenerate bevel).
+    ///
+    /// A distance too large for the smallest edge makes the kernel chamfer fail to
+    /// converge; the backend reports that as an `Err`, which becomes E0433 here — a
+    /// clean, localized diagnostic, never a crash.
+    fn lower_chamfer(
+        &mut self,
+        shape: &crate::ir::Shape,
+        distance: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(distance, "chamfer distance", span)?;
+        // A non-positive distance bevels nothing (or inverts): degenerate. Reject it
+        // before the kernel, like the fillet positivity guard (E0429) does.
+        if distance <= 0.0 {
+            return Err(
+                Diagnostic::error("a chamfer's distance must be positive", span)
+                    .with_code("E0432"),
+            );
+        }
+        // The base solid is inputs[0]; build it, then bevel all its edges.
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("chamfer has no base solid to bevel", span).with_code("E0432")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "chamfer's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        // A distance too large for the smallest edge makes the kernel chamfer fail;
+        // map that backend failure to E0433 (a localized, fix-able diagnostic) rather
+        // than letting it surface as a raw kernel message — never a crash.
+        self.backend.chamfer(base, distance).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not chamfer all edges at distance {distance}mm — the distance is likely \
+                     too large for the smallest edge (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0433")
         })
     }
 
@@ -2177,6 +2260,55 @@ mod tests {
         );
     }
 
+    // ---- Lowering: chamfer (bevel all edges of a solid) ------------------
+
+    #[test]
+    fn lowering_a_chamfer_is_a_chamfer_node_over_the_base_solid() {
+        // chamfer(box, 4mm) builds the box ONCE and wraps it in a single chamfer node
+        // at the given distance — pure reuse of the backend `chamfer` op, like the way
+        // fillet wraps its base.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block, 4.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("chamfer lowers");
+
+        let Some(StubNode::Chamfer { inner, distance }) = b.node(root) else {
+            panic!("a chamfer root should be a chamfer node, got {:?}", b.node(root));
+        };
+        assert_eq!(*distance, 4.0, "the chamfer records its uniform distance");
+        // The wrapped node is the base box (50 x 30 x 20).
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Box { dx, dy, dz }) if *dx == 50.0 && *dy == 30.0 && *dz == 20.0
+        ));
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_chamfer_distance_is_e0432() {
+        // A zero/negative distance bevels nothing (or inverts): degenerate. Rejected
+        // at the kernel boundary with E0432, mirroring the fillet (E0429) guard.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block, 0.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-distance chamfer must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0432")),
+            "got: {err:?}"
+        );
+    }
+
     // ---- Lowering: gear_pair (placement at center distance) --------------
 
     #[test]
@@ -2239,6 +2371,7 @@ mod tests {
                 StubNode::GearPrism { .. } => "gear",
                 StubNode::RotateZ { .. } => "rotate_z",
                 StubNode::Fillet { .. } => "fillet",
+                StubNode::Chamfer { .. } => "chamfer",
             })
             .collect();
         assert_eq!(

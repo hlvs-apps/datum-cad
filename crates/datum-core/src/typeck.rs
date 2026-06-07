@@ -1734,6 +1734,11 @@ fn builtin(name: &str) -> Option<Builtin> {
         // for the smallest edge (E0430), is rejected/failed at geometry lowering,
         // mirroring the box (E0422) positivity guard.
         "fillet" => b(vec![Type::Solid, Type::length()], Type::Solid),
+        // `chamfer(solid, distance)` -> a Solid with ALL edges bevelled at `distance`.
+        // `distance` is a Length. A non-positive distance (E0432), or a distance too
+        // large for the smallest edge (E0433), is rejected/failed at geometry lowering,
+        // mirroring the fillet (E0429) positivity guard.
+        "chamfer" => b(vec![Type::Solid, Type::length()], Type::Solid),
         // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
         // width); helical: + a helix angle. Both yield a Solid.
         "spur_gear" => b(
@@ -2266,6 +2271,62 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "fillet with one arg must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn chamfer_type_checks() {
+        // `chamfer(solid, distance) -> Solid` with the right dimensions accepts: a
+        // Solid and a Length distance.
+        let ok = r#"
+            fn bevelled() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block, 4.0mm);
+            }
+            fn main() { process fdm; emit bevelled(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "chamfer(solid, distance) -> Solid must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn chamfer_wrong_distance_dimension_is_rejected() {
+        // The distance must be a `Length`; an `Angle` in the distance slot is a static
+        // dimension error (the generic builtin-arg-type check), NOT the runtime
+        // positivity guard (E0432, fired at geometry lowering).
+        let bad = r#"
+            fn bevelled() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block, 20deg);
+            }
+            fn main() { process fdm; emit bevelled(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in the distance slot of chamfer must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn chamfer_wrong_arity_is_rejected() {
+        // `chamfer` is fixed-arity (solid, distance); dropping the distance is an
+        // arity error.
+        let bad = r#"
+            fn bevelled() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block);
+            }
+            fn main() { process fdm; emit bevelled(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "chamfer with one arg must be rejected by typeck"
         );
     }
 
