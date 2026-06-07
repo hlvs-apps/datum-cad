@@ -1,0 +1,27 @@
+// revolve_disc.datum — a solid of revolution from a single rectangular section.
+//
+// `revolve(width, height, angle, axis)` revolves a `width`x`height` rectangular
+// section (its inner edge on the axis) about `axis` by `angle`. There is NO sketch
+// grammar — one rectangle, one spin. A full 360deg turn is a solid disc/cylinder
+// of radius `width` and height `height` (volume pi*width^2*height); a partial
+// angle is a wedge of it (a pie slice). Shafts, discs and cones all come from this
+// one primitive. Change any argument and the geometry re-derives.
+//
+// Here: a flat disc 40mm across (radius 20mm), 6mm thick, swept a full turn. Drop
+// `sweep` below 360deg and it becomes a wedge; shrink `radius` and grow `thickness`
+// and it becomes a shaft.
+//
+// Like `bushing`/`box_plate`, `fn main` sets the build process and emits the
+// deliverable; the part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit disc(radius: 20.0mm, thickness: 6.0mm, sweep: 360deg);
+}
+
+fn disc(radius: Length = 20.0mm, thickness: Length = 6.0mm, sweep: Angle = 360deg) -> Solid {
+    require(thickness < radius);   // a disc/plate, not a tall barrel
+
+    let axis: Axis = datum_z();
+    return revolve(radius, thickness, sweep, axis);
+}

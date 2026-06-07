@@ -24,6 +24,12 @@ struct OcctCtx {
   // Primitives.
   std::size_t cylinder(double diameter, double height);
   std::size_t box3(double dx, double dy, double dz);
+  // Revolve a `width` x `height` rectangular section about the global Z axis by
+  // `angle` radians. The section lies in the X-Z half-plane with its inner edge on
+  // the axis: corners (0,0), (width,0), (width,height), (0,height) (radial X, axial
+  // Z). A full 2*pi revolution is a solid disc/cylinder of radius `width` and
+  // height `height` (volume pi*width^2*height); a partial angle is a wedge of it.
+  std::size_t revolve(double width, double height, double angle);
   // A gear (or any prismatic solid): extrude a closed 2D profile polygon (given as
   // flat [x0,y0,x1,y1,...] in the z=0 plane) by `height` along +Z. A non-zero
   // `twist` (radians, total over the height) produces a HELICAL solid by lofting

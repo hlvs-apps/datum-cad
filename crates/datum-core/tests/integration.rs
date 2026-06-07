@@ -901,6 +901,127 @@ fn box_with_negative_extent_is_rejected_e0422() {
     );
 }
 
+#[test]
+fn revolve_with_zero_height_is_rejected_e0427() {
+    // E0427 fires in `lower()`, not `compile()`: a zero-height revolve type-checks
+    // and records a Revolve IR node fine, but the lowering pass rejects the
+    // degenerate (zero-area) section before calling the backend — mirroring the box
+    // positivity guard (E0422).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 0.0mm, 360deg, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-height revolve");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0427") || d.message.contains("positive")),
+        "expected E0427 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn revolve_with_negative_width_is_rejected_e0427() {
+    // The same positivity guard rejects a negative width (an inverted section).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(-5.0mm, 6.0mm, 360deg, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a negative-width revolve");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0427") || d.message.contains("positive")),
+        "expected E0427 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn revolve_with_zero_angle_is_rejected_e0428() {
+    // A zero (or negative) revolve angle sweeps nothing — rejected at the kernel
+    // boundary with E0428, mirroring the box (E0422) / revolve-section (E0427)
+    // positivity guards.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 6.0mm, 0deg, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-angle revolve");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0428")),
+        "expected E0428, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn revolve_with_angle_over_two_pi_is_rejected_e0428() {
+    // Beyond a full turn the revolved section would self-overlap into a
+    // non-manifold solid; an angle greater than 2π is rejected with E0428.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 6.0mm, 540deg, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(
+        result.is_err(),
+        "lower() must reject a revolve angle over 2π"
+    );
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0428")),
+        "expected E0428, got: {:?}",
+        diags
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 10. Empty assembly() is rejected (E0313)
 // ---------------------------------------------------------------------------

@@ -145,6 +145,22 @@ pub trait GeometryBackend {
     /// later builders have a primitive to lower to.)
     fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle>;
 
+    /// A solid of revolution: a `width` x `height` rectangular section (mm) revolved
+    /// about the global `+Z` axis by `angle` radians. The section sits in the X-Z
+    /// half-plane with its inner edge on the axis, so a full `2π` revolution is a
+    /// solid disc/cylinder of radius `width` and height `height` (volume
+    /// `π·width²·height`); a partial angle is a wedge of it. Used to build
+    /// shafts/discs/cones from a single rectangular section, with no sketch grammar.
+    ///
+    /// The real backends ([`StubBackend`] and the OCCT backend) implement this; the
+    /// default errors so a focused test mock that builds no revolves need not provide
+    /// it — a `revolve` it never calls surfaces as a clean `Err`, never a panic.
+    fn revolve(&mut self, _width: f64, _height: f64, _angle: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build revolutions (revolve unimplemented)",
+        ))
+    }
+
     /// Extrude a closed 2D `profile` polygon (`(x, y)` mm vertices in the `Z = 0`
     /// plane, CCW) by `height` mm along `+Z`. A non-zero `twist` (radians, total
     /// over the height) produces a HELICAL solid (a lofted, progressively-rotated
@@ -249,6 +265,12 @@ pub enum StubNode {
     Cylinder { diameter: f64, height: f64 },
     /// `box3(dx, dy, dz)`.
     Box { dx: f64, dy: f64, dz: f64 },
+    /// `revolve(width, height, angle)` — a rectangular section revolved about `+Z`.
+    Revolve {
+        width: f64,
+        height: f64,
+        angle: f64,
+    },
     /// `cut(a, b)`.
     Cut { a: Handle, b: Handle },
     /// `fuse(a, b)`.
@@ -332,6 +354,14 @@ impl GeometryBackend for StubBackend {
 
     fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
         Ok(self.push(StubNode::Box { dx, dy, dz }))
+    }
+
+    fn revolve(&mut self, width: f64, height: f64, angle: f64) -> GeometryResult<Handle> {
+        Ok(self.push(StubNode::Revolve {
+            width,
+            height,
+            angle,
+        }))
     }
 
     fn gear_prism(
@@ -921,6 +951,38 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 }
                 self.backend
                     .box3(dx.value, dy.value, dz.value)
+                    .map_err(|e| e.into_diagnostic(span))?
+            }
+            ShapeKind::Revolve {
+                width,
+                height,
+                angle,
+            } => {
+                finite_param(width.value, "revolve width", span)?;
+                finite_param(height.value, "revolve height", span)?;
+                finite_param(angle.value, "revolve angle", span)?;
+                // Positivity: a zero/negative width or height revolves a degenerate
+                // section (no volume / inverted), like the box positivity guard
+                // (E0422). Reject it before the kernel.
+                if width.value <= 0.0 || height.value <= 0.0 {
+                    return Err(Diagnostic::error(
+                        "a revolve's width and height must both be positive",
+                        span,
+                    )
+                    .with_code("E0427"));
+                }
+                // The angle must be in (0, 2π]: a non-positive angle revolves nothing,
+                // and beyond a full turn the section self-overlaps into a non-manifold
+                // solid. `TAU` is exactly one full revolution (a solid disc).
+                if angle.value <= 0.0 || angle.value > std::f64::consts::TAU {
+                    return Err(Diagnostic::error(
+                        "a revolve's angle must be greater than 0 and at most 2π (a full turn)",
+                        span,
+                    )
+                    .with_code("E0428"));
+                }
+                self.backend
+                    .revolve(width.value, height.value, angle.value)
                     .map_err(|e| e.into_diagnostic(span))?
             }
             ShapeKind::Gear {
@@ -1577,6 +1639,76 @@ mod tests {
         );
     }
 
+    // ---- Lowering: revolve (a rectangular section spun about +Z) ----------
+
+    #[test]
+    fn lowering_a_revolve_is_one_revolve_node_with_its_params() {
+        // revolve(20mm, 6mm, 360deg, axis) lowers to a single backend revolve call
+        // carrying the section width/height and the sweep angle (in radians). The
+        // axis input is a datum and is NOT built — exactly one backend node.
+        let src = r#"
+            fn main() { process fdm; emit disc(); }
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 360deg, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("revolve lowers");
+        let Some(StubNode::Revolve { width, height, angle }) = b.node(root) else {
+            panic!("a revolve should lower to a Revolve node, got {:?}", b.node(root));
+        };
+        assert_eq!(*width, 20.0, "section width passes through");
+        assert_eq!(*height, 6.0, "section height passes through");
+        assert!(
+            (*angle - std::f64::consts::TAU).abs() < 1e-9,
+            "360deg is a full turn (2π rad), got {angle}"
+        );
+        // The axis datum builds nothing: exactly one backend node, the revolve.
+        assert_eq!(b.nodes().len(), 1, "only the revolve is built (the axis is a datum)");
+    }
+
+    #[test]
+    fn lowering_a_zero_height_revolve_is_e0427() {
+        // A zero-area section is degenerate. Rejected at the kernel boundary with
+        // E0427, mirroring the box (E0422) positivity guard.
+        let src = r#"
+            fn main() { process fdm; emit disc(); }
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 0.0mm, 360deg, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-height revolve must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0427")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_an_out_of_range_revolve_angle_is_e0428() {
+        // An angle beyond a full turn (here 540deg) would self-overlap the section.
+        // Rejected with E0428 at the kernel boundary.
+        let src = r#"
+            fn main() { process fdm; emit disc(); }
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 540deg, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("an over-2π revolve must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0428")),
+            "got: {err:?}"
+        );
+    }
+
     // ---- Lowering: linear_pattern (compound of translated copies) --------
 
     #[test]
@@ -1848,6 +1980,7 @@ mod tests {
             .map(|n| match n {
                 StubNode::Cylinder { .. } => "cylinder",
                 StubNode::Box { .. } => "box",
+                StubNode::Revolve { .. } => "revolve",
                 StubNode::Cut { .. } => "cut",
                 StubNode::Fuse { .. } => "fuse",
                 StubNode::Translate { .. } => "translate",

@@ -60,6 +60,20 @@ pub enum ShapeKind {
         dy: Quantity,
         dz: Quantity,
     },
+    /// `revolve(width, height, angle, axis)` — a `width` x `height` rectangular
+    /// section revolved about the pattern axis (`inputs[0]`, the `+Z` datum) by
+    /// `angle`. The section sits in the X-Z half-plane with its inner edge on the
+    /// axis, so a full `2π` revolution is a solid disc/cylinder of radius `width`
+    /// and height `height` (volume `π·width²·height`); a partial angle is a wedge.
+    /// Builds shafts/discs/cones with no sketch grammar. Lowers to
+    /// [`crate::geom::GeometryBackend::revolve`]. A non-positive `width`/`height`
+    /// (E0427) or an `angle` outside `(0, 2π]` (E0428) is degenerate and rejected at
+    /// lowering, mirroring the box (E0422) positivity guard.
+    Revolve {
+        width: Quantity,
+        height: Quantity,
+        angle: Quantity,
+    },
     /// `bore_hole(blank, bore_diameter, axis)`.
     BoreHole { bore: Quantity },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or

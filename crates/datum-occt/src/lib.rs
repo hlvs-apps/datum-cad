@@ -24,6 +24,12 @@ mod ffi {
 
         fn cylinder(self: Pin<&mut OcctCtx>, diameter: f64, height: f64) -> Result<usize>;
         fn box3(self: Pin<&mut OcctCtx>, dx: f64, dy: f64, dz: f64) -> Result<usize>;
+        fn revolve(
+            self: Pin<&mut OcctCtx>,
+            width: f64,
+            height: f64,
+            angle: f64,
+        ) -> Result<usize>;
         fn gear_prism(
             self: Pin<&mut OcctCtx>,
             pts: &[f64],
@@ -97,6 +103,14 @@ impl GeometryBackend for OcctBackend {
 
     fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
         self.ctx.pin_mut().box3(dx, dy, dz).map(Handle).map_err(err)
+    }
+
+    fn revolve(&mut self, width: f64, height: f64, angle: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .revolve(width, height, angle)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn gear_prism(
@@ -350,6 +364,33 @@ mod tests {
         assert!(b.cylinder(-1.0, 5.0).is_err());
         assert!(b.cylinder(5.0, 0.0).is_err());
         assert!(b.box3(1.0, -2.0, 3.0).is_err());
+    }
+
+    #[test]
+    fn revolve_builds_a_disc_and_rejects_degenerate_inputs() {
+        // A full 2π revolution of a width x height section (inner edge on the axis)
+        // is a solid disc of radius `width`, height `height`: volume π·width²·height.
+        let mut b = OcctBackend::new();
+        let disc = b
+            .revolve(20.0, 6.0, std::f64::consts::TAU)
+            .expect("full-turn revolve builds a disc");
+        let vol = b.volume(disc).expect("OCCT measures the disc volume");
+        let expected = std::f64::consts::PI * 20.0 * 20.0 * 6.0;
+        assert!(
+            (vol - expected).abs() < expected * 1e-3,
+            "full-turn revolve volume {vol} should be the analytic disc {expected}"
+        );
+        // Degenerate section / angle: a clean Err, never a crash. Non-positive
+        // width/height, +Infinity (a bare `> 0` would let it through), NaN, a
+        // non-positive angle, and an angle beyond a full turn are all rejected.
+        assert!(b.revolve(-1.0, 6.0, std::f64::consts::PI).is_err());
+        assert!(b.revolve(20.0, 0.0, std::f64::consts::PI).is_err());
+        assert!(b.revolve(f64::INFINITY, 6.0, std::f64::consts::PI).is_err());
+        assert!(b.revolve(20.0, f64::NAN, std::f64::consts::PI).is_err());
+        assert!(b.revolve(20.0, 6.0, 0.0).is_err());
+        assert!(b.revolve(20.0, 6.0, -1.0).is_err());
+        assert!(b.revolve(20.0, 6.0, 3.0 * std::f64::consts::PI).is_err());
+        assert!(b.revolve(20.0, 6.0, f64::INFINITY).is_err());
     }
 
     #[test]

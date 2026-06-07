@@ -72,6 +72,34 @@ pub fn box3(
     design.add_shape(ShapeKind::Box { dx, dy, dz }, span, Vec::new())
 }
 
+/// Build a symbolic solid of revolution: a `width` x `height` rectangular section
+/// revolved about `axis` by `angle`. Returns the new shape's id, linked to the axis
+/// datum (`inputs[0]`, the same single-axis input shape `cylinder` uses). Records
+/// its parametric dimensions for lowering, like `box3`/`cylinder`.
+///
+/// `width`/`height`/`angle` positivity is validated at geometry lowering (E0427 /
+/// E0428), mirroring the box (E0422) positivity guard: the builder records the
+/// parameters; the kernel boundary rejects a degenerate section before any geometry
+/// is built.
+pub fn revolve(
+    design: &mut Design,
+    width: Quantity,
+    height: Quantity,
+    angle: Quantity,
+    axis: ShapeId,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::Revolve {
+            width,
+            height,
+            angle,
+        },
+        span,
+        vec![axis],
+    )
+}
+
 /// Symbolically union two or more shapes. Returns the new shape's id, linked to
 /// all its inputs.
 pub fn union(design: &mut Design, inputs: &[ShapeId], span: Span) -> ShapeId {
@@ -218,9 +246,14 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                     worklist.push(base);
                 }
             }
-            // A box has no circular pitch diameter — it contributes nothing to a
-            // gear-meshing center-distance read (like an axis / opaque node).
-            ShapeKind::Box { .. } | ShapeKind::Axis | ShapeKind::Opaque => {}
+            // A box or a revolve has no gear PITCH diameter — neither is a meshing
+            // primitive, so each contributes nothing to a gear center-distance read
+            // (like an axis / opaque node). A revolve's geometric outer size is a
+            // freeform read the gear-mesh accessor deliberately does not infer.
+            ShapeKind::Box { .. }
+            | ShapeKind::Revolve { .. }
+            | ShapeKind::Axis
+            | ShapeKind::Opaque => {}
         }
     }
     best

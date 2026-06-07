@@ -1531,6 +1531,19 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::box3(&mut self.design, x, y, z, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `revolve(width, height, angle, axis)` revolves a WxH rectangular
+            // section about `axis` by `angle` — a shaft/disc/cone primitive (NO
+            // sketch grammar). A single IR node like `box`/`cylinder`. Degenerate
+            // width/height (E0427) or an out-of-range angle (E0428) is rejected at
+            // lowering.
+            "revolve" => {
+                let width = self.arg_number(name, argv, 0, span)?;
+                let height = self.arg_number(name, argv, 1, span)?;
+                let angle = self.arg_number(name, argv, 2, span)?;
+                let axis = self.arg_shape(name, argv, 3, span)?;
+                let id = geom_stub::revolve(&mut self.design, width, height, angle, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
             "bore_hole" => {
                 let blank = self.arg_shape(name, argv, 0, span)?;
                 let bore = self.arg_number(name, argv, 1, span)?;
@@ -2700,6 +2713,7 @@ fn is_builtin(name: &str) -> bool {
         "datum_z"
             | "cylinder"
             | "box"
+            | "revolve"
             | "bore_hole"
             | "spur_gear"
             | "helical_gear"

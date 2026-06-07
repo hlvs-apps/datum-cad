@@ -602,6 +602,8 @@ disambiguation.
 | E0424 | — | `a linear_pattern's spacing must be positive` |
 | E0425 | — | `a circular_pattern needs a count of at least 1` |
 | E0426 | — | `a circular_pattern's radius must be positive` |
+| E0427 | — | `a revolve's width and height must both be positive` |
+| E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -637,6 +639,11 @@ disambiguation.
 - **`E0426` (geom): degenerate pattern radius.** A `circular_pattern(...)` with a zero or negative
   `radius` (every copy would collapse onto the axis). **Fix:** give a positive radius (typically larger
   than the solid's footprint so the copies do not overlap).
+- **`E0427` (geom): degenerate revolve section.** A `revolve(width, height, angle, axis)` with a zero or
+  negative `width` or `height` (a zero-area, no-volume section). **Fix:** give both a positive length.
+- **`E0428` (geom): degenerate revolve angle.** A `revolve(...)` with an `angle` of zero or less, or
+  greater than `2π` (a full turn, where the section would self-overlap). **Fix:** give an angle in
+  `(0, 2π]` — e.g. `360deg` for a full disc, `90deg` for a quarter wedge.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build

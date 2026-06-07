@@ -130,6 +130,93 @@ fn box_volume_equals_extent_product() {
 }
 
 #[test]
+fn revolve_disc_example_exports_valid_stl_and_step() {
+    // The `revolve` builder, end to end: the disc example exports a valid solid of
+    // revolution as STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/revolve_disc.datum"),
+        "revolve_disc",
+    );
+}
+
+#[test]
+fn revolve_full_turn_volume_is_the_analytic_disc() {
+    // `revolve(width, height, angle, axis)` lowers to OCCT `revolve`. A FULL 2π turn
+    // of a `width`x`height` section (inner edge on the axis) is a solid disc of
+    // radius `width` and height `height`, so its volume is the analytic
+    // π·width²·height (within meshing/float tolerance — cylinder/disc volume is an
+    // exact b-rep measure). This is the M1 "real geometry, not a stub" check for
+    // revolve. 20mm radius, 6mm thick => π·20²·6.
+    let src = r#"
+        fn main() { process fdm; emit d(); }
+        fn d() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 6.0mm, 360deg, axis);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of revolve volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("revolve program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("revolve should lower");
+    let vol = backend.volume(handle).expect("OCCT measures revolve volume");
+    let expected = std::f64::consts::PI * 20.0 * 20.0 * 6.0; // π·r²·h
+    assert!(
+        (vol - expected).abs() < expected * 1e-3,
+        "full-turn revolve volume {vol} should equal the analytic disc {expected}"
+    );
+}
+
+#[test]
+fn revolve_partial_angle_is_proportionally_smaller_and_positive() {
+    // A partial sweep is a wedge of the full disc: a quarter turn (90deg) of the
+    // SAME section has exactly a quarter of the full-turn volume (a revolve scales
+    // linearly in the angle), is strictly positive, and finite.
+    let full_src = r#"
+        fn main() { process fdm; emit d(); }
+        fn d() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 6.0mm, 360deg, axis);
+        }
+    "#;
+    let quarter_src = r#"
+        fn main() { process fdm; emit d(); }
+        fn d() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 6.0mm, 90deg, axis);
+        }
+    "#;
+    let measure = |src: &str| {
+        let result = compile(src);
+        assert!(
+            result.accepted(),
+            "compile of revolve program failed: {:?}",
+            result.diagnostics
+        );
+        let design = result.design.as_ref().expect("revolve program produced IR");
+        let mut backend = OcctBackend::new();
+        let handle = lower(design, &mut backend).expect("revolve should lower");
+        backend.volume(handle).expect("OCCT measures revolve volume")
+    };
+
+    let full = measure(full_src);
+    let quarter = measure(quarter_src);
+    assert!(
+        quarter.is_finite() && quarter > 0.0,
+        "a partial revolve must have a positive, finite volume, got {quarter}"
+    );
+    assert!(
+        (quarter - full / 4.0).abs() < full * 1e-3,
+        "a 90deg revolve volume {quarter} should be a quarter of the full turn {full}"
+    );
+}
+
+#[test]
 fn linear_pattern_example_exports_valid_stl_and_step() {
     // The `linear_pattern` builder, end to end: a row of pegs exports as a valid
     // compound STL/STEP.

@@ -26,6 +26,7 @@
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
@@ -102,6 +103,61 @@ std::size_t OcctCtx::box3(double dx, double dy, double dz) {
     throw std::runtime_error(std::string("OCCT box: ") + e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT box: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::revolve(double width, double height, double angle) {
+  try {
+    // As in cylinder()/box3(): require finiteness so +Infinity cannot slip past a
+    // bare `> 0` guard and build a degenerate, kernel-hanging solid. The angle must
+    // be in (0, 2*pi]: a non-positive angle revolves nothing, and beyond 2*pi the
+    // section would self-overlap (the kernel produces a non-manifold/invalid solid).
+    if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.0 ||
+        height <= 0.0) {
+      throw std::runtime_error(
+          "revolve: width and height must be positive and finite");
+    }
+    if (!std::isfinite(angle) || angle <= 0.0 || angle > 2.0 * M_PI + 1e-9) {
+      throw std::runtime_error(
+          "revolve: angle must be in (0, 2*pi] and finite");
+    }
+    // The rectangular section in the X-Z half-plane (y = 0), inner edge on the Z
+    // axis: a closed polygon (0,0) -> (width,0) -> (width,height) -> (0,height).
+    BRepBuilderAPI_MakePolygon poly;
+    poly.Add(gp_Pnt(0.0, 0.0, 0.0));
+    poly.Add(gp_Pnt(width, 0.0, 0.0));
+    poly.Add(gp_Pnt(width, 0.0, height));
+    poly.Add(gp_Pnt(0.0, 0.0, height));
+    poly.Close();
+    if (!poly.IsDone()) {
+      throw std::runtime_error("revolve: could not build the section wire");
+    }
+    BRepBuilderAPI_MakeFace face(poly.Wire(), /*OnlyPlane=*/true);
+    if (!face.IsDone()) {
+      throw std::runtime_error("revolve: could not build the section face");
+    }
+    // Revolve the section about the global Z axis through the origin.
+    const gp_Ax1 zaxis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
+    BRepPrimAPI_MakeRevol revol(face.Face(), zaxis, angle);
+    revol.Build();
+    if (!revol.IsDone()) {
+      throw std::runtime_error("revolve: revolution failed");
+    }
+    TopoDS_Shape solid = revol.Shape();
+    if (solid.IsNull()) {
+      throw std::runtime_error("revolve: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT revolve: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve revolve's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("revolve: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT revolve: unknown C++ exception");
   }
 }
 

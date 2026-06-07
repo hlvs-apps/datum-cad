@@ -1718,6 +1718,16 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::length(), Type::length()],
             Type::Solid,
         ),
+        // `revolve(width, height, angle, axis)` -> a Solid of revolution: a WxH
+        // rectangular section revolved about `axis` by `angle` (a shaft/disc/cone;
+        // NO sketch grammar). `width`/`height` are Lengths, `angle` an Angle, `axis`
+        // the `+Z` datum (matching the cylinder/box axis convention). A non-positive
+        // width/height (E0427) or an angle outside (0, 2π] (E0428) is degenerate and
+        // rejected at geometry lowering, mirroring the box (E0422) positivity guard.
+        "revolve" => b(
+            vec![Type::length(), Type::length(), Type::angle(), Type::Axis],
+            Type::Solid,
+        ),
         "bore_hole" => b(vec![Type::Solid, Type::length(), Type::Axis], Type::Solid),
         // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
         // width); helical: + a helix angle. Both yield a Solid.
@@ -2141,6 +2151,61 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "box with two args must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn revolve_takes_two_lengths_an_angle_and_an_axis_returns_solid() {
+        // `revolve(width, height, angle, axis)` with the right dimensions
+        // type-checks and may be returned from a `-> Solid` builder.
+        let ok = r#"
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 360deg, axis);
+            }
+            fn main() { process fdm; emit disc(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "revolve(Length, Length, Angle, Axis) -> Solid must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn revolve_with_a_length_angle_is_rejected() {
+        // The angle slot must be an Angle; a Length there is a dimension mismatch
+        // (a static type error, NOT the runtime range guard E0428).
+        let bad = r#"
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 6.0mm, axis);
+            }
+            fn main() { process fdm; emit disc(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Length in the angle slot of revolve must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn revolve_with_wrong_arity_is_rejected() {
+        // `revolve` is fixed-arity (width, height, angle, axis); dropping the axis
+        // is an arity error.
+        let bad = r#"
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 360deg);
+            }
+            fn main() { process fdm; emit disc(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "revolve with three args must be rejected by typeck"
         );
     }
 
