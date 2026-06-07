@@ -152,6 +152,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle)` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)` |
 | `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **fuse** solids into one anonymous solid |
 | `linear_pattern(solid: Solid, count: Count, spacing: Length, axis: Axis)` | `Solid` | `linear_pattern(peg, 5, 10.0mm, axis)` — a **compound** of `count` copies spaced `spacing` apart along `axis` (`+Z`); `count >= 1` else `E0423`, spacing **positive** else `E0424` |
+| `circular_pattern(solid: Solid, count: Count, radius: Length, axis: Axis)` | `Solid` | `circular_pattern(boss, 6, 25.0mm, axis)` — a **bolt circle**: a compound of `count` copies evenly spaced around a full circle of `radius` centred on `axis` (`+Z`); `count >= 1` else `E0425`, radius **positive** else `E0426` |
 | `assembly(a: Part, …)` (variadic, min 1) | `Part` | `assembly(g1, g2)` — **compose** placed sub-parts (positions from connectors) |
 
 `union` vs `assembly`: use `union` to fuse one body; use `assembly` to keep distinct

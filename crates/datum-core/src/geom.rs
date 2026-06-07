@@ -982,6 +982,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
             }
+            ShapeKind::CircularPattern { count, radius } => {
+                self.lower_circular_pattern(shape, count.value, radius.value, span)?
+            }
             ShapeKind::Opaque => {
                 return Err(Diagnostic::error(
                     "cannot build geometry for an opaque shape (no kernel lowering defined)",
@@ -1190,6 +1193,104 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 let copy = self
                     .backend
                     .translate(base, 0.0, 0.0, dz)
+                    .map_err(|e| e.into_diagnostic(span))?;
+                placed.push(copy);
+            }
+        }
+        self.backend
+            .compound(&placed)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `circular_pattern(solid, count, radius, axis)` (a bolt circle) to a
+    /// [`GeometryBackend::compound`] of `count` copies of the base solid arranged
+    /// evenly around a full circle of `radius` centred on the pattern axis (`+Z`,
+    /// the datum convention). Each copy is first translated OUT by `radius` along
+    /// `+X`, then rotated about the global Z axis by `k * 2π/count` (k = 0..count-1)
+    /// so the copies land on the circle at an even angular step. PURE REUSE of
+    /// [`GeometryBackend::translate`] + [`GeometryBackend::rotate_z`] +
+    /// [`GeometryBackend::compound`] — exactly the ops the assembly placement and
+    /// `union` lower to. The base solid is built ONCE; every copy reuses that single
+    /// handle (translated, then rotated), so the kernel never re-derives geometry.
+    ///
+    /// Positivity is enforced HERE, at the kernel boundary, mirroring the
+    /// linear_pattern (E0423 / E0424), box (E0422) and gear (E0404) positivity
+    /// guards (`count`/`radius` are runtime values, so this is the same
+    /// lowering-time guard those use, not a static type-check):
+    ///  - `count < 1` (or non-finite) => E0425 (a pattern needs at least one copy),
+    ///  - non-positive `radius` => E0426 (the bolt circle would collapse to a point).
+    ///
+    /// A `count` of exactly 1 is a single copy placed on the circle (translated out
+    /// by `radius`, the angle-0 position) — the degenerate-but-valid single-copy
+    /// pattern, with no `rotate_z` and no `compound`, matching how a single-member
+    /// `union`/`linear_pattern` returns its lone placement.
+    fn lower_circular_pattern(
+        &mut self,
+        shape: &crate::ir::Shape,
+        count: f64,
+        radius: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // count < 1 (or NaN/Inf) is degenerate: a pattern needs at least one copy.
+        if !count.is_finite() || count < 1.0 {
+            return Err(Diagnostic::error(
+                "a circular_pattern needs a count of at least 1",
+                span,
+            )
+            .with_code("E0425"));
+        }
+        finite_param(radius, "circular_pattern radius", span)?;
+        // Non-positive radius would collapse every copy onto the axis (the centre),
+        // stacking them on top of each other. Reject it before the kernel.
+        if radius <= 0.0 {
+            return Err(Diagnostic::error(
+                "a circular_pattern's radius must be positive",
+                span,
+            )
+            .with_code("E0426"));
+        }
+        let n = count.round() as u64;
+
+        // The base solid is inputs[0]; the axis (inputs[1]) is a construction datum
+        // and is not built — the pattern revolves about it (`+Z`, the datum
+        // convention shared with cylinder/bore_hole/gear/linear_pattern).
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("circular_pattern has no base solid to repeat", span)
+                .with_code("E0425")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "circular_pattern's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+
+        // Every copy sits on the circle: translate the base OUT by `radius` along +X
+        // once; that radial-arm handle is the angle-0 copy and the thing each later
+        // copy rotates. Built once, reused for all copies.
+        let arm = self
+            .backend
+            .translate(base, radius, 0.0, 0.0)
+            .map_err(|e| e.into_diagnostic(span))?;
+
+        // A single copy is just that radial placement (no rotate, no compound) — the
+        // same shortcut a single-member union / linear_pattern takes.
+        if n == 1 {
+            return Ok(arm);
+        }
+
+        let step = std::f64::consts::TAU / (n as f64);
+        let mut placed: Vec<Handle> = Vec::with_capacity(n as usize);
+        for k in 0..n {
+            if k == 0 {
+                placed.push(arm);
+            } else {
+                let theta = (k as f64) * step;
+                finite_param(theta, "circular_pattern angle", span)?;
+                let copy = self
+                    .backend
+                    .rotate_z(arm, theta)
                     .map_err(|e| e.into_diagnostic(span))?;
                 placed.push(copy);
             }
@@ -1576,6 +1677,119 @@ mod tests {
         let err = lower(&design, &mut b).expect_err("a zero-spacing pattern must be rejected");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0424")),
+            "got: {err:?}"
+        );
+    }
+
+    // ---- Lowering: circular_pattern (bolt circle of revolved copies) -----
+
+    #[test]
+    fn lowering_a_circular_pattern_is_a_compound_of_rotated_radial_copies() {
+        // circular_pattern(boss, 4, 25mm, axis) builds the boss ONCE, swings it out
+        // onto a 25mm radius (one translate), then groups four copies (the radial arm
+        // + three rotate_z'd copies of it) into a compound — pure reuse of the
+        // translate + rotate_z + compound backend ops. Copy k sits at angle k*2π/4.
+        let src = r#"
+            fn main() { process fdm; emit bolts(); }
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 4, 25.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("circular pattern lowers");
+
+        let Some(StubNode::Compound { parts }) = b.node(root) else {
+            panic!("a 4-copy pattern root should be a compound, got {:?}", b.node(root));
+        };
+        assert_eq!(parts.len(), 4, "four copies in the compound");
+        // Copy 0 is the radial arm: the base translated OUT by 25mm along +X.
+        let Some(StubNode::Translate { inner: arm_base, dx, dy, dz }) = b.node(parts[0]) else {
+            panic!("copy 0 should be the radial-arm translate, got {:?}", b.node(parts[0]));
+        };
+        assert_eq!((*dx, *dy, *dz), (25.0, 0.0, 0.0), "radial arm sits at +X radius");
+        // That arm wraps the base cylinder (diameter 6mm).
+        assert!(matches!(
+            b.node(*arm_base),
+            Some(StubNode::Cylinder { diameter, height }) if *diameter == 6.0 && *height == 4.0
+        ));
+        let arm = parts[0];
+        let step = std::f64::consts::TAU / 4.0;
+        // Copies 1..3 are rotate_z of that SAME radial arm handle, at k*2π/4.
+        for (k, &p) in parts.iter().enumerate().skip(1) {
+            let Some(StubNode::RotateZ { inner, angle }) = b.node(p) else {
+                panic!("copy {k} should be a rotate_z, got {:?}", b.node(p));
+            };
+            assert_eq!(*inner, arm, "every copy reuses the single radial-arm handle");
+            assert!(
+                (*angle - (k as f64) * step).abs() < 1e-12,
+                "copy {k} sits at the even angular step k*2π/count"
+            );
+        }
+    }
+
+    #[test]
+    fn lowering_a_single_copy_circular_pattern_is_just_the_radial_arm() {
+        // count == 1 is the degenerate-but-valid single-copy pattern: one copy placed
+        // on the circle (the base translated out by radius), no rotate, no compound —
+        // mirroring a single-member union / linear_pattern.
+        let src = r#"
+            fn main() { process fdm; emit bolts(); }
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 1, 25.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("single-copy pattern lowers");
+        let Some(StubNode::Translate { dx, dy, dz, .. }) = b.node(root) else {
+            panic!("a 1-copy bolt circle is just the radial arm, got {:?}", b.node(root));
+        };
+        assert_eq!((*dx, *dy, *dz), (25.0, 0.0, 0.0), "the lone copy sits on the circle");
+    }
+
+    #[test]
+    fn lowering_a_zero_count_circular_pattern_is_e0425() {
+        // count < 1 is degenerate (no copies). Rejected at the kernel boundary with
+        // E0425, mirroring the linear_pattern (E0423) / box (E0422) positivity guards.
+        let src = r#"
+            fn main() { process fdm; emit bolts(); }
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 0, 25.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-count pattern must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0425")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_radius_circular_pattern_is_e0426() {
+        // Non-positive radius collapses every copy onto the axis (the centre).
+        // Rejected with E0426 at the kernel boundary.
+        let src = r#"
+            fn main() { process fdm; emit bolts(); }
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 6, 0.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-radius pattern must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0426")),
             "got: {err:?}"
         );
     }

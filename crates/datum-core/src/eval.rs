@@ -1581,6 +1581,21 @@ impl<'a> Evaluator<'a> {
                     geom_stub::linear_pattern(&mut self.design, solid, count, spacing, axis, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `circular_pattern(solid, count, radius, axis)` builds a bolt circle: a
+            // COMPOUND of `count` copies of `solid` arranged evenly around a full
+            // circle of `radius` centred on `axis`, copy `k` placed at angle
+            // `k*2π/count`. Pure reuse of existing primitives (translate + rotate_z +
+            // compound at lowering) — a single IR node, like `linear_pattern`.
+            // Degenerate count/radius is rejected at lowering (E0425 / E0426).
+            "circular_pattern" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let count = self.arg_number(name, argv, 1, span)?;
+                let radius = self.arg_number(name, argv, 2, span)?;
+                let axis = self.arg_shape(name, argv, 3, span)?;
+                let id =
+                    geom_stub::circular_pattern(&mut self.design, solid, count, radius, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `assembly(a, b, ...)` composes its members into a real PART: a
             // hierarchy of sub-parts joined by the connectors declared in this
             // scope, with positions DERIVED from the connector graph (never an
@@ -2690,6 +2705,7 @@ fn is_builtin(name: &str) -> bool {
             | "helical_gear"
             | "union"
             | "linear_pattern"
+            | "circular_pattern"
             | "assembly"
             | "mesh"
             | "center_distance"

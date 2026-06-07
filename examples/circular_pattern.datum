@@ -1,0 +1,37 @@
+// circular_pattern.datum — a bolt circle of identical bosses from one solid.
+//
+// `circular_pattern(solid, count, radius, axis)` repeats a single base solid into
+// a COMPOUND (a bolt circle) of `count` copies arranged evenly around a full
+// circle of `radius` centred on `axis` (the `+Z` datum). Copy k is swung out to
+// `radius` along +X then rotated by k*2π/count about the axis. It is pure reuse of
+// the existing primitives: the base boss is built once and the kernel
+// translates + rotates + groups the copies (a compound, never a boolean fuse —
+// robust even when the copies touch). Change `count` or `radius` and the whole
+// circle re-derives.
+//
+// Here: six 6mm-diameter, 4mm-tall bosses on a 25mm-radius circle — a classic
+// 6-hole bolt pattern. With a 25mm radius (50mm pitch circle) and 6mm bosses the
+// copies are clearly separated, so the compound's volume is exactly `count`
+// single bosses.
+//
+// Like `bushing`/`box_plate`/`linear_pattern`, `fn main` sets the build process
+// and emits the deliverable; the part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit boss_circle(count: 6, boss_d: 6.0mm, boss_h: 4.0mm, radius: 25.0mm);
+}
+
+fn boss_circle(
+    count: Count = 6,
+    boss_d: Length = 6.0mm,
+    boss_h: Length = 4.0mm,
+    radius: Length = 25.0mm,
+) -> Solid {
+    require(count >= 1);          // a pattern needs at least one copy
+    require(radius > boss_d);     // keep the bosses off the centre and apart
+
+    let axis: Axis = datum_z();
+    let boss = cylinder(boss_d, boss_h, axis);
+    return circular_pattern(boss, count, radius, axis);
+}

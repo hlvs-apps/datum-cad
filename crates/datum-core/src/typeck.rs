@@ -1750,6 +1750,17 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::Solid, Type::count(), Type::length(), Type::Axis],
             Type::Solid,
         ),
+        // `circular_pattern(solid, count, radius, axis)` -> a Solid COMPOUND (a
+        // bolt circle) of `count` copies of `solid` arranged evenly around a full
+        // circle of `radius` centred on `axis`. `count` is a Count, `radius` a
+        // Length, `axis` the `+Z` datum (matching the linear_pattern/cylinder axis
+        // convention). A non-positive count/radius is degenerate and rejected at
+        // geometry lowering with E0425 / E0426, mirroring the linear_pattern
+        // (E0423 / E0424) positivity guards.
+        "circular_pattern" => b(
+            vec![Type::Solid, Type::count(), Type::length(), Type::Axis],
+            Type::Solid,
+        ),
         // `assembly(a, b, ...)` composes its members into a PART (a hierarchy of
         // sub-parts joined by connectors), distinct from `union` which fuses into a
         // Solid. Members are parts (a Solid auto-casts to Part), so the param type
@@ -2189,6 +2200,65 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "linear_pattern with three args must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn circular_pattern_type_checks() {
+        // `circular_pattern(solid, count, radius, axis) -> Solid` with the right
+        // dimensions accepts: a Count, a Length radius, and the +Z axis datum.
+        let ok = r#"
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 6, 25.0mm, axis);
+            }
+            fn main() { process fdm; emit bolts(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "circular_pattern(solid, count, radius, axis) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn circular_pattern_wrong_radius_dimension_is_rejected() {
+        // The radius must be a `Length`; an Angle in the radius slot is a static
+        // dimension error (the generic builtin-arg-type check), NOT a radius-value
+        // guard (that runtime guard is E0426, fired at geometry lowering).
+        let bad = r#"
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 6, 25deg, axis);
+            }
+            fn main() { process fdm; emit bolts(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in the radius slot of circular_pattern must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn circular_pattern_wrong_arity_is_rejected() {
+        // `circular_pattern` is fixed-arity (solid, count, radius, axis); dropping
+        // the axis is an arity error.
+        let bad = r#"
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 6, 25.0mm);
+            }
+            fn main() { process fdm; emit bolts(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "circular_pattern with three args must be rejected by typeck"
         );
     }
 

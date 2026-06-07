@@ -600,6 +600,8 @@ disambiguation.
 | E0422 | — | `a box's x, y and z extents must all be positive` |
 | E0423 | — | `a linear_pattern needs a count of at least 1` |
 | E0424 | — | `a linear_pattern's spacing must be positive` |
+| E0425 | — | `a circular_pattern needs a count of at least 1` |
+| E0426 | — | `a circular_pattern's radius must be positive` |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -629,6 +631,12 @@ disambiguation.
 - **`E0424` (geom): degenerate pattern spacing.** A `linear_pattern(...)` with a zero or negative
   `spacing` (every copy would coincide or march backwards). **Fix:** give a positive spacing length
   (typically larger than the solid's footprint so the copies do not overlap).
+- **`E0425` (geom): empty circular pattern.** A `circular_pattern(solid, count, radius, axis)` with a
+  `count` below 1 (a bolt circle with no copies). **Fix:** give a count of at least 1 (a count of
+  exactly 1 is a single copy placed on the circle).
+- **`E0426` (geom): degenerate pattern radius.** A `circular_pattern(...)` with a zero or negative
+  `radius` (every copy would collapse onto the axis). **Fix:** give a positive radius (typically larger
+  than the solid's footprint so the copies do not overlap).
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build

@@ -86,6 +86,17 @@ pub enum ShapeKind {
     /// degenerate and rejected at lowering (E0423 / E0424), mirroring the box and
     /// gear positivity guards.
     LinearPattern { count: Quantity, spacing: Quantity },
+    /// `circular_pattern(solid, count, radius, axis)` — a bolt circle: a COMPOUND
+    /// of `count` copies of the base solid (`inputs[0]`) arranged evenly around a
+    /// full circle of `radius` centred on the pattern axis (`inputs[1]`, the `+Z`
+    /// datum). Copy `k` is translated out by `radius` along `+X`, then rotated by
+    /// `k * 2π/count` about the global Z axis. Lowers to the same `rotate_z` +
+    /// `translate` + `compound` backend ops the assembly placement and `union` use
+    /// (a compound, never a boolean fuse — robust even when copies touch). `count`
+    /// is a `Count`; `radius` is a `Length`. A non-positive `count`/`radius` is
+    /// degenerate and rejected at lowering (E0425 / E0426), mirroring the
+    /// linear_pattern (E0423 / E0424) and box (E0422) positivity guards.
+    CircularPattern { count: Quantity, radius: Quantity },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,
 }

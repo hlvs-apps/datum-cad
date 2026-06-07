@@ -64,6 +64,30 @@ fn build_linear_pattern_to_step_exits_zero_and_writes_valid_header() {
 }
 
 #[test]
+fn build_circular_pattern_to_step_exits_zero_and_writes_valid_header() {
+    // The `circular_pattern` builder, end to end through the CLI: the bolt-circle
+    // example must export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_circular_pattern.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("circular_pattern.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(
+        status.success(),
+        "datum build of circular_pattern should exit 0"
+    );
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
 fn build_box_plate_to_stl_exits_zero_and_writes_solid() {
     let out = std::env::temp_dir().join("datum_cli_box_plate.stl");
     let _ = std::fs::remove_file(&out);
