@@ -535,6 +535,15 @@ std::size_t OcctCtx::shell(std::size_t h, rust::Slice<const double> open_faces,
     // (which tag -> which centroid) already happened in datum-core; the shim only
     // resolves a centroid to its concrete face. Matching the nearest of the box's 6
     // well-separated face centroids is unambiguous (a face-size epsilon guards it).
+    //
+    // The strict-`<` tie-break (keep the first TopExp hit on an EXACT distance tie) is
+    // safe ONLY because the box's 6 face centroids are well-separated: each resolved
+    // key lands at distance ~0 on exactly one of them and far from the rest, so a tie
+    // can never occur (the 1e-3 mm miss check below proves the closest is unique).
+    // CAVEAT for whoever extends the construction-tag catalog to NON-box primitives
+    // (e.g. a cone, where two centroids could coincide): the canonical ordering would
+    // then have to be enforced HERE in the matcher too, not only in the datum-core
+    // selector — otherwise TopExp order could leak back in on a tie.
     TopTools_ListOfShape faces_to_remove;
     for (std::size_t k = 0; k < nkeys; ++k) {
       const double px = open_faces[6 * k + 0];
@@ -624,6 +633,11 @@ std::size_t OcctCtx::shell(std::size_t h, rust::Slice<const double> open_faces,
 // is unambiguous (a 1e-3 mm epsilon guards a mismatch). Throws if a key matches no
 // edge within tolerance (the upstream resolution disagrees with this geometry — a
 // programming error, never a silent wrong pick).
+//
+// As in the shell face matcher, the strict-`<` tie-break is safe ONLY because the box's
+// 12 edge midpoints are well-separated (no two coincide). If the catalog grows to a
+// primitive whose edge midpoints could tie, the canonical ordering must be enforced
+// HERE too, not just in the datum-core selector, so TopExp order can never leak in.
 static void select_edges_by_keys(const TopoDS_Shape& solid,
                                  rust::Slice<const double> edges,
                                  TopTools_ListOfShape& selected) {

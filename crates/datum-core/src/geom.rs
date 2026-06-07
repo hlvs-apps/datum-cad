@@ -3077,6 +3077,11 @@ mod tests {
     use crate::lexer::lex;
     use crate::parser::parse;
 
+    /// A resolved sub-shape key as a comparable `(centroid, normal)` tuple — the shape
+    /// the determinism tests compare so a swapped centroid OR normal fails. A named
+    /// alias keeps the nested-tuple signatures clippy-`type_complexity`-clean.
+    type ResolvedFaceSeq = Vec<((f64, f64, f64), (f64, f64, f64))>;
+
     /// Parse + evaluate `src`, asserting a clean front end, and return the IR.
     fn design_of(src: &str) -> Design {
         let lexed = lex(src);
@@ -3838,35 +3843,40 @@ mod tests {
 
     #[test]
     fn shell_face_tag_resolution_is_deterministic_across_build_orders() {
-        // DESIGN RISK #2 (the determinism contract): the SAME box built two different
-        // ways must resolve `.face_top` to the IDENTICAL face key, and twice in a row
-        // must be identical — the resolution depends only on the IR extents + the tag,
-        // never the kernel's face order. We resolve via the rule directly (the same
-        // function the lowerer calls) for both an A-then-B and a B-then-A extent and
-        // assert the key list is bit-identical.
-        let ext = Some((50.0, 30.0, 20.0));
-        // Built "two ways": same extents reached by two construction orders is the same
-        // IR box, so the resolved key must match itself exactly, twice.
-        let once = resolve_box_face_tag(ext, "top");
-        let twice = resolve_box_face_tag(ext, "top");
-        assert_eq!(
-            once.len(),
-            twice.len(),
-            "the resolved face count is stable across re-evaluation"
-        );
-        for (a, b) in once.iter().zip(twice.iter()) {
+        // DESIGN RISK #2 (the determinism contract): the SAME logical box reached by
+        // two GENUINELY DIFFERENT arithmetic paths to the same extents must resolve
+        // `.face_top` (and the universal `all`) to the BIT-IDENTICAL canonical key
+        // sequence — the resolution depends only on the IR extents + the tag, never the
+        // kernel's face order. The two "build orders" below compute the same
+        // (50, 30, 20) extents two different ways (a direct triple vs. a sum/product
+        // reduction), so any order-dependence in the rule would surface as a mismatch.
+        let order_a = Some((50.0, 30.0, 20.0));
+        // Same extents reached differently: 50 = 30 + 20, 30 = 6 * 5, 20 = 100 / 5.
+        let order_b = Some((30.0 + 20.0, 6.0 * 5.0, 100.0 / 5.0));
+        assert_eq!(order_a, order_b, "the two build orders are the same box");
+
+        // `.face_top` resolves to the IDENTICAL key (centroid AND normal) both ways.
+        let top_a = resolve_box_face_tag(order_a, "top");
+        let top_b = resolve_box_face_tag(order_b, "top");
+        assert_eq!(top_a.len(), top_b.len(), "same resolved face count both ways");
+        for (a, b) in top_a.iter().zip(top_b.iter()) {
             assert_eq!(a.point, b.point, "the resolved centroid is bit-identical");
             assert_eq!(a.normal, b.normal, "the resolved normal is bit-identical");
         }
-        // And the universal `all` set is in the SAME canonical order both times — the
-        // §3 tie-break, not kernel iteration order, owns the sequence.
-        let all_a = resolve_box_face_tag(ext, "all");
-        let all_b = resolve_box_face_tag(ext, "all");
-        let keys_a: Vec<(f64, f64, f64)> = all_a.iter().map(|k| k.point).collect();
-        let keys_b: Vec<(f64, f64, f64)> = all_b.iter().map(|k| k.point).collect();
+
+        // And the universal `all` set is in the SAME canonical order both ways — the §3
+        // tie-break, not kernel iteration order, owns the full (centroid, normal)
+        // SEQUENCE. We compare the WHOLE FaceKey, not just the centroid, so a swapped
+        // normal would also fail.
+        let all_a = resolve_box_face_tag(order_a, "all");
+        let all_b = resolve_box_face_tag(order_b, "all");
+        let seq = |ks: &[FaceKey]| -> ResolvedFaceSeq {
+            ks.iter().map(|k| (k.point, k.normal)).collect()
+        };
         assert_eq!(
-            keys_a, keys_b,
-            "the canonical face-key SEQUENCE is identical across resolutions"
+            seq(&all_a),
+            seq(&all_b),
+            "the canonical face-key SEQUENCE is identical across build orders"
         );
     }
 
@@ -3892,21 +3902,43 @@ mod tests {
                 return shell(block, block.face_top, 2.0mm);
             }
         "#;
-        let count_of = |src: &str| -> usize {
+        // Lower each source, assert the shell records the SAME open-face COUNT, AND —
+        // to pin design risk #2 directly at the datum-core boundary — recover each
+        // design's box extents and resolve `.face_top` through the SAME canonical rule
+        // the lowerer uses, then compare the full resolved FaceKey SEQUENCE (centroid +
+        // normal), not merely the count.
+        let resolve_of = |src: &str| -> (usize, ResolvedFaceSeq) {
             let design = design_of(src);
             let mut b = StubBackend::new();
             let root = lower(&design, &mut b).expect("shell lowers");
-            match b.node(root) {
+            let open_faces = match b.node(root) {
                 Some(StubNode::Shell { open_faces, .. }) => *open_faces,
                 other => panic!("expected a shell, got {other:?}"),
-            }
+            };
+            // Recover the box extents from the IR and resolve the open-face tag through
+            // the canonical §3 rule — the exact selection the lowerer performed.
+            let extents = design.shapes.iter().find_map(|s| match &s.kind {
+                ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+                _ => None,
+            });
+            let keys: ResolvedFaceSeq = resolve_box_face_tag(extents, "top")
+                .iter()
+                .map(|k| (k.point, k.normal))
+                .collect();
+            (open_faces, keys)
         };
+        let (count_let, keys_let) = resolve_of(via_let);
+        let (count_helper, keys_helper) = resolve_of(via_helper);
         assert_eq!(
-            count_of(via_let),
-            count_of(via_helper),
+            count_let, count_helper,
             "the same cup built two ways resolves the same open-face set"
         );
-        assert_eq!(count_of(via_let), 1, "the cup opens exactly one face");
+        assert_eq!(
+            keys_let, keys_helper,
+            "the resolved open-face KEY SEQUENCE is identical across build methods"
+        );
+        assert_eq!(count_let, 1, "the cup opens exactly one face");
+        assert_eq!(keys_let.len(), 1, "the resolved key set is exactly one face");
     }
 
     // ---- Edge tags + selective fillet/chamfer (Pillar 2 Phase 2) ---------
