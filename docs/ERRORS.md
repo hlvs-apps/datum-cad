@@ -606,6 +606,7 @@ disambiguation.
 | E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` |
 | E0429 | — | `a fillet's radius must be positive` |
 | E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` |
+| E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -651,6 +652,11 @@ disambiguation.
 - **`E0430` (geom): fillet radius too large.** A `fillet(...)` whose `radius` exceeds what the
   smallest edge can accommodate, so the kernel fillet fails to converge. **Fix:** reduce the radius
   (a safe upper bound is well under half the solid's smallest extent / edge length).
+- **`E0431` (geom): pattern count too large.** A `linear_pattern(...)` or `circular_pattern(...)` with a
+  `count` above the 10000-copy maximum. The evaluator's fuel limiter bounds evaluation *steps*, not the
+  (un-fuelled) geometry lowering, so a huge pattern count is capped here to keep the build bounded
+  instead of looping for a very long time. **Fix:** reduce the count to 10000 or fewer copies (a real
+  bolt circle / row is far smaller); if you genuinely need more, emit several patterns.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build

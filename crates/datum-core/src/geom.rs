@@ -560,6 +560,61 @@ fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
     }
 }
 
+/// The hard ceiling on how many copies a single pattern builder
+/// (`linear_pattern` / `circular_pattern`) may instantiate.
+///
+/// This is the lowering-time analogue of the evaluator's [`crate::eval::DEFAULT_FUEL`]
+/// step budget. The fuel limiter bounds *evaluation* steps, but a pattern node costs
+/// only ~1 fuel to evaluate and store in the IR: a literal like
+/// `linear_pattern(boss, 1_000_000_000, 1mm, axis)` evaluates cheaply, yet `lower()`
+/// (which is NOT fuel-limited) would then loop a billion times, each iteration
+/// building a real b-rep copy — exactly the untrusted-AI sandbox runaway the fuel
+/// invariant exists to prevent, but living *below* the fuel boundary. A deterministic
+/// const cap turns that runaway into a clean, localized E-code (E0431) instead of a
+/// hang. 10_000 copies is far beyond any plausible real bolt circle / row while still
+/// bounding the lowering cost.
+pub const MAX_PATTERN_COPIES: u64 = 10_000;
+
+/// Guard a pattern's copy count at the kernel boundary. Returns the integer copy
+/// count (`count.round() as u64`) when it is at least 1 and at most
+/// [`MAX_PATTERN_COPIES`]; otherwise a localized diagnostic:
+///  - `count < 1` (or non-finite) => `empty_code` (a pattern needs ≥ 1 copy),
+///  - `count > MAX_PATTERN_COPIES` => E0431 (the runaway guard).
+///
+/// `builder` names the builder for the message (e.g. `"linear_pattern"`). This is the
+/// single chokepoint for both pattern builders so the runaway guard cannot be
+/// re-introduced piecemeal: the count is validated and clamped to a bounded `u64`
+/// BEFORE any `Vec::with_capacity` / loop, so no caller can allocate or iterate an
+/// attacker-chosen number of copies.
+fn pattern_count(
+    count: f64,
+    builder: &str,
+    empty_code: &str,
+    span: Span,
+) -> Result<u64, Diagnostic> {
+    // count < 1 (or NaN/Inf) is degenerate: a pattern needs at least one copy.
+    if !count.is_finite() || count < 1.0 {
+        return Err(Diagnostic::error(
+            format!("a {builder} needs a count of at least 1"),
+            span,
+        )
+        .with_code(empty_code));
+    }
+    let n = count.round() as u64;
+    // The fuel limiter does not reach lowering; cap the copy count here so an
+    // attacker-supplied huge count cannot make `lower()` allocate/loop unboundedly.
+    if n > MAX_PATTERN_COPIES {
+        return Err(Diagnostic::error(
+            format!(
+                "a {builder}'s count ({n}) exceeds the maximum of {MAX_PATTERN_COPIES} copies"
+            ),
+            span,
+        )
+        .with_code("E0431"));
+    }
+    Ok(n)
+}
+
 /// Whether a 3×3 rotation matrix is (within a tight tolerance) the identity. The
 /// connector-derived solver only ever produces pure-translation placements in the
 /// current surface, so this should always hold; lowering rejects a non-identity
@@ -1272,6 +1327,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// values, so this is the same lowering-time guard those use, not a static
     /// type-check):
     ///  - `count < 1` (or non-finite) => E0423 (a pattern needs at least one copy),
+    ///  - `count > MAX_PATTERN_COPIES` => E0431 (the runaway guard; fuel does not
+    ///    reach lowering, so this bounds the copy count BEFORE the loop),
     ///  - non-positive `spacing` => E0424 (copies would coincide or invert).
     ///
     /// A `count` of exactly 1 is the base solid placed at the origin (no translate,
@@ -1284,14 +1341,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         spacing: f64,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
-        // count < 1 (or NaN/Inf) is degenerate: a pattern needs at least one copy.
-        if !count.is_finite() || count < 1.0 {
-            return Err(Diagnostic::error(
-                "a linear_pattern needs a count of at least 1",
-                span,
-            )
-            .with_code("E0423"));
-        }
+        // Validate + cap the copy count BEFORE any allocation or loop (E0423 / E0431).
+        let n = pattern_count(count, "linear_pattern", "E0423", span)?;
         finite_param(spacing, "linear_pattern spacing", span)?;
         // Non-positive spacing would stack every copy on top of the first (or march
         // backwards), collapsing the pattern. Reject it before the kernel.
@@ -1302,7 +1353,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0424"));
         }
-        let n = count.round() as u64;
 
         // The base solid is inputs[0]; the axis (inputs[1]) is a construction datum
         // and is not built — the pattern marches along it (`+Z`, the datum
@@ -1360,6 +1410,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// guards (`count`/`radius` are runtime values, so this is the same
     /// lowering-time guard those use, not a static type-check):
     ///  - `count < 1` (or non-finite) => E0425 (a pattern needs at least one copy),
+    ///  - `count > MAX_PATTERN_COPIES` => E0431 (the runaway guard; fuel does not
+    ///    reach lowering, so this bounds the copy count BEFORE the loop),
     ///  - non-positive `radius` => E0426 (the bolt circle would collapse to a point).
     ///
     /// A `count` of exactly 1 is a single copy placed on the circle (translated out
@@ -1373,14 +1425,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         radius: f64,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
-        // count < 1 (or NaN/Inf) is degenerate: a pattern needs at least one copy.
-        if !count.is_finite() || count < 1.0 {
-            return Err(Diagnostic::error(
-                "a circular_pattern needs a count of at least 1",
-                span,
-            )
-            .with_code("E0425"));
-        }
+        // Validate + cap the copy count BEFORE any allocation or loop (E0425 / E0431).
+        let n = pattern_count(count, "circular_pattern", "E0425", span)?;
         finite_param(radius, "circular_pattern radius", span)?;
         // Non-positive radius would collapse every copy onto the axis (the centre),
         // stacking them on top of each other. Reject it before the kernel.
@@ -1391,7 +1437,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0426"));
         }
-        let n = count.round() as u64;
 
         // The base solid is inputs[0]; the axis (inputs[1]) is a construction datum
         // and is not built — the pattern revolves about it (`+Z`, the datum
@@ -1893,6 +1938,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lowering_a_huge_count_linear_pattern_is_e0431_not_a_hang() {
+        // The fuel limiter bounds EVALUATION steps, not lowering: a pattern node costs
+        // ~1 fuel to evaluate and store, but `lower()` is not fuel-limited. A count far
+        // beyond MAX_PATTERN_COPIES must be rejected at the kernel boundary with E0431
+        // BEFORE any with_capacity/loop — turning the untrusted-AI runaway into a clean
+        // localized error instead of an unbounded allocation + b-rep build loop.
+        let src = format!(
+            r#"
+            fn main() {{ process fdm; emit row(); }}
+            fn row() -> Solid {{
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, {}, 10.0mm, axis);
+            }}
+        "#,
+            super::MAX_PATTERN_COPIES + 1
+        );
+        let design = design_of(&src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("an over-large pattern count must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0431")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_max_count_linear_pattern_is_accepted() {
+        // The cap is INCLUSIVE: exactly MAX_PATTERN_COPIES copies must still lower
+        // (the boundary is `> MAX`, not `>= MAX`), so the guard rejects only genuine
+        // runaways, never a legitimate-if-large pattern.
+        let src = format!(
+            r#"
+            fn main() {{ process fdm; emit row(); }}
+            fn row() -> Solid {{
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, {}, 10.0mm, axis);
+            }}
+        "#,
+            super::MAX_PATTERN_COPIES
+        );
+        let design = design_of(&src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("a max-count pattern lowers");
+        let Some(StubNode::Compound { parts }) = b.node(root) else {
+            panic!("a max-count pattern is a compound, got {:?}", b.node(root));
+        };
+        assert_eq!(parts.len(), super::MAX_PATTERN_COPIES as usize);
+    }
+
     // ---- Lowering: circular_pattern (bolt circle of revolved copies) -----
 
     #[test]
@@ -2002,6 +2099,31 @@ mod tests {
         let err = lower(&design, &mut b).expect_err("a zero-radius pattern must be rejected");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0426")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_huge_count_circular_pattern_is_e0431_not_a_hang() {
+        // Same fuel-below-the-boundary runaway as the linear case: a count far beyond
+        // MAX_PATTERN_COPIES must be rejected with E0431 at the kernel boundary BEFORE
+        // any with_capacity/loop, never an unbounded rotate_z/compound build.
+        let src = format!(
+            r#"
+            fn main() {{ process fdm; emit bolts(); }}
+            fn bolts() -> Solid {{
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, {}, 25.0mm, axis);
+            }}
+        "#,
+            super::MAX_PATTERN_COPIES + 1
+        );
+        let design = design_of(&src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("an over-large pattern count must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0431")),
             "got: {err:?}"
         );
     }
