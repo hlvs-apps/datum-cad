@@ -17,6 +17,22 @@
   _Fix: deduplicate into one canonical function._  
   _Source: adversarial review._
 
+## Architecture
+
+- **[P3] `PocketToFit` / `InsertionBevel` should lower to existing IR, not their own `ShapeKind` variants**  
+  **Priority:** P3  
+  The Pillar-5 design (`docs/design/pillar5-import-and-insertion-bevel.md` §4.3) specified
+  `insertion_bevel` lowering to the existing `ShapeKind::ChamferEdges` node and `pocket_to_fit`
+  to existing `BoreHole`/`cut` — "no parallel pipeline; the only genuinely new IR is the
+  immutable-leaf `ImportedSolid`." The implementation instead added dedicated `PocketToFit` /
+  `InsertionBevel` `ShapeKind` variants (`ir.rs`), which widens every downstream matcher. Not a
+  correctness bug (all consumers handle them and tests pass), but a same-IR cleanliness gap.  
+  _Fix: collapse the two builders into lowering onto the existing `ChamferEdges` / `BoreHole`
+  nodes (computing the setback / pocket size during lowering), removing the two variants._  
+  _Source: codex adversarial review at ship time. (`ImportedSolid` is a legitimate new leaf;
+  the pattern variants are defensible like `Union`/`Gear` — this item is only the two
+  bevel/pocket variants.)_
+
 ## Infrastructure
 
 - **[P2] Release pipeline missing for datum-cli binary**  

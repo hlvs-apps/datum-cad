@@ -4,6 +4,82 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.4.0.0] - 2026-06-08
+
+datum stops being "tubes, discs, and gears" and becomes a language you can model
+**real parts** in. This release lands the deep-modeling pillar (M10 → M11), the first
+**buildability** checks and a purchasable bill of materials, and the ability to **design
+around bought parts** by importing foreign geometry and deriving a verified insertion
+fit against it. Every new builder lowers to the same `GeometryBackend` trait and the same
+IR the assembly / discharge / optimize layers already consume; every degenerate input is
+a localized E-code; and the new face/edge and foreign-geometry features resolve through a
+canonical, OCCT-version-stable geometric rule (never kernel iteration order), so the same
+source always names the same sub-shapes. The long-range product vision is now written down
+in [`VISION.md`](VISION.md), with two implementation design docs under `docs/design/`.
+
+### Added
+
+**Deep-modeling primitives (M10)**
+- `box(x, y, z)` — an axis-aligned block (plates, brackets), wired to the OCCT box primitive.
+- `revolve(width, height, angle, axis)` — a rectangular section spun into a shaft / disc /
+  cone (no sketch grammar required).
+- `fillet(solid, radius)` and `chamfer(solid, distance)` — round / bevel **all** edges of a solid.
+- `linear_pattern` / `circular_pattern` — a compound of evenly spaced / bolt-circle copies,
+  with the copy count bounded by a deterministic cap (`E0431`) so lowering can never run away.
+- Localized positivity guards `E0422`–`E0433` for every degenerate input.
+
+**Deep-modeling vocabulary (M11, Pillar 2)**
+- Opaque 2D `Profile` and `Path` values, built only from dimensioned-scalar builtins
+  (`rect_profile`, `circle_profile`, `regular_profile`, `rounded_rect_profile`,
+  `arc_path`, `helix_path`) — no sketcher, no coordinates, the tiny grammar intact.
+- `extrude(profile, height, axis)`, `sweep(profile, path)` (threads / springs / pipes via a
+  helical or arc path), and `loft([profile], height, axis)` (blended transitions, with the
+  section list bounded by a cap + `E0442`).
+- A deterministic sub-shape **reference scheme**: `solid.face_top` / `solid.edge_vertical`
+  (`FaceSet` / `EdgeSet`) and `edge_between(faceA, faceB)`, every tag resolved by a canonical
+  ε-tie-broken geometric rule in `datum-core` (OCCT-version-stable, never kernel order).
+- `shell(solid, faces, thickness)` (hollow with chosen open faces) and **selective**
+  `fillet_edges` / `chamfer_edges`. Guard band `E0434`–`E0444`.
+
+**Buildability — DFM v1 (M10.5)**
+- The compiler now **measures a manufacturability obligation off the IR and rejects a part
+  its declared process cannot make** — the minimum wall of a bored cylinder versus the
+  process `min_wall`, a hard `check`-phase error (`E0500`), false-positive-free by construction.
+
+**Bill of materials**
+- `datum bom <PATH>` emits a deterministic, counted bill of the design's purchasable standard
+  parts — identical parts grouped into sorted line items (`Qty | Norm | Designation | Kind`)
+  with a total. Byte-identical across runs; empty designs print an empty BOM and still exit `0`.
+
+**Foreign geometry & insertion fit (Pillar 5)**
+- `import_geometry <name> "path";` brings a foreign **STEP/STL** file in as an **immutable,
+  first-class `Solid`** — measurable, exportable, boolean-able, and connector-placeable —
+  reusing the existing project-root import sandbox (`E0389`). The file is read **only at
+  build time, never in the fuel-limited evaluator**, and pinned by a deterministic content
+  hash, so the same source plus the same bytes yields the same geometry.
+- `pocket_to_fit(solid, mate, fit_class)` sizes a pocket from the foreign part's **measured**
+  mate feature (`.mate_outer` / `.mate_bore` / `.mate_face`) plus an ISO fit band, and
+  `insertion_bevel(...)` adds a lead-in chamfer with configurable clearance + lead-in distance.
+  The derived fit is **auto-verified** against the imported B-rep by the obligation/discharge
+  engine, so a too-tight pocket hard-fails (exit `1`), never a silent near-miss. Guard band
+  `E0445`–`E0457`.
+
+**Docs**
+- [`VISION.md`](VISION.md) — the north-star: seven pillars → buildability → AI-authored parts.
+- `docs/design/pillar2-modeling-vocabulary.md` and `docs/design/pillar5-import-and-insertion-bevel.md`
+  — the reviewed designs behind the vocabulary and import work.
+
+### Changed
+- README milestone table extended through **M0 → M12**; `LANGUAGE.md`, `docs/AUTHORING.md`,
+  `docs/ERRORS.md`, and `AGENTS.md` updated for every new builder, type, and E-code.
+
+### Fixed
+- Hardened the foreign-geometry import path against a symlinked-subdirectory sandbox escape on
+  the missing-asset path (`canonicalize_existing_prefix` resolves the deepest existing ancestor
+  before the project-root boundary check).
+- Closed an unbounded pattern-lowering loop (lowering is not fuel-limited): pattern copy counts
+  are clamped by `MAX_PATTERN_COPIES` with a localized `E0431`.
+
 ## [0.3.0.0] - 2026-06-06
 
 This release pairs a **hardening pass (D)** — closing three silent CI-green-light leaks
