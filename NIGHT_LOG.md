@@ -740,4 +740,134 @@ every-subcommand missing-file convention test). integration 55 and datum-occt 82
 gates green: `cargo test --workspace` (738 pass) and `cargo clippy --all-targets -- -D warnings`
 (clean); `datum-core` (so `bom`) still builds with no OCCT.**
 
+---
+
+## M12 — Pillar 5: `import_geometry` + insertion-bevel (design around bought parts) ✅ — 2026-06-08
+
+**Status:** DONE, green, committed. Phases 1–3 of `docs/design/pillar5-import-and-insertion-bevel.md`
+all landed (Phase 4 — the asset manifest — **deferred to M13/BOM**, per the design doc). Accept an
+externally-supplied B-rep as a **fixed, already-manufactured** reference solid and **derive new
+features against it** — chiefly an insertion bevel — so an author can design *packaging* with a
+**compiler-verified** fit. Built as three green-gate vertical slices on the fillet template; the
+four critical invariants (no eval I/O, deterministic content hash, no `HashMap`, no silent failure,
+same-IR) held throughout and were re-audited by an adversarial review pass.
+
+**Phase 1 — `import_geometry` as an immutable reference Solid (import + measure + export)** [`e2153d8`].
+A new top-level item `import_geometry <name> "path" [as <alias>];` (Approach A) reuses the existing
+`Str` token and the **E0389** project-root sandbox verbatim, binding a **module-scoped, immutable
+`Solid`**. The only new IR is the immutable-leaf `ShapeKind::ImportedSolid { asset }` (no solid
+inputs, like `Box`) + a `Vec` asset arena `Design.imported_assets` indexed by `AssetId`
+(insertion-ordered, never a `HashMap`) — same-IR. **The load-bearing decision (invariant 2): the
+evaluator never reads the file** — it records the sandbox-validated path on the leaf and stops; the
+asset is read **only in `geom::lower`** (the non-fuel-limited build phase that already calls
+`box3`/`write_step`), through new `GeometryBackend::import_step`/`import_stl`. The OCCT shim lands
+both readers in **one relink**: `import_step` via `STEPControl_Reader` (`ReadFile` →
+`IFSelect_RetDone` → `TransferRoots` → `OneShape`, requiring a non-null solid), `import_stl` via
+`StlAPI_Reader`, each wrapped in the `Standard_Failure`/`std::exception`/catch-all guards so a
+missing/malformed/no-solid file is a clean `Err`, never a crash or half/null shape. Determinism
+(§4.2): the asset bytes are pinned by a **dependency-free FNV-1a content hash** (`geom::fnv1a_hex`;
+the OCCT side hashes identically) — never a randomly-seeded hasher. The `StubBackend` mirrors both
+readers with `StubNode::Imported { path, hash }` (a deterministic path-derived hash, no I/O) so
+`datum-core` builds + tests with **no OCCT**. **New E-codes: E0445** (missing/unreadable at build),
+**E0446** (reader fails / no solid), **E0447** (unsupported extension — caught in eval before any
+read), **E0457** (content hash uncomputable).
+
+**Phase 2 — boolean + connect the imported solid** [`ca5e75e`]. Make the Phase-1 leaf a **full
+first-class operand** with no new wiring: a boolean operand (`union`/`bore_hole`/`cut` — the foreign
+B-rep stays untouched, the *result* is your editable solid) and a connector endpoint placed purely
+from the connector graph (the assembly solver runs DOF/collision/insertion-order/tool-access over
+the mixed graph — never x/y/z). The **one new guard** is **E0449**: a bought part has no construction
+history, so a *tagged* in-place editor over a bare imported base (`shell`, or a selective
+`fillet_edges`/`chamfer_edges` naming `.face_top`/`.edge_vertical`/… it never built) is now a
+localized `E0449` (replacing the generic zero-match `E0434`, which read as "wrong tag" not "wrong
+operand"). The guard sits in `lower_shell`/`resolve_selected_edges`, fires **before** the asset is
+read (so a missing path still yields E0449, not E0445), and is `HashMap`-free. The universal `all`
+is the one legal tag: an `.edge_all` fillet/chamfer (rounding the whole foreign body) and all
+booleans stay legal.
+
+**Phase 3 — the insertion bevel + pocket-to-fit + verified fit (the headline)** [`35899a8`].
+Design packaging *against* a bought part. Two new IR nodes — `ShapeKind::PocketToFit { mate, fit }`
+and `InsertionBevel { mouth, mate, clearance, lead_in, fit }` — that lower to **existing** ops:
+`pocket_to_fit` lowers to a coaxial `cut` (the way `bore_hole` does) sized at build time from the
+part's **measured** mate Ø via `fit.rs`; `insertion_bevel` lowers to the **existing** `chamfer_edges`
+node with the setback **derived** from clearance + lead-in (reusing the E0436 guard). **Mate-feature
+resolution (invariant 1):** `.mate_outer`/`.mate_bore`/`.mate_face` field access yields a `FaceSet`,
+resolved + **measured at lower time** (not in eval) by a new `GeometryBackend::measure_mate`; the
+OCCT shim picks the dominant analytic cylinder/plane by the §3 canonical rule — **maximum area,
+ε-tie-broken by a canonical centroid key, never `TopExp` order** — so the same part names the same
+feature across OCCT versions (a determinism test proves it). The `StubBackend` mirrors it with a
+deterministic placeholder. **Verification (invariant 3, §3.4):** both builders **auto-emit** an
+`interference(pocket, part) <= 0` gate + a `clearance(pocket, part) >= 0` companion against the
+imported solid; `lower_root` seats the foreign part **coaxially** in the pocket and exposes the
+operand handles so `discharge.rs` **measures** the real distance + common-volume — a correctly-sized
+pocket clears the seated part (**exit 0**), a too-tight required clearance **hard-fails (exit 1)** with
+a measured value, a near-tangent one is **INDETERMINATE (exit 3)**. The fit is the **basic-hole
+system** (the pocket is the `H7` datum hole; the author names a SHAFT class `g6`/`p6`/…). **New
+E-codes: E0448** (STL has no clean analytic mate), **E0450/E0451** (zero/ambiguous mate),
+**E0452** (invalid fit — a second hole), **E0453/E0454** (degenerate lead-in/clearance),
+**E0455** (derived setback too large), **E0456** (pocket past the base wall).
+
+**Adversarial-review fix** [`069a2b3`]. The four critical invariants were confirmed clean; four
+genuine findings fixed: **(b, med)** content-hash overclaim — the FNV-1a hash gates the build (E0457)
+but was never persisted on a cross-run fingerprint, so the doc comments were corrected to say it is a
+**per-build determinism guard** (re-read + re-hashed every build), with the persisted fingerprint
+documented as future work (Approach-C / M13). **(c, med — sandbox)** a symlink-escape through the
+missing-file lexical fallback: because `import_geometry`'s asset is absent at check time (no-I/O),
+resolution fell to a plain lexical clean that left a symlinked intermediate dir unresolved — fixed
+with `canonicalize_existing_prefix` (canonicalize the deepest *existing* ancestor, resolving on-disk
+symlinks, then lexically append the missing tail), with two tests proving a symlinked-subdir escape
+and a `../..` climb are both rejected even with a missing leaf. **(low)** cross-OCCT mate
+determinism — `measure_mate` now always applies the canonical centroid tie-break within an ε-band
+instead of gating on exact float-equal area, so kernel jitter cannot flip the winner; E0451 fires
+only on a within-ε *canonically equal* competitor (indistinguishable same-Ø twins). **(low)**
+documented that the auto-emitted obligation pair is the always-on safety net (rides the discharge ε
+band) while the author's explicit tighter obligation is the hard gate.
+
+**Architecture decisions (logged):**
+- **`import_geometry` is an item, not a `load_solid("…")` builtin** (Approach A, not B): the path is
+  *only* an `import`-family string, never a value — keeps the no-general-strings limit intact. Placement
+  is *only* via a connector — keeps the no-absolute-coordinates limit intact. The asset-manifest
+  scale-up (Approach C) is deferred to M13/BOM, where an asset grows a hash + provenance + SKU.
+- **The file read happens at lower time, never in the evaluator** — `datum check` does **no file I/O**
+  (proven by a CLI test that points `import_geometry` at a *missing* in-tree asset and shows `check`
+  still exits 0); only `build`/`verify` read the asset.
+- **Same IR:** the only new IR is the immutable-leaf `ImportedSolid` + its arena, plus the two
+  Phase-3 leaf nodes that lower to existing `cut`/`chamfer_edges`. Mate tags reuse `SubShapeRef`;
+  the verification reuses the `Obligation`/`discharge` engine. No parallel pipeline.
+
+**Committed fixtures + examples (inside the repo root — the sandbox forbids `/tmp`):**
+`examples/vendor/cube.step` (a 20mm cube, exported by the STEP writer; source `_cube_source.datum`)
+and `examples/vendor/plug.step` (a Ø12 cylinder; source `_plug_source.datum`), with `.gitignore`
+exempting `examples/vendor` assets. Examples: `import_demo.datum` (Phase 1: import + measure +
+export), `import_boolean.datum` (Phase 2: union + drill the derived result), `import_connect.datum`
+(Phase 2: a connector-placed assembly), `packaging_tray.datum` (Phase 3: the §3.5 verified-fit
+packaging flow, exit 0).
+
+**Tests: +51** (738 → **789**): `datum-core` 546→552 (parser: `import_geometry` parses as one item,
+plain `import` still parses; typeck: binds a module `Solid`, rejects binding to a `Length`),
+`integration` 55→83 (StubBackend + the vendor fixtures: a bound usable `Solid`; **E0389** on an
+escaping/absolute/symlinked-subdir asset path; **E0447** on a `.txt`; the **critical no-I/O test**
+— `check` passes with a *missing* in-tree asset, the leaf has no inputs, the hash is `None` pre-build;
+**E0445** at lower for a missing asset; the fixture lowers to an `Imported` node with a deterministic
+hash across two lowers; `union(box, imported)` → compound; `bore_hole(imported)` → cut; **E0449**
+(and NOT E0434) on a tagged shell / selective fillet of a bare imported base; the `.edge_all` fillet
+lowers to the all-edges `Fillet`; `import_connect` places by exactly one connector; `pocket_to_fit`
+lowers to a measured cut with a deterministic Ø; `insertion_bevel` lowers to a chamfer;
+`pocket_to_fit` auto-emits the 2 obligations; **E0450/E0452/E0453/E0454/E0456** negatives; the
+packaging example compiles + emits 4 obligations), `datum-occt` 82→ (STEP export→import round-trip
+matches the box volume; a re-imported cube is a first-class `cut`/`fuse` operand; `measure_mate`
+resolves the plug Ø off the real B-rep, is deterministic across two reads, resolves a planar
+`mate_face`, and a box has no `mate_outer` → `Err`), `cli_build` (build `import_demo`/`import_boolean`/
+`import_connect`/`packaging_tray` each export a valid ISO-10303-21 STEP at exit 0; `check` does no I/O;
+`verify` PASSES with a good clearance (exit 0) and **HARD-FAILS (exit 1)** with a measured value when
+the required clearance is too tight). **Both gates green: `cargo test --workspace` (789 pass, 0 fail)
+and `cargo clippy --all-targets -- -D warnings` (clean); `datum-core` still builds with no OCCT.**
+
+**Deferred:** Phase 4 (the `assets` manifest + procurement metadata — Approach C) → **M13/BOM**, where
+an asset *should* grow a content hash + provenance + SKU. Until then the inline `import_geometry` item
+is the documented, sufficient single-asset form. A persisted cross-run build fingerprint that records
+the content hash (vs. the current per-build guard) is the same M13 work. A hard file-size / triangle
+cap on imported assets is a noted future E-code extension (the read is at lower time, so it cannot hang
+the evaluator regardless).
+
 **Nothing reverted.** Both shipped slices passed both gates on the first green and were committed.

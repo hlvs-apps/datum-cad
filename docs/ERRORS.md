@@ -629,7 +629,15 @@ disambiguation.
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
 | E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`) — caught in the evaluator before any file read |
+| E0448 | — | `.mate_…` on an imported solid with no clean analytic mate feature (chiefly an STL mesh — a facet soup has no nameable cylindrical/planar mate) |
 | E0449 | — | `.face_…/.edge_… names a construction face/edge of an IMPORTED solid` (a tagged in-place edit — `shell`, selective `fillet_edges`/`chamfer_edges` — of a bought part with no construction history; `union`/`bore_hole`/`cut` and the all-edges `fillet`/`chamfer` via `.edge_all` are fine) |
+| E0450 | — | `.mate_outer/.mate_bore/.mate_face` resolves to **zero** mate features on the imported solid (the import analogue of E0434) |
+| E0451 | — | `.mate_*` is **ambiguous** — two equally-dominant mate features of different size tie after the canonical resolution (never a silent pick) |
+| E0452 | — | `pocket_to_fit`/`insertion_bevel` fit class is **invalid** (no defined interference against the implicit `H7` datum hole — chiefly a second hole where a shaft is wanted) |
+| E0453 | — | `insertion_bevel` **lead-in** is non-positive, or ≥ the part's measured engagement depth (the bevel would consume the whole insertion) |
+| E0454 | — | `insertion_bevel` **clearance** is non-positive, or ≥ the lead-in (too large to form a valid ramp) |
+| E0455 | — | the **derived bevel setback** (from clearance + lead-in) is too large for the pocket-mouth edge — the kernel chamfer fails to converge (delegates to the E0436 guard) |
+| E0456 | — | `pocket_to_fit` derived pocket Ø **exceeds the base wall** (no material left around the pocket, or a non-positive pocket) |
 | E0457 | — | `could not compute a content hash for imported geometry …` (the asset's bytes are not reproducibly pinned — a determinism guard) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**

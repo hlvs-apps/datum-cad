@@ -1,12 +1,16 @@
 # Design: importing foreign geometry + the insertion-bevel builder (Pillar 5)
 
-> **Status (2026-06-07):** PROPOSED. This scopes Pillar 5 (VISION.md): accept an
+> **Status (2026-06-08):** **Phases 1–3 SHIPPED (M12), green + committed**
+> (`e2153d8` import + measure + export, `ca5e75e` boolean + connect, `35899a8`
+> insertion-bevel + pocket-to-fit + verified fit, `069a2b3` adversarial-review fix;
+> 789 workspace tests, clippy clean). **Phase 4 (the asset manifest, Approach C) is
+> DEFERRED to M13/BOM.** This scopes Pillar 5 (VISION.md): accept an
 > externally-supplied B-rep (STEP/STL) as a **fixed, already-manufactured**
 > reference solid, and **derive new features against it** — chiefly an **insertion
 > bevel / lead-in chamfer** parameterized by clearance, lead-in distance, and a
 > fit class, so an author can design *packaging* (trays, fixtures, sockets) that
-> accepts the foreign part with a **compiler-verified** fit. No code lands with
-> this doc; it is the rationale of record for the M12 slice.
+> accepts the foreign part with a **compiler-verified** fit. It is the rationale of
+> record for the M12 slice; see `NIGHT_LOG.md` (M12) for what landed.
 >
 > Read first: [`VISION.md`](../../VISION.md) Pillar 5; [`LANGUAGE.md`](../../LANGUAGE.md)
 > §0 (limits), §3.1 (`import "path"`), §11–12 (interfaces + fit classes);
@@ -603,7 +607,7 @@ Each phase is a green-gate vertical slice on the **fillet template** (`git show
 `GeometryBackend` method + `StubBackend` mirror → OCCT shim → example `.datum` →
 tests → E-codes + `docs/ERRORS.md` + `docs/AUTHORING.md`.
 
-**Phase 1 — `import_geometry` as an immutable reference Solid: import + MEASURE + EXPORT it. (smallest safe slice; lands first.)**
+**Phase 1 — `import_geometry` as an immutable reference Solid: import + MEASURE + EXPORT it. (smallest safe slice; lands first.) ✅ DONE (`e2153d8`).**
 Add the `import_geometry` item (reusing `Str` + the E0389 sandbox), the
 `ImportedSolid` leaf + `ImportedAsset` arena, the `import_step`/`import_stl` backend
 methods + `STEPControl_Reader`/`RWStl` shim, the content hash, and the
@@ -613,14 +617,14 @@ while `datum build` reads the file once. *This proves the input source, the leaf
 node, the sandbox reuse, and the no-I/O-in-eval rule in isolation, against zero new
 math.*
 
-**Phase 2 — boolean + connect the imported solid.** Allow the imported `Solid` as
+**Phase 2 — boolean + connect the imported solid. ✅ DONE (`ca5e75e`).** Allow the imported `Solid` as
 an operand of `union`/`bore_hole`/`cut` and as a connector endpoint; add the
 illegal-in-place-edit guard (E0449) and the STL-not-boolean-clean path. Acceptance:
 `union(tray, connector_x)` builds; `connect(tray.socket, connector_x.mate_face)`
 places it; the assembly solver runs over the mixed graph. *Proves the imported
 solid is a full first-class operand without special-casing downstream.*
 
-**Phase 3 — the insertion bevel + pocket-to-fit + verified fit (the headline).**
+**Phase 3 — the insertion bevel + pocket-to-fit + verified fit (the headline). ✅ DONE (`35899a8`).**
 Add the `.mate_*` tags + their canonical resolution (E0450/E0451), `pocket_to_fit`
 (fit-band sizing via `fit.rs`, E0452/E0456), `insertion_bevel` (lowering to
 `ChamferEdges`, E0453/E0454/E0455), and the **auto-emitted clearance/interference
@@ -630,7 +634,7 @@ obligations** so the fit is discharged against the imported B-rep. Acceptance: t
 compiler-checked, not hoped. *Depends on Phases 1–2; this is the use case.*
 
 **Phase 4 — scale-up: the asset manifest (Approach C) + procurement metadata.
-DEFERRED to M13 (BOM).** Promote the inline `import_geometry` into a project
+⏸ DEFERRED to M13 (BOM) — not yet started.** Promote the inline `import_geometry` into a project
 `assets` manifest with hashes, provenance, and a SKU, feeding the BOM layer. Only
 once Phases 1–3 prove the single-asset path; until then the inline item is the
 documented, sufficient form.

@@ -6,7 +6,7 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M11 pipeline**:
+This repository contains the **complete M0→M12 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
@@ -25,6 +25,7 @@ This repository contains the **complete M0→M11 pipeline**:
 | **M10** | **Deep-modeling primitives:** `box` (axis-aligned block), `revolve` (rectangular section → shaft/disc/cone, no sketch grammar), `fillet` (round all edges of a solid), `chamfer` (bevel all edges of a solid), and `linear_pattern` / `circular_pattern` (compound of spaced / bolt-circle copies) — each a single IR node lowering to the same `GeometryBackend`, with localized positivity guards (`E0422`–`E0433`) for every degenerate input |
 | **M10.5** | **Buildability (DFM) v1:** the compiler measures a manufacturability obligation off the IR and **rejects** a part its declared process cannot make — minimum-wall of a bored cylinder vs. the process `min_wall` (**`E0500`**), a hard `check`-phase error, false-positive-free by construction |
 | **M11** | **Deep-modeling vocabulary (Pillar 2):** opaque 2D `Profile` + `Path` types (from dimensioned-scalar builtins only — no sketcher, no coordinates) feeding `extrude` / `sweep` / `loft`; a deterministic `.face_*`/`.edge_*` sub-shape reference scheme (`EdgeSet`/`FaceSet`, tag-resolved by a canonical ε-tie-broken geometric rule in `datum-core`, OCCT-version-stable) feeding `shell` and **selective** `fillet_edges` / `chamfer_edges` + `edge_between` — a contiguous `E0434`–`E0444` guard band; boolean tag propagation deferred |
+| **M12** | **Pillar 5 — import + design around bought parts:** `import_geometry <name> "path"` references an external **STEP/STL** B-rep as an **immutable, measurable, boolean-able, connectable** `Solid` (reusing the `import` `Str` token + the **E0389** sandbox; read at **lower** time, never in the I/O-free evaluator; bytes pinned by a deterministic FNV-1a content hash). `pocket_to_fit` sizes a pocket to the part's **measured** `.mate_*` Ø through the `fit.rs` band and `insertion_bevel` ramps the mouth (lowering to the existing `chamfer_edges`), both **auto-emitting `clearance`/`interference` obligations** so the lead-in fit is **discharge-verified, not hoped** (a too-tight pocket hard-fails exit 1) — a contiguous `E0445`–`E0457` guard band; the asset manifest (Approach C) deferred to M13 |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 

@@ -314,6 +314,47 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> So
 takes no parameters, returns unit, and is the **only** function that may contain `process` /
 `emit` statements.
 
+### 3.5 `import_geometry` (Pillar 5)
+
+```ebnf
+import_geometry := 'import_geometry' Ident Str ( 'as' Ident )? ';'
+```
+
+```datum
+import_geometry connector_x "vendor/connector_x.step";        // a bought part, project-relative
+import_geometry bracket     "assets/bracket.stl" as bracket_ref;  // explicit alias optional
+```
+
+Bring an **externally-supplied B-rep** (STEP or STL) in as a **fixed, already-manufactured
+reference solid** — a bought connector, a customer casting, a motor — that you design *around*
+but cannot edit. The binding (`connector_x`, or the `as` alias) is a **module-scoped, immutable
+`Solid`**. It reuses the same `Str` token and the same project-root **sandbox as `import`** (an
+absolute path, a `../..` climb, or a symlink pointing outside the root is `E0389`); the extension
+must be `.step`/`.stp`/`.stl` (else `E0447`).
+
+**The imported solid is an immutable but full first-class `Solid`:**
+
+- **Measurable** — the compiler measures it like any solid: it is a valid operand of the
+  obligation metrics (`clearance`/`interference`, §8.2) and of the DFM / discharge machinery, and
+  its mate Ø is measured by `pocket_to_fit` (§8.1).
+- **Boolean-able** — `union`/`bore_hole`/`cut` accept it as an operand; the foreign B-rep stays
+  untouched and the *result* of the boolean is your own editable solid.
+- **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
+  graph, never x/y/z.
+- **Reference-against-able** — its mating feature can be named (`.mate_*`, §8.3) so a pocket and
+  insertion bevel can be derived against it (`pocket_to_fit`/`insertion_bevel`, §8.1) — see
+  `examples/packaging_tray.datum` for the full verified-fit flow.
+- **NOT in-place editable** — it has no construction history, so a `shell` or a *selective*
+  `fillet_edges`/`chamfer_edges` naming a construction tag it never built is `E0449`. (Rounding
+  its *whole* body via `.edge_all`, and all booleans, are fine.)
+
+**No I/O at `check` time.** The evaluator never reads the file: it records the
+(sandbox-validated) path on a leaf IR node and stops. The asset is read **only at lower time**
+(`build`/`verify`) — the same phase that runs OCCT — gated on the reader's done-flag; a
+missing/unreadable file is `E0445`, a malformed file / no solid is `E0446`. The file bytes are
+pinned by a deterministic content hash each build (un-hashable ⇒ `E0457`), so *same source +
+same bytes ⇒ same geometry*.
+
 ---
 
 ## 4. Calls and arguments
@@ -655,6 +696,8 @@ All take **positional arguments only**.
 | `loft(profiles, height, axis)` | `([Profile], Length, Axis)` | `Solid` |
 | `linear_pattern(solid, count, spacing, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
 | `circular_pattern(solid, count, radius, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
+| `pocket_to_fit(base, mate, fit)` | `(Solid, FaceSet, FitClass)` | `Solid` |
+| `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` | `(Solid, EdgeSet, FaceSet, Length, Length, FitClass)` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
@@ -728,6 +771,39 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   `circular_pattern(boss, 6, 25.0mm, axis)`.
 - Both patterns cap the copy count at **10000** (`E0431`): the fuel limiter bounds evaluation
   steps, not the un-fuelled geometry lowering, so a runaway count is rejected before the loop.
+
+**Design-around-bought-parts (Pillar 5).** The next two builders size and ramp a pocket to an
+**imported** part's *measured* mate feature (§8.3, `.mate_*`) — you design *packaging* (a tray,
+socket, fixture) that accepts a foreign part with a **compiler-verified** fit, never typing the
+foreign part's size (it is a fact of the file). They reuse the existing chamfer + cut + fit-class
++ obligation machinery — no new kernel op.
+
+- `pocket_to_fit(base, mate, fit)` cuts a pocket in `base`, sized from the imported part's
+  **measured** mate Ø (resolved off `mate`, a `.mate_*` FaceSet) plus the ISO `fit` class's
+  clearance band (`fit.rs`). The pocket is the **`H7` datum hole**; you name a **shaft** class
+  (`g6`/`f7` running clearance, `k6` transition, `p6`/`s6` press) — a second hole is `E0452`. A
+  pocket past the base wall is `E0456`. `pocket_to_fit` **auto-emits** an `interference(pocket,
+  part) <= 0` gate + a `clearance(pocket, part) >= 0` companion, so the fit is *measured* against
+  the real B-rep at `verify`/`build`, never hoped.
+- `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` adds a **lead-in chamfer** on
+  the pocket `mouth` edge (pass `pocket.edge_top`; the circular rim is synthesized from the pocket
+  geometry, §8.3) so the part self-guides on insertion. The chamfer
+  **setback is derived** from `clearance` + `lead_in` (not authored raw) and lowers to the
+  existing `chamfer_edges` node. `lead_in` **positive** and shorter than the engagement depth
+  (`E0453`); `clearance` **positive** and under `lead_in` (`E0454`); a derived setback too large
+  for the mouth → `E0455`. Example (the full §3.5 packaging flow):
+
+  ```datum
+  import_geometry plug "vendor/plug.step";          // a bought Ø12 cylindrical plug
+  fn main() {
+      process fdm;
+      let tray   = box(60.0mm, 40.0mm, 25.0mm);                          // a solid cradle block
+      let pocket = pocket_to_fit(tray, plug.mate_outer, g6);             // Ø DERIVED from the measured plug
+      let cradle = insertion_bevel(pocket, pocket.edge_top, plug.mate_outer,
+                                   0.15mm, 3.0mm, g6);                    // a 3mm lead-in ramp
+      emit assembly(cradle);   // auto-emits clearance/interference; verified against the real B-rep
+  }
+  ```
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
@@ -760,6 +836,7 @@ names every face / every edge.
 | Builder | Face tags (`.face_<tag>`) | Edge tags (`.edge_<tag>`) |
 |---|---|---|
 | `box(x, y, z)` | `top` `bottom` `xmin` `xmax` `ymin` `ymax` `all` | `top` (4 top-rim) `bottom` (4 bottom-rim) `vertical` (4 uprights) `all` (12) |
+| `pocket_to_fit(…)` | (inherits the base solid's face tags, e.g. `top` `all`) | `top` — pass it as `insertion_bevel`'s `mouth`; the builder synthesizes the circular pocket-rim edge from the pocket geometry, so any rim tag (`edge_top`) resolves to it `all` |
 | any solid | `all` | `all` |
 
 - The face tags name the six planar faces of a box by their outward normal (`top`/`bottom` = ±Z,
@@ -771,6 +848,25 @@ names every face / every edge.
   as deeper modeling lands. Tags surviving a boolean (`union`/`bore_hole`) — *boolean tag
   propagation* — is **deferred**: a reference into a post-boolean solid is a clean `E0434`, a
   documented limitation, never a silent wrong pick.
+
+**Mate-feature tags on an imported solid (`.mate_*`, Pillar 5).** A `.mate_<tag>` access on an
+`import_geometry` part (§3.5) names its **mating feature** so a pocket/bevel can be derived
+against it. The imported part has no construction history, so these are resolved by a
+**deterministic geometric rule** in `datum-core` (max feature area, ε-tie-broken by a canonical
+centroid key — never kernel iteration order), so the same part names the same feature across OCCT
+versions. The characteristic dimension (plug Ø, across-flats) is **measured** off the resolved
+feature at build time — never typed.
+
+| Mate tag | Resolves to | Returns |
+|---|---|---|
+| `.mate_outer` | the dominant outer cylindrical/prismatic mating envelope (a part that plugs *into* our pocket) | `FaceSet` |
+| `.mate_bore` | the dominant inner cylindrical face (a hole the part exposes) | `FaceSet` |
+| `.mate_face` | the planar seating face (the flat the part rests on) | `FaceSet` |
+
+A `.mate_*` that names **zero** features is `E0450` (the import analogue of `E0434`); an
+**ambiguous** one (two equally-dominant features of different size) is `E0451`; a `.mate_*` on a
+mesh with no clean analytic feature (an **STL** import) is `E0448`. These reuse the same
+`SubShapeRef` mechanism as the construction tags above — no new IR type.
 
 ---
 
@@ -974,6 +1070,18 @@ degenerate `shell` thickness / open-face set, `E0439` degenerate profile dimensi
 `E0442` a `loft` with fewer than 2 (or more than the 256-section cap) profiles, `E0443` an
 `extrude`/`sweep`/`loft` kernel build failure (self-intersecting sweep, incompatible loft sections),
 `E0444` an `edge_between(...)` that does not name exactly one shared edge.
+
+The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
+`E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no
+solid (the reader's done-flag gate), `E0447` an unsupported asset extension (caught in eval, so
+even `check` reports it), `E0448` a `.mate_*` on a mesh with no clean analytic feature (an STL),
+`E0449` an illegal in-place edit of an imported solid (no construction history — `shell` /
+selective `fillet_edges`/`chamfer_edges` of a bought part), `E0450`/`E0451` a `.mate_*` that
+names zero / ambiguous mate features, `E0452` an invalid `pocket_to_fit`/`insertion_bevel` fit
+class (a second hole where a shaft is wanted), `E0453`/`E0454` a degenerate `insertion_bevel`
+lead-in / clearance, `E0455` a derived bevel setback too large for the mouth, `E0456` a
+`pocket_to_fit` pocket that exceeds the base wall, `E0457` an imported asset whose content hash
+could not be computed (a determinism guard).
 
 **Buildability / DFM (`E05xx`)** — a hard manufacturability rejection in the `check` phase (see
 §11.1): `E0500` minimum wall below the declared process `min_wall`.
