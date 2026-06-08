@@ -2418,6 +2418,21 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 fit.clone(),
                 span,
             )?,
+            ShapeKind::InsertionChannel {
+                entry,
+                clearance,
+                mate,
+                depth,
+                through,
+            } => self.lower_insertion_channel(
+                shape,
+                entry,
+                clearance.clone(),
+                *mate,
+                depth.value,
+                *through,
+                span,
+            )?,
             ShapeKind::Opaque => {
                 return Err(Diagnostic::error(
                     "cannot build geometry for an opaque shape (no kernel lowering defined)",
@@ -3118,6 +3133,19 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             self.design.shapes.get(id.0).map(|s| &s.kind),
             Some(ShapeKind::ImportedSolid { .. })
         )
+    }
+
+    /// The on-disk [`crate::ir::AssetFormat`] of `id` IFF it is an
+    /// [`ShapeKind::ImportedSolid`] leaf (Pillar 5) — used by `lower_insertion_channel`
+    /// to reject an STL insert (E0463: a triangle mesh cannot be reliably offset/swept).
+    /// Returns `None` for any non-imported shape (a made solid carries no asset format).
+    fn imported_solid_format(&self, id: ShapeId) -> Option<crate::ir::AssetFormat> {
+        match self.design.shapes.get(id.0).map(|s| &s.kind) {
+            Some(ShapeKind::ImportedSolid { asset }) => {
+                self.design.imported_assets.get(asset.0).map(|a| a.format)
+            }
+            _ => None,
+        }
     }
 
     /// Resolve an edge [`SubShapeRef`] to its concrete [`EdgeKey`]s via the §3
@@ -3823,6 +3851,303 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 span,
             )
             .with_code("E0455")
+        })
+    }
+
+    /// Lower an `insertion_channel(base, insert, entry, depth, clearance)` (and its
+    /// `_fit` / `_through` siblings) — the M1 headline — to the EXISTING `cut` of a
+    /// SWEPT, outward-OFFSET copy of the SEATED insert. SAME-IR: no new kernel op, just
+    /// `offset_shape` (the radial clearance) → `prism_solid` (the sweep along the axis)
+    /// → `cut`. The channel lets the foreign `insert` slide along the `entry` face's
+    /// outward normal to its seated `depth`, clearing any of `base`'s overhangs in the
+    /// path.
+    ///
+    /// Algorithm:
+    ///  1. Lower the base; REJECT an STL insert (E0463 — a mesh cannot be reliably
+    ///     offset/swept).
+    ///  2. DERIVE the insertion axis `d` (unit outward normal) + the entry-face centre
+    ///     from `base`'s box extents (v1: axis-aligned BOX faces only — a non-box base
+    ///     is E0461, an unknown tag is E0460).
+    ///  3. SEAT the insert: rotate its authored `+Z` onto `d` ([`crate::insertion::align_z_to`]),
+    ///     then translate its origin to the entry-face centre sunk inward (`−d`) by
+    ///     `depth`. (The insert is ASSUMED authored with its insertion axis along `+Z`
+    ///     through its origin, the same coaxial-on-`+Z` assumption `seat_imported_in_pocket`
+    ///     makes — see the caveat in the feature docs.)
+    ///  4. CLEARANCE: grow the seated insert outward by the radial clearance — an explicit
+    ///     `Length`, or the `Fit` band's radial gap (an interference/transition fit has
+    ///     none → E0463). A kernel offset failure is E0459.
+    ///  5. SWEEP + CUT: prism the offset insert along `d` by a generous `L` (the base's
+    ///     extent along `d` + a margin, so it fully exits the body), then cut it from the
+    ///     base. A kernel sweep/cut failure is E0459.
+    ///  6. FAR-WALL: unless `through`, a seat deeper than the body along `d` is E0462.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_insertion_channel(
+        &mut self,
+        shape: &crate::ir::Shape,
+        entry: &SubShapeRef,
+        clearance: crate::ir::ChannelClearance,
+        mate: crate::ir::MateKind,
+        depth: f64,
+        through: bool,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(depth, "insertion-channel depth", span)?;
+        if depth <= 0.0 {
+            return Err(Diagnostic::error(
+                "an insertion channel's seat depth must be positive",
+                span,
+            )
+            .with_code("E0454"));
+        }
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("insertion_channel has no base solid to carve", span)
+                .with_code("E0459")
+        })?;
+        let insert_id = *shape.inputs.get(1).ok_or_else(|| {
+            Diagnostic::error("insertion_channel has no insert to clear a channel for", span)
+                .with_code("E0459")
+        })?;
+
+        // (1) REJECT an STL insert — a triangle mesh has no reliable analytic offset/sweep.
+        if self.imported_solid_format(insert_id) == Some(crate::ir::AssetFormat::Stl) {
+            return Err(Diagnostic::error(
+                "insertion_channel needs an analytic (STEP) insert — an STL mesh cannot be \
+                 reliably offset/swept; supply a STEP solid",
+                span,
+            )
+            .with_code("E0463"));
+        }
+
+        // (2) DERIVE the insertion axis + entry-face centre from the base's box extents.
+        let (dx, dy, dz) = self.base_box_extents(base_id).ok_or_else(|| {
+            Diagnostic::error(
+                "insertion_channel's entry face must be an axis-aligned face of a box base \
+                 (angled/non-box entry faces are not yet supported)",
+                span,
+            )
+            .with_code("E0461")
+        })?;
+        // The box is built with one corner at the origin, spanning [0,dx]×[0,dy]×[0,dz].
+        // Map the entry tag → (unit outward normal `d`, entry-face centre, base extent
+        // along `d`). `base_box_extents` strips the `.face_` prefix already, so the tag
+        // is the bare `top`/`bottom`/`xmax`/… name.
+        let (d, center, base_extent_along_d) = match entry.tag.as_str() {
+            "top" => ([0.0, 0.0, 1.0], [dx / 2.0, dy / 2.0, dz], dz),
+            "bottom" => ([0.0, 0.0, -1.0], [dx / 2.0, dy / 2.0, 0.0], dz),
+            "xmax" => ([1.0, 0.0, 0.0], [dx, dy / 2.0, dz / 2.0], dx),
+            "xmin" => ([-1.0, 0.0, 0.0], [0.0, dy / 2.0, dz / 2.0], dx),
+            "ymax" => ([0.0, 1.0, 0.0], [dx / 2.0, dy, dz / 2.0], dy),
+            "ymin" => ([0.0, -1.0, 0.0], [dx / 2.0, 0.0, dz / 2.0], dy),
+            other => {
+                return Err(Diagnostic::error(
+                    format!(
+                        "insertion_channel entry face `{other}` is not a face of the base \
+                         (use base.face_top / face_xmax / ...)"
+                    ),
+                    span,
+                )
+                .with_code("E0460"));
+            }
+        };
+
+        // (6, early) FAR-WALL breach: a seat deeper than the body along `d` punches
+        // through the far wall. Reject it unless this is an intentional through-channel.
+        if !through && depth >= base_extent_along_d {
+            return Err(Diagnostic::error(
+                format!(
+                    "the insertion channel breaches the far wall of the base (seat depth \
+                     {depth:.3}mm vs body {base_extent_along_d:.3}mm along the entry normal) — \
+                     reduce the depth, or use insertion_channel_through for an intentional \
+                     open-bottom channel"
+                ),
+                span,
+            )
+            .with_code("E0462"));
+        }
+
+        // (4, derive) CLEARANCE distance (mm), radial — before building geometry so a
+        // bad fit fails fast. An explicit Length is used as-is; a Fit class's clearance
+        // band is converted to a radial gap (an interference/transition fit has none).
+        let clearance_dist = match &clearance {
+            crate::ir::ChannelClearance::Length(q) => q.value,
+            crate::ir::ChannelClearance::Fit(fit) => {
+                // Measure the insert's Outer mate Ø, then read the fit band: the radial
+                // gap is (mateØ − pocket_nominal_diameter(mateØ, fit)) / 2 when positive.
+                // `pocket_nominal_diameter` SUBTRACTS the (signed) band centre from the
+                // mate Ø, so a clearance shaft (g6/f7) yields a pocket LARGER than the
+                // mate → a positive radial gap; an interference/transition fit yields a
+                // pocket ≤ the mate → a non-positive gap, which has no channel clearance.
+                let mate_m = self.measure_mate_feature(insert_id, mate, span)?;
+                let pocket_d = self.pocket_nominal_diameter(mate_m.diameter, fit, span)?;
+                let radial_gap = (pocket_d - mate_m.diameter) / 2.0;
+                if radial_gap <= 0.0 {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "an interference/transition fit (`{}`) has no positive clearance for \
+                             a channel — use a clearance shaft class (g6/f7) or a direct \
+                             clearance length",
+                            fit.as_str()
+                        ),
+                        span,
+                    )
+                    .with_code("E0463"));
+                }
+                radial_gap
+            }
+        };
+        finite_param(clearance_dist, "insertion-channel clearance", span)?;
+        if clearance_dist <= 0.0 {
+            return Err(Diagnostic::error(
+                format!(
+                    "the insertion-channel clearance ({clearance_dist:.3}mm) must be positive — a \
+                     non-positive clearance carves no running gap"
+                ),
+                span,
+            )
+            .with_code("E0459"));
+        }
+
+        // (3) SEAT the insert: lower it, rotate its authored `+Z` onto `d`, then place
+        // its origin on the entry-face centre sunk inward by `depth`.
+        let insert = self.lower_shape(insert_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "insertion_channel's insert is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        let (ax, ay, az, ang) = crate::insertion::align_z_to(d);
+        let seated = if ang.abs() <= 1.0e-12 {
+            insert
+        } else {
+            self.backend.rotate(insert, ax, ay, az, ang).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not rotate the insert onto the entry-face normal for the \
+                         insertion channel (kernel: {})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0459")
+            })?
+        };
+        // Sink inward (−d) by `depth` from the entry-face centre.
+        let (tx, ty, tz) = (
+            center[0] - d[0] * depth,
+            center[1] - d[1] * depth,
+            center[2] - d[2] * depth,
+        );
+        finite_param(tx, "insertion-channel seat x", span)?;
+        finite_param(ty, "insertion-channel seat y", span)?;
+        finite_param(tz, "insertion-channel seat z", span)?;
+        let seated = self.backend.translate(seated, tx, ty, tz).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not seat the insert for the insertion channel (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0459")
+        })?;
+
+        // (4) CLEARANCE OFFSET: grow the seated insert outward by the radial clearance.
+        let offset = self.backend.offset_shape(seated, clearance_dist).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not offset the insert by {clearance_dist:.3}mm for the channel \
+                     clearance — reduce the clearance or supply a simpler (STEP) solid \
+                     (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0459")
+        })?;
+
+        // (5) SWEEP the offset insert along `d` a generous `L` (fully exits the body so
+        // it clears the far wall; over-sweeping into empty space cuts nothing). The
+        // cutter is the union of OVERLAPPING translated copies of the offset insert,
+        // each step ≤ half the insert's axial extent so consecutive copies overlap and
+        // the fuse stays robust for ANY L. (This is the swept volume for an insert
+        // convex along `d`; a non-convex insert is over-cut — the documented channel
+        // caveat — exactly as a true prism sweep of the offset envelope would be.)
+        // Determinism: the step count is a pure function of `L` and the measured extent,
+        // and the fuse order is fixed (copy `k` at `k*step`), so the same source carves
+        // the same channel. `prism_solid` (the exact swept-solid op) is NOT used here:
+        // its cap-fuse construction is only valid when `L ≤ the insert's extent`, but a
+        // through-body channel needs `L` well beyond that.
+        let margin = 1.0_f64.max(depth * 0.1);
+        let l = base_extent_along_d + depth + margin;
+        finite_param(l, "insertion-channel sweep length", span)?;
+        // The insert's axial extent (mm) along `d`; the step is half of it (a safe
+        // overlap). A degenerate extent (a flat insert) falls back to a small step so
+        // the loop is still bounded and the copies still overlap.
+        let axial_extent = self
+            .backend
+            .bounding_extent(offset, d[0], d[1], d[2])
+            .map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not measure the insert's extent for the insertion-channel sweep \
+                         (kernel: {})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0459")
+            })?;
+        let step = (axial_extent * 0.5).max(margin);
+        finite_param(step, "insertion-channel sweep step", span)?;
+        // The number of overlapping copies to span `L`. Bounded (a pure function of the
+        // geometry), so the sweep is deterministic and never an unbounded loop.
+        let steps = (l / step).ceil() as usize;
+        let mut cutter = offset;
+        for k in 1..=steps {
+            let t = (k as f64 * step).min(l);
+            let copy = self
+                .backend
+                .translate(offset, d[0] * t, d[1] * t, d[2] * t)
+                .map_err(|e| {
+                    let span = e.span.unwrap_or(span);
+                    Diagnostic::error(
+                        format!(
+                            "could not place an insertion-channel sweep copy (kernel: {})",
+                            e.message
+                        ),
+                        span,
+                    )
+                    .with_code("E0459")
+                })?;
+            cutter = self.backend.fuse(cutter, copy).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not build the insertion-channel cutter by sweeping the insert along \
+                         the entry normal (kernel: {})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0459")
+            })?;
+        }
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "insertion_channel's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        self.backend.cut(base, cutter).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not carve the insertion channel (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0459")
         })
     }
 

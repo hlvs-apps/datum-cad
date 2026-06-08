@@ -2020,6 +2020,52 @@ fn builtin(name: &str) -> Option<Builtin> {
             ],
             Type::Solid,
         ),
+        // --- M1 headline: insertion_channel (swept clearance channel) ------------
+        // `insertion_channel(base, insert, entry_face, depth, clearance)` -> a Solid:
+        // carve a straight SWEPT clearance channel in `base` so the foreign `insert`
+        // can slide along `entry_face`'s outward normal (a `.face_*` FaceSet on `base`)
+        // to its seated `depth`, clearing `base`'s overhangs/undercuts. `depth` and
+        // `clearance` are Lengths; the channel cutter is the swept-offset SEATED insert.
+        // An STL insert (E0463), a non-box/unknown entry face (E0460/E0461), a kernel
+        // offset/sweep/cut failure (E0459), or a far-wall breach (E0462) is rejected at
+        // geometry lowering. (Positional args; no named-arg sugar.)
+        "insertion_channel" => b(
+            vec![
+                Type::Solid,
+                Type::Solid,
+                Type::FaceSet,
+                Type::length(),
+                Type::length(),
+            ],
+            Type::Solid,
+        ),
+        // `insertion_channel_fit(base, insert, entry_face, depth, fit)` -> a Solid: like
+        // `insertion_channel`, but the radial clearance is the ISO `fit` class's
+        // clearance band (measured against the insert's `Outer` mate Ø — round-dominant
+        // inserts only). An interference/transition fit (no positive clearance) is E0463.
+        "insertion_channel_fit" => b(
+            vec![
+                Type::Solid,
+                Type::Solid,
+                Type::FaceSet,
+                Type::length(),
+                Type::FitClass,
+            ],
+            Type::Solid,
+        ),
+        // `insertion_channel_through(base, insert, entry_face, depth, clearance)` -> a
+        // Solid: like `insertion_channel`, but the channel is INTENTIONALLY allowed to
+        // breach the far wall (an open-bottom channel) — the E0462 far-wall guard is off.
+        "insertion_channel_through" => b(
+            vec![
+                Type::Solid,
+                Type::Solid,
+                Type::FaceSet,
+                Type::length(),
+                Type::length(),
+            ],
+            Type::Solid,
+        ),
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),

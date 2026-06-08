@@ -33,6 +33,32 @@
   the pattern variants are defensible like `Union`/`Gear` — this item is only the two
   bevel/pocket variants.)_
 
+- **[P3] Two swept-solid implementations: `prism_solid` (shim) vs the channel's copy-fusion sweep**  
+  **Priority:** P3  
+  `prism_solid` (shim.cpp) sweeps a solid as `union(start cap, end cap, prism of every
+  boundary face)`. It is exact for convex solids but its boundary-face fuse fails
+  ("could not union a swept side wall") on the offset insert at the large sweep lengths a
+  through-body channel needs. So `lower_insertion_channel` builds its cutter with a
+  separate, robust deterministic **overlapping-copy fuse-chain** in Rust instead. Two
+  sweep paths is duplication. Not a correctness bug (both deterministic; the channel path
+  is tested), but a cleanliness gap.  
+  _Fix: reimplement `prism_solid` in the shim as the overlapping-copy fusion (step < the
+  input's axial extent ⇒ exact, robust for any length), then have `lower_insertion_channel`
+  call `prism_solid` and drop the Rust fuse-chain. The `prism_solid` box test stays green._  
+  _Source: M2 insertion-channel build (autoplan night feature)._
+
+- **[P3] `insertion_channel` v1 limits: box-axis-aligned entry faces + origin-seated insert**  
+  **Priority:** P3  
+  v1 derives the insertion axis only from an axis-aligned face of a **box** base (6
+  orthogonal axes; angled/non-box faces → E0461), and seats the insert by its authored
+  origin (+Z axis through origin), not a measured centroid — so an insert not authored
+  corner/axis-at-origin is not face-centred. Correct for the committed fixtures; general
+  inserts need a centroid/bbox-min backend op and a face-normal measurement for arbitrary
+  faces.  
+  _Fix: add a `face_normal`/`centroid` backend op; derive the axis from the measured
+  entry-face normal and centre the insert on its cross-axis centroid._  
+  _Source: M2 insertion-channel build._
+
 ## Infrastructure
 
 - **[P2] Release pipeline missing for datum-cli binary**  

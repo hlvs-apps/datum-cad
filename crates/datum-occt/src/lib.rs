@@ -1087,4 +1087,171 @@ mod tests {
             );
         }
     }
+
+    // ---- M1 headline: insertion_channel (swept clearance channel) --------------
+    //
+    // Build a hand-built IR design — a box base + an imported STEP cube insert + an
+    // `insertion_channel` node — and lower it through the REAL OCCT pipeline. The
+    // smoke test asserts the channel lowers to a VALID solid whose volume is STRICTLY
+    // LESS than the base box (material was carved by the swept-offset cutter), and that
+    // the lowering is DETERMINISTIC. A SIDE-face entry (`face_xmax`) exercises the
+    // rotate + axis-translate seat path; a `face_top` entry the no-rotation path.
+
+    use datum_core::geom::lower_shape_to;
+    use datum_core::geom_stub;
+    use datum_core::ir::{
+        AssetFormat, ChannelClearance, Design, ImportedAsset, MateKind, ShapeKind, SubShapeKind,
+        SubShapeRef,
+    };
+    use datum_core::span::Span;
+    use datum_core::units::Quantity;
+
+    const CUBE_STEP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/cube.step");
+
+    /// Build a `box(60, 40, 25)` base + an imported `cube.step` insert + an
+    /// `insertion_channel` carved on `entry_tag` (depth 8mm, explicit clearance 0.2mm),
+    /// returning the (design, channel ShapeId).
+    fn channel_design(entry_tag: &str) -> (Design, datum_core::ir::ShapeId) {
+        let sp = Span::new(0, 0);
+        let mut design = Design::default();
+        let base = geom_stub::box3(
+            &mut design,
+            Quantity::mm(60.0),
+            Quantity::mm(40.0),
+            Quantity::mm(25.0),
+            sp,
+        );
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: CUBE_STEP.to_string(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: sp,
+        });
+        let insert = design.add_shape(ShapeKind::ImportedSolid { asset }, sp, Vec::new());
+        let entry = SubShapeRef {
+            shape: base,
+            kind: SubShapeKind::Face,
+            tag: entry_tag.to_string(),
+        };
+        let channel = geom_stub::insertion_channel(
+            &mut design,
+            base,
+            insert,
+            entry,
+            ChannelClearance::Length(Quantity::mm(0.2)),
+            MateKind::Outer,
+            Quantity::mm(8.0),
+            false,
+            sp,
+        );
+        (design, channel)
+    }
+
+    /// The base box volume (60*40*25 = 60000 mm³) for the carved-less-than-base assertion.
+    const BASE_BOX_VOL: f64 = 60.0 * 40.0 * 25.0;
+
+    #[test]
+    fn insertion_channel_top_face_carves_a_channel_deterministically() {
+        let (design, channel) = channel_design("top");
+
+        let mut b = OcctBackend::new();
+        let (h, _places) = lower_shape_to(&design, &mut b, channel)
+            .unwrap_or_else(|e| panic!("insertion_channel(face_top) failed to lower: {e:?}"));
+        let carved = b.volume(h).expect("carved volume");
+
+        assert!(carved > 0.0, "the carved body must be a valid solid, got {carved}");
+        assert!(
+            carved < BASE_BOX_VOL,
+            "insertion_channel must CARVE material: carved {carved} < base {BASE_BOX_VOL}"
+        );
+
+        // DETERMINISM: a second independent lowering measures a bit-identical volume.
+        let (design2, channel2) = channel_design("top");
+        let mut b2 = OcctBackend::new();
+        let (h2, _) = lower_shape_to(&design2, &mut b2, channel2)
+            .expect("second insertion_channel(face_top) lowering");
+        let carved2 = b2.volume(h2).expect("second carved volume");
+        assert_eq!(
+            carved, carved2,
+            "insertion_channel must be deterministic: {carved} == {carved2}"
+        );
+        eprintln!(
+            "CHANNEL SMOKE [face_top]: base_vol={BASE_BOX_VOL} carved_vol={carved} \
+             removed={} bit_identical={}",
+            BASE_BOX_VOL - carved,
+            carved == carved2
+        );
+    }
+
+    #[test]
+    fn insertion_channel_side_face_carves_via_rotate_and_axis_translate() {
+        // `face_xmax` (outward normal +X) exercises the +Z→+X rotate + axis-translate
+        // seat path, distinct from the no-rotation `face_top` case.
+        let (design, channel) = channel_design("xmax");
+
+        let mut b = OcctBackend::new();
+        let (h, _places) = lower_shape_to(&design, &mut b, channel)
+            .unwrap_or_else(|e| panic!("insertion_channel(face_xmax) failed to lower: {e:?}"));
+        let carved = b.volume(h).expect("carved volume");
+
+        assert!(carved > 0.0, "the carved body must be a valid solid, got {carved}");
+        assert!(
+            carved < BASE_BOX_VOL,
+            "insertion_channel(face_xmax) must CARVE material: carved {carved} < base {BASE_BOX_VOL}"
+        );
+        eprintln!(
+            "CHANNEL SMOKE [face_xmax]: base_vol={BASE_BOX_VOL} carved_vol={carved} \
+             removed={}",
+            BASE_BOX_VOL - carved
+        );
+    }
+
+    #[test]
+    fn insertion_channel_rejects_an_stl_insert_with_e0463() {
+        // An STL insert has no reliable analytic offset/sweep → E0463. We build the
+        // design with an STL-format asset descriptor (the path need not resolve: the
+        // STL rejection fires from the IR format BEFORE the file is read).
+        let sp = Span::new(0, 0);
+        let mut design = Design::default();
+        let base = geom_stub::box3(
+            &mut design,
+            Quantity::mm(60.0),
+            Quantity::mm(40.0),
+            Quantity::mm(25.0),
+            sp,
+        );
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: "vendor/mesh_insert.stl".to_string(),
+            format: AssetFormat::Stl,
+            content_hash: None,
+            root: None,
+            span: sp,
+        });
+        let insert = design.add_shape(ShapeKind::ImportedSolid { asset }, sp, Vec::new());
+        let entry = SubShapeRef {
+            shape: base,
+            kind: SubShapeKind::Face,
+            tag: "top".to_string(),
+        };
+        let channel = geom_stub::insertion_channel(
+            &mut design,
+            base,
+            insert,
+            entry,
+            ChannelClearance::Length(Quantity::mm(0.2)),
+            MateKind::Outer,
+            Quantity::mm(8.0),
+            false,
+            sp,
+        );
+
+        let mut b = OcctBackend::new();
+        let err = lower_shape_to(&design, &mut b, channel)
+            .expect_err("an STL insert must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0463")),
+            "expected E0463 for an STL insert, got {err:?}"
+        );
+    }
 }

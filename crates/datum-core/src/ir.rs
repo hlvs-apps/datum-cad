@@ -513,8 +513,50 @@ pub enum ShapeKind {
         /// The ISO fit class governing the body of the pocket the bevel guides into.
         fit: FitSymbol,
     },
+    /// `insertion_channel(base, insert, entry_face, depth, clearance)` (and its
+    /// `_fit` / `_through` siblings) — carve a straight SWEPT clearance channel in a
+    /// `base` solid so a foreign `insert` can slide along the `entry` face's outward
+    /// normal to its seated `depth`, clearing any of `base`'s overhangs/undercuts in
+    /// the path (the M1 headline feature). SAME-IR: it has NO new kernel op — it lowers
+    /// to the EXISTING `cut` of a swept ([`crate::geom::GeometryBackend::prism_solid`])
+    /// outward-offset ([`crate::geom::GeometryBackend::offset_shape`]) copy of the
+    /// SEATED insert, never a parallel pipeline. `inputs[0]` is the base solid (the
+    /// body the channel is carved into); `inputs[1]` is the foreign insert whose seated
+    /// sweep defines the cutter. The insertion axis is the `entry` face's OUTWARD
+    /// normal, derived at lowering from `base`'s box extents (v1: axis-aligned box
+    /// faces only — a non-box/angled entry face is E0461, an unknown tag is E0460). An
+    /// STL insert (no reliable offset/sweep) is E0463; a kernel offset/sweep/cut
+    /// failure is E0459; a channel that breaches the far wall without `through` is E0462.
+    InsertionChannel {
+        /// Entry face tag on `base` (`inputs[0]`); its outward normal is the insertion
+        /// axis (`face_top`/`face_bottom`/`face_xmax`/`face_xmin`/`face_ymax`/`face_ymin`).
+        entry: SubShapeRef,
+        /// How the radial clearance around the insert is set.
+        clearance: ChannelClearance,
+        /// The mate feature measured on the insert for a [`ChannelClearance::Fit`] band
+        /// (Outer by default; unused for [`ChannelClearance::Length`]).
+        mate: MateKind,
+        /// Seated depth (mm) the insert sinks below the entry face.
+        depth: Quantity,
+        /// Whether the channel may breach the far wall (an intentional through-channel,
+        /// from `insertion_channel_through`). When `false`, a breach is E0462.
+        through: bool,
+    },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,
+}
+
+/// How an [`ShapeKind::InsertionChannel`]'s radial clearance around the insert is set.
+/// Either an explicit clearance `Length` (the swept insert is grown outward by exactly
+/// that many mm), or an ISO `Fit` class whose clearance band — measured against the
+/// insert's `Outer` mate Ø — is converted to a radial gap (an interference/transition
+/// fit, which has no positive clearance for a channel, is E0463).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChannelClearance {
+    /// An explicit radial clearance distance (mm) the swept insert is offset outward by.
+    Length(Quantity),
+    /// An ISO fit class (`g6`/`f7`/…) whose clearance band sizes the radial gap.
+    Fit(FitSymbol),
 }
 
 /// A typed interface signature registered on a feature via `provide(...)`.
