@@ -971,6 +971,18 @@ fn resolve_asset_within_root(dir: &Path, root: Option<&Path>, asset_path: &str) 
     }
 }
 
+/// Whether the REAL (symlink-resolved) `real_path` ESCAPES the project `root` — the
+/// build-time TOCTOU guard (E0458) the lowerer reuses (`crate::geom`). The asset path
+/// is sandbox-checked at module-load time, but the file is only READ at build time
+/// (the no-I/O-in-eval rule), so the filesystem may have changed between the two: a
+/// missing in-tree intermediate directory can be swapped for a symlink pointing
+/// outside the tree. Re-canonicalizing the now-EXISTING file resolves every symlink in
+/// every component to its real target; this then bounds that real target against the
+/// root. `true` (escapes) when `real_path` is not the root nor a descendant of it.
+pub(crate) fn asset_escapes_root(root: &Path, real_path: &Path) -> bool {
+    !is_within(root, real_path)
+}
+
 /// Whether `path` is the SAME as `root` or a descendant of it. Both should already
 /// be canonical (symlink-resolved); the comparison is a prefix check over path
 /// COMPONENTS (not raw bytes, so `/a/b` is correctly NOT a prefix of `/a/bc`).
@@ -1071,6 +1083,11 @@ impl Rewriter<'_> {
                 // Record the validated ABSOLUTE path; the raw written path was only
                 // ever needed for resolution + the sandbox check, both done now.
                 path: Spanned::new(abs, path_span),
+                // Capture the project root so the lowerer can RE-VALIDATE the asset
+                // path against this boundary at build time (E0458, the TOCTOU guard):
+                // a missing in-tree intermediate dir swapped for an out-of-tree
+                // symlink between check and build is caught at the build-time read.
+                root: self.root.map(|r| r.to_string_lossy().into_owned()),
                 span: item_span,
             }),
             Err(()) => {

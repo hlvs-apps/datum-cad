@@ -132,6 +132,13 @@ pub struct ImportGeometryDecl {
     /// canonical (absolute) path, so the lowerer can read it at build time without
     /// re-resolving the project root.
     pub path: Spanned<String>,
+    /// The PROJECT ROOT (canonical, absolute) the asset must stay inside, captured at
+    /// module-load time so the lowerer can RE-VALIDATE the (now-existing) asset path
+    /// against it at build time — closing the TOCTOU window where a missing in-tree
+    /// intermediate directory is swapped for an out-of-tree symlink between check and
+    /// build (E0458). `None` only for a not-yet-rooted loader (which bounds nothing);
+    /// the loader always sets the root before any item is rewritten.
+    pub root: Option<String>,
     pub span: Span,
 }
 

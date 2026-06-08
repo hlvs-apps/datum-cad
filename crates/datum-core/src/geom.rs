@@ -2400,6 +2400,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// done-flag and a non-null solid. Every failure is a localized, fix-able E-code,
     /// never a panic or half/null shape:
     ///  - a MISSING / UNREADABLE file => E0445;
+    ///  - an asset that, RE-CANONICALIZED at this build-time read, resolves OUTSIDE the
+    ///    project root (a symlink swapped in after the load-time E0389 check — a TOCTOU
+    ///    escape), or whose canonicalization fails => E0458 (refused before any read);
     ///  - a present-but-MALFORMED file, or a reader that yields NO solid => E0446;
     ///  - an asset whose content hash could NOT be computed (an I/O error after the
     ///    read, or an empty hash) => E0457 (a determinism guard, never a silent skip).
@@ -2433,6 +2436,41 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 span,
             )
             .with_code("E0445"));
+        }
+        // SECURITY (E0458, TOCTOU guard): the asset path was sandbox-validated (E0389)
+        // at module-LOAD time, but the file is only READ here at BUILD time (the
+        // no-I/O-in-eval rule), so the filesystem may have changed in between. A
+        // missing in-tree intermediate directory present at check time can be replaced
+        // by a SYMLINK pointing OUTSIDE the project root before the build — the
+        // load-time check, which accepted the then-absent asset, cannot see that. The
+        // file now EXISTS, so `std::fs::canonicalize` resolves EVERY symlink in EVERY
+        // component to its real on-disk target; we re-bound that real target against
+        // the project root captured at load time and REFUSE to read anything that
+        // escapes. A canonicalize failure (a race that removed the file) is the E-code,
+        // never a panic. With no recorded root (a hand-built descriptor that never
+        // passed the rooted loader) there is nothing to bound, so the check is skipped.
+        if let Some(root) = &desc.root {
+            let real = std::fs::canonicalize(path).map_err(|e| {
+                Diagnostic::error(
+                    format!(
+                        "cannot resolve imported geometry `{}` at build time: {} — refusing to read",
+                        desc.path, e
+                    ),
+                    span,
+                )
+                .with_code("E0458")
+            })?;
+            if crate::module::asset_escapes_root(std::path::Path::new(root), &real) {
+                return Err(Diagnostic::error(
+                    format!(
+                        "imported geometry `{}` resolves outside the project root at build time \
+                         (possible symlink swap) — refusing to read",
+                        desc.path
+                    ),
+                    span,
+                )
+                .with_code("E0458"));
+            }
         }
         // Read the B-rep via the format-appropriate backend reader. A present file
         // that the reader rejects (malformed STEP / empty STL / no solid) is E0446.

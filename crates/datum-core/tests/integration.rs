@@ -2028,6 +2028,7 @@ mod import_geometry {
             path: "/this/path/does/not/exist/part.step".to_string(),
             format: AssetFormat::Step,
             content_hash: None,
+            root: None,
             span: Span::new(0, 0),
         });
         design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
@@ -2036,6 +2037,103 @@ mod import_geometry {
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0445")),
             "a missing asset must be E0445 at lower, got: {err:?}"
+        );
+    }
+
+    // SECURITY (E0458, TOCTOU sandbox escape). The asset path is sandbox-validated at
+    // module-LOAD time, but the file is only READ at BUILD time (the no-I/O-in-eval
+    // rule). Between the two, a MISSING in-tree intermediate directory that PASSED the
+    // load-time check can be replaced by a SYMLINK pointing OUTSIDE the project root, so
+    // the build-time read would follow it out of the sandbox. We simulate exactly that
+    // post-check filesystem state — an `<root>/main/vendor` symlink to an out-of-tree
+    // dir holding the real `secret.step` — on a descriptor carrying the load-time root,
+    // and assert the lowerer RE-CANONICALIZES the now-existing file and REFUSES it with
+    // E0458 (it is `is_file()` through the symlink, so the old `is_file()`-only check
+    // would have read it). Gated `#[cfg(unix)]` like the loader's symlink tests, since
+    // it needs `std::os::unix::fs::symlink`.
+    #[cfg(unix)]
+    #[test]
+    fn lowering_an_asset_swapped_to_an_out_of_tree_symlink_is_e0458() {
+        let t = TempDir::new("toctou");
+        // The project root the asset must stay inside. Canonicalize it so it matches
+        // the symlink-resolved form the real loader records (a temp dir may live under
+        // a symlinked `/var`->`/private/var` on macOS).
+        std::fs::create_dir_all(t.path.join("project")).expect("create project root");
+        let root = std::fs::canonicalize(t.path.join("project")).expect("canonicalize root");
+        let module_dir = root.join("main");
+        std::fs::create_dir_all(&module_dir).expect("create module dir");
+
+        // A real directory OUTSIDE the root, holding the secret target file.
+        std::fs::create_dir_all(t.path.join("outside_secret")).expect("create outside dir");
+        let outside = std::fs::canonicalize(t.path.join("outside_secret")).expect("canon outside");
+        std::fs::write(outside.join("secret.step"), b"ISO-10303-21; out-of-tree")
+            .expect("write secret");
+
+        // The POST-CHECK swap: `vendor` (a then-missing in-tree intermediate dir at
+        // load time) is now a symlink to the out-of-tree directory.
+        let link = module_dir.join("vendor");
+        std::os::unix::fs::symlink(&outside, &link).expect("create symlink");
+
+        // The descriptor as the rooted loader recorded it: a canonical-looking in-tree
+        // path (`<root>/main/vendor/secret.step`) plus the load-time project root. The
+        // file IS reachable (is_file() true) THROUGH the swapped symlink.
+        let asset_path = module_dir.join("vendor").join("secret.step");
+        assert!(asset_path.is_file(), "the asset is reachable through the symlink");
+        // The real (symlink-resolved) target must indeed be outside the project root —
+        // exactly the escape the lowerer's E0458 re-check must catch before reading.
+        let real = std::fs::canonicalize(&asset_path).expect("canon real");
+        assert!(
+            !real.starts_with(&root),
+            "the real target must be outside the project root, got: {real:?}"
+        );
+
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: asset_path.to_string_lossy().into_owned(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: Some(root.to_string_lossy().into_owned()),
+            span: Span::new(0, 0),
+        });
+        design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend)
+            .expect_err("a symlink-swapped out-of-tree asset must NOT lower");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0458")),
+            "a TOCTOU symlink swap out of the project root must be E0458 at lower, got: {err:?}"
+        );
+    }
+
+    // Positive control for the E0458 guard: a GENUINELY in-tree asset (a real file
+    // inside the recorded project root) still lowers — the build-time re-check must not
+    // over-reject the normal case.
+    #[cfg(unix)]
+    #[test]
+    fn lowering_a_genuinely_in_tree_asset_still_lowers_under_the_e0458_guard() {
+        let t = TempDir::new("intree");
+        std::fs::create_dir_all(t.path.join("project")).expect("create project root");
+        let root = std::fs::canonicalize(t.path.join("project")).expect("canonicalize root");
+        let module_dir = root.join("main");
+        std::fs::create_dir_all(module_dir.join("vendor")).expect("create vendor dir");
+        let asset_path = module_dir.join("vendor").join("part.step");
+        std::fs::write(&asset_path, b"ISO-10303-21; in-tree").expect("write in-tree asset");
+
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: asset_path.to_string_lossy().into_owned(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: Some(root.to_string_lossy().into_owned()),
+            span: Span::new(0, 0),
+        });
+        design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        let mut backend = StubBackend::new();
+        let h = lower(&design, &mut backend)
+            .expect("a genuinely in-tree asset must lower under the E0458 guard");
+        assert!(
+            matches!(backend.node(h), Some(StubNode::Imported { .. })),
+            "the in-tree asset lowers to a recorded Imported node"
         );
     }
 
@@ -2052,6 +2150,7 @@ mod import_geometry {
             path: fixture,
             format: AssetFormat::Step,
             content_hash: None,
+            root: None,
             span: Span::new(0, 0),
         });
         let root = design.add_shape(
@@ -2089,6 +2188,7 @@ mod import_geometry {
                 path: fixture.clone(),
                 format: AssetFormat::Step,
                 content_hash: None,
+                root: None,
                 span: Span::new(0, 0),
             });
             design.add_shape(
@@ -2155,6 +2255,7 @@ mod import_geometry_phase2 {
             path,
             format: AssetFormat::Step,
             content_hash: None,
+            root: None,
             span: Span::new(0, 0),
         });
         let leaf = design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
@@ -2374,6 +2475,7 @@ mod import_geometry_phase3 {
             path,
             format: AssetFormat::Step,
             content_hash: None,
+            root: None,
             span: span(),
         });
         let plug = design.add_shape(ShapeKind::ImportedSolid { asset }, span(), Vec::new());
@@ -2691,6 +2793,7 @@ mod import_geometry_phase3 {
             path: fixture_path(),
             format: AssetFormat::Step,
             content_hash: None,
+            root: None,
             span: span(),
         });
         let plug = design.add_shape(ShapeKind::ImportedSolid { asset }, span(), Vec::new());

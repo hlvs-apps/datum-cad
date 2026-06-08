@@ -222,6 +222,9 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             Item::ImportGeometry(ImportGeometryDecl {
                 name,
                 path,
+                // The project root is filled by the module loader (which knows the
+                // sandbox boundary); the bare parser cannot, so it starts `None`.
+                root: None,
                 span: span.into(),
             })
         });

@@ -240,8 +240,17 @@ pub struct ImportedAsset {
     /// fingerprint that records it across runs is future work (§6 Phase 4). The field
     /// is retained as the descriptor slot that future layer will populate.
     pub content_hash: Option<String>,
+    /// The PROJECT ROOT (canonical, absolute) the asset must stay inside, captured at
+    /// module-load time. The lowerer RE-VALIDATES the now-existing asset path against
+    /// this boundary RIGHT BEFORE reading it (E0458, the TOCTOU guard): the load-time
+    /// sandbox check (E0389) cannot prevent a missing in-tree intermediate directory
+    /// from being swapped for an out-of-tree symlink between check and build, since the
+    /// file is only READ at build time (the no-I/O-in-eval rule). `None` only for a
+    /// path that never passed through the rooted loader (e.g. a hand-built descriptor
+    /// in a test) — then the build-time re-check is skipped, exactly as before.
+    pub root: Option<String>,
     /// The `import_geometry` item's span, for localized build-time E-codes
-    /// (E0445/E0446/E0447/E0457).
+    /// (E0445/E0446/E0447/E0457/E0458).
     pub span: Span,
 }
 

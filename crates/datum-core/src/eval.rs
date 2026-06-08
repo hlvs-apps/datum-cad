@@ -436,6 +436,10 @@ impl<'a> Evaluator<'a> {
                 path: d.path.node.clone(),
                 format,
                 content_hash: None,
+                // Carry the load-time project root onto the descriptor so the lowerer
+                // can re-validate the asset path against it at the build-time read
+                // (E0458, the TOCTOU sandbox guard).
+                root: d.root.clone(),
                 span: d.span,
             });
             // The immutable LEAF solid (no solid inputs — like a `box`).

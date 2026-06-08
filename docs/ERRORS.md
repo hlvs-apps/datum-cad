@@ -639,6 +639,7 @@ disambiguation.
 | E0455 | — | the **derived bevel setback** (from clearance + lead-in) is too large for the pocket-mouth edge — the kernel chamfer fails to converge (delegates to the E0436 guard) |
 | E0456 | — | `pocket_to_fit` derived pocket Ø **exceeds the base wall** (no material left around the pocket, or a non-positive pocket) |
 | E0457 | — | `could not compute a content hash for imported geometry …` (the asset's bytes are not reproducibly pinned — a determinism guard) |
+| E0458 | — | imported geometry **resolves outside the project root at build time** — re-canonicalized at the build-time read, the asset's real target escaped the sandbox (a symlink swapped in after the load-time E0389 check — a TOCTOU escape), or canonicalization failed; the read is refused |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -799,6 +800,16 @@ disambiguation.
   bytes could not be hashed into the build fingerprint (an I/O error after the read, or an empty hash) — a
   **determinism guard** so a build can never silently depend on un-pinned external bytes. **Fix:** ensure
   the asset file is stable and readable for the whole build (do not edit/replace it mid-build).
+- **`E0458` (geom): imported geometry resolves outside the project root at build time.** A **TOCTOU
+  sandbox guard.** An `import_geometry` asset is sandbox-validated (E0389) at module-LOAD time, but — by the
+  no-I/O-in-eval rule — the file is only READ at BUILD time, so the filesystem may have changed in between.
+  If a then-MISSING in-tree intermediate directory is replaced by a **symlink pointing outside the project
+  root** before the build, the build-time read would follow it out of the tree. To close that window the
+  lowerer **re-canonicalizes the now-existing asset** (resolving every symlink in every component to its
+  real target) and re-checks it against the project root **right before reading** — a real target that
+  escapes the root, or a canonicalization that fails, is E0458 and the read is **refused**. **Fix:** keep
+  the asset a genuine in-tree file; do not interpose a symlink out of the project tree between `datum check`
+  and `datum build`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build
