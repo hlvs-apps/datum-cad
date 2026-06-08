@@ -101,6 +101,24 @@ struct OcctCtx {
   // volume. Any failure throws (-> a Rust Err), never a crash.
   std::size_t prism_solid(std::size_t h, double dx, double dy, double dz);
 
+  // The EXACT swept SILHOUETTE of solid `h` along the unit direction `(dx, dy, dz)`,
+  // grown by `clearance` (mm) and extruded by `length` (mm) — the insertion-channel
+  // cutter. The swept volume of a solid along an axis equals the projection (shadow) of
+  // the solid onto the plane perpendicular to the axis, extruded along the axis: a
+  // CYLINDER yields a ROUND channel, a spool its exact square — NOT a bounding box.
+  // Method: EXACT HLR-project the solid along `d` (HLRBRep_Algo), collect the visible
+  // sharp-edge contour (VCompound) AND the smooth silhouette (OutLineVCompound),
+  // ConnectEdgesToWires them, pick the OUTER wire (largest enclosed area), grow it
+  // outward by `clearance` (BRepOffsetAPI_MakeOffset, arc joins; skipped when 0), build a
+  // planar face, position it at the insert's DEEP end along `d` (the min projection of
+  // the Bnd_Box corners), and BRepPrimAPI_MakePrism it by `length` along `+d`. Guards:
+  // finite non-zero direction; length > 0; clearance >= 0; non-empty silhouette; a closed
+  // outer wire of positive area; IsDone on every step; a VALID solid (BRepCheck_Analyzer)
+  // of positive volume. ONE projection + ONE prism — no loop of booleans, so it is fast.
+  // Any failure throws (-> a Rust Err), never a crash.
+  std::size_t swept_outline(std::size_t h, double dx, double dy, double dz,
+                            double length, double clearance);
+
   // Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the fit
   // clearance. Uses BRepOffsetAPI_MakeOffsetShape::PerformByJoin (OCCT 7.9 empty-ctor
   // form) with a positive (outward) offset, BRepOffset_Skin, GeomAbs_Arc joins. Guard

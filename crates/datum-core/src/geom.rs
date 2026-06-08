@@ -464,6 +464,36 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// The EXACT swept SILHOUETTE of solid `h` along the unit direction `(dx, dy, dz)`,
+    /// grown by `clearance` (mm) and extruded by `length` (mm) — the insertion-channel
+    /// cutter. The swept volume of a solid along an axis equals the SHADOW of the solid
+    /// on the plane ⊥ the axis, extruded along the axis, so a CYLINDER insert yields a
+    /// ROUND channel and a spool its exact square — never a bounding box. The OCCT
+    /// backend computes the outer outline via EXACT Hidden-Line-Removal (`HLRBRep_Algo`,
+    /// collecting the visible sharp contour AND the smooth silhouette), assembles the
+    /// edges into wires, picks the largest-area OUTER wire, grows it outward by
+    /// `clearance` (a 2D offset on the projection plane), builds a planar face, seats it
+    /// at the insert's DEEP end along `d`, and prisms it by `length`. It REQUIRES a
+    /// finite non-zero direction, `length > 0`, `clearance >= 0`, a closed silhouette, a
+    /// VALID solid (`BRepCheck_Analyzer`), and positive volume. ONE projection + ONE
+    /// prism — no loop of booleans, so it runs well under a second on a real B-rep.
+    ///
+    /// The default errors so a focused test mock need not provide it. The real backends
+    /// ([`StubBackend`] and the OCCT backend) implement it.
+    fn swept_outline(
+        &mut self,
+        _h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+        _length: f64,
+        _clearance: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not project swept silhouettes (swept_outline unimplemented)",
+        ))
+    }
+
     /// Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the
     /// fit clearance. The OCCT backend builds it with
     /// `BRepOffsetAPI_MakeOffsetShape::PerformByJoin` (a positive/outward skin
@@ -770,6 +800,18 @@ pub enum StubNode {
         dy: f64,
         dz: f64,
     },
+    /// `swept_outline(h, dx, dy, dz, length, clearance)` — the EXACT swept SILHOUETTE
+    /// of `inner` along the direction `(dx, dy, dz)`, grown by `clearance` and extruded
+    /// by `length` (the insertion-channel cutter; round for a cylinder, exact for a
+    /// spool — not a bounding box).
+    SweptOutline {
+        inner: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        length: f64,
+        clearance: f64,
+    },
     /// `offset_shape(h, dist)` — the solid `inner` grown OUTWARD by a uniform 3D skin
     /// offset of `dist` (the fit clearance).
     OffsetSolid { inner: Handle, dist: f64 },
@@ -1006,6 +1048,45 @@ impl GeometryBackend for StubBackend {
             dx,
             dy,
             dz,
+        }))
+    }
+
+    fn swept_outline(
+        &mut self,
+        h: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        length: f64,
+        clearance: f64,
+    ) -> GeometryResult<Handle> {
+        self.require(h)?;
+        // Mirror the kernel boundary guards so a direct caller cannot record a
+        // degenerate silhouette sweep (the stub has no geometry to project, but it
+        // records the call the lowerer made, in order).
+        let dlen = (dx * dx + dy * dy + dz * dz).sqrt();
+        if !dlen.is_finite() || dlen < 1e-9 {
+            return Err(GeometryError::new(
+                "stub backend: swept_outline() direction must be finite and non-zero",
+            ));
+        }
+        if !length.is_finite() || length <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: swept_outline() length must be positive and finite",
+            ));
+        }
+        if !clearance.is_finite() || clearance < 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: swept_outline() clearance must be non-negative and finite",
+            ));
+        }
+        Ok(self.push(StubNode::SweptOutline {
+            inner: h,
+            dx,
+            dy,
+            dz,
+            length,
+            clearance,
         }))
     }
 
@@ -4157,89 +4238,50 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .with_code("E0459")
         })?;
 
-        // (4) CLEARANCE OFFSET: grow the seated insert outward by the radial clearance.
-        let offset = self.backend.offset_shape(seated, clearance_dist).map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            Diagnostic::error(
-                format!(
-                    "could not offset the insert by {clearance_dist:.3}mm for the channel \
-                     clearance — reduce the clearance or supply a simpler (STEP) solid \
-                     (kernel: {})",
-                    e.message
-                ),
-                span,
-            )
-            .with_code("E0459")
-        })?;
-
-        // (5) SWEEP the offset insert along `d` a generous `L` (fully exits the body so
-        // it clears the far wall; over-sweeping into empty space cuts nothing). The
-        // cutter is the union of OVERLAPPING translated copies of the offset insert,
-        // each step ≤ half the insert's axial extent so consecutive copies overlap and
-        // the fuse stays robust for ANY L. (This is the swept volume for an insert
-        // convex along `d`; a non-convex insert is over-cut — the documented channel
-        // caveat — exactly as a true prism sweep of the offset envelope would be.)
-        // Determinism: the step count is a pure function of `L` and the measured extent,
-        // and the fuse order is fixed (copy `k` at `k*step`), so the same source carves
-        // the same channel. `prism_solid` (the exact swept-solid op) is NOT used here:
-        // its cap-fuse construction is only valid when `L ≤ the insert's extent`, but a
-        // through-body channel needs `L` well beyond that.
+        // (4) CUTTER: the EXACT SWEPT SILHOUETTE of the seated insert along the entry
+        // normal `d`, grown by the radial `clearance_dist` and prismed by a generous
+        // length. `swept_outline` projects the insert's shadow onto the plane ⊥ `d`
+        // (EXACT hidden-line removal — a CYLINDER yields a ROUND channel, the spool its
+        // exact square, NEVER a bounding box), grows it outward by the clearance (a 2D
+        // offset on the projection plane — do NOT also bbox-expand), and sweeps it from
+        // the insert's DEEP end by `length`. It is ONE projection + ONE prism: it does
+        // NOT fuse a per-step copy chain (O(copies) booleans on a complex imported B-rep,
+        // pathologically slow), yet it tightly CONTAINS the insert at every point of its
+        // straight-line travel, so the build-time check still verifies a clean path.
+        //
+        // `length` spans the insert's full axial extent along `d` plus the base's extent
+        // along `d` plus a generous margin: the cutter starts at the insert's deep end and
+        // over-runs past the entry into empty space (which cuts nothing), so it covers the
+        // whole channel without ever breaching the far wall. The insert's axial extent is
+        // MEASURED on the seated insert; a degenerate/un-measurable extent (the no-kernel
+        // stub) falls back to the base extent + margin, still generous.
         let margin = 1.0_f64.max(depth * 0.1);
-        let l = base_extent_along_d + depth + margin;
-        finite_param(l, "insertion-channel sweep length", span)?;
-        // The insert's axial extent (mm) along `d`; the step is half of it (a safe
-        // overlap). A degenerate extent (a flat insert) falls back to a small step so
-        // the loop is still bounded and the copies still overlap.
-        let axial_extent = self
+        let insert_axial = self
             .backend
-            .bounding_extent(offset, d[0], d[1], d[2])
+            .bounding_extent(seated, d[0], d[1], d[2])
+            .unwrap_or(0.0);
+        let insert_axial = if insert_axial.is_finite() && insert_axial > 0.0 {
+            insert_axial
+        } else {
+            0.0
+        };
+        let length = base_extent_along_d + insert_axial + 2.0 * margin;
+        finite_param(length, "insertion-channel sweep length", span)?;
+        let cutter = self
+            .backend
+            .swept_outline(seated, d[0], d[1], d[2], length, clearance_dist)
             .map_err(|e| {
-                let span = e.span.unwrap_or(span);
+                let espan = e.span.unwrap_or(span);
                 Diagnostic::error(
                     format!(
-                        "could not measure the insert's extent for the insertion-channel sweep \
+                        "could not project the insertion-channel cutter silhouette \
                          (kernel: {})",
                         e.message
                     ),
-                    span,
+                    espan,
                 )
                 .with_code("E0459")
             })?;
-        let step = (axial_extent * 0.5).max(margin);
-        finite_param(step, "insertion-channel sweep step", span)?;
-        // The number of overlapping copies to span `L`. Bounded (a pure function of the
-        // geometry), so the sweep is deterministic and never an unbounded loop.
-        let steps = (l / step).ceil() as usize;
-        let mut cutter = offset;
-        for k in 1..=steps {
-            let t = (k as f64 * step).min(l);
-            let copy = self
-                .backend
-                .translate(offset, d[0] * t, d[1] * t, d[2] * t)
-                .map_err(|e| {
-                    let span = e.span.unwrap_or(span);
-                    Diagnostic::error(
-                        format!(
-                            "could not place an insertion-channel sweep copy (kernel: {})",
-                            e.message
-                        ),
-                        span,
-                    )
-                    .with_code("E0459")
-                })?;
-            cutter = self.backend.fuse(cutter, copy).map_err(|e| {
-                let span = e.span.unwrap_or(span);
-                Diagnostic::error(
-                    format!(
-                        "could not build the insertion-channel cutter by sweeping the insert along \
-                         the entry normal (kernel: {})",
-                        e.message
-                    ),
-                    span,
-                )
-                .with_code("E0459")
-            })?;
-        }
         let base = self.lower_shape(base_id)?.ok_or_else(|| {
             Diagnostic::error(
                 "insertion_channel's base is a construction datum, not a solid",
@@ -6257,6 +6299,7 @@ mod tests {
                 StubNode::Profile { .. } => "profile",
                 StubNode::Extrude { .. } => "extrude",
                 StubNode::PrismSolid { .. } => "prism_solid",
+                StubNode::SweptOutline { .. } => "swept_outline",
                 StubNode::OffsetSolid { .. } => "offset_shape",
                 StubNode::Shell { .. } => "shell",
                 StubNode::FilletEdges { .. } => "fillet_edges",

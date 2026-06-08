@@ -33,19 +33,16 @@
   the pattern variants are defensible like `Union`/`Gear` — this item is only the two
   bevel/pocket variants.)_
 
-- **[P3] Two swept-solid implementations: `prism_solid` (shim) vs the channel's copy-fusion sweep**  
-  **Priority:** P3  
-  `prism_solid` (shim.cpp) sweeps a solid as `union(start cap, end cap, prism of every
-  boundary face)`. It is exact for convex solids but its boundary-face fuse fails
-  ("could not union a swept side wall") on the offset insert at the large sweep lengths a
-  through-body channel needs. So `lower_insertion_channel` builds its cutter with a
-  separate, robust deterministic **overlapping-copy fuse-chain** in Rust instead. Two
-  sweep paths is duplication. Not a correctness bug (both deterministic; the channel path
-  is tested), but a cleanliness gap.  
-  _Fix: reimplement `prism_solid` in the shim as the overlapping-copy fusion (step < the
-  input's axial extent ⇒ exact, robust for any length), then have `lower_insertion_channel`
-  call `prism_solid` and drop the Rust fuse-chain. The `prism_solid` box test stays green._  
-  _Source: M2 insertion-channel build (autoplan night feature)._
+- **[P4] `prism_solid` shim op is now unused by the channel (kept as a general primitive)**  
+  **Priority:** P4  
+  `lower_insertion_channel` now builds its cutter with the EXACT swept-silhouette op
+  `swept_outline` (HLR projection → outer wire → 2D clearance offset → prism), so a
+  cylinder insert carves a ROUND channel and a spool its exact square — ONE projection +
+  ONE prism, no boolean loop. `prism_solid` (the general solid-sweep primitive, `union`
+  of start/end caps + boundary-face prisms) is no longer called by the channel but is kept
+  as a tested general op. No action needed unless a future feature needs the full swept
+  VOLUME (not just the silhouette).  
+  _Source: M2 insertion-channel exact-silhouette build (autoplan night feature)._
 
 - **[P3] `insertion_channel` v1 limits: box-axis-aligned entry faces + origin-seated insert**  
   **Priority:** P3  

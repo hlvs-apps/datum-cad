@@ -1,0 +1,54 @@
+// insertion_channel.datum — carve a SWEPT clearance channel so a complex foreign
+// insert SLIDES PAST a body's path-blocking material (Pillar 5 / M2 headline).
+//
+// THE FEATURE. `insertion_channel(base, insert, entry_face, depth, clearance)` carves
+// a STRAIGHT TUNNEL into `base` so the foreign `insert` can slide along the entry
+// face's outward normal to its seated `depth` — clearing ANY of the base's material
+// that lies in the insert's straight-line path. The cutter is the SEATED insert grown
+// outward by `clearance` and SWEPT along the insertion axis; `datum assembly` then
+// VERIFIES (not hopes) that the carved channel actually clears the real imported B-rep.
+//
+// WHY A SWEPT CHANNEL BEATS A PLAIN POCKET HERE. The committed `vendor/widget.step`
+// fixture is a RE-ENTRANT SPOOL: its square section runs WIDE -> NARROW -> WIDE along
+// its axis (a ~20mm leading end pinched to a ~9mm throat, then back out). A NAIVE
+// pocket (a plain `cut` at the seat) leaves a NARROW throat in the base that the spool's
+// WIDE leading end cannot pass — the part is physically TRAPPED, it can never be
+// inserted or withdrawn. The swept channel instead carves the union of the spool's
+// silhouette along the whole travel, so the tunnel is at least as wide as the widest
+// section everywhere: the spool slides clean. (This is exactly the killer test in
+// crates/datum-occt: the naive pocket FAILS the path check, the channel PASSES it.)
+//
+// COMPILER-VERIFIED FIT. Like pocket_to_fit / insertion_bevel, the channel is checked
+// against the real B-rep at build time — `datum assembly` sweeps the seated insert down
+// the entry normal against the carved body and confirms a clean path + a ~0 seat
+// overlap. A too-tight clearance, a mis-seated insert, or a failed carve HARD-FAILS;
+// it is never hoped.
+//
+//   datum check    examples/insertion_channel.datum                    # no I/O, exit 0
+//   datum build    examples/insertion_channel.datum -o /tmp/chan.step  # reads the insert, carves, exit 0
+//   datum assembly examples/insertion_channel.datum                    # MEASURES the channel clears, exit 0
+//
+// v1 LIMITS (documented follow-ups in TODOS):
+//   - the base must be a `box` and the entry face an axis-aligned box face (the
+//     insertion axis is derived from that face's outward normal — there is no raw Axis
+//     argument); a non-box base is E0461, an unknown face tag is E0460;
+//   - the insert must be a STEP (analytic) solid — an STL mesh has no reliable
+//     offset/sweep and is E0463;
+//   - the channel clears the insert along a STRAIGHT path from one ENTRY FACE; clearing
+//     a non-box body's undercut, and CENTROID-seating the insert rather than the
+//     authored-+Z origin, are documented follow-ups.
+
+import_geometry widget "vendor/widget.step";   // the re-entrant spool a pocket would trap
+
+fn main() {
+    process fdm;
+    // A solid block to carve the channel into. 60 x 40 x 40mm: tall enough that the
+    // spool's throat seats BELOW the top face (so a naive pocket would genuinely trap
+    // the wide leading end), while the spool's wide tail stays clear of the far wall.
+    let block = box(60.0mm, 40.0mm, 40.0mm);
+    // Carve a swept channel down the TOP face's outward normal (+Z), seating the spool
+    // 14mm deep with a 0.3mm running clearance around it. `datum assembly` verifies the
+    // carved tunnel clears the spool end to end.
+    let carved = insertion_channel(block, widget, block.face_top, 14.0mm, 0.3mm);
+    emit assembly(carved);
+}

@@ -86,6 +86,15 @@ mod ffi {
             dy: f64,
             dz: f64,
         ) -> Result<usize>;
+        fn swept_outline(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+            length: f64,
+            clearance: f64,
+        ) -> Result<usize>;
         fn offset_shape(self: Pin<&mut OcctCtx>, h: usize, dist: f64) -> Result<usize>;
         fn shell(
             self: Pin<&mut OcctCtx>,
@@ -296,6 +305,22 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .prism_solid(h.0, dx, dy, dz)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn swept_outline(
+        &mut self,
+        h: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        length: f64,
+        clearance: f64,
+    ) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .swept_outline(h.0, dx, dy, dz, length, clearance)
             .map(Handle)
             .map_err(err)
     }
@@ -1035,6 +1060,114 @@ mod tests {
         );
     }
 
+    // ---- The EXACTNESS + SPEED SPIKE: swept_outline on the real vendor STEP -------
+    // ---- fixtures (the silhouette is EXACT, not a bounding box; and it is fast) ---
+    //
+    // The headline correctness claim: swept_outline carves the EXACT swept silhouette,
+    // so a CYLINDER insert yields a ROUND channel (NOT a 12.6×12.6 square bbox) and a
+    // cube yields its exact square. We measure the resulting cutter's cross-section
+    // (volume / length) and assert it matches the ROUND area, not the square — proving
+    // the HLR projection is exact. We also TIME the call (asserting it is well under 1s)
+    // and confirm determinism across two calls.
+    #[test]
+    fn swept_outline_carves_the_exact_round_silhouette_of_a_cylinder_fast() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/plug.step");
+        let mut b = OcctBackend::new();
+        let (h, _hash) = b
+            .import_step(std::path::Path::new(path))
+            .unwrap_or_else(|e| panic!("import plug.step: {e}"));
+
+        // The plug is a Ø12mm × 18mm cylinder authored along +Z. Sweep along +Z with a
+        // 0.3mm clearance and a 30mm length.
+        let length = 30.0;
+        let clearance = 0.3;
+        let t0 = std::time::Instant::now();
+        let cutter = b
+            .swept_outline(h, 0.0, 0.0, 1.0, length, clearance)
+            .unwrap_or_else(|e| panic!("swept_outline(plug.step, +Z) FAILED: {e}"));
+        let elapsed = t0.elapsed();
+        let vol = b.volume(cutter).expect("cutter volume");
+
+        // Cross-section area = volume / length. A ROUND silhouette grown by clearance is
+        // a Ø(12 + 2*0.3) = Ø12.6 circle → π*6.3² ≈ 124.69 mm². A bbox would be a
+        // 12.6×12.6 SQUARE → 158.76 mm². Assert it is the ROUND area (within a few %),
+        // proving the silhouette is EXACT, not a bounding box.
+        let area = vol / length;
+        let round_area = std::f64::consts::PI * 6.3 * 6.3; // ≈ 124.69
+        let square_area = 12.6 * 12.6; // ≈ 158.76
+        eprintln!(
+            "SWEPT-OUTLINE SPIKE [plug cylinder]: cross_section={area:.3} mm²  \
+             round_target={round_area:.3}  square_bbox={square_area:.3}  \
+             runtime={elapsed:?}"
+        );
+        // The 2D arc-offset of a circle by `clearance` is geometrically the larger
+        // circle, so the area lands within ~2% of the round target.
+        assert!(
+            (area - round_area).abs() / round_area < 0.03,
+            "the cylinder's swept silhouette must be ROUND (≈{round_area:.2} mm²), \
+             not a square bbox (≈{square_area:.2}); measured {area:.3} mm²"
+        );
+        assert!(
+            area < (round_area + square_area) / 2.0,
+            "the cross-section ({area:.3}) must be far below the square bbox \
+             ({square_area:.2}) — it is the exact round silhouette"
+        );
+
+        // SPEED: ONE projection + ONE prism, well under a second.
+        assert!(
+            elapsed.as_secs_f64() < 1.0,
+            "swept_outline must run well under 1s, took {elapsed:?}"
+        );
+
+        // DETERMINISM + VALIDITY: a second identical call measures a bit-identical volume.
+        let cutter2 = b
+            .swept_outline(h, 0.0, 0.0, 1.0, length, clearance)
+            .expect("second swept_outline");
+        let vol2 = b.volume(cutter2).expect("second cutter volume");
+        assert_eq!(vol, vol2, "swept_outline must be deterministic: {vol} == {vol2}");
+    }
+
+    #[test]
+    fn swept_outline_carves_the_exact_square_silhouette_of_a_cube_fast() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/cube.step");
+        let mut b = OcctBackend::new();
+        let (h, _hash) = b
+            .import_step(std::path::Path::new(path))
+            .unwrap_or_else(|e| panic!("import cube.step: {e}"));
+
+        // A 20mm cube swept along +Z with 0.3mm clearance: the silhouette is a 20mm
+        // square grown by 0.3mm to a (20 + 2*0.3)=20.6 square (rounded corners from the
+        // arc-join offset shave a negligible 4*(r² − πr²/4) ≈ 0.077 mm² off, ~0.02%).
+        let length = 25.0;
+        let clearance = 0.3;
+        let t0 = std::time::Instant::now();
+        let cutter = b
+            .swept_outline(h, 0.0, 0.0, 1.0, length, clearance)
+            .unwrap_or_else(|e| panic!("swept_outline(cube.step, +Z) FAILED: {e}"));
+        let elapsed = t0.elapsed();
+        let vol = b.volume(cutter).expect("cutter volume");
+        let area = vol / length;
+        let square_area = 20.6 * 20.6; // ≈ 424.36
+        eprintln!(
+            "SWEPT-OUTLINE SPIKE [cube]: cross_section={area:.3} mm²  \
+             square_target={square_area:.3}  runtime={elapsed:?}"
+        );
+        assert!(
+            (area - square_area).abs() / square_area < 0.01,
+            "the cube's swept silhouette must be a ≈{square_area:.2} mm² square, \
+             measured {area:.3} mm²"
+        );
+        assert!(
+            elapsed.as_secs_f64() < 1.0,
+            "swept_outline must run well under 1s, took {elapsed:?}"
+        );
+
+        // Guarded failures: a zero direction, a non-positive length, a bad handle.
+        assert!(b.swept_outline(h, 0.0, 0.0, 0.0, 25.0, 0.3).is_err());
+        assert!(b.swept_outline(h, 0.0, 0.0, 1.0, 0.0, 0.3).is_err());
+        assert!(b.swept_outline(Handle(99), 0.0, 0.0, 1.0, 25.0, 0.3).is_err());
+    }
+
     // ---- The EMPIRICAL OFFSET SPIKE on the real vendor STEP fixtures ------------
     //
     // offset_shape(0.15) on the committed plug.step / cube.step: this is the feature's
@@ -1370,6 +1503,392 @@ mod tests {
         );
         eprintln!(
             "CHANNEL CHECK [oversized insert]: path={path:?}, seat_overlap={seat}mm³ (forced foul)"
+        );
+    }
+
+    // ---- THE KILLER TEST: a RE-ENTRANT spool a naive pocket TRAPS but a swept ----
+    // ---- channel CLEARS — the whole value proposition, end to end ---------------
+    //
+    // The `widget.step` fixture is a SPOOL whose square section runs WIDE -> NARROW ->
+    // WIDE along +Z (a re-entrant waist). Seated deep into a box's top face:
+    //
+    //  (a) a NAIVE pocket = cut(base, seated_spool) leaves a NARROW throat in the base
+    //      where the spool's waist was. Sliding the spool straight OUT/IN along the
+    //      entry normal, its WIDE leading end cannot pass that throat — `straight_path_is_clear`
+    //      confidently FAILs. The spool is TRAPPED by a plain difference.
+    //  (b) the REAL insertion_channel sweeps the seated spool along the normal, carving a
+    //      STRAIGHT TUNNEL at least as wide as the widest section everywhere — so the
+    //      spool slides clean. `check_channels` confidently PASSes.
+    //
+    // (a) Fail and (b) Pass on the SAME spool + base is the demonstration that the
+    // channel is doing real work a pocket cannot — and that the check is not tautological.
+
+    const WIDGET_STEP: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/widget.step");
+
+    /// A `box(60, 40, 40)` base + the imported re-entrant `widget.step` spool insert +
+    /// an `insertion_channel` carved on `top` (depth 14mm). The spool spans insert-z
+    /// 0..24 (wide leading end at z≈0, ~9mm throat at z≈12, wide tail at z≈24). Seated
+    /// 14mm deep into the top face (origin at world z = 40 − 14 = 26): the throat lands
+    /// at world z ≈ 38 (just BELOW the entry face), so a naive pocket's narrow throat
+    /// genuinely traps the wide leading end, while the wide tail (world z ≈ 46..50) stays
+    /// OUTSIDE the box. Returns (design, base, insert, channel) ShapeIds.
+    fn widget_channel_design() -> (
+        Design,
+        datum_core::ir::ShapeId,
+        datum_core::ir::ShapeId,
+        datum_core::ir::ShapeId,
+    ) {
+        let sp = Span::new(0, 0);
+        let mut design = Design::default();
+        let base = geom_stub::box3(
+            &mut design,
+            Quantity::mm(60.0),
+            Quantity::mm(40.0),
+            Quantity::mm(40.0),
+            sp,
+        );
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: WIDGET_STEP.to_string(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: sp,
+        });
+        let insert = design.add_shape(ShapeKind::ImportedSolid { asset }, sp, Vec::new());
+        let entry = SubShapeRef {
+            shape: base,
+            kind: SubShapeKind::Face,
+            tag: "top".to_string(),
+        };
+        let channel = geom_stub::insertion_channel(
+            &mut design,
+            base,
+            insert,
+            entry,
+            ChannelClearance::Length(Quantity::mm(0.3)),
+            MateKind::Outer,
+            Quantity::mm(14.0),
+            false,
+            sp,
+        );
+        (design, base, insert, channel)
+    }
+
+    #[test]
+    fn killer_naive_pocket_traps_the_spool_but_the_channel_clears_it() {
+        use datum_core::geom::build_channel;
+        use datum_core::insertion::straight_path_is_clear;
+
+        let (design, _base, _insert, channel) = widget_channel_design();
+        let mut b = OcctBackend::new();
+
+        // Rebuild the channel (the SAME derivation the lowering uses) to get the SEATED
+        // spool, the entry-normal axis, and the retraction — shared by both halves.
+        let build =
+            build_channel(&design, &mut b, channel).expect("the spool channel builds against OCCT");
+
+        // (a) THE NAIVE POCKET: a plain difference at the seat. Carve the box by the
+        // seated spool itself (no sweep) — exactly what a `cut(base, insert)` does.
+        let base_box = b.box3(60.0, 40.0, 40.0).expect("base box");
+        let naive_pocket = b
+            .cut(base_box, build.seated_insert)
+            .expect("the naive pocket = cut(base, seated_spool)");
+
+        // The spool slid straight along the entry normal through its OWN naive pocket: the
+        // wide leading end fouls the narrow throat left in the base. CONFIDENT FAIL.
+        let naive_path = straight_path_is_clear(
+            &mut b,
+            build.seated_insert,
+            &[naive_pocket],
+            build.axis,
+            build.retraction,
+        );
+        assert_eq!(
+            naive_path,
+            Status::Fail,
+            "a NAIVE pocket must TRAP the re-entrant spool (the wide leading end cannot pass \
+             the narrow throat): expected Fail, got {naive_path:?}"
+        );
+
+        // (b) THE REAL CHANNEL: the swept tunnel clears the spool end to end. CONFIDENT PASS.
+        let report = check_channels(&design, &mut b);
+        assert_eq!(report.channels.len(), 1, "one insertion_channel node");
+        let c = &report.channels[0];
+        assert_eq!(
+            c.status,
+            Status::Pass,
+            "the SWEPT channel must CLEAR the spool a naive pocket trapped: {}",
+            c.detail
+        );
+        assert_eq!(c.path, Status::Pass, "the channel path sweep must be clear: {}", c.detail);
+        assert!(report.verified() == 1 && !report.has_blocked());
+
+        eprintln!(
+            "KILLER TEST: naive pocket path = {naive_path:?} (TRAPPED) ; swept channel = {} \
+             (CLEARS) — {}",
+            c.status.tag(),
+            c.detail
+        );
+    }
+
+    #[test]
+    fn killer_spool_channel_carves_and_is_deterministic() {
+        // The spool channel lowers to a real solid (material carved) and is bit-identical
+        // across two independent lowerings — the determinism gate for the example fixture.
+        let (design, _b, _i, channel) = widget_channel_design();
+        let mut b = OcctBackend::new();
+        let (h, _places) = lower_shape_to(&design, &mut b, channel)
+            .unwrap_or_else(|e| panic!("spool insertion_channel failed to lower: {e:?}"));
+        let carved = b.volume(h).expect("carved volume");
+        const BASE: f64 = 60.0 * 40.0 * 40.0;
+        assert!(carved > 0.0 && carved < BASE, "the spool channel must carve material: {carved}");
+
+        let (design2, _b2, _i2, channel2) = widget_channel_design();
+        let mut b2 = OcctBackend::new();
+        let (h2, _) = lower_shape_to(&design2, &mut b2, channel2).expect("second spool lowering");
+        let carved2 = b2.volume(h2).expect("second carved volume");
+        assert_eq!(carved, carved2, "the spool channel must be deterministic: {carved} == {carved2}");
+        eprintln!("SPOOL CHANNEL: base={BASE} carved={carved} removed={}", BASE - carved);
+    }
+
+    // ---- E-code matrix: each insertion_channel guard fires (and `_through` waives ----
+    // ---- the far-wall one) — exercised through the REAL lowering pipeline -----------
+
+    /// A bogus entry tag (`face_bogus`) names no base face → E0460.
+    #[test]
+    fn e0460_unknown_entry_tag_is_rejected() {
+        let (design, channel) = channel_design("bogus");
+        let mut b = OcctBackend::new();
+        let err = lower_shape_to(&design, &mut b, channel)
+            .expect_err("an unknown entry tag must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0460")),
+            "expected E0460 for an unknown entry tag, got {err:?}"
+        );
+    }
+
+    /// A non-box base (a cylinder) has no axis-aligned box entry face → E0461.
+    #[test]
+    fn e0461_non_box_base_is_rejected() {
+        let sp = Span::new(0, 0);
+        let mut design = Design::default();
+        let axis = geom_stub::datum_z(&mut design, sp);
+        let base = geom_stub::cylinder(&mut design, Quantity::mm(40.0), Quantity::mm(25.0), axis, sp);
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: CUBE_STEP.to_string(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: sp,
+        });
+        let insert = design.add_shape(ShapeKind::ImportedSolid { asset }, sp, Vec::new());
+        let entry = SubShapeRef {
+            shape: base,
+            kind: SubShapeKind::Face,
+            tag: "top".to_string(),
+        };
+        let channel = geom_stub::insertion_channel(
+            &mut design,
+            base,
+            insert,
+            entry,
+            ChannelClearance::Length(Quantity::mm(0.2)),
+            MateKind::Outer,
+            Quantity::mm(8.0),
+            false,
+            sp,
+        );
+        let mut b = OcctBackend::new();
+        let err = lower_shape_to(&design, &mut b, channel)
+            .expect_err("a non-box base must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0461")),
+            "expected E0461 for a non-box base, got {err:?}"
+        );
+    }
+
+    /// A seat depth >= the body extent along the entry normal breaches the far wall →
+    /// E0462 for `insertion_channel`; but `insertion_channel_through` WAIVES the guard.
+    #[test]
+    fn e0462_far_wall_breach_is_rejected_unless_through() {
+        // base box(60, 40, 25): the +Z extent is 25mm. A 25mm seat depth breaches the far
+        // (bottom) wall.
+        let depth = Quantity::mm(25.0);
+
+        // (1) plain insertion_channel: the breach is E0462.
+        let (design, channel) = {
+            let sp = Span::new(0, 0);
+            let mut design = Design::default();
+            let base = geom_stub::box3(
+                &mut design,
+                Quantity::mm(60.0),
+                Quantity::mm(40.0),
+                Quantity::mm(25.0),
+                sp,
+            );
+            let asset = design.add_imported_asset(ImportedAsset {
+                path: CUBE_STEP.to_string(),
+                format: AssetFormat::Step,
+                content_hash: None,
+                root: None,
+                span: sp,
+            });
+            let insert = design.add_shape(ShapeKind::ImportedSolid { asset }, sp, Vec::new());
+            let entry = SubShapeRef {
+                shape: base,
+                kind: SubShapeKind::Face,
+                tag: "top".to_string(),
+            };
+            let channel = geom_stub::insertion_channel(
+                &mut design,
+                base,
+                insert,
+                entry,
+                ChannelClearance::Length(Quantity::mm(0.2)),
+                MateKind::Outer,
+                depth,
+                false, // not through → far-wall breach is E0462
+                sp,
+            );
+            (design, channel)
+        };
+        let mut b = OcctBackend::new();
+        let err = lower_shape_to(&design, &mut b, channel)
+            .expect_err("a far-wall breach must be rejected without _through");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0462")),
+            "expected E0462 for a far-wall breach, got {err:?}"
+        );
+
+        // (2) insertion_channel_through (`through = true`) ALLOWS the same breach: it
+        // lowers to a real solid (an intentional open-bottom channel).
+        let (design_t, channel_t) = {
+            let sp = Span::new(0, 0);
+            let mut design = Design::default();
+            let base = geom_stub::box3(
+                &mut design,
+                Quantity::mm(60.0),
+                Quantity::mm(40.0),
+                Quantity::mm(25.0),
+                sp,
+            );
+            let asset = design.add_imported_asset(ImportedAsset {
+                path: CUBE_STEP.to_string(),
+                format: AssetFormat::Step,
+                content_hash: None,
+                root: None,
+                span: sp,
+            });
+            let insert = design.add_shape(ShapeKind::ImportedSolid { asset }, sp, Vec::new());
+            let entry = SubShapeRef {
+                shape: base,
+                kind: SubShapeKind::Face,
+                tag: "top".to_string(),
+            };
+            let channel = geom_stub::insertion_channel(
+                &mut design,
+                base,
+                insert,
+                entry,
+                ChannelClearance::Length(Quantity::mm(0.2)),
+                MateKind::Outer,
+                depth,
+                true, // through → the far-wall guard is OFF
+                sp,
+            );
+            (design, channel)
+        };
+        let mut b2 = OcctBackend::new();
+        let (h, _) = lower_shape_to(&design_t, &mut b2, channel_t)
+            .unwrap_or_else(|e| panic!("insertion_channel_through must allow the breach: {e:?}"));
+        let carved = b2.volume(h).expect("through-channel volume");
+        assert!(carved > 0.0, "the through-channel must carve a valid solid, got {carved}");
+        eprintln!("E0462: plain breach rejected; _through allowed (carved={carved})");
+    }
+
+    /// An interference fit class (`p6`) on `insertion_channel_fit` has no positive
+    /// clearance for a channel → E0463 (the same code as an STL insert: "no usable
+    /// channel clearance"). A `g6` clearance class on the plug.step cylinder SUCCEEDS.
+    #[test]
+    fn e0463_interference_fit_rejected_clearance_fit_succeeds() {
+        use datum_core::ir::FitSymbol;
+
+        const PLUG_STEP: &str =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/plug.step");
+
+        // A box base + the imported cylindrical plug + an `insertion_channel_fit` with the
+        // given fit class on its Outer mate Ø.
+        let build_fit_design = |fit: &str| {
+            let sp = Span::new(0, 0);
+            let mut design = Design::default();
+            let base = geom_stub::box3(
+                &mut design,
+                Quantity::mm(60.0),
+                Quantity::mm(40.0),
+                Quantity::mm(25.0),
+                sp,
+            );
+            let asset = design.add_imported_asset(ImportedAsset {
+                path: PLUG_STEP.to_string(),
+                format: AssetFormat::Step,
+                content_hash: None,
+                root: None,
+                span: sp,
+            });
+            let insert = design.add_shape(ShapeKind::ImportedSolid { asset }, sp, Vec::new());
+            let entry = SubShapeRef {
+                shape: base,
+                kind: SubShapeKind::Face,
+                tag: "top".to_string(),
+            };
+            let channel = geom_stub::insertion_channel(
+                &mut design,
+                base,
+                insert,
+                entry,
+                ChannelClearance::Fit(FitSymbol::new(fit)),
+                MateKind::Outer,
+                Quantity::mm(8.0),
+                false,
+                sp,
+            );
+            (design, channel)
+        };
+
+        // (a) p6 (interference): no positive radial clearance → E0463.
+        let (design_p6, channel_p6) = build_fit_design("p6");
+        let mut b = OcctBackend::new();
+        let err = lower_shape_to(&design_p6, &mut b, channel_p6)
+            .expect_err("an interference fit (p6) must be rejected for a channel");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0463")),
+            "expected E0463 for an interference fit, got {err:?}"
+        );
+
+        // (b) g6 (running clearance) on the cylindrical plug: a positive clearance band →
+        // the channel lowers AND verifies (clears the plug with a clean seat).
+        let (design_g6, channel_g6) = build_fit_design("g6");
+        let mut b2 = OcctBackend::new();
+        let (h, _) = lower_shape_to(&design_g6, &mut b2, channel_g6).unwrap_or_else(|e| {
+            panic!("a g6 clearance fit must lower a valid channel: {e:?}")
+        });
+        let carved = b2.volume(h).expect("g6 channel volume");
+        const BASE: f64 = 60.0 * 40.0 * 25.0;
+        assert!(carved > 0.0 && carved < BASE, "g6 channel must carve material: {carved}");
+
+        let mut b3 = OcctBackend::new();
+        let report = check_channels(&design_g6, &mut b3);
+        assert_eq!(report.channels.len(), 1);
+        assert_eq!(
+            report.channels[0].status,
+            Status::Pass,
+            "a g6-clearance channel on the plug must verify: {}",
+            report.channels[0].detail
+        );
+        eprintln!(
+            "E0463: p6 interference rejected; g6 clearance verified (carved={carved}, {})",
+            report.channels[0].detail
         );
     }
 }
