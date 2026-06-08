@@ -67,6 +67,14 @@ mod ffi {
             dz: f64,
         ) -> Result<usize>;
         fn rotate_z(self: Pin<&mut OcctCtx>, h: usize, angle: f64) -> Result<usize>;
+        fn rotate(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+        ) -> Result<usize>;
         fn fillet(self: Pin<&mut OcctCtx>, h: usize, radius: f64) -> Result<usize>;
         fn chamfer(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn profile(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
@@ -228,6 +236,21 @@ impl GeometryBackend for OcctBackend {
 
     fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
         self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)
+    }
+
+    fn rotate(
+        &mut self,
+        h: Handle,
+        ax: f64,
+        ay: f64,
+        az: f64,
+        angle: f64,
+    ) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .rotate(h.0, ax, ay, az, angle)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn fillet(&mut self, h: Handle, radius: f64) -> GeometryResult<Handle> {
@@ -545,6 +568,51 @@ mod tests {
             "cylinder volume should be ~{expected}, got {vol}"
         );
         assert!(vol > 0.0, "volume must be positive");
+    }
+
+    #[test]
+    fn rotate_about_an_arbitrary_axis_preserves_volume_deterministically() {
+        // A general rotation is a rigid-body transform: it cannot add or remove
+        // material, so the measured volume of the rotated copy must match the
+        // original within tolerance. Rotate a box 90 degrees (pi/2) about +X.
+        let mut b = OcctBackend::new();
+        let blank = b.box3(10.0, 20.0, 30.0).expect("box");
+        let v0 = b.volume(blank).expect("orig volume");
+
+        let rotated = b
+            .rotate(blank, 1.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2)
+            .expect("rotate about +X by 90 deg succeeds");
+        let v1 = b.volume(rotated).expect("rotated volume");
+        assert!(
+            (v1 - v0).abs() < v0 * 1e-6,
+            "rotation must preserve volume: orig {v0}, rotated {v1}"
+        );
+
+        // DETERMINISM: rotating the same shape again with the same arguments yields
+        // the same measured volume (same source ⇒ same result).
+        let rotated2 = b
+            .rotate(blank, 1.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2)
+            .expect("second rotate succeeds");
+        let v2 = b.volume(rotated2).expect("second rotated volume");
+        assert_eq!(
+            v1, v2,
+            "the same source and arguments must yield the same measured volume"
+        );
+
+        // Guarded failures, never panics: a zero axis has no rotation axis, a
+        // non-finite argument is rejected, and an out-of-range handle is an Err.
+        assert!(
+            b.rotate(blank, 0.0, 0.0, 0.0, 1.0).is_err(),
+            "a zero axis direction is a clean Err, not a crash"
+        );
+        assert!(
+            b.rotate(blank, 1.0, 0.0, 0.0, f64::NAN).is_err(),
+            "a non-finite angle is a clean Err, not a crash"
+        );
+        assert!(
+            b.rotate(Handle(99), 0.0, 0.0, 1.0, 1.0).is_err(),
+            "an out-of-range handle is a clean Err, not a crash"
+        );
     }
 
     #[test]

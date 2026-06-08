@@ -53,6 +53,13 @@ struct OcctCtx {
   // Rotate a copy of `h` about the global Z axis (through the origin) by `angle`
   // radians. Used to PHASE a meshing gear (seat a tooth into the mate's gap).
   std::size_t rotate_z(std::size_t h, double angle);
+  // Rotate a copy of `h` about the arbitrary axis direction `(ax, ay, az)`
+  // (through the origin) by `angle` radians. The general-axis counterpart of
+  // rotate_z. The direction need not be unit length (gp_Dir normalizes it) but
+  // MUST be non-zero; a zero direction or a non-finite argument throws (-> a Rust
+  // Err), never a crash.
+  std::size_t rotate(std::size_t h, double ax, double ay, double az,
+                     double angle);
 
   // Modification.
   // Round ALL edges of solid `h` with a single uniform `radius` (mm). Adds every

@@ -349,6 +349,30 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// A copy of `h` rotated about the arbitrary axis direction `(ax, ay, az)`
+    /// passing through the origin by `angle` radians. The general-axis counterpart
+    /// of [`rotate_z`](Self::rotate_z): `rotate_z(h, a)` equals `rotate(h, 0, 0, 1, a)`.
+    ///
+    /// The axis direction need not be unit length — the backend normalizes it — but
+    /// it MUST be non-zero (a zero direction has no rotation axis and is a clean
+    /// `Err`, never a panic). The operation is DETERMINISTIC: the same source and
+    /// arguments always produce the same shape.
+    ///
+    /// The default errors so a backend that cannot rotate need not implement it; the
+    /// real backends do.
+    fn rotate(
+        &mut self,
+        _h: Handle,
+        _ax: f64,
+        _ay: f64,
+        _az: f64,
+        _angle: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support rotation (rotate unimplemented)",
+        ))
+    }
+
     /// Round ALL edges of solid `h` with a single uniform `radius` (mm). The OCCT
     /// backend builds it with `BRepFilletAPI_MakeFillet`, adding every edge of the
     /// solid at the given radius and REQUIRING the operation report success before
@@ -667,6 +691,15 @@ pub enum StubNode {
     },
     /// `rotate_z(h, angle)`.
     RotateZ { inner: Handle, angle: f64 },
+    /// `rotate(h, ax, ay, az, angle)` — rotation about the arbitrary axis direction
+    /// `(ax, ay, az)` through the origin.
+    Rotate {
+        inner: Handle,
+        ax: f64,
+        ay: f64,
+        az: f64,
+        angle: f64,
+    },
     /// `fillet(h, radius)` — all edges of `inner` rounded at `radius`.
     Fillet { inner: Handle, radius: f64 },
     /// `chamfer(h, distance)` — all edges of `inner` bevelled at `distance`.
@@ -850,6 +883,24 @@ impl GeometryBackend for StubBackend {
     fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
         self.require(h)?;
         Ok(self.push(StubNode::RotateZ { inner: h, angle }))
+    }
+
+    fn rotate(
+        &mut self,
+        h: Handle,
+        ax: f64,
+        ay: f64,
+        az: f64,
+        angle: f64,
+    ) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Rotate {
+            inner: h,
+            ax,
+            ay,
+            az,
+            angle,
+        }))
     }
 
     fn fillet(&mut self, h: Handle, radius: f64) -> GeometryResult<Handle> {
@@ -4097,6 +4148,31 @@ mod tests {
     }
 
     #[test]
+    fn stub_rotate_pushes_a_general_rotation_node() {
+        // The general-axis `rotate` records a `StubNode::Rotate` carrying the axis
+        // direction and angle verbatim — the stub is a faithful op recorder, not a
+        // geometry engine. A bad handle is a clean Err, never a panic.
+        let mut b = StubBackend::new();
+        let c = b.cylinder(10.0, 5.0).unwrap();
+        let r = b
+            .rotate(c, 1.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2)
+            .unwrap();
+        assert!(matches!(
+            b.node(r),
+            Some(StubNode::Rotate { inner, ax, ay, az, angle })
+                if *inner == c
+                    && *ax == 1.0
+                    && *ay == 0.0
+                    && *az == 0.0
+                    && (*angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12
+        ));
+        assert!(
+            b.rotate(Handle(99), 0.0, 0.0, 1.0, 1.0).is_err(),
+            "an out-of-range handle is an Err, not a panic"
+        );
+    }
+
+    #[test]
     fn stub_measurements_are_unmeasurable_not_silent_values() {
         // The stub cannot measure real geometry: distance/common_volume must be
         // Err (so the discharge engine yields Indeterminate), never a fabricated
@@ -5625,6 +5701,7 @@ mod tests {
                 StubNode::Compound { .. } => "compound",
                 StubNode::GearPrism { .. } => "gear",
                 StubNode::RotateZ { .. } => "rotate_z",
+                StubNode::Rotate { .. } => "rotate",
                 StubNode::Fillet { .. } => "fillet",
                 StubNode::Chamfer { .. } => "chamfer",
                 StubNode::Profile { .. } => "profile",

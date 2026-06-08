@@ -337,6 +337,34 @@ std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
   }
 }
 
+std::size_t OcctCtx::rotate(std::size_t h, double ax, double ay, double az,
+                            double angle) {
+  try {
+    if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az) ||
+        !std::isfinite(angle)) {
+      throw std::runtime_error("rotate: axis and angle must be finite");
+    }
+    // gp_Dir normalizes internally and throws on a near-zero direction; guard
+    // first so a zero axis surfaces as a clean, descriptive error.
+    double len = std::sqrt(ax * ax + ay * ay + az * az);
+    if (len < 1e-12) {
+      throw std::runtime_error("rotate: axis direction must be non-zero");
+    }
+    gp_Trsf t;
+    t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(ax, ay, az)), angle);
+    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
+    shapes.push_back(s);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT rotate: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("rotate: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT rotate: unknown C++ exception");
+  }
+}
+
 std::size_t OcctCtx::fillet(std::size_t h, double radius) {
   try {
     // A non-finite radius would make BRepFilletAPI build a degenerate round (or
