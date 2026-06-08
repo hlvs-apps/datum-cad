@@ -440,6 +440,48 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Sweep the SOLID `h` along the vector `(dx, dy, dz)` (mm) — the swept-channel
+    /// cutter. Unlike [`GeometryBackend::extrude`] (which prisms a profile FACE),
+    /// this prisms a SOLID, producing the volume the insert sweeps out along the
+    /// insertion axis. The OCCT backend builds it with `BRepPrimAPI_MakePrism` on the
+    /// solid and REQUIRES: a finite, non-degenerate sweep vector (length `>= 1e-9`); a
+    /// non-null result; a VALID solid (`BRepCheck_Analyzer` — a self-intersecting
+    /// sweep is rejected); and a positive volume. Any failure surfaces as a clean
+    /// `Err`, never a panic.
+    ///
+    /// The default errors so a focused test mock that sweeps nothing need not provide
+    /// it — a `prism_solid` it never calls surfaces as a clean `Err`, never a panic.
+    /// The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn prism_solid(
+        &mut self,
+        _h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not sweep solids (prism_solid unimplemented)",
+        ))
+    }
+
+    /// Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the
+    /// fit clearance. The OCCT backend builds it with
+    /// `BRepOffsetAPI_MakeOffsetShape::PerformByJoin` (a positive/outward skin
+    /// offset) and REQUIRES: `dist` finite and `> 0`; a non-null, single VALID solid
+    /// (`BRepCheck_Analyzer`); a finite volume; and an output volume STRICTLY GREATER
+    /// than the input (an outward offset MUST add material — a no-op/collapse is
+    /// rejected, mirroring the `shell` volume-sanity guard). A geometry too complex to
+    /// offset surfaces as a clean `Err`, never a panic.
+    ///
+    /// The default errors so a focused test mock that offsets nothing need not provide
+    /// it — an `offset_shape` it never calls surfaces as a clean `Err`, never a panic.
+    /// The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn offset_shape(&mut self, _h: Handle, _dist: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not offset solids (offset_shape unimplemented)",
+        ))
+    }
+
     /// HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named
     /// by `open_faces` so the cavity opens to the outside (an open-top cup, a tray).
     /// The OCCT backend builds it with `BRepOffsetAPI_MakeThickSolid`, locating each
@@ -646,6 +688,17 @@ pub trait GeometryBackend {
     /// number. The returned value is guaranteed finite and non-negative.
     fn volume(&mut self, h: Handle) -> GeometryResult<f64>;
 
+    /// The extent (mm) of solid `h` along the unit direction `(dx, dy, dz)` — the
+    /// sweep length `L` for the swept-channel cutter. The OCCT backend builds the
+    /// axis-aligned bounding box (`Bnd_Box` + `BRepBndLib::Add`), projects its 8
+    /// corners onto the (normalized) direction, and returns `(max - min)`. The
+    /// direction must be finite and non-zero; the shape must have a non-void box.
+    ///
+    /// This is a MEASUREMENT (like [`GeometryBackend::volume`]): a backend that
+    /// cannot measure (the dependency-free [`StubBackend`]) returns an `Err`, never a
+    /// fabricated number. The returned value is guaranteed finite and non-negative.
+    fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64>;
+
     /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
 
@@ -709,6 +762,17 @@ pub enum StubNode {
     Profile { points: usize },
     /// `extrude(profile, height)` — the profile face prismed `height` along `+Z`.
     Extrude { profile: Handle, height: f64 },
+    /// `prism_solid(h, dx, dy, dz)` — the SOLID `inner` swept along the vector
+    /// `(dx, dy, dz)` (the swept-channel cutter).
+    PrismSolid {
+        inner: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+    },
+    /// `offset_shape(h, dist)` — the solid `inner` grown OUTWARD by a uniform 3D skin
+    /// offset of `dist` (the fit clearance).
+    OffsetSolid { inner: Handle, dist: f64 },
     /// `shell(h, open_faces, thickness)` — `inner` hollowed to `thickness`, with
     /// `open_faces` faces removed (the stub records the RESOLVED open-face-key count
     /// the §3 rule selected, not the geometry).
@@ -935,6 +999,21 @@ impl GeometryBackend for StubBackend {
         }))
     }
 
+    fn prism_solid(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::PrismSolid {
+            inner: h,
+            dx,
+            dy,
+            dz,
+        }))
+    }
+
+    fn offset_shape(&mut self, h: Handle, dist: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::OffsetSolid { inner: h, dist }))
+    }
+
     fn shell(&mut self, h: Handle, open_faces: &[FaceKey], thickness: f64) -> GeometryResult<Handle> {
         self.require(h)?;
         // The lowerer already rejected a zero-resolved open set (E0438) and a
@@ -1126,6 +1205,18 @@ impl GeometryBackend for StubBackend {
             "stub backend: volume() is unmeasurable without a real kernel (built without OCCT)",
         )
         .with_code("E0412"))
+    }
+
+    fn bounding_extent(&mut self, h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<f64> {
+        // Validate the handle (a bad reference is a clean error, not a panic), but the
+        // stub has no real geometry to measure: report it unmeasurable so callers see
+        // an indeterminate measure, never a fabricated number — exactly like volume()
+        // / distance() / common_volume().
+        self.require(h)?;
+        Err(GeometryError::new(
+            "stub backend: bounding_extent() is unmeasurable without a real kernel (built without OCCT)",
+        )
+        .with_code("E0413"))
     }
 
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
@@ -5706,6 +5797,8 @@ mod tests {
                 StubNode::Chamfer { .. } => "chamfer",
                 StubNode::Profile { .. } => "profile",
                 StubNode::Extrude { .. } => "extrude",
+                StubNode::PrismSolid { .. } => "prism_solid",
+                StubNode::OffsetSolid { .. } => "offset_shape",
                 StubNode::Shell { .. } => "shell",
                 StubNode::FilletEdges { .. } => "fillet_edges",
                 StubNode::ChamferEdges { .. } => "chamfer_edges",

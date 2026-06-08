@@ -804,6 +804,9 @@ mod tests {
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
             self.inner.volume(h)
         }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
         fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
             self.inner.write_step(h, p)
         }

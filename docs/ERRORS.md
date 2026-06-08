@@ -580,7 +580,7 @@ project; never an absolute path or `..` that escapes the root.
 
 ## 6. Phase: check / geom-lower / CLI export — the overloaded `E04xx` band
 
-**The number alone is NOT unique here.** `E0400`–`E0412` + `E0420`/`E0421` are reused by the static
+**The number alone is NOT unique here.** `E0400`–`E0413` + `E0420`/`E0421` are reused by the static
 composition **`check`** phase, the geometry **`geom-lower`** phase, and the CLI **export** path, with
 different meanings. **Always repair by the message text.** These fire only on programs that already
 pass lex/parse/typeck/eval, so an AI generating sensible source rarely hits them — but here is the
@@ -601,6 +601,7 @@ disambiguation.
 | E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | unsupported general 3D rotation; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
+| E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | — | `a gear's helix angle must be at most 45°` |
 | E0422 | — | `a box's x, y and z extents must all be positive` |
@@ -812,7 +813,7 @@ disambiguation.
   and `datum build`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
-- **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build
+- **`E0410`/`E0411`/`E0412`/`E0413` (geom, stub): unmeasurable without OCCT.** These appear only on a build
   **without** the `occt` feature. **They are not source bugs** — see §8's invariant.
 
 ---
@@ -913,7 +914,7 @@ measured failure — not a false alarm.
 ### Key invariant for the repair loop
 
 **Source-level repair targets are the E-codes (compile time) and exit 1 (measured failures).** An
-**INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0412` "unmeasurable" messages) is
+**INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0413` "unmeasurable" messages) is
 **not** a source bug — it means the binary was built without OCCT or the geometry could not be
 measured. Do **not** rewrite the source in response to an exit-3/indeterminate result. Exit **2**
 means a **malformed CLI invocation**, not malformed datum source — fix the command, not the file.

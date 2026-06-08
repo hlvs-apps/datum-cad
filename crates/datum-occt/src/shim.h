@@ -91,6 +91,26 @@ struct OcctCtx {
   // Err), never a crash.
   std::size_t extrude(std::size_t h, double height);
 
+  // Sweep the SOLID `h` along the vector `(dx, dy, dz)` (mm) — the swept-channel
+  // cutter. Unlike `extrude` (which prisms a profile FACE), this prisms a SOLID, so
+  // the result is the volume the insert sweeps out along the insertion axis. Uses
+  // BRepPrimAPI_MakePrism(solid, gp_Vec(dx,dy,dz)) and REQUIRES: all of dx,dy,dz
+  // finite; a non-degenerate vector (length >= 1e-9, else nothing is swept); the
+  // build reports success (IsDone); a non-null result; the result is a VALID solid
+  // (BRepCheck_Analyzer) — a self-intersecting sweep is rejected; and a positive
+  // volume. Any failure throws (-> a Rust Err), never a crash.
+  std::size_t prism_solid(std::size_t h, double dx, double dy, double dz);
+
+  // Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the fit
+  // clearance. Uses BRepOffsetAPI_MakeOffsetShape::PerformByJoin (OCCT 7.9 empty-ctor
+  // form) with a positive (outward) offset, BRepOffset_Skin, GeomAbs_Arc joins. Guard
+  // chain MIRRORS the shell volume-sanity guard: `dist` finite and > 0; IsDone();
+  // a non-null, single VALID solid (BRepCheck_Analyzer); a finite volume; and the
+  // output volume STRICTLY GREATER than the input within tolerance — an outward
+  // offset MUST add material, so a no-op/collapse is rejected (the geometry was too
+  // complex to offset). Any failure throws (-> a Rust Err), never a crash.
+  std::size_t offset_shape(std::size_t h, double dist);
+
   // HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named by
   // `open_faces` so the cavity opens. `open_faces` is interleaved
   // [px,py,pz, nx,ny,nz, …] — each a centroid + outward normal RESOLVED by
@@ -158,6 +178,12 @@ struct OcctCtx {
   double common_volume(std::size_t a, std::size_t b);
   // Volume of a single solid (M5 mass objective). Finite and non-negative.
   double volume(std::size_t h);
+  // The extent (mm) of solid `h` along the unit direction `(dx, dy, dz)` — the sweep
+  // length L for the swept-channel cutter. Builds the axis-aligned bounding box
+  // (Bnd_Box + BRepBndLib::Add), projects its 8 corners onto the direction, and
+  // returns (max - min). Guards: finite, non-zero direction; a non-void box. A
+  // measurement (returns f64): a failure throws (-> a Rust Err), like `volume`.
+  double bounding_extent(std::size_t h, double dx, double dy, double dz);
 
   // (Import — `import_step` / `import_stl` — is declared as a FREE function in the
   // cxx bridge, not a member here, because it returns the shared `ImportResult`
