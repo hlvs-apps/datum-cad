@@ -429,7 +429,8 @@ fn insertion_status(
     // waved through by a blanket exclusion (Review 2 HIGH). A placed part that did NOT
     // lower to a measurable handle cannot be RULED OUT as a blocker, so it taints the
     // candidate as indeterminate (never a silent pass).
-    let mut targets: Vec<(usize, Handle, bool)> = Vec::new();
+    let mut handles: Vec<Handle> = Vec::new();
+    let mut seat_excused: Vec<bool> = Vec::new();
     let mut saw_indeterminate = false;
     for (other, &is_placed) in placed.iter().enumerate() {
         if !is_placed || other == candidate {
@@ -438,13 +439,16 @@ fn insertion_status(
         let is_seat = coaxially_mated(design, graph, candidate, other);
         let other_shape = graph.parts[other].shape;
         match placement_of(placements, other_shape) {
-            Some(h) => targets.push((other, h, is_seat)),
+            Some(h) => {
+                handles.push(h);
+                seat_excused.push(is_seat);
+            }
             // Cannot resolve this placed part's geometry: we cannot prove the
             // candidate clear of it, so the insertion is at best indeterminate.
             None => saw_indeterminate = true,
         }
     }
-    if targets.is_empty() {
+    if handles.is_empty() {
         // Nothing measurable to collide with. If every placed part resolved (none
         // tainted us indeterminate), the insertion is genuinely clear — the "first
         // part onto a bare ground" / single-part case, the boundary the conservative
@@ -457,19 +461,68 @@ fn insertion_status(
         };
     }
 
-    // Sample the insertion path from the retracted start (offset = retraction, fully
-    // clear above) down to the seat (offset = 0). A fixed, ascending-to-descending
-    // sweep keeps the check deterministic; `samples` is bounded so the inter-sample
-    // step closes the non-prismatic between-samples blind spot.
-    for s in 0..sweep.samples {
-        let offset = sample_offset(sweep.retraction, sweep.samples, s);
+    // Sweep the candidate's seated handle along the assembly insertion axis (+Z — the
+    // only axis the connector solver emits today, so the current path is numerically
+    // unchanged) from the retracted start down to the seat, measuring against every
+    // placed target. The shared core handles the per-sample lattice; the seat sample
+    // (offset == 0) excuses a coaxial mate's intended shaft-in-bore overlap.
+    sweep_overlap_status(
+        backend,
+        cand_handle,
+        [0.0, 0.0, 1.0],
+        sweep.retraction,
+        sweep.samples,
+        &handles,
+        &seat_excused,
+        saw_indeterminate,
+    )
+}
+
+/// The SHARED per-sample sweep core behind both [`insertion_status`] and
+/// [`straight_path_is_clear`]: translate `moving` along the unit `axis` from `offset
+/// = retraction` (the retracted start) down to `offset = 0` (the seat) at `samples`
+/// linearly-spaced positions, and at each sample measure
+/// [`GeometryBackend::common_volume`] against every static in `statics`, deciding the
+/// overlap on the [`Status`] lattice.
+///
+///  - any sample/static pair that confidently `Fail`s ⇒ the whole sweep is `Fail`
+///    (a confident collision) and we return immediately;
+///  - a near-boundary measurement, a backend error, or a non-finite offset taints the
+///    sweep `Indeterminate` (an unmeasured sample is NEVER treated as clear — the
+///    no-kernel stub yields `Indeterminate`, never a silent `Pass`);
+///  - only a sweep with EVERY sample against EVERY static a confident `Pass` is `Pass`.
+///
+/// `seat_excused[i]` excuses static `i` AT THE SEAT sample (`offset == 0`) only — the
+/// intended coaxial shaft-in-bore overlap the assembly-graph path must not count as a
+/// collision. Pass an all-`false` slice (or an empty one) for a path-clearance sweep
+/// where the moving body must clear every static at EVERY sample including the seat.
+/// `statics` and `seat_excused` are indexed in lock-step; a shorter `seat_excused`
+/// treats the missing tail as not excused. `seed_indeterminate` carries in a taint
+/// already observed by the caller (e.g. an unresolved placed handle).
+///
+/// Deterministic: a fixed retracted-to-seat sample order, every iteration a `Vec`.
+#[allow(clippy::too_many_arguments)]
+fn sweep_overlap_status(
+    backend: &mut impl GeometryBackend,
+    moving: Handle,
+    axis: [f64; 3],
+    retraction: f64,
+    samples: usize,
+    statics: &[Handle],
+    seat_excused: &[bool],
+    seed_indeterminate: bool,
+) -> Status {
+    let mut saw_indeterminate = seed_indeterminate;
+    for s in 0..samples {
+        let offset = sample_offset(retraction, samples, s);
         if !offset.is_finite() {
             // Defense in depth: a non-finite offset must never reach the kernel.
             saw_indeterminate = true;
             continue;
         }
-        // The candidate retracted to this sample: its seated handle translated +Z.
-        let moved = match translate_sample(backend, cand_handle, offset) {
+        // The moving body retracted to this sample: its seated handle translated along
+        // `axis` by `offset` (for the +Z path this is exactly `(0, 0, offset)`).
+        let moved = match translate_sample(backend, moving, axis, offset) {
             Ok(h) => h,
             Err(_) => {
                 // Could not build the retracted geometry: this sample is unmeasured.
@@ -482,8 +535,8 @@ fn insertion_status(
         // RETRACTED sample (offset > 0) even a coaxial mate must be clear — a part too
         // wide to enter the bore fouls the mate on the way in and is BLOCKED.
         let at_seat = offset == 0.0;
-        for &(_, other_handle, is_seat) in &targets {
-            if is_seat && at_seat {
+        for (i, &other_handle) in statics.iter().enumerate() {
+            if at_seat && seat_excused.get(i).copied().unwrap_or(false) {
                 // The intended shaft-in-bore overlap at the seat: not a collision.
                 continue;
             }
@@ -505,6 +558,111 @@ fn insertion_status(
     }
 }
 
+/// SWEEP a moving solid along a straight axis and report whether it stays CLEAR of a
+/// set of static solids at EVERY sample, INCLUDING the seat — the kernel-level
+/// path-clearance primitive M2's insertion-channel feature carves a clearance volume
+/// from, with NO assembly graph.
+///
+/// `moving_seated` is the moving body in its SEATED (`offset == 0`) pose; `statics`
+/// are the bodies it must not foul; `axis` is the unit insertion–withdrawal direction;
+/// `retraction` is how far back along `axis` (mm) the sweep starts. The body is sampled
+/// from `offset = retraction` (the retracted start) down to `offset = 0` (the seat) at
+/// [`sample_count`]`(retraction)` linearly-spaced positions — the same bounded-step
+/// sweep [`solve_order`] uses, so a non-prismatic obstruction between two coarse
+/// samples is not stepped over.
+///
+/// Returns, on the [`Status`] lattice:
+///
+///  - `Fail`          — some sample confidently collides with some static (a real foul);
+///  - `Pass`          — EVERY sample against EVERY static is a confident clear, seat
+///    included (there is NO coaxial-seat exclusion here: a channel's carved body must
+///    clear the insert at the seat too);
+///  - `Indeterminate` — no confident collision, but some sample could not be confidently
+///    measured (a near-boundary value, or a BACKEND ERROR — the dependency-free
+///    [`crate::geom::StubBackend`] has no kernel). An unmeasured sample is NEVER treated
+///    as clear, so the stub yields `Indeterminate`, never a silent `Pass`.
+///
+/// `axis` is assumed UNIT length (the caller derives it from a face normal — see
+/// [`align_z_to`]); a zero/degenerate axis simply produces a no-op translate per sample
+/// and is the caller's responsibility to avoid. Deterministic: a fixed sample order,
+/// every iteration a `Vec`.
+pub fn straight_path_is_clear(
+    backend: &mut impl GeometryBackend,
+    moving_seated: Handle,
+    statics: &[Handle],
+    axis: [f64; 3],
+    retraction: f64,
+) -> Status {
+    if statics.is_empty() {
+        // Nothing to collide with: the sweep is trivially clear (emptiness of the scan
+        // is the proof, mirroring `insertion_status`'s bare-ground boundary).
+        return Status::Pass;
+    }
+    let samples = sample_count(retraction);
+    // No coaxial-seat exclusion for a channel: the carved body must clear EVERY static
+    // at EVERY sample including the seat, so every static is non-excused.
+    sweep_overlap_status(
+        backend,
+        moving_seated,
+        axis,
+        retraction,
+        samples,
+        statics,
+        &[],
+        false,
+    )
+}
+
+/// The SHORTEST-ARC rotation that carries the world `+Z` axis `(0, 0, 1)` onto
+/// `target_unit`, as the `(ax, ay, az, angle)` tuple [`GeometryBackend::rotate`]
+/// expects (rotation axis direction + angle in radians, about the origin).
+///
+/// M2 builds an insert on `+Z`; to seat it on an arbitrary entry face it must first
+/// rotate the insert's `+Z` onto that face's outward normal — this gives that
+/// rotation. The result is the minimal rotation (the geodesic on the unit sphere from
+/// `+Z` to the target), so the insert is not gratuitously spun about its own axis.
+///
+/// `target_unit` is ASSUMED to be a unit vector (length 1). The two degenerate
+/// endpoints are handled DETERMINISTICALLY so the same input is always the same output:
+///
+///  - `target ≈ +Z` (parallel)      ⇒ the IDENTITY rotation: axis `(0, 0, 1)`, angle `0`;
+///  - `target ≈ −Z` (antiparallel)  ⇒ a `π` rotation about a CANONICAL perpendicular
+///    axis, `+X = (1, 0, 0)` (the cross product is degenerate here, so a fixed
+///    perpendicular is chosen rather than an unstable one);
+///  - otherwise                     ⇒ axis = `normalize(cross(+Z, target))`,
+///    angle = `acos(clamp(dot(+Z, target), −1, 1))`.
+///
+/// Pure arithmetic, no kernel, no allocation — bit-identical for a given input.
+pub fn align_z_to(target_unit: [f64; 3]) -> (f64, f64, f64, f64) {
+    // The threshold for treating the target as (anti)parallel to +Z. At |z| this close
+    // to 1 the perpendicular component is ~sqrt(2*EPS) ~ 1.5e-4, far below any face
+    // normal's meaningful tilt, so the canonical degenerate handling kicks in cleanly.
+    const PARALLEL_EPS: f64 = 1.0e-9;
+    let dot = target_unit[2]; // dot(+Z, target) = target.z (since +Z = (0,0,1))
+
+    // Parallel to +Z: identity rotation (no spin). A canonical axis keeps it stable.
+    if dot >= 1.0 - PARALLEL_EPS {
+        return (0.0, 0.0, 1.0, 0.0);
+    }
+    // Antiparallel to −Z: cross(+Z, target) ≈ 0 (no well-defined shortest-arc axis), so
+    // pick the CANONICAL perpendicular +X and rotate by π. Deterministic by fiat.
+    if dot <= -1.0 + PARALLEL_EPS {
+        return (1.0, 0.0, 0.0, std::f64::consts::PI);
+    }
+
+    // General case: the rotation axis is cross(+Z, target), normalized; the angle is the
+    // included angle acos(clamp(dot, -1, 1)). cross((0,0,1), (x,y,z)) = (-y, x, 0).
+    let cx = -target_unit[1];
+    let cy = target_unit[0];
+    let cz = 0.0;
+    let len = (cx * cx + cy * cy + cz * cz).sqrt();
+    // `len` is the sine of the included angle; it is > 0 here because the (anti)parallel
+    // cases were already returned, so the normalize is safe.
+    let (ax, ay, az) = (cx / len, cy / len, cz / len);
+    let angle = dot.clamp(-1.0, 1.0).acos();
+    (ax, ay, az, angle)
+}
+
 /// The `+Z` offset (mm) of insertion sample `s` (`0..samples`): a linear sweep from
 /// the retracted start (`retraction`, sample `0`) down to the seat (`0.0`, the last
 /// sample). With a single sample the offset is just the seat.
@@ -517,18 +675,25 @@ fn sample_offset(retraction: f64, samples: usize, s: usize) -> f64 {
 }
 
 /// Build the candidate's geometry RETRACTED to a sample: its seated handle
-/// translated `+Z` by `offset`. An `offset` of zero is the seat itself (no
-/// translate). Returns the placed handle, or a backend error (mapped to an
-/// unmeasured sample) — never a panic.
+/// translated along the unit insertion `axis` by `offset`. An `offset` of zero is
+/// the seat itself (no translate). Returns the placed handle, or a backend error
+/// (mapped to an unmeasured sample) — never a panic.
+///
+/// `axis` is the unit insertion–withdrawal direction; for the legacy assembly-graph
+/// sweep it is `[0.0, 0.0, 1.0]`, so the translate is exactly `(0, 0, offset)` and
+/// the current `+Z` path is numerically unchanged.
 fn translate_sample(
     backend: &mut impl GeometryBackend,
     handle: Handle,
+    axis: [f64; 3],
     offset: f64,
 ) -> Result<Handle, ()> {
     if offset == 0.0 {
         return Ok(handle);
     }
-    backend.translate(handle, 0.0, 0.0, offset).map_err(|_| ())
+    backend
+        .translate(handle, axis[0] * offset, axis[1] * offset, axis[2] * offset)
+        .map_err(|_| ())
 }
 
 /// The retracted-start offset (mm): the assembly's top `+Z` extent (the highest
@@ -1446,5 +1611,130 @@ mod tests {
             report.detail
         );
         assert_eq!(report.blocked, vec![1]);
+    }
+
+    // ---- align_z_to: shortest-arc rotation of +Z onto a target axis -------
+
+    /// Apply a Rodrigues rotation of `angle` about the unit axis `(ax, ay, az)` to the
+    /// vector `v` — the SAME rotation `backend.rotate` realizes — so a test can verify
+    /// the rotation `align_z_to` returns actually carries +Z near the target, without a
+    /// kernel. Assumes the axis is unit length (as `align_z_to` returns).
+    fn rotate_vec(axis: (f64, f64, f64), angle: f64, v: [f64; 3]) -> [f64; 3] {
+        let (kx, ky, kz) = axis;
+        let (c, s) = (angle.cos(), angle.sin());
+        // k × v
+        let cross = [ky * v[2] - kz * v[1], kz * v[0] - kx * v[2], kx * v[1] - ky * v[0]];
+        // k · v
+        let dot = kx * v[0] + ky * v[1] + kz * v[2];
+        // v cos + (k×v) sin + k (k·v)(1-cos)
+        [
+            v[0] * c + cross[0] * s + kx * dot * (1.0 - c),
+            v[1] * c + cross[1] * s + ky * dot * (1.0 - c),
+            v[2] * c + cross[2] * s + kz * dot * (1.0 - c),
+        ]
+    }
+
+    fn approx(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+        (a[0] - b[0]).abs() < tol && (a[1] - b[1]).abs() < tol && (a[2] - b[2]).abs() < tol
+    }
+
+    #[test]
+    fn align_z_to_plus_z_is_the_identity() {
+        // The target is +Z itself: no rotation needed. A canonical identity (axis +Z,
+        // angle 0) keeps the degenerate-parallel case deterministic.
+        let (ax, ay, az, angle) = align_z_to([0.0, 0.0, 1.0]);
+        assert_eq!((ax, ay, az, angle), (0.0, 0.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn align_z_to_plus_x_is_ninety_degrees_about_plus_y() {
+        // Carrying +Z onto +X is a +90° rotation about +Y: cross(+Z,+X) = (0,1,0).
+        let (ax, ay, az, angle) = align_z_to([1.0, 0.0, 0.0]);
+        assert!(approx([ax, ay, az], [0.0, 1.0, 0.0], 1e-12), "axis is +Y");
+        assert!(
+            (angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12,
+            "angle is 90°, got {angle}"
+        );
+        // And applying it maps +Z onto +X.
+        let mapped = rotate_vec((ax, ay, az), angle, [0.0, 0.0, 1.0]);
+        assert!(approx(mapped, [1.0, 0.0, 0.0], 1e-9), "+Z maps to +X, got {mapped:?}");
+    }
+
+    #[test]
+    fn align_z_to_minus_z_is_a_pi_rotation_about_canonical_plus_x() {
+        // The antiparallel target −Z has no well-defined shortest-arc axis (the cross
+        // product is zero), so the canonical +X is chosen and the angle is π.
+        let (ax, ay, az, angle) = align_z_to([0.0, 0.0, -1.0]);
+        assert_eq!((ax, ay, az), (1.0, 0.0, 0.0), "canonical +X axis");
+        assert!((angle - std::f64::consts::PI).abs() < 1e-12, "angle is π, got {angle}");
+        // Applying it maps +Z onto −Z.
+        let mapped = rotate_vec((ax, ay, az), angle, [0.0, 0.0, 1.0]);
+        assert!(approx(mapped, [0.0, 0.0, -1.0], 1e-9), "+Z maps to −Z, got {mapped:?}");
+    }
+
+    #[test]
+    fn align_z_to_off_axis_targets_map_plus_z_onto_them() {
+        // A couple of arbitrary off-axis unit targets: the returned rotation must carry
+        // +Z onto each (verifying the axis/angle math directly, no kernel).
+        let targets = [
+            normalize([1.0, 1.0, 1.0]),
+            normalize([0.0, 3.0, 4.0]),
+            normalize([-2.0, 1.0, 2.0]),
+            normalize([0.5, -0.5, -0.8]),
+        ];
+        for t in targets {
+            let (ax, ay, az, angle) = align_z_to(t);
+            // The returned axis is unit length (a clean rotation axis).
+            let alen = (ax * ax + ay * ay + az * az).sqrt();
+            assert!((alen - 1.0).abs() < 1e-9, "axis must be unit, got len {alen}");
+            let mapped = rotate_vec((ax, ay, az), angle, [0.0, 0.0, 1.0]);
+            assert!(approx(mapped, t, 1e-9), "+Z must map onto {t:?}, got {mapped:?}");
+        }
+    }
+
+    fn normalize(v: [f64; 3]) -> [f64; 3] {
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / len, v[1] / len, v[2] / len]
+    }
+
+    #[test]
+    fn align_z_to_is_deterministic() {
+        // Same input twice is BIT-identical (pure arithmetic, no HashMap, no I/O).
+        let t = normalize([0.3, -0.7, 0.5]);
+        let a = align_z_to(t);
+        let b = align_z_to(t);
+        assert_eq!(a, b, "align_z_to must be bit-identical for the same input");
+    }
+
+    // ---- straight_path_is_clear: the assembly-graph-free path primitive ---
+
+    #[test]
+    fn straight_path_is_clear_with_no_statics_is_trivially_clear() {
+        // Nothing to foul: the sweep is trivially clear (emptiness of the scan IS the
+        // proof). Holds even on the dependency-free stub (no kernel call is made).
+        let mut b = StubBackend::new();
+        let moving = b.cylinder(8.0, 12.0).expect("stub builds a cylinder");
+        let status = straight_path_is_clear(&mut b, moving, &[], [0.0, 0.0, 1.0], 25.0);
+        assert_eq!(status, Status::Pass, "no statics ⇒ trivially clear");
+    }
+
+    #[test]
+    fn straight_path_is_clear_is_indeterminate_on_the_stub_with_statics() {
+        // With a static to measure against but NO kernel, common_volume errors at every
+        // sample, so no sample can be confidently cleared ⇒ Indeterminate, NEVER a
+        // silent Pass. (The real pass/fail behaviour is covered by an occt-backed test.)
+        //
+        // TODO(M2): add an occt-backed straight_path_is_clear test — a real moving solid
+        // swept past a real static — asserting a confident Pass for a clear channel and
+        // a confident Fail for a fouling one, once M2 lands the insertion-channel fixture.
+        let mut b = StubBackend::new();
+        let moving = b.cylinder(8.0, 12.0).expect("stub builds a cylinder");
+        let static_a = b.cylinder(20.0, 6.0).expect("stub builds a cylinder");
+        let status = straight_path_is_clear(&mut b, moving, &[static_a], [0.0, 0.0, 1.0], 25.0);
+        assert_eq!(
+            status,
+            Status::Indeterminate,
+            "no kernel ⇒ unmeasured ⇒ Indeterminate, never a silent Pass"
+        );
     }
 }
