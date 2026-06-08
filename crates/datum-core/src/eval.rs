@@ -32,8 +32,9 @@ use crate::ast::{Arg, BinOp, Block, Expr, FieldInit, FnDecl, ForIter, Item, Prog
 use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
-    CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface, Metric,
-    Obligation, ObligationPredicate, PartId, PartKind, Process, ShapeId, Signature,
+    CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface,
+    MateKind, Metric, Obligation, ObligationPredicate, PartId, PartKind, PathId, Process,
+    ProfileId, ShapeId, Signature, SubShapeKind, SubShapeRef,
 };
 use crate::process::{is_process, seed_targets};
 use crate::span::{Span, Spanned};
@@ -201,8 +202,28 @@ enum Value {
         process: Option<String>,
         part: Option<PartId>,
     },
+    /// A 2D profile (Pillar 2), by id into [`Design::profiles`]. Produced only by
+    /// a `*_profile(...)` builtin; consumed by `extrude(...)`.
+    Profile(ProfileId),
+    /// A sweep path (Pillar 2 Phase 3), by id into [`Design::paths`]. Produced only
+    /// by a `*_path(...)` builtin; consumed by `sweep(...)`.
+    Path(PathId),
     /// A reference to a symbolic named face/axis on a shape.
     Face(FaceRef),
+    /// A deterministic SET of faces on one solid, named by a construction TAG
+    /// (Pillar 2 Phase 1) — the result of a `.face_<tag>` field access. `shape` is
+    /// the base solid; `tag` is the construction tag (`top`, `xmin`, …, `all`) with
+    /// the `face_` prefix stripped. Consumed by `shell(...)`; resolved to concrete
+    /// kernel faces by the canonical §3 rule at geometry lowering, never here.
+    FaceSet { shape: ShapeId, tag: String },
+    /// A deterministic SET of edges on one solid, named by a construction TAG
+    /// (Pillar 2 Phase 2) — the result of a `.edge_<tag>` field access (`shape` is the
+    /// base solid; `tag` is the construction tag `top`/`vertical`/…/`all` with the
+    /// `edge_` prefix stripped) OR of an `edge_between(...)` call (the synthesized
+    /// `between:<faceA>,<faceB>` tag). Consumed by `fillet_edges` / `chamfer_edges`;
+    /// resolved to concrete kernel edges by the canonical §3 rule at geometry
+    /// lowering, never here.
+    EdgeSet { shape: ShapeId, tag: String },
     /// A reference to a *provided* interface, by index into [`Design::interfaces`].
     Interface(usize),
     /// A fit-class symbol (`H7`, `g6`).
@@ -231,7 +252,11 @@ impl Value {
             Value::Bool(_) => "boolean",
             Value::Shape(_) => "solid",
             Value::Part { .. } => "part",
+            Value::Profile(_) => "profile",
+            Value::Path(_) => "path",
             Value::Face(_) => "face",
+            Value::FaceSet { .. } => "face set",
+            Value::EdgeSet { .. } => "edge set",
             Value::Interface(_) => "interface",
             Value::FitClass(_) => "fit class",
             Value::Signature(_) => "interface signature",
@@ -260,11 +285,19 @@ impl Value {
 // ---------------------------------------------------------------------------
 
 struct Evaluator<'a> {
+    /// The program being evaluated (for `import_geometry` item discovery).
+    program: &'a Program,
     /// Runtime ARGUMENT overrides for `fn main`'s emitted calls (Milestone 5), by
     /// name. Key-ordered for determinism. Empty for an ordinary compile.
     overrides: BTreeMap<String, Quantity>,
     /// Function declarations, by name, for call dispatch.
     fns: BTreeMap<String, &'a FnDecl>,
+    /// Module-scoped `import_geometry` bindings (Pillar 5): name -> the
+    /// [`ShapeId`] of its immutable [`crate::ir::ShapeKind::ImportedSolid`] leaf.
+    /// Populated once, before `main`, in [`Evaluator::run`]. Key-ordered for
+    /// determinism. A free identifier matching one resolves to that solid — the
+    /// imported binding is module-global, like a fn name.
+    imports: BTreeMap<String, ShapeId>,
     /// The design graph being built.
     design: Design,
     /// Accumulated diagnostics.
@@ -330,8 +363,10 @@ impl<'a> Evaluator<'a> {
             ..Design::default()
         };
         Evaluator {
+            program,
             overrides: BTreeMap::new(),
             fns,
+            imports: BTreeMap::new(),
             design,
             diagnostics: Vec::new(),
             emits: Vec::new(),
@@ -366,8 +401,64 @@ impl<'a> Evaluator<'a> {
         seen
     }
 
+    /// Record every `import_geometry <name> "path";` item as an immutable
+    /// [`crate::ir::ShapeKind::ImportedSolid`] leaf bound to `name` at module scope
+    /// (Pillar 5). Runs ONCE, before `main`, so the bindings are visible to every fn.
+    ///
+    /// This does NO I/O — the load-bearing rule (design §4.1): it records the
+    /// (already-sandbox-validated) path on a leaf IR node and stops. The file is read
+    /// only at LOWER time. The asset FORMAT is derived from the path EXTENSION (a pure
+    /// string op, no file read); an unsupported extension is E0447 here (caught before
+    /// any read), every other asset error (missing/malformed/un-hashable) is a
+    /// lower-time E-code.
+    fn seed_imports(&mut self) {
+        for item in self.program {
+            let Item::ImportGeometry(d) = item else {
+                continue;
+            };
+            let Some(format) = crate::ir::AssetFormat::from_path(&d.path.node) else {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "import_geometry asset `{}` has an unsupported format: only \
+                             `.step`/`.stp` (STEP) and `.stl` (STL) assets are supported",
+                            d.path.node
+                        ),
+                        d.span,
+                    )
+                    .with_code("E0447"),
+                );
+                continue;
+            };
+            // Record the asset descriptor (path + format + span); the content hash is
+            // filled at LOWER time (the evaluator never reads the file).
+            let asset = self.design.add_imported_asset(crate::ir::ImportedAsset {
+                path: d.path.node.clone(),
+                format,
+                content_hash: None,
+                // Carry the load-time project root onto the descriptor so the lowerer
+                // can re-validate the asset path against it at the build-time read
+                // (E0458, the TOCTOU sandbox guard).
+                root: d.root.clone(),
+                span: d.span,
+            });
+            // The immutable LEAF solid (no solid inputs — like a `box`).
+            let shape = self.design.add_shape(
+                crate::ir::ShapeKind::ImportedSolid { asset },
+                d.span,
+                Vec::new(),
+            );
+            // Bind the name at module scope (last write wins; a duplicate name was
+            // already rejected by the module loader's E0383).
+            self.imports.insert(d.name.node.clone(), shape);
+        }
+    }
+
     /// The driver: find and evaluate `fn main` (the v2 entry point).
     fn run(&mut self) {
+        // Seed module-scoped `import_geometry` bindings BEFORE `main` so every fn
+        // sees them (Pillar 5). No I/O — only a leaf IR node + a descriptor.
+        self.seed_imports();
         let Some(main) = self.fns.get("main").copied() else {
             // No entry point: a program with no `fn main` builds nothing. For an
             // ENTRY compilation (the CLI / pipeline) this is a HARD ERROR — an entry
@@ -994,6 +1085,12 @@ impl<'a> Evaluator<'a> {
         if let Some(v) = scope.lookup(name) {
             return Ok(v.clone());
         }
+        // A module-scoped `import_geometry` binding is an immutable `Solid`
+        // (Pillar 5). It is module-global (like a fn name), so it resolves here even
+        // when not in the local `scope`.
+        if let Some(&shape) = self.imports.get(name) {
+            return Ok(Value::Shape(shape));
+        }
         // A built-in process ident is a process target (the v1 `target` repl.).
         if is_process(name) {
             return Ok(Value::Target(name.to_string()));
@@ -1158,6 +1255,41 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        // A `.face_<tag>` access (Pillar 2 Phase 1) names a TAG-defined SET of the
+        // solid's kernel faces (`b.face_top`, `b.face_xmin`), NOT an author-declared
+        // construction-history interface. The `face_` prefix is reserved for the
+        // sub-shape reference scheme; strip it to the bare tag and carry it as a
+        // `FaceSet` for `shell(...)`. The tag is resolved to concrete kernel faces by
+        // the canonical §3 rule at geometry lowering — never here, never the backend.
+        if let Some(tag) = field.strip_prefix("face_") {
+            return Ok(Value::FaceSet {
+                shape,
+                tag: tag.to_string(),
+            });
+        }
+        // A `.edge_<tag>` access (Pillar 2 Phase 2) names a TAG-defined SET of the
+        // solid's kernel edges (`b.edge_top`, `b.edge_vertical`), carried as an
+        // `EdgeSet` for `fillet_edges`/`chamfer_edges`. Resolved to concrete kernel
+        // edges by the canonical §3 rule at geometry lowering — never here, never the
+        // backend. The `edge_` prefix is reserved for this scheme.
+        if let Some(tag) = field.strip_prefix("edge_") {
+            return Ok(Value::EdgeSet {
+                shape,
+                tag: tag.to_string(),
+            });
+        }
+        // A `.mate_<tag>` access (Pillar 5 Phase 3) names the foreign part's MATE FEATURE
+        // (`x.mate_outer`/`x.mate_bore`/`x.mate_face`), carried as a `FaceSet` for
+        // `pocket_to_fit`/`insertion_bevel`. The tag keeps its `mate_` prefix (so the
+        // lowerer distinguishes a mate tag from a `.face_*` tag and resolves + MEASURES
+        // the analytic feature by the deterministic §3 rule). The `mate_` prefix is
+        // reserved for this scheme; no I/O happens here (the asset is read at lower time).
+        if field.starts_with("mate_") {
+            return Ok(Value::FaceSet {
+                shape,
+                tag: field.to_string(),
+            });
+        }
         let face = FaceRef {
             shape,
             name: field.to_string(),
@@ -1524,12 +1656,244 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::cylinder(&mut self.design, dia, h, axis, span);
                 Ok(Some(Value::Shape(id)))
             }
+            "box" => {
+                let x = self.arg_number(name, argv, 0, span)?;
+                let y = self.arg_number(name, argv, 1, span)?;
+                let z = self.arg_number(name, argv, 2, span)?;
+                let id = geom_stub::box3(&mut self.design, x, y, z, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `revolve(width, height, angle, axis)` revolves a WxH rectangular
+            // section about `axis` by `angle` — a shaft/disc/cone primitive (NO
+            // sketch grammar). A single IR node like `box`/`cylinder`. Degenerate
+            // width/height (E0427) or an out-of-range angle (E0428) is rejected at
+            // lowering.
+            "revolve" => {
+                let width = self.arg_number(name, argv, 0, span)?;
+                let height = self.arg_number(name, argv, 1, span)?;
+                let angle = self.arg_number(name, argv, 2, span)?;
+                let axis = self.arg_shape(name, argv, 3, span)?;
+                let id = geom_stub::revolve(&mut self.design, width, height, angle, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
             "bore_hole" => {
                 let blank = self.arg_shape(name, argv, 0, span)?;
                 let bore = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::bore_hole(&mut self.design, blank, bore, axis, span);
                 Ok(Some(Value::Shape(id)))
+            }
+            // `fillet(solid, radius)` rounds ALL edges of `solid` with a uniform
+            // `radius` — a single IR node like `bore_hole`, lowering to the OCCT
+            // `BRepFilletAPI_MakeFillet` over every edge. A non-positive radius
+            // (E0429) or a radius too large for the smallest edge (E0430) is
+            // rejected/failed at lowering.
+            "fillet" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let radius = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::fillet(&mut self.design, solid, radius, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `chamfer(solid, distance)` bevels ALL edges of `solid` with a uniform
+            // setback `distance` — a single IR node like `fillet`, lowering to the
+            // OCCT `BRepFilletAPI_MakeChamfer` over every edge. A non-positive
+            // distance (E0432) or a distance too large for the smallest edge (E0433)
+            // is rejected/failed at lowering.
+            "chamfer" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let distance = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::chamfer(&mut self.design, solid, distance, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // --- Profile builders (Pillar 2 Phase 0) -------------------------
+            // Each records a 2D `Profile` in the profile arena and returns its id as
+            // a `Value::Profile`. Degeneracy (a non-positive dimension; a polygon with
+            // `< 3` sides) is rejected at geometry lowering (E0439), mirroring the box
+            // (E0422) positivity guard.
+            "rect_profile" => {
+                let w = self.arg_number(name, argv, 0, span)?;
+                let h = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::rect_profile(&mut self.design, w, h);
+                Ok(Some(Value::Profile(id)))
+            }
+            "circle_profile" => {
+                let d = self.arg_number(name, argv, 0, span)?;
+                let id = geom_stub::circle_profile(&mut self.design, d);
+                Ok(Some(Value::Profile(id)))
+            }
+            "regular_profile" => {
+                let n = self.arg_number(name, argv, 0, span)?;
+                let across_flats = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::regular_profile(&mut self.design, n, across_flats);
+                Ok(Some(Value::Profile(id)))
+            }
+            "rounded_rect_profile" => {
+                let w = self.arg_number(name, argv, 0, span)?;
+                let h = self.arg_number(name, argv, 1, span)?;
+                let r = self.arg_number(name, argv, 2, span)?;
+                let id = geom_stub::rounded_rect_profile(&mut self.design, w, h, r);
+                Ok(Some(Value::Profile(id)))
+            }
+            // `extrude(profile, height, axis)` drags the 2D `profile` straight along
+            // `axis` for `height`, producing a prism — the degenerate ("straight")
+            // sweep (no path type needed; the path is the `Axis`). A single IR node
+            // like `box`/`revolve`. A degenerate profile (E0439), a non-positive
+            // height (E0441), or a kernel build failure (E0443) is rejected at lowering.
+            "extrude" => {
+                let profile = self.arg_profile(name, argv, 0, span)?;
+                let height = self.arg_number(name, argv, 1, span)?;
+                let axis = self.arg_shape(name, argv, 2, span)?;
+                let id = geom_stub::extrude(&mut self.design, profile, height, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // --- Path builders + sweep/loft (Pillar 2 Phase 3) ----------------
+            // Each path builder records a `Path` in the path arena and returns its id
+            // as a `Value::Path`. Degeneracy (radius ≤ 0, angle outside (0, 2π],
+            // non-positive pitch/turns) is rejected at geometry lowering (E0440),
+            // mirroring the revolve (E0427/E0428) positivity guards.
+            "arc_path" => {
+                let radius = self.arg_number(name, argv, 0, span)?;
+                let angle = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::arc_path(&mut self.design, radius, angle);
+                Ok(Some(Value::Path(id)))
+            }
+            "helix_path" => {
+                let radius = self.arg_number(name, argv, 0, span)?;
+                let pitch = self.arg_number(name, argv, 1, span)?;
+                let turns = self.arg_number(name, argv, 2, span)?;
+                let id = geom_stub::helix_path(&mut self.design, radius, pitch, turns);
+                Ok(Some(Value::Path(id)))
+            }
+            // `sweep(profile, path)` drags the 2D `profile` along `path`, producing a
+            // swept solid (a pipe/elbow/spring). A single IR node like `extrude`. A
+            // degenerate profile (E0439), a degenerate path (E0440), or a kernel build
+            // failure (E0443) is rejected at lowering.
+            "sweep" => {
+                let profile = self.arg_profile(name, argv, 0, span)?;
+                let path = self.arg_path(name, argv, 1, span)?;
+                let id = geom_stub::sweep(&mut self.design, profile, path, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `loft(profiles, height, axis)` blends between the 2+ `profiles` placed
+            // evenly along `axis` over `height`. A single IR node. The ≥2-and-bounded
+            // profile-count check (E0442), the non-positive-height (E0441), the
+            // degenerate-profile (E0439) and the kernel-build (E0443) checks all fire
+            // at geometry lowering.
+            "loft" => {
+                let profiles = self.arg_profile_list(name, argv, 0, span)?;
+                let height = self.arg_number(name, argv, 1, span)?;
+                let axis = self.arg_shape(name, argv, 2, span)?;
+                let id = geom_stub::loft(&mut self.design, profiles, height, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `shell(solid, open_faces, thickness)` HOLLOWS `solid` to a uniform wall
+            // `thickness`, removing the faces named by `open_faces` (a single
+            // `FaceSet` or a `[FaceSet]`) so the cavity opens — an open-top cup, a
+            // tray. A single IR node like `bore_hole`. The §3 tag resolution, the
+            // zero-match (E0434), degenerate-thickness (E0437) and open-set (E0438)
+            // checks all fire at geometry lowering.
+            "shell" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let open = self.arg_face_sets(name, argv, 1, solid, span)?;
+                let thickness = self.arg_number(name, argv, 2, span)?;
+                let id = geom_stub::shell(&mut self.design, solid, open, thickness, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `fillet_edges(edges, radius)` rounds ONLY the edges named by `edges`
+            // (an `EdgeSet`: a `.edge_*` field access or an `edge_between(...)`) with
+            // a uniform `radius` — a single IR node lowering to the SAME OCCT
+            // `BRepFilletAPI_MakeFillet` the all-edges `fillet` uses, but adding only
+            // the resolved keyed edges. The §3 tag resolution, the zero-match (E0434),
+            // the non-positive-radius (E0435) and too-large-radius (E0436) checks all
+            // fire at geometry lowering.
+            "fillet_edges" => {
+                let (solid, edges) = self.arg_edge_set(name, argv, 0, span)?;
+                let radius = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::fillet_edges(&mut self.design, solid, edges, radius, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `chamfer_edges(edges, distance)` bevels ONLY the named edges with a
+            // uniform setback `distance` — the SELECTIVE analogue of `chamfer`,
+            // lowering to the same OCCT `BRepFilletAPI_MakeChamfer` over a subset.
+            "chamfer_edges" => {
+                let (solid, edges) = self.arg_edge_set(name, argv, 0, span)?;
+                let distance = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::chamfer_edges(&mut self.design, solid, edges, distance, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `pocket_to_fit(base, mate, fit)` (Pillar 5 Phase 3) sizes a coaxial pocket
+            // in `base` to accept the foreign part's `mate` feature with the `fit`'s
+            // clearance band. The `mate` is a `.mate_*` FaceSet ON the imported part (its
+            // base shape IS the imported solid); the pocket Ø is DERIVED from the part's
+            // MEASURED mate Ø at lowering. It AUTO-EMITS the two verifying obligations
+            // (clearance >= 0, interference <= 0) against the imported part, so the fit is
+            // a compiler gate, not a hope (§3.4). A bad mate/fit (E0450/E0451/E0448/E0452)
+            // or a pocket past the wall (E0456) is rejected at geometry lowering.
+            "pocket_to_fit" => {
+                let base = self.arg_shape(name, argv, 0, span)?;
+                let (imported, mate_tag) = self.arg_face_set(name, argv, 1, span)?;
+                let fit = self.arg_fit_class(name, argv, 2, span)?;
+                let mate = self.require_mate_kind(name, &mate_tag, span)?;
+                let id =
+                    geom_stub::pocket_to_fit(&mut self.design, base, imported, mate, fit, span);
+                self.emit_fit_obligations(id, imported, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` (Pillar 5
+            // Phase 3, the headline) is a lead-in chamfer on the `mouth` edges of `pocket`
+            // sized against the foreign part's `mate` so it self-guides in. The chamfer
+            // setback is DERIVED from clearance + lead-in geometry at lowering. It too
+            // AUTO-EMITS the clearance + interference obligations against the imported
+            // part (§3.4). A bad lead-in/clearance/setback (E0453/E0454/E0455) or
+            // mate/fit (E0450/E0451/E0448/E0452) is rejected at geometry lowering.
+            // Positional args; the `clearance:`/`lead_in:`/`fit:` spellings are doc sugar.
+            "insertion_bevel" => {
+                let pocket = self.arg_shape(name, argv, 0, span)?;
+                let (_pocket_for_mouth, mouth) = self.arg_edge_set(name, argv, 1, span)?;
+                let (imported, mate_tag) = self.arg_face_set(name, argv, 2, span)?;
+                let clearance = self.arg_number(name, argv, 3, span)?;
+                let lead_in = self.arg_number(name, argv, 4, span)?;
+                let fit = self.arg_fit_class(name, argv, 5, span)?;
+                let mate = self.require_mate_kind(name, &mate_tag, span)?;
+                let id = geom_stub::insertion_bevel(
+                    &mut self.design,
+                    pocket,
+                    imported,
+                    mouth,
+                    mate,
+                    clearance,
+                    lead_in,
+                    fit,
+                    span,
+                );
+                self.emit_fit_obligations(id, imported, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `edge_between(faces_a, faces_b)` (Approach C) names the edge(s) shared by
+            // the two FACE sets, returning an `EdgeSet` carried by a synthesized
+            // `between:<tagA>,<tagB>` tag. Both face sets must be on the SAME solid
+            // (checked here); the shared-edge resolution (and the E0444 zero-or-many
+            // ambiguity check) fires at geometry lowering, where the box geometry is
+            // known.
+            "edge_between" => {
+                let (shape_a, tag_a) = self.arg_face_set(name, argv, 0, span)?;
+                let (shape_b, tag_b) = self.arg_face_set(name, argv, 1, span)?;
+                if shape_a != shape_b {
+                    self.fatal(
+                        format!(
+                            "`{}`'s two faces must be on the same solid (got `.face_{}` and \
+                             `.face_{}` on different solids)",
+                            name, tag_a, tag_b
+                        ),
+                        span,
+                        "E0444",
+                    );
+                    return Err(Abort);
+                }
+                Ok(Some(Value::EdgeSet {
+                    shape: shape_a,
+                    tag: format!("between:{tag_a},{tag_b}"),
+                }))
             }
             // A real involute gear blank (teeth, not a plain disk). `spur_gear` has
             // a zero helix angle; `helical_gear` takes one. The backend extrudes the
@@ -1558,6 +1922,35 @@ impl<'a> Evaluator<'a> {
                     ids.push(self.arg_shape(name, argv, i, span)?);
                 }
                 let id = geom_stub::union(&mut self.design, &ids, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `linear_pattern(solid, count, spacing, axis)` builds a COMPOUND of
+            // `count` copies of `solid`, copy `k` translated `k*spacing` along
+            // `axis`. Pure reuse of existing primitives (translate + compound at
+            // lowering) — a single IR node, like `bore_hole`/`union`. Degenerate
+            // count/spacing is rejected at lowering (E0423 / E0424).
+            "linear_pattern" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let count = self.arg_number(name, argv, 1, span)?;
+                let spacing = self.arg_number(name, argv, 2, span)?;
+                let axis = self.arg_shape(name, argv, 3, span)?;
+                let id =
+                    geom_stub::linear_pattern(&mut self.design, solid, count, spacing, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `circular_pattern(solid, count, radius, axis)` builds a bolt circle: a
+            // COMPOUND of `count` copies of `solid` arranged evenly around a full
+            // circle of `radius` centred on `axis`, copy `k` placed at angle
+            // `k*2π/count`. Pure reuse of existing primitives (translate + rotate_z +
+            // compound at lowering) — a single IR node, like `linear_pattern`.
+            // Degenerate count/radius is rejected at lowering (E0425 / E0426).
+            "circular_pattern" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let count = self.arg_number(name, argv, 1, span)?;
+                let radius = self.arg_number(name, argv, 2, span)?;
+                let axis = self.arg_shape(name, argv, 3, span)?;
+                let id =
+                    geom_stub::circular_pattern(&mut self.design, solid, count, radius, axis, span);
                 Ok(Some(Value::Shape(id)))
             }
             // `assembly(a, b, ...)` composes its members into a real PART: a
@@ -2019,6 +2412,87 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Parse a `.mate_*` FaceSet tag into its [`MateKind`] (Pillar 5 Phase 3). The
+    /// `pocket_to_fit`/`insertion_bevel` builders take their mate as a `.mate_*` FaceSet;
+    /// a `.face_*` (or any non-mate) FaceSet in the mate slot is an author error (a
+    /// mate must name a MATE feature of the foreign part, not an arbitrary face).
+    fn require_mate_kind(
+        &mut self,
+        fname: &str,
+        tag: &str,
+        span: Span,
+    ) -> EvalOut<MateKind> {
+        match MateKind::from_tag(tag) {
+            Some(k) => Ok(k),
+            None => {
+                self.fatal(
+                    format!(
+                        "the mate argument of `{}` must be a `.mate_outer` / `.mate_bore` / \
+                         `.mate_face` feature of the imported part, found `.{}`",
+                        fname, tag
+                    ),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// AUTO-EMIT the two obligations that VERIFY a derived fit (Pillar 5 §3.4): the
+    /// foreign part must not interpenetrate the derived `pocket`
+    /// (`interference(pocket, imported) <= 0`, the hard gate — a too-tight pocket
+    /// overlaps the part and HARD-FAILS, exit 1) and the parts must be measurable
+    /// without overlap (`clearance(pocket, imported) >= 0`). The author may add a
+    /// tighter explicit clearance (`clearance(cradle, part) >= 0.1mm`) too. These reuse
+    /// the EXISTING `Obligation` + discharge engine, so the fit is a COMPILER GATE, not a
+    /// hope — measured against the real imported B-rep at `verify`/`build`. The target is
+    /// the design's default process (the one `main` sets); with none, the obligation is
+    /// still recorded (it discharges against the geometry regardless of the process tag).
+    // Auto-emit the fit-verification obligation pair (§3.4). These are the SAFETY NET,
+    // not the headline gate: both ride the `discharge.rs` near-boundary ε band, so a
+    // sub-ε positive common-volume / a near-tangent gap is reported INDETERMINATE
+    // (exit 3), not a hard Fail (the design §3.4 "hard-fail" applies OUTSIDE that band).
+    // The actual compiler GATE for a too-tight fit is the author's EXPLICIT, tighter
+    // obligation (e.g. `clearance(...) >= 0.10mm`), which clears the ε band and so
+    // hard-fails (exit 1) with a measured value. The packaging test encodes exactly
+    // this split: the explicit `>= 0.50mm` obligation is what hard-fails, this pair is
+    // the always-on backstop against gross interpenetration.
+    fn emit_fit_obligations(&mut self, pocket: ShapeId, imported: ShapeId, span: Span) {
+        let target = self.default_process.clone().unwrap_or_default();
+        // interference(pocket, imported) <= 0.0 — the hard fit gate.
+        self.design.obligations.push(Obligation {
+            description: "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)"
+                .to_string(),
+            target: target.clone(),
+            predicate: Some(ObligationPredicate {
+                metric: Metric::Interference,
+                a: pocket,
+                b: imported,
+                op: CompareOp::Le,
+                threshold: Quantity::count(0.0),
+                span,
+            }),
+            span,
+        });
+        // clearance(pocket, imported) >= 0.0mm — measurable, non-overlapping companion.
+        self.design.obligations.push(Obligation {
+            description:
+                "clearance(pocket, imported_part) >= 0.0mm (auto: the part seats with a gap)"
+                    .to_string(),
+            target,
+            predicate: Some(ObligationPredicate {
+                metric: Metric::Clearance,
+                a: pocket,
+                b: imported,
+                op: CompareOp::Ge,
+                threshold: Quantity::mm(0.0),
+                span,
+            }),
+            span,
+        });
+    }
+
     fn eval_obligation(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("obligation", args)?;
         if exprs.len() != 2 {
@@ -2129,7 +2603,12 @@ impl<'a> Evaluator<'a> {
                 Some(Value::Shape(id)) => Some(*id),
                 Some(Value::Part { shape, .. }) => Some(*shape),
                 Some(Value::Face(fr)) => Some(fr.shape),
-                _ => None,
+                // An `import_geometry`-bound FOREIGN solid (Pillar 5) lives in the imports
+                // map, not the regular scope — so a `clearance(cradle, plug)` obligation
+                // referencing the imported `plug` resolves to its leaf shape and is
+                // MEASURABLE, not indeterminate. (Falls through to the imports lookup only
+                // when the name is not a regular binding.)
+                _ => self.imports.get(name).copied(),
             },
             Expr::Field { base, .. } => self.const_shape(base, scope),
             // `xs[i]` in a metric call (e.g. `interference(gears[i-1], gears[i])`):
@@ -2611,6 +3090,353 @@ impl<'a> Evaluator<'a> {
             }
         }
     }
+
+    /// Fetch argument `i` as a 2D profile id (the result of a `*_profile(...)`
+    /// builtin), or abort. The static type checker already rejects a non-`Profile`
+    /// in a `Profile` slot; this is the runtime safety net (mirrors `arg_shape`).
+    fn arg_profile(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<ProfileId> {
+        match argv.get(i) {
+            Some((Value::Profile(id), _)) => Ok(*id),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a profile, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as a `Path` id (the result of an `arc_path`/`helix_path`).
+    /// Used by `sweep(profile, path)`. The static type checker already rejects a
+    /// non-`Path` in the slot; this is the runtime safety net (mirrors `arg_profile`).
+    fn arg_path(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<PathId> {
+        match argv.get(i) {
+            Some((Value::Path(id), _)) => Ok(*id),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a path, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as a list of `Profile` ids — every element of a `[Profile]`
+    /// (`[rect_profile(...), circle_profile(...)]`). Used by `loft(profiles, …)`. The
+    /// ≥2-and-bounded count check is a LOWERING-time E0442; this only collects the
+    /// ids (or rejects a non-profile/non-list at runtime). The static type checker
+    /// already rejects a non-`[Profile]` in the slot; this is the runtime safety net
+    /// (mirrors `arg_face_sets`).
+    fn arg_profile_list(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<Vec<ProfileId>> {
+        match argv.get(i) {
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match v {
+                        Value::Profile(id) => out.push(*id),
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `{}` must be a list of profiles, found a list \
+                                     containing {}",
+                                    i + 1,
+                                    fname,
+                                    other.kind_name()
+                                ),
+                                *aspan,
+                                "E0329",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a list of profiles, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as a single `FaceSet` (`b.face_top`) — its base `ShapeId`
+    /// and bare construction tag. Used by `edge_between(faces_a, faces_b)` (Approach
+    /// C). The static type checker already rejects a non-`FaceSet` in the slot; this
+    /// is the runtime safety net (mirrors `arg_profile`).
+    fn arg_face_set(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<(ShapeId, String)> {
+        match argv.get(i) {
+            Some((Value::FaceSet { shape, tag }, _)) => Ok((*shape, tag.clone())),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a face set (a `.face_*`), found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as a `FitClass` symbol (`g6`, `p6`, …) — used by
+    /// `pocket_to_fit` / `insertion_bevel` (Pillar 5 Phase 3). The static type checker
+    /// already rejects a non-`FitClass` in the slot; this is the runtime safety net
+    /// (mirrors `arg_face_set`).
+    fn arg_fit_class(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<FitSymbol> {
+        match argv.get(i) {
+            Some((Value::FitClass(f), _)) => Ok(f.clone()),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a fit class (e.g. `g6`), found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as a single `EdgeSet` (`b.edge_top`, or an
+    /// `edge_between(...)`) — returning its base solid `ShapeId` and the
+    /// [`SubShapeRef`] (edge kind) carrying the construction tag. Used by
+    /// `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)`. The static
+    /// type checker already rejects a non-`EdgeSet` in the slot; this is the runtime
+    /// safety net (mirrors `arg_profile`).
+    fn arg_edge_set(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<(ShapeId, SubShapeRef)> {
+        match argv.get(i) {
+            Some((Value::EdgeSet { shape, tag }, _)) => Ok((
+                *shape,
+                SubShapeRef {
+                    shape: *shape,
+                    kind: SubShapeKind::Edge,
+                    tag: tag.clone(),
+                },
+            )),
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be an edge set (a `.edge_*` or an \
+                         `edge_between(...)`), found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` as the OPEN-FACE spec of `shell` — either a single
+    /// `FaceSet` (`b.face_top`) or a `[FaceSet]` (`[b.face_top, b.face_xmin]`), the
+    /// single form being sugar for a one-element list. Returns the open faces as a
+    /// `Vec<SubShapeRef>` carrying each face tag, all anchored to the same base
+    /// `solid`. A `FaceSet` referencing a DIFFERENT solid (`shell(a, b.face_top, …)`)
+    /// is rejected here — the open faces must belong to the solid being hollowed.
+    /// The static type checker already rejects a non-`FaceSet` in the slot; this is
+    /// the runtime safety net (mirrors `arg_profile`).
+    fn arg_face_sets(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        solid: ShapeId,
+        span: Span,
+    ) -> EvalOut<Vec<SubShapeRef>> {
+        // Collect the (FaceSet) values: a single one, or every element of a list.
+        let collected: Vec<(ShapeId, String, Span)> = match argv.get(i) {
+            Some((Value::FaceSet { shape, tag }, aspan)) => {
+                vec![(*shape, tag.clone(), *aspan)]
+            }
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match v {
+                        Value::FaceSet { shape, tag } => out.push((*shape, tag.clone(), *aspan)),
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `{}` must be a face set (a `.face_*`), \
+                                     found a list containing {}",
+                                    i + 1,
+                                    fname,
+                                    other.kind_name()
+                                ),
+                                *aspan,
+                                "E0329",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+                out
+            }
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a face set (a `.face_*`) or a list of them, \
+                         found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                return Err(Abort);
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                return Err(Abort);
+            }
+        };
+        let mut refs = Vec::with_capacity(collected.len());
+        for (shape, tag, aspan) in collected {
+            // Every open face must belong to the solid being hollowed (the §3
+            // resolution rule reads the base solid's geometry; a face of a different
+            // solid is meaningless here).
+            if shape != solid {
+                self.fatal(
+                    format!(
+                        "`{}`'s open faces must be faces of the solid being hollowed \
+                         (this `.face_{}` is on a different solid)",
+                        fname, tag
+                    ),
+                    aspan,
+                    "E0329",
+                );
+                return Err(Abort);
+            }
+            refs.push(SubShapeRef {
+                shape,
+                kind: SubShapeKind::Face,
+                tag,
+            });
+        }
+        Ok(refs)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2663,10 +3489,31 @@ fn is_builtin(name: &str) -> bool {
         name,
         "datum_z"
             | "cylinder"
+            | "box"
+            | "revolve"
             | "bore_hole"
+            | "fillet"
+            | "chamfer"
+            | "rect_profile"
+            | "circle_profile"
+            | "regular_profile"
+            | "rounded_rect_profile"
+            | "extrude"
+            | "arc_path"
+            | "helix_path"
+            | "sweep"
+            | "loft"
+            | "shell"
+            | "fillet_edges"
+            | "chamfer_edges"
+            | "pocket_to_fit"
+            | "insertion_bevel"
+            | "edge_between"
             | "spur_gear"
             | "helical_gear"
             | "union"
+            | "linear_pattern"
+            | "circular_pattern"
             | "assembly"
             | "mesh"
             | "center_distance"

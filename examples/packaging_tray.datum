@@ -1,0 +1,42 @@
+// packaging_tray.datum — design PACKAGING against a bought part (Pillar 5 Phase 3).
+//
+// The headline Pillar-5 use case: accept a foreign, already-manufactured part as a
+// FIXED reference and derive new features AGAINST it — here a cradle tray whose pocket
+// is sized to a bought cylindrical plug, with an INSERTION BEVEL (lead-in chamfer) on
+// the pocket mouth so the part self-guides on insertion. The fit is COMPILER-VERIFIED,
+// not hoped: pocket_to_fit / insertion_bevel auto-emit a clearance + interference
+// obligation measured against the real imported B-rep, so a too-tight pocket HARD-FAILS.
+//
+//   datum check  examples/packaging_tray.datum                          # no I/O, exit 0
+//   datum build  examples/packaging_tray.datum -o /tmp/tray.step        # reads the plug, builds, exit 0
+//   datum verify examples/packaging_tray.datum                          # MEASURES the fit, exit 0
+//
+// The committed `vendor/plug.step` fixture (a Ø12 x 18mm cylinder) stands in for the
+// bought part. The pocket Ø is DERIVED from the part's MEASURED mate Ø — the author
+// never types the foreign size; change the part file and the pocket re-sizes + re-verifies.
+
+struct Seat { d: Length, fit: FitClass }
+
+import_geometry plug "vendor/plug.step";
+
+fn make_tray() -> Solid {
+    // A 60 x 40 x 25mm solid cradle block. The pocket is bored into its top face, so the
+    // pocket MOUTH is the clean circular rim where the bore meets that face — exactly the
+    // edge the insertion bevel ramps. (A hollow open-top tray has no top face for the
+    // mouth rim; the cradle is the robust packaging form for a press-in plug.)
+    return box(60.0mm, 40.0mm, 25.0mm);
+}
+
+fn main() {
+    process fdm;
+    let tray = make_tray();
+    // Size the pocket to the foreign plug's MEASURED mate Ø with a running-clearance
+    // shaft fit (g6 against the implicit H7 datum hole). The author types NO diameter.
+    let pocket = pocket_to_fit(tray, plug.mate_outer, g6);
+    // A 3mm lead-in ramp on the pocket mouth so the plug self-guides in on insertion.
+    let cradle = insertion_bevel(pocket, pocket.edge_top, plug.mate_outer,
+                                 0.15mm, 3.0mm, g6);
+    // The fit is verified against the real imported B-rep (pocket_to_fit / insertion_bevel
+    // auto-emit interference <= 0 and clearance >= 0; the author may add a tighter gap).
+    emit assembly(cradle);
+}

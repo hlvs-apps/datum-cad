@@ -59,6 +59,27 @@ fn compile_example(name: &str) -> CompileResult {
     compile_path(&example_path(name))
 }
 
+/// Compile a SOURCE STRING that needs to live INSIDE the repo (e.g. it `import_geometry`s
+/// a committed `examples/vendor/*.step` fixture, which the E0389 sandbox requires to be
+/// under the project root). Writes the source to a uniquely-named temp `.datum` file in
+/// `examples/`, compiles it through the module-aware pipeline, then removes the temp file.
+fn compile_source_in_repo(src: &str) -> CompileResult {
+    let dir = format!("{}/../../examples", env!("CARGO_MANIFEST_DIR"));
+    let name = format!(
+        "_p5p3_probe_{}_{}.datum",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let path = PathBuf::from(format!("{dir}/{name}"));
+    std::fs::write(&path, src).expect("write the temp probe source");
+    let result = compile_path(&path);
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
 /// The error messages from a compile result, in production order.
 fn error_messages(r: &CompileResult) -> Vec<String> {
     r.diagnostics
@@ -842,6 +863,676 @@ fn helical_gear_with_steep_helix_angle_is_rejected_e0421() {
     );
 }
 
+#[test]
+fn box_with_zero_extent_is_rejected_e0422() {
+    // E0422 fires in `lower()`, not `compile()`: a zero-extent box type-checks and
+    // records a Box IR node fine, but the lowering pass rejects the degenerate
+    // (zero-volume) solid before calling the backend — mirroring the gear
+    // positivity guards (E0404).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return box(10.0mm, 0.0mm, 5.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-extent box");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0422") || d.message.contains("positive")),
+        "expected E0422 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn box_with_negative_extent_is_rejected_e0422() {
+    // The same positivity guard rejects a negative extent (an inverted solid).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return box(10.0mm, 8.0mm, -3.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a negative-extent box");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0422") || d.message.contains("positive")),
+        "expected E0422 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn shell_with_zero_thickness_is_rejected_e0437() {
+    // E0437 fires in `lower()`, not `compile()`: a zero-thickness shell type-checks
+    // and records a Shell IR node fine, but the lowering pass rejects the degenerate
+    // wall before calling the backend — mirroring the box positivity guard (E0422).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return shell(block, block.face_top, 0.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-thickness shell");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0437")),
+        "expected E0437, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn shell_opening_all_faces_is_rejected_e0438() {
+    // Opening the universal `all` set leaves no closed wall to hollow against — E0438
+    // at lowering, never a silent degenerate shell.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return shell(block, block.face_all, 2.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject opening all faces");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0438")),
+        "expected E0438, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn shell_face_tag_on_a_non_box_is_rejected_e0434() {
+    // A `.face_top` on a cylinder names no face under the §3 rule → E0434, never a
+    // silent empty open set (a zero-match tag is always a localized error).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let cyl = cylinder(34.0mm, 20.0mm, datum_z());
+            return shell(cyl, cyl.face_top, 2.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-match face tag");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0434")),
+        "expected E0434, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn fillet_with_zero_radius_is_rejected_e0429() {
+    // E0429 fires in `lower()`, not `compile()`: a zero-radius fillet type-checks
+    // and records a Fillet IR node fine, but the lowering pass rejects the
+    // degenerate round before calling the backend — mirroring the box positivity
+    // guard (E0422).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet(block, 0.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-radius fillet");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0429") || d.message.contains("positive")),
+        "expected E0429 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn fillet_with_negative_radius_is_rejected_e0429() {
+    // The same positivity guard rejects a negative radius.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet(block, -2.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a negative-radius fillet");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0429") || d.message.contains("positive")),
+        "expected E0429 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn chamfer_with_zero_distance_is_rejected_e0432() {
+    // E0432 fires in `lower()`, not `compile()`: a zero-distance chamfer type-checks
+    // and records a Chamfer IR node fine, but the lowering pass rejects the
+    // degenerate bevel before calling the backend — mirroring the fillet positivity
+    // guard (E0429).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return chamfer(block, 0.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-distance chamfer");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0432") || d.message.contains("positive")),
+        "expected E0432 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn chamfer_with_negative_distance_is_rejected_e0432() {
+    // The same positivity guard rejects a negative distance.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return chamfer(block, -2.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a negative-distance chamfer");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0432") || d.message.contains("positive")),
+        "expected E0432 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+// ---- Selective fillet/chamfer + edge tags (Pillar 2 Phase 2) ----------------
+
+#[test]
+fn fillet_edges_compiles_and_lowers_a_selective_fillet() {
+    // The selective fillet of a box's vertical edges compiles, type-checks, and
+    // lowers to a FilletEdges node — the full front-to-IR path through the example's
+    // shape.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_vertical, 4.0mm);
+        }
+    "#;
+    let r = compile(src);
+    assert!(r.accepted(), "selective fillet must compile: {:?}", r.diagnostics);
+    let design = r.design.expect("a design");
+    let mut backend = StubBackend::new();
+    lower(&design, &mut backend).expect("the selective fillet lowers");
+}
+
+#[test]
+fn fillet_edges_with_unknown_tag_is_rejected_e0434() {
+    // A `.edge_diagonal` tag is not in the box catalog → a zero-match → E0434 at
+    // lowering, never a silent empty edge set.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_diagonal, 3.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject an unknown edge tag");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0434")),
+        "expected E0434, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn fillet_edges_with_zero_radius_is_rejected_e0435() {
+    // A zero radius rounds nothing: degenerate → E0435 at lowering (the selective
+    // analogue of E0429).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_vertical, 0.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-radius selective fillet");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0435") || d.message.contains("positive")),
+        "expected E0435 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn chamfer_edges_with_negative_distance_is_rejected_e0435() {
+    // A negative distance bevels nothing: degenerate → E0435 at lowering.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return chamfer_edges(block.edge_top, -1.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a negative-distance selective chamfer");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0435") || d.message.contains("positive")),
+        "expected E0435 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn edge_between_naming_one_edge_compiles_and_lowers() {
+    // `edge_between(face_top, face_xmin)` names exactly one edge → fillet_edges over it
+    // compiles and lowers.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            let e = edge_between(block.face_top, block.face_xmin);
+            return fillet_edges(e, 3.0mm);
+        }
+    "#;
+    let r = compile(src);
+    assert!(r.accepted(), "edge_between fillet must compile: {:?}", r.diagnostics);
+    let design = r.design.expect("a design");
+    let mut backend = StubBackend::new();
+    lower(&design, &mut backend).expect("the edge_between fillet lowers");
+}
+
+#[test]
+fn edge_between_of_opposite_faces_is_rejected_e0444() {
+    // top + bottom are OPPOSITE faces — they share no edge → E0444 at lowering
+    // (ambiguous/empty), never a silent empty pick.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            let e = edge_between(block.face_top, block.face_bottom);
+            return fillet_edges(e, 3.0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject an opposite-faces edge_between");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0444")),
+        "expected E0444, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn edge_between_on_different_solids_is_rejected_e0444() {
+    // The two faces of edge_between must be on the SAME solid — faces of two different
+    // boxes are rejected (E0444) at evaluation.
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let a = box(50.0mm, 30.0mm, 20.0mm);
+            let b = box(10.0mm, 10.0mm, 10.0mm);
+            let e = edge_between(a.face_top, b.face_xmin);
+            return fillet_edges(e, 2.0mm);
+        }
+    "#;
+    let r = compile(src);
+    // The mismatch is caught at evaluation (a fatal E0444), so the design is rejected.
+    assert!(
+        !r.accepted(),
+        "edge_between across two solids must be rejected"
+    );
+    assert!(
+        r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0444")),
+        "expected E0444, got: {:?}",
+        r.diagnostics
+    );
+}
+
+#[test]
+fn extrude_with_zero_height_is_rejected_e0441() {
+    // E0441 fires in `lower()`, not `compile()`: a zero-height extrude type-checks and
+    // records an Extrude IR node fine, but the lowering pass rejects the degenerate
+    // prism before calling the backend — mirroring the box positivity guard (E0422).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return extrude(rect_profile(40.0mm, 20.0mm), 0.0mm, datum_z());
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-height extrude");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0441") || d.message.contains("positive")),
+        "expected E0441 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn extrude_of_a_degenerate_rect_profile_is_rejected_e0439() {
+    // A zero-width rectangle has no area: degenerate. The profile discretization (in
+    // `lower()`) rejects it with E0439, mirroring the box positivity guard (E0422).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return extrude(rect_profile(0.0mm, 20.0mm), 25.0mm, datum_z());
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a degenerate rect_profile");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0439")),
+        "expected E0439, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn extrude_of_a_two_sided_regular_profile_is_rejected_e0439() {
+    // A polygon needs at least 3 sides; `regular_profile(2, …)` is rejected with E0439
+    // (a polygon is a triangle or more) at lowering.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            return extrude(regular_profile(2, 12.0mm), 25.0mm, datum_z());
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a 2-sided regular_profile");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0439")),
+        "expected E0439, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn circle_profile_with_an_angle_is_a_dimension_error() {
+    // A `circle_profile(20deg)` (Angle where a Length is wanted) is the SAME static
+    // dimension error an author already gets for `box(20deg, …)` — caught at compile,
+    // never the runtime E0439.
+    let src = r#"
+        fn main() { process fdm; emit extrude(circle_profile(20deg), 10.0mm, datum_z()); }
+    "#;
+    let r = compile(src);
+    assert!(
+        !r.accepted(),
+        "an Angle in circle_profile's diameter slot must be a compile error"
+    );
+}
+
+#[test]
+fn revolve_with_zero_height_is_rejected_e0427() {
+    // E0427 fires in `lower()`, not `compile()`: a zero-height revolve type-checks
+    // and records a Revolve IR node fine, but the lowering pass rejects the
+    // degenerate (zero-area) section before calling the backend — mirroring the box
+    // positivity guard (E0422).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 0.0mm, 360deg, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-height revolve");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0427") || d.message.contains("positive")),
+        "expected E0427 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn revolve_with_negative_width_is_rejected_e0427() {
+    // The same positivity guard rejects a negative width (an inverted section).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(-5.0mm, 6.0mm, 360deg, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a negative-width revolve");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0427") || d.message.contains("positive")),
+        "expected E0427 or 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn revolve_with_zero_angle_is_rejected_e0428() {
+    // A zero (or negative) revolve angle sweeps nothing — rejected at the kernel
+    // boundary with E0428, mirroring the box (E0422) / revolve-section (E0427)
+    // positivity guards.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 6.0mm, 0deg, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-angle revolve");
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0428")),
+        "expected E0428, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn revolve_with_angle_over_two_pi_is_rejected_e0428() {
+    // Beyond a full turn the revolved section would self-overlap into a
+    // non-manifold solid; an angle greater than 2π is rejected with E0428.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 6.0mm, 540deg, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(
+        result.is_err(),
+        "lower() must reject a revolve angle over 2π"
+    );
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0428")),
+        "expected E0428, got: {:?}",
+        diags
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 10. Empty assembly() is rejected (E0313)
 // ---------------------------------------------------------------------------
@@ -1029,6 +1720,1115 @@ fn gear_chain_matches_hand_unrolled_gear_train() {
             (a - b).abs() < 1e-9,
             "the looped chain must derive the SAME centre distance as the unrolled \
              train: {a} vs {b}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DFM (buildability pillar): process-aware min-wall manufacturability checks
+// ---------------------------------------------------------------------------
+
+/// The shipped OK example PASSES — a 3mm wall clears fdm's 1.2mm threshold, so
+/// the part is accepted with no DFM error.
+#[test]
+fn dfm_min_wall_ok_example_is_accepted() {
+    let r = compile_example("dfm_min_wall_ok.datum");
+    assert!(
+        r.accepted(),
+        "dfm_min_wall_ok must compile (3mm wall clears fdm's 1.2mm), got: {:?}",
+        error_messages(&r)
+    );
+    // No E0500 in the diagnostics.
+    assert!(
+        !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0500")),
+        "the ok example must not raise any min-wall violation"
+    );
+}
+
+/// The shipped BAD example is REJECTED by the min-wall DFM rule with E0500,
+/// localized to the `bore_hole(...)` call.
+#[test]
+fn bad_dfm_min_wall_example_is_rejected_with_e0500() {
+    let src = example("bad_dfm_min_wall.datum");
+    let r = compile(&src);
+
+    assert!(!r.accepted(), "a 1mm wall on fdm (1.2mm) must be rejected");
+
+    let dfm_err = r
+        .diagnostics
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E0500"))
+        .expect("an E0500 min-wall violation");
+    assert_eq!(dfm_err.severity, Severity::Error);
+    // The message names the measured wall, the process, and the threshold.
+    assert!(
+        dfm_err.message.contains("1mm")
+            && dfm_err.message.contains("fdm")
+            && dfm_err.message.contains("1.2mm"),
+        "E0500 message should name the wall/process/threshold, got: {}",
+        dfm_err.message
+    );
+    // It localizes to the `bore_hole(...)` call.
+    let text = span_text(&src, dfm_err);
+    assert!(
+        text.contains("bore_hole"),
+        "the min-wall error must point at the bore_hole call, got span text: {text:?}"
+    );
+}
+
+/// The DFM rule fires ONLY when a process is declared: every shipped example that
+/// names no process (or whose bored shapes are gear blanks / non-cylinders) is
+/// untouched. Concretely, no PRE-EXISTING example regresses to an E0500.
+#[test]
+fn no_existing_example_regresses_to_a_min_wall_violation() {
+    // Every shipped single-file example EXCEPT the intentionally-bad new one.
+    let names = [
+        "ball_bearing.datum",
+        "blocked_screw.datum",
+        "bolt_circle.datum",
+        "bolted_plate.datum",
+        "box_plate.datum",
+        "bushing.datum",
+        "cap_screw.datum",
+        "chamfer_box.datum",
+        "circular_pattern.datum",
+        "colliding_gears.datum",
+        "dfm_min_wall_ok.datum",
+        "fillet_box.datum",
+        "gear_chain.datum",
+        "gear_train.datum",
+        "helical_gear.datum",
+        "indeterminate_obligation.datum",
+        "interference_demo.datum",
+        "linear_pattern.datum",
+        "loose_bracket.datum",
+        "optimize_clearance.datum",
+        "optimize_material.datum",
+        "per_part_process.datum",
+        "revolve_disc.datum",
+        "spaced_gears.datum",
+        "sub_assembly.datum",
+    ];
+    for name in names {
+        let r = compile(&example(name));
+        assert!(
+            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0500")),
+            "{name} must not raise a min-wall (E0500) violation — DFM regressed it"
+        );
+    }
+    // Module-directory examples too (compiled through the module-aware path).
+    for dir in ["gear_pair", "drivetrain", "gearbox", "bolted_assembly"] {
+        let r = compile_example(dir);
+        assert!(
+            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0500")),
+            "module example {dir} must not raise a min-wall (E0500) violation"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 5 Phase 1: import_geometry — an immutable foreign-solid reference
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod import_geometry {
+    use super::*;
+    use datum_core::geom::{lower, StubBackend, StubNode};
+    use datum_core::ir::{AssetFormat, Design, ImportedAsset, ShapeKind};
+    use datum_core::span::Span;
+
+    /// A throwaway temp directory under the OS temp dir, cleaned on drop, used to
+    /// stage a module file whose `import_geometry` path escapes the project root
+    /// (the E0389 sandbox test). The module file lives here; only the ASSET path is
+    /// what the sandbox bounds.
+    struct TempDir {
+        path: std::path::PathBuf,
+    }
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let mut path = std::env::temp_dir();
+            let nonce = format!(
+                "datum_import_test_{tag}_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            );
+            path.push(nonce);
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            TempDir { path }
+        }
+        fn write(&self, name: &str, contents: &str) -> std::path::PathBuf {
+            let p = self.path.join(name);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).expect("create parent");
+            }
+            std::fs::write(&p, contents).expect("write file");
+            p
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    // (i) parse + typeck: import_geometry binds a Solid; the name is usable.
+    #[test]
+    fn import_geometry_binds_a_solid_usable_as_a_solid() {
+        // The bound name is a Solid: `emit cube;` and a `Solid`-typed let both
+        // type-check. A bad use (treating it as a number) is a type error.
+        let r = compile(
+            r#"
+            import_geometry cube "vendor/part.step";
+            fn main() {
+                process fdm;
+                let s: Solid = cube;
+                emit s;
+            }
+            "#,
+        );
+        assert!(
+            r.accepted(),
+            "import_geometry must bind a Solid usable as a Solid, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn import_geometry_name_is_not_a_number() {
+        // The imported name is a Solid, NOT a scalar: using it where a Length is
+        // wanted is a dimension/type error (no special-casing — same-IR).
+        let r = compile(
+            r#"
+            import_geometry cube "vendor/part.step";
+            fn main() {
+                process fdm;
+                let bad: Length = cube;
+                emit cube;
+            }
+            "#,
+        );
+        assert!(
+            !r.accepted(),
+            "binding the imported Solid to a Length must be rejected"
+        );
+    }
+
+    // (i) the E0389 sandbox rejects an asset path that escapes the project root.
+    #[test]
+    fn import_geometry_path_escaping_the_root_is_e0389() {
+        // A `../../..`-style climb out of the project tree is rejected by the SAME
+        // E0389 sandbox `import` uses — never loaded, never read.
+        let dir = TempDir::new("escape");
+        let entry = dir.write(
+            "main.datum",
+            "import_geometry secret \"../../../../../../etc/passwd\";\n\
+             fn main() { process fdm; emit secret; }\n",
+        );
+        let r = compile_path(&entry);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0389")),
+            "an asset path escaping the project root must be E0389, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn import_geometry_absolute_path_is_e0389() {
+        // An absolute asset path is never project-relative: rejected with E0389.
+        let dir = TempDir::new("abs");
+        let entry = dir.write(
+            "main.datum",
+            "import_geometry secret \"/etc/passwd\";\n\
+             fn main() { process fdm; emit secret; }\n",
+        );
+        let r = compile_path(&entry);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0389")),
+            "an absolute asset path must be E0389, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    // (iv) an unsupported extension is E0447 (caught in eval, no file read).
+    #[test]
+    fn import_geometry_unsupported_extension_is_e0447() {
+        let r = compile(
+            r#"
+            import_geometry data "vendor/notes.txt";
+            fn main() { process fdm; emit data; }
+            "#,
+        );
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0447")),
+            "a `.txt` asset must be E0447, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    // (ii) the CRITICAL no-I/O property: `check` (compile to Check) reads NO asset.
+    // The committed fixture exists, but even pointing at a MISSING in-tree asset,
+    // `compile` (static) accepts — only `lower` (build) would read it.
+    #[test]
+    fn check_reads_no_asset_even_when_missing() {
+        // A missing-but-in-tree asset still type-checks (the evaluator records the
+        // path on a leaf and stops — it never reads the file). The shipped example
+        // points at a real fixture; here we use a string compile to assert the
+        // STATIC pipeline never touches the filesystem for the asset.
+        let r = compile(
+            r#"
+            import_geometry cube "vendor/this_asset_does_not_exist.step";
+            fn main() { process fdm; emit cube; }
+            "#,
+        );
+        assert!(
+            r.accepted(),
+            "static check must NOT read the asset (a missing asset still checks), got: {:?}",
+            error_messages(&r)
+        );
+        // The leaf IR node exists with NO solid inputs (an immutable leaf, like Box).
+        let design = r.design.as_ref().expect("IR");
+        let imported: Vec<_> = design
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.kind, ShapeKind::ImportedSolid { .. }))
+            .collect();
+        assert_eq!(imported.len(), 1, "exactly one ImportedSolid leaf");
+        assert!(
+            imported[0].inputs.is_empty(),
+            "an ImportedSolid is a LEAF — no solid inputs"
+        );
+        assert_eq!(design.imported_assets.len(), 1, "one asset descriptor");
+        assert_eq!(design.imported_assets[0].format, AssetFormat::Step);
+        assert!(
+            design.imported_assets[0].content_hash.is_none(),
+            "the content hash is None pre-build (eval does NO I/O)"
+        );
+    }
+
+    // The committed example compiles through the module-aware path (sandbox OK).
+    #[test]
+    fn import_demo_example_compiles() {
+        let r = compile_example("import_demo.datum");
+        assert!(
+            r.accepted(),
+            "the import_demo example must compile, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    // (iii)/(iv) lower-time E-codes through the StubBackend (no OCCT). A design with
+    // an ImportedSolid leaf whose asset path is MISSING fails to LOWER with E0445.
+    #[test]
+    fn lowering_a_missing_asset_is_e0445() {
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: "/this/path/does/not/exist/part.step".to_string(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: Span::new(0, 0),
+        });
+        design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a missing asset must not lower");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0445")),
+            "a missing asset must be E0445 at lower, got: {err:?}"
+        );
+    }
+
+    // SECURITY (E0458, TOCTOU sandbox escape). The asset path is sandbox-validated at
+    // module-LOAD time, but the file is only READ at BUILD time (the no-I/O-in-eval
+    // rule). Between the two, a MISSING in-tree intermediate directory that PASSED the
+    // load-time check can be replaced by a SYMLINK pointing OUTSIDE the project root, so
+    // the build-time read would follow it out of the sandbox. We simulate exactly that
+    // post-check filesystem state — an `<root>/main/vendor` symlink to an out-of-tree
+    // dir holding the real `secret.step` — on a descriptor carrying the load-time root,
+    // and assert the lowerer RE-CANONICALIZES the now-existing file and REFUSES it with
+    // E0458 (it is `is_file()` through the symlink, so the old `is_file()`-only check
+    // would have read it). Gated `#[cfg(unix)]` like the loader's symlink tests, since
+    // it needs `std::os::unix::fs::symlink`.
+    #[cfg(unix)]
+    #[test]
+    fn lowering_an_asset_swapped_to_an_out_of_tree_symlink_is_e0458() {
+        let t = TempDir::new("toctou");
+        // The project root the asset must stay inside. Canonicalize it so it matches
+        // the symlink-resolved form the real loader records (a temp dir may live under
+        // a symlinked `/var`->`/private/var` on macOS).
+        std::fs::create_dir_all(t.path.join("project")).expect("create project root");
+        let root = std::fs::canonicalize(t.path.join("project")).expect("canonicalize root");
+        let module_dir = root.join("main");
+        std::fs::create_dir_all(&module_dir).expect("create module dir");
+
+        // A real directory OUTSIDE the root, holding the secret target file.
+        std::fs::create_dir_all(t.path.join("outside_secret")).expect("create outside dir");
+        let outside = std::fs::canonicalize(t.path.join("outside_secret")).expect("canon outside");
+        std::fs::write(outside.join("secret.step"), b"ISO-10303-21; out-of-tree")
+            .expect("write secret");
+
+        // The POST-CHECK swap: `vendor` (a then-missing in-tree intermediate dir at
+        // load time) is now a symlink to the out-of-tree directory.
+        let link = module_dir.join("vendor");
+        std::os::unix::fs::symlink(&outside, &link).expect("create symlink");
+
+        // The descriptor as the rooted loader recorded it: a canonical-looking in-tree
+        // path (`<root>/main/vendor/secret.step`) plus the load-time project root. The
+        // file IS reachable (is_file() true) THROUGH the swapped symlink.
+        let asset_path = module_dir.join("vendor").join("secret.step");
+        assert!(asset_path.is_file(), "the asset is reachable through the symlink");
+        // The real (symlink-resolved) target must indeed be outside the project root —
+        // exactly the escape the lowerer's E0458 re-check must catch before reading.
+        let real = std::fs::canonicalize(&asset_path).expect("canon real");
+        assert!(
+            !real.starts_with(&root),
+            "the real target must be outside the project root, got: {real:?}"
+        );
+
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: asset_path.to_string_lossy().into_owned(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: Some(root.to_string_lossy().into_owned()),
+            span: Span::new(0, 0),
+        });
+        design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend)
+            .expect_err("a symlink-swapped out-of-tree asset must NOT lower");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0458")),
+            "a TOCTOU symlink swap out of the project root must be E0458 at lower, got: {err:?}"
+        );
+    }
+
+    // Positive control for the E0458 guard: a GENUINELY in-tree asset (a real file
+    // inside the recorded project root) still lowers — the build-time re-check must not
+    // over-reject the normal case.
+    #[cfg(unix)]
+    #[test]
+    fn lowering_a_genuinely_in_tree_asset_still_lowers_under_the_e0458_guard() {
+        let t = TempDir::new("intree");
+        std::fs::create_dir_all(t.path.join("project")).expect("create project root");
+        let root = std::fs::canonicalize(t.path.join("project")).expect("canonicalize root");
+        let module_dir = root.join("main");
+        std::fs::create_dir_all(module_dir.join("vendor")).expect("create vendor dir");
+        let asset_path = module_dir.join("vendor").join("part.step");
+        std::fs::write(&asset_path, b"ISO-10303-21; in-tree").expect("write in-tree asset");
+
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: asset_path.to_string_lossy().into_owned(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: Some(root.to_string_lossy().into_owned()),
+            span: Span::new(0, 0),
+        });
+        design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        let mut backend = StubBackend::new();
+        let h = lower(&design, &mut backend)
+            .expect("a genuinely in-tree asset must lower under the E0458 guard");
+        assert!(
+            matches!(backend.node(h), Some(StubNode::Imported { .. })),
+            "the in-tree asset lowers to a recorded Imported node"
+        );
+    }
+
+    // The committed fixture lowers through the stub: it records an Imported node and
+    // synthesizes a deterministic content hash (no OCCT needed).
+    #[test]
+    fn lowering_the_fixture_records_an_imported_node_with_a_hash() {
+        let fixture = format!(
+            "{}/../../examples/vendor/cube.step",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: fixture,
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: Span::new(0, 0),
+        });
+        let root = design.add_shape(
+            ShapeKind::ImportedSolid { asset },
+            Span::new(0, 0),
+            Vec::new(),
+        );
+        let _ = root;
+        let mut backend = StubBackend::new();
+        let h = lower(&design, &mut backend).expect("the fixture lowers through the stub");
+        match backend.node(h) {
+            Some(StubNode::Imported { hash, .. }) => {
+                assert!(!hash.is_empty(), "the stub synthesizes a non-empty content hash");
+            }
+            other => panic!("the imported root must be an Imported node, got {other:?}"),
+        }
+    }
+
+    // (v) DETERMINISM: the synthesized content hash is identical across two lowers of
+    // the SAME asset (the deterministic content-addressing rule §4.2 — never a
+    // randomly-seeded hasher).
+    #[test]
+    fn content_hash_is_deterministic_across_two_lowers() {
+        // Use the committed fixture's absolute path so the lower-time `is_file()`
+        // guard passes and the stub reaches the hash synthesis (the stub computes a
+        // DETERMINISTIC hash from the path bytes — no file read — so two lowers of
+        // the same asset yield the same hash).
+        let fixture = format!(
+            "{}/../../examples/vendor/cube.step",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let make_design = || {
+            let mut design = Design::default();
+            let asset = design.add_imported_asset(ImportedAsset {
+                path: fixture.clone(),
+                format: AssetFormat::Step,
+                content_hash: None,
+                root: None,
+                span: Span::new(0, 0),
+            });
+            design.add_shape(
+                ShapeKind::ImportedSolid { asset },
+                Span::new(0, 0),
+                Vec::new(),
+            );
+            design
+        };
+        let hash_of = || {
+            let design = make_design();
+            let mut backend = StubBackend::new();
+            let h = lower(&design, &mut backend).expect("lowers");
+            match backend.node(h) {
+                Some(StubNode::Imported { hash, .. }) => hash.clone(),
+                other => panic!("expected an Imported node, got {other:?}"),
+            }
+        };
+        let a = hash_of();
+        let b = hash_of();
+        assert_eq!(a, b, "the content hash must be deterministic across reads");
+        assert_eq!(a.len(), 16, "FNV-1a 64-bit renders as 16 hex chars");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 5 Phase 2: the imported solid as a first-class BOOLEAN + CONNECT operand
+// ---------------------------------------------------------------------------
+//
+// An `import_geometry` solid is immutable, but it is a FULL first-class `Solid`: a
+// `union`/`bore_hole` operand (the foreign part stays untouched; the boolean RESULT is
+// ours and is freely editable), and a connector endpoint that flows through the
+// assembly solver. The ONE illegal move is editing the bought part's construction
+// history in place — a tagged `shell`/selective fillet over a bare imported base is
+// E0449, never a generic zero-match. These tests prove all four without OCCT (the
+// StubBackend lowers + the committed `vendor/cube.step` fixture stands in for the
+// foreign B-rep).
+#[cfg(test)]
+mod import_geometry_phase2 {
+    use super::*;
+    use datum_core::geom::{lower, StubBackend, StubNode};
+    use datum_core::ir::{
+        AssetFormat, Design, ImportedAsset, Quantity, ShapeKind, SubShapeKind, SubShapeRef,
+    };
+    use datum_core::span::Span;
+
+    /// The committed in-tree fixture (a 20mm cube exported by the STEP writer). The
+    /// lower-time `is_file()` guard requires a real path, so success-path tests point
+    /// the asset at it; E0449 fires BEFORE any read, so the illegal-edit tests can use
+    /// any path.
+    fn fixture_path() -> String {
+        format!(
+            "{}/../../examples/vendor/cube.step",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    /// Build a design with a single `ImportedSolid` leaf over the given asset path and
+    /// return `(design, leaf_id)` so a test can hang a boolean / editor / connector off
+    /// it. The path is read only at lower time (and only on the success paths).
+    fn design_with_imported(path: String) -> (Design, datum_core::ir::ShapeId) {
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path,
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: Span::new(0, 0),
+        });
+        let leaf = design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        (design, leaf)
+    }
+
+    // (2.1) BOOLEAN: union(box, imported) lowers + records a compound (the foreign solid
+    // is an ordinary operand; no special-casing).
+    #[test]
+    fn union_of_a_box_and_an_imported_solid_lowers() {
+        let (mut design, imported) = design_with_imported(fixture_path());
+        let blank = datum_core::geom_stub::box3(
+            &mut design,
+            Quantity::mm(40.0),
+            Quantity::mm(40.0),
+            Quantity::mm(12.0),
+            Span::new(0, 0),
+        );
+        let _root = datum_core::geom_stub::union(&mut design, &[blank, imported], Span::new(0, 0));
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("union(box, imported) must lower");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Compound { .. })),
+            "union lowers to a compound over both operands, got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // (2.1) BOOLEAN: bore_hole against the imported solid lowers (editing the RESULT of a
+    // boolean is fine — that result is our derived solid).
+    #[test]
+    fn bore_hole_against_an_imported_solid_lowers() {
+        let (mut design, imported) = design_with_imported(fixture_path());
+        let axis = design.add_shape(ShapeKind::Axis, Span::new(0, 0), Vec::new());
+        // bore_hole's IR carries the blank + axis as inputs (the geom_stub builder).
+        let _root = datum_core::geom_stub::bore_hole(
+            &mut design,
+            imported,
+            Quantity::mm(8.0),
+            axis,
+            Span::new(0, 0),
+        );
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("bore_hole against imported must lower");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Cut { .. })),
+            "bore_hole lowers to a cut, got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // (2.2) E0449: shelling a bought part in place is the illegal in-place edit — even
+    // the universal `all` tag (you cannot hollow a foreign part's history). Fires BEFORE
+    // the asset is read, so a nonexistent path still yields E0449 (not E0445).
+    #[test]
+    fn shell_of_a_bare_imported_solid_is_e0449() {
+        let (mut design, imported) =
+            design_with_imported("/no/such/asset/should/be/read.step".to_string());
+        let open = vec![SubShapeRef {
+            shape: imported,
+            kind: SubShapeKind::Face,
+            tag: "top".to_string(),
+        }];
+        let _root = datum_core::geom_stub::shell(
+            &mut design,
+            imported,
+            open,
+            Quantity::mm(2.0),
+            Span::new(0, 0),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("shelling a bought part must fail");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0449")),
+            "a tagged shell of an imported solid must be E0449 (not E0445/E0434), got: {err:?}"
+        );
+    }
+
+    // (2.2) E0449: a SELECTIVE fillet referencing a NAMED edge tag the bought part never
+    // built is the illegal in-place edit — never the generic zero-match E0434.
+    #[test]
+    fn selective_fillet_of_a_named_imported_edge_is_e0449() {
+        let (mut design, imported) =
+            design_with_imported("/no/such/asset/should/be/read.step".to_string());
+        let edges = SubShapeRef {
+            shape: imported,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let _root = datum_core::geom_stub::fillet_edges(
+            &mut design,
+            imported,
+            edges,
+            Quantity::mm(2.0),
+            Span::new(0, 0),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a named-tag fillet must fail");
+        let codes: Vec<_> = err.iter().filter_map(|d| d.code.as_deref()).collect();
+        assert!(
+            codes.contains(&"E0449"),
+            "a named-tag selective fillet of an imported solid must be E0449, got: {codes:?}"
+        );
+        assert!(
+            !codes.contains(&"E0434"),
+            "E0449 must REPLACE the generic zero-match E0434 for an imported base: {codes:?}"
+        );
+    }
+
+    // (2.2) ALLOWED: the universal `edge_all` rounds the WHOLE foreign body — no
+    // construction history needed — so it lowers (routes to the all-edges fillet). This
+    // is the explicit "all-edges fillet/chamfer via edge_all is fine" carve-out.
+    #[test]
+    fn all_edges_fillet_of_an_imported_solid_lowers() {
+        let (mut design, imported) = design_with_imported(fixture_path());
+        let edges = SubShapeRef {
+            shape: imported,
+            kind: SubShapeKind::Edge,
+            tag: "all".to_string(),
+        };
+        let _root = datum_core::geom_stub::fillet_edges(
+            &mut design,
+            imported,
+            edges,
+            Quantity::mm(1.0),
+            Span::new(0, 0),
+        );
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("edge_all fillet of imported must lower");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Fillet { .. })),
+            "edge_all over an imported base routes to the all-edges fillet, got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // The two shipped Phase-2 examples compile through the module-aware (sandboxed) path.
+    #[test]
+    fn import_boolean_example_compiles() {
+        let r = compile_example("import_boolean.datum");
+        assert!(
+            r.accepted(),
+            "import_boolean.datum must compile, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn import_connect_example_compiles_and_places_via_a_connector() {
+        let r = compile_example("import_connect.datum");
+        assert!(
+            r.accepted(),
+            "import_connect.datum must compile, got: {:?}",
+            error_messages(&r)
+        );
+        // The imported solid flows through the assembly solver: the design records an
+        // assembly part joined by exactly the one connector that places the foreign pin.
+        let design = r.design.expect("import_connect compiles to IR");
+        assert_eq!(
+            design.connectors.len(),
+            1,
+            "the imported solid is placed by exactly one connector"
+        );
+        assert!(
+            design
+                .shapes
+                .iter()
+                .any(|s| matches!(s.kind, ShapeKind::ImportedSolid { .. })),
+            "the placed assembly contains the imported solid as a node"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 5 Phase 3: insertion_bevel + pocket_to_fit + VERIFIED fit
+// ---------------------------------------------------------------------------
+//
+// The headline use case: design packaging AGAINST a bought part. `pocket_to_fit` sizes a
+// pocket from the part's MEASURED mate Ø + a fit band; `insertion_bevel` ramps the mouth;
+// both AUTO-EMIT the clearance/interference obligations that VERIFY the fit against the
+// real B-rep. These tests run kernel-free (the StubBackend's deterministic placeholder
+// `measure_mate` exercises the lowering math + the E-code negatives without OCCT); the
+// real-kernel measurement + the verification exit codes are exercised in the CLI tests.
+#[cfg(test)]
+mod import_geometry_phase3 {
+    use super::*;
+    use datum_core::geom::{lower, StubBackend, StubNode};
+    use datum_core::ir::{
+        AssetFormat, Design, ImportedAsset, MateKind, Metric, Quantity, ShapeKind, ShapeId,
+        SubShapeKind, SubShapeRef,
+    };
+    use datum_core::span::Span;
+
+    fn fixture_path() -> String {
+        format!(
+            "{}/../../examples/vendor/plug.step",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    fn span() -> Span {
+        Span::new(0, 0)
+    }
+
+    /// A design with a `box` base + an `ImportedSolid` plug leaf, returning
+    /// `(design, base_id, imported_id)`.
+    fn design_with_base_and_plug(path: String) -> (Design, ShapeId, ShapeId) {
+        let mut design = Design::default();
+        let base = datum_core::geom_stub::box3(
+            &mut design,
+            Quantity::mm(60.0),
+            Quantity::mm(40.0),
+            Quantity::mm(25.0),
+            span(),
+        );
+        let asset = design.add_imported_asset(ImportedAsset {
+            path,
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: span(),
+        });
+        let plug = design.add_shape(ShapeKind::ImportedSolid { asset }, span(), Vec::new());
+        (design, base, plug)
+    }
+
+    fn shaft(sym: &str) -> datum_core::ir::FitSymbol {
+        datum_core::ir::FitSymbol::new(sym)
+    }
+
+    // pocket_to_fit lowers to a CUT (the pocket cutter), sized from the MEASURED mate Ø —
+    // SAME-IR (no new kernel op), the way bore_hole lowers.
+    #[test]
+    fn pocket_to_fit_lowers_to_a_cut_sized_from_the_measured_mate() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let _pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("pocket_to_fit must lower");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Cut { .. })),
+            "pocket_to_fit lowers to a cut (a coaxial pocket), got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // DETERMINISM: the SAME fixture measured twice yields the SAME resolved mate Ø, so the
+    // pocket cutter diameter is identical across two lowers (the §3 canonical rule, never
+    // OCCT order). The stub derives the Ø deterministically from the content hash.
+    #[test]
+    fn pocket_diameter_is_deterministic_across_two_lowers() {
+        let cutter_d = || {
+            let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+            let _ = datum_core::geom_stub::pocket_to_fit(
+                &mut design,
+                base,
+                plug,
+                MateKind::Outer,
+                shaft("g6"),
+                span(),
+            );
+            let mut backend = StubBackend::new();
+            let root = lower(&design, &mut backend).expect("lowers");
+            // The cut's cutter (b) is a translated cylinder; walk to its diameter.
+            let Some(StubNode::Cut { b, .. }) = backend.node(root) else {
+                panic!("expected a cut");
+            };
+            let Some(StubNode::Translate { inner, .. }) = backend.node(*b) else {
+                panic!("expected a translated cutter");
+            };
+            let Some(StubNode::Cylinder { diameter, .. }) = backend.node(*inner) else {
+                panic!("expected a cylinder cutter");
+            };
+            *diameter
+        };
+        let a = cutter_d();
+        let b = cutter_d();
+        assert_eq!(a, b, "the same part must size the same pocket Ø across lowers");
+        assert!(a > 0.0, "the derived pocket Ø is positive");
+    }
+
+    // insertion_bevel lowers to a CHAMFER (SAME-IR — the existing chamfer op), reducing
+    // material at the pocket mouth.
+    #[test]
+    fn insertion_bevel_lowers_to_a_chamfer_at_the_mouth() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mouth = SubShapeRef {
+            shape: pocket,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let _bevel = datum_core::geom_stub::insertion_bevel(
+            &mut design,
+            pocket,
+            plug,
+            mouth,
+            MateKind::Outer,
+            Quantity::mm(0.15),
+            Quantity::mm(3.0),
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("insertion_bevel must lower");
+        // The bevel lowers to the selective chamfer over the resolved mouth edge.
+        assert!(
+            matches!(backend.node(root), Some(StubNode::ChamferEdges { .. })),
+            "insertion_bevel lowers to a (selective) chamfer, got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // The auto-emitted obligations: pocket_to_fit / insertion_bevel each push the
+    // interference + clearance obligations against the imported part (§3.4 — the fit is a
+    // compiler gate). Driven through the full evaluator on a compiled source.
+    #[test]
+    fn pocket_to_fit_auto_emits_the_two_fit_obligations() {
+        let src = r#"
+            struct Seat { d: Length, fit: FitClass }
+            import_geometry plug "examples/vendor/plug.step";
+            fn main() {
+                process fdm;
+                let tray = box(60.0mm, 40.0mm, 25.0mm);
+                let pocket = pocket_to_fit(tray, plug.mate_outer, g6);
+                emit assembly(pocket);
+            }
+        "#;
+        let r = compile_source_in_repo(src);
+        let design = r.design.expect("compiles");
+        // Two auto-emitted obligations: an interference gate + a clearance companion.
+        assert_eq!(design.obligations.len(), 2, "pocket_to_fit emits 2 obligations");
+        assert!(
+            design.obligations.iter().any(|o| matches!(
+                o.predicate.as_ref().map(|p| p.metric),
+                Some(Metric::Interference)
+            )),
+            "an interference obligation is auto-emitted"
+        );
+        assert!(
+            design.obligations.iter().any(|o| matches!(
+                o.predicate.as_ref().map(|p| p.metric),
+                Some(Metric::Clearance)
+            )),
+            "a clearance obligation is auto-emitted"
+        );
+    }
+
+    // E0452: an INVALID fit class (a hole `H7` where a SHAFT is wanted — no defined
+    // interference against the H7 datum hole) is a clean lowering E-code.
+    #[test]
+    fn invalid_fit_class_is_e0452() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let _ = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("H7"), // a second hole — no defined interference
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("H7 (a hole) is an invalid pocket fit");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0452")),
+            "an invalid fit class must be E0452, got: {err:?}"
+        );
+    }
+
+    // E0450: a `.mate_*` on a NON-imported solid (a plain box has no mate feature) is a
+    // clean lowering E-code — a mate is only defined on a foreign part.
+    #[test]
+    fn mate_on_a_non_imported_solid_is_e0450() {
+        let mut design = Design::default();
+        let base = datum_core::geom_stub::box3(
+            &mut design,
+            Quantity::mm(60.0),
+            Quantity::mm(40.0),
+            Quantity::mm(25.0),
+            span(),
+        );
+        // Use the BOX itself as the "imported" operand — it is not an ImportedSolid.
+        let _ = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            base,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a mate on a non-imported solid fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0450")),
+            "a mate on a non-imported solid must be E0450, got: {err:?}"
+        );
+    }
+
+    // E0453: a non-positive lead-in (the bevel ramp spans nothing) is a clean E-code.
+    #[test]
+    fn non_positive_lead_in_is_e0453() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mouth = SubShapeRef {
+            shape: pocket,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let _ = datum_core::geom_stub::insertion_bevel(
+            &mut design,
+            pocket,
+            plug,
+            mouth,
+            MateKind::Outer,
+            Quantity::mm(0.15),
+            Quantity::mm(0.0), // non-positive lead-in
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a zero lead-in fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0453")),
+            "a non-positive lead-in must be E0453, got: {err:?}"
+        );
+    }
+
+    // E0454: a non-positive clearance opens no ramp — a clean E-code.
+    #[test]
+    fn non_positive_clearance_is_e0454() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mouth = SubShapeRef {
+            shape: pocket,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let _ = datum_core::geom_stub::insertion_bevel(
+            &mut design,
+            pocket,
+            plug,
+            mouth,
+            MateKind::Outer,
+            Quantity::mm(0.0), // non-positive clearance
+            Quantity::mm(3.0),
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a zero clearance fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0454")),
+            "a non-positive clearance must be E0454, got: {err:?}"
+        );
+    }
+
+    // E0454: a clearance >= the lead-in is too large to form a ramp (a step, not a chamfer).
+    #[test]
+    fn clearance_wider_than_lead_in_is_e0454() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        let pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mouth = SubShapeRef {
+            shape: pocket,
+            kind: SubShapeKind::Edge,
+            tag: "top".to_string(),
+        };
+        let _ = datum_core::geom_stub::insertion_bevel(
+            &mut design,
+            pocket,
+            plug,
+            mouth,
+            MateKind::Outer,
+            Quantity::mm(4.0), // clearance > lead_in
+            Quantity::mm(3.0),
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("clearance wider than lead-in fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0454")),
+            "a clearance >= the lead-in must be E0454, got: {err:?}"
+        );
+    }
+
+    // E0456: a pocket as wide as the base footprint leaves no wall — a clean E-code. The
+    // stub's deterministic mate Ø is in [8, 24)mm; a tiny base footprint forces the
+    // pocket past the wall.
+    #[test]
+    fn pocket_wider_than_the_wall_is_e0456() {
+        let mut design = Design::default();
+        // A 4mm-square base: any plug pocket (≥ 8mm Ø) exceeds it.
+        let base = datum_core::geom_stub::box3(
+            &mut design,
+            Quantity::mm(4.0),
+            Quantity::mm(4.0),
+            Quantity::mm(25.0),
+            span(),
+        );
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: fixture_path(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: span(),
+        });
+        let plug = design.add_shape(ShapeKind::ImportedSolid { asset }, span(), Vec::new());
+        let _ = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            plug,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a pocket past the wall fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0456")),
+            "a pocket wider than the base wall must be E0456, got: {err:?}"
+        );
+    }
+
+    // The shipped packaging example compiles through the module-aware (sandboxed) path.
+    #[test]
+    fn packaging_tray_example_compiles() {
+        let r = compile_example("packaging_tray.datum");
+        assert!(
+            r.accepted(),
+            "packaging_tray.datum must compile, got: {:?}",
+            error_messages(&r)
+        );
+        // It auto-emits the verifying obligations (a clearance + an interference gate per
+        // builder): pocket_to_fit + insertion_bevel = 4 obligations.
+        let design = r.design.expect("compiles to IR");
+        assert_eq!(
+            design.obligations.len(),
+            4,
+            "pocket_to_fit + insertion_bevel auto-emit 4 verifying obligations"
         );
     }
 }

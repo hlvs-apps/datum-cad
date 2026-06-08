@@ -6,14 +6,14 @@ type-checks composition, and statically *rejects* malformed designs with
 localized errors** — the way `rustc` rejects code that won't compile — before any
 geometry is built.
 
-This repository contains the **complete M0→M9 pipeline**:
+This repository contains the **complete M0→M12 pipeline**:
 
 | Milestone | What it delivers |
 |-----------|-----------------|
 | **M0** | Compiler front-end: lex → parse → typeck → fuel-limited eval → IR → **static rejection** of malformed composition before any geometry |
 | **M1** | OpenCASCADE backend + **STL/STEP export** — `datum build -o part.stl` |
 | **M2** | Obligation discharge against real geometry (clearance, interference) with Pass/Fail/**Indeterminate** lattice |
-| **M3** | ISO/DIN norm std-lib: cap screws, hex nuts, ball bearings — purchased parts with mounting interfaces |
+| **M3** | ISO/DIN norm std-lib: cap screws, hex nuts, ball bearings — purchased parts with mounting interfaces; `datum bom` emits a deterministic, counted bill of materials of them |
 | **M4** | Assembly: connector-derived positioning, no-loose-parts DOF check, collision, assembly instructions |
 | **M4-checks** | Human assemblability: fastener tool-accessibility + collision-free insertion-order |
 | **M5** | Optimizers: constraint-driven parameter + material selection, using obligation-discharge as the feasibility oracle |
@@ -22,6 +22,10 @@ This repository contains the **complete M0→M9 pipeline**:
 | **M8** | **Real involute gears** — `spur_gear` / `helical_gear` extrude the involute tooth profile (teeth, not disks) |
 | **D** | **Hardening: no silent CI green-lights.** Exit code **`3`** for indeterminate (unmeasured) results; project-relative `import` **sandbox** (**`E0389`**, path traversal rejected); `emit` controls what `build -o` exports |
 | **M9** | **Language depth (front-end only, no IR change):** control flow (`if`/`else`, bounded `for` over a range or list), collections (`[T]` lists, literals, indexing, `len`, iteration), multi-value returns (`(T, U)` tuples, `let (a, b) = …` destructuring), and the `..` spread into variadic builtins — the std-lib (bolt circles, gear chains) is now writable in datum itself |
+| **M10** | **Deep-modeling primitives:** `box` (axis-aligned block), `revolve` (rectangular section → shaft/disc/cone, no sketch grammar), `fillet` (round all edges of a solid), `chamfer` (bevel all edges of a solid), and `linear_pattern` / `circular_pattern` (compound of spaced / bolt-circle copies) — each a single IR node lowering to the same `GeometryBackend`, with localized positivity guards (`E0422`–`E0433`) for every degenerate input |
+| **M10.5** | **Buildability (DFM) v1:** the compiler measures a manufacturability obligation off the IR and **rejects** a part its declared process cannot make — minimum-wall of a bored cylinder vs. the process `min_wall` (**`E0500`**), a hard `check`-phase error, false-positive-free by construction |
+| **M11** | **Deep-modeling vocabulary (Pillar 2):** opaque 2D `Profile` + `Path` types (from dimensioned-scalar builtins only — no sketcher, no coordinates) feeding `extrude` / `sweep` / `loft`; a deterministic `.face_*`/`.edge_*` sub-shape reference scheme (`EdgeSet`/`FaceSet`, tag-resolved by a canonical ε-tie-broken geometric rule in `datum-core`, OCCT-version-stable) feeding `shell` and **selective** `fillet_edges` / `chamfer_edges` + `edge_between` — a contiguous `E0434`–`E0444` guard band; boolean tag propagation deferred |
+| **M12** | **Pillar 5 — import + design around bought parts:** `import_geometry <name> "path"` references an external **STEP/STL** B-rep as an **immutable, measurable, boolean-able, connectable** `Solid` (reusing the `import` `Str` token + the **E0389** sandbox; read at **lower** time, never in the I/O-free evaluator; bytes pinned by a deterministic FNV-1a content hash). `pocket_to_fit` sizes a pocket to the part's **measured** `.mate_*` Ø through the `fit.rs` band and `insertion_bevel` ramps the mouth (lowering to the existing `chamfer_edges`), both **auto-emitting `clearance`/`interference` obligations** so the lead-in fit is **discharge-verified, not hoped** (a too-tight pocket hard-fails exit 1) — a contiguous `E0445`–`E0457` guard band; the asset manifest (Approach C) deferred to M13 |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
@@ -67,6 +71,7 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs; exit `3` if any obligation could not be MEASURED (indeterminate). |
 | `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Exit `1` on a loose/colliding/obstructed part or no insertion order; exit `3` if a collision / accessibility / insertion result could not be MEASURED (indeterminate). |
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
+| `datum bom <PATH>`               | Emit a deterministic **bill of materials** of the design's purchasable standard parts — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`); exit `1` if rejected at compile time, `2` on a missing file. |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
 
 Exit codes:
@@ -74,8 +79,8 @@ Exit codes:
 | Code | Meaning |
 | ---- | ------- |
 | `0`  | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
-| `1`  | Rejected with hard errors, a hard-FAILing obligation (a measured violation), a loose/colliding/obstructed assembly, a geometry build failure (including an unsupported `-o` extension), or a missing entry file (`E0380`) for `check`/`build`/`verify`/`assembly`. |
-| `2`  | Usage error in the invocation: ambiguous `-o` over multiple emits, optimizer argument errors, or a missing file passed to `lex`. |
+| `1`  | Rejected with hard errors, a hard-FAILing obligation (a measured violation), a loose/colliding/obstructed assembly, or a geometry build failure (including an unsupported `-o` extension). |
+| `2`  | Usage / I/O error in the invocation: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`bom`/`lex`), ambiguous `-o` over multiple emits, or optimizer argument errors. |
 | `3`  | INDETERMINATE — a check could not be MEASURED (geometry build failed, or this `datum` was built without OCCT), so the design was never verified. Distinct from `1` so CI never green-lights an unmeasured design and can tell a violation (`1`) apart from an unmeasured result (`3`). Applies to `verify`, `build` (obligations) and `assembly` (collision / accessibility / insertion). |
 
 ---
@@ -181,14 +186,15 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     standard.rs norms.rs     ISO/DIN norm parts
     material.rs fit.rs       material library + fit-class arithmetic
     check.rs diag.rs         static checks + ariadne diagnostics
+    dfm.rs                   design-for-manufacture (buildability) checks
     pipeline.rs process.rs   end-to-end driver + process annotations
-  (src/ unit tests)          424 unit tests across the modules above
-  tests/integration.rs       28 end-to-end integration tests
+  (src/ unit tests)          541 unit tests across the modules above
+  tests/integration.rs       55 end-to-end integration tests
 crates/datum-cli/     binary `datum`: CLI driver
-  tests/cli_build.rs         34 CLI pipeline tests
+  tests/cli_build.rs         49 CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
-  tests/                     42 discharge, export, optimize, assembly tests
-examples/             24 example programs (20 single-file + 4 directory modules; 26 .datum files)
+  tests/                     82 discharge, export, optimize, assembly tests
+examples/             37 example programs (33 single-file + 4 directory modules; 39 .datum files)
 artifacts/            built STL + STEP outputs committed for reference
 ```
 
@@ -201,11 +207,19 @@ Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate).
 
 ```sh
 cargo build --workspace
-cargo test --workspace    # 528 tests
+cargo test --workspace    # 727 tests
 cargo clippy --all-targets -D warnings
 ```
 
 ---
+
+## Where this is going
+
+See [`VISION.md`](VISION.md) for the north-star: the seven pillars (toleranced
+PDF drawings, deep 3D modeling, a norm-based standard library, an interactive 3D
+viewer, foreign-geometry import with fit-to-part bevels, **buildability** —
+CNC/FDM/casting/robotic assembly — and the AI-native authoring loop) and the
+M10+ roadmap toward producing real parts with no human in the loop.
 
 ## Open items
 

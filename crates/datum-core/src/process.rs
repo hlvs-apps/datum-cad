@@ -123,6 +123,17 @@ impl BuiltinProcess {
         m
     }
 
+    /// This process's MINIMUM-WALL design-for-manufacture threshold, as a
+    /// [`Quantity`] in mm — the thinnest wall the process can reliably produce.
+    /// Reads the single source of truth, [`BuiltinProcess::params`], so the DFM
+    /// checker ([`crate::dfm`]) and the obligation engine see the SAME number.
+    /// Every built-in process declares a `min_wall`, so this never returns `None`
+    /// for a real process; the `Option` is defensive against a future process
+    /// that omits it (the DFM rule then simply does not fire — no false positive).
+    pub fn min_wall(self) -> Option<Quantity> {
+        self.params().get("min_wall").copied()
+    }
+
     /// Lower this built-in process to the SAME IR a v1 `target` produced: a
     /// [`TargetInfo`] named by its [`BuiltinProcess::kind_name`] with its
     /// [`BuiltinProcess::params`] as fields. The `span` is a synthetic zero span
@@ -175,6 +186,29 @@ mod tests {
             let info = t.get(p.ident()).expect("process seeded");
             assert_eq!(info.kind, p.kind_name());
             assert!(!info.fields.is_empty(), "{} has params", p.ident());
+        }
+    }
+
+    #[test]
+    fn every_process_declares_a_min_wall_dfm_threshold() {
+        // The DFM min-wall rule reads `min_wall` from the same params table the
+        // obligation engine does. Every built-in process must declare one (a
+        // Length), so the rule has a threshold to measure against.
+        let expected = [
+            (BuiltinProcess::Fdm, 1.2),
+            (BuiltinProcess::Sla, 0.6),
+            (BuiltinProcess::CncMill, 0.8),
+            (BuiltinProcess::Turning, 0.8),
+            (BuiltinProcess::Casting, 3.0),
+        ];
+        for (p, mm) in expected {
+            let w = p.min_wall().expect("every process declares min_wall");
+            assert_eq!(w.dim, Dimension::Length);
+            assert!(
+                crate::units::approx_eq(w.value, mm, 1e-12),
+                "{} min_wall should be {mm}mm",
+                p.ident()
+            );
         }
     }
 

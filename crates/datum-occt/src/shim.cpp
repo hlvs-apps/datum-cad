@@ -7,34 +7,59 @@
 // can never crash the kernel.
 
 #include "src/shim.h"
+// The cxx-generated bridge header — for the shared `ImportResult` struct returned by
+// the free-function import readers (Pillar 5). Included here (not in shim.h) so the
+// struct's definition is visible to their implementations below.
+#include "datum-occt/src/lib.rs.h"
 
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepOffsetAPI_MakePipeShell.hxx>
+#include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <GeomAPI_PointsToBSpline.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <TColgp_Array1OfPnt.hxx>
+#include <gp_Circ.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <Message_PrinterOStream.hxx>
 #include <OSD.hxx>
 #include <Poly_Triangulation.hxx>
+#include <RWStl.hxx>
+#include <STEPControl_Reader.hxx>
+#include <StlAPI_Reader.hxx>
 #include <STEPControl_StepModelType.hxx>
 #include <STEPControl_Writer.hxx>
 #include <Standard_Failure.hxx>
@@ -44,10 +69,13 @@
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
@@ -102,6 +130,61 @@ std::size_t OcctCtx::box3(double dx, double dy, double dz) {
     throw std::runtime_error(std::string("OCCT box: ") + e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT box: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::revolve(double width, double height, double angle) {
+  try {
+    // As in cylinder()/box3(): require finiteness so +Infinity cannot slip past a
+    // bare `> 0` guard and build a degenerate, kernel-hanging solid. The angle must
+    // be in (0, 2*pi]: a non-positive angle revolves nothing, and beyond 2*pi the
+    // section would self-overlap (the kernel produces a non-manifold/invalid solid).
+    if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.0 ||
+        height <= 0.0) {
+      throw std::runtime_error(
+          "revolve: width and height must be positive and finite");
+    }
+    if (!std::isfinite(angle) || angle <= 0.0 || angle > 2.0 * M_PI + 1e-9) {
+      throw std::runtime_error(
+          "revolve: angle must be in (0, 2*pi] and finite");
+    }
+    // The rectangular section in the X-Z half-plane (y = 0), inner edge on the Z
+    // axis: a closed polygon (0,0) -> (width,0) -> (width,height) -> (0,height).
+    BRepBuilderAPI_MakePolygon poly;
+    poly.Add(gp_Pnt(0.0, 0.0, 0.0));
+    poly.Add(gp_Pnt(width, 0.0, 0.0));
+    poly.Add(gp_Pnt(width, 0.0, height));
+    poly.Add(gp_Pnt(0.0, 0.0, height));
+    poly.Close();
+    if (!poly.IsDone()) {
+      throw std::runtime_error("revolve: could not build the section wire");
+    }
+    BRepBuilderAPI_MakeFace face(poly.Wire(), /*OnlyPlane=*/true);
+    if (!face.IsDone()) {
+      throw std::runtime_error("revolve: could not build the section face");
+    }
+    // Revolve the section about the global Z axis through the origin.
+    const gp_Ax1 zaxis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
+    BRepPrimAPI_MakeRevol revol(face.Face(), zaxis, angle);
+    revol.Build();
+    if (!revol.IsDone()) {
+      throw std::runtime_error("revolve: revolution failed");
+    }
+    TopoDS_Shape solid = revol.Shape();
+    if (solid.IsNull()) {
+      throw std::runtime_error("revolve: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT revolve: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve revolve's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("revolve: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT revolve: unknown C++ exception");
   }
 }
 
@@ -254,6 +337,596 @@ std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
   }
 }
 
+std::size_t OcctCtx::fillet(std::size_t h, double radius) {
+  try {
+    // A non-finite radius would make BRepFilletAPI build a degenerate round (or
+    // FAULT deep in the kernel); a non-positive radius rounds nothing/inverts.
+    // Reject both at the boundary so they surface as a clean Err, never a crash.
+    if (!std::isfinite(radius) || radius <= 0.0) {
+      throw std::runtime_error("fillet: radius must be positive and finite");
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("fillet: base solid is null");
+    }
+    BRepFilletAPI_MakeFillet mk(solid);
+    // Add EVERY edge of the solid at the uniform radius.
+    std::size_t edges = 0;
+    for (TopExp_Explorer ex(solid, TopAbs_EDGE); ex.More(); ex.Next()) {
+      mk.Add(radius, TopoDS::Edge(ex.Current()));
+      ++edges;
+    }
+    if (edges == 0) {
+      throw std::runtime_error("fillet: the solid has no edges to round");
+    }
+    mk.Build();
+    // REQUIRE success: a radius too large for the smallest edge makes the fillet
+    // fail to converge. Surface that as an Err (mapped to E0430 upstream), never a
+    // half-built / invalid shape.
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "fillet: the operation failed (the radius is likely too large for the "
+          "smallest edge)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("fillet: produced a null solid");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT fillet: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve fillet's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("fillet: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT fillet: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::chamfer(std::size_t h, double distance) {
+  try {
+    // A non-finite distance would make BRepFilletAPI build a degenerate bevel (or
+    // FAULT deep in the kernel); a non-positive distance bevels nothing/inverts.
+    // Reject both at the boundary so they surface as a clean Err, never a crash.
+    if (!std::isfinite(distance) || distance <= 0.0) {
+      throw std::runtime_error("chamfer: distance must be positive and finite");
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("chamfer: base solid is null");
+    }
+    BRepFilletAPI_MakeChamfer mk(solid);
+    // Add EVERY edge of the solid at the uniform setback distance. The single-arg
+    // Add(dist, edge) applies a symmetric chamfer (the same setback on both faces
+    // adjacent to the edge).
+    std::size_t edges = 0;
+    for (TopExp_Explorer ex(solid, TopAbs_EDGE); ex.More(); ex.Next()) {
+      mk.Add(distance, TopoDS::Edge(ex.Current()));
+      ++edges;
+    }
+    if (edges == 0) {
+      throw std::runtime_error("chamfer: the solid has no edges to bevel");
+    }
+    mk.Build();
+    // REQUIRE success: a distance too large for the smallest edge makes the chamfer
+    // fail to converge. Surface that as an Err (mapped to E0433 upstream), never a
+    // half-built / invalid shape.
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "chamfer: the operation failed (the distance is likely too large for the "
+          "smallest edge)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("chamfer: produced a null solid");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT chamfer: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve chamfer's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("chamfer: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT chamfer: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::profile(rust::Slice<const double> pts) {
+  try {
+    // The polygon is interleaved [x0, y0, x1, y1, …] in the z = 0 plane, CCW, with
+    // the first point NOT repeated. A closed planar wire needs at least 3 vertices.
+    if (pts.size() < 6 || (pts.size() % 2) != 0) {
+      throw std::runtime_error(
+          "profile: polygon needs at least 3 (x, y) points");
+    }
+    BRepBuilderAPI_MakePolygon poly;
+    const std::size_t npts = pts.size() / 2;
+    for (std::size_t i = 0; i < npts; ++i) {
+      const double x = pts[2 * i];
+      const double y = pts[2 * i + 1];
+      // A non-finite vertex would build a degenerate wire (or FAULT deep in the
+      // kernel on a later operation). Reject it at the boundary, like translate.
+      if (!std::isfinite(x) || !std::isfinite(y)) {
+        throw std::runtime_error("profile: non-finite polygon point");
+      }
+      poly.Add(gp_Pnt(x, y, 0.0));
+    }
+    poly.Close();
+    if (!poly.IsDone()) {
+      throw std::runtime_error("profile: could not build the section wire");
+    }
+    // OnlyPlane = true: the wire lies in z = 0, so the face is the planar region it
+    // bounds. REQUIRE success before returning (a self-touching wire fails here).
+    BRepBuilderAPI_MakeFace face(poly.Wire(), /*OnlyPlane=*/true);
+    if (!face.IsDone()) {
+      throw std::runtime_error("profile: could not build the section face");
+    }
+    TopoDS_Shape result = face.Face();
+    if (result.IsNull()) {
+      throw std::runtime_error("profile: produced a null face");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT profile: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve profile's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("profile: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT profile: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::extrude(std::size_t h, double height) {
+  try {
+    // A non-finite/non-positive height extrudes nothing (a zero-volume prism) — the
+    // lowerer already rejects it (E0441), but the boundary guards too so a direct
+    // caller cannot build a degenerate prism / FAULT the kernel.
+    if (!std::isfinite(height) || height <= 0.0) {
+      throw std::runtime_error("extrude: height must be positive and finite");
+    }
+    const TopoDS_Shape& face = at(h);
+    if (face.IsNull()) {
+      throw std::runtime_error("extrude: profile face is null");
+    }
+    // Prism the profile face straight along +Z by `height`.
+    BRepPrimAPI_MakePrism mk(face, gp_Vec(0.0, 0.0, height));
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error("extrude: the prism operation failed");
+    }
+    TopoDS_Shape solid = mk.Shape();
+    if (solid.IsNull()) {
+      throw std::runtime_error("extrude: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT extrude: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve extrude's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("extrude: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT extrude: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::shell(std::size_t h, rust::Slice<const double> open_faces,
+                           double thickness) {
+  try {
+    // A non-finite/non-positive thickness offsets nothing (or inverts the wall) —
+    // the lowerer already rejects it (E0437), but the boundary guards too so a
+    // direct caller cannot FAULT the kernel.
+    if (!std::isfinite(thickness) || thickness <= 0.0) {
+      throw std::runtime_error("shell: thickness must be positive and finite");
+    }
+    // Each open face is 6 doubles: [px, py, pz, nx, ny, nz]. The centroid locates
+    // the face; the normal is carried for parity with datum-core but the centroid
+    // alone uniquely identifies a box face.
+    if (open_faces.empty() || (open_faces.size() % 6) != 0) {
+      throw std::runtime_error(
+          "shell: open-face keys must be a non-empty multiple of 6 doubles");
+    }
+    const std::size_t nkeys = open_faces.size() / 6;
+    for (std::size_t i = 0; i < open_faces.size(); ++i) {
+      if (!std::isfinite(open_faces[i])) {
+        throw std::runtime_error("shell: non-finite open-face key");
+      }
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("shell: base solid is null");
+    }
+    // For each resolved key, select the kernel face whose own centroid is NEAREST.
+    // This is a pure, TopExp-ORDER-INDEPENDENT lookup: the deterministic SELECTION
+    // (which tag -> which centroid) already happened in datum-core; the shim only
+    // resolves a centroid to its concrete face. Matching the nearest of the box's 6
+    // well-separated face centroids is unambiguous (a face-size epsilon guards it).
+    //
+    // The strict-`<` tie-break (keep the first TopExp hit on an EXACT distance tie) is
+    // safe ONLY because the box's 6 face centroids are well-separated: each resolved
+    // key lands at distance ~0 on exactly one of them and far from the rest, so a tie
+    // can never occur (the 1e-3 mm miss check below proves the closest is unique).
+    // CAVEAT for whoever extends the construction-tag catalog to NON-box primitives
+    // (e.g. a cone, where two centroids could coincide): the canonical ordering would
+    // then have to be enforced HERE in the matcher too, not only in the datum-core
+    // selector — otherwise TopExp order could leak back in on a tie.
+    TopTools_ListOfShape faces_to_remove;
+    for (std::size_t k = 0; k < nkeys; ++k) {
+      const double px = open_faces[6 * k + 0];
+      const double py = open_faces[6 * k + 1];
+      const double pz = open_faces[6 * k + 2];
+      const gp_Pnt target(px, py, pz);
+      TopoDS_Face best;
+      double best_dist = 0.0;
+      bool found = false;
+      for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(face, props);
+        const gp_Pnt c = props.CentreOfMass();
+        const double d = c.Distance(target);
+        if (!found || d < best_dist) {
+          best = face;
+          best_dist = d;
+          found = true;
+        }
+      }
+      if (!found) {
+        throw std::runtime_error("shell: the solid has no faces to open");
+      }
+      // The match must be CLOSE: a resolved centroid that lands far from every
+      // kernel face means the upstream resolution disagrees with this geometry
+      // (a programming error, never a silent wrong pick). 1e-3 mm is far below any
+      // real feature yet well above kernel centroid jitter.
+      if (best_dist > 1e-3) {
+        throw std::runtime_error(
+            "shell: a resolved open face did not match any face of the solid");
+      }
+      faces_to_remove.Append(best);
+    }
+    // Hollow inward: a NEGATIVE offset keeps the outer wall and removes material to
+    // leave a `thickness` shell, with `faces_to_remove` left open (no wall there).
+    BRepOffsetAPI_MakeThickSolid mk;
+    mk.MakeThickSolidByJoin(solid, faces_to_remove, -thickness,
+                            /*Tol=*/1.0e-3);
+    mk.Build();
+    // REQUIRE success: a thickness too large for the wall makes the offset fail.
+    // Surface that as an Err (mapped to E0437 upstream), never a half-built shape.
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "shell: the operation failed (the thickness is likely too large for the "
+          "wall)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("shell: produced a null solid");
+    }
+    // VERIFY the shell actually HOLLOWED the solid: a thickness too large for the
+    // wall makes MakeThickSolidByJoin return IsDone() == true but with the solid
+    // EFFECTIVELY UNCHANGED (it cannot offset, so it hands back the input volume) —
+    // a SILENT no-op the kernel does not flag. Require the result to have STRICTLY
+    // LESS volume than the input (material was removed); otherwise the wall is too
+    // thick and we reject it (mapped to E0437 upstream), never a silent wrong shape.
+    GProp_GProps in_props;
+    BRepGProp::VolumeProperties(solid, in_props);
+    GProp_GProps out_props;
+    BRepGProp::VolumeProperties(result, out_props);
+    const double in_vol = in_props.Mass();
+    const double out_vol = out_props.Mass();
+    if (!(out_vol > 0.0) || out_vol >= in_vol * (1.0 - 1.0e-6)) {
+      throw std::runtime_error(
+          "shell: the wall is too thick — the solid could not be hollowed (the "
+          "result removed no material)");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT shell: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve shell's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("shell: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT shell: unknown C++ exception");
+  }
+}
+
+// Select, for each resolved [midpoint, length] edge key, the kernel edge of `solid`
+// whose own midpoint is NEAREST, and append it to `selected`. This is a pure,
+// TopExp-ORDER-INDEPENDENT lookup: the deterministic SELECTION (which tag -> which
+// midpoints) already happened in datum-core; the shim only resolves a midpoint to its
+// concrete edge. The box's 12 edge midpoints are well-separated, so the nearest match
+// is unambiguous (a 1e-3 mm epsilon guards a mismatch). Throws if a key matches no
+// edge within tolerance (the upstream resolution disagrees with this geometry — a
+// programming error, never a silent wrong pick).
+//
+// As in the shell face matcher, the strict-`<` tie-break is safe ONLY because the box's
+// 12 edge midpoints are well-separated (no two coincide). If the catalog grows to a
+// primitive whose edge midpoints could tie, the canonical ordering must be enforced
+// HERE too, not just in the datum-core selector, so TopExp order can never leak in.
+static void select_edges_by_keys(const TopoDS_Shape& solid,
+                                 rust::Slice<const double> edges,
+                                 TopTools_ListOfShape& selected) {
+  // Each edge key is 4 doubles: [px, py, pz, length]. The midpoint locates the edge.
+  if (edges.empty() || (edges.size() % 4) != 0) {
+    throw std::runtime_error(
+        "fillet/chamfer_edges: edge keys must be a non-empty multiple of 4 doubles");
+  }
+  for (std::size_t i = 0; i < edges.size(); ++i) {
+    if (!std::isfinite(edges[i])) {
+      throw std::runtime_error("fillet/chamfer_edges: non-finite edge key");
+    }
+  }
+  const std::size_t nkeys = edges.size() / 4;
+  for (std::size_t k = 0; k < nkeys; ++k) {
+    const gp_Pnt target(edges[4 * k + 0], edges[4 * k + 1], edges[4 * k + 2]);
+    TopoDS_Edge best;
+    double best_dist = 0.0;
+    bool found = false;
+    for (TopExp_Explorer ex(solid, TopAbs_EDGE); ex.More(); ex.Next()) {
+      const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+      GProp_GProps props;
+      BRepGProp::LinearProperties(edge, props);
+      const gp_Pnt c = props.CentreOfMass();
+      const double d = c.Distance(target);
+      if (!found || d < best_dist) {
+        best = edge;
+        best_dist = d;
+        found = true;
+      }
+    }
+    if (!found) {
+      throw std::runtime_error("fillet/chamfer_edges: the solid has no edges");
+    }
+    // The match must be CLOSE: a resolved midpoint that lands far from every kernel
+    // edge means the upstream resolution disagrees with this geometry. 1e-3 mm is far
+    // below any real feature yet well above kernel jitter.
+    if (best_dist > 1e-3) {
+      throw std::runtime_error(
+          "fillet/chamfer_edges: a resolved edge did not match any edge of the solid");
+    }
+    selected.Append(best);
+  }
+}
+
+std::size_t OcctCtx::fillet_edges(std::size_t h, rust::Slice<const double> edges,
+                                  double radius) {
+  try {
+    if (!std::isfinite(radius) || radius <= 0.0) {
+      throw std::runtime_error("fillet_edges: radius must be positive and finite");
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("fillet_edges: base solid is null");
+    }
+    TopTools_ListOfShape selected;
+    select_edges_by_keys(solid, edges, selected);
+    // Add ONLY the selected edges to the SAME BRepFilletAPI_MakeFillet the all-edges
+    // fillet uses — a subset, the smallest kernel delta.
+    BRepFilletAPI_MakeFillet mk(solid);
+    for (TopTools_ListOfShape::Iterator it(selected); it.More(); it.Next()) {
+      mk.Add(radius, TopoDS::Edge(it.Value()));
+    }
+    mk.Build();
+    // REQUIRE success: a radius too large for the smallest SELECTED edge makes the
+    // fillet fail to converge. Surface that as an Err (mapped to E0436 upstream),
+    // never a half-built / invalid shape.
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "fillet_edges: the operation failed (the radius is likely too large for "
+          "the smallest selected edge)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("fillet_edges: produced a null solid");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT fillet_edges: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("fillet_edges: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT fillet_edges: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::chamfer_edges(std::size_t h, rust::Slice<const double> edges,
+                                   double distance) {
+  try {
+    if (!std::isfinite(distance) || distance <= 0.0) {
+      throw std::runtime_error("chamfer_edges: distance must be positive and finite");
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("chamfer_edges: base solid is null");
+    }
+    TopTools_ListOfShape selected;
+    select_edges_by_keys(solid, edges, selected);
+    // Add ONLY the selected edges to the SAME BRepFilletAPI_MakeChamfer the all-edges
+    // chamfer uses. Add(dist, edge) is the symmetric chamfer (same setback on both
+    // adjacent faces).
+    BRepFilletAPI_MakeChamfer mk(solid);
+    for (TopTools_ListOfShape::Iterator it(selected); it.More(); it.Next()) {
+      mk.Add(distance, TopoDS::Edge(it.Value()));
+    }
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "chamfer_edges: the operation failed (the distance is likely too large for "
+          "the smallest selected edge)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("chamfer_edges: produced a null solid");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT chamfer_edges: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("chamfer_edges: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT chamfer_edges: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::sweep(std::size_t h, std::size_t kind, double radius,
+                           double angle, rust::Slice<const double> path_pts) {
+  try {
+    // Build the spine as an EXACT curve the lowerer parameterized: a true arc edge
+    // (kind 0) or a B-spline interpolated through the §3 fixed-resolution samples
+    // (kind 1, a helix). A true arc spine sweeps a true torus segment; a polyline
+    // spine would mis-measure on its kinks.
+    TopoDS_Edge spine_edge;
+    if (kind == 0) {
+      // ARC: a circular arc of `radius` swept through `angle` (rad) in the X-Z plane,
+      // origin -> (r(1-cos a), 0, r sin a), centre (radius, 0, 0). Build it from three
+      // points (start, mid, end) — robust and exactly on the circle.
+      if (!std::isfinite(radius) || radius <= 0.0 || !std::isfinite(angle) ||
+          angle <= 0.0) {
+        throw std::runtime_error("sweep: degenerate arc parameters");
+      }
+      const gp_Pnt p0(0.0, 0.0, 0.0);
+      const gp_Pnt pm(radius * (1.0 - std::cos(angle * 0.5)), 0.0,
+                      radius * std::sin(angle * 0.5));
+      const gp_Pnt p1(radius * (1.0 - std::cos(angle)), 0.0,
+                      radius * std::sin(angle));
+      GC_MakeArcOfCircle mkarc(p0, pm, p1);
+      if (!mkarc.IsDone()) {
+        throw std::runtime_error("sweep: could not build the arc spine");
+      }
+      BRepBuilderAPI_MakeEdge mke(mkarc.Value());
+      if (!mke.IsDone()) {
+        throw std::runtime_error("sweep: could not build the arc edge");
+      }
+      spine_edge = mke.Edge();
+    } else {
+      // HELIX (or any sampled spine): interpolate a smooth C2 B-spline through the
+      // sample points. The sampling is exact + deterministic (computed in datum-core);
+      // the B-spline gives a smooth frame so MakePipeShell measures correctly.
+      if (path_pts.size() < 6 || (path_pts.size() % 3) != 0) {
+        throw std::runtime_error("sweep: path needs at least two (x, y, z) points");
+      }
+      const std::size_t npts = path_pts.size() / 3;
+      TColgp_Array1OfPnt pts(1, static_cast<Standard_Integer>(npts));
+      for (std::size_t i = 0; i < npts; ++i) {
+        const double x = path_pts[3 * i];
+        const double y = path_pts[3 * i + 1];
+        const double z = path_pts[3 * i + 2];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+          throw std::runtime_error("sweep: non-finite path point");
+        }
+        pts.SetValue(static_cast<Standard_Integer>(i + 1), gp_Pnt(x, y, z));
+      }
+      GeomAPI_PointsToBSpline fit(pts);
+      Handle(Geom_BSplineCurve) curve = fit.Curve();
+      if (curve.IsNull()) {
+        throw std::runtime_error("sweep: could not fit the path spline");
+      }
+      BRepBuilderAPI_MakeEdge mke(curve);
+      if (!mke.IsDone()) {
+        throw std::runtime_error("sweep: could not build the path edge");
+      }
+      spine_edge = mke.Edge();
+    }
+    BRepBuilderAPI_MakeWire wire(spine_edge);
+    if (!wire.IsDone()) {
+      throw std::runtime_error("sweep: could not build the path wire");
+    }
+    // The profile is a planar FACE; MakePipeShell wants the section as a WIRE. Take
+    // the face's outer wire (the profile boundary).
+    const TopoDS_Shape& face = at(h);
+    if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
+      throw std::runtime_error("sweep: profile is not a face");
+    }
+    TopExp_Explorer wexp(face, TopAbs_WIRE);
+    if (!wexp.More()) {
+      throw std::runtime_error("sweep: profile face has no wire");
+    }
+    const TopoDS_Wire section = TopoDS::Wire(wexp.Current());
+    // Sweep the section along the spine. SetMode(IsFrenet) gives a smooth frame that
+    // tracks the curve (so a circular spine sweeps a true torus segment). MakeSolid
+    // caps the ends into a solid. REQUIRE IsDone() at every stage — a
+    // self-intersecting sweep (a bend tighter than the section) fails here, never a
+    // half-built shape.
+    BRepOffsetAPI_MakePipeShell mk(wire.Wire());
+    mk.SetMode(/*IsFrenet=*/Standard_True);
+    mk.Add(section);
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "sweep: the pipe operation failed (the path likely bends tighter than the "
+          "section)");
+    }
+    if (!mk.MakeSolid()) {
+      throw std::runtime_error("sweep: could not cap the swept shell into a solid");
+    }
+    TopoDS_Shape solid = mk.Shape();
+    if (solid.IsNull()) {
+      throw std::runtime_error("sweep: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT sweep: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("sweep: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT sweep: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::loft(rust::Slice<const std::size_t> sections) {
+  try {
+    // A loft needs >= 2 sections to blend. The lowerer already rejects a <2-section
+    // loft (E0442), but the boundary re-guards so a direct caller cannot FAULT the
+    // kernel.
+    if (sections.size() < 2) {
+      throw std::runtime_error("loft: needs at least two sections");
+    }
+    BRepOffsetAPI_ThruSections mk(/*isSolid=*/Standard_True, /*ruled=*/Standard_False);
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+      const TopoDS_Shape& face = at(sections[i]);
+      if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
+        throw std::runtime_error("loft: a section is not a face");
+      }
+      // ThruSections blends WIRES; take each placed face's outer boundary wire.
+      TopExp_Explorer wexp(face, TopAbs_WIRE);
+      if (!wexp.More()) {
+        throw std::runtime_error("loft: a section face has no wire");
+      }
+      mk.AddWire(TopoDS::Wire(wexp.Current()));
+    }
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "loft: the operation failed (the sections are likely incompatible)");
+    }
+    TopoDS_Shape solid = mk.Shape();
+    if (solid.IsNull()) {
+      throw std::runtime_error("loft: produced a null solid");
+    }
+    shapes.push_back(solid);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT loft: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("loft: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT loft: unknown C++ exception");
+  }
+}
+
 std::size_t OcctCtx::compound(rust::Slice<const std::size_t> parts) {
   try {
     if (parts.empty()) {
@@ -344,6 +1017,246 @@ double OcctCtx::volume(std::size_t h) {
     throw std::runtime_error(std::string("OCCT volume: ") + e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT volume: unknown C++ exception");
+  }
+}
+
+// A DETERMINISTIC FNV-1a (64-bit) hash of a file's BYTES, rendered as 16-char
+// lowercase hex — IDENTICAL to datum-core's `fnv1a_hex` (same offset basis / prime /
+// formatting), so the recorded hash is stable and reproducible across both sides.
+// Throws std::runtime_error if the file cannot be opened/read (mapped to E0445/E0446
+// upstream). Pinning the bytes into the build is the determinism rule (Pillar 5 §4.2).
+static std::string hash_file_bytes(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    throw std::runtime_error("could not open asset for hashing");
+  }
+  std::uint64_t hash = 0xcbf29ce484222325ULL;
+  char buf[65536];
+  while (in) {
+    in.read(buf, sizeof(buf));
+    std::streamsize n = in.gcount();
+    for (std::streamsize i = 0; i < n; ++i) {
+      hash ^= static_cast<std::uint8_t>(buf[i]);
+      hash *= 0x100000001b3ULL;
+    }
+  }
+  if (in.bad()) {
+    throw std::runtime_error("I/O error while hashing asset bytes");
+  }
+  char hex[17];
+  std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(hash));
+  return std::string(hex, 16);
+}
+
+ImportResult import_step(OcctCtx& ctx, rust::Str path) {
+  try {
+    const std::string p = to_std(path);
+    // Hash the BYTES first (also validates the file is openable) — the content
+    // hash pins the exact asset that is built (Pillar 5 §4.2).
+    std::string hash = hash_file_bytes(p);
+    STEPControl_Reader reader;
+    // ReadFile -> gate on IFSelect_RetDone: a missing/unreadable/malformed STEP
+    // never proceeds (throws -> a Rust Err), never a half/null shape.
+    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
+      throw std::runtime_error("STEP read failed (file missing or malformed)");
+    }
+    // TransferRoots returns the number of transferred roots; zero means no solid.
+    if (reader.TransferRoots() < 1) {
+      throw std::runtime_error("STEP transfer produced no solid");
+    }
+    TopoDS_Shape shape = reader.OneShape();
+    if (shape.IsNull()) {
+      throw std::runtime_error("STEP read produced a null shape");
+    }
+    ImportResult r;
+    r.handle = ctx.shapes.size();
+    r.hash = rust::String(hash);
+    ctx.shapes.push_back(shape);
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT STEP import: ") +
+                             e.GetMessageString());
+  } catch (const std::exception&) {
+    throw; // already a std::runtime_error with a clear message
+  } catch (...) {
+    throw std::runtime_error("OCCT STEP import: unknown C++ exception");
+  }
+}
+
+ImportResult import_stl(OcctCtx& ctx, rust::Str path) {
+  try {
+    const std::string p = to_std(path);
+    std::string hash = hash_file_bytes(p);
+    // StlAPI_Reader reads the mesh into a TopoDS_Shape (a shell of triangle faces),
+    // which is measurable (bbox/volume) and exportable. A missing/unreadable/
+    // malformed file leaves the shape null, which we reject (-> a Rust Err).
+    TopoDS_Shape shape;
+    StlAPI_Reader reader;
+    if (!reader.Read(shape, p.c_str()) || shape.IsNull()) {
+      throw std::runtime_error("STL read failed (file missing, malformed, or empty)");
+    }
+    ImportResult r;
+    r.handle = ctx.shapes.size();
+    r.hash = rust::String(hash);
+    ctx.shapes.push_back(shape);
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT STL import: ") +
+                             e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT STL import: unknown C++ exception");
+  }
+}
+
+// A resolved mate-feature candidate: its measured diameter (mm), axial depth (mm), the
+// face area (the §3 DOMINANCE term — the largest feature wins), and a canonical geometric
+// key (centroid, the ε-tie-break term so the SAME part always names the SAME feature, never
+// TopExp order).
+struct MateCandidate {
+  double diameter;
+  double depth;
+  double area;
+  double cx, cy, cz; // centroid, the canonical tie-break key
+};
+
+// A strict canonical ordering of two within-ε-area candidates by centroid (z, then y,
+// then x), mirroring datum-core's §3 face tie-break. Returns true if `a` sorts BEFORE
+// `b`. Two candidates whose centroids agree on all three axes are canonically EQUAL
+// (an unbreakable tie — the E0451 ambiguity case).
+static bool canonical_before(const MateCandidate& a, const MateCandidate& b) {
+  if (a.cz != b.cz) return a.cz < b.cz;
+  if (a.cy != b.cy) return a.cy < b.cy;
+  return a.cx < b.cx;
+}
+
+// Whether two candidates are canonically INDISTINGUISHABLE: same centroid on all three
+// axes (so neither `canonical_before(a,b)` nor `canonical_before(b,a)` holds). A pair
+// that is within the area ε-band AND canonically equal is a genuine, unbreakable
+// ambiguity (E0451) — including two identical-diameter twins at the SAME location.
+static bool canonical_equal(const MateCandidate& a, const MateCandidate& b) {
+  return a.cz == b.cz && a.cy == b.cy && a.cx == b.cx;
+}
+
+MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
+  try {
+    const TopoDS_Shape& solid = ctx.at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("E0450: the imported solid is null");
+    }
+    // Gather the candidate analytic faces matching the requested mate kind:
+    //   0 (outer) / 1 (bore): CYLINDRICAL faces (we tell outer from bore by orientation);
+    //   2 (face):             PLANAR faces (the seating flat).
+    // The DETERMINISTIC §3 rule picks the candidate of MAXIMUM AREA (the dominant
+    // feature), breaking an exact-area tie by the canonical centroid key — never TopExp
+    // order. A second candidate within ε of the max area is an AMBIGUOUS mate (E0451).
+    std::vector<MateCandidate> candidates;
+    for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+      const TopoDS_Face face = TopoDS::Face(ex.Current());
+      BRepAdaptor_Surface surf(face);
+      const GeomAbs_SurfaceType st = surf.GetType();
+      GProp_GProps aprops;
+      BRepGProp::SurfaceProperties(face, aprops);
+      const double area = aprops.Mass();
+      const gp_Pnt c = aprops.CentreOfMass();
+      if ((mate_code == 0 || mate_code == 1) && st == GeomAbs_Cylinder) {
+        const gp_Cylinder cyl = surf.Cylinder();
+        const double diameter = 2.0 * cyl.Radius();
+        // The cylinder's axial extent (depth) from the face's parametric V-range.
+        const double depth = std::fabs(surf.LastVParameter() - surf.FirstVParameter());
+        // Outer vs bore: a cylindrical face's surface normal points OUTWARD from the
+        // material on an outer boss and INWARD on a bore. Use the face orientation: a
+        // FORWARD cylinder is convex/outer, a REVERSED one is concave/inner. (We keep
+        // BOTH and let the area+orientation filter below select.)
+        const bool is_outer = (face.Orientation() == TopAbs_FORWARD);
+        const bool want_outer = (mate_code == 0);
+        if (is_outer == want_outer) {
+          candidates.push_back({diameter, depth, area, c.X(), c.Y(), c.Z()});
+        }
+      } else if (mate_code == 2 && st == GeomAbs_Plane) {
+        // A planar seating face: its characteristic "diameter" is the inscribed-circle
+        // diameter of its bbox footprint (the smaller of its two in-plane extents),
+        // measured from the face's UV parameter range.
+        const double du = std::fabs(surf.LastUParameter() - surf.FirstUParameter());
+        const double dv = std::fabs(surf.LastVParameter() - surf.FirstVParameter());
+        const double diameter = std::min(du, dv);
+        candidates.push_back({diameter, 0.0, area, c.X(), c.Y(), c.Z()});
+      }
+    }
+    if (candidates.empty()) {
+      // No analytic feature of the requested kind: a zero-match mate (E0450), OR — when
+      // the solid has NO analytic faces at all (an STL mesh of planar facets has many
+      // tiny planes but no cylinder) — the STL-no-clean-feature case (E0448). Detect the
+      // latter: a cylinder/bore request on a solid with zero cylindrical faces but many
+      // facet planes is the STL case.
+      std::size_t cyl_faces = 0, plane_faces = 0, total_faces = 0;
+      for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+        ++total_faces;
+        BRepAdaptor_Surface surf(TopoDS::Face(ex.Current()));
+        if (surf.GetType() == GeomAbs_Cylinder) ++cyl_faces;
+        else if (surf.GetType() == GeomAbs_Plane) ++plane_faces;
+      }
+      if ((mate_code == 0 || mate_code == 1) && cyl_faces == 0 && plane_faces > 12) {
+        throw std::runtime_error(
+            "E0448: the imported solid has no analytic cylindrical mate feature (a facet "
+            "mesh / STL has no clean cylindrical face to name)");
+      }
+      throw std::runtime_error(
+          "E0450: no mate feature of the requested kind on the imported solid");
+    }
+    // Pick the dominant feature. The §3 rule is area-dominance, but kernel area has
+    // JITTER across OCCT versions, so a pure max-area pick (or one that only tie-breaks
+    // on EXACT float-equal area) could let the larger-by-a-hair candidate win and flip
+    // across versions. Instead: find the max area, define an ε-band around it, and WITHIN
+    // that band ALWAYS apply the canonical centroid tie-break — so two candidates whose
+    // areas differ only by jitter are ordered by their stable centroids, not by the jitter.
+    // ε-band on area: a relative 0.1% tolerance, well above kernel jitter yet far below a
+    // meaningful feature difference.
+    double max_area = candidates[0].area;
+    for (std::size_t i = 1; i < candidates.size(); ++i) {
+      if (candidates[i].area > max_area) max_area = candidates[i].area;
+    }
+    const double eps = max_area * 1e-3;
+    // The winner is the candidate within ε of the max area that sorts FIRST canonically.
+    std::size_t best = 0;
+    bool best_set = false;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+      if (std::fabs(candidates[i].area - max_area) > eps) continue; // outside the band
+      if (!best_set || canonical_before(candidates[i], candidates[best])) {
+        best = i;
+        best_set = true;
+      }
+    }
+    // AMBIGUITY (E0451): another candidate is within ε of the max area AND canonically
+    // EQUAL to the winner (same centroid on all three axes) — an unbreakable tie, so we
+    // cannot deterministically name one over the other. This now also catches identical
+    // same-diameter twins that coincide; distinct competitors (different centroid) are
+    // resolved by the canonical tie-break above, never a silent jitter-dependent pick.
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+      if (i == best) continue;
+      if (std::fabs(candidates[i].area - max_area) <= eps &&
+          canonical_equal(candidates[i], candidates[best])) {
+        throw std::runtime_error(
+            "E0451: the mate feature is ambiguous — two equally-dominant features at the "
+            "same location (the part has no single distinguishable mating envelope)");
+      }
+    }
+    MateResult r;
+    r.diameter = candidates[best].diameter;
+    r.depth = candidates[best].depth;
+    if (!std::isfinite(r.diameter) || r.diameter <= 0.0) {
+      throw std::runtime_error(
+          "E0450: the resolved mate feature has no positive measurable diameter");
+    }
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("E0450: OCCT measure_mate: ") +
+                             e.GetMessageString());
+  } catch (const std::exception&) {
+    throw; // already a std::runtime_error with an E-code-tagged message
+  } catch (...) {
+    throw std::runtime_error("E0450: OCCT measure_mate: unknown C++ exception");
   }
 }
 

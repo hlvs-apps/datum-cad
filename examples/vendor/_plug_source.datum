@@ -1,0 +1,22 @@
+// _plug_source.datum — the SOURCE used to generate the committed `plug.step`
+// fixture for the Pillar-5 Phase-3 (pocket_to_fit + insertion_bevel) tests/example.
+// A bought CYLINDRICAL plug: a Ø12mm x 18mm tall cylinder — a clean analytic mating
+// envelope (`.mate_outer`) the packaging derives a pocket + lead-in against. It is NOT
+// itself imported anywhere; it only documents how the fixture was produced, so the
+// binary B-rep `plug.step` is reproducible:
+//
+//   cargo run -p datum-cli -- build examples/vendor/_plug_source.datum -o examples/vendor/plug.step
+//
+// (Committing the generated `plug.step` lets `import_geometry` reference an asset
+// INSIDE the project root — the E0389 sandbox forbids importing a file outside it,
+// so the fixture cannot live in /tmp.)
+
+fn main() {
+    process fdm;
+    emit plug();
+}
+
+fn plug() -> Solid {
+    let axis: Axis = datum_z();
+    return cylinder(12.0mm, 18.0mm, axis);
+}

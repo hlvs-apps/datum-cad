@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -17,6 +18,13 @@
 
 namespace datum_occt {
 
+// The shared `ImportResult` struct (handle + content hash) is DEFINED by the cxx
+// bridge (lib.rs.h); forward-declare it here so the free-function import readers can
+// be DECLARED returning it by value (a declaration needs only the incomplete type;
+// the complete definition is included where they are defined / called).
+struct ImportResult;
+struct MateResult;
+
 struct OcctCtx {
   // The shape arena. A handle is an index into this vector.
   std::vector<TopoDS_Shape> shapes;
@@ -24,6 +32,12 @@ struct OcctCtx {
   // Primitives.
   std::size_t cylinder(double diameter, double height);
   std::size_t box3(double dx, double dy, double dz);
+  // Revolve a `width` x `height` rectangular section about the global Z axis by
+  // `angle` radians. The section lies in the X-Z half-plane with its inner edge on
+  // the axis: corners (0,0), (width,0), (width,height), (0,height) (radial X, axial
+  // Z). A full 2*pi revolution is a solid disc/cylinder of radius `width` and
+  // height `height` (volume pi*width^2*height); a partial angle is a wedge of it.
+  std::size_t revolve(double width, double height, double angle);
   // A gear (or any prismatic solid): extrude a closed 2D profile polygon (given as
   // flat [x0,y0,x1,y1,...] in the z=0 plane) by `height` along +Z. A non-zero
   // `twist` (radians, total over the height) produces a HELICAL solid by lofting
@@ -40,6 +54,93 @@ struct OcctCtx {
   // radians. Used to PHASE a meshing gear (seat a tooth into the mate's gap).
   std::size_t rotate_z(std::size_t h, double angle);
 
+  // Modification.
+  // Round ALL edges of solid `h` with a single uniform `radius` (mm). Adds every
+  // edge of the solid to a BRepFilletAPI_MakeFillet at the given radius and
+  // REQUIRES the operation to report success (IsDone) before returning. A
+  // non-positive/non-finite radius, or a radius too large for the smallest edge
+  // (the fillet fails to converge), throws (-> a Rust Err), never a crash.
+  std::size_t fillet(std::size_t h, double radius);
+
+  // Bevel ALL edges of solid `h` with a single uniform setback `distance` (mm).
+  // Adds every edge of the solid to a BRepFilletAPI_MakeChamfer at the given
+  // distance and REQUIRES the operation to report success (IsDone) before
+  // returning. A non-positive/non-finite distance, or a distance too large for the
+  // smallest edge (the chamfer fails to converge), throws (-> a Rust Err), never a
+  // crash.
+  std::size_t chamfer(std::size_t h, double distance);
+
+  // Profile + extrude (Pillar 2 Phase 0).
+  // Build a planar FACE from a closed 2D polygon — interleaved [x0, y0, x1, y1, …]
+  // mm vertices in the z = 0 plane, CCW, the first point NOT repeated (the wire is
+  // closed here). Uses a BRepBuilderAPI_MakePolygon (closed) -> MakeFace, REQUIRING
+  // success (IsDone) before returning. The DETERMINISTIC discretization (a circle ->
+  // a fixed polygon) is done in datum-core; this only builds the face.
+  std::size_t profile(rust::Slice<const double> pts);
+
+  // Extrude a planar profile face `h` straight along +Z by `height` mm (a prism).
+  // Uses BRepPrimAPI_MakePrism and REQUIRES a non-null solid before returning. A
+  // non-positive/non-finite height, or a kernel build failure, throws (-> a Rust
+  // Err), never a crash.
+  std::size_t extrude(std::size_t h, double height);
+
+  // HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named by
+  // `open_faces` so the cavity opens. `open_faces` is interleaved
+  // [px,py,pz, nx,ny,nz, …] — each a centroid + outward normal RESOLVED by
+  // datum-core's §3 rule. For each key, the shim selects the kernel face whose own
+  // centroid is NEAREST (a pure, TopExp-order-INDEPENDENT lookup — the deterministic
+  // selection already happened upstream), then runs BRepOffsetAPI_MakeThickSolid
+  // (negative offset = hollow inward) with those faces removed, REQUIRING IsDone()
+  // before returning. A thickness too large for the wall, a key that matches no
+  // face, or a kernel failure throws (-> a Rust Err), never a crash.
+  std::size_t shell(std::size_t h, rust::Slice<const double> open_faces,
+                    double thickness);
+
+  // Round ONLY the named edges of solid `h` with a uniform `radius` (mm) — the
+  // SELECTIVE fillet (Pillar 2 Phase 2). `edges` is interleaved [px,py,pz, len, …]
+  // (4 doubles each): an edge MIDPOINT + length RESOLVED by datum-core's §3 rule. For
+  // each key, the shim selects the kernel edge whose own midpoint is NEAREST (a pure,
+  // TopExp-order-INDEPENDENT lookup — the deterministic selection already happened
+  // upstream), then adds ONLY those edges to the SAME BRepFilletAPI_MakeFillet the
+  // all-edges fillet uses, REQUIRING IsDone() before returning. A radius too large for
+  // the smallest selected edge, a key matching no edge, or a kernel failure throws
+  // (-> a Rust Err), never a crash.
+  std::size_t fillet_edges(std::size_t h, rust::Slice<const double> edges,
+                           double radius);
+
+  // Bevel ONLY the named edges of solid `h` with a uniform setback `distance` (mm) —
+  // the SELECTIVE chamfer. Same edge-key encoding and matching as fillet_edges; adds
+  // the selected edges to a BRepFilletAPI_MakeChamfer, REQUIRING IsDone() before
+  // returning. A distance too large for the smallest selected edge, a key matching no
+  // edge, or a kernel failure throws (-> a Rust Err), never a crash.
+  std::size_t chamfer_edges(std::size_t h, rust::Slice<const double> edges,
+                            double distance);
+
+  // Sweep + loft (Pillar 2 Phase 3).
+  // Drag the planar profile FACE `h` along an EXACT spine the lowerer parameterized:
+  //   `kind` 0 = ARC: a true circular-arc edge of `radius` swept through `angle`
+  //     (rad), in the X-Z plane, starting at the origin tangent to +Z, centre at
+  //     (radius, 0, 0). Built as one Geom_Circle arc edge (a true torus segment — a
+  //     polyline spine would mis-measure on the kinks).
+  //   `kind` 1 = HELIX: a B-spline interpolated through `path_pts` (interleaved
+  //     [x0,y0,z0, …] mm, the §3 fixed-resolution sampling computed in datum-core),
+  //     the first AT the origin. A helix is not a single OCCT edge primitive, but its
+  //     sampling is exact + deterministic.
+  // Runs BRepOffsetAPI_MakePipeShell (with SetMode(IsFrenet) for a smooth frame and
+  // MakeSolid), REQUIRING IsDone() (and a non-null solid) before returning. A
+  // self-intersecting sweep, or a kernel failure, throws (-> a Rust Err), never a
+  // crash.
+  std::size_t sweep(std::size_t h, std::size_t kind, double radius, double angle,
+                    rust::Slice<const double> path_pts);
+
+  // Blend between the ordered profile-face sections `sections` (handles, each already
+  // PLACED at its height by datum-core) into a lofted solid. Runs
+  // BRepOffsetAPI_ThruSections (isSolid) over the section wires, REQUIRING IsDone()
+  // (and a non-null solid) before returning. Needs >= 2 sections (the caller enforces
+  // it; the shim re-guards). An incompatible/non-coplanar set, or a kernel failure,
+  // throws (-> a Rust Err), never a crash.
+  std::size_t loft(rust::Slice<const std::size_t> sections);
+
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
 
@@ -51,6 +152,11 @@ struct OcctCtx {
   // Volume of a single solid (M5 mass objective). Finite and non-negative.
   double volume(std::size_t h);
 
+  // (Import — `import_step` / `import_stl` — is declared as a FREE function in the
+  // cxx bridge, not a member here, because it returns the shared `ImportResult`
+  // struct which is only defined AFTER this header is included in the generated
+  // bridge. See `import_step`/`import_stl` in lib.rs + shim.cpp.)
+
   // Export.
   void write_step(std::size_t h, rust::Str path);
   std::size_t write_stl(std::size_t h, rust::Str path, double deflection);
@@ -60,5 +166,28 @@ struct OcctCtx {
 };
 
 std::unique_ptr<OcctCtx> new_ctx();
+
+// Import readers (Pillar 5) — FREE functions (see the note in `OcctCtx`). Read a
+// foreign B-rep from `path` into `ctx`'s arena, returning {handle, content_hash}:
+// the imported solid's arena index + a deterministic FNV-1a hash of the file BYTES.
+// `import_step` gates on STEPControl_Reader's done-flag + a non-null OneShape;
+// `import_stl` reads the mesh into a TopoDS_Shape via StlAPI_Reader. A missing/
+// malformed file, or a reader yielding no solid, throws (-> a Rust Err), never a
+// crash or half/null shape.
+ImportResult import_step(OcctCtx& ctx, rust::Str path);
+ImportResult import_stl(OcctCtx& ctx, rust::Str path);
+
+// Resolve + measure a foreign part's dominant MATE feature (Pillar 5 Phase 3). A FREE
+// function (returns the shared `MateResult` struct, like the importers). `mate_code` 0 =
+// the largest analytic OUTER cylinder (mate_outer), 1 = the dominant INNER cylinder
+// (mate_bore), 2 = the largest planar SEATING face (mate_face). Resolves by the
+// DETERMINISTIC §3 rule: among the candidate analytic faces, pick the one of MAXIMUM
+// area, breaking an exact-area tie by a canonical geometric key (so the SAME part always
+// names the SAME feature, never TopExp order). Returns {diameter, depth} measured off the
+// resolved feature. A zero-match (no such feature) throws "E0450: …"; an ambiguous tie
+// (two equally-dominant features within ε) throws "E0451: …"; a part with no analytic
+// cylinder/plane at all (an STL mesh) throws "E0448: …". The Rust side maps each tag to
+// its localized E-code.
+MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code);
 
 } // namespace datum_occt

@@ -194,6 +194,19 @@ fn run_semantic_phases(
     let check = crate::check::check_design(&eval.design);
     result.deferred_obligations = check.deferred_obligations;
     result.diagnostics.extend(check.diagnostics);
+
+    // --- Phase: Check / DFM ---
+    // Design-for-manufacture obligations (buildability pillar): measure each
+    // emitted deliverable against its DECLARED process and reject an
+    // unmanufacturable part (v1: a too-thin bored-cylinder wall) with a localized
+    // E-code. Runs in the same `Check` phase as the static composition checks, so
+    // `datum check`/`datum build` both honor it via `result.accepted()`. It reads
+    // the effective per-emit process from `result.emits` (set above) and traverses
+    // the evaluated IR deterministically.
+    result
+        .diagnostics
+        .extend(crate::dfm::check_dfm(&eval.design, &result.emits));
+
     result.reached = Some(Phase::Check);
     // Hand the evaluated IR to the caller (geometry lowering needs it). The
     // borrow above is finished, so we can move it out of `eval`.

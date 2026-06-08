@@ -126,6 +126,9 @@ struct Checker {
     /// A `module::name` path into a known alias is typed opaquely; an unknown
     /// alias is an error. (Cross-module resolution is the module-loader's job.)
     imports: BTreeSet<String>,
+    /// Names bound by `import_geometry <name> "path";` (Pillar 5) — module-scoped,
+    /// immutable `Solid`s. A free identifier matching one types as `Type::Solid`.
+    module_solids: BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
     /// Current expression-nesting depth (for the stack-overflow guard).
     expr_depth: usize,
@@ -140,6 +143,7 @@ impl Checker {
             structs: BTreeMap::new(),
             fns: BTreeMap::new(),
             imports: BTreeSet::new(),
+            module_solids: BTreeSet::new(),
             diagnostics: Vec::new(),
             expr_depth: 0,
             depth_exceeded: false,
@@ -176,6 +180,12 @@ impl Checker {
                 Item::Fn(f) => self.collect_fn(f),
                 Item::Import(i) => {
                     self.imports.insert(i.module.clone());
+                }
+                Item::ImportGeometry(d) => {
+                    // `import_geometry <name> "path";` binds a module-scoped,
+                    // immutable `Solid`. Record the name so a free identifier
+                    // referencing it types as `Solid` (Pillar 5).
+                    self.module_solids.insert(d.name.node.clone());
                 }
             }
         }
@@ -270,9 +280,11 @@ impl Checker {
         for item in program {
             match item {
                 Item::Fn(f) => self.check_fn(f),
-                // Struct field types were validated during collection; imports
-                // bind nothing checkable in a single-module compile.
-                Item::Struct(_) | Item::Import(_) => {}
+                // Struct field types were validated during collection; imports and
+                // import_geometry bind nothing further checkable here (the asset
+                // path is sandbox-validated by the loader, the name is collected as
+                // a module Solid above).
+                Item::Struct(_) | Item::Import(_) | Item::ImportGeometry(_) => {}
             }
         }
     }
@@ -666,7 +678,9 @@ impl Checker {
             Expr::Unary { op, operand, span } => self.infer_unary(*op, operand, *span, scope),
             Expr::Binary { op, lhs, rhs, span } => self.infer_binary(*op, lhs, rhs, *span, scope),
             Expr::Call { callee, args, span } => self.infer_call(callee, args, *span, scope),
-            Expr::Field { base, field, .. } => self.infer_field(base, field.span, scope),
+            Expr::Field { base, field, .. } => {
+                self.infer_field(base, &field.node, field.span, scope)
+            }
             Expr::StructLit { name, fields, span } => {
                 self.infer_struct_lit(name.node.as_str(), name.span, fields, *span, scope)
             }
@@ -807,6 +821,12 @@ impl Checker {
     fn infer_ident(&mut self, name: &str, span: Span, scope: &Scope) -> Type {
         if let Some(t) = scope.lookup(name) {
             return t.clone();
+        }
+        // A module-scoped `import_geometry` binding is an immutable `Solid`
+        // (Pillar 5). It is module-global (like a fn name), so it resolves here even
+        // when not in the local `scope`.
+        if self.module_solids.contains(name) {
+            return Type::Solid;
         }
         // A built-in process ident (`fdm`, `cnc_mill`, ...) is an obligation
         // target — the v2 replacement for v1's `target` decls.
@@ -954,8 +974,44 @@ impl Checker {
         );
     }
 
-    fn infer_field(&mut self, base: &Expr, span: Span, scope: &mut Scope) -> Type {
+    fn infer_field(&mut self, base: &Expr, field_name: &str, span: Span, scope: &mut Scope) -> Type {
         let base_ty = self.infer_expr(base, scope);
+        // A `.face_<tag>` access (Pillar 2 Phase 1) on a solid/part names a
+        // TAG-defined SET of the solid's kernel faces (`b.face_top`), distinct from a
+        // construction-history interface name. It yields a `FaceSet` (consumed by
+        // `shell(...)`). The `face_` prefix is reserved for this scheme. Any tag is
+        // ACCEPTED here (like `inner`/`axis` today); an unknown tag for that builder
+        // is caught at lowering (E0434), because typeck does not know which solid
+        // produced the base.
+        if matches!(&base_ty, Type::Solid | Type::Part | Type::Face)
+            && field_name.starts_with("face_")
+        {
+            return Type::FaceSet;
+        }
+        // A `.edge_<tag>` access (Pillar 2 Phase 2) on a solid/part names a
+        // TAG-defined SET of the solid's kernel edges (`b.edge_top`,
+        // `b.edge_vertical`). It yields an `EdgeSet` (consumed by `fillet_edges` /
+        // `chamfer_edges`). The `edge_` prefix is reserved for this scheme. Any tag is
+        // ACCEPTED here (like `inner`/`axis` today); an unknown tag for that builder
+        // is caught at lowering (E0434), because typeck does not know which solid
+        // produced the base.
+        if matches!(&base_ty, Type::Solid | Type::Part | Type::Face)
+            && field_name.starts_with("edge_")
+        {
+            return Type::EdgeSet;
+        }
+        // A `.mate_<tag>` access (Pillar 5 Phase 3) on a solid names the foreign part's
+        // MATE FEATURE (`b.mate_outer`/`b.mate_bore`/`b.mate_face`) — the dominant
+        // analytic feature the packaging mates to. It yields a `FaceSet` (consumed by
+        // `pocket_to_fit` / `insertion_bevel`), exactly like a `.face_*`. The `mate_`
+        // prefix is reserved for this scheme; the feature is resolved + MEASURED at
+        // geometry lowering by the deterministic §3 rule (a zero/ambiguous/STL mate is
+        // E0450/E0451/E0448), never here — typeck does not know which solid the base is.
+        if matches!(&base_ty, Type::Solid | Type::Part | Type::Face)
+            && field_name.starts_with("mate_")
+        {
+            return Type::FaceSet;
+        }
         match &base_ty {
             Type::Error => Type::Error,
             // A symbolic named face/axis on a solid/part (`body.inner`,
@@ -1112,6 +1168,17 @@ impl Checker {
             return Type::count();
         }
 
+        // `shell(solid, open_faces, thickness) -> Solid` (Pillar 2 Phase 1). Its
+        // second parameter is OVERLOADED — a single `FaceSet` (`b.face_top`) OR a
+        // `[FaceSet]` (`[b.face_top, b.face_xmin]`), the single form being sugar for a
+        // one-element list. The fixed `Builtin` table can't express that union, so it
+        // is checked inline like `len`. The §3 tag resolution, the zero-match (E0434),
+        // degenerate-thickness (E0437) and open-set (E0438) checks all fire at
+        // geometry lowering — typeck only validates the argument SHAPES.
+        if name == "shell" {
+            return self.check_shell(&name, args, span, scope);
+        }
+
         // Reserved contract forms get bespoke handling.
         if is_reserved_callee(&name) {
             return self.check_reserved(&name, args, span, scope);
@@ -1140,6 +1207,73 @@ impl Checker {
         }
         self.error(format!("unknown function `{}`", name), callee.span());
         Type::Error
+    }
+
+    /// Type-check `shell(solid, open_faces, thickness) -> Solid`, whose second
+    /// parameter is OVERLOADED: a single `FaceSet` OR a `[FaceSet]` (the single form
+    /// is sugar for a one-element list). Every argument is typed (so its own errors
+    /// surface); the result is always `Solid`. Named arguments are rejected (`shell`
+    /// is positional, like every other builtin). The deeper semantic checks (tag
+    /// resolution, thickness fit, open-set non-emptiness) are LOWERING-time E-codes.
+    fn check_shell(&mut self, name: &str, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if args.iter().any(|a| a.is_named()) {
+            self.error(format!("`{}` does not take named arguments", name), span);
+        }
+        if args.len() != 3 {
+            self.error(
+                format!(
+                    "`{}` takes 3 arguments (solid, open faces, thickness), but {} were given",
+                    name,
+                    args.len()
+                ),
+                span,
+            );
+            return Type::Solid;
+        }
+        // arg 0: the solid to hollow.
+        let (t0, s0) = &arg_types[0];
+        if !t0.assignable_to(&Type::Solid) {
+            self.error(
+                format!(
+                    "argument 1 of `{}` must be a `Solid`, found `{}`",
+                    name,
+                    t0.display()
+                ),
+                *s0,
+            );
+        }
+        // arg 1: a `FaceSet` or a `[FaceSet]` (the open faces).
+        let (t1, s1) = &arg_types[1];
+        let open_ok = matches!(t1, Type::FaceSet | Type::Error)
+            || matches!(t1, Type::List(inner) if matches!(inner.as_ref(), Type::FaceSet | Type::Error));
+        if !open_ok {
+            self.error(
+                format!(
+                    "argument 2 of `{}` must be a face set (a `.face_*`) or a list of them, \
+                     found `{}`",
+                    name,
+                    t1.display()
+                ),
+                *s1,
+            );
+        }
+        // arg 2: the wall thickness (a Length).
+        let (t2, s2) = &arg_types[2];
+        if !t2.assignable_to(&Type::length()) {
+            self.error(
+                format!(
+                    "argument 3 of `{}` must be a `Length` (the wall thickness), found `{}`",
+                    name,
+                    t2.display()
+                ),
+                *s2,
+            );
+        }
+        Type::Solid
     }
 
     /// Check a call against a USER function's parameter specs, supporting POSITIONAL
@@ -1711,7 +1845,98 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::length(), Type::Axis],
             Type::Solid,
         ),
+        // `box(x, y, z)` — three Length extents -> an axis-aligned rectangular Solid.
+        // Positivity (a non-positive extent is degenerate) is enforced at geometry
+        // lowering with E0422, mirroring the gear positivity guards (E0404).
+        "box" => b(
+            vec![Type::length(), Type::length(), Type::length()],
+            Type::Solid,
+        ),
+        // `revolve(width, height, angle, axis)` -> a Solid of revolution: a WxH
+        // rectangular section revolved about `axis` by `angle` (a shaft/disc/cone;
+        // NO sketch grammar). `width`/`height` are Lengths, `angle` an Angle, `axis`
+        // the `+Z` datum (matching the cylinder/box axis convention). A non-positive
+        // width/height (E0427) or an angle outside (0, 2π] (E0428) is degenerate and
+        // rejected at geometry lowering, mirroring the box (E0422) positivity guard.
+        "revolve" => b(
+            vec![Type::length(), Type::length(), Type::angle(), Type::Axis],
+            Type::Solid,
+        ),
         "bore_hole" => b(vec![Type::Solid, Type::length(), Type::Axis], Type::Solid),
+        // `fillet(solid, radius)` -> a Solid with ALL edges rounded at `radius`.
+        // `radius` is a Length. A non-positive radius (E0429), or a radius too large
+        // for the smallest edge (E0430), is rejected/failed at geometry lowering,
+        // mirroring the box (E0422) positivity guard.
+        "fillet" => b(vec![Type::Solid, Type::length()], Type::Solid),
+        // `chamfer(solid, distance)` -> a Solid with ALL edges bevelled at `distance`.
+        // `distance` is a Length. A non-positive distance (E0432), or a distance too
+        // large for the smallest edge (E0433), is rejected/failed at geometry lowering,
+        // mirroring the fillet (E0429) positivity guard.
+        "chamfer" => b(vec![Type::Solid, Type::length()], Type::Solid),
+        // --- Selective fillet/chamfer + edge sets (Pillar 2 Phase 2) ------------
+        // `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)` -> a Solid
+        // with ONLY the named edges rounded/bevelled. `edges` is an `EdgeSet` (a
+        // `.edge_*` field access or an `edge_between(...)`); the radius/distance is a
+        // Length. A zero-match tag (E0434), a non-positive radius/distance (E0435), or
+        // a radius/distance too large for the smallest SELECTED edge (E0436) is
+        // rejected/failed at geometry lowering, mirroring the box (E0422) guard.
+        "fillet_edges" => b(vec![Type::EdgeSet, Type::length()], Type::Solid),
+        "chamfer_edges" => b(vec![Type::EdgeSet, Type::length()], Type::Solid),
+        // `edge_between(faces_a, faces_b)` -> an `EdgeSet`: the edge(s) shared by the
+        // two FACE sets (Approach C). E0444 if the two faces share zero or more than
+        // one edge (ambiguous/empty), fired at geometry lowering.
+        "edge_between" => b(vec![Type::FaceSet, Type::FaceSet], Type::EdgeSet),
+        // --- Profile builders (Pillar 2 Phase 0) --------------------------------
+        // Each takes dimensioned scalars (the vocabulary the language already has) and
+        // yields an opaque, inherently-closed 2D `Profile`. A degenerate dimension, or
+        // a `regular_profile` with `< 3` sides, is rejected at geometry lowering (E0439),
+        // mirroring the box (E0422) positivity guard. The dimension checks (a Length
+        // where a Length is wanted) are the EXISTING dimensioned-type checker — a
+        // `circle_profile(20deg)` is the same error `box(20deg, …)` already gives.
+        "rect_profile" => b(vec![Type::length(), Type::length()], Type::Profile),
+        "circle_profile" => b(vec![Type::length()], Type::Profile),
+        "regular_profile" => b(vec![Type::count(), Type::length()], Type::Profile),
+        "rounded_rect_profile" => b(
+            vec![Type::length(), Type::length(), Type::length()],
+            Type::Profile,
+        ),
+        // `extrude(profile, height, axis)` -> a Solid: the 2D `profile` dragged
+        // straight along `axis` (the `+Z` datum) for `height`. `height` is a Length. A
+        // non-positive height (E0441), a degenerate profile (E0439), or a kernel build
+        // failure (E0443) is rejected at geometry lowering, mirroring the box (E0422)
+        // positivity guard.
+        "extrude" => b(vec![Type::Profile, Type::length(), Type::Axis], Type::Solid),
+        // --- Path builders + sweep/loft (Pillar 2 Phase 3) ----------------------
+        // `arc_path(radius, angle)` / `helix_path(radius, pitch, turns)` -> a `Path`
+        // (annotatable, like `Profile`/`Solid`). Built from dimensioned scalars only;
+        // a degenerate path (radius ≤ 0, angle outside (0, 2π], non-positive
+        // pitch/turns) is rejected at geometry lowering (E0440), mirroring the
+        // revolve (E0427/E0428) positivity guards. The dimension checks are the
+        // EXISTING dimensioned-type checker.
+        "arc_path" => b(vec![Type::length(), Type::angle()], Type::Path),
+        "helix_path" => b(
+            vec![Type::length(), Type::length(), Type::count()],
+            Type::Path,
+        ),
+        // `sweep(profile, path)` -> a Solid: the 2D `profile` dragged along `path`
+        // (a pipe/elbow/spring). A degenerate profile (E0439), a degenerate path
+        // (E0440), or a kernel build failure — a self-intersecting sweep — (E0443) is
+        // rejected at geometry lowering.
+        "sweep" => b(vec![Type::Profile, Type::Path], Type::Solid),
+        // `loft(profiles, height, axis)` -> a Solid: blend between the 2+ `profiles`
+        // placed evenly along `axis` over `height`. `profiles` is a `[Profile]`;
+        // `height` a Length. Fewer than 2 profiles (or more than MAX_PROFILE_SECTIONS,
+        // the runaway guard) is E0442; a non-positive height (E0441), a degenerate
+        // profile (E0439), or a kernel build failure — non-coplanar/incompatible
+        // sections — (E0443) is rejected at geometry lowering.
+        "loft" => b(
+            vec![
+                Type::List(Box::new(Type::Profile)),
+                Type::length(),
+                Type::Axis,
+            ],
+            Type::Solid,
+        ),
         // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
         // width); helical: + a helix angle. Both yield a Solid.
         "spur_gear" => b(
@@ -1733,6 +1958,27 @@ fn builtin(name: &str) -> Option<Builtin> {
             ret: Type::Solid,
             variadic_min: Some(1),
         },
+        // `linear_pattern(solid, count, spacing, axis)` -> a Solid COMPOUND of
+        // `count` copies of `solid` spaced `spacing` apart along `axis`. `count` is
+        // a Count, `spacing` a Length, `axis` the `+Z` datum (matching the
+        // cylinder/bore_hole/gear axis convention). A non-positive count/spacing is
+        // degenerate and rejected at geometry lowering with E0423 / E0424,
+        // mirroring the box (E0422) positivity guard.
+        "linear_pattern" => b(
+            vec![Type::Solid, Type::count(), Type::length(), Type::Axis],
+            Type::Solid,
+        ),
+        // `circular_pattern(solid, count, radius, axis)` -> a Solid COMPOUND (a
+        // bolt circle) of `count` copies of `solid` arranged evenly around a full
+        // circle of `radius` centred on `axis`. `count` is a Count, `radius` a
+        // Length, `axis` the `+Z` datum (matching the linear_pattern/cylinder axis
+        // convention). A non-positive count/radius is degenerate and rejected at
+        // geometry lowering with E0425 / E0426, mirroring the linear_pattern
+        // (E0423 / E0424) positivity guards.
+        "circular_pattern" => b(
+            vec![Type::Solid, Type::count(), Type::length(), Type::Axis],
+            Type::Solid,
+        ),
         // `assembly(a, b, ...)` composes its members into a PART (a hierarchy of
         // sub-parts joined by connectors), distinct from `union` which fuses into a
         // Solid. Members are parts (a Solid auto-casts to Part), so the param type
@@ -1742,6 +1988,38 @@ fn builtin(name: &str) -> Option<Builtin> {
             ret: Type::Part,
             variadic_min: Some(1),
         },
+        // --- Pillar 5 Phase 3: pocket-to-fit + insertion bevel ------------------
+        // `pocket_to_fit(base, mate, fit)` -> a Solid: size a coaxial pocket in `base`
+        // to accept a foreign part's `mate` feature (a `.mate_*` FaceSet) with the
+        // `fit`'s clearance band. The pocket Ø is DERIVED from the part's MEASURED mate Ø
+        // at lowering (the author never types the foreign size); the fit is a single
+        // SHAFT class (`g6`/`p6`/…) against the implicit `H7` datum hole. A zero/ambiguous
+        // /STL mate (E0450/E0451/E0448), an invalid fit (E0452), or a pocket past the wall
+        // (E0456) is rejected at geometry lowering.
+        "pocket_to_fit" => b(
+            vec![Type::Solid, Type::FaceSet, Type::FitClass],
+            Type::Solid,
+        ),
+        // `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` -> a Solid: a
+        // lead-in chamfer on the `mouth` edges (an `EdgeSet`) of `pocket`, sized against
+        // the foreign part's `mate` feature (a `.mate_*` FaceSet) so it self-guides in.
+        // `clearance` and `lead_in` are Lengths; `fit` the SHAFT class. The chamfer
+        // setback is DERIVED from clearance + lead-in geometry. A non-positive/too-deep
+        // lead-in (E0453), a non-positive/too-large clearance (E0454), a derived setback
+        // too large for the mouth edge (E0455), or a bad mate/fit (E0450/E0451/E0448/
+        // E0452) is rejected at geometry lowering. (Positional args; named-arg sugar is
+        // doc only.)
+        "insertion_bevel" => b(
+            vec![
+                Type::Solid,
+                Type::EdgeSet,
+                Type::FaceSet,
+                Type::length(),
+                Type::length(),
+                Type::FitClass,
+            ],
+            Type::Solid,
+        ),
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
@@ -2072,6 +2350,710 @@ mod tests {
     }
 
     #[test]
+    fn box_takes_three_lengths_and_returns_solid() {
+        // `box(x, y, z)` over three Length extents type-checks and may be returned
+        // from a `-> Solid` builder.
+        let ok = r#"
+            fn plate() -> Solid { return box(60.0mm, 40.0mm, 5.0mm); }
+            fn main() { process fdm; emit plate(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "box(Length, Length, Length) -> Solid must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn box_with_a_non_length_extent_is_rejected() {
+        // An Angle where a Length extent is required is a dimension/type mismatch:
+        // the builtin signature is three Lengths.
+        let bad = r#"
+            fn plate() -> Solid { return box(60.0mm, 20deg, 5.0mm); }
+            fn main() { process fdm; emit plate(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "box with an Angle extent must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn box_with_wrong_arity_is_rejected() {
+        // `box` is fixed-arity (three extents); two args is an arity error.
+        let bad = r#"
+            fn plate() -> Solid { return box(60.0mm, 40.0mm); }
+            fn main() { process fdm; emit plate(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "box with two args must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn revolve_takes_two_lengths_an_angle_and_an_axis_returns_solid() {
+        // `revolve(width, height, angle, axis)` with the right dimensions
+        // type-checks and may be returned from a `-> Solid` builder.
+        let ok = r#"
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 360deg, axis);
+            }
+            fn main() { process fdm; emit disc(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "revolve(Length, Length, Angle, Axis) -> Solid must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn revolve_with_a_length_angle_is_rejected() {
+        // The angle slot must be an Angle; a Length there is a dimension mismatch
+        // (a static type error, NOT the runtime range guard E0428).
+        let bad = r#"
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 6.0mm, axis);
+            }
+            fn main() { process fdm; emit disc(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Length in the angle slot of revolve must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn revolve_with_wrong_arity_is_rejected() {
+        // `revolve` is fixed-arity (width, height, angle, axis); dropping the axis
+        // is an arity error.
+        let bad = r#"
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 360deg);
+            }
+            fn main() { process fdm; emit disc(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "revolve with three args must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn fillet_type_checks() {
+        // `fillet(solid, radius) -> Solid` with the right dimensions accepts: a Solid
+        // and a Length radius.
+        let ok = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet(block, 4.0mm);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "fillet(solid, radius) -> Solid must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn fillet_wrong_radius_dimension_is_rejected() {
+        // The radius must be a `Length`; an `Angle` in the radius slot is a static
+        // dimension error (the generic builtin-arg-type check), NOT the runtime
+        // positivity guard (E0429, fired at geometry lowering).
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet(block, 20deg);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in the radius slot of fillet must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn fillet_wrong_arity_is_rejected() {
+        // `fillet` is fixed-arity (solid, radius); dropping the radius is an arity error.
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet(block);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "fillet with one arg must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn shell_type_checks_single_and_list_open_faces() {
+        // `shell(solid, FaceSet, Length) -> Solid` AND `shell(solid, [FaceSet], …)`
+        // both type-check: the open-face arg is a `.face_*` (a FaceSet) or a list of
+        // them. A `.face_*` access yields a FaceSet (the new Phase-1 type).
+        let single = r#"
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 2.0mm);
+            }
+            fn main() { process fdm; emit cup(); }
+        "#;
+        let r = typeck(single);
+        assert!(
+            error_messages(&r).is_empty(),
+            "shell(solid, FaceSet, Length) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+        let list = r#"
+            fn tray() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, [block.face_top, block.face_xmin], 1.5mm);
+            }
+            fn main() { process fdm; emit tray(); }
+        "#;
+        let r = typeck(list);
+        assert!(
+            error_messages(&r).is_empty(),
+            "shell(solid, [FaceSet], Length) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn shell_wrong_thickness_dimension_is_rejected() {
+        // The thickness must be a `Length`; an `Angle` in the slot is a static
+        // dimension error (NOT the runtime E0437 fired at lowering).
+        let bad = r#"
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 20deg);
+            }
+            fn main() { process fdm; emit cup(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in the thickness slot of shell must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn shell_non_face_open_argument_is_rejected() {
+        // The open-face arg must be a `FaceSet` (or list of them); a bare `Length`
+        // there is a static type error.
+        let bad = r#"
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, 5.0mm, 2.0mm);
+            }
+            fn main() { process fdm; emit cup(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a non-FaceSet open-face argument must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn shell_wrong_arity_is_rejected() {
+        // `shell` takes exactly 3 args (solid, open faces, thickness); dropping the
+        // thickness is an arity error.
+        let bad = r#"
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top);
+            }
+            fn main() { process fdm; emit cup(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "shell with two args must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn face_set_field_access_yields_a_face_set_not_a_face() {
+        // A `.face_<tag>` access on a solid yields a `FaceSet`, distinct from a plain
+        // `.fieldname` (a `Face`). We pin this by feeding it where a `FaceSet` is
+        // wanted (shell's open arg) — which type-checks — while a plain `.inner`
+        // (a `Face`) there does NOT.
+        let face_in_shell = r#"
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.inner, 2.0mm);
+            }
+            fn main() { process fdm; emit cup(); }
+        "#;
+        let r = typeck(face_in_shell);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a plain `.inner` Face (not a FaceSet) in shell's open slot must be rejected"
+        );
+    }
+
+    // ---- Selective fillet/chamfer + edge sets (Pillar 2 Phase 2) -------------
+
+    #[test]
+    fn fillet_edges_type_checks() {
+        // `fillet_edges(EdgeSet, Length) -> Solid` accepts a `.edge_*` (an EdgeSet)
+        // and a Length radius.
+        let ok = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 4.0mm);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "fillet_edges(EdgeSet, Length) -> Solid must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn chamfer_edges_with_edge_between_type_checks() {
+        // `chamfer_edges(EdgeSet, Length)` accepts an `edge_between(FaceSet, FaceSet)`
+        // EdgeSet (Approach C) just like a `.edge_*` access.
+        let ok = r#"
+            fn bevelled() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                let e = edge_between(block.face_top, block.face_xmin);
+                return chamfer_edges(e, 2.0mm);
+            }
+            fn main() { process fdm; emit bevelled(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "chamfer_edges of an edge_between must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn edge_set_field_access_yields_an_edge_set_not_a_face() {
+        // A `.edge_<tag>` access on a solid yields an `EdgeSet`, distinct from a plain
+        // `.fieldname` (a `Face`) and from a `.face_*` (a `FaceSet`). A plain `.inner`
+        // (a Face) in fillet_edges's edge slot must be rejected.
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.inner, 4.0mm);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a plain `.inner` Face (not an EdgeSet) in fillet_edges's slot must be rejected"
+        );
+    }
+
+    #[test]
+    fn fillet_edges_with_a_face_set_is_rejected() {
+        // A `FaceSet` (`.face_*`) is NOT an `EdgeSet`; fillet_edges wants an EdgeSet.
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.face_top, 4.0mm);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a FaceSet in fillet_edges's edge slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn fillet_edges_wrong_radius_dimension_is_rejected() {
+        // The radius must be a `Length`; an `Angle` in the radius slot is a static
+        // dimension error (the generic builtin-arg-type check).
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 20deg);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in the radius slot of fillet_edges must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn edge_between_requires_two_face_sets() {
+        // `edge_between(FaceSet, FaceSet) -> EdgeSet`: a non-FaceSet argument (a bare
+        // Length) is rejected by the builtin-arg-type check.
+        let bad = r#"
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                let e = edge_between(block.face_top, 2.0mm);
+                return fillet_edges(e, 3.0mm);
+            }
+            fn main() { process fdm; emit rounded(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a non-FaceSet argument to edge_between must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn chamfer_type_checks() {
+        // `chamfer(solid, distance) -> Solid` with the right dimensions accepts: a
+        // Solid and a Length distance.
+        let ok = r#"
+            fn bevelled() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block, 4.0mm);
+            }
+            fn main() { process fdm; emit bevelled(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "chamfer(solid, distance) -> Solid must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn chamfer_wrong_distance_dimension_is_rejected() {
+        // The distance must be a `Length`; an `Angle` in the distance slot is a static
+        // dimension error (the generic builtin-arg-type check), NOT the runtime
+        // positivity guard (E0432, fired at geometry lowering).
+        let bad = r#"
+            fn bevelled() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block, 20deg);
+            }
+            fn main() { process fdm; emit bevelled(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in the distance slot of chamfer must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn chamfer_wrong_arity_is_rejected() {
+        // `chamfer` is fixed-arity (solid, distance); dropping the distance is an
+        // arity error.
+        let bad = r#"
+            fn bevelled() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block);
+            }
+            fn main() { process fdm; emit bevelled(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "chamfer with one arg must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn profile_builders_and_extrude_type_check() {
+        // The four `*_profile(...)` builtins yield a `Profile` (annotatable, like
+        // `Solid`), and `extrude(Profile, Length, Axis) -> Solid` accepts one.
+        let ok = r#"
+            fn post() -> Solid {
+                let r: Profile = rect_profile(40.0mm, 20.0mm);
+                let c: Profile = circle_profile(12.0mm);
+                let g: Profile = regular_profile(6, 18.0mm);
+                let s: Profile = rounded_rect_profile(40.0mm, 20.0mm, 5.0mm);
+                return extrude(g, 25.0mm, datum_z());
+            }
+            fn main() { process fdm; emit post(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "the profile builders + extrude must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn circle_profile_with_an_angle_is_rejected() {
+        // The radius/diameter must be a `Length`; an `Angle` is the SAME static
+        // dimension error `box(20deg, …)` already gives (the generic builtin-arg-type
+        // check), NOT a runtime degeneracy (E0439, fired at geometry lowering).
+        let bad = r#"
+            fn p() -> Profile {
+                return circle_profile(20deg);
+            }
+            fn main() { process fdm; emit extrude(p(), 10.0mm, datum_z()); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in circle_profile's diameter slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn extrude_with_a_solid_in_the_profile_slot_is_rejected() {
+        // `extrude`'s first argument must be a `Profile`, not a `Solid`. Passing a box
+        // is a static type error (the two opaque types are not interchangeable).
+        let bad = r#"
+            fn s() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return extrude(block, 25.0mm, datum_z());
+            }
+            fn main() { process fdm; emit s(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Solid in extrude's profile slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn extrude_wrong_height_dimension_is_rejected() {
+        // The height must be a `Length`; an `Angle` in the height slot is a static
+        // dimension error (NOT the runtime positivity guard E0441).
+        let bad = r#"
+            fn s() -> Solid {
+                return extrude(rect_profile(40.0mm, 20.0mm), 20deg, datum_z());
+            }
+            fn main() { process fdm; emit s(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in extrude's height slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn path_builders_sweep_and_loft_type_check() {
+        // `arc_path(Length, Angle)`/`helix_path(Length, Length, Count)` yield a `Path`
+        // (annotatable, like `Profile`); `sweep(Profile, Path) -> Solid` and
+        // `loft([Profile], Length, Axis) -> Solid` accept them.
+        let ok = r#"
+            fn pipe() -> Solid {
+                let p: Path = arc_path(30.0mm, 90deg);
+                return sweep(circle_profile(10.0mm), p);
+            }
+            fn spring() -> Solid {
+                let h: Path = helix_path(20.0mm, 8.0mm, 5);
+                return sweep(circle_profile(3.0mm), h);
+            }
+            fn horn() -> Solid {
+                return loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z());
+            }
+            fn main() { process fdm; emit pipe(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "the path builders + sweep + loft must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn arc_path_with_a_length_angle_is_rejected() {
+        // `arc_path`'s second argument must be an `Angle`; a `Length` there is a static
+        // dimension error (the same the existing dimensioned-type checker gives).
+        let bad = r#"
+            fn p() -> Path {
+                return arc_path(30.0mm, 10.0mm);
+            }
+            fn main() { process fdm; emit sweep(circle_profile(5.0mm), p()); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Length in arc_path's angle slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn sweep_with_a_solid_in_the_path_slot_is_rejected() {
+        // `sweep`'s second argument must be a `Path`, not a `Solid`.
+        let bad = r#"
+            fn s() -> Solid {
+                let block = box(10.0mm, 10.0mm, 10.0mm);
+                return sweep(circle_profile(5.0mm), block);
+            }
+            fn main() { process fdm; emit s(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Solid in sweep's path slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn loft_with_a_non_profile_list_is_rejected() {
+        // `loft`'s first argument must be a `[Profile]`; a list of solids is rejected.
+        let bad = r#"
+            fn s() -> Solid {
+                let a = box(10.0mm, 10.0mm, 10.0mm);
+                let b = box(8.0mm, 8.0mm, 8.0mm);
+                return loft([a, b], 30.0mm, datum_z());
+            }
+            fn main() { process fdm; emit s(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a [Solid] in loft's profiles slot must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn linear_pattern_type_checks() {
+        // `linear_pattern(solid, count, spacing, axis) -> Solid` with the right
+        // dimensions accepts: a Count, a Length spacing, and the +Z axis datum.
+        let ok = r#"
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 5, 10.0mm, axis);
+            }
+            fn main() { process fdm; emit row(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "linear_pattern(solid, count, spacing, axis) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn linear_pattern_wrong_count_dimension_is_rejected() {
+        // The count must be a `Count`; a `Length` in the count slot is a static
+        // dimension error (the generic builtin-arg-type check), NOT a count-value
+        // guard (that runtime guard is E0423, fired at geometry lowering).
+        let bad = r#"
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 5.0mm, 10.0mm, axis);
+            }
+            fn main() { process fdm; emit row(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Length in the count slot of linear_pattern must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn linear_pattern_wrong_arity_is_rejected() {
+        // `linear_pattern` is fixed-arity (solid, count, spacing, axis); dropping
+        // the axis is an arity error.
+        let bad = r#"
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 5, 10.0mm);
+            }
+            fn main() { process fdm; emit row(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "linear_pattern with three args must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn circular_pattern_type_checks() {
+        // `circular_pattern(solid, count, radius, axis) -> Solid` with the right
+        // dimensions accepts: a Count, a Length radius, and the +Z axis datum.
+        let ok = r#"
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 6, 25.0mm, axis);
+            }
+            fn main() { process fdm; emit bolts(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "circular_pattern(solid, count, radius, axis) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn circular_pattern_wrong_radius_dimension_is_rejected() {
+        // The radius must be a `Length`; an Angle in the radius slot is a static
+        // dimension error (the generic builtin-arg-type check), NOT a radius-value
+        // guard (that runtime guard is E0426, fired at geometry lowering).
+        let bad = r#"
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 6, 25deg, axis);
+            }
+            fn main() { process fdm; emit bolts(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "an Angle in the radius slot of circular_pattern must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn circular_pattern_wrong_arity_is_rejected() {
+        // `circular_pattern` is fixed-arity (solid, count, radius, axis); dropping
+        // the axis is an arity error.
+        let bad = r#"
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 6, 25.0mm);
+            }
+            fn main() { process fdm; emit bolts(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "circular_pattern with three args must be rejected by typeck"
+        );
+    }
+
+    #[test]
     fn assembly_is_part_typed_and_accepts_solid_members() {
         // `assembly(...)` returns `Part`; a `-> Part` builder may return it, and
         // `Solid` members auto-cast to the `Part` param.
@@ -2389,6 +3371,37 @@ mod tests {
     fn no_panic_on_empty_program() {
         let r = check_program(&Vec::new());
         assert!(!r.has_errors());
+    }
+
+    #[test]
+    fn import_geometry_binds_a_module_scoped_solid() {
+        // The bound name types as `Solid` at module scope (visible to any fn, like a
+        // fn name) — assigning it to a `Solid` let and emitting it both check.
+        let ok = r#"
+            import_geometry cube "vendor/cube.step";
+            fn main() { process fdm; let s: Solid = cube; emit s; }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            !r.has_errors(),
+            "import_geometry must bind a Solid, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn imported_solid_is_not_a_length() {
+        // The imported binding is a `Solid`, NOT a scalar: binding it to a `Length`
+        // is a type error (no special-casing — it is an ordinary Solid).
+        let bad = r#"
+            import_geometry cube "vendor/cube.step";
+            fn main() { process fdm; let bad: Length = cube; emit cube; }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            r.has_errors(),
+            "binding an imported Solid to a Length must be a type error"
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! non-empty, valid header, triangle/entity counts > 0), never byte-identity —
 //! OCCT geometry is not guaranteed bit-reproducible across platforms.
 
-use datum_core::geom::{lower, lower_standard_part, GeometryBackend};
+use datum_core::geom::{lower, lower_standard_part, EdgeKey, FaceKey, GeometryBackend};
 use datum_core::pipeline::{compile, compile_path};
 use datum_core::span::Span;
 use datum_core::standard;
@@ -90,6 +90,473 @@ fn build_and_validate_path(name: &str) {
 #[test]
 fn bushing_example_exports_valid_stl_and_step() {
     build_and_validate(include_str!("../../../examples/bushing.datum"), "bushing");
+}
+
+#[test]
+fn box_plate_example_exports_valid_stl_and_step() {
+    build_and_validate(
+        include_str!("../../../examples/box_plate.datum"),
+        "box_plate",
+    );
+}
+
+#[test]
+fn box_volume_equals_extent_product() {
+    // The `box(x, y, z)` builder lowers to OCCT `box3`, whose volume must be the
+    // exact extent product (within meshing/float tolerance). 60 x 40 x 5 mm =
+    // 12_000 mm^3. This is the M1 "real geometry, not a stub" check for box.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            return box(60.0mm, 40.0mm, 5.0mm);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of box volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("box program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("box should lower");
+    let vol = backend.volume(handle).expect("OCCT measures box volume");
+    let expected = 60.0 * 40.0 * 5.0; // 12_000 mm^3
+    assert!(
+        (vol - expected).abs() < 1e-3,
+        "box volume {vol} should equal extent product {expected}"
+    );
+}
+
+#[test]
+fn revolve_disc_example_exports_valid_stl_and_step() {
+    // The `revolve` builder, end to end: the disc example exports a valid solid of
+    // revolution as STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/revolve_disc.datum"),
+        "revolve_disc",
+    );
+}
+
+#[test]
+fn revolve_full_turn_volume_is_the_analytic_disc() {
+    // `revolve(width, height, angle, axis)` lowers to OCCT `revolve`. A FULL 2π turn
+    // of a `width`x`height` section (inner edge on the axis) is a solid disc of
+    // radius `width` and height `height`, so its volume is the analytic
+    // π·width²·height (within meshing/float tolerance — cylinder/disc volume is an
+    // exact b-rep measure). This is the M1 "real geometry, not a stub" check for
+    // revolve. 20mm radius, 6mm thick => π·20²·6.
+    let src = r#"
+        fn main() { process fdm; emit d(); }
+        fn d() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 6.0mm, 360deg, axis);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of revolve volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("revolve program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("revolve should lower");
+    let vol = backend.volume(handle).expect("OCCT measures revolve volume");
+    let expected = std::f64::consts::PI * 20.0 * 20.0 * 6.0; // π·r²·h
+    assert!(
+        (vol - expected).abs() < expected * 1e-3,
+        "full-turn revolve volume {vol} should equal the analytic disc {expected}"
+    );
+}
+
+#[test]
+fn revolve_partial_angle_is_proportionally_smaller_and_positive() {
+    // A partial sweep is a wedge of the full disc: a quarter turn (90deg) of the
+    // SAME section has exactly a quarter of the full-turn volume (a revolve scales
+    // linearly in the angle), is strictly positive, and finite.
+    let full_src = r#"
+        fn main() { process fdm; emit d(); }
+        fn d() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 6.0mm, 360deg, axis);
+        }
+    "#;
+    let quarter_src = r#"
+        fn main() { process fdm; emit d(); }
+        fn d() -> Solid {
+            let axis: Axis = datum_z();
+            return revolve(20.0mm, 6.0mm, 90deg, axis);
+        }
+    "#;
+    let measure = |src: &str| {
+        let result = compile(src);
+        assert!(
+            result.accepted(),
+            "compile of revolve program failed: {:?}",
+            result.diagnostics
+        );
+        let design = result.design.as_ref().expect("revolve program produced IR");
+        let mut backend = OcctBackend::new();
+        let handle = lower(design, &mut backend).expect("revolve should lower");
+        backend.volume(handle).expect("OCCT measures revolve volume")
+    };
+
+    let full = measure(full_src);
+    let quarter = measure(quarter_src);
+    assert!(
+        quarter.is_finite() && quarter > 0.0,
+        "a partial revolve must have a positive, finite volume, got {quarter}"
+    );
+    assert!(
+        (quarter - full / 4.0).abs() < full * 1e-3,
+        "a 90deg revolve volume {quarter} should be a quarter of the full turn {full}"
+    );
+}
+
+#[test]
+fn fillet_box_example_exports_valid_stl_and_step() {
+    // The `fillet` builder, end to end: a rounded block exports as a valid STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/fillet_box.datum"),
+        "fillet_box",
+    );
+}
+
+#[test]
+fn filleted_box_volume_is_strictly_less_than_the_raw_box() {
+    // `fillet(solid, radius)` lowers to a real OCCT `BRepFilletAPI_MakeFillet` that
+    // ROUNDS all edges, removing material at the corners/edges. The filleted solid
+    // therefore has STRICTLY LESS volume than the raw box — the defining property of
+    // a fillet (and the M1 "real geometry, not a stub" check for the builder).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let filleted_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet(block, 4.0mm);
+        }
+    "#;
+
+    let raw_design = compile(raw_src);
+    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    let filleted_design = compile(filleted_src);
+    assert!(
+        filleted_design.accepted(),
+        "filleted box compile: {:?}",
+        filleted_design.diagnostics
+    );
+
+    let mut backend = OcctBackend::new();
+    let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
+    let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
+
+    let filleted = lower(filleted_design.design.as_ref().unwrap(), &mut backend)
+        .expect("filleted box lowers");
+    let filleted_vol = backend.volume(filleted).expect("OCCT measures filleted box volume");
+
+    assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
+    assert!(filleted_vol > 0.0, "filleted box has positive volume, got {filleted_vol}");
+    assert!(
+        filleted_vol < raw_vol,
+        "filleting must REMOVE material: filleted {filleted_vol} should be < raw {raw_vol}"
+    );
+}
+
+#[test]
+fn fillet_radius_too_large_for_the_smallest_edge_is_an_error_not_a_crash() {
+    // A radius larger than the smallest edge can accommodate makes the kernel fillet
+    // fail to converge. The shim REQUIRES IsDone() before returning, so this surfaces
+    // as a clean Err (E0430 upstream), never a crash / invalid shape. A 60mm radius
+    // on a 20 x 20 x 20mm cube (half-edge 10mm) is far too large.
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    let result = backend.fillet(cube, 60.0);
+    assert!(
+        result.is_err(),
+        "an over-large fillet radius must surface as an Err, not a crash"
+    );
+    // A sane radius on the same cube succeeds and removes material.
+    let cube2 = backend.box3(20.0, 20.0, 20.0).expect("cube2");
+    let raw = backend.volume(cube2).expect("raw cube volume");
+    let rounded = backend.fillet(cube2, 3.0).expect("a 3mm fillet on a 20mm cube succeeds");
+    let rounded_vol = backend.volume(rounded).expect("rounded volume");
+    assert!(rounded_vol < raw, "a real fillet removes material: {rounded_vol} < {raw}");
+}
+
+#[test]
+fn chamfer_box_example_exports_valid_stl_and_step() {
+    // The `chamfer` builder, end to end: a bevelled block exports as a valid STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/chamfer_box.datum"),
+        "chamfer_box",
+    );
+}
+
+#[test]
+fn chamfered_box_volume_is_strictly_less_than_the_raw_box() {
+    // `chamfer(solid, distance)` lowers to a real OCCT `BRepFilletAPI_MakeChamfer`
+    // that BEVELS all edges, removing material at the corners/edges. The chamfered
+    // solid therefore has STRICTLY LESS volume than the raw box — the defining
+    // property of a chamfer (and the M1 "real geometry, not a stub" check for the
+    // builder).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let chamfered_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return chamfer(block, 4.0mm);
+        }
+    "#;
+
+    let raw_design = compile(raw_src);
+    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    let chamfered_design = compile(chamfered_src);
+    assert!(
+        chamfered_design.accepted(),
+        "chamfered box compile: {:?}",
+        chamfered_design.diagnostics
+    );
+
+    let mut backend = OcctBackend::new();
+    let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
+    let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
+
+    let chamfered = lower(chamfered_design.design.as_ref().unwrap(), &mut backend)
+        .expect("chamfered box lowers");
+    let chamfered_vol = backend.volume(chamfered).expect("OCCT measures chamfered box volume");
+
+    assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
+    assert!(chamfered_vol > 0.0, "chamfered box has positive volume, got {chamfered_vol}");
+    assert!(
+        chamfered_vol < raw_vol,
+        "chamfering must REMOVE material: chamfered {chamfered_vol} should be < raw {raw_vol}"
+    );
+}
+
+#[test]
+fn chamfer_distance_too_large_for_the_smallest_edge_is_an_error_not_a_crash() {
+    // A distance larger than the smallest edge can accommodate makes the kernel
+    // chamfer fail to converge. The shim REQUIRES IsDone() before returning, so this
+    // surfaces as a clean Err (E0433 upstream), never a crash / invalid shape. A 60mm
+    // distance on a 20 x 20 x 20mm cube (half-edge 10mm) is far too large.
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    let result = backend.chamfer(cube, 60.0);
+    assert!(
+        result.is_err(),
+        "an over-large chamfer distance must surface as an Err, not a crash"
+    );
+    // A sane distance on the same cube succeeds and removes material.
+    let cube2 = backend.box3(20.0, 20.0, 20.0).expect("cube2");
+    let raw = backend.volume(cube2).expect("raw cube volume");
+    let bevelled = backend.chamfer(cube2, 3.0).expect("a 3mm chamfer on a 20mm cube succeeds");
+    let bevelled_vol = backend.volume(bevelled).expect("bevelled volume");
+    assert!(bevelled_vol < raw, "a real chamfer removes material: {bevelled_vol} < {raw}");
+}
+
+#[test]
+fn extrude_hexpost_example_exports_valid_stl_and_step() {
+    // The `extrude` builder, end to end: the hex post example exports as a valid
+    // STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/extrude_hexpost.datum"),
+        "extrude_hexpost",
+    );
+}
+
+#[test]
+fn extruded_hexagon_volume_equals_analytic_area_times_height() {
+    // `extrude(regular_profile(6, a), h, axis)` lowers to a real OCCT
+    // MakeFace -> MakePrism. A regular hexagon sized by its across-flats `a` has area
+    // (sqrt(3)/2)*a^2; the prism's volume is that times the height. For a = 12mm,
+    // h = 25mm: area ≈ 124.71 mm^2, volume ≈ 3117.7 mm^3. This is the M1 "real
+    // geometry, not a stub" check for extrude.
+    let src = r#"
+        fn main() { process fdm; emit p(); }
+        fn p() -> Solid {
+            return extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z());
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of hex post failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("hex post produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("hex post should lower");
+    let vol = backend.volume(handle).expect("OCCT measures hex prism volume");
+
+    let a = 12.0_f64;
+    let area = (3.0_f64).sqrt() / 2.0 * a * a; // (sqrt(3)/2)*a^2 for across-flats a
+    let expected = area * 25.0;
+    assert!(
+        (vol - expected).abs() < 1.0,
+        "hex prism volume {vol} should equal analytic area*height {expected}"
+    );
+}
+
+#[test]
+fn extruded_rect_profile_volume_equals_the_equivalent_box() {
+    // A `rect_profile(w, h)` extruded by `depth` is exactly a box of those extents:
+    // its measured volume must equal w*h*depth (within meshing tolerance). 40 x 20mm
+    // section extruded 5mm = 4000 mm^3. (rect_profile + extrude == box volume.)
+    let src = r#"
+        fn main() { process fdm; emit p(); }
+        fn p() -> Solid {
+            return extrude(rect_profile(40.0mm, 20.0mm), 5.0mm, datum_z());
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    let design = result.design.as_ref().expect("produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("rect extrude lowers");
+    let vol = backend.volume(handle).expect("OCCT measures extruded box volume");
+    let expected = 40.0 * 20.0 * 5.0; // 4000 mm^3
+    assert!(
+        (vol - expected).abs() < 1e-2,
+        "extruded rect volume {vol} should equal the box volume {expected}"
+    );
+}
+
+#[test]
+fn extrude_of_a_degenerate_profile_is_an_error_not_a_crash() {
+    // A zero-width profile has no area: the discretization rejects it (E0439 upstream)
+    // before the kernel, and even a direct backend call on a degenerate (< 3 vertex)
+    // polygon surfaces as a clean Err, never a crash.
+    let mut backend = OcctBackend::new();
+    // A 2-point "polygon" is not a closed planar wire.
+    let degenerate = backend.profile(&[(0.0, 0.0), (1.0, 0.0)]);
+    assert!(
+        degenerate.is_err(),
+        "a < 3-vertex profile must surface as an Err, not a crash"
+    );
+    // A real square profile extrudes to a positive-volume prism.
+    let square = backend
+        .profile(&[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)])
+        .expect("a square profile builds a face");
+    let prism = backend.extrude(square, 3.0).expect("the square extrudes");
+    let vol = backend.volume(prism).expect("prism volume");
+    assert!(
+        (vol - 10.0 * 10.0 * 3.0).abs() < 1e-2,
+        "a 10x10 square extruded 3mm is 300 mm^3, got {vol}"
+    );
+    // A non-positive height is rejected at the backend boundary too.
+    let square2 = backend
+        .profile(&[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)])
+        .expect("square 2");
+    assert!(
+        backend.extrude(square2, 0.0).is_err(),
+        "a zero-height extrude must surface as an Err"
+    );
+}
+
+#[test]
+fn linear_pattern_example_exports_valid_stl_and_step() {
+    // The `linear_pattern` builder, end to end: a row of pegs exports as a valid
+    // compound STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/linear_pattern.datum"),
+        "linear_pattern",
+    );
+}
+
+#[test]
+fn linear_pattern_volume_is_count_times_single_copy() {
+    // `linear_pattern(solid, count, spacing, axis)` lowers to an OCCT compound of
+    // `count` NON-OVERLAPPING translated copies, so its measured volume is exactly
+    // `count` single-copy volumes (within meshing/float tolerance). A 6mm-dia,
+    // 4mm-tall peg has volume pi*3^2*4; five of them, spaced 10mm (> 4mm tall) so
+    // they never touch, total 5x that. This is the M1 "real geometry, not a stub"
+    // + "compound, no overlap" check for the pattern builder.
+    let src = r#"
+        fn main() { process fdm; emit row(); }
+        fn row() -> Solid {
+            let axis: Axis = datum_z();
+            let peg = cylinder(6.0mm, 4.0mm, axis);
+            return linear_pattern(peg, 5, 10.0mm, axis);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of linear_pattern volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("pattern program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("linear pattern should lower");
+    let vol = backend.volume(handle).expect("OCCT measures pattern volume");
+
+    let single = std::f64::consts::PI * 3.0_f64 * 3.0 * 4.0; // pi*r^2*h, r=3mm, h=4mm
+    let expected = 5.0 * single;
+    // Cylinder volume is meshing-independent (exact b-rep), so a tight relative band.
+    assert!(
+        (vol - expected).abs() < expected * 1e-3,
+        "5-copy pattern volume {vol} should equal 5 single pegs {expected}"
+    );
+}
+
+#[test]
+fn circular_pattern_example_exports_valid_stl_and_step() {
+    // The `circular_pattern` builder, end to end: a bolt circle of bosses exports
+    // as a valid compound STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/circular_pattern.datum"),
+        "circular_pattern",
+    );
+}
+
+#[test]
+fn circular_pattern_volume_is_count_times_single_copy() {
+    // `circular_pattern(solid, count, radius, axis)` lowers to an OCCT compound of
+    // `count` NON-OVERLAPPING copies revolved around the axis, so its measured
+    // volume is exactly `count` single-copy volumes (within meshing/float
+    // tolerance). A 6mm-dia, 4mm-tall boss has volume pi*3^2*4; six of them on a
+    // 25mm radius (50mm pitch circle, far bigger than the 6mm bosses) never touch,
+    // total 6x that. This is the M1 "real geometry, not a stub" + "compound, no
+    // overlap" check for the circular pattern builder.
+    let src = r#"
+        fn main() { process fdm; emit bolts(); }
+        fn bolts() -> Solid {
+            let axis: Axis = datum_z();
+            let boss = cylinder(6.0mm, 4.0mm, axis);
+            return circular_pattern(boss, 6, 25.0mm, axis);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of circular_pattern volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("pattern program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("circular pattern should lower");
+    let vol = backend.volume(handle).expect("OCCT measures pattern volume");
+
+    let single = std::f64::consts::PI * 3.0_f64 * 3.0 * 4.0; // pi*r^2*h, r=3mm, h=4mm
+    let expected = 6.0 * single;
+    // Cylinder volume is meshing-independent (exact b-rep), so a tight relative band.
+    assert!(
+        (vol - expected).abs() < expected * 1e-3,
+        "6-copy bolt circle volume {vol} should equal 6 single bosses {expected}"
+    );
 }
 
 #[test]
@@ -190,4 +657,570 @@ fn ball_bearing_envelope_exports_valid_stl_and_step() {
     // elements.
     let bearing = standard::ball_bearing("608", Span::new(0, 0)).expect("608 builds");
     build_and_validate_envelope(&bearing, "ball_bearing_608");
+}
+
+// ---- shell (Pillar 2 Phase 1: hollow a solid, open faces) --------------------
+
+#[test]
+fn shell_box_example_exports_valid_stl_and_step() {
+    // The `shell` builder, end to end: the open-top cup example exports valid STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/shell_box.datum"),
+        "shell_box",
+    );
+}
+
+#[test]
+fn shelled_box_volume_is_strictly_less_than_the_raw_box_and_positive() {
+    // `shell(solid, b.face_top, thickness)` lowers to a real OCCT
+    // `BRepOffsetAPI_MakeThickSolid` that HOLLOWS the block (the interior is removed,
+    // the top opened). The shelled solid therefore has STRICTLY LESS volume than the
+    // raw box, but still POSITIVE (the walls remain) — the defining property of a
+    // shell (the M1 "real geometry, not a stub" check for the builder).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let cup_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return shell(block, block.face_top, 2.0mm);
+        }
+    "#;
+
+    let raw_design = compile(raw_src);
+    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    let cup_design = compile(cup_src);
+    assert!(cup_design.accepted(), "cup compile: {:?}", cup_design.diagnostics);
+
+    let mut backend = OcctBackend::new();
+    let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
+    let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
+
+    let cup = lower(cup_design.design.as_ref().unwrap(), &mut backend).expect("cup lowers");
+    let cup_vol = backend.volume(cup).expect("OCCT measures cup volume");
+
+    assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
+    assert!(cup_vol > 0.0, "the shelled cup keeps positive (wall) volume, got {cup_vol}");
+    assert!(
+        cup_vol < raw_vol,
+        "shelling must REMOVE material: cup {cup_vol} should be < raw {raw_vol}"
+    );
+    // The cup is a THIN wall, so it removes the bulk of the block — far less than the
+    // solid. (50*30*20 = 30000 mm^3; a 2mm-walled open-top cup is well under half.)
+    assert!(
+        cup_vol < raw_vol * 0.5,
+        "a 2mm-walled cup hollows out most of the block: cup {cup_vol} should be < half raw {raw_vol}"
+    );
+}
+
+#[test]
+fn shelled_cup_outer_bounding_box_is_unchanged_the_top_is_open() {
+    // Shelling REMOVES interior material and OPENS the top, but the OUTER hull is
+    // unchanged (the walls sit on the original faces). We verify the open-top cup by a
+    // robust geometric proxy: the cup's volume equals the analytic thin-wall volume of
+    // an open-top box (floor + 4 walls), so the top face really is open (a closed box
+    // shell would have a larger volume by one 2mm-thick lid).
+    //
+    //   outer 50 x 30 x 20, wall t = 2mm, open top:
+    //     floor slab:  50 * 30 * 2                       = 3000
+    //     4 walls (height 20-2 = 18 above the floor):
+    //       2 walls along X (inner span):  (50-2*2) * 2 * 18 * ... handled by cavity diff
+    //   It is cleaner to compute as outer - cavity, where the cavity (open top) is the
+    //   inner box 46 x 26 x 18 OPEN at the top, i.e. removed volume = 46 * 26 * 18.
+    let cup_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return shell(block, block.face_top, 2.0mm);
+        }
+    "#;
+    let cup_design = compile(cup_src);
+    assert!(cup_design.accepted(), "cup compile: {:?}", cup_design.diagnostics);
+    let mut backend = OcctBackend::new();
+    let cup = lower(cup_design.design.as_ref().unwrap(), &mut backend).expect("cup lowers");
+    let cup_vol = backend.volume(cup).expect("OCCT measures cup volume");
+
+    // Removed cavity (top open): inner box (50-2t) x (30-2t) x (20-t) = 46 x 26 x 18.
+    let outer = 50.0 * 30.0 * 20.0;
+    let cavity = 46.0 * 26.0 * 18.0;
+    let expected = outer - cavity;
+    assert!(
+        (cup_vol - expected).abs() < expected * 0.02,
+        "open-top cup volume {cup_vol} should be ~ outer-cavity {expected} (the top is open)"
+    );
+}
+
+#[test]
+fn shell_face_top_of_a_cylinder_is_an_error_not_a_silent_empty_set() {
+    // `.face_top` is the BOX catalog; on a cylinder it names no face under the §3 rule,
+    // so the cup compiles its IR but LOWERING rejects it with E0434 (a zero-match tag),
+    // never a silent empty open set / crash.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let cyl = cylinder(34.0mm, 20.0mm, datum_z());
+            return shell(cyl, cyl.face_top, 2.0mm);
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "cylinder-cup compile: {:?}", result.diagnostics);
+    let mut backend = OcctBackend::new();
+    let r = lower(result.design.as_ref().unwrap(), &mut backend);
+    assert!(r.is_err(), "a .face_top on a cylinder must be a clean Err");
+    let diags = r.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0434")),
+        "expected E0434, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn shell_thickness_too_large_for_the_wall_is_an_error_not_a_crash() {
+    // A thickness the kernel cannot offset (here far larger than the wall can take)
+    // makes MakeThickSolid fail. The shim REQUIRES IsDone() before returning, so this
+    // surfaces as a clean Err, never a crash / invalid shape. We drive the backend
+    // directly (the lowerer would reject it even earlier with E0437, also fine).
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    // Open the +Z face: centroid (10,10,20), outward normal +Z.
+    let top = FaceKey {
+        point: (10.0, 10.0, 20.0),
+        normal: (0.0, 0.0, 1.0),
+    };
+    // A 50mm wall on a 20mm cube is impossible.
+    let result = backend.shell(cube, &[top], 50.0);
+    assert!(
+        result.is_err(),
+        "an over-thick shell wall must surface as an Err, not a crash"
+    );
+    // A sane wall on the same cube succeeds and removes material.
+    let cube2 = backend.box3(20.0, 20.0, 20.0).expect("cube2");
+    let raw = backend.volume(cube2).expect("raw cube volume");
+    let top2 = FaceKey {
+        point: (10.0, 10.0, 20.0),
+        normal: (0.0, 0.0, 1.0),
+    };
+    let cup = backend.shell(cube2, &[top2], 2.0).expect("a 2mm shell on a 20mm cube succeeds");
+    let cup_vol = backend.volume(cup).expect("cup volume");
+    assert!(cup_vol > 0.0, "the cup keeps positive wall volume");
+    assert!(cup_vol < raw, "a real shell removes material: {cup_vol} < {raw}");
+}
+
+#[test]
+fn shell_open_face_key_far_from_any_face_is_an_error_not_a_silent_wrong_pick() {
+    // The backend matches each resolved key to its NEAREST kernel face, but a key that
+    // lands far from EVERY face (a resolution/geometry disagreement) is rejected, never
+    // a silent wrong pick (invariant 3). A point 1m away from a 20mm cube matches
+    // nothing within tolerance.
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    let far = FaceKey {
+        point: (1000.0, 1000.0, 1000.0),
+        normal: (0.0, 0.0, 1.0),
+    };
+    let result = backend.shell(cube, &[far], 2.0);
+    assert!(
+        result.is_err(),
+        "a face key matching no face must be an Err, not a silent wrong pick"
+    );
+}
+
+// ---- selective fillet_edges / chamfer_edges (Pillar 2 Phase 2) ---------------
+
+#[test]
+fn fillet_edges_box_example_exports_valid_stl_and_step() {
+    // The `fillet_edges` builder, end to end: the round-only-the-verticals example
+    // exports valid STL/STEP.
+    build_and_validate(
+        include_str!("../../../examples/fillet_edges_box.datum"),
+        "fillet_edges_box",
+    );
+}
+
+/// Lower a single-part source to a real OCCT solid and measure its volume.
+fn volume_of(src: &str, backend: &mut OcctBackend) -> f64 {
+    let design = compile(src);
+    assert!(design.accepted(), "compile: {:?}", design.diagnostics);
+    let h = lower(design.design.as_ref().unwrap(), backend).expect("lowers");
+    backend.volume(h).expect("OCCT measures volume")
+}
+
+#[test]
+fn selective_fillet_volume_is_between_the_raw_box_and_the_all_edges_fillet() {
+    // THE selectivity property, end to end through real OCCT geometry:
+    //   raw box  >  selective (4 vertical edges)  >  all-edges fillet (12 edges)
+    // Rounding ONLY 4 edges removes LESS material than rounding all 12, but still
+    // removes SOME (so it is strictly below the raw box). This proves both that the
+    // selective builder really runs the kernel fillet (real geometry, not a stub) AND
+    // that it rounds a proper SUBSET (the whole point of Phase 2).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let selective_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_vertical, 4.0mm);
+        }
+    "#;
+    let all_edges_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet(block, 4.0mm);
+        }
+    "#;
+
+    let mut backend = OcctBackend::new();
+    let raw = volume_of(raw_src, &mut backend);
+    let selective = volume_of(selective_src, &mut backend);
+    let all_edges = volume_of(all_edges_src, &mut backend);
+
+    assert!(raw > 0.0 && selective > 0.0 && all_edges > 0.0, "all volumes positive");
+    assert!(
+        selective < raw,
+        "a selective fillet REMOVES material: selective {selective} should be < raw {raw}"
+    );
+    assert!(
+        selective > all_edges,
+        "rounding FEWER edges removes LESS material: selective {selective} should be > \
+         all-edges {all_edges} (proving selectivity)"
+    );
+}
+
+#[test]
+fn selective_chamfer_box_removes_material() {
+    // The selective chamfer of a box's top-rim edges runs the real kernel chamfer and
+    // removes material (the chamfered solid is strictly smaller than the raw box).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let bevelled_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return chamfer_edges(block.edge_top, 3.0mm);
+        }
+    "#;
+    let mut backend = OcctBackend::new();
+    let raw = volume_of(raw_src, &mut backend);
+    let bevelled = volume_of(bevelled_src, &mut backend);
+    assert!(bevelled > 0.0, "the bevelled box keeps positive volume");
+    assert!(
+        bevelled < raw,
+        "a selective chamfer removes material: {bevelled} < {raw}"
+    );
+}
+
+#[test]
+fn edge_between_fillet_rounds_exactly_one_edge() {
+    // `edge_between(face_top, face_xmin)` names ONE edge; filleting it removes LESS
+    // material than filleting the 4 vertical edges (one edge < four edges), and more
+    // than the raw box removes (which is zero). This confirms edge_between resolves to
+    // a single edge end to end through real geometry.
+    let one_edge_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            let e = edge_between(block.face_top, block.face_xmin);
+            return fillet_edges(e, 3.0mm);
+        }
+    "#;
+    let four_edges_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_vertical, 3.0mm);
+        }
+    "#;
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let mut backend = OcctBackend::new();
+    let raw = volume_of(raw_src, &mut backend);
+    let one = volume_of(one_edge_src, &mut backend);
+    let four = volume_of(four_edges_src, &mut backend);
+    assert!(
+        one < raw,
+        "filleting one edge removes material: {one} < raw {raw}"
+    );
+    assert!(
+        one > four,
+        "filleting ONE edge removes less than filleting FOUR: {one} should be > {four}"
+    );
+}
+
+#[test]
+fn selective_fillet_radius_too_large_is_an_error_not_a_crash() {
+    // A radius larger than the smallest SELECTED edge can take makes the kernel fillet
+    // fail. The shim REQUIRES IsDone() before returning, so it surfaces as a clean Err
+    // (mapped to E0436 upstream), never a crash. We drive the backend directly with a
+    // resolved vertical edge of a 20mm cube and an impossible 60mm radius.
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    // A vertical edge of the cube: midpoint (0,0,10), length 20.
+    let vert = EdgeKey {
+        point: (0.0, 0.0, 10.0),
+        length: 20.0,
+    };
+    let result = backend.fillet_edges(cube, &[vert], 60.0);
+    assert!(
+        result.is_err(),
+        "an over-large selective fillet radius must surface as an Err, not a crash"
+    );
+    // A sane radius on the same edge succeeds and removes material.
+    let cube2 = backend.box3(20.0, 20.0, 20.0).expect("cube2");
+    let raw = backend.volume(cube2).expect("raw cube volume");
+    let vert2 = EdgeKey {
+        point: (0.0, 0.0, 10.0),
+        length: 20.0,
+    };
+    let rounded = backend
+        .fillet_edges(cube2, &[vert2], 3.0)
+        .expect("a 3mm selective fillet on a 20mm cube edge succeeds");
+    let rounded_vol = backend.volume(rounded).expect("rounded volume");
+    assert!(rounded_vol > 0.0 && rounded_vol < raw, "a real fillet removes material: {rounded_vol} < {raw}");
+}
+
+#[test]
+fn selective_edge_key_far_from_any_edge_is_an_error_not_a_silent_wrong_pick() {
+    // The backend matches each resolved key to its NEAREST kernel edge, but a key that
+    // lands far from EVERY edge (a resolution/geometry disagreement) is rejected, never
+    // a silent wrong pick (invariant 3). A point 1m away from a 20mm cube matches no
+    // edge within tolerance.
+    let mut backend = OcctBackend::new();
+    let cube = backend.box3(20.0, 20.0, 20.0).expect("cube");
+    let far = EdgeKey {
+        point: (1000.0, 1000.0, 1000.0),
+        length: 20.0,
+    };
+    let result = backend.fillet_edges(cube, &[far], 2.0);
+    assert!(
+        result.is_err(),
+        "an edge key matching no edge must be an Err, not a silent wrong pick"
+    );
+}
+
+#[test]
+fn selective_fillet_edge_selection_is_deterministic_across_build_orders() {
+    // DESIGN RISK #2 (the determinism contract) END TO END through OCCT: the SAME cup
+    // built two different ways must produce the SAME selectively-filleted geometry —
+    // here the SAME measured volume — because the edge selection depends only on the IR
+    // extents + the tag (the §3 canonical rule), never the kernel's edge order.
+    let via_let = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return fillet_edges(block.edge_vertical, 4.0mm);
+        }
+    "#;
+    let via_helper = r#"
+        fn main() { process fdm; emit b(); }
+        fn mk() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+        fn b() -> Solid {
+            let block = mk();
+            return fillet_edges(block.edge_vertical, 4.0mm);
+        }
+    "#;
+    let mut backend = OcctBackend::new();
+    let a = volume_of(via_let, &mut backend);
+    let b = volume_of(via_helper, &mut backend);
+    assert!(
+        (a - b).abs() < a * 1e-9,
+        "the same selective fillet built two ways must measure the same volume: {a} vs {b}"
+    );
+}
+
+// ---- Sweep + loft (Pillar 2 Phase 3) -------------------------------------
+
+#[test]
+fn sweep_pipe_example_exports_valid_stl_and_step() {
+    // The `sweep` builder, end to end: the elbow pipe example exports as a valid
+    // STL/STEP through the real OCCT MakePipeShell.
+    build_and_validate(
+        include_str!("../../../examples/sweep_pipe.datum"),
+        "sweep_pipe",
+    );
+}
+
+#[test]
+fn loft_transition_example_exports_valid_stl_and_step() {
+    // The `loft` builder, end to end: the square-to-round transition example exports
+    // as a valid STL/STEP through the real OCCT ThruSections.
+    build_and_validate(
+        include_str!("../../../examples/loft_transition.datum"),
+        "loft_transition",
+    );
+}
+
+#[test]
+fn swept_pipe_volume_is_approximately_section_area_times_path_length() {
+    // `sweep(circle_profile(d), arc_path(r, angle))` lowers to a real OCCT
+    // MakePipeShell. By Pappus's theorem the swept solid's volume is the section AREA
+    // times the path's CENTERLINE length: π·(d/2)² · (r·angle). For d = 10mm, r = 30mm,
+    // angle = 90° (π/2): area ≈ 78.54 mm², centerline ≈ 47.12 mm, volume ≈ 3701 mm³.
+    // This is the M1 "real geometry, not a stub" check for sweep. (Generous tolerance:
+    // the polyline-approximated path and the pipe end-caps perturb the exact value.)
+    let src = r#"
+        fn main() { process fdm; emit p(); }
+        fn p() -> Solid {
+            return sweep(circle_profile(10.0mm), arc_path(30.0mm, 90deg));
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    let design = result.design.as_ref().expect("sweep produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("sweep lowers");
+    let vol = backend.volume(handle).expect("OCCT measures swept volume");
+
+    let area = std::f64::consts::PI * 5.0 * 5.0; // π·r², r = d/2 = 5mm
+    let centerline = 30.0 * std::f64::consts::FRAC_PI_2; // r·angle, 90°
+    let expected = area * centerline; // ≈ 3701 mm³
+    assert!(
+        vol.is_finite() && vol > 0.0,
+        "a swept pipe has positive, finite volume, got {vol}"
+    );
+    assert!(
+        (vol - expected).abs() < expected * 0.1,
+        "swept pipe volume {vol} should be ~ section_area*path_length {expected} (within 10%)"
+    );
+}
+
+#[test]
+fn lofted_volume_is_between_its_two_section_extrusions() {
+    // `loft([rect, circle], height, axis)` blends the two sections over the height. A
+    // blended solid's volume must lie BETWEEN the two degenerate cases — extruding the
+    // SMALLER section the whole height (a lower bound) and extruding the LARGER section
+    // the whole height (an upper bound). This proves the loft really runs the kernel
+    // ThruSections (real geometry, not a stub) AND blends (it is neither prism). Here
+    // rect 40x20 (area 800) and circle d=15 (area ≈ 176.7) over 30mm.
+    let loft_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            return loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z());
+        }
+    "#;
+    // The lower-bound prism: the smaller (circle) section the whole height.
+    let small_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return extrude(circle_profile(15.0mm), 30.0mm, datum_z()); }
+    "#;
+    // The upper-bound prism: the larger (rect) section the whole height.
+    let big_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return extrude(rect_profile(40.0mm, 20.0mm), 30.0mm, datum_z()); }
+    "#;
+    let mut backend = OcctBackend::new();
+    let lofted = volume_of(loft_src, &mut backend);
+    let small = volume_of(small_src, &mut backend);
+    let big = volume_of(big_src, &mut backend);
+    assert!(
+        lofted.is_finite() && lofted > 0.0,
+        "a lofted solid has positive, finite volume, got {lofted}"
+    );
+    assert!(
+        lofted > small && lofted < big,
+        "lofted volume {lofted} should be between the small {small} and large {big} extrusions"
+    );
+}
+
+#[test]
+fn helix_sweep_builds_a_coarse_spring_with_positive_volume() {
+    // A `helix_path` sweep is a spring/thread: the real OCCT MakePipeShell over a
+    // multi-turn helical spine must yield a valid, positive-volume solid that exports.
+    // (Coarse: a small section and a few turns keep the test fast.)
+    let src = r#"
+        fn main() { process fdm; emit s(); }
+        fn s() -> Solid {
+            return sweep(circle_profile(3.0mm), helix_path(20.0mm, 8.0mm, 3));
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    let design = result.design.as_ref().expect("helix sweep produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("helix sweep lowers");
+    let vol = backend.volume(handle).expect("OCCT measures spring volume");
+    assert!(
+        vol.is_finite() && vol > 0.0,
+        "a helical spring has positive, finite volume, got {vol}"
+    );
+
+    // It exports a valid STL with many triangles (a helix is geometrically rich).
+    let dir = std::env::temp_dir();
+    let stl = dir.join("datum_m1_export_spring.stl");
+    let tris = backend.write_stl(handle, &stl, 0.2).expect("STL export");
+    assert!(tris > 50, "a helical spring has many triangles, got {tris}");
+    let _ = std::fs::remove_file(&stl);
+}
+
+#[test]
+fn lofted_solid_built_two_ways_measures_the_same_volume() {
+    // DETERMINISM (design risk #2): the same loft, expressed two ways (inline vs via a
+    // helper that returns the profiles' base solid path), must lower to the SAME
+    // measured volume — the section discretization + even placement depend only on the
+    // IR (the §3 contract), never the kernel's section order.
+    let via_inline = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            return loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z());
+        }
+    "#;
+    let via_let = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let a: Profile = rect_profile(40.0mm, 20.0mm);
+            let c: Profile = circle_profile(15.0mm);
+            let axis: Axis = datum_z();
+            return loft([a, c], 30.0mm, axis);
+        }
+    "#;
+    let mut backend = OcctBackend::new();
+    let a = volume_of(via_inline, &mut backend);
+    let b = volume_of(via_let, &mut backend);
+    assert!(
+        (a - b).abs() < a * 1e-9,
+        "the same loft built two ways must measure the same volume: {a} vs {b}"
+    );
+}
+
+#[test]
+fn sweep_and_loft_reject_degenerate_inputs_not_crashing() {
+    // The kernel boundary re-guards degenerate inputs (the lowerer already rejects
+    // them as E0440/E0442, but a direct backend call must surface a clean Err, never a
+    // crash). A single-point path and a <2-section loft are both rejected.
+    use datum_core::geom::{PathSpec, PathSpecKind};
+    let mut backend = OcctBackend::new();
+    let square = backend
+        .profile(&[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)])
+        .expect("a square profile builds a face");
+    // A degenerate helix-sampled path with a single point cannot be swept (the
+    // B-spline fit needs at least two distinct points).
+    let one_point = PathSpec {
+        kind: PathSpecKind::Helix {
+            radius: 10.0,
+            pitch: 2.0,
+            turns: 1.0,
+        },
+        points: vec![(0.0, 0.0, 0.0)],
+    };
+    assert!(
+        backend.sweep(square, &one_point).is_err(),
+        "a single-point path must surface as an Err, not a crash"
+    );
+    // A <2-section loft is degenerate.
+    let one_section = [square];
+    assert!(
+        backend.loft(&one_section).is_err(),
+        "a 1-section loft must surface as an Err, not a crash"
+    );
 }

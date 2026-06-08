@@ -1,0 +1,37 @@
+// extrude_hexpost.datum — a hexagonal post, a 2D profile dragged into a solid.
+//
+// `extrude(profile, height, axis)` drags a closed 2D `Profile` straight along an
+// `Axis` (here `datum_z()`, the +Z datum) for `height`, producing a prism — the
+// degenerate ("straight") sweep. The profile itself is built by a profile builtin
+// from dimensioned scalars ONLY: no coordinates, no sketch grammar. A
+// `regular_profile(6, across_flats)` is a regular hexagon sized by its across-flats
+// distance (the inscribed-circle diameter — the spanner size of a hex bar).
+//
+// The OCCT backend discretizes the hexagon to a 6-vertex closed polygon (the
+// deterministic discretization is owned by datum-core, not the kernel, so the same
+// source names the same geometry across OCCT versions), builds a planar face with
+// `BRepBuilderAPI_MakeFace`, then prisms it along +Z with `BRepPrimAPI_MakePrism`.
+// `datum build extrude_hexpost.datum -o out.step` exports a real, watertight
+// STL/STEP. Change the across-flats or the height and the post re-derives.
+//
+// The profile must be non-degenerate (a positive across-flats; a polygon needs at
+// least 3 sides — else E0439) and the height must be positive (else E0441).
+//
+// Like `box_plate`, `fn main` sets the build process and emits the deliverable; the
+// part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit hex_post(across_flats: 12.0mm, height: 25.0mm);
+}
+
+fn hex_post(
+    across_flats: Length = 12.0mm,
+    height: Length = 25.0mm,
+) -> Solid {
+    require(across_flats > 0.0mm);   // a profile needs a positive across-flats size
+    require(height > 0.0mm);         // an extrude needs a positive height
+
+    let section: Profile = regular_profile(6, across_flats);
+    return extrude(section, height, datum_z());
+}

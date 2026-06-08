@@ -23,11 +23,47 @@ pub enum Type {
     Part,
     /// A datum axis (`datum_z()`).
     Axis,
+    /// An opaque, inherently-closed 2D section in its own local `Z = 0` plane,
+    /// produced ONLY by a profile-builder builtin (`rect_profile`,
+    /// `circle_profile`, `regular_profile`, `rounded_rect_profile`). Follows the
+    /// `Solid` precedent: first-class and ANNOTATABLE, so a helper can return one
+    /// (`fn cross_section() -> Profile`). Consumed by `extrude(...)` (and, later,
+    /// `sweep`/`loft`). It carries no authored coordinates — only dimensioned
+    /// builder parameters — keeping the absolute-coordinate ban intact.
+    Profile,
+    /// An opaque sweep PATH (Pillar 2 Phase 3), produced ONLY by a path-builder
+    /// builtin (`arc_path`, `helix_path`). Follows the `Profile`/`Solid` precedent:
+    /// first-class and ANNOTATABLE, so a helper can return one (`fn bend() -> Path`).
+    /// Consumed by `sweep(profile, path)`. It carries no authored coordinates — only
+    /// dimensioned builder parameters — keeping the absolute-coordinate ban intact.
+    Path,
     /// A symbolic named face / construction-history reference, the result of
     /// field access on a solid (`body.inner`, `body.axis`). These are resolved
     /// pre-kernel; in M0 they have no geometry. `provide(...)` registers an
     /// interface on a `Face`, and `connect(...)` / `mesh(...)` operate over them.
     Face,
+    /// A deterministic SET of faces on one solid, named by a construction TAG
+    /// (Pillar 2 Phase 1) — the result of a `.face_<tag>` field access on a
+    /// `Solid`/`Part` (`b.face_top`, `b.face_xmin`). Consumed by `shell(...)`.
+    /// Follows the `Face` precedent EXACTLY: it arises only from field access /
+    /// a builtin and is NOT writable as a type annotation (so it is absent from
+    /// [`Type::from_builtin_name`]). The tag is symbolic and author-facing; the
+    /// canonical, ε-tie-broken GEOMETRIC resolution to concrete kernel faces lives
+    /// in [`crate::geom`] (owned by `datum-core`), never the backend — so the same
+    /// source names the same faces across OCCT versions (§3 determinism contract).
+    FaceSet,
+    /// A deterministic SET of edges on one solid, named by a construction TAG
+    /// (Pillar 2 Phase 2) — the result of a `.edge_<tag>` field access on a
+    /// `Solid`/`Part` (`b.edge_top`, `b.edge_vertical`), OR of an
+    /// `edge_between(FaceSet, FaceSet)` call (Approach C: the edge(s) shared by two
+    /// tagged faces). Consumed by `fillet_edges(...)` / `chamfer_edges(...)`. Follows
+    /// the `FaceSet`/`Face` precedent EXACTLY: it arises only from field access /
+    /// a builtin and is NOT writable as a type annotation (so it is absent from
+    /// [`Type::from_builtin_name`]). The tag is symbolic and author-facing; the
+    /// canonical, ε-tie-broken GEOMETRIC resolution to concrete kernel edges lives
+    /// in [`crate::geom`] (owned by `datum-core`), never the backend — so the same
+    /// source names the same edges across OCCT versions (§3 determinism contract).
+    EdgeSet,
     /// A fit class symbol (`H7`, `g6`). Distinct from a struct.
     FitClass,
     /// A named struct / interface signature (e.g. `Bore`, `GearMesh`), carrying
@@ -89,6 +125,10 @@ impl Type {
             "Solid" => Some(Type::Solid),
             "Part" => Some(Type::Part),
             "Axis" => Some(Type::Axis),
+            // A 2D section, annotatable like `Solid` (a helper may return one).
+            "Profile" => Some(Type::Profile),
+            // A sweep path, annotatable like `Solid`/`Profile`.
+            "Path" => Some(Type::Path),
             "FitClass" => Some(Type::FitClass),
             // A norm-referenced purchased part (the result of a standard-part
             // builder). Usable as a `let`/return annotation.
@@ -151,7 +191,11 @@ impl Type {
             Type::Solid => "Solid".to_string(),
             Type::Part => "Part".to_string(),
             Type::Axis => "Axis".to_string(),
+            Type::Profile => "Profile".to_string(),
+            Type::Path => "Path".to_string(),
             Type::Face => "Face".to_string(),
+            Type::FaceSet => "FaceSet".to_string(),
+            Type::EdgeSet => "EdgeSet".to_string(),
             Type::FitClass => "FitClass".to_string(),
             Type::Struct(name) => name.clone(),
             Type::Target => "Target".to_string(),
@@ -181,6 +225,8 @@ mod tests {
         assert_eq!(Type::from_builtin_name("Count"), Some(Type::count()));
         assert_eq!(Type::from_builtin_name("Solid"), Some(Type::Solid));
         assert_eq!(Type::from_builtin_name("Axis"), Some(Type::Axis));
+        // A `Profile` is annotatable (like `Solid`), so it resolves as a builtin.
+        assert_eq!(Type::from_builtin_name("Profile"), Some(Type::Profile));
         // A user struct name is not a builtin — the checker resolves it instead.
         assert_eq!(Type::from_builtin_name("Bore"), None);
     }

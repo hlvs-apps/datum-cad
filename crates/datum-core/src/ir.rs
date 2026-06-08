@@ -42,6 +42,253 @@ pub struct Shape {
     pub inputs: Vec<ShapeId>,
 }
 
+/// A stable index into [`Design::profiles`] — the profile arena (Pillar 2).
+/// Newtyped (like [`ShapeId`]) so a profile handle can't be confused with a
+/// shape handle. Indices are assigned in deterministic evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProfileId(pub usize);
+
+/// A 2D section produced by a profile-builder builtin (`rect_profile`,
+/// `circle_profile`, `regular_profile`, `rounded_rect_profile`). It is INHERENTLY
+/// CLOSED and lives in its own local `Z = 0` plane, centred on the local origin —
+/// "closed" is guaranteed by construction (the author can never get it wrong),
+/// the same trick `revolve`'s hard-coded rectangular section already uses. A
+/// `Profile` carries ONLY dimensioned builder parameters (a small parameter enum,
+/// the same shape [`Envelope`] takes) — never authored coordinates — so the
+/// absolute-coordinate ban (LANGUAGE §0) is preserved.
+///
+/// The DETERMINISM-CRITICAL discretization (turning a profile into a concrete
+/// closed polygon for the kernel) lives in [`crate::geom`] (owned by `datum-core`),
+/// NOT the backend, so the same source yields the same polygon across OCCT
+/// versions.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Profile {
+    /// `rect_profile(w, h)` — a `w` x `h` rectangle centred on the local origin.
+    Rect { w: Quantity, h: Quantity },
+    /// `circle_profile(d)` — a circle of DIAMETER `d`, centred on the origin.
+    Circle { d: Quantity },
+    /// `regular_profile(n, across_flats)` — a regular `n`-gon (`n >= 3`) sized by
+    /// its across-flats distance (the inscribed-circle DIAMETER), centred on the
+    /// origin. A hex bar / nut profile.
+    Regular { n: Quantity, across_flats: Quantity },
+    /// `rounded_rect_profile(w, h, r)` — a `w` x `h` rectangle with corner radius
+    /// `r`, centred on the origin (a slot / rounded plate section).
+    RoundedRect {
+        w: Quantity,
+        h: Quantity,
+        r: Quantity,
+    },
+}
+
+/// A stable index into [`Design::paths`] — the path arena (Pillar 2 Phase 3).
+/// Newtyped (like [`ProfileId`]) so a path handle can't be confused with a profile
+/// or shape handle. Indices are assigned in deterministic evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PathId(pub usize);
+
+/// A sweep PATH produced by a path-builder builtin (`arc_path`, `helix_path`)
+/// (Pillar 2 Phase 3). Like [`Profile`], it is OPAQUE, produced only by builtins,
+/// and carries NO authored coordinates — only dimensioned builder parameters — so
+/// the absolute-coordinate ban (LANGUAGE §0) is preserved. A `sweep(profile, path)`
+/// drags a 2D [`Profile`] section along the path.
+///
+/// The DETERMINISM-CRITICAL discretization (turning a path into a concrete wire of
+/// `(x, y, z)` points for the kernel) lives in [`crate::geom`] (owned by
+/// `datum-core`), NOT the backend, so the same source yields the same path across
+/// OCCT versions. Free polyline/spline paths are deliberately deferred (they would
+/// want an authored coordinate list).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Path {
+    /// `arc_path(radius, angle)` — a circular arc of the given `radius` swept
+    /// through `angle`, lying in a plane that starts tangent to `+Z` at the origin
+    /// (so the section rises and curves over — an elbow / bend). A degenerate
+    /// `radius <= 0`, or an `angle` outside `(0, 2π]`, is E0440 at lowering.
+    Arc { radius: Quantity, angle: Quantity },
+    /// `helix_path(radius, pitch, turns)` — a helix of the given `radius`, axial
+    /// rise `pitch` per turn, for `turns` revolutions (a spring / thread). A
+    /// non-positive `radius`/`pitch`/`turns` is E0440 at lowering.
+    Helix {
+        radius: Quantity,
+        pitch: Quantity,
+        turns: Quantity,
+    },
+}
+
+/// A stable index into [`Design::imported_assets`] — the imported-asset arena
+/// (Pillar 5). Newtyped (like [`ProfileId`]/[`PathId`]) so an asset handle can't be
+/// confused with a profile/path/shape handle. Indices are assigned in deterministic
+/// evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AssetId(pub usize);
+
+/// The on-disk format of an imported asset, derived from its file extension at
+/// lower time (`.step`/`.stp` -> [`AssetFormat::Step`], `.stl` -> [`AssetFormat::Stl`];
+/// any other extension is E0447). STEP is a true B-rep (measurable, boolean-able,
+/// with nameable analytic mate features); STL is a triangle mesh (measurable +
+/// boolean-able only). The `Solid` TYPE is the same for both; the capability
+/// difference is enforced at lowering with an E-code (Pillar 5 §2.2), never the type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AssetFormat {
+    /// An ISO-10303-21 STEP file (`.step` / `.stp`).
+    Step,
+    /// An STL triangle mesh (`.stl`).
+    Stl,
+}
+
+impl AssetFormat {
+    /// Classify an asset path by its (case-insensitive) file extension:
+    /// `.step`/`.stp` -> [`AssetFormat::Step`], `.stl` -> [`AssetFormat::Stl`], any
+    /// other (or none) -> `None` (an unsupported format -> E0447). This is a PURE
+    /// string operation (NO file I/O), so it is safe to call in the evaluator.
+    pub fn from_path(path: &str) -> Option<AssetFormat> {
+        let ext = path.rsplit('.').next().unwrap_or("");
+        // The extension must follow a `.` actually in the last segment: a path with
+        // no dot (`rsplit` yields the whole string) must not match.
+        if !path.contains('.') {
+            return None;
+        }
+        match ext.to_ascii_lowercase().as_str() {
+            "step" | "stp" => Some(AssetFormat::Step),
+            "stl" => Some(AssetFormat::Stl),
+            _ => None,
+        }
+    }
+}
+
+/// Which MATING FEATURE of a foreign imported solid a `.mate_*` tag names (Pillar 5
+/// Phase 3). A tiny, finite catalog resolved by a DETERMINISTIC geometric rule in
+/// `datum-core` / the backend (the §3 canonical ε-tie-broken resolution, never OCCT
+/// iteration order). Each names the dominant analytic feature of the bought part the
+/// packaging mates to; the characteristic dimension is MEASURED off it at build time
+/// (the author never types the foreign part's size). A tag that resolves to ZERO
+/// features is E0450; an AMBIGUOUS one (two equally-dominant features) is E0451; an
+/// STL mesh, which has no clean analytic feature, is E0448.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MateKind {
+    /// `.mate_outer` — the dominant OUTER mating envelope (the largest analytic
+    /// cylindrical outer face): a boss/plug that enters our pocket. Its measured
+    /// diameter sizes `pocket_to_fit`.
+    Outer,
+    /// `.mate_bore` — the dominant INNER cylindrical face (a hole the part exposes):
+    /// a bore our boss plugs into.
+    Bore,
+    /// `.mate_face` — the planar SEATING face (the flat the part rests on): the datum
+    /// the lead-in measures from.
+    Face,
+}
+
+impl MateKind {
+    /// Parse a bare `.mate_*` tag suffix (`outer`/`bore`/`face`) into a [`MateKind`].
+    /// Returns `None` for any other suffix (an unknown mate tag — caught at lowering).
+    pub fn from_tag(tag: &str) -> Option<MateKind> {
+        match tag {
+            "mate_outer" | "outer" => Some(MateKind::Outer),
+            "mate_bore" | "bore" => Some(MateKind::Bore),
+            "mate_face" | "face" => Some(MateKind::Face),
+            _ => None,
+        }
+    }
+
+    /// The author-facing tag name (`mate_outer`/`mate_bore`/`mate_face`), for
+    /// diagnostics.
+    pub fn tag(self) -> &'static str {
+        match self {
+            MateKind::Outer => "mate_outer",
+            MateKind::Bore => "mate_bore",
+            MateKind::Face => "mate_face",
+        }
+    }
+
+    /// A stable small integer the backend `measure_mate` method dispatches on (0 =
+    /// outer, 1 = bore, 2 = face), so the kernel resolution rule selects the right
+    /// dominant feature without re-parsing the tag string across the FFI.
+    pub fn code(self) -> u8 {
+        match self {
+            MateKind::Outer => 0,
+            MateKind::Bore => 1,
+            MateKind::Face => 2,
+        }
+    }
+}
+
+/// A deterministic descriptor of an external B-rep asset referenced by
+/// `import_geometry` (Pillar 5). Lives in the [`Design::imported_assets`] `Vec`
+/// arena (insertion-ordered, never a `HashMap`), indexed by [`AssetId`] — exactly
+/// like [`Design::profiles`] / [`Design::paths`].
+///
+/// The evaluator records the (sandbox-validated) `path` and stops — it does NO I/O
+/// (the no-I/O-in-eval rule). The file is read only at LOWER time, where the backend
+/// computes a content hash of the file bytes as a per-build DETERMINISM GUARD: a hash
+/// that cannot be taken is the hard error `E0457`, so a build never silently proceeds
+/// on un-pinned bytes (the determinism / content-addressing rule §4.2). A persisted
+/// cross-run build-fingerprint that records the hash to reject a stale build is future
+/// work (the Approach-C manifest, §6 Phase 4); today the bytes are re-read and
+/// re-hashed every build, so `content_hash` on this descriptor stays `None`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedAsset {
+    /// The asset path. After module loading this is the sandbox-validated canonical
+    /// (absolute) path the lowerer reads; before loading it is the raw written path.
+    /// Either way the evaluator never reads it — only the lowerer does.
+    pub path: String,
+    /// The asset format, from the file extension (validated at lower time; an
+    /// unsupported extension is E0447).
+    pub format: AssetFormat,
+    /// A deterministic content hash (FNV-1a over the file bytes) of the asset. The
+    /// evaluator never reads the file, so this is always `None` on the descriptor; the
+    /// hash is (re)computed at LOWER time as a per-build determinism guard (E0457 if it
+    /// cannot be taken) and consumed there, not stored back. A persisted build-
+    /// fingerprint that records it across runs is future work (§6 Phase 4). The field
+    /// is retained as the descriptor slot that future layer will populate.
+    pub content_hash: Option<String>,
+    /// The PROJECT ROOT (canonical, absolute) the asset must stay inside, captured at
+    /// module-load time. The lowerer RE-VALIDATES the now-existing asset path against
+    /// this boundary RIGHT BEFORE reading it (E0458, the TOCTOU guard): the load-time
+    /// sandbox check (E0389) cannot prevent a missing in-tree intermediate directory
+    /// from being swapped for an out-of-tree symlink between check and build, since the
+    /// file is only READ at build time (the no-I/O-in-eval rule). `None` only for a
+    /// path that never passed through the rooted loader (e.g. a hand-built descriptor
+    /// in a test) — then the build-time re-check is skipped, exactly as before.
+    pub root: Option<String>,
+    /// The `import_geometry` item's span, for localized build-time E-codes
+    /// (E0445/E0446/E0447/E0457/E0458).
+    pub span: Span,
+}
+
+/// Whether a [`SubShapeRef`] names a set of EDGES or a set of FACES of a solid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SubShapeKind {
+    /// A set of edges (Pillar 2 Phase 2: selective fillet/chamfer).
+    Edge,
+    /// A set of faces (Pillar 2 Phase 1: `shell`'s open faces).
+    Face,
+}
+
+/// A deterministic, re-eval-stable reference to a SUBSET of a solid's edges or
+/// faces, named by a construction TAG (never a kernel index). Resolved to concrete
+/// kernel sub-shapes at lowering by a canonical, ε-tie-broken geometric rule owned
+/// by `datum-core` (§3 determinism contract), so the SAME SOURCE names the SAME
+/// sub-shapes across OCCT versions and re-evaluations.
+///
+/// This is the sibling of [`FaceRef`] (the symbolic construction-history NAME
+/// `body.inner`): a `FaceRef` names one author-declared interface face, while a
+/// `SubShapeRef` names a TAG-defined SET of kernel-generated faces/edges (e.g.
+/// `box`'s `top` = the single `+Z` planar face). The tag is symbolic and
+/// author-facing; the resolution is geometric, ours, and canonically ordered.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SubShapeRef {
+    /// The base shape the sub-shapes belong to.
+    pub shape: ShapeId,
+    /// Whether the tag names edges or faces.
+    pub kind: SubShapeKind,
+    /// The symbolic construction tag — author-facing, NEVER a kernel index. For a
+    /// FACE this is `top`/`bottom`/`xmin`/`xmax`/`ymin`/`ymax`/`all`; for an EDGE it
+    /// is `top`/`bottom`/`vertical`/`all` (the box edge catalog, §5), OR the
+    /// derived `between:<faceA>,<faceB>` form synthesized by `edge_between(...)`
+    /// (Approach C: the edge shared by two tagged faces). The resolver in
+    /// [`crate::geom`] interprets it; the author never writes `between:…` by hand.
+    pub tag: String,
+}
+
 /// Which symbolic builder produced a [`Shape`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapeKind {
@@ -53,8 +300,135 @@ pub enum ShapeKind {
         diameter: Quantity,
         height: Quantity,
     },
+    /// `box(x, y, z)` — an axis-aligned rectangular solid with one corner at the
+    /// origin, extents along `+X`/`+Y`/`+Z`. Lowers to [`crate::geom::GeometryBackend::box3`].
+    Box {
+        dx: Quantity,
+        dy: Quantity,
+        dz: Quantity,
+    },
+    /// `revolve(width, height, angle, axis)` — a `width` x `height` rectangular
+    /// section revolved about the pattern axis (`inputs[0]`, the `+Z` datum) by
+    /// `angle`. The section sits in the X-Z half-plane with its inner edge on the
+    /// axis, so a full `2π` revolution is a solid disc/cylinder of radius `width`
+    /// and height `height` (volume `π·width²·height`); a partial angle is a wedge.
+    /// Builds shafts/discs/cones with no sketch grammar. Lowers to
+    /// [`crate::geom::GeometryBackend::revolve`]. A non-positive `width`/`height`
+    /// (E0427) or an `angle` outside `(0, 2π]` (E0428) is degenerate and rejected at
+    /// lowering, mirroring the box (E0422) positivity guard.
+    Revolve {
+        width: Quantity,
+        height: Quantity,
+        angle: Quantity,
+    },
     /// `bore_hole(blank, bore_diameter, axis)`.
     BoreHole { bore: Quantity },
+    /// `fillet(solid, radius)` — round ALL edges of the base solid (`inputs[0]`)
+    /// with a uniform `radius`. Lowers to [`crate::geom::GeometryBackend::fillet`]
+    /// (an `BRepFilletAPI_MakeFillet` over every edge in the OCCT backend). A
+    /// non-positive `radius` is degenerate (E0429); a radius too large for the
+    /// smallest edge makes the kernel fillet fail, surfaced as E0430 — mirroring
+    /// the box (E0422) positivity guard. The result is always SMALLER in volume
+    /// than the raw solid (material is removed at the rounded edges).
+    Fillet { radius: Quantity },
+    /// `chamfer(solid, distance)` — bevel ALL edges of the base solid (`inputs[0]`)
+    /// with a uniform setback `distance`. Lowers to
+    /// [`crate::geom::GeometryBackend::chamfer`] (a `BRepFilletAPI_MakeChamfer` over
+    /// every edge in the OCCT backend). A non-positive `distance` is degenerate
+    /// (E0432); a distance too large for the smallest edge makes the kernel chamfer
+    /// fail, surfaced as E0433 — mirroring the fillet (E0429/E0430) guards. The
+    /// result is always SMALLER in volume than the raw solid (material is removed at
+    /// the bevelled edges).
+    Chamfer { distance: Quantity },
+    /// `extrude(profile, height, axis)` — drag a 2D [`Profile`] (by `profile`, an
+    /// index into [`Design::profiles`]) straight along the `axis` (`inputs[0]`, the
+    /// `+Z` datum) for `height`, producing a prism. The degenerate ("straight")
+    /// sweep: no path type is needed — the path is the existing `Axis`, exactly as
+    /// `gear_prism` extrudes its tooth profile. Lowers to
+    /// [`crate::geom::GeometryBackend::profile`] (a planar face from the profile's
+    /// discretized polygon) then [`crate::geom::GeometryBackend::extrude`] (a
+    /// `BRepPrimAPI_MakePrism` along `+Z`). A degenerate profile dimension (E0439),
+    /// a regular profile with `< 3` sides (E0439), a non-positive `height` (E0441),
+    /// or a kernel build failure (E0443) is rejected at lowering, mirroring the box
+    /// (E0422) positivity guard.
+    Extrude {
+        profile: ProfileId,
+        height: Quantity,
+    },
+    /// `shell(solid, open_faces, thickness)` — HOLLOW the base solid (`inputs[0]`)
+    /// to a uniform wall `thickness`, removing the faces named by `open` so the
+    /// cavity opens to the outside (an open-top cup, a tray). Lowers to
+    /// [`crate::geom::GeometryBackend::shell`] (a `BRepOffsetAPI_MakeThickSolid`
+    /// with the open faces removed in the OCCT backend). Each [`SubShapeRef`] in
+    /// `open` names a TAG-defined set of faces (`box`'s `top`/`xmin`/…); the
+    /// canonical §3 resolution to concrete kernel faces is done at lowering, in
+    /// `datum-core`, never the backend. A tag that resolves to ZERO faces is E0434;
+    /// a non-positive thickness (or one ≥ the smallest half-extent) is E0437; an
+    /// empty open-face set, or one covering ALL faces, is E0438. The result has
+    /// STRICTLY LESS volume than the raw solid (the interior is hollowed out).
+    Shell {
+        open: Vec<SubShapeRef>,
+        thickness: Quantity,
+    },
+    /// `fillet_edges(edges, radius)` — round ONLY the edges named by `edges` on the
+    /// base solid (`inputs[0]`) with a uniform `radius` (Pillar 2 Phase 2: SELECTIVE
+    /// fillet). Lowers to [`crate::geom::GeometryBackend::fillet_edges`] (the SAME
+    /// `BRepFilletAPI_MakeFillet` the all-edges `fillet` uses, but adding ONLY the
+    /// resolved keyed edges — the smallest possible kernel delta). The `edges`
+    /// [`SubShapeRef`] names a TAG-defined set of edges (`box`'s `top`/`vertical`/…,
+    /// or an `edge_between(...)`); the canonical §3 resolution to concrete kernel
+    /// edges is done at lowering, in `datum-core`, never the backend. A tag that
+    /// resolves to ZERO edges is E0434; a non-positive `radius` is E0435; a radius too
+    /// large for the smallest SELECTED edge makes the kernel fillet fail, surfaced as
+    /// E0436. The result is SMALLER in volume than the raw solid (material is removed
+    /// at the rounded edges), but LARGER than the all-edges fillet (fewer edges
+    /// rounded removes less material). M10's `fillet(s, r)` is sugar for
+    /// `fillet_edges(s.edge_all, r)`.
+    FilletEdges {
+        edges: SubShapeRef,
+        radius: Quantity,
+    },
+    /// `chamfer_edges(edges, distance)` — bevel ONLY the edges named by `edges` on the
+    /// base solid (`inputs[0]`) with a uniform setback `distance` (Pillar 2 Phase 2:
+    /// SELECTIVE chamfer). Lowers to [`crate::geom::GeometryBackend::chamfer_edges`]
+    /// (the SAME `BRepFilletAPI_MakeChamfer` the all-edges `chamfer` uses, but adding
+    /// ONLY the resolved keyed edges). The `edges` [`SubShapeRef`] names a TAG-defined
+    /// set of edges; the canonical §3 resolution is done at lowering. A tag that
+    /// resolves to ZERO edges is E0434; a non-positive `distance` is E0435; a distance
+    /// too large for the smallest SELECTED edge is E0436. M10's `chamfer(s, d)` is
+    /// sugar for `chamfer_edges(s.edge_all, d)`.
+    ChamferEdges {
+        edges: SubShapeRef,
+        distance: Quantity,
+    },
+    /// `sweep(profile, path)` — drag a 2D [`Profile`] (by `profile`, an index into
+    /// [`Design::profiles`]) along a [`Path`] (by `path`, an index into
+    /// [`Design::paths`]), producing a swept solid (a pipe/elbow/spring) (Pillar 2
+    /// Phase 3). A primitive: it has NO solid inputs (it only PRODUCES a solid),
+    /// like `box`/`extrude`. Lowers to [`crate::geom::GeometryBackend::profile`] (a
+    /// planar face from the profile's discretized polygon) then
+    /// [`crate::geom::GeometryBackend::sweep`] (a `BRepOffsetAPI_MakePipeShell` over
+    /// the path wire datum-core builds from the arc/helix params). A degenerate
+    /// profile (E0439), a degenerate path (E0440), or a kernel build failure — a
+    /// self-intersecting sweep — (E0443) is rejected at lowering, mirroring the box
+    /// (E0422) positivity guard.
+    Sweep { profile: ProfileId, path: PathId },
+    /// `loft(profiles, height, axis)` — blend between 2+ 2D [`Profile`] sections
+    /// (by `profiles`, indices into [`Design::profiles`]) placed evenly along the
+    /// `axis` (`inputs[0]`, the `+Z` datum) over `height`, producing a smoothly
+    /// transitioning solid (a rect→circle horn) (Pillar 2 Phase 3). Lowers to one
+    /// [`crate::geom::GeometryBackend::profile`] per section then
+    /// [`crate::geom::GeometryBackend::loft`] (a `BRepOffsetAPI_ThruSections` over
+    /// the placed section faces). `loft` needs ≥ 2 profiles and ≤
+    /// [`crate::geom::MAX_PROFILE_SECTIONS`] (the runaway guard, since lowering is
+    /// NOT fuel-limited — analogue of `MAX_PATTERN_COPIES`); fewer/more is E0442. A
+    /// degenerate profile (E0439), a non-positive `height` (E0441), or a kernel
+    /// build failure — non-coplanar/incompatible sections — (E0443) is rejected at
+    /// lowering, mirroring the box (E0422) positivity guard.
+    Loft {
+        profiles: Vec<ProfileId>,
+        height: Quantity,
+    },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
     /// involute tooth profile (straight, or twisted for a non-zero helix angle).
@@ -69,6 +443,76 @@ pub enum ShapeKind {
     },
     /// `union(a, b, ...)`.
     Union,
+    /// `linear_pattern(solid, count, spacing, axis)` — a COMPOUND of `count`
+    /// copies of the base solid (`inputs[0]`), copy `k` translated by `k*spacing`
+    /// along the pattern axis (`inputs[1]`, the `+Z` datum). Lowers to the same
+    /// `translate` + `compound` backend ops `union` uses (a compound, never a
+    /// boolean fuse — the copies are non-overlapping when `spacing` exceeds the
+    /// footprint, but a compound is robust even when they touch). `count` is a
+    /// `Count`; `spacing` is a `Length`. A non-positive `count`/`spacing` is
+    /// degenerate and rejected at lowering (E0423 / E0424), mirroring the box and
+    /// gear positivity guards.
+    LinearPattern { count: Quantity, spacing: Quantity },
+    /// `circular_pattern(solid, count, radius, axis)` — a bolt circle: a COMPOUND
+    /// of `count` copies of the base solid (`inputs[0]`) arranged evenly around a
+    /// full circle of `radius` centred on the pattern axis (`inputs[1]`, the `+Z`
+    /// datum). Copy `k` is translated out by `radius` along `+X`, then rotated by
+    /// `k * 2π/count` about the global Z axis. Lowers to the same `rotate_z` +
+    /// `translate` + `compound` backend ops the assembly placement and `union` use
+    /// (a compound, never a boolean fuse — robust even when copies touch). `count`
+    /// is a `Count`; `radius` is a `Length`. A non-positive `count`/`radius` is
+    /// degenerate and rejected at lowering (E0425 / E0426), mirroring the
+    /// linear_pattern (E0423 / E0424) and box (E0422) positivity guards.
+    CircularPattern { count: Quantity, radius: Quantity },
+    /// A FOREIGN, already-manufactured B-rep brought in by `import_geometry`
+    /// (Pillar 5). An IMMUTABLE LEAF `Solid` — it has NO solid inputs (like
+    /// [`ShapeKind::Box`]/[`ShapeKind::Cylinder`]): measurable, boolean-able,
+    /// connectable, but never edited in place. The `asset` indexes a deterministic
+    /// descriptor ([`ImportedAsset`]: path + format + content hash) in
+    /// [`Design::imported_assets`]. The file is read at LOWER time (not in the
+    /// fuel-limited evaluator) via [`crate::geom::GeometryBackend::import_step`] /
+    /// [`crate::geom::GeometryBackend::import_stl`]; a missing/unreadable file is
+    /// E0445, a malformed/empty read is E0446, an unsupported extension is E0447,
+    /// and an un-hashable asset is E0457 — each a localized diagnostic, never a panic.
+    ImportedSolid { asset: AssetId },
+    /// `pocket_to_fit(base, mate, fit)` — size a pocket in the `base` solid to accept
+    /// a foreign part's measured MATE feature with the `fit`'s clearance band (Pillar 5
+    /// Phase 3). SAME-IR: it has NO new kernel op — it lowers to the EXISTING
+    /// `cut` (a coaxial cylindrical cutter) the way `bore_hole` does, but its diameter
+    /// is DERIVED at build time from the imported part's MEASURED mate Ø (via
+    /// [`crate::fit`]) rather than authored. `inputs[0]` is the base solid (the wall to
+    /// pocket); `inputs[1]` is the foreign [`ShapeKind::ImportedSolid`] whose `mate`
+    /// feature is measured. An invalid fit class (e.g. `H7/H7`) is E0452; a pocket the
+    /// measured Ø + fit band would push past the base wall is E0456; a zero/ambiguous
+    /// mate is E0450/E0451; an STL mate is E0448.
+    PocketToFit {
+        /// The mate feature of the imported solid (`inputs[1]`) the pocket is sized to.
+        mate: MateKind,
+        /// The ISO fit class (hole/shaft pair) governing the pocket's clearance band.
+        fit: FitSymbol,
+    },
+    /// `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` — a lead-in
+    /// chamfer on the `mouth` edges of a `pocket`, sized so the foreign part self-guides
+    /// in with a known clearance (Pillar 5 Phase 3, the headline feature). SAME-IR: it
+    /// lowers to the EXISTING `chamfer_edges` node — a `BRepFilletAPI_MakeChamfer` over
+    /// the resolved mouth edges — with the setback DERIVED from the clearance + lead-in
+    /// geometry and the measured mate Ø (not an authored raw setback). `inputs[0]` is
+    /// the pocket solid (whose `mouth` edges are bevelled); `inputs[1]` is the foreign
+    /// [`ShapeKind::ImportedSolid`] whose `mate` is measured. A non-positive/too-deep
+    /// lead-in is E0453; a non-positive/too-large clearance is E0454; a derived setback
+    /// too large for the mouth edge is E0455.
+    InsertionBevel {
+        /// The pocket-mouth edges to bevel (a §3 edge tag on the pocket, `inputs[0]`).
+        mouth: SubShapeRef,
+        /// The mate feature of the imported solid (`inputs[1]`) the bevel is sized to.
+        mate: MateKind,
+        /// The minimum running clearance the bevel mouth opens to (a `Length`).
+        clearance: Quantity,
+        /// The axial lead-in distance the ramp spans (a `Length`).
+        lead_in: Quantity,
+        /// The ISO fit class governing the body of the pocket the bevel guides into.
+        fit: FitSymbol,
+    },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,
 }
@@ -994,6 +1438,21 @@ impl CompareOp {
 pub struct Design {
     /// All symbolic shapes, indexed by `ShapeId.0`.
     pub shapes: Vec<Shape>,
+    /// All 2D profiles produced by profile-builder builtins (Pillar 2), indexed by
+    /// `ProfileId.0`. Insertion-ordered, deterministic (`Vec`, never a `HashMap`),
+    /// mirroring `shapes` / `connectors` / `standard_parts`. An `extrude`/`sweep`/
+    /// `loft` node references a profile by its [`ProfileId`].
+    pub profiles: Vec<Profile>,
+    /// All sweep paths produced by path-builder builtins (Pillar 2 Phase 3),
+    /// indexed by `PathId.0`. Insertion-ordered, deterministic (`Vec`, never a
+    /// `HashMap`), mirroring `profiles`. A `sweep` node references a path by its
+    /// [`PathId`].
+    pub paths: Vec<Path>,
+    /// All external B-rep assets referenced by `import_geometry` (Pillar 5), indexed
+    /// by `AssetId.0`. Insertion-ordered, deterministic (`Vec`, never a `HashMap`),
+    /// mirroring `profiles`/`paths`. An [`ShapeKind::ImportedSolid`] node references
+    /// an asset by its [`AssetId`].
+    pub imported_assets: Vec<ImportedAsset>,
     /// All provided interfaces, in `provide(...)` order.
     pub interfaces: Vec<Interface>,
     /// All recorded `connect(...)` pairings, in source order. These drive the
@@ -1034,6 +1493,31 @@ impl Design {
             span,
             inputs,
         });
+        id
+    }
+
+    /// Record a 2D [`Profile`], returning its [`ProfileId`] into
+    /// [`Design::profiles`]. Deterministic: ids are assigned in evaluation order.
+    pub fn add_profile(&mut self, profile: Profile) -> ProfileId {
+        let id = ProfileId(self.profiles.len());
+        self.profiles.push(profile);
+        id
+    }
+
+    /// Record a sweep [`Path`], returning its [`PathId`] into [`Design::paths`]
+    /// (Pillar 2 Phase 3). Deterministic: ids are assigned in evaluation order.
+    pub fn add_path(&mut self, path: Path) -> PathId {
+        let id = PathId(self.paths.len());
+        self.paths.push(path);
+        id
+    }
+
+    /// Record an imported asset descriptor, returning its [`AssetId`] into
+    /// [`Design::imported_assets`] (Pillar 5). Deterministic: ids are assigned in
+    /// evaluation order.
+    pub fn add_imported_asset(&mut self, asset: ImportedAsset) -> AssetId {
+        let id = AssetId(self.imported_assets.len());
+        self.imported_assets.push(asset);
         id
     }
 

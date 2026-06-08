@@ -1,0 +1,34 @@
+// fillet_box.datum — a rectangular block with every edge rounded.
+//
+// `fillet(solid, radius)` rounds ALL edges of a base solid with a single uniform
+// radius. The OCCT backend builds it with `BRepFilletAPI_MakeFillet`, adding every
+// edge of the solid at the given radius. The result has STRICTLY LESS volume than
+// the raw block — material is removed at the rounded corners and edges. Change the
+// radius and the rounding re-derives; `datum build fillet_box.datum -o out.step`
+// exports a real, watertight STL/STEP.
+//
+// The radius must be positive (else E0429) and small enough for the smallest edge
+// (a radius too large makes the kernel fillet fail — E0430). Here a 4mm radius
+// rounds a 50 x 30 x 20mm block comfortably (the smallest extent is 20mm, so the
+// largest safely-roundable radius is under 10mm).
+//
+// Like `box_plate`, `fn main` sets the build process and emits the deliverable;
+// the part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit rounded_block(width: 50.0mm, depth: 30.0mm, height: 20.0mm, radius: 4.0mm);
+}
+
+fn rounded_block(
+    width: Length = 50.0mm,
+    depth: Length = 30.0mm,
+    height: Length = 20.0mm,
+    radius: Length = 4.0mm,
+) -> Solid {
+    require(radius > 0.0mm);          // a fillet needs a positive radius
+    require(radius * 2.0 < height);   // keep the radius safely under the smallest edge
+
+    let block = box(width, depth, height);
+    return fillet(block, radius);
+}

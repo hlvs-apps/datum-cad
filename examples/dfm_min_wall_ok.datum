@@ -1,0 +1,29 @@
+// dfm_min_wall_ok.datum — a bored tube that PASSES its process's min-wall DFM check.
+//
+// The buildability pillar (VISION.md Pillar 6): the compiler MEASURES a
+// manufacturability obligation off the symbolic IR and REJECTS a part its declared
+// process cannot make. This tube is printed on `fdm`, whose minimum wall is 1.2mm.
+// Its wall is
+//
+//     wall = (outer_d - bore_d) / 2 = (16 - 10) / 2 = 3.0mm
+//
+// which is comfortably above 1.2mm, so `datum check` accepts it and reports a passing
+// DFM line. Shrink the wall below 1.2mm (see bad_dfm_min_wall.datum) and the same
+// check REJECTS it.
+//
+//   datum check examples/dfm_min_wall_ok.datum
+//   datum build examples/dfm_min_wall_ok.datum -o /tmp/tube.stl
+
+fn main() {
+    process fdm;                                    // fdm min_wall = 1.2mm
+    emit tube(outer_d: 16.0mm, bore_d: 10.0mm, height: 12.0mm);
+}
+
+fn tube(outer_d: Length = 16.0mm, bore_d: Length = 10.0mm, height: Length = 12.0mm) -> Solid {
+    require(bore_d < outer_d);                      // static sanity (a tube, not air)
+
+    let axis: Axis = datum_z();
+    let blank = cylinder(outer_d, height, axis);
+    let body  = bore_hole(blank, bore_d, axis);     // 3.0mm wall — clears fdm's 1.2mm
+    return body;
+}

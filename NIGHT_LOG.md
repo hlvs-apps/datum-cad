@@ -373,3 +373,501 @@ Reproduced every fix against the CLI (angle→reject, −56mm→E0331, dup provi
 exit 0). Remaining "thing": multi-value returns (tuple/list/map — large grammar work, and
 partly subsumed by `assembly(...)` now returning a multi-part composite); and the still-deferred
 general-gear-train phase/layout decoupling (now WARNED, not silent).
+
+---
+
+## M10 — deep-modeling primitives (box / revolve / fillet / linear+circular pattern) ✅
+
+Fourth autonomous run (2026-06-07), scoped by `/office-hours` after the user committed
+`VISION.md`. Pillar 2 (deep modeling) was the #1 usability gap — before tonight the only
+shapes were `cylinder`/`bore_hole`/`gear`/`union`. A parallel-agent evaluation ranked deep
+modeling highest; the cross-model (codex) and adversarial verifiers converged on a SAFE
+subset (box + patterns + revolve, fillet-all-edges as the stretch) over a broad
+sweep/loft/chamfer/shell push that was judged overnight-risky. See
+`~/.claude/.../memory/night-run-2026-06-07-deep-modeling.md`. Each builder followed the
+same vertical-slice template the `box()` and `linear_pattern()` commits established
+(typeck signature → eval dispatch + `is_builtin` → `ShapeKind` variant + `pitch_diameter`
+arm → `geom_stub` ctor → `geom::lower_*` to the existing `GeometryBackend` trait → example
+→ tests), and lowers to the **same IR** the discharge/optimize/assembly layers already
+consume — no parallel path.
+
+**What shipped (5 builders, each green-gated and committed):**
+- **`box(x, y, z) -> Solid`** [`0e9d98a`] — surfaces the already-implemented `box3` backend
+  primitive as a language builtin (axis-aligned block, one corner at the origin). NO shim
+  edit. Example `examples/box_plate.datum`.
+- **`linear_pattern(solid, count, spacing, axis) -> Solid`** [`7d7bbb6`] — a COMPOUND of
+  `count` copies, copy `k` translated `k·spacing` along `axis` (`+Z`). Pure reuse of
+  `translate` + `compound` (never a boolean fuse — robust when copies touch); the base is
+  built ONCE and each copy reuses the handle. `count == 1` short-circuits to the base. NO
+  shim edit. Example `examples/linear_pattern.datum` (a row of 5 pegs).
+- **`circular_pattern(solid, count, radius, axis) -> Solid`** [`2205813`] — a bolt circle:
+  a compound of `count` copies arranged evenly around a full circle of `radius` centred on
+  `axis`, copy `k` translated out `radius` along `+X` then rotated `k·2π/count` about Z.
+  Mirrors the linear slice (translate → rotate). NO shim edit. Example
+  `examples/circular_pattern.datum` (a 6-hole bolt circle of bosses).
+- **`revolve(width, height, angle, axis) -> Solid`** [`bee6843`] — a `width`×`height`
+  rectangular section (inner edge on the axis) revolved by `angle` about `axis` — a
+  shaft/disc/cone primitive with NO sketch grammar. ONE shim edit (batched relink): a new
+  OCCT `revolve` method (`MakePolygon`+`MakeFace`+`MakeRevol` in TKPrim, already linked, so
+  no `build.rs` change), `Standard_Failure`-guarded and finiteness/range-checked. Verified:
+  a full 2π turn matches the analytic disc volume `π·width²·height`; a 90° sweep is exactly
+  a quarter of it. Example `examples/revolve_disc.datum`.
+- **`fillet(solid, radius) -> Solid`** [`4ae1dd7`] — rounds EVERY edge of a solid at a
+  uniform radius (result has strictly LESS volume). The stretch goal: it shipped because
+  "all edges" needs no edge-selection grammar. ONE shim edit (forced relink): OCCT
+  `BRepFilletAPI_MakeFillet` over every `TopAbs_EDGE`, REQUIRING `IsDone()` before returning
+  (a too-large radius is a clean Err, never a half-built shape). Added **`TKFillet`** to
+  `build.rs` `TK_LIBS` (it was the absent toolkit the office-hours doc flagged). Example
+  `examples/fillet_box.datum`.
+
+**New E-codes (10 — every degenerate input gets a localized E#### at the kernel boundary,
+mirroring the box positivity guard; all documented in `docs/ERRORS.md` table + fix list):**
+`E0422` non-positive box extent · `E0423` empty linear_pattern count · `E0424` non-positive
+linear_pattern spacing · `E0425` empty circular_pattern count · `E0426` non-positive
+circular_pattern radius · `E0427` degenerate revolve width/height · `E0428` revolve angle
+outside `(0, 2π]` · `E0429` non-positive fillet radius · `E0430` fillet radius too large for
+the smallest edge (the kernel fillet failure is MAPPED to a fix-able diagnostic, never a raw
+kernel message) · `E0431` pattern count over the 10000-copy cap.
+
+**Adversarial-review fix [`da124cd`] — one real defect (no false alarms), invariant #2.**
+The fuel limiter bounds EVALUATION steps, but a pattern node costs ~1 fuel to evaluate and
+store; `lower()` (run by `datum build`) is NOT fuel-limited, so a literal like
+`linear_pattern(boss, 1_000_000_000, 1mm, axis)` would loop a billion times below the fuel
+boundary — exactly the untrusted-AI runaway the fuel invariant exists to prevent. Fixed with
+a deterministic `MAX_PATTERN_COPIES = 10_000` cap (`E0431`) enforced through a shared
+`pattern_count()` chokepoint that validates + clamps to a bounded `u64` BEFORE any
+`Vec::with_capacity`/loop, applied to BOTH pattern builders so the guard can't be
+re-introduced piecemeal. The cap is INCLUSIVE (exactly 10000 copies still lowers). Two
+findings left unchanged with justification: the `<cmath>` M_PI finding was a false positive
+(shim.cpp includes it directly), and the +Z-only axis is the documented, intentional
+limitation shared with `cylinder`/`bore_hole`/`gear` (`datum_z()` is the only Axis
+constructor).
+
+**Deferred and WHY (the broad deep-modeling set the verifiers held back):**
+- **chamfer + shell** — need an **edge/face-selection grammar** that doesn't exist yet
+  (fillet shipped ONLY because "all edges" needs no selection; a chamfer that selects which
+  edges, or a shell that selects which faces to remove, has no surface syntax to name them).
+- **sweep + loft** — need a **profile/path grammar** (a 2D sketch profile and a guide
+  path/curve); datum has no sketch surface, so there is nothing to sweep or loft between.
+- These (plus DFM checks and PDF drawings) are the recommended follow-ons now that the
+  primitive set exists.
+
+**Tests: +64 across the 6 commits** (typeck signature/arity, eval, stub-lowering
+degenerate-guard, integration lowering-guard, OCCT volume relationships — box volume
+`= x·y·z`, revolve `= π·width²·height`, pattern `= count·single-copy`, filleted box
+strictly smaller — plus a CLI export test per builder asserting exit 0 + a valid
+`ISO-10303-21` header, and the two E0431 runaway/inclusive-boundary tests). Full suite now
+**592 passing** (datum-core unit 461 + integration 36 + datum-occt unit 14 + export 20 +
+assembly 9 + discharge 5 + optimize 7 + CLI 40). **Both gates green: `cargo test
+--workspace` and `cargo clippy --all-targets -- -D warnings`; datum-core still builds with
+no OCCT.** Tests assert STRUCTURE / volume relationships, never byte-identity (the
+determinism invariant lives at the IR level).
+
+---
+
+## 2026-06-07 (cont.) — chamfer + DFM checks v1 + Pillar-2 vocabulary design ✅
+
+Same fourth run, continued straight off M10. The M10 section closed by *deferring* chamfer
+(needs no edge selection for "all edges", but was held back with shell as overnight-risky) and
+naming DFM checks as a recommended follow-on. Both shipped tonight, plus the design doc that
+unblocks the rest of Pillar 2. Three commits, each green-gated and committed locally (no push),
+on top of `next-steps-base` (`c843863`, the M10 docs commit).
+
+**What shipped:**
+- **`chamfer(solid, distance) -> Solid`** [`70399f0`] — bevels EVERY edge of a base solid at one
+  uniform setback `distance` (the angled counterpart of `fillet`'s round); the result has strictly
+  **less** volume (material removed at the bevelled edges — the defining property of a chamfer). It
+  is the EXACT `fillet` vertical slice swapping `BRepFilletAPI_MakeFillet` → `BRepFilletAPI_MakeChamfer`
+  (same `TKFillet` toolkit, already linked by the fillet commit — **no `build.rs` change**).
+  SAME-IR: a single `ShapeKind::Chamfer { distance }` over the single base shape (like `fillet`'s
+  base), built ONCE in `geom::lower_shape` via the new `GeometryBackend::chamfer` trait method
+  (mirrored in `StubBackend` + the OCCT backend), NOT an eval-time expansion. The shim `Add(distance,
+  edge)` over every `TopAbs_EDGE` and REQUIRES `IsDone()` before returning, under the standard
+  `Standard_Failure`/`std::exception`/catch-all guards — a too-large distance is a clean Err, never a
+  half-built shape or a crash. `pitch_diameter` follows `inputs[0]` (bevelling does not change the
+  diameter a shape presents), like `fillet`/`bore_hole`. Example `examples/chamfer_box.datum`
+  (a 50×30×20mm block, all edges bevelled 4mm).
+- **DFM (buildability) checks v1 — process-aware minimum wall** [`029e13a`] — the first step of
+  the buildability pillar (VISION Pillar 6): the compiler now MEASURES a design-for-manufacture
+  obligation directly off the symbolic IR and **REJECTS** an unmanufacturable part for its DECLARED
+  process, the same way it rejects a malformed one. v1 scope is the one robust, false-positive-free
+  rule: the minimum wall of a bored cylinder. A `bore_hole(cylinder(outer_d, …), bore_d, …)` whose
+  remaining wall `(outer_d − bore_d)/2` is below the emit process's `min_wall` is rejected with the
+  new `E0500` at the `bore_hole(...)` span. Wiring is SAME-IR, no parallel path: a new kernel-agnostic
+  `dfm` module reads the already-evaluated `Design` + per-emit effective process and traverses the
+  shapes reachable from each emit root deterministically (Vec inputs, BTreeSet visited, sorted by
+  ShapeId — never a HashMap; bounded by the shape count the fuel-limited evaluator already bounded,
+  so no new untrusted loop/cap). It runs in `pipeline::run_semantic_phases`' Check phase, so `datum
+  check` and `datum build` both honor it; `process.rs` gains a typed `BuiltinProcess::min_wall()`.
+  The CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` coverage line on
+  success (the buildability counterpart of "N obligations deferred").
+- **Pillar-2 modeling-vocabulary design doc** [`6826997`] — `docs/design/pillar2-modeling-vocabulary.md`
+  (581 lines, docs-only): a rigorous design for the language vocabulary that unblocks the rest of
+  Pillar 2 — selective fillet/chamfer, sweep, loft, shell. Recommendation: build edge/face references
+  by generalizing the construction-tag `FaceRef` into deterministic `EdgeSet`/`FaceSet` selectors
+  named by author-facing tags (`b.face_top`, edges named as the edge BETWEEN two tagged faces),
+  rejecting open geometric-predicate queries as a grammar + determinism-of-intent hazard;
+  determinism comes from a canonical eps-tie-broken geometric rule owned by `datum-core`, never
+  kernel iteration order. For sweep/loft, two opaque types (`Profile`, `Path`) produced ONLY by
+  dimensioned-scalar builtins — a vocabulary addition, not a grammar one, keeping the
+  absolute-coordinate ban intact. Everything lowers to the SAME backend/IR; a contiguous
+  `E0434`–`E0444` band is reserved. Phased smallest-first; boolean tag propagation deferred last.
+  Added a one-line **M10.5** pointer in VISION's roadmap.
+
+**False-positive-free by construction (the DFM gate):** fires ONLY when the deliverable names a
+KNOWN built-in process that declares a `min_wall` (a process-less program is never touched — no
+shipped example regresses, verified against the FULL suite + every example); measures ONLY the
+robust symbolic pattern *bore drilled into a plain cylinder* (a gear-blank bore or a compound has
+no single wall and is conservatively skipped); the conservative thresholds (`fdm` 1.2, `sla` 0.6,
+`cnc_mill`/`turning` 0.8, `casting` 3.0mm) pass every current example; a wall exactly at the
+threshold passes (`>=`).
+
+**New E-codes (3):** `E0432` non-positive (or non-finite) chamfer distance · `E0433` chamfer
+distance too large for the smallest edge (the kernel chamfer failure MAPPED to a fix-able
+diagnostic, never a raw kernel message) · `E0500` minimum wall below the declared process
+`min_wall` (the first `E05xx` buildability code; a hard `check`-phase rejection). All documented in
+`docs/ERRORS.md` (table + fix list, with a new "6b. check / DFM — buildability `E05xx` band"
+section).
+
+**Examples (+3):** `chamfer_box.datum`; `dfm_min_wall_ok.datum` (3mm wall, fdm — accepted, exit 0)
+and `bad_dfm_min_wall.datum` (1mm wall, fdm — REJECTED with `E0500`, exit 1). Example count now
+**32 programs** (28 single-file + 4 directory modules; 34 `.datum` files).
+
+**Two optimizer boundary tests legitimately tightened** [in `029e13a`]: minimizing a bored-cylinder
+wall now lands on the BUILDABILITY boundary (the `fdm`-min 1.2mm wall) instead of the looser
+clearance boundary, since a too-thin wall is now a hard compile rejection — updated
+`optimize::finds_the_thinnest_feasible_wall_at_the_boundary` (6.0 → 6.4mm) and datum-occt
+`mass_objective_minimizes_real_measured_material` (13 → 14.4mm) with the manufacturability
+rationale. (Not a regression — the optimizer correctly now respects the new hard constraint.)
+
+**Deferred / WHY (unchanged from M10's reasoning, now formalized in the design doc):** selective
+fillet/chamfer (needs the edge/face-selection grammar), sweep + loft (need the profile/path
+grammar), and shell — all blocked on vocabulary datum lacks, which the `pillar2-modeling-vocabulary`
+doc now specifies as the next layer (M10.5). Further DFM rules (overhang/draft/tool-radius) are the
+natural follow-ons now that the `dfm` engine + the `E05xx` band exist.
+
+**Tests: +30** (592 → **622**: datum-core unit 461→479, integration 36→41, CLI 40→44, datum-occt
+export 20→23). Chamfer added typeck signature/arity + Angle-distance rejection, eval dispatch,
+stub-lowering degenerate-guard (distance 0 → `E0432`), integration lowering-guard, OCCT
+volume-strictly-smaller + over-large-distance-is-Err-not-crash + valid STL/STEP export, and a CLI
+`ISO-10303-21`-header export test. DFM added datum-core unit tests for the wall math + deterministic
+traversal (through a union, per-process thresholds, threshold boundary, gear-blank skip,
+process-gating), integration tests that the ok example is accepted and the bad one rejected with
+`E0500` localized to the `bore_hole` plus an assertion that NO existing example regresses to an
+`E0500`, and CLI tests that the ok example exits 0 + prints the DFM line, the bad one exits 1 with
+`E0500` on stderr, and `build` writes nothing on a DFM rejection. **Both gates green: `cargo test
+--workspace` (622 pass) and `cargo clippy --all-targets -- -D warnings` (clean); datum-core still
+builds with no OCCT.** Tests assert STRUCTURE / volume relationships, never byte-identity.
+
+**Nothing reverted.** All three slices passed both gates on the first green and were committed.
+
+---
+
+## 2026-06-07 (cont.) — Pillar-2 deep-modeling vocabulary (profiles/shell/selective fillet/sweep/loft) ✅
+
+**Status:** DONE, green, committed. The four phases of `docs/design/pillar2-modeling-vocabulary.md`
+(§7) landed as four template-following vertical slices (Phase 0–3) plus an adversarial-review fix
+slice. **Phase 4 (boolean tag propagation) is deferred as the design prescribes** — a reference
+into a post-boolean solid is a clean `E0434`, a documented limitation, never a silent wrong pick.
+Each slice followed the fillet template (`4ae1dd7`) end to end: typeck signature → `eval` dispatch
+→ `ir.rs` variant → `geom.rs` `lower()` + a resolver in `datum-core` → a defaulted
+`GeometryBackend` method + `StubBackend` mirror → OCCT shim (`IsDone()`-gated) → example `.datum`
+→ tests → localized E-codes + `docs/ERRORS.md` + `docs/AUTHORING.md`. **No `build.rs` change** —
+`TKPrim`/`TKOffset`/`TKFillet`/`TKBO` were already linked.
+
+**Phase 0 — `Profile` + `extrude` (the wedge)** [`0334b91`]. New opaque `Profile` type
+(annotatable like `Solid`, so a helper may `-> Profile`), the four `*_profile` builtins
+(`rect`/`circle`/`regular`/`rounded_rect`), and `extrude(Profile, Length, Axis) -> Solid` — the
+path-free degenerate sweep (the axis IS the path, so NO reference scheme and NO `Path` type yet). A
+fresh insertion-ordered `profiles: Vec<Profile>` arena on `Design` (`ProfileId`, Vec not HashMap),
+a `Profile` param enum (Rect/Circle/Regular/RoundedRect), `ShapeKind::Extrude { profile, height }`,
+two new defaulted trait methods (`profile(&[(f64,f64)])` → a planar face, `extrude(Handle, f64)` →
+a +Z prism). **Determinism (§3):** the circle/rounded-corner discretization lives in `datum-core`
+(`profile_polygon`) at a FIXED `PROFILE_ARC_SEGMENTS = 64`, so the same source yields the same
+polygon across OCCT versions (a determinism test builds the same hex/circle twice and asserts
+byte-identical polygons). `regular_profile`'s untrusted side count is bounded by
+`MAX_PROFILE_SIDES = 4096` + `E0439` (lowering is not fuel-limited — the `MAX_PATTERN_COPIES`
+pattern). Example: `extrude_hexpost.datum`.
+
+**Phase 1 — face-tag scheme + `shell`** [`55cb1fb`]. The first real use of the deterministic
+sub-shape reference scheme (Approach A), on a box's easy planar faces. A `.face_<tag>` access on a
+Solid/Part yields a new `FaceSet` type (NOT writable as an annotation, the `Face` precedent),
+carried in the IR as `SubShapeRef { shape, kind: Face|Edge, tag }` — a symbolic construction tag,
+NEVER a kernel index. **The §3 contract, owned by `datum-core` not OCCT:** `resolve_box_face_tag`
+resolves a tag to concrete `FaceKey`s (centroid + outward normal computed from the box IR extents),
+CANONICALLY TIE-BROKEN by `(centroid.z, centroid.y, centroid.x, area)` rounded to `FACE_KEY_EPS`
+(1nm) — never `TopExp` order; the backend only does an order-independent nearest-centroid match.
+Catalog (§5): `top`/`bottom`/`xmin`/`xmax`/`ymin`/`ymax`/`all`. `shell(solid, FaceSet|[FaceSet],
+thickness)` (the single form is sugar for a 1-list, typeck special-cases the overloaded arg like
+`len`) lowers to `GeometryBackend::shell` via `BRepOffsetAPI_MakeThickSolid`. **No silent
+failures:** `MakeThickSolidByJoin` silently returns the solid UNCHANGED when the wall is too thick
+(`IsDone()==true`, equal volume), so the shim REQUIRES strictly-less volume, mapping a no-op hollow
+to `E0437`, never a silent wrong shape. Example: `shell_box.datum`.
+
+**Phase 2 — selective `fillet_edges`/`chamfer_edges` + edge tags** [`4ca6de9`]. Extends the
+reference scheme to EDGES. `.edge_<tag>` yields an `EdgeSet`; the box edge catalog (§5): `top`
+(4 top-rim), `bottom` (4 bottom-rim), `vertical` (4 uprights), `all` (12). `edge_between(FaceSet,
+FaceSet) -> EdgeSet` (Approach C) names the single edge shared by two adjacent faces (a synthesized
+`between:` tag). `fillet_edges`/`chamfer_edges(EdgeSet, Length) -> Solid` round/bevel ONLY the named
+SUBSET — the most-requested deep-model op. **Determinism:** `box_edge_catalog` is the single source
+of truth both the tag resolver and the `edge_between` resolver read (so they cannot disagree),
+sorted by `(midpoint.z, midpoint.y, midpoint.x, length)`; the backend does a pure
+nearest-midpoint lookup. The OCCT shim adds ONLY the keyed edges into the SAME
+`BRepFilletAPI_MakeFillet`/`MakeChamfer` the M10 all-edges builder uses (the smallest kernel delta).
+**M10 note:** the M10 all-edges `fillet`/`chamfer` paths are kept INTACT (not unified to
+`edge_all`) — full unification would route them through the box-only edge catalog, regressing
+fillet/chamfer of non-box solids (cylinders, gears). Example: `fillet_edges_box.datum`.
+
+**Phase 3 — `sweep` + `loft` + `Path`** [`e8007ca`]. The two showcase builders, reusing Phase 0's
+`Profile`. New opaque `Path` type (annotatable like `Profile`), a `paths: Vec<Path>` arena
+(`PathId`), a `Path` param enum (`Arc { radius, angle }`, `Helix { radius, pitch, turns }`),
+`arc_path`/`helix_path` builtins, `sweep(Profile, Path) -> Solid`,
+`loft([Profile], Length, Axis) -> Solid`. `ShapeKind::Sweep`/`Loft` lower to defaulted
+`sweep(Handle, &PathSpec)`/`loft(&[Handle])`. **Determinism (§3):** the path is carried as EXACT
+analytic parameters (`PathSpec`) computed in `datum-core` (`path_wire`); the shim builds a TRUE
+circular-arc edge (`GC_MakeArcOfCircle`, so an arc sweeps a Pappus-correct torus segment — a
+polyline spine would mis-measure on its kinks) and a B-spline through fixed helix samples. **Runaway
+guards (lowering is not fuel-limited):** loft's profile list is bounded by `MAX_PROFILE_SECTIONS =
+256` (`E0442`); a helix's untrusted `turns` by `MAX_PATH_SEGMENTS = 100_000` (`E0440`). Examples:
+`sweep_pipe.datum`, `loft_transition.datum`.
+
+**Adversarial-review fix slice** [`ac0d747`]. The review found **no crit/high/med defects** — all
+four invariants hold. Three low items addressed without weakening any test: the
+across-build-orders face-tag determinism test now reaches the same extents via two genuinely
+different arithmetic paths and asserts the full canonical `(centroid, normal)` key SEQUENCE is
+bit-identical; the through-lowering test compares the resolved open-face KEY SEQUENCE at the
+`datum-core` boundary (design risk #2), not just a count; and the shim nearest-match strict-`<`
+tie-break is documented as correct within the box-primitive scope (well-separated centroids never
+tie) with a caveat for extending the catalog to non-box primitives.
+
+**New E-codes (11, the contiguous `E0434`–`E0444` band the design reserved):** `E0434` a
+`.face_*`/`.edge_*` tag names no sub-shape (a zero-match selector, NEVER a silent empty set) ·
+`E0435` non-positive selective fillet/chamfer size · `E0436` selective size too large for the
+smallest selected edge (kernel non-convergence MAPPED, not a raw message) · `E0437`/`E0438`
+degenerate `shell` thickness / open-face set · `E0439` degenerate profile dimension (incl. a
+`regular_profile` with < 3 sides) · `E0440` degenerate-or-runaway path · `E0441` non-positive
+`extrude`/`loft` height · `E0442` a `loft` with < 2 (or > 256) profiles · `E0443` an
+`extrude`/`sweep`/`loft` kernel build failure (`IsDone()==false`) · `E0444` an `edge_between` that
+does not name exactly one shared edge. All documented in `docs/ERRORS.md` (table + fix list) and
+each builder in `docs/AUTHORING.md` / `LANGUAGE.md`.
+
+**Examples (+5):** `extrude_hexpost.datum`, `shell_box.datum`, `fillet_edges_box.datum`,
+`sweep_pipe.datum`, `loft_transition.datum`. Example count now **37 programs** (33 single-file + 4
+directory modules; 39 `.datum` files).
+
+**Tests: +105** (622 → **727**: datum-core unit 479→541, integration 41→55, CLI 44→49, datum-occt
+23→82 across unit/export/assembly/discharge/optimize). Each slice added: typeck signature/arity +
+wrong-dimension rejection, eval dispatch, a stub-lowering degenerate-guard test per new E-code, a
+DETERMINISM test (design risk #2 — same solid built two ways / twice, asserting an identical
+resolved face/edge key SEQUENCE, and a profile/path discretized identically across evaluations), and
+an OCCT structural test (valid STL `solid` / STEP `ISO-10303-21` header, non-empty, the right
+volume relationship — a shell strictly smaller, an arc sweep Pappus-correct — and the over-large /
+self-intersecting case mapped to an `Err`, never a crash). Tests assert STRUCTURE / volume
+relationships, NEVER byte-identity. **Both gates green: `cargo test --workspace` (727 pass) and
+`cargo clippy --all-targets -- -D warnings` (clean); datum-core still builds with no OCCT.**
+
+**Deferred / WHY:** **Phase 4 — boolean tag propagation** (`.face_*`/`.edge_*` tags surviving
+`union`/`bore_hole`/`cut`) stays deferred as the design's hardest sub-problem (the topological-
+naming core). Until it lands, selective references are SPECIFIED to work on primitive/single-builder
+solids, and a reference into a post-boolean solid is a clean `E0434` — a documented limitation with
+a fixable code, never a silent wrong result (invariant 3 holds throughout). The tag catalog
+currently covers the box primitive (+ `all` on any solid) and grows per builder as deeper modeling
+lands.
+
+**Nothing reverted.** All five slices passed both gates on the first green and were committed.
+
+---
+
+## 2026-06-07 — `datum bom` (the buildability BOM) + Pillar-5 import design ✅
+
+**Status:** DONE, both gates green, committed (no push). Two slices: a shipped CLI subcommand and a
+design doc; one review-fix slice in between.
+
+**`datum bom <PATH>` — a deterministic bill of materials** [`55b938d`, fix `37d0ef2`]. A design's
+purchasable standard parts come straight out of the compiler, orderable. New PURE `datum-core::bom`
+module (no OCCT, no I/O — a standard part is a norm reference, not a fabrication model, so the BOM
+needs no kernel): `Bom::of` walks `Design.standard_parts` and GROUPS identical parts — same
+`(designation, norm, kind)` — into counted line items via a **`BTreeMap` (never a `HashMap`)**, so
+the order is a deterministic function of the key. The sort is `(designation, norm, kind-name)` —
+designation first because that is what a buyer scans, with the norm + kind name as total tie-breakers
+so two kinds that happen to share a designation never collapse or reorder. `Bom::render` emits a
+stable column-aligned `Qty | Norm | Designation | Kind` table (+ a total line-item / total-quantity
+count) as a pure function of the BOM — byte-identical across runs of the same design. An **empty
+design yields an empty BOM, not an error** (`Bill of materials: (empty — …)`, still exit `0`).
+
+New `datum bom` CLI handler mirroring `run_assembly`: compile to IR, print the BOM to stdout, write
+no file. **Exit `0`** on success (empty BOM included), **`1`** if the design is rejected at compile
+time, **`2`** on a missing file. Registered in the clap table + `--help`.
+
+**Determinism (§1) is the whole point of this slice and is proven, not asserted:** the byte-identical
+render test feeds the second run the SAME parts in REVERSED insertion order, so a byte-identical
+result proves the **`BTreeMap` SORT** — not input order — fixes the output. (The review caught the
+first version of that test as insertion-order-symmetric; this is the fix.)
+
+**Review fix — the "missing file = exit 2" convention made UNIFORM** [`37d0ef2`]. The adversarial
+review found the new `run_bom` guarded a missing path to exit 2, but the OTHER file-consuming
+handlers (`check`/`build`/`verify`/`assembly`) still let a missing entry path reach `module::load`,
+where it surfaced as the **`E0380` *rejection* (exit 1)** — conflating "you typed a bad path" (usage
+/ I/O, exit 2) with "your design is broken" (exit 1). Lifted `run_bom`'s inline `file.exists()` into
+a shared `missing_file_guard` and applied it to all five handlers BEFORE the loader. A new test
+(`every_file_subcommand_maps_a_missing_file_to_exit_two`) locks the convention in. `E0380` (exit 1)
+is now reserved for a module reached _from inside_ a loadable design — a dangling `import`, a vanished
+directory member — which is a genuine rejection. (Docs synced: `README.md` / `AGENTS.md` exit-code
+tables + `docs/ERRORS.md` §5/§8 previously documented the old E0380→exit-1 behavior for the entry
+file; corrected here.)
+
+**Pillar-5 design doc — STEP/STL import + insertion-bevel** [`9373932`, docs only]. The rationale of
+record for the M12 slice: import an externally-supplied B-rep as a **fixed, already-manufactured**
+reference solid and **derive new features against it** — chiefly an **insertion bevel / lead-in
+chamfer** parameterized by clearance, lead-in distance, and a fit class, so an author can design
+*packaging* (trays, fixtures, sockets) that accepts the foreign part with a **compiler-verified**
+fit. Recommends a dedicated `import_geometry "path"` item reusing the existing `import` Str token +
+the **E0389** project-root sandbox; an immutable-leaf `ImportedSolid` that is still
+measurable / boolean-able / connectable; the file read at LOWER time (never in the fuel-limited
+evaluator — invariant 2) with a content-hash for determinism; and the bevel COMPOSED from existing
+`ChamferEdges` + the edge-tag scheme + the `fit.rs` clearance band, with auto-emitted
+clearance / interference obligations so the fit is `discharge.rs`-verified, **not hoped**. Reserves a
+new `E0445`–`E0457` block (live geom band maxes at `E0444`). Phased: import + measure + export →
+boolean + connect → verified bevel. Adds the M12 roadmap pointer in `VISION.md`. This pillar is
+unusually well-supported by existing machinery — mostly a new input source + new builders, not new
+compiler theory.
+
+**Tests: +11** (727 → **738**: datum-core unit 541→546 — grouping / counting / sorting (4 screws / 2
+designations → 2 sorted line items, counts 3 + 1), mixed kinds, empty BOM, the reversed-input
+byte-identity proof; CLI 49→55 — the screw line item + count + exit 0, byte-identical determinism
+across two runs, the empty-BOM exit-0 case, a rejected design exit 1, a missing file exit 2, and the
+every-subcommand missing-file convention test). integration 55 and datum-occt 82 unchanged. **Both
+gates green: `cargo test --workspace` (738 pass) and `cargo clippy --all-targets -- -D warnings`
+(clean); `datum-core` (so `bom`) still builds with no OCCT.**
+
+---
+
+## M12 — Pillar 5: `import_geometry` + insertion-bevel (design around bought parts) ✅ — 2026-06-08
+
+**Status:** DONE, green, committed. Phases 1–3 of `docs/design/pillar5-import-and-insertion-bevel.md`
+all landed (Phase 4 — the asset manifest — **deferred to M13/BOM**, per the design doc). Accept an
+externally-supplied B-rep as a **fixed, already-manufactured** reference solid and **derive new
+features against it** — chiefly an insertion bevel — so an author can design *packaging* with a
+**compiler-verified** fit. Built as three green-gate vertical slices on the fillet template; the
+four critical invariants (no eval I/O, deterministic content hash, no `HashMap`, no silent failure,
+same-IR) held throughout and were re-audited by an adversarial review pass.
+
+**Phase 1 — `import_geometry` as an immutable reference Solid (import + measure + export)** [`e2153d8`].
+A new top-level item `import_geometry <name> "path" [as <alias>];` (Approach A) reuses the existing
+`Str` token and the **E0389** project-root sandbox verbatim, binding a **module-scoped, immutable
+`Solid`**. The only new IR is the immutable-leaf `ShapeKind::ImportedSolid { asset }` (no solid
+inputs, like `Box`) + a `Vec` asset arena `Design.imported_assets` indexed by `AssetId`
+(insertion-ordered, never a `HashMap`) — same-IR. **The load-bearing decision (invariant 2): the
+evaluator never reads the file** — it records the sandbox-validated path on the leaf and stops; the
+asset is read **only in `geom::lower`** (the non-fuel-limited build phase that already calls
+`box3`/`write_step`), through new `GeometryBackend::import_step`/`import_stl`. The OCCT shim lands
+both readers in **one relink**: `import_step` via `STEPControl_Reader` (`ReadFile` →
+`IFSelect_RetDone` → `TransferRoots` → `OneShape`, requiring a non-null solid), `import_stl` via
+`StlAPI_Reader`, each wrapped in the `Standard_Failure`/`std::exception`/catch-all guards so a
+missing/malformed/no-solid file is a clean `Err`, never a crash or half/null shape. Determinism
+(§4.2): the asset bytes are pinned by a **dependency-free FNV-1a content hash** (`geom::fnv1a_hex`;
+the OCCT side hashes identically) — never a randomly-seeded hasher. The `StubBackend` mirrors both
+readers with `StubNode::Imported { path, hash }` (a deterministic path-derived hash, no I/O) so
+`datum-core` builds + tests with **no OCCT**. **New E-codes: E0445** (missing/unreadable at build),
+**E0446** (reader fails / no solid), **E0447** (unsupported extension — caught in eval before any
+read), **E0457** (content hash uncomputable).
+
+**Phase 2 — boolean + connect the imported solid** [`ca5e75e`]. Make the Phase-1 leaf a **full
+first-class operand** with no new wiring: a boolean operand (`union`/`bore_hole`/`cut` — the foreign
+B-rep stays untouched, the *result* is your editable solid) and a connector endpoint placed purely
+from the connector graph (the assembly solver runs DOF/collision/insertion-order/tool-access over
+the mixed graph — never x/y/z). The **one new guard** is **E0449**: a bought part has no construction
+history, so a *tagged* in-place editor over a bare imported base (`shell`, or a selective
+`fillet_edges`/`chamfer_edges` naming `.face_top`/`.edge_vertical`/… it never built) is now a
+localized `E0449` (replacing the generic zero-match `E0434`, which read as "wrong tag" not "wrong
+operand"). The guard sits in `lower_shell`/`resolve_selected_edges`, fires **before** the asset is
+read (so a missing path still yields E0449, not E0445), and is `HashMap`-free. The universal `all`
+is the one legal tag: an `.edge_all` fillet/chamfer (rounding the whole foreign body) and all
+booleans stay legal.
+
+**Phase 3 — the insertion bevel + pocket-to-fit + verified fit (the headline)** [`35899a8`].
+Design packaging *against* a bought part. Two new IR nodes — `ShapeKind::PocketToFit { mate, fit }`
+and `InsertionBevel { mouth, mate, clearance, lead_in, fit }` — that lower to **existing** ops:
+`pocket_to_fit` lowers to a coaxial `cut` (the way `bore_hole` does) sized at build time from the
+part's **measured** mate Ø via `fit.rs`; `insertion_bevel` lowers to the **existing** `chamfer_edges`
+node with the setback **derived** from clearance + lead-in (reusing the E0436 guard). **Mate-feature
+resolution (invariant 1):** `.mate_outer`/`.mate_bore`/`.mate_face` field access yields a `FaceSet`,
+resolved + **measured at lower time** (not in eval) by a new `GeometryBackend::measure_mate`; the
+OCCT shim picks the dominant analytic cylinder/plane by the §3 canonical rule — **maximum area,
+ε-tie-broken by a canonical centroid key, never `TopExp` order** — so the same part names the same
+feature across OCCT versions (a determinism test proves it). The `StubBackend` mirrors it with a
+deterministic placeholder. **Verification (invariant 3, §3.4):** both builders **auto-emit** an
+`interference(pocket, part) <= 0` gate + a `clearance(pocket, part) >= 0` companion against the
+imported solid; `lower_root` seats the foreign part **coaxially** in the pocket and exposes the
+operand handles so `discharge.rs` **measures** the real distance + common-volume — a correctly-sized
+pocket clears the seated part (**exit 0**), a too-tight required clearance **hard-fails (exit 1)** with
+a measured value, a near-tangent one is **INDETERMINATE (exit 3)**. The fit is the **basic-hole
+system** (the pocket is the `H7` datum hole; the author names a SHAFT class `g6`/`p6`/…). **New
+E-codes: E0448** (STL has no clean analytic mate), **E0450/E0451** (zero/ambiguous mate),
+**E0452** (invalid fit — a second hole), **E0453/E0454** (degenerate lead-in/clearance),
+**E0455** (derived setback too large), **E0456** (pocket past the base wall).
+
+**Adversarial-review fix** [`069a2b3`]. The four critical invariants were confirmed clean; four
+genuine findings fixed: **(b, med)** content-hash overclaim — the FNV-1a hash gates the build (E0457)
+but was never persisted on a cross-run fingerprint, so the doc comments were corrected to say it is a
+**per-build determinism guard** (re-read + re-hashed every build), with the persisted fingerprint
+documented as future work (Approach-C / M13). **(c, med — sandbox)** a symlink-escape through the
+missing-file lexical fallback: because `import_geometry`'s asset is absent at check time (no-I/O),
+resolution fell to a plain lexical clean that left a symlinked intermediate dir unresolved — fixed
+with `canonicalize_existing_prefix` (canonicalize the deepest *existing* ancestor, resolving on-disk
+symlinks, then lexically append the missing tail), with two tests proving a symlinked-subdir escape
+and a `../..` climb are both rejected even with a missing leaf. **(low)** cross-OCCT mate
+determinism — `measure_mate` now always applies the canonical centroid tie-break within an ε-band
+instead of gating on exact float-equal area, so kernel jitter cannot flip the winner; E0451 fires
+only on a within-ε *canonically equal* competitor (indistinguishable same-Ø twins). **(low)**
+documented that the auto-emitted obligation pair is the always-on safety net (rides the discharge ε
+band) while the author's explicit tighter obligation is the hard gate.
+
+**Architecture decisions (logged):**
+- **`import_geometry` is an item, not a `load_solid("…")` builtin** (Approach A, not B): the path is
+  *only* an `import`-family string, never a value — keeps the no-general-strings limit intact. Placement
+  is *only* via a connector — keeps the no-absolute-coordinates limit intact. The asset-manifest
+  scale-up (Approach C) is deferred to M13/BOM, where an asset grows a hash + provenance + SKU.
+- **The file read happens at lower time, never in the evaluator** — `datum check` does **no file I/O**
+  (proven by a CLI test that points `import_geometry` at a *missing* in-tree asset and shows `check`
+  still exits 0); only `build`/`verify` read the asset.
+- **Same IR:** the only new IR is the immutable-leaf `ImportedSolid` + its arena, plus the two
+  Phase-3 leaf nodes that lower to existing `cut`/`chamfer_edges`. Mate tags reuse `SubShapeRef`;
+  the verification reuses the `Obligation`/`discharge` engine. No parallel pipeline.
+
+**Committed fixtures + examples (inside the repo root — the sandbox forbids `/tmp`):**
+`examples/vendor/cube.step` (a 20mm cube, exported by the STEP writer; source `_cube_source.datum`)
+and `examples/vendor/plug.step` (a Ø12 cylinder; source `_plug_source.datum`), with `.gitignore`
+exempting `examples/vendor` assets. Examples: `import_demo.datum` (Phase 1: import + measure +
+export), `import_boolean.datum` (Phase 2: union + drill the derived result), `import_connect.datum`
+(Phase 2: a connector-placed assembly), `packaging_tray.datum` (Phase 3: the §3.5 verified-fit
+packaging flow, exit 0).
+
+**Tests: +51** (738 → **789**): `datum-core` 546→552 (parser: `import_geometry` parses as one item,
+plain `import` still parses; typeck: binds a module `Solid`, rejects binding to a `Length`),
+`integration` 55→83 (StubBackend + the vendor fixtures: a bound usable `Solid`; **E0389** on an
+escaping/absolute/symlinked-subdir asset path; **E0447** on a `.txt`; the **critical no-I/O test**
+— `check` passes with a *missing* in-tree asset, the leaf has no inputs, the hash is `None` pre-build;
+**E0445** at lower for a missing asset; the fixture lowers to an `Imported` node with a deterministic
+hash across two lowers; `union(box, imported)` → compound; `bore_hole(imported)` → cut; **E0449**
+(and NOT E0434) on a tagged shell / selective fillet of a bare imported base; the `.edge_all` fillet
+lowers to the all-edges `Fillet`; `import_connect` places by exactly one connector; `pocket_to_fit`
+lowers to a measured cut with a deterministic Ø; `insertion_bevel` lowers to a chamfer;
+`pocket_to_fit` auto-emits the 2 obligations; **E0450/E0452/E0453/E0454/E0456** negatives; the
+packaging example compiles + emits 4 obligations), `datum-occt` 82→ (STEP export→import round-trip
+matches the box volume; a re-imported cube is a first-class `cut`/`fuse` operand; `measure_mate`
+resolves the plug Ø off the real B-rep, is deterministic across two reads, resolves a planar
+`mate_face`, and a box has no `mate_outer` → `Err`), `cli_build` (build `import_demo`/`import_boolean`/
+`import_connect`/`packaging_tray` each export a valid ISO-10303-21 STEP at exit 0; `check` does no I/O;
+`verify` PASSES with a good clearance (exit 0) and **HARD-FAILS (exit 1)** with a measured value when
+the required clearance is too tight). **Both gates green: `cargo test --workspace` (789 pass, 0 fail)
+and `cargo clippy --all-targets -- -D warnings` (clean); `datum-core` still builds with no OCCT.**
+
+**Deferred:** Phase 4 (the `assets` manifest + procurement metadata — Approach C) → **M13/BOM**, where
+an asset *should* grow a content hash + provenance + SKU. Until then the inline `import_geometry` item
+is the documented, sufficient single-asset form. A persisted cross-run build fingerprint that records
+the content hash (vs. the current per-build guard) is the same M13 work. A hard file-size / triangle
+cap on imported assets is a noted future E-code extension (the read is at lower time, so it cannot hang
+the evaluator regardless).
+
+**Nothing reverted.** Both shipped slices passed both gates on the first green and were committed.

@@ -48,7 +48,10 @@
 //! > 0), never byte-identity.
 
 use crate::diag::Diagnostic;
-use crate::ir::{Design, Envelope, ShapeId, ShapeKind, StandardPart};
+use crate::ir::{
+    Design, Envelope, Profile, ProfileId, ShapeId, ShapeKind, StandardPart, SubShapeKind,
+    SubShapeRef,
+};
 use crate::span::Span;
 
 /// An opaque handle to a shape owned by a [`GeometryBackend`]. It is an index
@@ -57,6 +60,151 @@ use crate::span::Span;
 /// node) or any other index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Handle(pub usize);
+
+/// A DETERMINISTIC, dependency-free content hash (FNV-1a, 64-bit) of `bytes`,
+/// rendered as a fixed 16-char lowercase-hex string (Pillar 5 §4.2). It is a
+/// per-build DETERMINISM GUARD: every build re-reads the asset bytes and recomputes
+/// this hash, and a hash that cannot be taken is the hard error `E0457` — so a build
+/// never silently proceeds on bytes it could not pin. It is a stable, reproducible
+/// hash (NEVER a randomly-seeded / SipHash-default hasher, which would break
+/// determinism). The OCCT backend hashes the asset's file bytes with this; the
+/// dependency-free [`StubBackend`] hashes the asset PATH with it (it does no file
+/// I/O), so both record a stable, reproducible hash.
+///
+/// (A persisted build-fingerprint *layer* that records this hash across runs to
+/// reject a stale build is future work — the Approach-C asset manifest, §4.2/§6
+/// Phase 4. Today the guard is per-build: the bytes are re-read and re-hashed every
+/// build, so practical determinism — same bytes ⇒ same geometry — already holds.)
+pub fn fnv1a_hex(bytes: &[u8]) -> String {
+    // FNV-1a 64-bit: offset basis 0xcbf29ce484222325, prime 0x100000001b3.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// A RESOLVED reference to a single concrete face of a solid, as a geometric KEY
+/// the backend can match a kernel face against. It is the **outward** normal
+/// direction plus a representative point ON the face (mm), both computed by the
+/// LOWERER (`datum-core`) from the IR — never by the backend. The §3 determinism
+/// contract lives entirely on the `datum-core` side: the lowerer SELECTS which
+/// faces a tag names and canonically tie-breaks them, then hands the backend these
+/// keys; the backend does a pure, order-independent nearest-match lookup (the face
+/// whose own centroid is closest to `point` and whose outward normal agrees with
+/// `normal`). So the SAME SOURCE names the SAME faces across OCCT versions — the
+/// kernel/`TopExp` iteration order never enters the selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceKey {
+    /// A representative point on the face (its centroid), in mm.
+    pub point: (f64, f64, f64),
+    /// The face's outward unit normal.
+    pub normal: (f64, f64, f64),
+}
+
+/// A RESOLVED reference to a single concrete edge of a solid, as a geometric KEY the
+/// backend can match a kernel edge against (Pillar 2 Phase 2). It is the edge's
+/// MIDPOINT (a representative point, mm) plus its LENGTH (mm) — the §3 edge geometric
+/// key — both computed by the LOWERER (`datum-core`) from the IR, never by the
+/// backend. As with [`FaceKey`], the determinism-critical SELECTION (which tag names
+/// which edges, canonically tie-broken per §3) happens upstream in `datum-core`; the
+/// backend does a pure, order-independent nearest-midpoint lookup. So the SAME SOURCE
+/// names the SAME edges across OCCT versions — the kernel/`TopExp` iteration order
+/// never enters the selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeKey {
+    /// A representative point on the edge (its midpoint), in mm.
+    pub point: (f64, f64, f64),
+    /// The edge's length, in mm (the last §3 tie-break term, and a disambiguator the
+    /// backend can use when two edges' midpoints coincide).
+    pub length: f64,
+}
+
+/// The MEASURED characteristic of a foreign part's resolved MATE feature (Pillar 5
+/// Phase 3). The backend resolves the dominant cylindrical/planar feature by the
+/// deterministic §3 rule and measures it; the lowerer reads `diameter` to size a pocket
+/// (via [`crate::fit`]) and an insertion bevel — the author never types the foreign
+/// part's size (it is a fact of the file, and typing it would let source and file
+/// silently disagree).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MateMeasurement {
+    /// The feature's characteristic DIAMETER (mm): the cylinder diameter for a
+    /// `mate_outer`/`mate_bore`, or the inscribed-circle diameter of a planar
+    /// `mate_face`. The pocket nominal Ø is derived from this + the fit clearance band.
+    pub diameter: f64,
+    /// The feature's axial EXTENT (mm) along the mate axis — the depth the part inserts
+    /// to (a cylinder's height; a planar face's `0`). Used to bound the lead-in (E0453:
+    /// the lead-in may not exceed the engagement depth).
+    pub depth: f64,
+}
+
+/// The DERIVED geometry of a `pocket_to_fit` node (Pillar 5 Phase 3): its computed
+/// pocket diameter and the placement (centre + top-Z + engagement depth) the cutter and
+/// the bevel-mouth both read, so they agree exactly. Kept as a named struct (not a wide
+/// tuple) for clarity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PocketGeometry {
+    /// The DERIVED pocket diameter (mm): the measured mate Ø + the fit band.
+    diameter: f64,
+    /// The pocket centre on the base footprint (mm).
+    cx: f64,
+    cy: f64,
+    /// The top-Z (mm) the pocket sinks from (the base's top face).
+    top_z: f64,
+    /// The pocket depth (mm) — the base height.
+    depth: f64,
+}
+
+/// A RESOLVED sweep path — the EXACT, fully-parameterized spine the backend threads
+/// a profile along (Pillar 2 Phase 3). The lowerer (`datum-core`) VALIDATES the path
+/// (E0440 on a degenerate one) and hands the backend the canonical parameters; the
+/// backend builds the EXACT analytic curve (a true circular arc / a B-spline helix
+/// through fixed sample points), NOT a polyline. This is BOTH determinism-correct
+/// (the curve is fully determined by the parameters — there is no kernel-order or
+/// segment-count freedom, the §3 contract) AND geometry-correct (a true arc sweeps a
+/// true torus segment; a polyline spine would mis-measure on the kinks). The path
+/// STARTS at the local origin (where the profile's `Z = 0` section sits), so the
+/// swept solid begins at the profile plane.
+///
+/// The `points` field carries a deterministic, FIXED-resolution sampling of the
+/// spine that the lowerer also computes (for the stub backend, which records the
+/// point count, and as the helix sample set the OCCT backend interpolates). The
+/// `kind` carries the exact analytic parameters the OCCT backend uses to build the
+/// precise curve.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathSpec {
+    /// The exact analytic shape of the spine (an arc or a helix), with its canonical
+    /// parameters, so the OCCT backend can build the PRECISE curve.
+    pub kind: PathSpecKind,
+    /// A deterministic, FIXED-resolution `(x, y, z)` mm sampling of the spine, the
+    /// first AT the origin. Used by the stub backend (records the count) and as the
+    /// helix interpolation points the OCCT backend builds a B-spline through. At least
+    /// two points (a degenerate single-point path is rejected upstream as E0440).
+    pub points: Vec<(f64, f64, f64)>,
+}
+
+/// The exact analytic shape + parameters of a resolved sweep [`PathSpec`], so the
+/// backend builds the PRECISE spine curve (not a polyline). All lengths/angles are
+/// the validated, canonical values the lowerer computed from the IR.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PathSpecKind {
+    /// A circular arc of `radius` (mm) swept through `angle` (rad), in the X-Z plane,
+    /// starting at the origin tangent to `+Z`, curving toward `+X` (centre at
+    /// `(radius, 0, 0)`). The OCCT backend builds it as a single exact circular-arc
+    /// edge.
+    Arc { radius: f64, angle: f64 },
+    /// A helix about an axis parallel to `+Z` through `(-radius, 0, 0)`: `radius`
+    /// (mm), axial rise `pitch` (mm) per turn, for `turns` revolutions, starting at
+    /// the origin. The OCCT backend builds it as a B-spline through the sampled
+    /// `points` (a helix is not a single analytic OCCT edge primitive, but its sample
+    /// set is exact and fixed-resolution, so it stays deterministic).
+    Helix {
+        radius: f64,
+        pitch: f64,
+        turns: f64,
+    },
+}
 
 /// A failure from a geometry backend (a kernel error, an unsupported operation,
 /// or an export I/O failure).
@@ -145,6 +293,22 @@ pub trait GeometryBackend {
     /// later builders have a primitive to lower to.)
     fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle>;
 
+    /// A solid of revolution: a `width` x `height` rectangular section (mm) revolved
+    /// about the global `+Z` axis by `angle` radians. The section sits in the X-Z
+    /// half-plane with its inner edge on the axis, so a full `2π` revolution is a
+    /// solid disc/cylinder of radius `width` and height `height` (volume
+    /// `π·width²·height`); a partial angle is a wedge of it. Used to build
+    /// shafts/discs/cones from a single rectangular section, with no sketch grammar.
+    ///
+    /// The real backends ([`StubBackend`] and the OCCT backend) implement this; the
+    /// default errors so a focused test mock that builds no revolves need not provide
+    /// it — a `revolve` it never calls surfaces as a clean `Err`, never a panic.
+    fn revolve(&mut self, _width: f64, _height: f64, _angle: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build revolutions (revolve unimplemented)",
+        ))
+    }
+
     /// Extrude a closed 2D `profile` polygon (`(x, y)` mm vertices in the `Z = 0`
     /// plane, CCW) by `height` mm along `+Z`. A non-zero `twist` (radians, total
     /// over the height) produces a HELICAL solid (a lofted, progressively-rotated
@@ -182,6 +346,241 @@ pub trait GeometryBackend {
     fn rotate_z(&mut self, _h: Handle, _angle: f64) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not support rotation (rotate_z unimplemented)",
+        ))
+    }
+
+    /// Round ALL edges of solid `h` with a single uniform `radius` (mm). The OCCT
+    /// backend builds it with `BRepFilletAPI_MakeFillet`, adding every edge of the
+    /// solid at the given radius and REQUIRING the operation report success before
+    /// returning. A non-positive/non-finite radius, or a radius too large for the
+    /// smallest edge (the kernel fillet fails to converge), surfaces as a clean
+    /// `Err`, never a panic. The result has STRICTLY LESS volume than the input
+    /// (material is removed at the rounded edges).
+    ///
+    /// The default errors so a focused test mock that builds no fillets need not
+    /// provide it — a `fillet` it never calls surfaces as a clean `Err`, never a
+    /// panic. The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn fillet(&mut self, _h: Handle, _radius: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support filleting (fillet unimplemented)",
+        ))
+    }
+
+    /// Bevel ALL edges of solid `h` with a single uniform setback `distance` (mm).
+    /// The OCCT backend builds it with `BRepFilletAPI_MakeChamfer`, adding every
+    /// edge of the solid at the given distance and REQUIRING the operation report
+    /// success before returning. A non-positive/non-finite distance, or a distance
+    /// too large for the smallest edge (the kernel chamfer fails to converge),
+    /// surfaces as a clean `Err`, never a panic. The result has STRICTLY LESS volume
+    /// than the input (material is removed at the bevelled edges).
+    ///
+    /// The default errors so a focused test mock that builds no chamfers need not
+    /// provide it — a `chamfer` it never calls surfaces as a clean `Err`, never a
+    /// panic. The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn chamfer(&mut self, _h: Handle, _distance: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support chamfering (chamfer unimplemented)",
+        ))
+    }
+
+    /// Build a planar FACE from a closed 2D `profile` polygon — `(x, y)` mm vertices
+    /// in the `Z = 0` plane, in CCW order, NOT repeating the first point (the wire is
+    /// closed by the builder). The OCCT backend builds it with a
+    /// `BRepBuilderAPI_MakePolygon` (closed) → `BRepBuilderAPI_MakeFace`, REQUIRING
+    /// success before returning. This is the kernel face an `extrude`/`sweep`/`loft`
+    /// drags. The DETERMINISM-CRITICAL discretization (a circle → a fixed polygon) is
+    /// done by the lowerer (`datum-core`), NOT here, so the same source yields the
+    /// same polygon across OCCT versions.
+    ///
+    /// The default errors so a focused test mock that builds no profiles need not
+    /// provide it — a `profile` it never calls surfaces as a clean `Err`, never a
+    /// panic. The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn profile(&mut self, _polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build profiles (profile unimplemented)",
+        ))
+    }
+
+    /// Extrude a planar profile face `h` straight along `+Z` by `height` mm,
+    /// producing a prism. The OCCT backend builds it with `BRepPrimAPI_MakePrism`,
+    /// REQUIRING a non-null solid before returning. A non-positive/non-finite height
+    /// is rejected by the lowerer (E0441) before this is called; a kernel build
+    /// failure surfaces as a clean `Err` (mapped to E0443), never a panic.
+    ///
+    /// The default errors so a focused test mock that extrudes nothing need not
+    /// provide it — an `extrude` it never calls surfaces as a clean `Err`, never a
+    /// panic. The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn extrude(&mut self, _h: Handle, _height: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not extrude profiles (extrude unimplemented)",
+        ))
+    }
+
+    /// HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named
+    /// by `open_faces` so the cavity opens to the outside (an open-top cup, a tray).
+    /// The OCCT backend builds it with `BRepOffsetAPI_MakeThickSolid`, locating each
+    /// open face by a pure, kernel-order-INDEPENDENT match against the resolved
+    /// [`FaceKey`]s (nearest centroid + agreeing outward normal) the lowerer computed,
+    /// and REQUIRING the operation report success before returning. A thickness that
+    /// the kernel cannot offset (too thick for the wall) surfaces as a clean `Err`,
+    /// never a panic. The result has STRICTLY LESS volume than the input (the
+    /// interior is hollowed out).
+    ///
+    /// The DETERMINISM-CRITICAL SELECTION (which tag → which faces, canonically
+    /// tie-broken per §3) is done by the lowerer in `datum-core`, NOT here — the
+    /// backend only matches the resolved keys to its kernel faces. The default errors
+    /// so a focused test mock that builds no shells need not provide it — a `shell` it
+    /// never calls surfaces as a clean `Err`, never a panic. The real backends
+    /// ([`StubBackend`] and the OCCT backend) implement it.
+    fn shell(
+        &mut self,
+        _h: Handle,
+        _open_faces: &[FaceKey],
+        _thickness: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support shelling (shell unimplemented)",
+        ))
+    }
+
+    /// Round ONLY the edges named by `edges` of solid `h` with a uniform `radius`
+    /// (mm) — the SELECTIVE fillet (Pillar 2 Phase 2). The OCCT backend builds it with
+    /// the SAME `BRepFilletAPI_MakeFillet` the all-edges [`GeometryBackend::fillet`]
+    /// uses, but adds ONLY the resolved keyed edges (the smallest possible kernel
+    /// delta). Each [`EdgeKey`] is matched to its kernel edge by a pure,
+    /// kernel-order-INDEPENDENT nearest-midpoint lookup; the determinism-critical
+    /// SELECTION (which tag → which edges, canonically tie-broken per §3) was already
+    /// done by the lowerer in `datum-core`. A radius too large for the smallest
+    /// SELECTED edge (the kernel fillet fails to converge) surfaces as a clean `Err`
+    /// (mapped to E0436 upstream), never a panic. The result has STRICTLY LESS volume
+    /// than the input but MORE than the all-edges fillet (fewer edges rounded removes
+    /// less material).
+    ///
+    /// The default errors so a focused test mock need not provide it. The real
+    /// backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn fillet_edges(
+        &mut self,
+        _h: Handle,
+        _edges: &[EdgeKey],
+        _radius: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support selective filleting (fillet_edges unimplemented)",
+        ))
+    }
+
+    /// Bevel ONLY the edges named by `edges` of solid `h` with a uniform setback
+    /// `distance` (mm) — the SELECTIVE chamfer (Pillar 2 Phase 2). The OCCT backend
+    /// builds it with the SAME `BRepFilletAPI_MakeChamfer` the all-edges
+    /// [`GeometryBackend::chamfer`] uses, but adds ONLY the resolved keyed edges. Edge
+    /// matching and the determinism contract are exactly as for
+    /// [`GeometryBackend::fillet_edges`]. A distance too large for the smallest
+    /// SELECTED edge surfaces as a clean `Err` (mapped to E0436 upstream), never a
+    /// panic.
+    ///
+    /// The default errors so a focused test mock need not provide it. The real
+    /// backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn chamfer_edges(
+        &mut self,
+        _h: Handle,
+        _edges: &[EdgeKey],
+        _distance: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support selective chamfering (chamfer_edges unimplemented)",
+        ))
+    }
+
+    /// Drag profile face `h` along `path` (a deterministic polyline computed by the
+    /// lowerer), producing a swept solid — a pipe / elbow / spring (Pillar 2 Phase
+    /// 3). The OCCT backend builds the path WIRE through the [`PathSpec`] points and
+    /// runs `BRepOffsetAPI_MakePipeShell` (with `MakeSolid`), REQUIRING `IsDone()`
+    /// before returning. A self-intersecting sweep (a path that bends tighter than the
+    /// section) surfaces as a clean `Err` (mapped to E0443 upstream), never a panic.
+    ///
+    /// The DETERMINISM-CRITICAL path discretization is done by the lowerer
+    /// (`datum-core`), NOT here. The default errors so a focused test mock that sweeps
+    /// nothing need not provide it — a `sweep` it never calls surfaces as a clean
+    /// `Err`. The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn sweep(&mut self, _h: Handle, _path: &PathSpec) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support sweeping (sweep unimplemented)",
+        ))
+    }
+
+    /// Blend between the ordered profile-face `sections` (each already placed at its
+    /// own height by the lowerer), producing a lofted solid — a smoothly
+    /// transitioning horn (Pillar 2 Phase 3). The OCCT backend runs
+    /// `BRepOffsetAPI_ThruSections` (with `isSolid`) over the section wires, REQUIRING
+    /// `IsDone()` before returning. Needs ≥ 2 sections (enforced upstream as E0442);
+    /// incompatible/non-coplanar sections surface as a clean `Err` (mapped to E0443
+    /// upstream), never a panic.
+    ///
+    /// The default errors so a focused test mock that lofts nothing need not provide
+    /// it — a `loft` it never calls surfaces as a clean `Err`. The real backends
+    /// ([`StubBackend`] and the OCCT backend) implement it.
+    fn loft(&mut self, _sections: &[Handle]) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support lofting (loft unimplemented)",
+        ))
+    }
+
+    /// Read a foreign STEP B-rep from `path` (Pillar 5), returning the imported
+    /// solid's [`Handle`] AND a deterministic content hash of the file BYTES (so the
+    /// same bytes always yield the same geometry — the determinism / content-
+    /// addressing rule §4.2). The OCCT backend reads it with `STEPControl_Reader`
+    /// (`ReadFile` -> gate on `IFSelect_RetDone` -> `TransferRoots` -> `OneShape`,
+    /// REQUIRING a non-null solid), so a missing/unreadable file, a malformed STEP, or
+    /// a reader that yields no solid surfaces as a clean `Err` (mapped to E0445/E0446
+    /// upstream), never a panic or half/null shape. This is the ONLY place the asset
+    /// file is read — never in the fuel-limited evaluator (the no-I/O-in-eval rule).
+    ///
+    /// The default errors so a backend that imports nothing need not provide it — an
+    /// `import_step` it never calls surfaces as a clean `Err`. The real backends
+    /// ([`StubBackend`] and the OCCT backend) implement it.
+    fn import_step(&mut self, _path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+        Err(GeometryError::new(
+            "this backend does not support importing STEP (import_step unimplemented)",
+        ))
+    }
+
+    /// Read a foreign STL mesh from `path` (Pillar 5), returning the imported solid's
+    /// [`Handle`] AND a deterministic content hash of the file BYTES (§4.2). The OCCT
+    /// backend reads it with `RWStl::ReadFile` (gated on success), so a missing/
+    /// unreadable/malformed file surfaces as a clean `Err` (E0445/E0446 upstream),
+    /// never a panic. Like [`GeometryBackend::import_step`] this is the ONLY place the
+    /// asset is read — never in the evaluator.
+    ///
+    /// The default errors so a backend that imports nothing need not provide it. The
+    /// real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn import_stl(&mut self, _path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+        Err(GeometryError::new(
+            "this backend does not support importing STL (import_stl unimplemented)",
+        ))
+    }
+
+    /// Resolve + MEASURE the dominant MATE feature of imported solid `h` (Pillar 5
+    /// Phase 3). `mate_code` selects which feature (0 = `mate_outer`, the largest
+    /// analytic OUTER cylinder; 1 = `mate_bore`, the dominant INNER cylinder; 2 =
+    /// `mate_face`, the largest planar SEATING face), matching [`crate::ir::MateKind`].
+    /// Returns the feature's [`MateMeasurement`] — chiefly its characteristic DIAMETER
+    /// (mm, the across-feature size the pocket/bevel are sized to) plus the seating-face
+    /// depth datum — MEASURED off the real B-rep, so the author never types the foreign
+    /// part's size.
+    ///
+    /// The resolution is the DETERMINISTIC §3 rule (the largest feature by area, an
+    /// ε-tie-broken canonical ordering, never OCCT iteration order). A tag that resolves
+    /// to ZERO features returns an `Err` with code `E0450`; an AMBIGUOUS one (two equally
+    /// dominant features within ε) returns `E0451`; an STL mesh, which has no clean
+    /// analytic feature, returns `E0448`. The lowerer maps each to its localized
+    /// diagnostic.
+    ///
+    /// The default errors so a backend that measures no mates need not provide it — a
+    /// `measure_mate` it never calls surfaces as a clean `Err`. The real backends
+    /// ([`StubBackend`] and the OCCT backend) implement it.
+    fn measure_mate(&mut self, _h: Handle, _mate_code: u8) -> GeometryResult<MateMeasurement> {
+        Err(GeometryError::new(
+            "this backend does not support mate-feature measurement (measure_mate unimplemented)",
         ))
     }
 
@@ -249,6 +648,12 @@ pub enum StubNode {
     Cylinder { diameter: f64, height: f64 },
     /// `box3(dx, dy, dz)`.
     Box { dx: f64, dy: f64, dz: f64 },
+    /// `revolve(width, height, angle)` — a rectangular section revolved about `+Z`.
+    Revolve {
+        width: f64,
+        height: f64,
+        angle: f64,
+    },
     /// `cut(a, b)`.
     Cut { a: Handle, b: Handle },
     /// `fuse(a, b)`.
@@ -262,6 +667,44 @@ pub enum StubNode {
     },
     /// `rotate_z(h, angle)`.
     RotateZ { inner: Handle, angle: f64 },
+    /// `fillet(h, radius)` — all edges of `inner` rounded at `radius`.
+    Fillet { inner: Handle, radius: f64 },
+    /// `chamfer(h, distance)` — all edges of `inner` bevelled at `distance`.
+    Chamfer { inner: Handle, distance: f64 },
+    /// `profile(polygon)` — a planar face from a closed 2D polygon (the stub records
+    /// the vertex count, not the geometry).
+    Profile { points: usize },
+    /// `extrude(profile, height)` — the profile face prismed `height` along `+Z`.
+    Extrude { profile: Handle, height: f64 },
+    /// `shell(h, open_faces, thickness)` — `inner` hollowed to `thickness`, with
+    /// `open_faces` faces removed (the stub records the RESOLVED open-face-key count
+    /// the §3 rule selected, not the geometry).
+    Shell {
+        inner: Handle,
+        open_faces: usize,
+        thickness: f64,
+    },
+    /// `fillet_edges(h, edges, radius)` — ONLY the named edges of `inner` rounded at
+    /// `radius` (the stub records the RESOLVED edge-key count the §3 rule selected,
+    /// not the geometry).
+    FilletEdges {
+        inner: Handle,
+        edges: usize,
+        radius: f64,
+    },
+    /// `chamfer_edges(h, edges, distance)` — ONLY the named edges of `inner` bevelled
+    /// at `distance` (the stub records the RESOLVED edge-key count, not the geometry).
+    ChamferEdges {
+        inner: Handle,
+        edges: usize,
+        distance: f64,
+    },
+    /// `sweep(profile, path)` — the profile face `inner` swept along a path (the stub
+    /// records the path polyline's point count, not the geometry).
+    Sweep { inner: Handle, path_points: usize },
+    /// `loft(sections)` — the ordered profile-face sections blended (the stub records
+    /// the section count, not the geometry).
+    Loft { sections: Vec<Handle> },
     /// `compound(parts)`.
     Compound { parts: Vec<Handle> },
     /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
@@ -271,6 +714,12 @@ pub enum StubNode {
         height: f64,
         twist: f64,
     },
+    /// `import_step(path)` / `import_stl(path)` (Pillar 5) — a foreign B-rep brought
+    /// in from `path`. The dependency-free stub does NO file read; it records the
+    /// path + the deterministic placeholder content hash it synthesized (so
+    /// `datum-core` builds/tests with NO OCCT, and the determinism of the recorded
+    /// hash is exercised without a kernel). The real OCCT backend reads the file.
+    Imported { path: String, hash: String },
 }
 
 /// A dependency-free [`GeometryBackend`] that records the construction graph
@@ -323,6 +772,22 @@ impl StubBackend {
             )))
         }
     }
+
+    /// Record an imported foreign B-rep (Pillar 5) WITHOUT reading the file — the
+    /// dependency-free stub does no I/O. It synthesizes a DETERMINISTIC content hash
+    /// from the asset PATH (so the same source always records the same hash, exercising
+    /// the determinism contract kernel-free), and pushes a placeholder node. The real
+    /// OCCT backend reads the bytes and hashes those; here the path is a stable,
+    /// reproducible stand-in.
+    fn import_stub(&mut self, path: &std::path::Path) -> (Handle, String) {
+        let path_str = path.to_string_lossy().into_owned();
+        let hash = fnv1a_hex(path_str.as_bytes());
+        let h = self.push(StubNode::Imported {
+            path: path_str,
+            hash: hash.clone(),
+        });
+        (h, hash)
+    }
 }
 
 impl GeometryBackend for StubBackend {
@@ -332,6 +797,14 @@ impl GeometryBackend for StubBackend {
 
     fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
         Ok(self.push(StubNode::Box { dx, dy, dz }))
+    }
+
+    fn revolve(&mut self, width: f64, height: f64, angle: f64) -> GeometryResult<Handle> {
+        Ok(self.push(StubNode::Revolve {
+            width,
+            height,
+            angle,
+        }))
     }
 
     fn gear_prism(
@@ -377,6 +850,184 @@ impl GeometryBackend for StubBackend {
     fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
         self.require(h)?;
         Ok(self.push(StubNode::RotateZ { inner: h, angle }))
+    }
+
+    fn fillet(&mut self, h: Handle, radius: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Fillet { inner: h, radius }))
+    }
+
+    fn chamfer(&mut self, h: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Chamfer { inner: h, distance }))
+    }
+
+    fn profile(&mut self, polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
+        // A closed planar polygon needs at least 3 distinct vertices. The lowerer
+        // already enforces this (E0439), but the backend mirrors the kernel's own
+        // floor so a direct caller cannot build a degenerate face.
+        if polygon.len() < 3 {
+            return Err(GeometryError::new(
+                "stub backend: profile() needs at least 3 polygon points",
+            ));
+        }
+        Ok(self.push(StubNode::Profile {
+            points: polygon.len(),
+        }))
+    }
+
+    fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Extrude {
+            profile: h,
+            height,
+        }))
+    }
+
+    fn shell(&mut self, h: Handle, open_faces: &[FaceKey], thickness: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        // The lowerer already rejected a zero-resolved open set (E0438) and a
+        // degenerate thickness (E0437); the stub mirrors the kernel floor so a direct
+        // caller cannot record a degenerate shell. It records the RESOLVED key count
+        // (what the §3 rule selected), not the geometry.
+        if open_faces.is_empty() {
+            return Err(GeometryError::new(
+                "stub backend: shell() needs at least one open face",
+            ));
+        }
+        if !thickness.is_finite() || thickness <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: shell() thickness must be positive and finite",
+            ));
+        }
+        Ok(self.push(StubNode::Shell {
+            inner: h,
+            open_faces: open_faces.len(),
+            thickness,
+        }))
+    }
+
+    fn fillet_edges(&mut self, h: Handle, edges: &[EdgeKey], radius: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        // The lowerer already rejected a zero-resolved edge set (E0434) and a
+        // degenerate radius (E0435); the stub mirrors the kernel floor so a direct
+        // caller cannot record a degenerate selective fillet. It records the RESOLVED
+        // key count (what the §3 rule selected), not the geometry.
+        if edges.is_empty() {
+            return Err(GeometryError::new(
+                "stub backend: fillet_edges() needs at least one edge",
+            ));
+        }
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: fillet_edges() radius must be positive and finite",
+            ));
+        }
+        Ok(self.push(StubNode::FilletEdges {
+            inner: h,
+            edges: edges.len(),
+            radius,
+        }))
+    }
+
+    fn chamfer_edges(
+        &mut self,
+        h: Handle,
+        edges: &[EdgeKey],
+        distance: f64,
+    ) -> GeometryResult<Handle> {
+        self.require(h)?;
+        if edges.is_empty() {
+            return Err(GeometryError::new(
+                "stub backend: chamfer_edges() needs at least one edge",
+            ));
+        }
+        if !distance.is_finite() || distance <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: chamfer_edges() distance must be positive and finite",
+            ));
+        }
+        Ok(self.push(StubNode::ChamferEdges {
+            inner: h,
+            edges: edges.len(),
+            distance,
+        }))
+    }
+
+    fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {
+        self.require(h)?;
+        // The lowerer already rejected a degenerate path (E0440); the stub mirrors the
+        // kernel floor so a direct caller cannot record a degenerate sweep. A path
+        // needs at least two points (a segment to sweep along). It records the path's
+        // point count, not the geometry.
+        if path.points.len() < 2 {
+            return Err(GeometryError::new(
+                "stub backend: sweep() path needs at least two points",
+            ));
+        }
+        for (x, y, z) in &path.points {
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                return Err(GeometryError::new(
+                    "stub backend: sweep() path has a non-finite point",
+                ));
+            }
+        }
+        Ok(self.push(StubNode::Sweep {
+            inner: h,
+            path_points: path.points.len(),
+        }))
+    }
+
+    fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
+        // The lowerer already rejected a <2-section loft (E0442); the stub mirrors the
+        // kernel floor so a direct caller cannot record a degenerate loft. It records
+        // the section count, not the geometry.
+        if sections.len() < 2 {
+            return Err(GeometryError::new(
+                "stub backend: loft() needs at least two sections",
+            ));
+        }
+        for s in sections {
+            self.require(*s)?;
+        }
+        Ok(self.push(StubNode::Loft {
+            sections: sections.to_vec(),
+        }))
+    }
+
+    fn import_step(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+        Ok(self.import_stub(path))
+    }
+
+    fn import_stl(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+        Ok(self.import_stub(path))
+    }
+
+    fn measure_mate(&mut self, h: Handle, mate_code: u8) -> GeometryResult<MateMeasurement> {
+        // The dependency-free stub has no real geometry to resolve a mate feature on,
+        // so it synthesizes a DETERMINISTIC placeholder measurement from the imported
+        // node's recorded content hash (so the same source always measures the same Ø,
+        // exercising pocket_to_fit / insertion_bevel kernel-free — the real OCCT backend
+        // resolves + measures the actual B-rep). The handle MUST name a recorded import
+        // node; anything else is a clean Err (never a fabricated number on a non-import).
+        self.require(h)?;
+        let StubNode::Imported { hash, .. } = &self.nodes[h.0] else {
+            return Err(GeometryError::new(
+                "stub backend: measure_mate() requires an imported solid handle",
+            ));
+        };
+        // Derive a stable, deterministic diameter in a realistic band [8, 24) mm from the
+        // first hex digits of the content hash; vary it slightly per mate kind so the
+        // three tags do not collide. This is a reproducible stand-in, not a measurement.
+        let seed = u64::from_str_radix(&hash[..hash.len().min(8)], 16).unwrap_or(0);
+        let base = 8.0 + (seed % 16_000) as f64 / 1000.0;
+        let diameter = base + mate_code as f64 * 0.001;
+        Ok(MateMeasurement {
+            diameter,
+            // A deterministic engagement depth proportional to the diameter (a plug is
+            // roughly as deep as it is wide); zero for a planar seating face.
+            depth: if mate_code == 2 { 0.0 } else { diameter * 1.5 },
+        })
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -503,6 +1154,571 @@ fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
             span,
         )
         .with_code("E0408"))
+    }
+}
+
+/// The hard ceiling on how many copies a single pattern builder
+/// (`linear_pattern` / `circular_pattern`) may instantiate.
+///
+/// This is the lowering-time analogue of the evaluator's [`crate::eval::DEFAULT_FUEL`]
+/// step budget. The fuel limiter bounds *evaluation* steps, but a pattern node costs
+/// only ~1 fuel to evaluate and store in the IR: a literal like
+/// `linear_pattern(boss, 1_000_000_000, 1mm, axis)` evaluates cheaply, yet `lower()`
+/// (which is NOT fuel-limited) would then loop a billion times, each iteration
+/// building a real b-rep copy — exactly the untrusted-AI sandbox runaway the fuel
+/// invariant exists to prevent, but living *below* the fuel boundary. A deterministic
+/// const cap turns that runaway into a clean, localized E-code (E0431) instead of a
+/// hang. 10_000 copies is far beyond any plausible real bolt circle / row while still
+/// bounding the lowering cost.
+pub const MAX_PATTERN_COPIES: u64 = 10_000;
+
+/// Guard a pattern's copy count at the kernel boundary. Returns the integer copy
+/// count (`count.round() as u64`) when it is at least 1 and at most
+/// [`MAX_PATTERN_COPIES`]; otherwise a localized diagnostic:
+///  - `count < 1` (or non-finite) => `empty_code` (a pattern needs ≥ 1 copy),
+///  - `count > MAX_PATTERN_COPIES` => E0431 (the runaway guard).
+///
+/// `builder` names the builder for the message (e.g. `"linear_pattern"`). This is the
+/// single chokepoint for both pattern builders so the runaway guard cannot be
+/// re-introduced piecemeal: the count is validated and clamped to a bounded `u64`
+/// BEFORE any `Vec::with_capacity` / loop, so no caller can allocate or iterate an
+/// attacker-chosen number of copies.
+fn pattern_count(
+    count: f64,
+    builder: &str,
+    empty_code: &str,
+    span: Span,
+) -> Result<u64, Diagnostic> {
+    // count < 1 (or NaN/Inf) is degenerate: a pattern needs at least one copy.
+    if !count.is_finite() || count < 1.0 {
+        return Err(Diagnostic::error(
+            format!("a {builder} needs a count of at least 1"),
+            span,
+        )
+        .with_code(empty_code));
+    }
+    let n = count.round() as u64;
+    // The fuel limiter does not reach lowering; cap the copy count here so an
+    // attacker-supplied huge count cannot make `lower()` allocate/loop unboundedly.
+    if n > MAX_PATTERN_COPIES {
+        return Err(Diagnostic::error(
+            format!(
+                "a {builder}'s count ({n}) exceeds the maximum of {MAX_PATTERN_COPIES} copies"
+            ),
+            span,
+        )
+        .with_code("E0431"));
+    }
+    Ok(n)
+}
+
+/// The number of straight segments used to discretize a curved profile arc (a full
+/// circle, or each rounded corner of a rounded rectangle). Fixed and deterministic
+/// so the SAME source yields the SAME polygon — and therefore the same kernel
+/// geometry — across OCCT versions and re-evaluations (§3 determinism contract). 64
+/// segments approximates a circle to well under meshing tolerance at any practical
+/// part size while keeping the polygon (and the prism it extrudes) small.
+pub const PROFILE_ARC_SEGMENTS: u32 = 64;
+
+/// The hard ceiling on a `regular_profile`'s side count. A regular polygon's side
+/// count `n` is an UNTRUSTED input that drives a `lower()`-time loop (one polygon
+/// vertex per side), and `lower()` is NOT fuel-limited — so `regular_profile(2_000_000_000, …)`
+/// would allocate/iterate billions of vertices, the same below-the-fuel-boundary
+/// runaway [`MAX_PATTERN_COPIES`] guards for patterns. A deterministic const cap
+/// turns it into a clean E0439 instead of a hang. 4096 sides is far beyond any real
+/// n-gon (a polygon that fine is indistinguishable from the `circle_profile` the
+/// author should use instead) while bounding the lowering cost.
+pub const MAX_PROFILE_SIDES: u32 = 4096;
+
+/// The hard ceiling on a `loft`'s section count (Pillar 2 Phase 3). A loft's
+/// profile list is an UNTRUSTED input that drives a `lower()`-time loop (one face
+/// built + placed per section), and `lower()` is NOT fuel-limited — so a list of a
+/// billion profiles would allocate/iterate without bound, exactly the
+/// below-the-fuel-boundary runaway [`MAX_PATTERN_COPIES`] guards for patterns. A
+/// deterministic const cap turns it into a clean E0442 instead of a hang. 256
+/// sections is far beyond any real loft (a transition that needs more than a handful
+/// of stages is better modeled another way) while bounding the lowering cost.
+pub const MAX_PROFILE_SECTIONS: usize = 256;
+
+/// The number of straight segments used to discretize a sweep PATH per quarter-turn
+/// (a 90° arc, or one quarter of a helix turn). Fixed and deterministic so the SAME
+/// source yields the SAME path wire — and therefore the same swept geometry — across
+/// OCCT versions and re-evaluations (§3 determinism contract). 16 segments per
+/// quarter-turn (64 per full turn) tracks a circular arc to well under meshing
+/// tolerance at any practical bend radius.
+pub const PATH_ARC_SEGMENTS_PER_QUARTER: u32 = 16;
+
+/// The hard ceiling on a discretized path's segment count. A `helix_path`'s `turns`
+/// is an UNTRUSTED input that drives a `lower()`-time loop (one polyline point per
+/// path segment), and `lower()` is NOT fuel-limited — so `helix_path(…, 1e9)` would
+/// allocate/iterate billions of points. A deterministic const cap turns it into a
+/// clean E0440 instead of a hang, the same below-the-fuel-boundary runaway guard as
+/// patterns/profiles. 100 000 segments is far beyond any real spring/thread (a
+/// helix that long is better split) while bounding the lowering cost.
+pub const MAX_PATH_SEGMENTS: u32 = 100_000;
+
+/// Discretize a 2D [`Profile`] into a CLOSED polygon — a CCW list of `(x, y)` mm
+/// vertices in the local `Z = 0` plane, centred on the origin, with the first point
+/// NOT repeated (the backend closes the wire). This is the DETERMINISM-CRITICAL step
+/// (§3): it lives here in `datum-core`, NOT the backend, so the same source yields
+/// the same polygon across OCCT versions. Curved profiles are approximated with a
+/// FIXED [`PROFILE_ARC_SEGMENTS`] count (never a kernel default) so the result is
+/// reproducible.
+///
+/// Degeneracy is rejected with E0439 (mirroring the box E0422 positivity guard):
+///  - any non-positive / non-finite dimension (`rect_profile(0mm, …)`),
+///  - a `regular_profile` with `< 3` sides (a polygon needs at least a triangle) or
+///    more than [`MAX_PROFILE_SIDES`] (the lowering runaway guard),
+///  - a `rounded_rect_profile` whose corner radius does not fit (`2r > w` or `2r > h`).
+fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Diagnostic> {
+    let degenerate = |what: &str| {
+        Diagnostic::error(
+            format!("a profile's {what} must be positive (a degenerate profile has no area)"),
+            span,
+        )
+        .with_code("E0439")
+    };
+    match profile {
+        Profile::Rect { w, h } => {
+            finite_param(w.value, "rect_profile width", span)?;
+            finite_param(h.value, "rect_profile height", span)?;
+            if w.value <= 0.0 || h.value <= 0.0 {
+                return Err(degenerate("width and height"));
+            }
+            let (hw, hh) = (w.value / 2.0, h.value / 2.0);
+            // CCW from the lower-left corner, centred on the origin.
+            Ok(vec![(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)])
+        }
+        Profile::Circle { d } => {
+            finite_param(d.value, "circle_profile diameter", span)?;
+            if d.value <= 0.0 {
+                return Err(degenerate("diameter"));
+            }
+            let r = d.value / 2.0;
+            let n = PROFILE_ARC_SEGMENTS;
+            let mut pts = Vec::with_capacity(n as usize);
+            for i in 0..n {
+                let theta = std::f64::consts::TAU * (i as f64) / (n as f64);
+                pts.push((r * theta.cos(), r * theta.sin()));
+            }
+            Ok(pts)
+        }
+        Profile::Regular { n, across_flats } => {
+            finite_param(across_flats.value, "regular_profile across-flats", span)?;
+            if across_flats.value <= 0.0 {
+                return Err(degenerate("across-flats distance"));
+            }
+            // A polygon needs at least 3 sides; cap the side count so an untrusted
+            // huge `n` cannot make this (non-fuel-limited) loop run away.
+            if !n.value.is_finite() || n.value < 3.0 {
+                return Err(Diagnostic::error(
+                    "a regular_profile needs at least 3 sides (a polygon is a triangle or more)",
+                    span,
+                )
+                .with_code("E0439"));
+            }
+            let sides = n.value.round() as u32;
+            if sides > MAX_PROFILE_SIDES {
+                return Err(Diagnostic::error(
+                    format!(
+                        "a regular_profile's side count ({sides}) exceeds the maximum of \
+                         {MAX_PROFILE_SIDES} (use circle_profile for a near-circular section)"
+                    ),
+                    span,
+                )
+                .with_code("E0439"));
+            }
+            // `across_flats` is the inscribed-circle DIAMETER (flat-to-flat). The
+            // circumradius is apothem / cos(π/sides); the apothem is across_flats/2.
+            let apothem = across_flats.value / 2.0;
+            let circumradius = apothem / (std::f64::consts::PI / sides as f64).cos();
+            // Place a vertex pointing +Y (a flat at the bottom), CCW.
+            let mut pts = Vec::with_capacity(sides as usize);
+            let offset = std::f64::consts::FRAC_PI_2;
+            for i in 0..sides {
+                let theta = offset + std::f64::consts::TAU * (i as f64) / (sides as f64);
+                pts.push((circumradius * theta.cos(), circumradius * theta.sin()));
+            }
+            Ok(pts)
+        }
+        Profile::RoundedRect { w, h, r } => {
+            finite_param(w.value, "rounded_rect_profile width", span)?;
+            finite_param(h.value, "rounded_rect_profile height", span)?;
+            finite_param(r.value, "rounded_rect_profile corner radius", span)?;
+            if w.value <= 0.0 || h.value <= 0.0 || r.value <= 0.0 {
+                return Err(degenerate("width, height and corner radius"));
+            }
+            // The corner radius must fit: a radius wider than half an extent would
+            // make the rounded corners overlap (a degenerate, self-intersecting wire).
+            if 2.0 * r.value > w.value || 2.0 * r.value > h.value {
+                return Err(Diagnostic::error(
+                    "a rounded_rect_profile's corner radius is too large for its width/height \
+                     (the rounded corners would overlap)",
+                    span,
+                )
+                .with_code("E0439"));
+            }
+            let (hw, hh, cr) = (w.value / 2.0, h.value / 2.0, r.value);
+            // Each rounded corner is a quarter arc of `cr` about the corner centre.
+            // Build CCW starting at the +X edge, sweeping the four corners in order.
+            let seg = (PROFILE_ARC_SEGMENTS / 4).max(1);
+            // (corner centre, arc start angle) for each of the 4 corners, CCW.
+            let corners = [
+                ((hw - cr, -(hh - cr)), -std::f64::consts::FRAC_PI_2), // bottom-right
+                ((hw - cr, hh - cr), 0.0),                             // top-right
+                ((-(hw - cr), hh - cr), std::f64::consts::FRAC_PI_2),  // top-left
+                ((-(hw - cr), -(hh - cr)), std::f64::consts::PI),      // bottom-left
+            ];
+            let mut pts = Vec::with_capacity(4 * (seg as usize + 1));
+            for ((cx, cy), start) in corners {
+                for i in 0..=seg {
+                    let theta = start + std::f64::consts::FRAC_PI_2 * (i as f64) / (seg as f64);
+                    pts.push((cx + cr * theta.cos(), cy + cr * theta.sin()));
+                }
+            }
+            Ok(pts)
+        }
+    }
+}
+
+/// Discretize a sweep [`Path`] into a polyline of `(x, y, z)` mm points — the spine
+/// wire a profile is dragged along. This is the DETERMINISM-CRITICAL step (§3): it
+/// lives here in `datum-core`, NOT the backend, with a FIXED segment count (never a
+/// kernel default), so the same source yields the same path wire across OCCT
+/// versions. The path STARTS at the local origin (where the profile's `Z = 0`
+/// section sits), so the swept solid begins at the profile plane; the backend
+/// (`MakePipeShell`) orients the section along the spine automatically.
+///
+/// Degeneracy is rejected with E0440 (mirroring the revolve E0427/E0428 guards):
+///  - `arc_path`: a non-positive/non-finite `radius`, or an `angle` outside
+///    `(0, 2π]` (a non-positive arc sweeps nothing; beyond a full turn self-overlaps),
+///  - `helix_path`: a non-positive/non-finite `radius`, `pitch`, or `turns`,
+///  - a path whose segment count would exceed [`MAX_PATH_SEGMENTS`] (the lowering
+///    runaway guard — a `helix_path(…, 1e9)` cannot make this loop hang).
+fn path_wire(path: &crate::ir::Path, span: Span) -> Result<PathSpec, Diagnostic> {
+    use crate::ir::Path;
+    let degenerate = |what: &str| {
+        Diagnostic::error(
+            format!("a path's {what} must be positive (a degenerate path sweeps nothing)"),
+            span,
+        )
+        .with_code("E0440")
+    };
+    match path {
+        Path::Arc { radius, angle } => {
+            finite_param(radius.value, "arc_path radius", span)?;
+            finite_param(angle.value, "arc_path angle", span)?;
+            if radius.value <= 0.0 {
+                return Err(degenerate("radius"));
+            }
+            // The arc must sweep a real angle in (0, 2π]: ≤ 0 sweeps nothing; beyond a
+            // full turn the spine would self-overlap (an invalid sweep). Mirrors the
+            // revolve E0428 angle guard.
+            if angle.value <= 0.0 || angle.value > std::f64::consts::TAU + 1e-9 {
+                return Err(Diagnostic::error(
+                    "an arc_path's angle must be greater than 0 and at most 2π (a full turn)",
+                    span,
+                )
+                .with_code("E0440"));
+            }
+            // One segment per (1/quarter-turn) slice of the arc, with a fixed
+            // resolution; at least 2 points (a segment). The arc lies in the X-Z plane,
+            // starting at the origin heading +Z, curving toward +X (an elbow): centre
+            // at (radius, 0, 0), position (radius·(1−cos t), 0, radius·sin t). The OCCT
+            // backend builds an EXACT arc edge from `kind`; these points are the stub's
+            // record + a fixed sampling.
+            let quarters = angle.value / std::f64::consts::FRAC_PI_2;
+            let segs = ((quarters * PATH_ARC_SEGMENTS_PER_QUARTER as f64).ceil() as u32).max(2);
+            let r = radius.value;
+            let mut pts = Vec::with_capacity(segs as usize + 1);
+            for i in 0..=segs {
+                let t = angle.value * (i as f64) / (segs as f64);
+                pts.push((r * (1.0 - t.cos()), 0.0, r * t.sin()));
+            }
+            Ok(PathSpec {
+                kind: PathSpecKind::Arc {
+                    radius: r,
+                    angle: angle.value,
+                },
+                points: pts,
+            })
+        }
+        Path::Helix {
+            radius,
+            pitch,
+            turns,
+        } => {
+            finite_param(radius.value, "helix_path radius", span)?;
+            finite_param(pitch.value, "helix_path pitch", span)?;
+            finite_param(turns.value, "helix_path turns", span)?;
+            if radius.value <= 0.0 || pitch.value <= 0.0 || turns.value <= 0.0 {
+                return Err(degenerate("radius, pitch and turns"));
+            }
+            // A helix about the +Z axis, starting at the origin and rising `pitch` per
+            // turn for `turns` revolutions (a spring / thread). Position:
+            // (radius·(cos θ − 1), radius·sin θ, pitch·θ/2π), θ ∈ [0, turns·2π].
+            // BOUND the segment count: `turns` is untrusted and drives this loop, and
+            // lowering is not fuel-limited (E0440 runaway guard, like MAX_PROFILE_SIDES).
+            // The OCCT backend builds an EXACT B-spline through these fixed-resolution
+            // sample points (a helix is not a single OCCT edge primitive, but its
+            // fixed sampling is deterministic).
+            let total_segs = (turns.value * PATH_ARC_SEGMENTS_PER_QUARTER as f64 * 4.0).ceil();
+            if !total_segs.is_finite() || total_segs > MAX_PATH_SEGMENTS as f64 {
+                return Err(Diagnostic::error(
+                    format!(
+                        "a helix_path's segment count exceeds the maximum of {MAX_PATH_SEGMENTS} \
+                         (too many turns — split the helix or reduce `turns`)"
+                    ),
+                    span,
+                )
+                .with_code("E0440"));
+            }
+            let segs = (total_segs as u32).max(2);
+            let r = radius.value;
+            let rise = pitch.value / std::f64::consts::TAU;
+            let theta_max = turns.value * std::f64::consts::TAU;
+            let mut pts = Vec::with_capacity(segs as usize + 1);
+            for i in 0..=segs {
+                let theta = theta_max * (i as f64) / (segs as f64);
+                pts.push((r * (theta.cos() - 1.0), r * theta.sin(), rise * theta));
+            }
+            Ok(PathSpec {
+                kind: PathSpecKind::Helix {
+                    radius: r,
+                    pitch: pitch.value,
+                    turns: turns.value,
+                },
+                points: pts,
+            })
+        }
+    }
+}
+
+/// The fixed ε (mm) used to ROUND a face centroid into the canonical tie-break key
+/// of the §3 determinism contract. It is chosen WELL ABOVE OCCT's meshing/centroid
+/// jitter (sub-micron) yet far below any real feature size, so two OCCT builds that
+/// emit the same faces in a different order round to the SAME canonical key and
+/// therefore sort to the same canonical sequence — the single line that makes the
+/// whole tag scheme OCCT-version-stable (§3, design risk #2). `1e-6` mm = 1 nm.
+pub const FACE_KEY_EPS: f64 = 1e-6;
+
+/// Round a point to the canonical tie-break grid (§3): quantize each coordinate to
+/// [`FACE_KEY_EPS`] so re-evaluation / OCCT-version jitter below ε collapses to the
+/// SAME integer key. Used both to CANONICALLY ORDER resolved faces and to
+/// deduplicate them — so the same source always names the same faces, in the same
+/// order, across kernels.
+fn canonical_point(p: (f64, f64, f64)) -> (i64, i64, i64) {
+    let q = |v: f64| (v / FACE_KEY_EPS).round() as i64;
+    (q(p.0), q(p.1), q(p.2))
+}
+
+/// Build the E0449 "illegal in-place edit of an imported solid" diagnostic (Pillar 5
+/// §2.1, §4.6). An `import_geometry` solid is a FOREIGN, already-manufactured B-rep
+/// with NO construction history, so it exposes only the universal `all` tag (and,
+/// from Phase 3, the `mate_*` tags) — never a named box edge/face tag it never built.
+/// Using it as the base of a tagged in-place editor (selective `fillet_edges` /
+/// `chamfer_edges`, or `shell`) that references such a tag is rejected HERE with a
+/// clear "you cannot edit a bought part's construction history" message — never the
+/// generic zero-match E0434 (which would read as "wrong tag" rather than "wrong
+/// operand"). `is_edge` selects the edge vs face wording; `tag` is the offending
+/// construction tag (already prefix-stripped). The legal moves are spelled out so the
+/// fix is obvious: a boolean (`union`/`bore_hole`) makes a NEW derived solid, and the
+/// all-edges `fillet`/`chamfer` (or `.edge_all`) round the whole foreign part.
+fn imported_in_place_edit_error(tag: &str, is_edge: bool, span: Span) -> Diagnostic {
+    let (kind, sub, allset) = if is_edge {
+        ("edge", "edge", "edge_all")
+    } else {
+        ("face", "face", "face_all")
+    };
+    Diagnostic::error(
+        format!(
+            "`.{sub}_{tag}` names a construction {kind} of an IMPORTED solid, but an imported \
+             solid is a foreign, already-manufactured part with no construction history to \
+             reference — you cannot edit a bought part in place. Derive a NEW solid instead: \
+             boolean it (`union`/`bore_hole`/`cut`) or round its whole body with the all-edges \
+             `fillet`/`chamfer` (or `.{allset}`)."
+        ),
+        span,
+    )
+    .with_code("E0449")
+}
+
+/// Resolve a `box`-face construction TAG to its concrete [`FaceKey`]s — THE §3
+/// canonical resolution rule, owned by `datum-core` (never OCCT, never `TopExp`
+/// order). Given the box's extents `(dx, dy, dz)` (one corner at the origin, so the
+/// box spans `[0,dx]×[0,dy]×[0,dz]`), it returns each named planar face as its
+/// outward normal + centroid, CANONICALLY ORDERED by the §3 tie-break key
+/// `(centroid.z, centroid.y, centroid.x, area)` rounded to [`FACE_KEY_EPS`]. The
+/// catalog (§5) is: `top` `bottom` `xmin` `xmax` `ymin` `ymax`, plus the universal
+/// `all` (every face). An UNKNOWN tag, or a non-box base (`extents == None`), yields
+/// the EMPTY set — which the caller turns into E0434 (a zero-match tag is never a
+/// silent empty set).
+///
+/// Determinism is STRUCTURAL: this function depends ONLY on the IR extents and the
+/// tag string, so the same source yields the same keys on every machine and every
+/// OCCT version. The kernel's face order never enters.
+fn resolve_box_face_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<FaceKey> {
+    /// One entry of the box face-tag catalog (§5): the tag name, the face key
+    /// (centroid + outward normal), and the face area (the last §3 tie-break term).
+    struct CatalogFace {
+        name: &'static str,
+        key: FaceKey,
+        area: f64,
+    }
+    let Some((dx, dy, dz)) = extents else {
+        return Vec::new();
+    };
+    let face = |name, point, normal, area| CatalogFace {
+        name,
+        key: FaceKey { point, normal },
+        area,
+    };
+    // The six planar faces of the origin-cornered box. Built in a FIXED order; the
+    // canonical sort below makes the RESULT order independent of this order.
+    let faces = [
+        face("bottom", (dx / 2.0, dy / 2.0, 0.0), (0.0, 0.0, -1.0), dx * dy),
+        face("top", (dx / 2.0, dy / 2.0, dz), (0.0, 0.0, 1.0), dx * dy),
+        face("xmin", (0.0, dy / 2.0, dz / 2.0), (-1.0, 0.0, 0.0), dy * dz),
+        face("xmax", (dx, dy / 2.0, dz / 2.0), (1.0, 0.0, 0.0), dy * dz),
+        face("ymin", (dx / 2.0, 0.0, dz / 2.0), (0.0, -1.0, 0.0), dx * dz),
+        face("ymax", (dx / 2.0, dy, dz / 2.0), (0.0, 1.0, 0.0), dx * dz),
+    ];
+    let mut selected: Vec<CatalogFace> = faces
+        .into_iter()
+        .filter(|f| tag == "all" || tag == f.name)
+        .collect();
+    // CANONICAL TIE-BREAK (§3): sort by (centroid.z, centroid.y, centroid.x, area),
+    // each rounded to FACE_KEY_EPS so ε-equal faces order identically across kernels.
+    // This is the load-bearing line — never the kernel's iteration order.
+    let r = |v: f64| (v / FACE_KEY_EPS).round() as i64;
+    selected.sort_by_key(|f| {
+        let (x, y, z) = f.key.point;
+        (r(z), r(y), r(x), r(f.area))
+    });
+    selected.into_iter().map(|f| f.key).collect()
+}
+
+/// One edge of the box edge catalog (§5): its midpoint key (an [`EdgeKey`]), the set
+/// of FACE tags that border it (an edge is the intersection of two faces), and which
+/// edge GROUP tags it belongs to. Used by both [`resolve_box_edge_tag`] (tag → edges)
+/// and [`resolve_box_edge_between`] (two faces → the shared edge).
+struct CatalogEdge {
+    key: EdgeKey,
+    /// The face tags this edge borders (exactly two, e.g. `top` + `xmin`).
+    bordering_faces: [&'static str; 2],
+    /// The edge group tags this edge belongs to (e.g. `top`, plus `all`).
+    groups: &'static [&'static str],
+}
+
+/// Build the 12-edge catalog of an origin-cornered box spanning `[0,dx]×[0,dy]×[0,dz]`.
+/// Each edge records its midpoint + length, the two faces it borders, and its group
+/// tags (`top` = the 4 top-rim edges at `z = dz`, `bottom` = the 4 at `z = 0`,
+/// `vertical` = the 4 uprights along `+Z`, `all` = every edge). This is the SINGLE
+/// source of truth the tag and `edge_between` resolvers both read, so they cannot
+/// disagree.
+fn box_edge_catalog(dx: f64, dy: f64, dz: f64) -> Vec<CatalogEdge> {
+    const TOP: &[&str] = &["top", "all"];
+    const BOTTOM: &[&str] = &["bottom", "all"];
+    const VERTICAL: &[&str] = &["vertical", "all"];
+    let edge = |point: (f64, f64, f64), length: f64, faces: [&'static str; 2], groups| CatalogEdge {
+        key: EdgeKey { point, length },
+        bordering_faces: faces,
+        groups,
+    };
+    vec![
+        // --- 4 bottom-rim edges (z = 0) ---
+        edge((dx / 2.0, 0.0, 0.0), dx, ["bottom", "ymin"], BOTTOM), // along X at y=0
+        edge((dx / 2.0, dy, 0.0), dx, ["bottom", "ymax"], BOTTOM),  // along X at y=dy
+        edge((0.0, dy / 2.0, 0.0), dy, ["bottom", "xmin"], BOTTOM), // along Y at x=0
+        edge((dx, dy / 2.0, 0.0), dy, ["bottom", "xmax"], BOTTOM),  // along Y at x=dx
+        // --- 4 top-rim edges (z = dz) ---
+        edge((dx / 2.0, 0.0, dz), dx, ["top", "ymin"], TOP), // along X at y=0
+        edge((dx / 2.0, dy, dz), dx, ["top", "ymax"], TOP),  // along X at y=dy
+        edge((0.0, dy / 2.0, dz), dy, ["top", "xmin"], TOP), // along Y at x=0
+        edge((dx, dy / 2.0, dz), dy, ["top", "xmax"], TOP),  // along Y at x=dx
+        // --- 4 vertical edges (along Z) at the 4 (x, y) corners ---
+        edge((0.0, 0.0, dz / 2.0), dz, ["xmin", "ymin"], VERTICAL),
+        edge((dx, 0.0, dz / 2.0), dz, ["xmax", "ymin"], VERTICAL),
+        edge((0.0, dy, dz / 2.0), dz, ["xmin", "ymax"], VERTICAL),
+        edge((dx, dy, dz / 2.0), dz, ["xmax", "ymax"], VERTICAL),
+    ]
+}
+
+/// Sort resolved edge keys by the §3 canonical tie-break — lexicographic on
+/// `(midpoint.z, midpoint.y, midpoint.x, length)`, each rounded to [`FACE_KEY_EPS`] —
+/// so ε-equal edges order identically across kernels. This is the load-bearing line
+/// that makes edge selection OCCT-version-stable; NEVER the kernel's iteration order.
+fn canonical_sort_edges(edges: &mut [EdgeKey]) {
+    let r = |v: f64| (v / FACE_KEY_EPS).round() as i64;
+    edges.sort_by_key(|e| {
+        let (x, y, z) = e.point;
+        (r(z), r(y), r(x), r(e.length))
+    });
+}
+
+/// Resolve a `box`-edge construction TAG to its concrete [`EdgeKey`]s — THE §3
+/// canonical resolution rule for EDGES, owned by `datum-core` (never OCCT, never
+/// `TopExp` order). Given the box's extents `(dx, dy, dz)`, it returns each named
+/// edge as its midpoint + length, CANONICALLY ORDERED by the §3 tie-break key
+/// `(midpoint.z, midpoint.y, midpoint.x, length)` rounded to [`FACE_KEY_EPS`]. The
+/// catalog (§5) is: `top` (4 top-rim) `bottom` (4 bottom-rim) `vertical` (4 uprights)
+/// `all` (all 12). An UNKNOWN tag, or a non-box base (`extents == None`), yields the
+/// EMPTY set — which the caller turns into E0434 (a zero-match tag is never a silent
+/// empty set).
+///
+/// Determinism is STRUCTURAL: this depends ONLY on the IR extents and the tag string,
+/// so the same source yields the same keys on every machine and every OCCT version.
+fn resolve_box_edge_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<EdgeKey> {
+    let Some((dx, dy, dz)) = extents else {
+        return Vec::new();
+    };
+    // A derived `edge_between(faceA, faceB)` tag (Approach C) is resolved by the
+    // dedicated function, which finds the unique shared edge.
+    if let Some(rest) = tag.strip_prefix("between:") {
+        if let Some((a, b)) = rest.split_once(',') {
+            // edge_between returns the shared edge(s); on success its result is already
+            // canonical. (The E0444 ambiguity check is in resolve_box_edge_between; for
+            // the tag-resolution path we just return whatever it finds, and the
+            // zero-match becomes E0434 like any other empty resolution.)
+            return resolve_box_edge_between(extents, a, b).unwrap_or_default();
+        }
+        return Vec::new();
+    }
+    let mut selected: Vec<EdgeKey> = box_edge_catalog(dx, dy, dz)
+        .into_iter()
+        .filter(|e| e.groups.contains(&tag))
+        .map(|e| e.key)
+        .collect();
+    canonical_sort_edges(&mut selected);
+    selected
+}
+
+/// Resolve `edge_between(face_a, face_b)` (Approach C) to the box edge(s) shared by
+/// the two named FACES — the §3 canonical rule for the derived edge reference. An
+/// edge borders a face when that face's tag is in the edge's `bordering_faces`; the
+/// shared edge is the one bordering BOTH. Returns the matching edge keys
+/// (canonically ordered), or `None` if the two faces share ZERO or MORE THAN ONE edge
+/// (the ambiguous/empty case the caller maps to E0444). A non-box base yields `None`.
+fn resolve_box_edge_between(
+    extents: Option<(f64, f64, f64)>,
+    face_a: &str,
+    face_b: &str,
+) -> Option<Vec<EdgeKey>> {
+    let (dx, dy, dz) = extents?;
+    let mut shared: Vec<EdgeKey> = box_edge_catalog(dx, dy, dz)
+        .into_iter()
+        .filter(|e| {
+            e.bordering_faces.contains(&face_a) && e.bordering_faces.contains(&face_b)
+        })
+        .map(|e| e.key)
+        .collect();
+    canonical_sort_edges(&mut shared);
+    // Exactly one shared edge is the well-defined case. Zero (e.g. two opposite faces
+    // like top/bottom) or more than one is ambiguous/empty → the caller raises E0444.
+    if shared.len() == 1 {
+        Some(shared)
+    } else {
+        None
     }
 }
 
@@ -669,11 +1885,15 @@ fn lower_root(
             // where the root is the deliverable part rather than a union). Record
             // it last so an explicit union-member placement (recorded first) wins
             // a lookup, but a single-part root is still resolvable.
-            let mut placements = lowerer.placements;
-            if placement_of(&placements, root).is_none() {
-                placements.push((root, h));
+            if placement_of(&lowerer.placements, root).is_none() {
+                lowerer.placements.push((root, h));
             }
-            Ok((h, placements))
+            // Make the auto-emitted Pillar-5 fit obligations MEASURABLE: place each
+            // operand they reference (the derived pocket/bevel and the foreign part) at a
+            // handle the discharge engine can measure. This is the load-bearing step that
+            // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
+            lowerer.place_fit_obligation_operands();
+            Ok((h, lowerer.placements))
         }
         Ok(None) => Err(vec![Diagnostic::error(
             "the design's root shape is a construction datum, not a solid",
@@ -905,6 +2125,56 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .cylinder(diameter.value, height.value)
                     .map_err(|e| e.into_diagnostic(span))?
             }
+            ShapeKind::Box { dx, dy, dz } => {
+                finite_param(dx.value, "box x extent", span)?;
+                finite_param(dy.value, "box y extent", span)?;
+                finite_param(dz.value, "box z extent", span)?;
+                // Positivity: a zero/negative extent would build a degenerate (or
+                // inverted) solid with no volume. Reject it before the kernel, like
+                // the gear positivity guards (E0404) do for module/width.
+                if dx.value <= 0.0 || dy.value <= 0.0 || dz.value <= 0.0 {
+                    return Err(Diagnostic::error(
+                        "a box's x, y and z extents must all be positive",
+                        span,
+                    )
+                    .with_code("E0422"));
+                }
+                self.backend
+                    .box3(dx.value, dy.value, dz.value)
+                    .map_err(|e| e.into_diagnostic(span))?
+            }
+            ShapeKind::Revolve {
+                width,
+                height,
+                angle,
+            } => {
+                finite_param(width.value, "revolve width", span)?;
+                finite_param(height.value, "revolve height", span)?;
+                finite_param(angle.value, "revolve angle", span)?;
+                // Positivity: a zero/negative width or height revolves a degenerate
+                // section (no volume / inverted), like the box positivity guard
+                // (E0422). Reject it before the kernel.
+                if width.value <= 0.0 || height.value <= 0.0 {
+                    return Err(Diagnostic::error(
+                        "a revolve's width and height must both be positive",
+                        span,
+                    )
+                    .with_code("E0427"));
+                }
+                // The angle must be in (0, 2π]: a non-positive angle revolves nothing,
+                // and beyond a full turn the section self-overlaps into a non-manifold
+                // solid. `TAU` is exactly one full revolution (a solid disc).
+                if angle.value <= 0.0 || angle.value > std::f64::consts::TAU {
+                    return Err(Diagnostic::error(
+                        "a revolve's angle must be greater than 0 and at most 2π (a full turn)",
+                        span,
+                    )
+                    .with_code("E0428"));
+                }
+                self.backend
+                    .revolve(width.value, height.value, angle.value)
+                    .map_err(|e| e.into_diagnostic(span))?
+            }
             ShapeKind::Gear {
                 module,
                 teeth,
@@ -960,7 +2230,52 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .map_err(|e| e.into_diagnostic(span))?
             }
             ShapeKind::BoreHole { bore } => self.lower_bore_hole(shape, bore.value, span)?,
+            ShapeKind::Fillet { radius } => self.lower_fillet(shape, radius.value, span)?,
+            ShapeKind::Chamfer { distance } => {
+                self.lower_chamfer(shape, distance.value, span)?
+            }
+            ShapeKind::Extrude { profile, height } => {
+                self.lower_extrude(shape, *profile, height.value, span)?
+            }
+            ShapeKind::Shell { open, thickness } => {
+                self.lower_shell(shape, open, thickness.value, span)?
+            }
+            ShapeKind::FilletEdges { edges, radius } => {
+                self.lower_fillet_edges(shape, edges, radius.value, span)?
+            }
+            ShapeKind::ChamferEdges { edges, distance } => {
+                self.lower_chamfer_edges(shape, edges, distance.value, span)?
+            }
+            ShapeKind::Sweep { profile, path } => self.lower_sweep(*profile, *path, span)?,
+            ShapeKind::Loft { profiles, height } => {
+                self.lower_loft(shape, profiles, height.value, span)?
+            }
             ShapeKind::Union => self.lower_union(shape, span)?,
+            ShapeKind::LinearPattern { count, spacing } => {
+                self.lower_linear_pattern(shape, count.value, spacing.value, span)?
+            }
+            ShapeKind::CircularPattern { count, radius } => {
+                self.lower_circular_pattern(shape, count.value, radius.value, span)?
+            }
+            ShapeKind::ImportedSolid { asset } => self.lower_imported_solid(*asset, span)?,
+            ShapeKind::PocketToFit { mate, fit } => {
+                self.lower_pocket_to_fit(shape, *mate, fit.clone(), span)?
+            }
+            ShapeKind::InsertionBevel {
+                mouth,
+                mate,
+                clearance,
+                lead_in,
+                fit,
+            } => self.lower_insertion_bevel(
+                shape,
+                mouth,
+                *mate,
+                clearance.value,
+                lead_in.value,
+                fit.clone(),
+                span,
+            )?,
             ShapeKind::Opaque => {
                 return Err(Diagnostic::error(
                     "cannot build geometry for an opaque shape (no kernel lowering defined)",
@@ -1017,6 +2332,1356 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.backend
             .cut(blank, cutter)
             .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `fillet(solid, radius)` to a [`GeometryBackend::fillet`] that rounds
+    /// ALL edges of the base solid (`inputs[0]`) with the uniform `radius`. The base
+    /// solid is built first; the fillet is applied to that single handle.
+    ///
+    /// Positivity is enforced HERE, at the kernel boundary, mirroring the box
+    /// (E0422) and gear (E0404) positivity guards (`radius` is a runtime value, so
+    /// this is the same lowering-time guard those use, not a static type-check):
+    ///  - a non-positive (or non-finite) `radius` => E0429 (a degenerate round).
+    ///
+    /// A radius too large for the smallest edge makes the kernel fillet fail to
+    /// converge; the backend reports that as an `Err`, which becomes E0430 here — a
+    /// clean, localized diagnostic, never a crash.
+    fn lower_fillet(
+        &mut self,
+        shape: &crate::ir::Shape,
+        radius: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(radius, "fillet radius", span)?;
+        // A non-positive radius rounds nothing (or inverts): degenerate. Reject it
+        // before the kernel, like the box positivity guard (E0422) does.
+        if radius <= 0.0 {
+            return Err(
+                Diagnostic::error("a fillet's radius must be positive", span)
+                    .with_code("E0429"),
+            );
+        }
+        // The base solid is inputs[0]; build it, then round all its edges.
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("fillet has no base solid to round", span).with_code("E0429")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "fillet's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        // A radius too large for the smallest edge makes the kernel fillet fail; map
+        // that backend failure to E0430 (a localized, fix-able diagnostic) rather
+        // than letting it surface as a raw kernel message — never a crash.
+        self.backend.fillet(base, radius).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not fillet all edges at radius {radius}mm — the radius is likely too \
+                     large for the smallest edge (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0430")
+        })
+    }
+
+    /// Lower a [`ShapeKind::ImportedSolid`] (Pillar 5) to a real B-rep by READING the
+    /// asset file — the ONLY place the file is touched (never the fuel-limited
+    /// evaluator: the no-I/O-in-eval rule §4.1). The asset descriptor (path + format)
+    /// lives in [`Design::imported_assets`]; the recorded path was already
+    /// sandbox-validated (E0389) at module load.
+    ///
+    /// Dispatches by format to [`GeometryBackend::import_step`] /
+    /// [`GeometryBackend::import_stl`], each of which gates on the kernel reader's
+    /// done-flag and a non-null solid. Every failure is a localized, fix-able E-code,
+    /// never a panic or half/null shape:
+    ///  - a MISSING / UNREADABLE file => E0445;
+    ///  - an asset that, RE-CANONICALIZED at this build-time read, resolves OUTSIDE the
+    ///    project root (a symlink swapped in after the load-time E0389 check — a TOCTOU
+    ///    escape), or whose canonicalization fails => E0458 (refused before any read);
+    ///  - a present-but-MALFORMED file, or a reader that yields NO solid => E0446;
+    ///  - an asset whose content hash could NOT be computed (an I/O error after the
+    ///    read, or an empty hash) => E0457 (a determinism guard, never a silent skip).
+    ///
+    /// (An UNSUPPORTED extension is E0447, already caught in the evaluator before any
+    /// read — a pure path-string check — so a malformed-format asset never reaches a
+    /// kernel reader.)
+    fn lower_imported_solid(
+        &mut self,
+        asset: crate::ir::AssetId,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let desc = self.design.imported_assets.get(asset.0).ok_or_else(|| {
+            Diagnostic::error(
+                format!("internal error: dangling imported-asset id {}", asset.0),
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let path = std::path::Path::new(&desc.path);
+        // A missing/unreadable file is E0445 — caught BEFORE the kernel reader, so a
+        // resolved-but-absent asset is a clean, localized diagnostic (the design's
+        // build-time guard), distinct from a malformed-but-present file (E0446).
+        if !path.is_file() {
+            return Err(Diagnostic::error(
+                format!(
+                    "cannot read imported geometry `{}`: the asset file is missing or unreadable \
+                     at build time",
+                    desc.path
+                ),
+                span,
+            )
+            .with_code("E0445"));
+        }
+        // SECURITY (E0458, TOCTOU guard): the asset path was sandbox-validated (E0389)
+        // at module-LOAD time, but the file is only READ here at BUILD time (the
+        // no-I/O-in-eval rule), so the filesystem may have changed in between. A
+        // missing in-tree intermediate directory present at check time can be replaced
+        // by a SYMLINK pointing OUTSIDE the project root before the build — the
+        // load-time check, which accepted the then-absent asset, cannot see that. The
+        // file now EXISTS, so `std::fs::canonicalize` resolves EVERY symlink in EVERY
+        // component to its real on-disk target; we re-bound that real target against
+        // the project root captured at load time and REFUSE to read anything that
+        // escapes. A canonicalize failure (a race that removed the file) is the E-code,
+        // never a panic. With no recorded root (a hand-built descriptor that never
+        // passed the rooted loader) there is nothing to bound, so the check is skipped.
+        if let Some(root) = &desc.root {
+            let real = std::fs::canonicalize(path).map_err(|e| {
+                Diagnostic::error(
+                    format!(
+                        "cannot resolve imported geometry `{}` at build time: {} — refusing to read",
+                        desc.path, e
+                    ),
+                    span,
+                )
+                .with_code("E0458")
+            })?;
+            if crate::module::asset_escapes_root(std::path::Path::new(root), &real) {
+                return Err(Diagnostic::error(
+                    format!(
+                        "imported geometry `{}` resolves outside the project root at build time \
+                         (possible symlink swap) — refusing to read",
+                        desc.path
+                    ),
+                    span,
+                )
+                .with_code("E0458"));
+            }
+        }
+        // Read the B-rep via the format-appropriate backend reader. A present file
+        // that the reader rejects (malformed STEP / empty STL / no solid) is E0446.
+        let format = desc.format;
+        let result = match format {
+            crate::ir::AssetFormat::Step => self.backend.import_step(path),
+            crate::ir::AssetFormat::Stl => self.backend.import_stl(path),
+        };
+        let (handle, hash) = result.map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not read imported geometry `{}`: the file is malformed or contains no \
+                     solid (kernel: {})",
+                    desc.path, e.message
+                ),
+                span,
+            )
+            .with_code("E0446")
+        })?;
+        // The content hash is the per-build DETERMINISM GUARD (§4.2): the bytes are
+        // re-read and re-hashed every build, and a hash that cannot be taken is a hard
+        // E0457 (below), never a silent skip. The hash itself is otherwise advisory at
+        // this slice — a persisted cross-run build-fingerprint that records it to reject
+        // a stale build is future work (the Approach-C manifest, §6 Phase 4), so the
+        // value is consumed for the E0457 check, not stored back on the IR node.
+        if hash.is_empty() {
+            return Err(Diagnostic::error(
+                format!(
+                    "could not compute a content hash for imported geometry `{}`: the asset's \
+                     bytes are not reproducibly pinned, so the build is not deterministic",
+                    desc.path
+                ),
+                span,
+            )
+            .with_code("E0457"));
+        }
+        Ok(handle)
+    }
+
+    /// Lower a `chamfer(solid, distance)` to a [`GeometryBackend::chamfer`] that
+    /// bevels ALL edges of the base solid (`inputs[0]`) with the uniform setback
+    /// `distance`. The base solid is built first; the chamfer is applied to that
+    /// single handle.
+    ///
+    /// Positivity is enforced HERE, at the kernel boundary, mirroring the fillet
+    /// (E0429) positivity guard (`distance` is a runtime value, so this is the same
+    /// lowering-time guard, not a static type-check):
+    ///  - a non-positive (or non-finite) `distance` => E0432 (a degenerate bevel).
+    ///
+    /// A distance too large for the smallest edge makes the kernel chamfer fail to
+    /// converge; the backend reports that as an `Err`, which becomes E0433 here — a
+    /// clean, localized diagnostic, never a crash.
+    fn lower_chamfer(
+        &mut self,
+        shape: &crate::ir::Shape,
+        distance: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(distance, "chamfer distance", span)?;
+        // A non-positive distance bevels nothing (or inverts): degenerate. Reject it
+        // before the kernel, like the fillet positivity guard (E0429) does.
+        if distance <= 0.0 {
+            return Err(
+                Diagnostic::error("a chamfer's distance must be positive", span)
+                    .with_code("E0432"),
+            );
+        }
+        // The base solid is inputs[0]; build it, then bevel all its edges.
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("chamfer has no base solid to bevel", span).with_code("E0432")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "chamfer's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        // A distance too large for the smallest edge makes the kernel chamfer fail;
+        // map that backend failure to E0433 (a localized, fix-able diagnostic) rather
+        // than letting it surface as a raw kernel message — never a crash.
+        self.backend.chamfer(base, distance).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not chamfer all edges at distance {distance}mm — the distance is likely \
+                     too large for the smallest edge (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0433")
+        })
+    }
+
+    /// Lower an `extrude(profile, height, axis)` to a [`GeometryBackend::profile`]
+    /// (a planar face from the profile's deterministic discretized polygon) followed
+    /// by a [`GeometryBackend::extrude`] (a prism `height` along `+Z`). The axis is
+    /// `inputs[0]`, a pure datum (not built); the prism is raised along `+Z`, the
+    /// convention every builder shares.
+    ///
+    /// Degeneracy is enforced HERE, at the kernel boundary, mirroring the box (E0422)
+    /// positivity guard (the dimensions are runtime values):
+    ///  - a degenerate profile dimension / a `< 3`-sided regular profile => E0439
+    ///    (raised inside [`profile_polygon`]),
+    ///  - a non-positive (or non-finite) `height` => E0441,
+    ///  - a kernel build failure (the prism could not be formed) => E0443.
+    fn lower_extrude(
+        &mut self,
+        // The axis is `inputs[0]`, a pure datum (not built); the prism is always
+        // raised along `+Z` (the shared builder convention), so the shape's inputs
+        // are not consulted here — the profile + height fully determine the solid.
+        _shape: &crate::ir::Shape,
+        profile_id: ProfileId,
+        height: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(height, "extrude height", span)?;
+        // A non-positive height extrudes nothing (a zero-volume prism). Reject it
+        // before the kernel, like the box positivity guard (E0422) does.
+        if height <= 0.0 {
+            return Err(
+                Diagnostic::error("an extrude's height must be positive", span)
+                    .with_code("E0441"),
+            );
+        }
+        // The DETERMINISM-CRITICAL discretization (the §3 contract) is done here, in
+        // datum-core: the same source yields the same polygon across OCCT versions. A
+        // degenerate profile is rejected as E0439 inside this call. We compute the
+        // owned polygon and release the `&Design` borrow before touching the backend.
+        let polygon = {
+            let profile = self.design.profiles.get(profile_id.0).ok_or_else(|| {
+                Diagnostic::error(
+                    format!("internal error: dangling profile id {}", profile_id.0),
+                    span,
+                )
+                .with_code("E0439")
+            })?;
+            profile_polygon(profile, span)?
+        };
+        // Build the planar face, then prism it. A kernel failure on either step
+        // (a self-touching wire, a non-planar face) surfaces as E0443 — a localized,
+        // fix-able diagnostic, never a raw kernel message or a crash.
+        let face = self.backend.profile(&polygon).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not build the extrude profile face (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
+        })?;
+        self.backend.extrude(face, height).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not extrude the profile to a solid (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
+        })
+    }
+
+    /// Lower a `sweep(profile, path)` to a [`GeometryBackend::profile`] (a planar
+    /// face from the profile's deterministic discretized polygon) followed by a
+    /// [`GeometryBackend::sweep`] (drag the face along the path's deterministic
+    /// polyline). Both the profile polygon (§3) and the path wire (§3) are computed
+    /// HERE, in `datum-core`, so the same source yields the same swept solid across
+    /// OCCT versions.
+    ///
+    /// Degeneracy is enforced HERE, at the kernel boundary:
+    ///  - a degenerate profile dimension / a `< 3`-sided regular profile => E0439
+    ///    (raised inside [`profile_polygon`]),
+    ///  - a degenerate path (arc radius ≤ 0 / angle outside (0, 2π]; helix non-positive
+    ///    radius/pitch/turns) => E0440 (raised inside [`path_wire`]),
+    ///  - a kernel build failure (a self-intersecting sweep) => E0443.
+    fn lower_sweep(
+        &mut self,
+        profile_id: ProfileId,
+        path_id: crate::ir::PathId,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // The DETERMINISM-CRITICAL discretizations (the §3 contract) are done here, in
+        // datum-core. We compute the owned polygon + path polyline and release the
+        // `&Design` borrows before touching the backend. A degenerate profile is E0439;
+        // a degenerate path is E0440.
+        let polygon = {
+            let profile = self.design.profiles.get(profile_id.0).ok_or_else(|| {
+                Diagnostic::error(
+                    format!("internal error: dangling profile id {}", profile_id.0),
+                    span,
+                )
+                .with_code("E0439")
+            })?;
+            profile_polygon(profile, span)?
+        };
+        let spec = {
+            let path = self.design.paths.get(path_id.0).ok_or_else(|| {
+                Diagnostic::error(
+                    format!("internal error: dangling path id {}", path_id.0),
+                    span,
+                )
+                .with_code("E0440")
+            })?;
+            path_wire(path, span)?
+        };
+        // Build the planar section face, then sweep it along the path. A kernel failure
+        // on either step (a self-touching section, a self-intersecting sweep) surfaces
+        // as E0443 — a localized, fix-able diagnostic, never a raw kernel message.
+        let face = self.backend.profile(&polygon).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not build the sweep profile face (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
+        })?;
+        self.backend.sweep(face, &spec).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not sweep the profile along the path (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
+        })
+    }
+
+    /// Lower a `loft(profiles, height, axis)` to one [`GeometryBackend::profile`] per
+    /// section (each a planar face from that profile's deterministic discretized
+    /// polygon, raised to its even height along `+Z` via a translate) followed by a
+    /// [`GeometryBackend::loft`] over the placed faces. The axis is `inputs[0]`, a
+    /// pure datum (not built); the sections rise along `+Z`, the shared builder
+    /// convention. Every profile polygon (§3) is computed HERE, in `datum-core`, so
+    /// the same source yields the same lofted solid across OCCT versions.
+    ///
+    /// Degeneracy is enforced HERE, at the kernel boundary:
+    ///  - fewer than 2 profiles, OR more than [`MAX_PROFILE_SECTIONS`] (the runaway
+    ///    guard, since lowering is NOT fuel-limited) => E0442,
+    ///  - a non-positive (or non-finite) `height` => E0441,
+    ///  - a degenerate profile dimension / a `< 3`-sided regular profile => E0439
+    ///    (raised inside [`profile_polygon`]),
+    ///  - a kernel build failure (incompatible/non-coplanar sections) => E0443.
+    fn lower_loft(
+        &mut self,
+        // The axis is `inputs[0]`, a pure datum (not built); the sections are always
+        // raised along `+Z` (the shared builder convention), so the shape's inputs are
+        // not consulted — the profiles + height fully determine the solid.
+        _shape: &crate::ir::Shape,
+        profiles: &[ProfileId],
+        height: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // A loft needs ≥ 2 sections to blend; and the list is an UNTRUSTED input that
+        // drives a (non-fuel-limited) lowering loop, so it is bounded by the runaway
+        // MAX_PROFILE_SECTIONS cap (the analogue of MAX_PATTERN_COPIES / E0431).
+        if profiles.len() < 2 {
+            return Err(Diagnostic::error(
+                format!(
+                    "a loft needs at least 2 profiles to blend between (got {})",
+                    profiles.len()
+                ),
+                span,
+            )
+            .with_code("E0442"));
+        }
+        if profiles.len() > MAX_PROFILE_SECTIONS {
+            return Err(Diagnostic::error(
+                format!(
+                    "a loft's section count ({}) exceeds the maximum of {MAX_PROFILE_SECTIONS}",
+                    profiles.len()
+                ),
+                span,
+            )
+            .with_code("E0442"));
+        }
+        finite_param(height, "loft height", span)?;
+        if height <= 0.0 {
+            return Err(
+                Diagnostic::error("a loft's height must be positive", span).with_code("E0441"),
+            );
+        }
+        // The DETERMINISM-CRITICAL discretization (the §3 contract) is done here, in
+        // datum-core: compute every section polygon up front (releasing the `&Design`
+        // borrow) so the backend only builds faces. A degenerate profile is E0439.
+        let polygons: Vec<Vec<(f64, f64)>> = {
+            let mut out = Vec::with_capacity(profiles.len());
+            for pid in profiles {
+                let profile = self.design.profiles.get(pid.0).ok_or_else(|| {
+                    Diagnostic::error(
+                        format!("internal error: dangling profile id {}", pid.0),
+                        span,
+                    )
+                    .with_code("E0439")
+                })?;
+                out.push(profile_polygon(profile, span)?);
+            }
+            out
+        };
+        // Build each section face and place it at its even height along `+Z`: section
+        // `k` of `n` sits at `k/(n-1) · height`, so the first is at `Z = 0` and the
+        // last at `Z = height`. A kernel failure on any step surfaces as E0443.
+        let n = polygons.len();
+        let mut sections = Vec::with_capacity(n);
+        for (k, polygon) in polygons.iter().enumerate() {
+            let face = self.backend.profile(polygon).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!("could not build a loft section face (kernel: {})", e.message),
+                    span,
+                )
+                .with_code("E0443")
+            })?;
+            let z = height * (k as f64) / ((n - 1) as f64);
+            let placed = self.backend.translate(face, 0.0, 0.0, z).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!("could not place a loft section (kernel: {})", e.message),
+                    span,
+                )
+                .with_code("E0443")
+            })?;
+            sections.push(placed);
+        }
+        self.backend.loft(&sections).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not loft the sections into a solid (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
+        })
+    }
+
+    /// Lower a `shell(solid, open_faces, thickness)` to a [`GeometryBackend::shell`]
+    /// that HOLLOWS the base solid (`inputs[0]`) to the uniform wall `thickness`,
+    /// removing the resolved open faces so the cavity opens (a cup, a tray).
+    ///
+    /// THE §3 DETERMINISM CONTRACT lives here, in `datum-core`, not the backend:
+    /// each open `SubShapeRef` tag is resolved to concrete face keys by
+    /// [`resolve_box_face_tag`] — a canonical, ε-tie-broken GEOMETRIC rule over the
+    /// box's planar faces (computed from its IR extents), NEVER kernel/`TopExp`
+    /// order. The backend receives the resolved keys and only matches them to its own
+    /// faces, so the SAME SOURCE names the SAME faces across OCCT versions.
+    ///
+    /// Degenerate inputs are localized E-codes (mirroring the box E0422 guard):
+    ///  - a tag that resolves to ZERO faces (e.g. `.face_top` of a non-box) => E0434,
+    ///  - a non-positive thickness, or one ≥ the smallest half-extent => E0437,
+    ///  - an EMPTY open-face set, or one that covers ALL the solid's faces => E0438,
+    ///  - a kernel failure (the wall could not be offset) => E0437 (mapped, never a
+    ///    raw kernel message or a crash).
+    fn lower_shell(
+        &mut self,
+        shape: &crate::ir::Shape,
+        open: &[SubShapeRef],
+        thickness: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(thickness, "shell thickness", span)?;
+        if thickness <= 0.0 {
+            return Err(Diagnostic::error(
+                "a shell's wall thickness must be positive",
+                span,
+            )
+            .with_code("E0437"));
+        }
+        // The base solid is inputs[0]. Read its box extents from the IR for the §3
+        // resolution rule AND the half-extent thickness bound. Phase 1 specifies the
+        // reference scheme on a PRIMITIVE box (§7); a non-box base has no face-tag
+        // catalog, so any tag resolves to zero faces (E0434 below).
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("shell has no base solid to hollow", span).with_code("E0438")
+        })?;
+        // E0449 (Pillar 5 §2.1): `shell` HOLLOWS a solid in place against its named
+        // faces — an edit of the base's construction history. A bought (`import_geometry`)
+        // part has no such history, so shelling it is illegal regardless of the tag
+        // (even the universal `all`): reject with the clear "cannot edit a bought part"
+        // diagnostic, never the generic zero-match E0434. (The author derives a tray by
+        // shelling a `box` and then booleans the imported part against it.)
+        if self.is_imported_solid(base_id) {
+            let tag = open.first().map(|r| r.tag.as_str()).unwrap_or("all");
+            return Err(imported_in_place_edit_error(tag, false, span));
+        }
+        let extents = self.box_extents(base_id);
+
+        // A thickness at least the smallest HALF-extent would consume the whole wall
+        // (no interior left to hollow) — reject it before the kernel (E0437), the
+        // selective analogue of the box positivity guard. (Only checkable when the
+        // base extents are known; a non-box base fails the zero-match E0434 first.)
+        if let Some((dx, dy, dz)) = extents {
+            let smallest_half = dx.min(dy).min(dz) / 2.0;
+            if thickness >= smallest_half {
+                return Err(Diagnostic::error(
+                    format!(
+                        "a shell's wall thickness ({thickness}mm) must be less than half the \
+                         solid's smallest extent ({:.3}mm) — a thicker wall would consume the \
+                         whole solid",
+                        smallest_half
+                    ),
+                    span,
+                )
+                .with_code("E0437"));
+            }
+        }
+
+        // Resolve EVERY open tag to its concrete face keys via the §3 canonical rule.
+        // A zero-match tag is E0434 (never a silent empty set). Deduplicate by the
+        // canonical (rounded) key so `[b.face_top, b.face_all]` cannot double-count a
+        // face, and so the all-faces check (E0438) is exact.
+        let mut resolved: Vec<FaceKey> = Vec::new();
+        let mut seen: Vec<(i64, i64, i64)> = Vec::new();
+        for r in open {
+            if r.kind != SubShapeKind::Face {
+                return Err(Diagnostic::error(
+                    format!("shell expects FACE references, got an edge tag `{}`", r.tag),
+                    span,
+                )
+                .with_code("E0434"));
+            }
+            let keys = resolve_box_face_tag(extents, &r.tag);
+            if keys.is_empty() {
+                return Err(Diagnostic::error(
+                    format!(
+                        "`.face_{}` names no faces on this solid (the face-tag scheme is defined \
+                         for a `box` primitive: top/bottom/xmin/xmax/ymin/ymax/all)",
+                        r.tag
+                    ),
+                    span,
+                )
+                .with_code("E0434"));
+            }
+            for k in keys {
+                let canon = canonical_point(k.point);
+                if !seen.contains(&canon) {
+                    seen.push(canon);
+                    resolved.push(k);
+                }
+            }
+        }
+
+        // An empty open set hollows nothing (E0438) — a defensive guard; the type
+        // checker rejects a zero-length list arg shape, but a future caller must not
+        // be able to record a no-op shell.
+        if resolved.is_empty() {
+            return Err(Diagnostic::error(
+                "a shell must leave at least one face open (an empty open-face set hollows nothing)",
+                span,
+            )
+            .with_code("E0438"));
+        }
+        // Opening ALL of a box's six faces leaves no wall to hollow against (E0438).
+        if extents.is_some() && resolved.len() >= 6 {
+            return Err(Diagnostic::error(
+                "a shell cannot leave ALL faces open (there would be no closed wall to hollow)",
+                span,
+            )
+            .with_code("E0438"));
+        }
+
+        // Build the base solid, then hollow it. The backend matches the resolved keys
+        // to its kernel faces (an order-independent nearest-centroid lookup) and runs
+        // MakeThickSolid; a kernel failure surfaces as E0437 (a localized, fix-able
+        // diagnostic), never a raw message or a crash.
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("shell's base is a construction datum, not a solid", span)
+                .with_code("E0438")
+        })?;
+        self.backend.shell(base, &resolved, thickness).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not shell the solid to a {thickness}mm wall — the thickness is likely \
+                     too large for the wall (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0437")
+        })
+    }
+
+    /// Read the `(dx, dy, dz)` extents of a `box` base (or `None` for a non-box).
+    /// Phase 1's face-tag catalog (§5) is defined for the `box` primitive; the §3
+    /// resolution rule needs the extents to place each face's centroid + normal.
+    fn box_extents(&self, id: ShapeId) -> Option<(f64, f64, f64)> {
+        match &self.design.shapes.get(id.0)?.kind {
+            ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+            _ => None,
+        }
+    }
+
+    /// Whether `id` names a FOREIGN [`ShapeKind::ImportedSolid`] (a bought part
+    /// brought in by `import_geometry`, Pillar 5). The imported solid is an IMMUTABLE
+    /// leaf: it carries NO construction history, so it exposes only the universal
+    /// `all` tag (and, from Phase 3, the `mate_*` tags) — never a named box face/edge
+    /// tag (`top`/`xmin`/`vertical`/…) it never built. A tagged in-place editor
+    /// (`shell` / selective `fillet_edges`/`chamfer_edges`) over such a base is the
+    /// E0449 illegal-edit case (Pillar 5 §2.1, §4.6): we reject it with a CLEAR
+    /// "you cannot edit a bought part's construction history" diagnostic, NEVER the
+    /// generic zero-match E0434 (which would read as "wrong tag" rather than "wrong
+    /// operand"). The all-edges `fillet`/`chamfer` and the booleans stay legal — they
+    /// produce a NEW derived solid and never name the foreign part's history.
+    fn is_imported_solid(&self, id: ShapeId) -> bool {
+        matches!(
+            self.design.shapes.get(id.0).map(|s| &s.kind),
+            Some(ShapeKind::ImportedSolid { .. })
+        )
+    }
+
+    /// Resolve an edge [`SubShapeRef`] to its concrete [`EdgeKey`]s via the §3
+    /// canonical rule (owned by `datum-core`, never the backend, never `TopExp`
+    /// order). Shared by `fillet_edges` and `chamfer_edges`. Reads the base solid's
+    /// box extents from the IR and applies [`resolve_box_edge_tag`] (which dispatches
+    /// the derived `between:…` tag to [`resolve_box_edge_between`]). A zero-match tag
+    /// is E0434 (never a silent empty set); an ambiguous/empty `edge_between` is E0444
+    /// (the two faces share zero or more than one edge). `op` names the caller for the
+    /// diagnostic ("fillet"/"chamfer").
+    fn resolve_selected_edges(
+        &self,
+        base_id: ShapeId,
+        edges: &SubShapeRef,
+        span: Span,
+    ) -> Result<Vec<EdgeKey>, Diagnostic> {
+        // E0449 (Pillar 5 §2.1): a bought part has no construction history, so a NAMED
+        // edge tag (`top`/`vertical`/`between:…`/…) over an imported base is an illegal
+        // in-place edit — never a generic zero-match. The universal `all` is the only
+        // legal tag on an imported solid and is routed to the all-edges path by the
+        // callers BEFORE this point, so any tag reaching here over an imported base is
+        // illegal. (Guarded on `!= "all"` defensively in case of a direct caller.)
+        if self.is_imported_solid(base_id) && edges.tag != "all" {
+            return Err(imported_in_place_edit_error(&edges.tag, true, span));
+        }
+        let extents = self.box_extents(base_id);
+        // A derived `edge_between(faceA, faceB)` reference (Approach C) gets its own
+        // ambiguity diagnostic (E0444): the two faces must share EXACTLY one edge.
+        if let Some(rest) = edges.tag.strip_prefix("between:") {
+            let (a, b) = rest.split_once(',').unwrap_or((rest, ""));
+            return match resolve_box_edge_between(extents, a, b) {
+                Some(keys) => Ok(keys),
+                None => Err(Diagnostic::error(
+                    format!(
+                        "`edge_between(.face_{a}, .face_{b})` does not name exactly one edge — the \
+                         two faces share zero or more than one edge (the edge-between scheme is \
+                         defined for two ADJACENT faces of a `box`: e.g. top + xmin)"
+                    ),
+                    span,
+                )
+                .with_code("E0444")),
+            };
+        }
+        let keys = resolve_box_edge_tag(extents, &edges.tag);
+        if keys.is_empty() {
+            return Err(Diagnostic::error(
+                format!(
+                    "`.edge_{}` names no edges on this solid (the edge-tag scheme is defined for a \
+                     `box` primitive: top/bottom/vertical/all)",
+                    edges.tag
+                ),
+                span,
+            )
+            .with_code("E0434"));
+        }
+        Ok(keys)
+    }
+
+    /// Lower a `fillet_edges(edges, radius)` to a [`GeometryBackend::fillet_edges`]
+    /// that rounds ONLY the resolved edges of the base solid (`inputs[0]`) with the
+    /// uniform `radius` — the SELECTIVE fillet (Pillar 2 Phase 2). The base solid is
+    /// built first; the §3 edge resolution runs in `datum-core` (the determinism
+    /// contract), and the backend receives the resolved keys, adding only those edges
+    /// to the SAME `BRepFilletAPI_MakeFillet` the all-edges builder uses.
+    ///
+    /// Degenerate inputs are localized E-codes (mirroring the all-edges E0429 guard):
+    ///  - a tag that resolves to ZERO edges => E0434 (an `edge_between` ambiguity is
+    ///    E0444), raised inside [`Lowerer::resolve_selected_edges`];
+    ///  - a non-positive (or non-finite) `radius` => E0435 (a degenerate round);
+    ///  - a radius too large for the smallest SELECTED edge (the kernel fillet fails)
+    ///    => E0436 (mapped from the backend `Err`, never a raw kernel message).
+    fn lower_fillet_edges(
+        &mut self,
+        shape: &crate::ir::Shape,
+        edges: &SubShapeRef,
+        radius: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(radius, "fillet radius", span)?;
+        if radius <= 0.0 {
+            return Err(
+                Diagnostic::error("a fillet's radius must be positive", span).with_code("E0435"),
+            );
+        }
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("fillet_edges has no base solid to round", span).with_code("E0435")
+        })?;
+        // The universal `edge_all` is the ONE legal tag on an imported solid (Pillar 5
+        // §2.1): rounding the whole foreign body needs no construction history, so it
+        // is the all-edges `fillet` and lowers to the all-edges `backend.fillet`. (A
+        // NAMED tag over an imported base is E0449, raised in `resolve_selected_edges`.)
+        if self.is_imported_solid(base_id) && edges.tag == "all" {
+            let base = self.lower_shape(base_id)?.ok_or_else(|| {
+                Diagnostic::error("fillet_edges's base is a construction datum, not a solid", span)
+                    .with_code("E0407")
+            })?;
+            return self.backend.fillet(base, radius).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not fillet all edges of the imported solid at radius {radius}mm — \
+                         the radius is likely too large for its smallest edge (kernel: {})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0436")
+            });
+        }
+        // The §3 determinism contract: resolve the edge tag to canonical keys HERE.
+        let keys = self.resolve_selected_edges(base_id, edges, span)?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("fillet_edges's base is a construction datum, not a solid", span)
+                .with_code("E0407")
+        })?;
+        self.backend.fillet_edges(base, &keys, radius).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not fillet the selected edges at radius {radius}mm — the radius is \
+                     likely too large for the smallest selected edge (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0436")
+        })
+    }
+
+    /// Lower a `chamfer_edges(edges, distance)` to a [`GeometryBackend::chamfer_edges`]
+    /// that bevels ONLY the resolved edges of the base solid (`inputs[0]`) with the
+    /// uniform setback `distance` — the SELECTIVE chamfer. Same §3 resolution and
+    /// E-code discipline as [`Lowerer::lower_fillet_edges`]: E0434 (zero-match tag) /
+    /// E0444 (`edge_between` ambiguity), E0435 (non-positive distance), E0436
+    /// (distance too large for the smallest selected edge).
+    fn lower_chamfer_edges(
+        &mut self,
+        shape: &crate::ir::Shape,
+        edges: &SubShapeRef,
+        distance: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(distance, "chamfer distance", span)?;
+        if distance <= 0.0 {
+            return Err(Diagnostic::error("a chamfer's distance must be positive", span)
+                .with_code("E0435"));
+        }
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("chamfer_edges has no base solid to bevel", span).with_code("E0435")
+        })?;
+        // `edge_all` is the ONE legal tag on an imported solid (Pillar 5 §2.1):
+        // bevelling the whole foreign body is the all-edges `chamfer` and lowers to the
+        // all-edges `backend.chamfer`. A NAMED tag is E0449 (in `resolve_selected_edges`).
+        if self.is_imported_solid(base_id) && edges.tag == "all" {
+            let base = self.lower_shape(base_id)?.ok_or_else(|| {
+                Diagnostic::error(
+                    "chamfer_edges's base is a construction datum, not a solid",
+                    span,
+                )
+                .with_code("E0407")
+            })?;
+            return self.backend.chamfer(base, distance).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not chamfer all edges of the imported solid at distance \
+                         {distance}mm — the distance is likely too large for its smallest edge \
+                         (kernel: {})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0436")
+            });
+        }
+        let keys = self.resolve_selected_edges(base_id, edges, span)?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "chamfer_edges's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        self.backend.chamfer_edges(base, &keys, distance).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not chamfer the selected edges at distance {distance}mm — the distance \
+                     is likely too large for the smallest selected edge (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0436")
+        })
+    }
+
+    /// The box extents of the solid `id` REACHED THROUGH an in-place editor chain
+    /// (a `shell`/`fillet_edges`/`chamfer_edges`/`bore_hole` of a `box`), plus the top-Z
+    /// of that box. A pocket/bevel is derived against a TRAY — a `shell(box(...))` — so we
+    /// walk `inputs[0]` until the underlying `box` is found and read its extents. Returns
+    /// `None` if the chain does not bottom out in a `box` (then the caller falls back to a
+    /// conservative pocket, never a wrong one).
+    fn base_box_extents(&self, id: ShapeId) -> Option<(f64, f64, f64)> {
+        let mut cur = id;
+        // Bounded walk (the IR is acyclic; cap defensively at the shape count).
+        for _ in 0..=self.design.shapes.len() {
+            let s = self.design.shapes.get(cur.0)?;
+            match &s.kind {
+                ShapeKind::Box { dx, dy, dz } => return Some((dx.value, dy.value, dz.value)),
+                ShapeKind::Shell { .. }
+                | ShapeKind::Fillet { .. }
+                | ShapeKind::Chamfer { .. }
+                | ShapeKind::FilletEdges { .. }
+                | ShapeKind::ChamferEdges { .. }
+                | ShapeKind::BoreHole { .. }
+                | ShapeKind::PocketToFit { .. }
+                | ShapeKind::InsertionBevel { .. } => {
+                    cur = *s.inputs.first()?;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Measure the dominant MATE feature of the imported solid `imported_id` (Pillar 5
+    /// Phase 3) by READING it (the only place the asset is touched) and resolving the
+    /// feature with the backend's deterministic §3 rule. Returns the
+    /// [`MateMeasurement`] (chiefly the measured characteristic Ø) the pocket/bevel are
+    /// sized to. Every failure is a localized E-code:
+    ///  - the input must be an [`ShapeKind::ImportedSolid`] (a `.mate_*` is only defined
+    ///    on a foreign part) — else E0450;
+    ///  - a zero-match feature => E0450; an ambiguous one => E0451; an STL mate => E0448
+    ///    (the backend tags its `Err` with the code; the message is surfaced here).
+    fn measure_mate_feature(
+        &mut self,
+        imported_id: ShapeId,
+        mate: crate::ir::MateKind,
+        span: Span,
+    ) -> Result<MateMeasurement, Diagnostic> {
+        if !self.is_imported_solid(imported_id) {
+            return Err(Diagnostic::error(
+                format!(
+                    "`.{}` names a mate feature, which is only defined on an imported (foreign) \
+                     solid — this operand was not produced by `import_geometry`",
+                    mate.tag()
+                ),
+                span,
+            )
+            .with_code("E0450"));
+        }
+        let handle = self.lower_shape(imported_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "the mate operand is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0450")
+        })?;
+        self.backend.measure_mate(handle, mate.code()).map_err(|e| {
+            // The backend tags zero/ambiguous/STL with E0450/E0451/E0448; default to
+            // E0450 (no resolvable feature) when it supplied none.
+            let code = e.code.clone().unwrap_or_else(|| "E0450".to_string());
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not resolve the `.{}` mate feature on the imported solid: {}",
+                    mate.tag(),
+                    e.message
+                ),
+                span,
+            )
+            .with_code(code)
+        })
+    }
+
+    /// Derive the pocket NOMINAL diameter (mm) from a part's MEASURED mate Ø and an ISO
+    /// `fit` class (Pillar 5 §3.2), reusing [`crate::fit::classify_pair`]. The pocket is
+    /// the datum HOLE (`H7`, the basic-hole system); the author's `fit` names the SHAFT
+    /// the foreign plug is treated as (the mate is the shaft entering our pocket). The
+    /// fit's interference band (µm, `interference = shaft − hole`) is centred and
+    /// SUBTRACTED from the mate Ø, so a clearance shaft (`g6`, negative interference)
+    /// yields a pocket LARGER than the plug (a running gap) and an interference shaft
+    /// (`p6`/`s6`) yields a SMALLER one (a press). A fit symbol that is not a valid
+    /// hole/shaft mate against `H7` (e.g. a second hole `H7`, which has no defined
+    /// interference) is E0452 — exactly [`crate::fit::FitClassKind::Invalid`].
+    fn pocket_nominal_diameter(
+        &self,
+        mate_diameter: f64,
+        fit: &crate::ir::FitSymbol,
+        span: Span,
+    ) -> Result<f64, Diagnostic> {
+        // The pocket is the basic-hole datum `H7`; the author's symbol is the SHAFT. A
+        // second HOLE symbol (e.g. `H7`) has no defined interference against `H7` — the
+        // E0452 invalid-fit case (the builder analogue of the connect-time E0408).
+        let hole = crate::ir::FitSymbol::new("H7");
+        let result = crate::fit::classify_pair(&hole, fit).map_err(|e| {
+            Diagnostic::error(
+                format!(
+                    "invalid fit class `{}` for a pocket fit: {} (a pocket is the `H7` datum \
+                     hole; name a SHAFT class such as `g6` (clearance) or `p6` (press))",
+                    fit.as_str(),
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0452")
+        })?;
+        // Centre of the interference band, in mm (µm / 1000). Positive = shaft larger
+        // than hole (a press); negative = a gap. Pocket Ø = mate Ø − band centre, so a
+        // clearance shaft (band centre < 0) opens the pocket up.
+        let band_centre_mm = (result.min + result.max) / 2.0 / 1000.0;
+        Ok(mate_diameter - band_centre_mm)
+    }
+
+    /// Place the operands of the auto-emitted Pillar-5 fit obligations so the discharge
+    /// engine can MEASURE the fit against the real foreign B-rep — the load-bearing step
+    /// that makes the fit a COMPILER GATE rather than a hope (§3.4).
+    ///
+    /// For each obligation whose POCKET operand (`pred.a`) is a `pocket_to_fit` /
+    /// `insertion_bevel` node, we:
+    ///  - record the pocket/bevel at its built (cached) handle, and
+    ///  - record the FOREIGN part (`pred.b`) at a COAXIALLY-PLACED copy seated inside the
+    ///    pocket: the imported solid (built on the Z axis at the origin) translated to the
+    ///    pocket centre and sunk so it inserts from the mouth. THEN
+    ///    `interference(pocket, part)` measures whether the part overlaps the pocket walls
+    ///    (a correctly-sized pocket clears the seated part → ~0, a too-tight one overlaps
+    ///    → a positive volume that HARD-FAILS), and `clearance(pocket, part)` the gap.
+    ///
+    /// A part already given a connector-derived placement keeps it (the lookup finds the
+    /// first match; this only fills sub-shapes with no placement). Deterministic:
+    /// obligations are a `Vec`, walked in source order; the translate is a pure function
+    /// of the pocket geometry.
+    fn place_fit_obligation_operands(&mut self) {
+        // Collect the (pocket_node, imported_node) pairs to place first, so we do not hold
+        // a borrow of `self.design.obligations` across the `&mut self` placement calls.
+        let mut pairs: Vec<(ShapeId, ShapeId)> = Vec::new();
+        for ob in &self.design.obligations {
+            if let Some(pred) = &ob.predicate {
+                let is_fit_pocket = matches!(
+                    self.design.shapes.get(pred.a.0).map(|s| &s.kind),
+                    Some(ShapeKind::PocketToFit { .. } | ShapeKind::InsertionBevel { .. })
+                );
+                if is_fit_pocket {
+                    pairs.push((pred.a, pred.b));
+                }
+            }
+        }
+        for (pocket_id, imported_id) in pairs {
+            // Record the pocket/bevel at its built handle (it is the design root or a
+            // sub-shape; either way it was cached during the root lower).
+            if placement_of(&self.placements, pocket_id).is_none() {
+                if let Some(Some(ph)) = self.cache.get(pocket_id.0) {
+                    self.placements.push((pocket_id, *ph));
+                }
+            }
+            // Record the foreign part COAXIALLY seated in the pocket. Find the pocket the
+            // bevel sits on (a bevel's `inputs[0]` is the pocket), re-derive its geometry,
+            // and translate the imported handle there. A failure to derive (a non-pocket,
+            // or a measurement error already surfaced at build) falls back to the origin
+            // handle so the obligation is still measured, never silently dropped.
+            if placement_of(&self.placements, imported_id).is_none() {
+                let placed = self.seat_imported_in_pocket(pocket_id, imported_id);
+                if let Some(handle) = placed {
+                    self.placements.push((imported_id, handle));
+                } else if let Some(Some(ih)) = self.cache.get(imported_id.0) {
+                    self.placements.push((imported_id, *ih));
+                }
+            }
+        }
+    }
+
+    /// Build a COAXIALLY-SEATED copy of the imported part inside the `pocket_id`
+    /// pocket/bevel (Pillar 5 §3.4): the foreign solid (built on the Z axis at the origin)
+    /// translated to the pocket centre `(cx, cy)` and sunk so its top is flush with the
+    /// pocket mouth (`top_z`). Returns the placed [`Handle`], or `None` if the pocket
+    /// geometry cannot be derived (the caller then measures the part at the origin). Pure
+    /// in the pocket geometry, so the placement is deterministic.
+    fn seat_imported_in_pocket(
+        &mut self,
+        pocket_id: ShapeId,
+        imported_id: ShapeId,
+    ) -> Option<Handle> {
+        let span = self
+            .design
+            .shapes
+            .get(pocket_id.0)
+            .map(|s| s.span)
+            .unwrap_or(Span::new(0, 0));
+        // A bevel sits on a pocket (its `inputs[0]`); resolve to the underlying pocket
+        // node so we read the same derived geometry the pocket cut used.
+        let pocket_node = match self.design.shapes.get(pocket_id.0).map(|s| &s.kind) {
+            Some(ShapeKind::PocketToFit { .. }) => pocket_id,
+            Some(ShapeKind::InsertionBevel { .. }) => {
+                *self.design.shapes.get(pocket_id.0)?.inputs.first()?
+            }
+            _ => return None,
+        };
+        let mate = match self.design.shapes.get(pocket_node.0).map(|s| &s.kind) {
+            Some(ShapeKind::PocketToFit { mate, .. }) => *mate,
+            _ => return None,
+        };
+        let geom = self.derive_pocket_geometry(pocket_node, span).ok()??;
+        // The part's axial extent — the measured mate engagement depth (a cylinder's
+        // height) — so we can seat its TOP flush with the pocket mouth.
+        let part_height = self
+            .measure_mate_feature(imported_id, mate, span)
+            .ok()
+            .map(|m| m.depth)
+            .unwrap_or(0.0);
+        let imported = self.cache.get(imported_id.0).copied().flatten()?;
+        // Seat the part coaxially: translate to the pocket centre `(cx, cy)` and sink it
+        // so its top (`z = part_height` for a part built from z=0 on +Z) is flush with the
+        // pocket mouth (`top_z`). A planar/unknown part (depth 0) seats its origin there.
+        self.backend
+            .translate(imported, geom.cx, geom.cy, geom.top_z - part_height)
+            .ok()
+    }
+
+    /// Re-derive a `pocket_to_fit` node's geometry — its DERIVED diameter, the centre
+    /// `(cx, cy)` of the pocket on its base footprint, the top-Z the pocket sinks from,
+    /// and the engagement depth — by MEASURING the imported mate again (the same
+    /// deterministic measurement `lower_pocket_to_fit` did) and reading the base box
+    /// extents. Shared by [`Lowerer::lower_pocket_to_fit`] and
+    /// [`Lowerer::pocket_mouth_keys`] so the cutter and the bevel-mouth agree exactly.
+    /// Returns `None` if `id` is not a `pocket_to_fit` node.
+    fn derive_pocket_geometry(
+        &mut self,
+        id: ShapeId,
+        span: Span,
+    ) -> Result<Option<PocketGeometry>, Diagnostic> {
+        let (mate, fit, base_id, imported_id) = {
+            let shape = match self.design.shapes.get(id.0) {
+                Some(s) => s,
+                None => return Ok(None),
+            };
+            let (mate, fit) = match &shape.kind {
+                ShapeKind::PocketToFit { mate, fit } => (*mate, fit.clone()),
+                _ => return Ok(None),
+            };
+            let base_id = *shape.inputs.first().ok_or_else(|| {
+                Diagnostic::error("pocket_to_fit has no base solid", span).with_code("E0456")
+            })?;
+            let imported_id = *shape.inputs.get(1).ok_or_else(|| {
+                Diagnostic::error("pocket_to_fit has no imported part", span).with_code("E0450")
+            })?;
+            (mate, fit, base_id, imported_id)
+        };
+        let mate_m = self.measure_mate_feature(imported_id, mate, span)?;
+        let diameter = self.pocket_nominal_diameter(mate_m.diameter, &fit, span)?;
+        let (cx, cy, top_z, depth) = match self.base_box_extents(base_id) {
+            Some((dx, dy, dz)) => (dx / 2.0, dy / 2.0, dz, dz),
+            None => (0.0, 0.0, 1000.0, 1000.0),
+        };
+        Ok(Some(PocketGeometry {
+            diameter,
+            cx,
+            cy,
+            top_z,
+            depth,
+        }))
+    }
+
+    /// Synthesize the [`EdgeKey`]s of a `pocket_to_fit` node's CIRCULAR MOUTH rim — the
+    /// edge where the cylindrical pocket cut meets the top face — DETERMINISTICALLY from
+    /// the pocket's known geometry (Pillar 5 Phase 3). The mouth circle's representative
+    /// point is its centre `(cx, cy, top_z)` (OCCT's `CentreOfMass` of a full circle is
+    /// its centre, which the backend matches nearest), and its length is the rim
+    /// circumference `π·Ø`. Returns `None` when `id` is not a pocket_to_fit node (the
+    /// caller then falls back to the §3 box-edge tag resolution).
+    fn pocket_mouth_keys(
+        &mut self,
+        id: ShapeId,
+        span: Span,
+    ) -> Result<Option<Vec<EdgeKey>>, Diagnostic> {
+        let Some(geom) = self.derive_pocket_geometry(id, span)? else {
+            return Ok(None);
+        };
+        let circumference = std::f64::consts::PI * geom.diameter;
+        Ok(Some(vec![EdgeKey {
+            point: (geom.cx, geom.cy, geom.top_z),
+            length: circumference,
+        }]))
+    }
+
+    /// Lower a `pocket_to_fit(base, mate, fit)` (Pillar 5 Phase 3) to the EXISTING `cut`
+    /// the way `bore_hole` does — a coaxial cylindrical pocket whose diameter is DERIVED
+    /// at build time from the imported part's MEASURED mate Ø + the fit band (the author
+    /// never types the foreign size). SAME-IR: no new kernel op.
+    ///
+    /// Degenerate / impossible inputs are localized E-codes:
+    ///  - a zero/ambiguous mate (E0450/E0451) or STL mate (E0448) from the measurement;
+    ///  - an invalid fit class (E0452);
+    ///  - a pocket the measured Ø + fit band would push PAST the base wall (no material
+    ///    left to pocket into) => E0456.
+    fn lower_pocket_to_fit(
+        &mut self,
+        shape: &crate::ir::Shape,
+        mate: crate::ir::MateKind,
+        fit: crate::ir::FitSymbol,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("pocket_to_fit has no base solid to pocket", span)
+                .with_code("E0456")
+        })?;
+        let imported_id = *shape.inputs.get(1).ok_or_else(|| {
+            Diagnostic::error("pocket_to_fit has no imported part to fit", span)
+                .with_code("E0450")
+        })?;
+        // (1) MEASURE the mate Ø off the foreign part (reads the asset; §3 resolution).
+        let mate_m = self.measure_mate_feature(imported_id, mate, span)?;
+        // (2) Size the pocket nominal Ø from the measured mate Ø + the fit band.
+        let pocket_d = self.pocket_nominal_diameter(mate_m.diameter, &fit, span)?;
+        finite_param(pocket_d, "derived pocket diameter", span)?;
+        if pocket_d <= 0.0 {
+            return Err(Diagnostic::error(
+                format!(
+                    "the derived pocket diameter ({pocket_d:.3}mm) is non-positive — the fit band \
+                     is larger than the measured mate diameter ({:.3}mm)",
+                    mate_m.diameter
+                ),
+                span,
+            )
+            .with_code("E0456"));
+        }
+        // (3) E0456: the pocket must FIT inside the base wall. When the base bottoms out
+        // in a `box` (a tray), the pocket Ø must be smaller than the box footprint (so
+        // material remains around it); a pocket as wide as the wall leaves nothing.
+        if let Some((dx, dy, _dz)) = self.base_box_extents(base_id) {
+            let smallest_footprint = dx.min(dy);
+            if pocket_d >= smallest_footprint {
+                return Err(Diagnostic::error(
+                    format!(
+                        "the pocket diameter ({pocket_d:.3}mm) is at least the base's smallest \
+                         footprint ({smallest_footprint:.3}mm) — there is no wall left around the \
+                         pocket"
+                    ),
+                    span,
+                )
+                .with_code("E0456"));
+            }
+        }
+        // (4) Build the base, then CUT the coaxial pocket — the same cutter geometry a
+        // `bore_hole` uses, sized to the derived Ø. The pocket is centred on the base's
+        // footprint and sunk from the top; a margin on each end gives clean faces.
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("pocket_to_fit's base is a construction datum, not a solid", span)
+                .with_code("E0407")
+        })?;
+        let (cx, cy, top_z, depth) = match self.base_box_extents(base_id) {
+            Some((dx, dy, dz)) => (dx / 2.0, dy / 2.0, dz, dz),
+            // No box extents: pocket on the axis from a generous height (the cutter is
+            // taller than any plausible wall), centred on the origin.
+            None => (0.0, 0.0, 1000.0, 1000.0),
+        };
+        let margin = 1.0_f64.max(depth * 0.1);
+        let cutter_height = depth + 2.0 * margin;
+        finite_param(cutter_height, "pocket cutter height", span)?;
+        let cutter = self
+            .backend
+            .cylinder(pocket_d, cutter_height)
+            .map_err(|e| e.into_diagnostic(span))?;
+        // Sink the cutter so it punches from above the top face down through the wall.
+        let cutter = self
+            .backend
+            .translate(cutter, cx, cy, top_z + margin - cutter_height)
+            .map_err(|e| e.into_diagnostic(span))?;
+        self.backend.cut(base, cutter).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not cut the fitted pocket (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0456")
+        })
+    }
+
+    /// Lower an `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` (Pillar 5
+    /// Phase 3, the headline feature) to the EXISTING `chamfer_edges` node on the
+    /// pocket-mouth edges, with the chamfer SETBACK DERIVED from the clearance + lead-in
+    /// geometry and the measured mate Ø (never an authored raw setback). SAME-IR: it is
+    /// "a chamfer whose distance is computed from the fit", reusing the E0436 guard.
+    ///
+    /// Degenerate inputs are localized E-codes:
+    ///  - a lead-in non-positive, OR ≥ the engagement depth (the bevel would consume the
+    ///    whole wall) => E0453;
+    ///  - a clearance non-positive, OR so large the lead-in cannot form a valid ramp =>
+    ///    E0454;
+    ///  - the derived setback too large for the mouth edge (the kernel chamfer fails) =>
+    ///    E0455;
+    ///  - a zero/ambiguous/STL mate (E0450/E0451/E0448); an invalid fit (E0452).
+    #[allow(clippy::too_many_arguments)]
+    fn lower_insertion_bevel(
+        &mut self,
+        shape: &crate::ir::Shape,
+        mouth: &SubShapeRef,
+        mate: crate::ir::MateKind,
+        clearance: f64,
+        lead_in: f64,
+        fit: crate::ir::FitSymbol,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(clearance, "insertion-bevel clearance", span)?;
+        finite_param(lead_in, "insertion-bevel lead-in", span)?;
+        let pocket_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("insertion_bevel has no pocket to bevel", span).with_code("E0453")
+        })?;
+        let imported_id = *shape.inputs.get(1).ok_or_else(|| {
+            Diagnostic::error("insertion_bevel has no imported part to fit", span)
+                .with_code("E0450")
+        })?;
+        // E0454: clearance must be positive (a non-positive clearance opens no ramp).
+        if clearance <= 0.0 {
+            return Err(Diagnostic::error(
+                "an insertion bevel's clearance must be positive",
+                span,
+            )
+            .with_code("E0454"));
+        }
+        // E0453: the lead-in must be positive.
+        if lead_in <= 0.0 {
+            return Err(Diagnostic::error(
+                "an insertion bevel's lead-in distance must be positive",
+                span,
+            )
+            .with_code("E0453"));
+        }
+        // MEASURE the mate (validates fit operand too) — the bevel is sized against the
+        // real foreign part, and the measurement bounds the lead-in against the depth.
+        let mate_m = self.measure_mate_feature(imported_id, mate, span)?;
+        // Validate the fit class even though the setback is geometry-derived: a pocket
+        // fit must be a valid hole/shaft pair (E0452), consistent with pocket_to_fit.
+        let _ = self.pocket_nominal_diameter(mate_m.diameter, &fit, span)?;
+        // E0453: the lead-in may not exceed the part's engagement depth (the bevel would
+        // run past where the part seats). Only bounded when the depth is known (> 0).
+        if mate_m.depth > 0.0 && lead_in >= mate_m.depth {
+            return Err(Diagnostic::error(
+                format!(
+                    "the lead-in ({lead_in}mm) is at least the part's engagement depth \
+                     ({:.3}mm) — the bevel would consume the whole insertion",
+                    mate_m.depth
+                ),
+                span,
+            )
+            .with_code("E0453"));
+        }
+        // E0454: the clearance must be small enough that a ramp can form over the lead-in
+        // — a clearance wider than the lead-in is a step, not a lead-in chamfer.
+        if clearance >= lead_in {
+            return Err(Diagnostic::error(
+                format!(
+                    "the clearance ({clearance}mm) is at least the lead-in ({lead_in}mm) — too \
+                     large to form a ramp (the bevel would be steeper than 45°)"
+                ),
+                span,
+            )
+            .with_code("E0454"));
+        }
+        // DERIVE the chamfer setback from the lead-in + clearance geometry (§3.3): the
+        // ramp rises over the `lead_in` axial distance and opens the mouth by the radial
+        // `clearance`, so the symmetric setback that produces that ramp is bounded by the
+        // lead-in (axial) and includes the clearance opening. A robust, monotone choice
+        // is `setback = lead_in − clearance` (a wider clearance shortens the ramp), which
+        // is positive (clearance < lead_in, checked above) and ≤ lead_in.
+        let setback = lead_in - clearance;
+        finite_param(setback, "derived bevel setback", span)?;
+        if setback <= 0.0 {
+            // Defensive: the clearance/lead-in guards above already ensure this is > 0.
+            return Err(Diagnostic::error(
+                "the derived insertion-bevel setback is non-positive",
+                span,
+            )
+            .with_code("E0455"));
+        }
+        // Resolve the mouth edges to bevel. When the base is a `pocket_to_fit` (the
+        // canonical case — a CIRCULAR pocket-mouth rim, which is NOT a box edge the §3
+        // tag catalog knows), the mouth is the circular edge where the cut meets the top
+        // face: synthesize its [`EdgeKey`] DETERMINISTICALLY from the pocket's known
+        // geometry (its centre, top-Z, and derived Ø → the rim circumference), so the
+        // author's `pocket.edge_top` / `pocket.edge_pocket_mouth` names the rim regardless
+        // of the kernel's edge order. Otherwise (a box-derived pocket-mouth) fall back to
+        // the §3 box-edge tag resolution.
+        let keys = match self.pocket_mouth_keys(pocket_id, span)? {
+            Some(mouth_keys) => mouth_keys,
+            None => self.resolve_selected_edges(pocket_id, mouth, span)?,
+        };
+        let base = self.lower_shape(pocket_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "insertion_bevel's pocket is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        self.backend.chamfer_edges(base, &keys, setback).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not form the insertion bevel — the derived setback ({setback:.3}mm) is \
+                     likely too large for the pocket-mouth edge (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0455")
+        })
     }
 
     /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
@@ -1087,6 +3752,179 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         if placed.len() == 1 {
             // A single-member union is just that member.
             return Ok(placed[0]);
+        }
+        self.backend
+            .compound(&placed)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `linear_pattern(solid, count, spacing, axis)` to a
+    /// [`GeometryBackend::compound`] of `count` copies of the base solid, copy `k`
+    /// translated by `k*spacing` along the pattern axis (`+Z`, the datum
+    /// convention). PURE REUSE of [`GeometryBackend::translate`] +
+    /// [`GeometryBackend::compound`] — exactly the ops `union` lowers to. The base
+    /// solid is built ONCE; each copy reuses that single handle (translated), so the
+    /// kernel never re-derives the geometry.
+    ///
+    /// Positivity is enforced HERE, at the kernel boundary, mirroring the box
+    /// (E0422) and gear (E0404) positivity guards (`count`/`spacing` are runtime
+    /// values, so this is the same lowering-time guard those use, not a static
+    /// type-check):
+    ///  - `count < 1` (or non-finite) => E0423 (a pattern needs at least one copy),
+    ///  - `count > MAX_PATTERN_COPIES` => E0431 (the runaway guard; fuel does not
+    ///    reach lowering, so this bounds the copy count BEFORE the loop),
+    ///  - non-positive `spacing` => E0424 (copies would coincide or invert).
+    ///
+    /// A `count` of exactly 1 is the base solid placed at the origin (no translate,
+    /// no compound) — the degenerate-but-valid single-copy pattern, matching how a
+    /// single-member `union` returns its lone member.
+    fn lower_linear_pattern(
+        &mut self,
+        shape: &crate::ir::Shape,
+        count: f64,
+        spacing: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // Validate + cap the copy count BEFORE any allocation or loop (E0423 / E0431).
+        let n = pattern_count(count, "linear_pattern", "E0423", span)?;
+        finite_param(spacing, "linear_pattern spacing", span)?;
+        // Non-positive spacing would stack every copy on top of the first (or march
+        // backwards), collapsing the pattern. Reject it before the kernel.
+        if spacing <= 0.0 {
+            return Err(Diagnostic::error(
+                "a linear_pattern's spacing must be positive",
+                span,
+            )
+            .with_code("E0424"));
+        }
+
+        // The base solid is inputs[0]; the axis (inputs[1]) is a construction datum
+        // and is not built — the pattern marches along it (`+Z`, the datum
+        // convention shared with cylinder/bore_hole/gear).
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("linear_pattern has no base solid to repeat", span)
+                .with_code("E0423")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "linear_pattern's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+
+        // A single copy is just the base solid (no translate, no compound) — the
+        // same shortcut a single-member union takes.
+        if n == 1 {
+            return Ok(base);
+        }
+
+        let mut placed: Vec<Handle> = Vec::with_capacity(n as usize);
+        for k in 0..n {
+            if k == 0 {
+                placed.push(base);
+            } else {
+                let dz = (k as f64) * spacing;
+                finite_param(dz, "linear_pattern offset", span)?;
+                let copy = self
+                    .backend
+                    .translate(base, 0.0, 0.0, dz)
+                    .map_err(|e| e.into_diagnostic(span))?;
+                placed.push(copy);
+            }
+        }
+        self.backend
+            .compound(&placed)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `circular_pattern(solid, count, radius, axis)` (a bolt circle) to a
+    /// [`GeometryBackend::compound`] of `count` copies of the base solid arranged
+    /// evenly around a full circle of `radius` centred on the pattern axis (`+Z`,
+    /// the datum convention). Each copy is first translated OUT by `radius` along
+    /// `+X`, then rotated about the global Z axis by `k * 2π/count` (k = 0..count-1)
+    /// so the copies land on the circle at an even angular step. PURE REUSE of
+    /// [`GeometryBackend::translate`] + [`GeometryBackend::rotate_z`] +
+    /// [`GeometryBackend::compound`] — exactly the ops the assembly placement and
+    /// `union` lower to. The base solid is built ONCE; every copy reuses that single
+    /// handle (translated, then rotated), so the kernel never re-derives geometry.
+    ///
+    /// Positivity is enforced HERE, at the kernel boundary, mirroring the
+    /// linear_pattern (E0423 / E0424), box (E0422) and gear (E0404) positivity
+    /// guards (`count`/`radius` are runtime values, so this is the same
+    /// lowering-time guard those use, not a static type-check):
+    ///  - `count < 1` (or non-finite) => E0425 (a pattern needs at least one copy),
+    ///  - `count > MAX_PATTERN_COPIES` => E0431 (the runaway guard; fuel does not
+    ///    reach lowering, so this bounds the copy count BEFORE the loop),
+    ///  - non-positive `radius` => E0426 (the bolt circle would collapse to a point).
+    ///
+    /// A `count` of exactly 1 is a single copy placed on the circle (translated out
+    /// by `radius`, the angle-0 position) — the degenerate-but-valid single-copy
+    /// pattern, with no `rotate_z` and no `compound`, matching how a single-member
+    /// `union`/`linear_pattern` returns its lone placement.
+    fn lower_circular_pattern(
+        &mut self,
+        shape: &crate::ir::Shape,
+        count: f64,
+        radius: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // Validate + cap the copy count BEFORE any allocation or loop (E0425 / E0431).
+        let n = pattern_count(count, "circular_pattern", "E0425", span)?;
+        finite_param(radius, "circular_pattern radius", span)?;
+        // Non-positive radius would collapse every copy onto the axis (the centre),
+        // stacking them on top of each other. Reject it before the kernel.
+        if radius <= 0.0 {
+            return Err(Diagnostic::error(
+                "a circular_pattern's radius must be positive",
+                span,
+            )
+            .with_code("E0426"));
+        }
+
+        // The base solid is inputs[0]; the axis (inputs[1]) is a construction datum
+        // and is not built — the pattern revolves about it (`+Z`, the datum
+        // convention shared with cylinder/bore_hole/gear/linear_pattern).
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("circular_pattern has no base solid to repeat", span)
+                .with_code("E0425")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "circular_pattern's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+
+        // Every copy sits on the circle: translate the base OUT by `radius` along +X
+        // once; that radial-arm handle is the angle-0 copy and the thing each later
+        // copy rotates. Built once, reused for all copies.
+        let arm = self
+            .backend
+            .translate(base, radius, 0.0, 0.0)
+            .map_err(|e| e.into_diagnostic(span))?;
+
+        // A single copy is just that radial placement (no rotate, no compound) — the
+        // same shortcut a single-member union / linear_pattern takes.
+        if n == 1 {
+            return Ok(arm);
+        }
+
+        let step = std::f64::consts::TAU / (n as f64);
+        let mut placed: Vec<Handle> = Vec::with_capacity(n as usize);
+        for k in 0..n {
+            if k == 0 {
+                placed.push(arm);
+            } else {
+                let theta = (k as f64) * step;
+                finite_param(theta, "circular_pattern angle", span)?;
+                let copy = self
+                    .backend
+                    .rotate_z(arm, theta)
+                    .map_err(|e| e.into_diagnostic(span))?;
+                placed.push(copy);
+            }
         }
         self.backend
             .compound(&placed)
@@ -1184,6 +4022,11 @@ mod tests {
     use crate::eval::evaluate;
     use crate::lexer::lex;
     use crate::parser::parse;
+
+    /// A resolved sub-shape key as a comparable `(centroid, normal)` tuple — the shape
+    /// the determinism tests compare so a swapped centroid OR normal fails. A named
+    /// alias keeps the nested-tuple signatures clippy-`type_complexity`-clean.
+    type ResolvedFaceSeq = Vec<((f64, f64, f64), (f64, f64, f64))>;
 
     /// Parse + evaluate `src`, asserting a clean front end, and return the IR.
     fn design_of(src: &str) -> Design {
@@ -1370,6 +4213,1357 @@ mod tests {
         );
     }
 
+    // ---- Lowering: revolve (a rectangular section spun about +Z) ----------
+
+    #[test]
+    fn lowering_a_revolve_is_one_revolve_node_with_its_params() {
+        // revolve(20mm, 6mm, 360deg, axis) lowers to a single backend revolve call
+        // carrying the section width/height and the sweep angle (in radians). The
+        // axis input is a datum and is NOT built — exactly one backend node.
+        let src = r#"
+            fn main() { process fdm; emit disc(); }
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 360deg, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("revolve lowers");
+        let Some(StubNode::Revolve { width, height, angle }) = b.node(root) else {
+            panic!("a revolve should lower to a Revolve node, got {:?}", b.node(root));
+        };
+        assert_eq!(*width, 20.0, "section width passes through");
+        assert_eq!(*height, 6.0, "section height passes through");
+        assert!(
+            (*angle - std::f64::consts::TAU).abs() < 1e-9,
+            "360deg is a full turn (2π rad), got {angle}"
+        );
+        // The axis datum builds nothing: exactly one backend node, the revolve.
+        assert_eq!(b.nodes().len(), 1, "only the revolve is built (the axis is a datum)");
+    }
+
+    #[test]
+    fn lowering_a_zero_height_revolve_is_e0427() {
+        // A zero-area section is degenerate. Rejected at the kernel boundary with
+        // E0427, mirroring the box (E0422) positivity guard.
+        let src = r#"
+            fn main() { process fdm; emit disc(); }
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 0.0mm, 360deg, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-height revolve must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0427")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_an_out_of_range_revolve_angle_is_e0428() {
+        // An angle beyond a full turn (here 540deg) would self-overlap the section.
+        // Rejected with E0428 at the kernel boundary.
+        let src = r#"
+            fn main() { process fdm; emit disc(); }
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 540deg, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("an over-2π revolve must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0428")),
+            "got: {err:?}"
+        );
+    }
+
+    // ---- Lowering: linear_pattern (compound of translated copies) --------
+
+    #[test]
+    fn lowering_a_linear_pattern_is_a_compound_of_translated_copies() {
+        // linear_pattern(peg, 3, 10mm, axis) builds the peg ONCE and groups three
+        // copies (the base + two translates) into a compound — pure reuse of the
+        // translate + compound backend ops, like union. Copy k sits at k*10mm on Z.
+        let src = r#"
+            fn main() { process fdm; emit row(); }
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 3, 10.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("linear pattern lowers");
+
+        let Some(StubNode::Compound { parts }) = b.node(root) else {
+            panic!("a 3-copy pattern root should be a compound, got {:?}", b.node(root));
+        };
+        assert_eq!(parts.len(), 3, "three copies in the compound");
+        // Copy 0 is the un-translated base cylinder (diameter 6mm).
+        assert!(matches!(
+            b.node(parts[0]),
+            Some(StubNode::Cylinder { diameter, height }) if *diameter == 6.0 && *height == 4.0
+        ));
+        // Copies 1 and 2 are translates of that SAME base handle, at 10mm and 20mm.
+        let base = parts[0];
+        for (k, &p) in parts.iter().enumerate().skip(1) {
+            let Some(StubNode::Translate { inner, dx, dy, dz }) = b.node(p) else {
+                panic!("copy {k} should be a translate, got {:?}", b.node(p));
+            };
+            assert_eq!(*inner, base, "every copy reuses the single base handle");
+            assert_eq!((*dx, *dy), (0.0, 0.0), "the pattern marches along +Z only");
+            assert_eq!(*dz, (k as f64) * 10.0, "copy {k} sits at k*spacing on Z");
+        }
+    }
+
+    #[test]
+    fn lowering_a_single_copy_pattern_is_just_the_base_solid() {
+        // count == 1 is the degenerate-but-valid single-copy pattern: no translate,
+        // no compound — the base solid itself (mirroring a single-member union).
+        let src = r#"
+            fn main() { process fdm; emit row(); }
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 1, 10.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("single-copy pattern lowers");
+        assert!(
+            matches!(b.node(root), Some(StubNode::Cylinder { diameter, .. }) if *diameter == 6.0),
+            "a 1-copy pattern is just the base cylinder, got {:?}",
+            b.node(root)
+        );
+    }
+
+    #[test]
+    fn lowering_a_zero_count_pattern_is_e0423() {
+        // count < 1 is degenerate (no copies). Rejected at the kernel boundary with
+        // E0423, mirroring the box (E0422) / gear (E0404) positivity guards.
+        let src = r#"
+            fn main() { process fdm; emit row(); }
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 0, 10.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-count pattern must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0423")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_spacing_pattern_is_e0424() {
+        // Non-positive spacing collapses every copy onto the first. Rejected with
+        // E0424 at the kernel boundary.
+        let src = r#"
+            fn main() { process fdm; emit row(); }
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 4, 0.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-spacing pattern must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0424")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_huge_count_linear_pattern_is_e0431_not_a_hang() {
+        // The fuel limiter bounds EVALUATION steps, not lowering: a pattern node costs
+        // ~1 fuel to evaluate and store, but `lower()` is not fuel-limited. A count far
+        // beyond MAX_PATTERN_COPIES must be rejected at the kernel boundary with E0431
+        // BEFORE any with_capacity/loop — turning the untrusted-AI runaway into a clean
+        // localized error instead of an unbounded allocation + b-rep build loop.
+        let src = format!(
+            r#"
+            fn main() {{ process fdm; emit row(); }}
+            fn row() -> Solid {{
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, {}, 10.0mm, axis);
+            }}
+        "#,
+            super::MAX_PATTERN_COPIES + 1
+        );
+        let design = design_of(&src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("an over-large pattern count must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0431")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_max_count_linear_pattern_is_accepted() {
+        // The cap is INCLUSIVE: exactly MAX_PATTERN_COPIES copies must still lower
+        // (the boundary is `> MAX`, not `>= MAX`), so the guard rejects only genuine
+        // runaways, never a legitimate-if-large pattern.
+        let src = format!(
+            r#"
+            fn main() {{ process fdm; emit row(); }}
+            fn row() -> Solid {{
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, {}, 10.0mm, axis);
+            }}
+        "#,
+            super::MAX_PATTERN_COPIES
+        );
+        let design = design_of(&src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("a max-count pattern lowers");
+        let Some(StubNode::Compound { parts }) = b.node(root) else {
+            panic!("a max-count pattern is a compound, got {:?}", b.node(root));
+        };
+        assert_eq!(parts.len(), super::MAX_PATTERN_COPIES as usize);
+    }
+
+    // ---- Lowering: circular_pattern (bolt circle of revolved copies) -----
+
+    #[test]
+    fn lowering_a_circular_pattern_is_a_compound_of_rotated_radial_copies() {
+        // circular_pattern(boss, 4, 25mm, axis) builds the boss ONCE, swings it out
+        // onto a 25mm radius (one translate), then groups four copies (the radial arm
+        // + three rotate_z'd copies of it) into a compound — pure reuse of the
+        // translate + rotate_z + compound backend ops. Copy k sits at angle k*2π/4.
+        let src = r#"
+            fn main() { process fdm; emit bolts(); }
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 4, 25.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("circular pattern lowers");
+
+        let Some(StubNode::Compound { parts }) = b.node(root) else {
+            panic!("a 4-copy pattern root should be a compound, got {:?}", b.node(root));
+        };
+        assert_eq!(parts.len(), 4, "four copies in the compound");
+        // Copy 0 is the radial arm: the base translated OUT by 25mm along +X.
+        let Some(StubNode::Translate { inner: arm_base, dx, dy, dz }) = b.node(parts[0]) else {
+            panic!("copy 0 should be the radial-arm translate, got {:?}", b.node(parts[0]));
+        };
+        assert_eq!((*dx, *dy, *dz), (25.0, 0.0, 0.0), "radial arm sits at +X radius");
+        // That arm wraps the base cylinder (diameter 6mm).
+        assert!(matches!(
+            b.node(*arm_base),
+            Some(StubNode::Cylinder { diameter, height }) if *diameter == 6.0 && *height == 4.0
+        ));
+        let arm = parts[0];
+        let step = std::f64::consts::TAU / 4.0;
+        // Copies 1..3 are rotate_z of that SAME radial arm handle, at k*2π/4.
+        for (k, &p) in parts.iter().enumerate().skip(1) {
+            let Some(StubNode::RotateZ { inner, angle }) = b.node(p) else {
+                panic!("copy {k} should be a rotate_z, got {:?}", b.node(p));
+            };
+            assert_eq!(*inner, arm, "every copy reuses the single radial-arm handle");
+            assert!(
+                (*angle - (k as f64) * step).abs() < 1e-12,
+                "copy {k} sits at the even angular step k*2π/count"
+            );
+        }
+    }
+
+    #[test]
+    fn lowering_a_single_copy_circular_pattern_is_just_the_radial_arm() {
+        // count == 1 is the degenerate-but-valid single-copy pattern: one copy placed
+        // on the circle (the base translated out by radius), no rotate, no compound —
+        // mirroring a single-member union / linear_pattern.
+        let src = r#"
+            fn main() { process fdm; emit bolts(); }
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 1, 25.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("single-copy pattern lowers");
+        let Some(StubNode::Translate { dx, dy, dz, .. }) = b.node(root) else {
+            panic!("a 1-copy bolt circle is just the radial arm, got {:?}", b.node(root));
+        };
+        assert_eq!((*dx, *dy, *dz), (25.0, 0.0, 0.0), "the lone copy sits on the circle");
+    }
+
+    #[test]
+    fn lowering_a_zero_count_circular_pattern_is_e0425() {
+        // count < 1 is degenerate (no copies). Rejected at the kernel boundary with
+        // E0425, mirroring the linear_pattern (E0423) / box (E0422) positivity guards.
+        let src = r#"
+            fn main() { process fdm; emit bolts(); }
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 0, 25.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-count pattern must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0425")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_radius_circular_pattern_is_e0426() {
+        // Non-positive radius collapses every copy onto the axis (the centre).
+        // Rejected with E0426 at the kernel boundary.
+        let src = r#"
+            fn main() { process fdm; emit bolts(); }
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 6, 0.0mm, axis);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-radius pattern must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0426")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_huge_count_circular_pattern_is_e0431_not_a_hang() {
+        // Same fuel-below-the-boundary runaway as the linear case: a count far beyond
+        // MAX_PATTERN_COPIES must be rejected with E0431 at the kernel boundary BEFORE
+        // any with_capacity/loop, never an unbounded rotate_z/compound build.
+        let src = format!(
+            r#"
+            fn main() {{ process fdm; emit bolts(); }}
+            fn bolts() -> Solid {{
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, {}, 25.0mm, axis);
+            }}
+        "#,
+            super::MAX_PATTERN_COPIES + 1
+        );
+        let design = design_of(&src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("an over-large pattern count must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0431")),
+            "got: {err:?}"
+        );
+    }
+
+    // ---- Lowering: fillet (round all edges of a solid) -------------------
+
+    #[test]
+    fn lowering_a_fillet_is_a_fillet_node_over_the_base_solid() {
+        // fillet(box, 4mm) builds the box ONCE and wraps it in a single fillet node
+        // at the given radius — pure reuse of the backend `fillet` op, like the way
+        // bore_hole wraps its blank.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet(block, 4.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("fillet lowers");
+
+        let Some(StubNode::Fillet { inner, radius }) = b.node(root) else {
+            panic!("a fillet root should be a fillet node, got {:?}", b.node(root));
+        };
+        assert_eq!(*radius, 4.0, "the fillet records its uniform radius");
+        // The wrapped node is the base box (50 x 30 x 20).
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Box { dx, dy, dz }) if *dx == 50.0 && *dy == 30.0 && *dz == 20.0
+        ));
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_fillet_radius_is_e0429() {
+        // A zero/negative radius rounds nothing (or inverts): degenerate. Rejected at
+        // the kernel boundary with E0429, mirroring the box (E0422) positivity guard.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet(block, 0.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-radius fillet must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0429")),
+            "got: {err:?}"
+        );
+    }
+
+    // ---- Lowering: shell (hollow a solid, open faces) --------------------
+
+    #[test]
+    fn lowering_a_shell_is_a_shell_node_over_the_base_solid() {
+        // shell(box, b.face_top, 2mm) builds the box ONCE and wraps it in a single
+        // shell node — pure reuse of the backend `shell` op, like fillet/bore_hole.
+        // The resolved open-face count is exactly 1 (the single +Z face).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 2.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("shell lowers");
+
+        let Some(StubNode::Shell {
+            inner,
+            open_faces,
+            thickness,
+        }) = b.node(root)
+        else {
+            panic!("a shell root should be a shell node, got {:?}", b.node(root));
+        };
+        assert_eq!(*thickness, 2.0, "the shell records its wall thickness");
+        assert_eq!(*open_faces, 1, "`.face_top` resolves to exactly one face");
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Box { dx, dy, dz }) if *dx == 50.0 && *dy == 30.0 && *dz == 20.0
+        ));
+    }
+
+    #[test]
+    fn lowering_a_shell_with_a_list_of_open_faces_resolves_each() {
+        // The list form `[b.face_top, b.face_xmin]` opens two faces — the resolved key
+        // count is 2 (a tray). The single form is sugar for a 1-element list.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, [block.face_top, block.face_xmin], 1.5mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("list-form shell lowers");
+        let Some(StubNode::Shell { open_faces, .. }) = b.node(root) else {
+            panic!("expected a shell node, got {:?}", b.node(root));
+        };
+        assert_eq!(*open_faces, 2, "two distinct faces resolve to two keys");
+    }
+
+    #[test]
+    fn lowering_a_face_tag_on_a_non_box_is_e0434() {
+        // The face-tag catalog is defined for the `box` primitive (§5/§7 Phase 1). A
+        // `.face_top` on a cylinder names no face under the rule → E0434, never a
+        // silent empty open set.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let cyl = cylinder(34.0mm, 20.0mm, datum_z());
+                return shell(cyl, cyl.face_top, 2.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-match face tag must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0434")),
+            "expected E0434, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_shell_thickness_is_e0437() {
+        // A zero/negative thickness hollows nothing (or inverts): degenerate. Rejected
+        // at the kernel boundary with E0437, mirroring the box (E0422) guard.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 0.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-thickness shell must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0437")),
+            "expected E0437, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_too_thick_shell_wall_is_e0437() {
+        // A thickness ≥ half the smallest extent (here 20mm/2 = 10mm) would consume the
+        // whole wall — rejected with E0437 before the kernel.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 12.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a too-thick wall must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0437")),
+            "expected E0437, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_shell_opening_all_faces_is_e0438() {
+        // Opening the universal `all` set (every face) leaves no closed wall to hollow
+        // against — E0438, never a silent degenerate shell.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_all, 2.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("opening all faces must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0438")),
+            "expected E0438, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn box_face_tag_resolution_is_canonical_and_total() {
+        // The §3 rule resolves the box catalog to the expected centroids/normals, and
+        // an unknown tag resolves to the EMPTY set (the caller turns that into E0434).
+        let ext = Some((50.0, 30.0, 20.0));
+        let top = resolve_box_face_tag(ext, "top");
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].point, (25.0, 15.0, 20.0));
+        assert_eq!(top[0].normal, (0.0, 0.0, 1.0));
+
+        let bottom = resolve_box_face_tag(ext, "bottom");
+        assert_eq!(bottom[0].point, (25.0, 15.0, 0.0));
+        assert_eq!(bottom[0].normal, (0.0, 0.0, -1.0));
+
+        let all = resolve_box_face_tag(ext, "all");
+        assert_eq!(all.len(), 6, "`all` names every face");
+        // The §3 canonical tie-break orders by (z, y, x): the -Z bottom (z=0) sorts
+        // first, the +Z top (z=20) sorts last.
+        assert_eq!(all.first().unwrap().point.2, 0.0, "bottom (z=0) sorts first");
+        assert_eq!(all.last().unwrap().point.2, 20.0, "top (z=20) sorts last");
+
+        // Unknown tag / non-box base => empty (a zero-match, E0434 upstream).
+        assert!(resolve_box_face_tag(ext, "nope").is_empty());
+        assert!(resolve_box_face_tag(None, "top").is_empty());
+    }
+
+    #[test]
+    fn shell_face_tag_resolution_is_deterministic_across_build_orders() {
+        // DESIGN RISK #2 (the determinism contract): the SAME logical box reached by
+        // two GENUINELY DIFFERENT arithmetic paths to the same extents must resolve
+        // `.face_top` (and the universal `all`) to the BIT-IDENTICAL canonical key
+        // sequence — the resolution depends only on the IR extents + the tag, never the
+        // kernel's face order. The two "build orders" below compute the same
+        // (50, 30, 20) extents two different ways (a direct triple vs. a sum/product
+        // reduction), so any order-dependence in the rule would surface as a mismatch.
+        let order_a = Some((50.0, 30.0, 20.0));
+        // Same extents reached differently: 50 = 30 + 20, 30 = 6 * 5, 20 = 100 / 5.
+        let order_b = Some((30.0 + 20.0, 6.0 * 5.0, 100.0 / 5.0));
+        assert_eq!(order_a, order_b, "the two build orders are the same box");
+
+        // `.face_top` resolves to the IDENTICAL key (centroid AND normal) both ways.
+        let top_a = resolve_box_face_tag(order_a, "top");
+        let top_b = resolve_box_face_tag(order_b, "top");
+        assert_eq!(top_a.len(), top_b.len(), "same resolved face count both ways");
+        for (a, b) in top_a.iter().zip(top_b.iter()) {
+            assert_eq!(a.point, b.point, "the resolved centroid is bit-identical");
+            assert_eq!(a.normal, b.normal, "the resolved normal is bit-identical");
+        }
+
+        // And the universal `all` set is in the SAME canonical order both ways — the §3
+        // tie-break, not kernel iteration order, owns the full (centroid, normal)
+        // SEQUENCE. We compare the WHOLE FaceKey, not just the centroid, so a swapped
+        // normal would also fail.
+        let all_a = resolve_box_face_tag(order_a, "all");
+        let all_b = resolve_box_face_tag(order_b, "all");
+        let seq = |ks: &[FaceKey]| -> ResolvedFaceSeq {
+            ks.iter().map(|k| (k.point, k.normal)).collect()
+        };
+        assert_eq!(
+            seq(&all_a),
+            seq(&all_b),
+            "the canonical face-key SEQUENCE is identical across build orders"
+        );
+    }
+
+    #[test]
+    fn shell_face_tag_resolution_matches_through_the_full_lowering() {
+        // Build the SAME 50x30x20 cup two different ways — once with the block bound
+        // by `let`, once with the same block flowed through a helper fn — and assert
+        // the lowered shell records the SAME resolved open-face count, end to end. The
+        // reference scheme is stable under how the box reaches `shell`, not just in the
+        // rule in isolation (design risk #2, through the lowerer).
+        let via_let = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 2.0mm);
+            }
+        "#;
+        let via_helper = r#"
+            fn main() { process fdm; emit b(); }
+            fn mk() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+            fn b() -> Solid {
+                let block = mk();
+                return shell(block, block.face_top, 2.0mm);
+            }
+        "#;
+        // Lower each source, assert the shell records the SAME open-face COUNT, AND —
+        // to pin design risk #2 directly at the datum-core boundary — recover each
+        // design's box extents and resolve `.face_top` through the SAME canonical rule
+        // the lowerer uses, then compare the full resolved FaceKey SEQUENCE (centroid +
+        // normal), not merely the count.
+        let resolve_of = |src: &str| -> (usize, ResolvedFaceSeq) {
+            let design = design_of(src);
+            let mut b = StubBackend::new();
+            let root = lower(&design, &mut b).expect("shell lowers");
+            let open_faces = match b.node(root) {
+                Some(StubNode::Shell { open_faces, .. }) => *open_faces,
+                other => panic!("expected a shell, got {other:?}"),
+            };
+            // Recover the box extents from the IR and resolve the open-face tag through
+            // the canonical §3 rule — the exact selection the lowerer performed.
+            let extents = design.shapes.iter().find_map(|s| match &s.kind {
+                ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+                _ => None,
+            });
+            let keys: ResolvedFaceSeq = resolve_box_face_tag(extents, "top")
+                .iter()
+                .map(|k| (k.point, k.normal))
+                .collect();
+            (open_faces, keys)
+        };
+        let (count_let, keys_let) = resolve_of(via_let);
+        let (count_helper, keys_helper) = resolve_of(via_helper);
+        assert_eq!(
+            count_let, count_helper,
+            "the same cup built two ways resolves the same open-face set"
+        );
+        assert_eq!(
+            keys_let, keys_helper,
+            "the resolved open-face KEY SEQUENCE is identical across build methods"
+        );
+        assert_eq!(count_let, 1, "the cup opens exactly one face");
+        assert_eq!(keys_let.len(), 1, "the resolved key set is exactly one face");
+    }
+
+    // ---- Edge tags + selective fillet/chamfer (Pillar 2 Phase 2) ---------
+
+    #[test]
+    fn box_edge_tag_resolution_is_canonical_and_total() {
+        // The §3 EDGE rule resolves the box edge catalog (§5) to the expected
+        // midpoints, and an unknown tag / non-box base resolves to the EMPTY set (the
+        // caller turns that into E0434).
+        let ext = Some((50.0, 30.0, 20.0));
+        let top = resolve_box_edge_tag(ext, "top");
+        assert_eq!(top.len(), 4, "`top` names the 4 top-rim edges");
+        assert!(top.iter().all(|e| e.point.2 == 20.0), "all at z=dz");
+
+        let bottom = resolve_box_edge_tag(ext, "bottom");
+        assert_eq!(bottom.len(), 4, "`bottom` names the 4 bottom-rim edges");
+        assert!(bottom.iter().all(|e| e.point.2 == 0.0), "all at z=0");
+
+        let vertical = resolve_box_edge_tag(ext, "vertical");
+        assert_eq!(vertical.len(), 4, "`vertical` names the 4 uprights");
+        assert!(
+            vertical.iter().all(|e| e.length == 20.0),
+            "each upright is dz=20mm long"
+        );
+
+        let all = resolve_box_edge_tag(ext, "all");
+        assert_eq!(all.len(), 12, "`all` names every edge of the box");
+        // The §3 canonical tie-break orders by (z, y, x, length): the bottom rim
+        // (z=0) sorts first, the top rim (z=dz) sorts last.
+        assert_eq!(all.first().unwrap().point.2, 0.0, "bottom edge sorts first");
+        assert_eq!(all.last().unwrap().point.2, 20.0, "top edge sorts last");
+
+        // Unknown tag / non-box base => empty (a zero-match, E0434 upstream).
+        assert!(resolve_box_edge_tag(ext, "nope").is_empty());
+        assert!(resolve_box_edge_tag(None, "top").is_empty());
+    }
+
+    #[test]
+    fn edge_between_names_exactly_one_edge_for_adjacent_faces() {
+        // Approach C: the edge shared by two ADJACENT faces is unique. top + xmin share
+        // the single top-rim edge at x=0; the resolution is deterministic.
+        let ext = Some((50.0, 30.0, 20.0));
+        let e = resolve_box_edge_between(ext, "top", "xmin")
+            .expect("top + xmin share exactly one edge");
+        assert_eq!(e.len(), 1, "adjacent faces share exactly one edge");
+        assert_eq!(e[0].point, (0.0, 15.0, 20.0), "the +Z, x=0 rim edge");
+    }
+
+    #[test]
+    fn edge_between_opposite_faces_share_zero_edges() {
+        // top + bottom are OPPOSITE faces — they share NO edge. The resolver returns
+        // None (the caller maps that to E0444, never a silent empty pick).
+        let ext = Some((50.0, 30.0, 20.0));
+        assert!(
+            resolve_box_edge_between(ext, "top", "bottom").is_none(),
+            "opposite faces share no edge → None (E0444 upstream)"
+        );
+    }
+
+    #[test]
+    fn box_edge_tag_resolution_is_deterministic_across_resolutions() {
+        // DESIGN RISK #2 (the determinism contract) for EDGES: resolving the same tag
+        // twice yields a bit-identical key SEQUENCE — the §3 tie-break, not kernel
+        // order, owns it. `all` is the strongest check (all 12 edges, canonically
+        // ordered).
+        let ext = Some((50.0, 30.0, 20.0));
+        let a = resolve_box_edge_tag(ext, "all");
+        let b = resolve_box_edge_tag(ext, "all");
+        let keys_a: Vec<((f64, f64, f64), f64)> = a.iter().map(|e| (e.point, e.length)).collect();
+        let keys_b: Vec<((f64, f64, f64), f64)> = b.iter().map(|e| (e.point, e.length)).collect();
+        assert_eq!(
+            keys_a, keys_b,
+            "the canonical edge-key SEQUENCE is identical across resolutions"
+        );
+        // And the edge_between of the same two faces is stable.
+        let one = resolve_box_edge_between(ext, "top", "ymax");
+        let two = resolve_box_edge_between(ext, "top", "ymax");
+        assert_eq!(one, two, "edge_between is deterministic");
+    }
+
+    #[test]
+    fn lowering_a_selective_fillet_records_the_resolved_edge_count() {
+        // fillet_edges(b.edge_vertical, 4mm) builds the box ONCE and wraps it in a
+        // single FilletEdges node recording the 4 RESOLVED vertical edges (the §3 rule
+        // selected them) — a SUBSET of the 12, proving selectivity at the IR level.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 4.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("selective fillet lowers");
+        let Some(StubNode::FilletEdges { inner, edges, radius }) = b.node(root) else {
+            panic!("expected a fillet_edges node, got {:?}", b.node(root));
+        };
+        assert_eq!(*radius, 4.0, "the selective fillet records its radius");
+        assert_eq!(*edges, 4, "only the 4 vertical edges were resolved (a subset of 12)");
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Box { dx, dy, dz }) if *dx == 50.0 && *dy == 30.0 && *dz == 20.0
+        ));
+    }
+
+    #[test]
+    fn lowering_an_edge_between_fillet_records_one_edge() {
+        // fillet_edges(edge_between(b.face_top, b.face_xmin), 3mm) resolves to EXACTLY
+        // one edge (Approach C) — proving the edge_between operator names a single edge.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                let e = edge_between(block.face_top, block.face_xmin);
+                return fillet_edges(e, 3.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("edge_between fillet lowers");
+        let Some(StubNode::FilletEdges { edges, .. }) = b.node(root) else {
+            panic!("expected a fillet_edges node, got {:?}", b.node(root));
+        };
+        assert_eq!(*edges, 1, "edge_between(top, xmin) names exactly one edge");
+    }
+
+    #[test]
+    fn lowering_an_unknown_edge_tag_is_e0434() {
+        // `.edge_diagonal` is not in the box catalog → a zero-match tag → E0434, never a
+        // silent empty edge set.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_diagonal, 3.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("an unknown edge tag must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0434")),
+            "expected E0434, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_selective_fillet_radius_is_e0435() {
+        // A zero/negative radius rounds nothing (or inverts): degenerate. Rejected at
+        // the kernel boundary with E0435 (the selective analogue of E0429).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 0.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-radius selective fillet must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0435")),
+            "expected E0435, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_selective_chamfer_distance_is_e0435() {
+        // A zero/negative distance bevels nothing: degenerate. E0435, mirroring the
+        // selective fillet guard.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer_edges(block.edge_top, -1.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a negative-distance selective chamfer must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0435")),
+            "expected E0435, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_an_ambiguous_edge_between_is_e0444() {
+        // top + bottom are OPPOSITE faces — they share no edge. edge_between is then
+        // ambiguous/empty → E0444 at lowering, never a silent empty pick.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                let e = edge_between(block.face_top, block.face_bottom);
+                return fillet_edges(e, 3.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("an ambiguous edge_between must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0444")),
+            "expected E0444, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn selective_fillet_resolves_fewer_edges_than_all_edges_fillet() {
+        // SELECTIVITY at the IR level: a `vertical` selective fillet resolves 4 edges;
+        // the universal `all` tag resolves all 12. Fewer edges rounded → less material
+        // removed (the volume relationship is asserted end-to-end in the OCCT tests).
+        let selective = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 3.0mm);
+            }
+        "#;
+        let all_edges = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_all, 3.0mm);
+            }
+        "#;
+        let count = |src: &str| -> usize {
+            let design = design_of(src);
+            let mut b = StubBackend::new();
+            let root = lower(&design, &mut b).expect("lowers");
+            match b.node(root) {
+                Some(StubNode::FilletEdges { edges, .. }) => *edges,
+                other => panic!("expected fillet_edges, got {other:?}"),
+            }
+        };
+        assert_eq!(count(selective), 4);
+        assert_eq!(count(all_edges), 12);
+        assert!(
+            count(selective) < count(all_edges),
+            "a selective fillet rounds FEWER edges than the all-edges fillet"
+        );
+    }
+
+    // ---- Lowering: chamfer (bevel all edges of a solid) ------------------
+
+    #[test]
+    fn lowering_a_chamfer_is_a_chamfer_node_over_the_base_solid() {
+        // chamfer(box, 4mm) builds the box ONCE and wraps it in a single chamfer node
+        // at the given distance — pure reuse of the backend `chamfer` op, like the way
+        // fillet wraps its base.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block, 4.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("chamfer lowers");
+
+        let Some(StubNode::Chamfer { inner, distance }) = b.node(root) else {
+            panic!("a chamfer root should be a chamfer node, got {:?}", b.node(root));
+        };
+        assert_eq!(*distance, 4.0, "the chamfer records its uniform distance");
+        // The wrapped node is the base box (50 x 30 x 20).
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Box { dx, dy, dz }) if *dx == 50.0 && *dy == 30.0 && *dz == 20.0
+        ));
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_chamfer_distance_is_e0432() {
+        // A zero/negative distance bevels nothing (or inverts): degenerate. Rejected
+        // at the kernel boundary with E0432, mirroring the fillet (E0429) guard.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block, 0.0mm);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-distance chamfer must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0432")),
+            "got: {err:?}"
+        );
+    }
+
+    // ---- Lowering: extrude (a profile dragged along an axis) -------------
+
+    #[test]
+    fn lowering_an_extrude_is_a_profile_then_an_extrude_node() {
+        // extrude(rect_profile(40,20), 25mm, datum_z()) discretizes the profile to a
+        // planar face (a `profile` node) then prisms it 25mm along +Z (an `extrude`
+        // node wrapping that face) — the two backend ops the design specifies.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let sect = rect_profile(40.0mm, 20.0mm);
+                return extrude(sect, 25.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("extrude lowers");
+
+        let Some(StubNode::Extrude { profile, height }) = b.node(root) else {
+            panic!("an extrude root should be an extrude node, got {:?}", b.node(root));
+        };
+        assert_eq!(*height, 25.0, "the extrude records its height");
+        // The wrapped node is the profile face (a rectangle => 4 polygon vertices).
+        assert!(matches!(
+            b.node(*profile),
+            Some(StubNode::Profile { points }) if *points == 4
+        ));
+    }
+
+    #[test]
+    fn lowering_a_hex_profile_discretizes_to_six_vertices() {
+        // A regular_profile(6, …) lowers to a 6-vertex polygon face (one vertex per
+        // side) — the deterministic discretization owned by datum-core.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("hex extrude lowers");
+        let Some(StubNode::Extrude { profile, .. }) = b.node(root) else {
+            panic!("expected an extrude node");
+        };
+        assert!(matches!(
+            b.node(*profile),
+            Some(StubNode::Profile { points }) if *points == 6
+        ));
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_extrude_height_is_e0441() {
+        // A zero/negative height extrudes nothing: degenerate. Rejected at the kernel
+        // boundary with E0441, mirroring the box (E0422) positivity guard.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return extrude(rect_profile(40.0mm, 20.0mm), 0.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-height extrude must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0441")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_degenerate_rect_profile_is_e0439() {
+        // A zero-width profile has no area: degenerate. The discretization rejects it
+        // with E0439 (mirroring the box E0422 positivity guard).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return extrude(rect_profile(0.0mm, 20.0mm), 25.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a degenerate profile must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0439")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_two_sided_regular_profile_is_e0439() {
+        // A polygon needs at least 3 sides; `regular_profile(2, …)` is rejected with
+        // E0439 (a polygon is a triangle or more).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return extrude(regular_profile(2, 12.0mm), 25.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a 2-sided regular profile must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0439")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn profile_polygon_is_deterministic_across_evaluations() {
+        // DETERMINISM (design risk #2): the same source must discretize the same
+        // profile to the SAME polygon, vertex-for-vertex, every time — the §3 contract.
+        // Build the same hex profile twice and assert the polygons are byte-identical.
+        let hex = Profile::Regular {
+            n: crate::ir::Quantity::count(6.0),
+            across_flats: crate::ir::Quantity::mm(12.0),
+        };
+        let a = profile_polygon(&hex, Span::new(0, 0)).expect("poly a");
+        let b = profile_polygon(&hex, Span::new(0, 0)).expect("poly b");
+        assert_eq!(a, b, "the same profile must discretize identically");
+        assert_eq!(a.len(), 6, "a hexagon has 6 vertices");
+
+        // Two ways to name the SAME circle (a fresh build each time) discretize to the
+        // SAME polygon — the resolution does not depend on construction order.
+        let circ = Profile::Circle {
+            d: crate::ir::Quantity::mm(20.0),
+        };
+        let c1 = profile_polygon(&circ, Span::new(0, 0)).expect("circle 1");
+        let c2 = profile_polygon(&circ, Span::new(0, 0)).expect("circle 2");
+        assert_eq!(c1, c2);
+        assert_eq!(c1.len(), PROFILE_ARC_SEGMENTS as usize);
+    }
+
+    // ---- Lowering: sweep (a profile dragged along a path) ----------------
+
+    #[test]
+    fn lowering_a_sweep_is_a_profile_then_a_sweep_node() {
+        // sweep(circle_profile(10), arc_path(30mm, 90deg)) discretizes the section to a
+        // planar face (a `profile` node) then sweeps it along the arc polyline (a
+        // `sweep` node wrapping that face) — the two backend ops the design specifies.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let sect = circle_profile(10.0mm);
+                let path = arc_path(30.0mm, 90deg);
+                return sweep(sect, path);
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("sweep lowers");
+
+        let Some(StubNode::Sweep { inner, path_points }) = b.node(root) else {
+            panic!("a sweep root should be a sweep node, got {:?}", b.node(root));
+        };
+        // The wrapped node is the circle section face (PROFILE_ARC_SEGMENTS vertices).
+        assert!(matches!(
+            b.node(*inner),
+            Some(StubNode::Profile { points }) if *points == PROFILE_ARC_SEGMENTS as usize
+        ));
+        // The arc spine has at least two points (a 90° arc => one quarter-turn worth).
+        assert!(*path_points >= 2, "the path has at least two points");
+    }
+
+    #[test]
+    fn lowering_a_helix_sweep_builds_a_coarse_spring() {
+        // A helix_path sweep lowers to a profile + sweep with a many-point spine (one
+        // per path segment over the turns) — a coarse spring. It must lower cleanly.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return sweep(circle_profile(3.0mm), helix_path(20.0mm, 8.0mm, 3));
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("helix sweep lowers");
+        let Some(StubNode::Sweep { path_points, .. }) = b.node(root) else {
+            panic!("expected a sweep node");
+        };
+        // 3 turns × 64 segments/turn => ~192 spine points: a genuine coarse helix.
+        assert!(
+            *path_points > 100,
+            "a 3-turn helix should have many spine points, got {path_points}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_degenerate_arc_path_is_e0440() {
+        // arc_path with a zero radius (or an angle outside (0, 2π]) sweeps nothing:
+        // degenerate. Rejected at the kernel boundary with E0440, mirroring revolve.
+        let zero_radius = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return sweep(circle_profile(5.0mm), arc_path(0.0mm, 90deg)); }
+        "#;
+        let design = design_of(zero_radius);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-radius arc must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0440")),
+            "got: {err:?}"
+        );
+
+        // An angle beyond a full turn (> 2π) would self-overlap: also E0440.
+        let big_angle = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return sweep(circle_profile(5.0mm), arc_path(30.0mm, 7.0rad)); }
+        "#;
+        let design = design_of(big_angle);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a >2π arc angle must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0440")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_degenerate_helix_path_is_e0440() {
+        // helix_path with a non-positive pitch (or turns) sweeps nothing: E0440.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return sweep(circle_profile(3.0mm), helix_path(20.0mm, 0.0mm, 3)); }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-pitch helix must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0440")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_huge_helix_turns_is_e0440_not_a_hang() {
+        // RUNAWAY GUARD (invariant 2): `turns` is an untrusted input that drives the
+        // (non-fuel-limited) path discretization loop. A gigantic turns count must be a
+        // clean E0440 (the MAX_PATH_SEGMENTS cap), NEVER a hang / OOM.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return sweep(circle_profile(1.0mm), helix_path(10.0mm, 2.0mm, 1000000000)); }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a runaway helix must be capped");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0440")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn path_wire_is_deterministic_across_evaluations() {
+        // DETERMINISM (design risk #2): the same source must discretize the same path
+        // to the SAME polyline, point-for-point, every time — the §3 contract. Build the
+        // same arc and helix twice and assert the polylines are byte-identical.
+        let arc = crate::ir::Path::Arc {
+            radius: crate::ir::Quantity::mm(30.0),
+            angle: crate::ir::Quantity::new(
+                std::f64::consts::FRAC_PI_2,
+                crate::units::Dimension::Angle,
+            ),
+        };
+        let a1 = path_wire(&arc, Span::new(0, 0)).expect("arc 1");
+        let a2 = path_wire(&arc, Span::new(0, 0)).expect("arc 2");
+        assert_eq!(a1, a2, "the same arc path must discretize identically");
+        assert!(a1.points.len() >= 2, "an arc has at least two points");
+        // The first point is at the origin (where the profile section sits).
+        assert_eq!(a1.points[0], (0.0, 0.0, 0.0), "the path starts at the origin");
+
+        let helix = crate::ir::Path::Helix {
+            radius: crate::ir::Quantity::mm(20.0),
+            pitch: crate::ir::Quantity::mm(8.0),
+            turns: crate::ir::Quantity::count(3.0),
+        };
+        let h1 = path_wire(&helix, Span::new(0, 0)).expect("helix 1");
+        let h2 = path_wire(&helix, Span::new(0, 0)).expect("helix 2");
+        assert_eq!(h1, h2, "the same helix path must discretize identically");
+        assert_eq!(h1.points[0], (0.0, 0.0, 0.0), "the helix starts at the origin");
+    }
+
+    // ---- Lowering: loft (a list of profiles blended along an axis) -------
+
+    #[test]
+    fn lowering_a_loft_is_placed_profiles_then_a_loft_node() {
+        // loft([rect, circle], 30mm, datum_z()) builds one profile face per section,
+        // places each at its even height (a translate), then blends them (a `loft` node).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("loft lowers");
+
+        let Some(StubNode::Loft { sections }) = b.node(root) else {
+            panic!("a loft root should be a loft node, got {:?}", b.node(root));
+        };
+        assert_eq!(sections.len(), 2, "two sections");
+        // Each section is a placed (translated) profile face. The first is at Z=0, the
+        // last at Z=30mm.
+        let Some(StubNode::Translate { inner: f0, dz: z0, .. }) = b.node(sections[0]) else {
+            panic!("section 0 should be a placed face");
+        };
+        let Some(StubNode::Translate { dz: z1, .. }) = b.node(sections[1]) else {
+            panic!("section 1 should be a placed face");
+        };
+        assert_eq!(*z0, 0.0, "the first section sits at Z=0");
+        assert_eq!(*z1, 30.0, "the last section sits at Z=height");
+        // The first wrapped face is the rectangle (4 vertices).
+        assert!(matches!(
+            b.node(*f0),
+            Some(StubNode::Profile { points }) if *points == 4
+        ));
+    }
+
+    #[test]
+    fn lowering_a_one_profile_loft_is_e0442() {
+        // A loft needs at least 2 profiles to blend between. One is degenerate: E0442.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return loft([rect_profile(40.0mm, 20.0mm)], 30.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a 1-profile loft must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0442")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_runaway_loft_profile_list_is_e0442_not_a_hang() {
+        // RUNAWAY GUARD (invariant 2): the profile list is an untrusted input that
+        // drives the (non-fuel-limited) lowering loop. A list far over
+        // MAX_PROFILE_SECTIONS must be a clean E0442, NEVER a hang. Build a list of
+        // (MAX_PROFILE_SECTIONS + 1) profiles directly on the design and lower it.
+        let mut design = Design::default();
+        let mut profiles = Vec::new();
+        for _ in 0..(MAX_PROFILE_SECTIONS + 1) {
+            profiles.push(design.add_profile(Profile::Circle {
+                d: crate::ir::Quantity::mm(10.0),
+            }));
+        }
+        let axis = design.add_shape(ShapeKind::Axis, Span::new(0, 0), Vec::new());
+        let root = design.add_shape(
+            ShapeKind::Loft {
+                profiles,
+                height: crate::ir::Quantity::mm(30.0),
+            },
+            Span::new(0, 0),
+            vec![axis],
+        );
+        // Lower the loft root directly (it is the emitted deliverable).
+        let mut b = StubBackend::new();
+        let err =
+            lower_shape_to(&design, &mut b, root).expect_err("a runaway loft must be capped");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0442")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowering_a_nonpositive_loft_height_is_e0441() {
+        // A zero/negative height lofts nothing: degenerate. Rejected with E0441.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                return loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 0.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let err = lower(&design, &mut b).expect_err("a zero-height loft must be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0441")),
+            "got: {err:?}"
+        );
+    }
+
     // ---- Lowering: gear_pair (placement at center distance) --------------
 
     #[test]
@@ -1424,12 +5618,23 @@ mod tests {
             .map(|n| match n {
                 StubNode::Cylinder { .. } => "cylinder",
                 StubNode::Box { .. } => "box",
+                StubNode::Revolve { .. } => "revolve",
                 StubNode::Cut { .. } => "cut",
                 StubNode::Fuse { .. } => "fuse",
                 StubNode::Translate { .. } => "translate",
                 StubNode::Compound { .. } => "compound",
                 StubNode::GearPrism { .. } => "gear",
                 StubNode::RotateZ { .. } => "rotate_z",
+                StubNode::Fillet { .. } => "fillet",
+                StubNode::Chamfer { .. } => "chamfer",
+                StubNode::Profile { .. } => "profile",
+                StubNode::Extrude { .. } => "extrude",
+                StubNode::Shell { .. } => "shell",
+                StubNode::FilletEdges { .. } => "fillet_edges",
+                StubNode::ChamferEdges { .. } => "chamfer_edges",
+                StubNode::Sweep { .. } => "sweep",
+                StubNode::Loft { .. } => "loft",
+                StubNode::Imported { .. } => "imported",
             })
             .collect();
         assert_eq!(

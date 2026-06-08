@@ -505,18 +505,24 @@ indexing.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
-These fire when resolving `import "…";` and `module::name` references. Note: a **missing entry file**
-for `check`/`build`/`verify`/`assembly` is reported here as **`E0380`** (exit 1), not as a usage
-error — see §8.
+These fire when resolving `import "…";` and `module::name` references. Note: a **missing _entry_
+file** (the `<PATH>` you pass on the command line) is caught BEFORE the loader by a shared
+`missing_file_guard` and is a usage / I/O error — **exit `2`** — uniformly across every
+file-consuming subcommand (`check`/`build`/`verify`/`assembly`/`bom`/`lex`). `E0380` below is for a
+missing/unreadable module reached _from inside_ a loadable design (a broken `import`, or a directory
+member that vanished) — a genuine compile rejection (exit `1`). See §8.
 
 ### E0380 — I/O error reading a module
-Cannot read a file/dir (metadata/read/read_dir error). Message: `` cannot read module `P`: E `` /
-`` cannot read `P`: E `` / `` cannot read module directory `P`: E ``.
+Cannot read a file/dir (metadata/read/read_dir error) while loading a module REFERENCED from a
+design that was itself read — a broken `import "…";`, or a directory module whose member became
+unreadable. (A missing top-level `<PATH>` never reaches here; the CLI's `missing_file_guard` returns
+exit `2` first — §8.) Message: `` cannot read module `P`: E `` / `` cannot read `P`: E `` /
+`` cannot read module directory `P`: E ``.
 ```
-$ datum check /tmp/does-not-exist.datum
-[E0380] cannot read module `/tmp/does-not-exist.datum`: No such file or directory (os error 2)
+$ datum check existing_entry_with_a_dangling_import.datum
+[E0380] cannot read module `./missing_sibling.datum`: No such file or directory (os error 2)
 ```
-**Fix:** point at a real file or module directory.
+**Fix:** point the `import` (or directory member) at a real file or module directory.
 
 ### E0381 — cannot load an imported module
 An import resolved but `read_module` returned None. Message: `` cannot load imported module `X` ``.
@@ -597,6 +603,43 @@ disambiguation.
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | — | `a gear's helix angle must be at most 45°` |
+| E0422 | — | `a box's x, y and z extents must all be positive` |
+| E0423 | — | `a linear_pattern needs a count of at least 1` |
+| E0424 | — | `a linear_pattern's spacing must be positive` |
+| E0425 | — | `a circular_pattern needs a count of at least 1` |
+| E0426 | — | `a circular_pattern's radius must be positive` |
+| E0427 | — | `a revolve's width and height must both be positive` |
+| E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` |
+| E0429 | — | `a fillet's radius must be positive` |
+| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` |
+| E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
+| E0432 | — | `a chamfer's distance must be positive` |
+| E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` |
+| E0434 | — | `.face_… / .edge_… names no faces/edges on this solid` (a zero-match face/edge tag) |
+| E0435 | — | `a fillet's radius must be positive` / `a chamfer's distance must be positive` (selective `fillet_edges`/`chamfer_edges`) |
+| E0436 | — | `could not fillet/chamfer the selected edges … — the radius/distance is likely too large for the smallest selected edge` |
+| E0437 | — | `a shell's wall thickness must be positive` / `… must be less than half the solid's smallest extent` / `could not shell the solid …` |
+| E0438 | — | `a shell must leave at least one face open` / `a shell cannot leave ALL faces open` |
+| E0439 | — | `a profile's … must be positive` / `a regular_profile needs at least 3 sides` |
+| E0440 | — | `a path's … must be positive` / `an arc_path's angle must be greater than 0 and at most 2π` / `a helix_path's segment count exceeds the maximum` (a degenerate or runaway sweep path) |
+| E0441 | — | `an extrude's height must be positive` / `a loft's height must be positive` |
+| E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
+| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` |
+| E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
+| E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
+| E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
+| E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`) — caught in the evaluator before any file read |
+| E0448 | — | `.mate_…` on an imported solid with no clean analytic mate feature (chiefly an STL mesh — a facet soup has no nameable cylindrical/planar mate) |
+| E0449 | — | `.face_…/.edge_… names a construction face/edge of an IMPORTED solid` (a tagged in-place edit — `shell`, selective `fillet_edges`/`chamfer_edges` — of a bought part with no construction history; `union`/`bore_hole`/`cut` and the all-edges `fillet`/`chamfer` via `.edge_all` are fine) |
+| E0450 | — | `.mate_outer/.mate_bore/.mate_face` resolves to **zero** mate features on the imported solid (the import analogue of E0434) |
+| E0451 | — | `.mate_*` is **ambiguous** — two equally-dominant mate features of different size tie after the canonical resolution (never a silent pick) |
+| E0452 | — | `pocket_to_fit`/`insertion_bevel` fit class is **invalid** (no defined interference against the implicit `H7` datum hole — chiefly a second hole where a shaft is wanted) |
+| E0453 | — | `insertion_bevel` **lead-in** is non-positive, or ≥ the part's measured engagement depth (the bevel would consume the whole insertion) |
+| E0454 | — | `insertion_bevel` **clearance** is non-positive, or ≥ the lead-in (too large to form a valid ramp) |
+| E0455 | — | the **derived bevel setback** (from clearance + lead-in) is too large for the pocket-mouth edge — the kernel chamfer fails to converge (delegates to the E0436 guard) |
+| E0456 | — | `pocket_to_fit` derived pocket Ø **exceeds the base wall** (no material left around the pocket, or a non-positive pocket) |
+| E0457 | — | `could not compute a content hash for imported geometry …` (the asset's bytes are not reproducibly pinned — a determinism guard) |
+| E0458 | — | imported geometry **resolves outside the project root at build time** — re-canonicalized at the build-time read, the asset's real target escaped the sandbox (a symlink swapped in after the load-time E0389 check — a TOCTOU escape), or canonicalization failed; the read is refused |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -618,10 +661,185 @@ disambiguation.
   `require`), positive module/width, and a pressure angle like `20deg`.
 - **`E0421` (geom): helix angle too steep.** A helical gear's helix angle exceeds 45°. **Fix:** keep
   the helix angle ≤ 45°.
+- **`E0422` (geom): degenerate box.** A `box(x, y, z)` with a zero or negative extent (a zero-volume or
+  inverted solid). **Fix:** give all three extents a positive length.
+- **`E0423` (geom): empty linear pattern.** A `linear_pattern(solid, count, spacing, axis)` with a
+  `count` below 1 (a pattern with no copies). **Fix:** give a count of at least 1 (a count of exactly 1
+  is the base solid placed once).
+- **`E0424` (geom): degenerate pattern spacing.** A `linear_pattern(...)` with a zero or negative
+  `spacing` (every copy would coincide or march backwards). **Fix:** give a positive spacing length
+  (typically larger than the solid's footprint so the copies do not overlap).
+- **`E0425` (geom): empty circular pattern.** A `circular_pattern(solid, count, radius, axis)` with a
+  `count` below 1 (a bolt circle with no copies). **Fix:** give a count of at least 1 (a count of
+  exactly 1 is a single copy placed on the circle).
+- **`E0426` (geom): degenerate pattern radius.** A `circular_pattern(...)` with a zero or negative
+  `radius` (every copy would collapse onto the axis). **Fix:** give a positive radius (typically larger
+  than the solid's footprint so the copies do not overlap).
+- **`E0427` (geom): degenerate revolve section.** A `revolve(width, height, angle, axis)` with a zero or
+  negative `width` or `height` (a zero-area, no-volume section). **Fix:** give both a positive length.
+- **`E0428` (geom): degenerate revolve angle.** A `revolve(...)` with an `angle` of zero or less, or
+  greater than `2π` (a full turn, where the section would self-overlap). **Fix:** give an angle in
+  `(0, 2π]` — e.g. `360deg` for a full disc, `90deg` for a quarter wedge.
+- **`E0429` (geom): degenerate fillet radius.** A `fillet(solid, radius)` with a zero or negative
+  `radius` (rounds nothing / inverts). **Fix:** give a positive radius length.
+- **`E0430` (geom): fillet radius too large.** A `fillet(...)` whose `radius` exceeds what the
+  smallest edge can accommodate, so the kernel fillet fails to converge. **Fix:** reduce the radius
+  (a safe upper bound is well under half the solid's smallest extent / edge length).
+- **`E0431` (geom): pattern count too large.** A `linear_pattern(...)` or `circular_pattern(...)` with a
+  `count` above the 10000-copy maximum. The evaluator's fuel limiter bounds evaluation *steps*, not the
+  (un-fuelled) geometry lowering, so a huge pattern count is capped here to keep the build bounded
+  instead of looping for a very long time. **Fix:** reduce the count to 10000 or fewer copies (a real
+  bolt circle / row is far smaller); if you genuinely need more, emit several patterns.
+- **`E0432` (geom): degenerate chamfer distance.** A `chamfer(solid, distance)` with a zero or negative
+  `distance` (bevels nothing / inverts). **Fix:** give a positive distance length.
+- **`E0433` (geom): chamfer distance too large.** A `chamfer(...)` whose `distance` exceeds what the
+  smallest edge can accommodate, so the kernel chamfer fails to converge. **Fix:** reduce the distance
+  (a safe upper bound is well under half the solid's smallest extent / edge length).
+- **`E0434` (geom): a face/edge tag names nothing.** A `.face_<tag>` or `.edge_<tag>` that resolves to
+  **zero** sub-shapes on this solid — e.g. `.face_top` of a non-box, or a typo'd tag. The tag scheme is a
+  finite, per-builder catalog; for a `box` the FACE tags are `top` / `bottom` / `xmin` / `xmax` / `ymin`
+  / `ymax` / `all`, and the EDGE tags are `top` (4 top-rim) / `bottom` (4 bottom-rim) / `vertical`
+  (4 uprights) / `all` (all 12). **Fix:** use a tag the builder defines, and reference faces/edges on a
+  primitive `box` (Phases 1–2 support the reference scheme on primitives, not post-boolean solids).
+- **`E0435` (geom): degenerate selective fillet/chamfer.** A `fillet_edges(edges, radius)` or
+  `chamfer_edges(edges, distance)` with a zero or negative radius/distance (rounds/bevels nothing or
+  inverts) — the selective analogue of E0429/E0432. **Fix:** give a positive radius/distance length.
+- **`E0436` (geom): selective fillet/chamfer radius/distance too large.** A `fillet_edges(...)` /
+  `chamfer_edges(...)` whose radius/distance exceeds what the **smallest SELECTED edge** can accommodate,
+  so the kernel fillet/chamfer fails to converge — the selective analogue of E0430/E0433. **Fix:** reduce
+  the radius/distance (a safe upper bound is well under half the shortest selected edge's length).
+- **`E0437` (geom): degenerate shell thickness.** A `shell(solid, open_faces, thickness)` with a zero or
+  negative `thickness`, a `thickness` ≥ half the solid's smallest extent (which would consume the whole
+  wall), or a thickness the kernel could not offset. **Fix:** give a positive thickness well under half
+  the solid's smallest extent.
+- **`E0438` (geom): degenerate shell open-face set.** A `shell(...)` whose open-face set is **empty**
+  (nothing to hollow into) or covers **ALL** the solid's faces (no closed wall left to hollow against).
+  **Fix:** open at least one face, but leave at least one face closed (e.g. open just `.face_top` for a
+  cup).
+- **`E0439` (geom): degenerate profile.** A profile builder with a non-positive/degenerate dimension
+  (`rect_profile(0mm, 20mm)`), a `regular_profile(2, …)` (a polygon needs at least 3 sides), a
+  `regular_profile` with an implausibly large side count (use `circle_profile` instead), or a
+  `rounded_rect_profile` whose corner radius is too large for its width/height. **Fix:** give positive
+  dimensions, at least 3 sides, and a corner radius under half the smallest extent.
+- **`E0440` (geom): degenerate or runaway sweep path.** An `arc_path(radius, angle)` with a non-positive
+  `radius` or an `angle` outside `(0, 2π]`, or a `helix_path(radius, pitch, turns)` with a non-positive
+  `radius`/`pitch`/`turns` (a path that sweeps nothing), OR a helix with so many `turns` that its
+  fixed-resolution sampling would exceed the 100 000-segment cap (the runaway guard). **Fix:** give the arc
+  a positive radius and an angle in `(0, 2π]`; give the helix positive radius/pitch/turns; split or shorten
+  a giant helix.
+- **`E0441` (geom): degenerate extrude/loft height.** An `extrude(profile, height, axis)` or
+  `loft(profiles, height, axis)` with a zero or negative `height` (a zero-volume solid). **Fix:** give a
+  positive height length.
+- **`E0442` (geom): too few or too many loft profiles.** A `loft(profiles, …)` with fewer than 2 profiles
+  (nothing to blend between) or more than 256 (the runaway guard — the section list is an untrusted input
+  that drives a non-fuel-limited lowering loop). **Fix:** give the loft 2 to 256 profiles to blend.
+- **`E0443` (geom): extrude/sweep/loft kernel build failed.** The profile face, prism, swept pipe, or
+  lofted solid could not be formed by the kernel (e.g. a self-touching profile wire, a sweep whose path
+  bends tighter than the section, or incompatible loft sections). **Fix:** simplify the profile / widen the
+  bend relative to the section / make the loft sections compatible so the kernel can build a clean solid.
+- **`E0444` (geom): `edge_between` does not name exactly one edge.** An `edge_between(a, b)` whose two
+  FACE sets share **zero** edges (they are opposite faces, e.g. `top` + `bottom`) or **more than one**, or
+  whose two faces are on **different solids**. An edge is the intersection of exactly two ADJACENT faces.
+  **Fix:** name two adjacent faces of the SAME box (e.g. `edge_between(b.face_top, b.face_xmin)`), or use a
+  `.edge_<tag>` group selector (`b.edge_vertical`) when you want several edges.
+- **`E0445` (geom): imported geometry is missing or unreadable.** An `import_geometry <name> "path";`
+  (Pillar 5) whose path resolved and passed the project-root sandbox, but the asset **file** is missing or
+  unreadable at **build** time. This fires at `build`/`verify` (which read the asset), never at `check`
+  (which reads nothing — the no-I/O-in-eval rule). **Fix:** make sure the asset exists at the
+  project-relative path (commit it inside the repo, e.g. under `examples/vendor/`), or fix the path.
+- **`E0446` (geom): imported geometry is malformed or has no solid.** The asset file is present but the
+  kernel reader rejects it (a malformed STEP — the `IsDone`/`TransferRoots` gate fails — or a read that
+  yields no/null solid). **Fix:** re-export the asset from its source CAD as a clean STEP/STL; a truncated
+  or corrupt file cannot be imported.
+- **`E0447` (geom): unsupported asset format.** The `import_geometry` path's extension is not
+  `.step`/`.stp` (STEP) or `.stl` (STL). This is caught in the evaluator (a pure path-string check, no file
+  read), so even `datum check` reports it. **Fix:** export the part as STEP (preferred — a true B-rep with
+  nameable features) or STL (a mesh; measure/boolean only), and give the file the matching extension.
+- **`E0448` (geom): no clean analytic mate feature (an STL mesh).** A `.mate_outer`/`.mate_bore` was used on
+  an imported solid that has **no analytic cylindrical face** to name — chiefly an **STL** mesh, which is a
+  triangle soup of facet planes with no clean cylinder (Pillar 5 §2.2). **Fix:** import the part as **STEP**
+  (a true B-rep whose cylindrical mating envelopes the rule can resolve) when you need a named mate feature;
+  STL is import + measure + boolean only.
+- **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
+  already-manufactured B-rep** with no construction history, so you cannot edit it in place — a `shell` or a
+  **selective** `fillet_edges`/`chamfer_edges` that references a named construction tag (`.face_top`,
+  `.edge_vertical`, …) it never built is rejected here, never a wrong geometric pick (Pillar 5 §2.1). The
+  imported solid is still a full first-class `Solid`: **Fix:** derive a NEW solid instead — boolean it
+  (`union`/`bore_hole`/`cut`; editing the *result* of the boolean is fine, it is *your* solid), or round its
+  *whole* body with the all-edges `fillet`/`chamfer` (or `.edge_all`). Build the tray/socket/fixture from a
+  `box`/`cylinder` you can tag, then boolean or connect the foreign part against it.
+- **`E0450` (geom): a `.mate_*` names no mate feature.** A `.mate_outer`/`.mate_bore`/`.mate_face` (Pillar 5
+  Phase 3) resolved to **zero** features on the imported solid — there is no dominant outer cylinder / inner
+  bore / planar seating face of the requested kind (or the operand is not an `import_geometry` part: a mate
+  is only defined on a foreign solid). The import analogue of E0434. **Fix:** name a mate feature the part
+  actually has (a cylindrical plug exposes `.mate_outer`; a flat exposes `.mate_face`), or fall back to the
+  boolean-and-measure workflow (Phase 2).
+- **`E0451` (geom): a `.mate_*` is ambiguous.** Two equally-dominant mate features of **different size** tie
+  after the §3 canonical resolution — the part has no single dominant mating envelope, so naming one would be
+  a silent guess. **Fix:** the part has no unambiguous mate of that kind; design against a specific feature
+  with a boolean/connector instead, or pick a part whose mating envelope is unambiguous.
+- **`E0452` (geom): invalid pocket fit class.** A `pocket_to_fit`/`insertion_bevel` fit class has **no defined
+  interference** against the implicit `H7` datum hole — chiefly a *second hole* (`H7`) where a SHAFT is
+  wanted. The builder analogue of the connect-time E0408. **Fix:** name a SHAFT class — `g6`/`f7` (clearance,
+  a running fit), `k6` (transition), `p6`/`s6` (interference, a press) — not a hole.
+- **`E0453` (geom): degenerate insertion-bevel lead-in.** An `insertion_bevel` whose `lead_in` is non-positive,
+  OR ≥ the part's measured engagement depth (the bevel would consume the whole insertion). **Fix:** give a
+  positive lead-in shorter than how deep the part inserts (a few mm of ramp).
+- **`E0454` (geom): degenerate insertion-bevel clearance.** An `insertion_bevel` whose `clearance` is
+  non-positive, OR ≥ the `lead_in` (too large to form a ramp — it would be a step steeper than 45°, not a
+  lead-in chamfer). **Fix:** give a positive clearance smaller than the lead-in distance.
+- **`E0455` (geom): derived bevel setback too large for the mouth.** The chamfer setback DERIVED from the
+  clearance + lead-in is too large for the pocket-mouth edge (the kernel chamfer fails to converge) —
+  delegates to the same kernel guard as E0436. **Fix:** reduce the `lead_in` (which sets the setback), or
+  size a larger pocket so the mouth edge can take the ramp.
+- **`E0456` (geom): pocket would exceed the base wall.** A `pocket_to_fit` whose derived pocket Ø (the part's
+  measured mate Ø + the fit band) is at least the base solid's smallest footprint — there is no wall left
+  around the pocket (or the fit band exceeds the measured mate Ø, giving a non-positive pocket). **Fix:**
+  start from a larger base block, or choose a tighter fit / a smaller part.
+- **`E0457` (geom): imported geometry's content hash could not be computed.** The asset was read but its
+  bytes could not be hashed into the build fingerprint (an I/O error after the read, or an empty hash) — a
+  **determinism guard** so a build can never silently depend on un-pinned external bytes. **Fix:** ensure
+  the asset file is stable and readable for the whole build (do not edit/replace it mid-build).
+- **`E0458` (geom): imported geometry resolves outside the project root at build time.** A **TOCTOU
+  sandbox guard.** An `import_geometry` asset is sandbox-validated (E0389) at module-LOAD time, but — by the
+  no-I/O-in-eval rule — the file is only READ at BUILD time, so the filesystem may have changed in between.
+  If a then-MISSING in-tree intermediate directory is replaced by a **symlink pointing outside the project
+  root** before the build, the build-time read would follow it out of the tree. To close that window the
+  lowerer **re-canonicalizes the now-existing asset** (resolving every symlink in every component to its
+  real target) and re-checks it against the project root **right before reading** — a real target that
+  escapes the root, or a canonicalization that fails, is E0458 and the read is **refused**. **Fix:** keep
+  the asset a genuine in-tree file; do not interpose a symlink out of the project tree between `datum check`
+  and `datum build`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build
   **without** the `occt` feature. **They are not source bugs** — see §8's invariant.
+
+---
+
+## 6b. Phase: check / DFM — the buildability `E05xx` band
+
+Design-for-manufacture (DFM) checks are the buildability pillar (VISION.md Pillar 6): the compiler
+MEASURES a manufacturability obligation directly off the symbolic IR and **REJECTS** a part its
+**declared** fabrication process cannot make. They run in the `check` phase (so `datum check` and
+`datum build` both honor them) and produce localized `E05xx` codes. Unlike the obligation engine, a
+DFM violation is a **hard compile error** — an unmanufacturable part is not shipped.
+
+A DFM rule fires **only** when the emitted deliverable names a known built-in process that declares
+the relevant threshold, and only on the robust symbolic pattern it measures — so a process-less
+program (or a shape the rule cannot unambiguously measure) is never falsely rejected.
+
+| code | meaning in **check** (DFM) |
+|---|---|
+| E0500 | `minimum wall …mm is below <process> min_wall …mm` (a bored cylinder's wall is too thin for its process) |
+
+- **`E0500` (check, DFM): minimum wall too thin.** A `bore_hole(cylinder(outer_d, …), bore_d, …)`
+  whose remaining wall `(outer_d − bore_d) / 2` is below the declared process's `min_wall`
+  (`fdm` 1.2mm, `sla` 0.6mm, `cnc_mill`/`turning` 0.8mm, `casting` 3.0mm). The part cannot be made on
+  that process. **Fix:** widen the outer diameter, shrink the bore, or choose a finer process (e.g.
+  `sla`). The error localizes to the `bore_hole(...)` call. A wall exactly at the threshold passes
+  (`>=` semantics). Only a bore drilled into a **plain cylinder** is measured — a gear-blank bore or a
+  compound has no single wall and is conservatively skipped.
 
 ---
 
@@ -658,16 +876,22 @@ measured failure — not a false alarm.
 |---|---|---|
 | **0** | `ExitCode::SUCCESS` | Accepted / verified: compiled, and (for verify/build/assembly) every obligation/check was **measured and PASSED**. |
 | **1** | `ExitCode::FAILURE` | Rejected (**any** compile diagnostic of severity Error), OR a measured **hard FAIL**: a failed obligation discharge (D0001), a loose part / collision / obstructed fastener / no insertion order, OR a geometry build failure (including an unsupported `-o` extension). |
-| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: `lex` on an unreadable file; the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
+| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: a **missing entry `<PATH>`** (caught uniformly by `missing_file_guard` for `check`/`build`/`verify`/`assembly`/`bom`, and by `read_source` for `lex`, BEFORE the loader); the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
 | **3** | `EXIT_INDETERMINATE` | **INDETERMINATE — unmeasured**: no hard fail, but one or more obligations/checks could not be confidently measured (geometry build failed to measure, a kernel-free build, or a near-boundary result). Distinct from 1 so CI never green-lights an unmeasured design. |
 
 ### Per-command behavior (verified)
 
-- **`datum check FILE`** — compile + static checks, no output. **0** accepted, **1** rejected. (A
-  missing/unreadable entry file is reported as a compile diagnostic `E0380` → exit **1**, *not* 2.)
-  The `N0001` deferral note does not change a 0.
-- **`datum lex FILE`** — token dump. **0** no lex errors, **1** lex errors present. A missing file
-  uses `read_source` → exit **2** (this is the one command where a missing file is exit 2).
+- **A missing _entry_ `<PATH>`** is exit **2** UNIFORMLY across `check`/`build`/`verify`/`assembly`/
+  `bom` (a shared `missing_file_guard` runs before the loader) and `lex` (`read_source`). It is a
+  usage / I/O error ("you typed a bad path"), never conflated with a **rejection** (exit 1, "your
+  design is broken"). `E0380` (exit 1) is reserved for a module reached _from inside_ a loadable
+  design — a dangling `import`, a vanished directory member.
+- **`datum check FILE`** — compile + static checks, no output. **0** accepted, **1** rejected. The
+  `N0001` deferral note does not change a 0.
+- **`datum lex FILE`** — token dump. **0** no lex errors, **1** lex errors present.
+- **`datum bom FILE`** — print a deterministic bill of materials of the design's purchasable standard
+  parts (no file written). **0** on success — INCLUDING an empty BOM (a design with no standard parts
+  prints the empty-BOM line, not an error); **1** if the design is rejected at compile time.
 - **`datum build FILE -o out.stl|.step|.stp`** — compile + lower + export + discharge.
   - With **no** `-o`: behaves exactly like `check` (0/1).
   - Rejected program → **1**. No-IR internal guard → **2**. Multiple `emit`s + one `-o` → **2**

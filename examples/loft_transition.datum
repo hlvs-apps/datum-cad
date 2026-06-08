@@ -1,0 +1,43 @@
+// loft_transition.datum — a square-to-round transition, two sections blended.
+//
+// `loft(profiles, height, axis)` blends between 2 or more closed 2D `Profile`
+// sections placed evenly along an `Axis` (here `datum_z()`, the +Z datum) over
+// `height`, producing a smoothly transitioning solid. Here a `rect_profile`
+// (the bottom) blends into a `circle_profile` (the top) over the height — a
+// classic square-to-round adapter (a ducting/HVAC transition). The sections are
+// built by builtins from dimensioned scalars ONLY: no coordinates, no sketch.
+//
+// The OCCT backend discretizes each section to a deterministic polygon (owned by
+// datum-core, not the kernel, so the same source names the same geometry across
+// OCCT versions), places each at its even height, and runs
+// `BRepOffsetAPI_ThruSections` to blend them into a solid. `datum build
+// loft_transition.datum -o out.step` exports a real, watertight STL/STEP. Change
+// the rectangle size, the circle diameter, or the height and the transition
+// re-derives.
+//
+// A loft needs at least 2 profiles (else E0442); each profile must be
+// non-degenerate (else E0439); and the height must be positive (else E0441).
+//
+// Like `box_plate`, `fn main` sets the build process and emits the deliverable; the
+// part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit square_to_round(width: 40.0mm, depth: 40.0mm, top_diameter: 30.0mm, height: 35.0mm);
+}
+
+fn square_to_round(
+    width: Length = 40.0mm,
+    depth: Length = 40.0mm,
+    top_diameter: Length = 30.0mm,
+    height: Length = 35.0mm,
+) -> Solid {
+    require(width > 0.0mm);          // the base section needs a positive width
+    require(depth > 0.0mm);          // the base section needs a positive depth
+    require(top_diameter > 0.0mm);   // the top section needs a positive diameter
+    require(height > 0.0mm);         // a loft needs a positive height
+
+    let base: Profile = rect_profile(width, depth);
+    let top:  Profile = circle_profile(top_diameter);
+    return loft([base, top], height, datum_z());
+}

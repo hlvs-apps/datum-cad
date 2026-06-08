@@ -21,6 +21,7 @@ Pick your section:
 
 | Doc | For |
 | --- | --- |
+| [`VISION.md`](VISION.md) | **North-star** — where datum cad is going (7 pillars → buildability → AI-authored parts) and the M10+ roadmap. Read for *destination*, not current state. |
 | [`README.md`](README.md) | Project overview, milestones, quick start, workspace layout. |
 | [`docs/AUTHORING.md`](docs/AUTHORING.md) | **Author entry doc** — how to write datum in a generate → check → repair loop: idioms, hard limits, patterns that compile. |
 | [`LANGUAGE.md`](LANGUAGE.md) | Full surface-language reference: grammar, types, every builtin signature. |
@@ -93,6 +94,7 @@ against `datum --help`.
 | `datum verify <PATH>` | Compile and discharge obligations against built geometry (no export). |
 | `datum assembly <PATH>` | Solve the connector graph: assembly instructions, no-loose-parts (DOF), collision, fastener tool-accessibility, collision-free insertion order. |
 | `datum optimize <PATH> ...` | Choose a design parameter (`--var <p> --range <lo>..<hi> --minimize\|--maximize <param\|mass>`) or a material (`--material <grams>`) from declared constraints. |
+| `datum bom <PATH>` | Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`). |
 | `datum lex <PATH>` | Print the token stream (front-end debugging). |
 
 ### Exit codes
@@ -101,12 +103,14 @@ against `datum --help`.
 | --- | --- |
 | `0` | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
 | `1` | Rejected (any Error-severity diagnostic), a measured hard-FAIL obligation (`D0001`), or a loose / colliding / obstructed assembly / geometry build failure. **This is a source target — fix the design.** |
-| `2` | Usage / I/O error in the invocation itself (ambiguous `-o` over multiple emits, optimizer arg errors). **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
+| `2` | Usage / I/O error in the invocation itself: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`bom`/`lex`), ambiguous `-o` over multiple emits, optimizer arg errors. **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
 | `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without OCCT). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
 
-(Note: a missing entry file is reported as compile diagnostic `E0380` → exit `1`
-for `check`/`build`/`verify`/`assembly`; only `lex` reports a missing file as
-exit `2`. See `docs/ERRORS.md` §8 for the full per-command table.)
+(Note: a missing _entry_ file is caught uniformly by `missing_file_guard` → exit
+`2` for `check`/`build`/`verify`/`assembly`/`bom` (and `read_source` for `lex`),
+BEFORE the loader. The compile diagnostic `E0380` → exit `1` is reserved for a
+broken `import` / vanished member reached _from inside_ a loadable design. See
+`docs/ERRORS.md` §8 for the full per-command table.)
 
 ### Language hard limits (never generate these)
 
@@ -167,6 +171,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     standard.rs norms.rs     ISO/DIN norm parts
     material.rs fit.rs       material library + fit-class arithmetic
     check.rs diag.rs         static checks + ariadne diagnostics
+    dfm.rs                   design-for-manufacture checks (min wall) — buildability pillar
     pipeline.rs process.rs   end-to-end driver + process annotations
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests

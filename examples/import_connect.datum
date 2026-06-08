@@ -1,0 +1,40 @@
+// import_connect.datum — place an imported solid by a CONNECTOR (Pillar 5 Phase 2).
+//
+// A foreign `import_geometry` part carries no authored coordinates — it is positioned
+// the way EVERY datum part is positioned: by a connector. The imported solid is an
+// ordinary node in the assembly graph, so `connect` places it and the assembly solver
+// (DOF / collision / insertion-order / tool-access) runs over the mixed graph exactly
+// as it does for parts we built — no special-casing.
+//
+// Here a `socket` we machined exposes a bore (`H7`); the imported `pin` exposes a
+// shaft seat (`g6`). `connect(sock.inner, pin.seat)` mates them coaxially (a running
+// fit), and `assembly(sock, pin)` derives the pin's position from that connector —
+// never x/y/z. The committed `vendor/cube.step` fixture stands in for the bought pin.
+//
+//   datum check    examples/import_connect.datum                      # exposure resolves, exit 0
+//   datum build    examples/import_connect.datum -o /tmp/asm.step     # places + lowers the assembly
+//   datum assembly examples/import_connect.datum                      # derives every leaf's position
+
+struct Bore  { d: Length, fit: FitClass }
+struct Shaft { d: Length, fit: FitClass }
+
+import_geometry pin "vendor/cube.step";
+
+fn socket() -> Solid {
+    let axis: Axis = datum_z();
+    // A machined socket with a bore the imported pin seats into:
+    let body = bore_hole(cylinder(40.0mm, 12.0mm, axis), 8.0mm, axis);
+    provide(body.inner, Bore { d: 8.0mm, fit: H7 });
+    return body;
+}
+
+fn main() {
+    process cnc_mill;
+    let sock = socket();
+    // The imported solid is a CONNECTOR ENDPOINT: provide a shaft seat on one of its
+    // faces, then mate it into the socket's bore (a coaxial running fit). The pin's
+    // position is DERIVED from the connector, never authored as coordinates.
+    provide(pin.seat, Shaft { d: 8.0mm, fit: g6 });
+    connect(sock.inner, pin.seat);
+    emit assembly(sock, pin);
+}

@@ -22,6 +22,259 @@ fn build_bushing_to_stl_exits_zero_and_writes_solid() {
 }
 
 #[test]
+fn build_box_plate_to_step_exits_zero_and_writes_valid_header() {
+    // The `box` builder, end to end through the CLI: the box_plate example must
+    // export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_box_plate.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("box_plate.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of box_plate should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_fillet_box_to_step_exits_zero_and_writes_valid_header() {
+    // The `fillet` builder, end to end through the CLI: the rounded-block example
+    // must export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_fillet_box.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("fillet_box.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of fillet_box should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_import_demo_reads_the_asset_and_reexports_it() {
+    // Pillar 5: `import_geometry` end to end through the CLI. `build -o` reads the
+    // committed `vendor/cube.step` fixture (the ONLY place the asset is read) and
+    // re-exports the foreign B-rep as a valid ISO-10303-21 STEP, exiting 0.
+    let out = std::env::temp_dir().join("datum_cli_import_demo.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("import_demo.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of import_demo should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(
+        text.contains("ISO-10303-21"),
+        "the re-exported imported solid must be a valid STEP"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn check_import_demo_reads_no_asset_and_exits_zero() {
+    // The no-I/O-in-eval property end to end: `datum check` on the import example
+    // type-checks WITHOUT reading the asset, exiting 0 with an `OK:` line. (The
+    // asset is read only at `build`.)
+    let (code, stdout, stderr) = run_full(&["check", &example("import_demo.datum")]);
+    assert_eq!(
+        code,
+        Some(0),
+        "`datum check import_demo` must exit 0; stderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("OK:"),
+        "check must print an OK line; stdout:\n{stdout}"
+    );
+}
+
+#[test]
+fn build_shell_box_to_step_exits_zero_and_writes_valid_header() {
+    // The `shell` builder, end to end through the CLI: the open-top cup example must
+    // export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_shell_box.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("shell_box.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of shell_box should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_chamfer_box_to_step_exits_zero_and_writes_valid_header() {
+    // The `chamfer` builder, end to end through the CLI: the bevelled-block example
+    // must export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_chamfer_box.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("chamfer_box.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of chamfer_box should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_fillet_edges_box_to_step_exits_zero_and_writes_valid_header() {
+    // The `fillet_edges` builder, end to end through the CLI: the round-only-the-
+    // verticals example must export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_fillet_edges_box.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("fillet_edges_box.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of fillet_edges_box should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_extrude_hexpost_to_step_exits_zero_and_writes_valid_header() {
+    // The `extrude` builder, end to end through the CLI: the hex-post example must
+    // export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_extrude_hexpost.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("extrude_hexpost.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of extrude_hexpost should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_revolve_disc_to_step_exits_zero_and_writes_valid_header() {
+    // The `revolve` builder, end to end through the CLI: the disc example must
+    // export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_revolve_disc.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("revolve_disc.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of revolve_disc should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_linear_pattern_to_step_exits_zero_and_writes_valid_header() {
+    // The `linear_pattern` builder, end to end through the CLI: the row-of-pegs
+    // example must export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_linear_pattern.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("linear_pattern.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of linear_pattern should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_circular_pattern_to_step_exits_zero_and_writes_valid_header() {
+    // The `circular_pattern` builder, end to end through the CLI: the bolt-circle
+    // example must export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_circular_pattern.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("circular_pattern.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(
+        status.success(),
+        "datum build of circular_pattern should exit 0"
+    );
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_box_plate_to_stl_exits_zero_and_writes_solid() {
+    let out = std::env::temp_dir().join("datum_cli_box_plate.stl");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("box_plate.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of box_plate should exit 0");
+    let bytes = std::fs::read(&out).expect("stl written");
+    assert!(bytes.starts_with(b"solid"), "STL should start with `solid`");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
 fn build_bushing_to_step_exits_zero() {
     let out = std::env::temp_dir().join("datum_cli_bushing.step");
     let _ = std::fs::remove_file(&out);
@@ -56,6 +309,65 @@ fn run(args: &[&str]) -> (bool, String) {
         .output()
         .expect("run datum");
     (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Run `datum <args...>` and return (exit code, stdout, stderr).
+fn run_full(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(args)
+        .output()
+        .expect("run datum");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+// ---- DFM (buildability): process-aware min-wall checks through the CLI -----
+
+#[test]
+fn check_dfm_ok_example_exits_zero_and_reports_passed() {
+    // A 3mm wall on fdm (1.2mm) is manufacturable: exit 0, and the headline
+    // reports the DFM checks passed for the deliverable.
+    let (code, stdout, _stderr) = run_full(&["check", &example("dfm_min_wall_ok.datum")]);
+    assert_eq!(code, Some(0), "the ok DFM example must exit 0");
+    assert!(
+        stdout.contains("DFM: manufacturability checks passed"),
+        "the ok example should report a passing DFM line, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn check_bad_dfm_min_wall_exits_one_and_prints_e0500() {
+    // A 1mm wall on fdm (1.2mm) is UNMANUFACTURABLE: exit 1, with the E0500
+    // min-wall diagnostic on stderr naming the wall, process, and threshold.
+    let (code, _stdout, stderr) = run_full(&["check", &example("bad_dfm_min_wall.datum")]);
+    assert_eq!(code, Some(1), "the bad DFM example must exit 1");
+    assert!(stderr.contains("E0500"), "stderr must carry the E0500 code:\n{stderr}");
+    assert!(
+        stderr.contains("minimum wall") && stderr.contains("fdm") && stderr.contains("1.2mm"),
+        "stderr must explain the min-wall violation:\n{stderr}"
+    );
+}
+
+#[test]
+fn build_bad_dfm_min_wall_exits_one_and_writes_nothing() {
+    // `datum build` honors the DFM rejection too: a min-wall-violating part is
+    // never exported (exit 1, no geometry file written).
+    let out = std::env::temp_dir().join("datum_cli_bad_dfm_should_not_exist.stl");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("bad_dfm_min_wall.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(!status.success(), "a DFM-rejected program must not exit 0");
+    assert!(!out.exists(), "no geometry file should be written on a DFM rejection");
 }
 
 #[test]
@@ -713,5 +1025,316 @@ fn build_gear_chain_to_stl_exits_zero_and_writes_solid() {
     assert!(
         stl.contains("solid") || stl.contains("facet") || !stl.is_empty(),
         "the exported STL must contain geometry"
+    );
+}
+
+#[test]
+fn build_sweep_pipe_to_step_exits_zero_and_writes_valid_header() {
+    // The `sweep` builder, end to end through the CLI: the elbow-pipe example must
+    // export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_sweep_pipe.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("sweep_pipe.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of sweep_pipe should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_loft_transition_to_step_exits_zero_and_writes_valid_header() {
+    // The `loft` builder, end to end through the CLI: the square-to-round transition
+    // example must export a valid ISO-10303-21 STEP and exit 0.
+    let out = std::env::temp_dir().join("datum_cli_loft_transition.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("loft_transition.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of loft_transition should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+// ---- bom (buildability): the deterministic bill of materials --------------
+//
+// These tests read STDOUT only (no `-o` output file), so they sidestep the
+// temp-file race entirely.
+
+#[test]
+fn bom_bolt_circle_lists_the_screw_line_item_and_exits_zero() {
+    // `bolt_circle.datum` bolts SIX ISO 4762 M8x20 cap screws round a flange. The
+    // BOM must collapse them into ONE counted line item (qty 6) and exit 0, with the
+    // norm, designation, and kind all present in the columnar table.
+    let (code, stdout, _stderr) = run_full(&["bom", &example("bolt_circle.datum")]);
+    assert_eq!(code, Some(0), "a valid design's BOM must exit 0, stdout:\n{stdout}");
+    assert!(stdout.contains("Qty"), "the table header must appear:\n{stdout}");
+    assert!(stdout.contains("ISO 4762"), "the screw norm must appear:\n{stdout}");
+    assert!(stdout.contains("M8x20"), "the screw designation must appear:\n{stdout}");
+    assert!(stdout.contains("cap screw"), "the kind must appear:\n{stdout}");
+    // Six identical screws ⇒ one line item with quantity 6 (the M8x20 data row
+    // carries both the count and every column, regardless of exact padding).
+    assert!(
+        stdout.lines().any(|l| {
+            l.contains("M8x20") && l.contains("ISO 4762") && l.contains("cap screw") && l.contains('6')
+        }),
+        "the M8x20 line item must show quantity 6:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("total: 1 line item, 6 parts"),
+        "the totals line must report 1 line item / 6 parts:\n{stdout}"
+    );
+}
+
+#[test]
+fn bom_output_is_byte_identical_across_two_runs() {
+    // Determinism: two runs of the SAME design produce byte-identical BOM output.
+    let (c1, out1, _e1) = run_full(&["bom", &example("bolt_circle.datum")]);
+    let (c2, out2, _e2) = run_full(&["bom", &example("bolt_circle.datum")]);
+    assert_eq!(c1, Some(0));
+    assert_eq!(c2, Some(0));
+    assert_eq!(out1, out2, "the BOM must be byte-identical across runs");
+}
+
+#[test]
+fn bom_design_with_no_standard_parts_prints_empty_line_and_exits_zero() {
+    // A made-only design (a plain box, no purchasable parts) is NOT an error: the
+    // BOM prints an empty-BOM line and exits 0.
+    let (code, stdout, _stderr) = run_full(&["bom", &example("box_plate.datum")]);
+    assert_eq!(code, Some(0), "an empty BOM is still success, stdout:\n{stdout}");
+    assert!(
+        stdout.contains("empty") && stdout.contains("no purchasable standard parts"),
+        "an empty BOM must print the empty-BOM line:\n{stdout}"
+    );
+}
+
+#[test]
+fn bom_rejected_design_exits_one() {
+    // A design rejected at compile time exits 1 (the rejection path), not 0/2.
+    let (code, _stdout, stderr) = run_full(&["bom", &example("bad_module.datum")]);
+    assert_eq!(code, Some(1), "a rejected design's BOM must exit 1");
+    assert!(stderr.contains("rejected"), "stderr must report the rejection:\n{stderr}");
+}
+
+#[test]
+fn bom_missing_file_exits_two() {
+    // A missing path is a usage / I/O error: exit 2, distinct from a compile
+    // rejection (exit 1).
+    let (code, _stdout, stderr) =
+        run_full(&["bom", &example("no_such_file_at_all_12345.datum")]);
+    assert_eq!(code, Some(2), "a missing file must exit 2");
+    assert!(stderr.contains("cannot read"), "stderr must report the read failure:\n{stderr}");
+}
+
+#[test]
+fn every_file_subcommand_maps_a_missing_file_to_exit_two() {
+    // The "missing file = exit 2" convention is UNIFORM across the file-consuming
+    // subcommands — not just `bom`. Without the shared guard, a missing entry path
+    // reaches `module::load` and surfaces as the E0380 *rejection* (exit 1),
+    // conflating "bad path" (usage / I/O, exit 2) with "broken design" (exit 1).
+    let missing = example("no_such_file_at_all_67890.datum");
+    for cmd in [
+        vec!["check", missing.as_str()],
+        vec!["verify", missing.as_str()],
+        vec!["assembly", missing.as_str()],
+        // `build` WITH an output path takes the export branch.
+        vec!["build", missing.as_str(), "-o", "/tmp/datum_missing_out.stl"],
+    ] {
+        let label = cmd[0];
+        let (code, _stdout, stderr) = run_full(&cmd);
+        assert_eq!(
+            code,
+            Some(2),
+            "`datum {label} <missing>` must exit 2 (usage/IO), not 1 (rejection); stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("cannot read"),
+            "`datum {label} <missing>` must report the read failure:\n{stderr}"
+        );
+    }
+}
+
+// ---- Pillar 5 Phase 2: imported solid as a boolean operand + connector ------
+
+#[test]
+fn build_import_boolean_unions_and_drills_the_imported_solid() {
+    // Pillar 5 Phase 2: an imported solid is a first-class BOOLEAN operand end to end.
+    // `union(blank, cube)` fuses the foreign cube into geometry we built, then
+    // `bore_hole` drills the DERIVED result — exporting a valid STEP and exiting 0.
+    let out = std::env::temp_dir().join("datum_cli_import_boolean.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("import_boolean.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(
+        status.success(),
+        "datum build of import_boolean should exit 0"
+    );
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(
+        text.contains("ISO-10303-21"),
+        "the derived boolean solid must export as a valid STEP"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn build_import_connect_places_the_imported_solid_by_a_connector() {
+    // Pillar 5 Phase 2: the imported solid is a CONNECTOR endpoint — placed by
+    // `connect` and lowered through the assembly solver (no coordinates). `build -o`
+    // exports the placed assembly (both the machined socket and the foreign pin) as a
+    // valid STEP, exiting 0.
+    let out = std::env::temp_dir().join("datum_cli_import_connect.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("import_connect.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(
+        status.success(),
+        "datum build of import_connect should exit 0"
+    );
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(
+        text.contains("ISO-10303-21"),
+        "the placed assembly must export as a valid STEP"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+// ---- Pillar 5 Phase 3: pocket_to_fit + insertion_bevel + VERIFIED fit -------
+
+#[test]
+fn build_packaging_tray_pockets_and_bevels_against_the_bought_part() {
+    // Pillar 5 Phase 3 (the headline): the packaging example sizes a pocket to a bought
+    // plug's MEASURED mate Ø, ramps the mouth with an insertion bevel, and exports a
+    // valid STEP — exit 0. The author never types the foreign part's size.
+    let out = std::env::temp_dir().join("datum_cli_packaging_tray.step");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("packaging_tray.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(
+        status.success(),
+        "datum build of packaging_tray should exit 0"
+    );
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(
+        text.contains("ISO-10303-21"),
+        "the pocketed + bevelled cradle must export as a valid STEP"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn check_packaging_tray_does_no_io_and_exits_zero() {
+    // `datum check` is static (no geometry): it must NOT read the asset (the no-I/O-in-
+    // eval rule §4.1) and exits 0. Proven by pointing the import at a MISSING in-tree
+    // asset (a temp `import_geometry` source whose `.step` does not exist): `check`
+    // still passes (no read), while `build` would E0445. The probe lives inside the repo
+    // so the E0389 sandbox accepts the relative import path.
+    let dir = format!("{}/../../examples", env!("CARGO_MANIFEST_DIR"));
+    let probe = format!("{dir}/_p5p3_cli_noio_{}.datum", std::process::id());
+    std::fs::write(
+        &probe,
+        r#"
+        import_geometry plug "vendor/_does_not_exist_check_probe.step";
+        fn main() {
+            process fdm;
+            let tray = box(60.0mm, 40.0mm, 25.0mm);
+            let pocket = pocket_to_fit(tray, plug.mate_outer, g6);
+            emit assembly(pocket);
+        }
+        "#,
+    )
+    .expect("write the no-io probe");
+    let (code, stdout, stderr) = run_code(&["check", &probe]);
+    let _ = std::fs::remove_file(&probe);
+    assert_eq!(
+        code,
+        Some(0),
+        "`datum check` must do NO I/O and exit 0 even with a missing asset; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn verify_packaging_tray_passes_with_a_good_clearance() {
+    // The fit is a COMPILER GATE: `verify` MEASURES clearance + interference between the
+    // built pocket and the real imported B-rep. With a correctly-sized pocket (a g6
+    // running fit), the part seats with a gap and no interference — exit 0.
+    let (code, stdout, stderr) = run_code(&["verify", &example("packaging_tray.datum")]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the packaging example must VERIFY (exit 0) with a good clearance; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn verify_packaging_tray_hard_fails_with_a_too_tight_clearance() {
+    // The headline gate: with an explicit clearance requirement set TOO TIGHT (larger
+    // than the running gap the g6 fit actually delivers), `verify` HARD-FAILS (exit 1)
+    // with a MEASURED value — the fit is checked, not hoped. The probe lives in the repo
+    // so the E0389 sandbox accepts the relative import of the committed plug fixture.
+    let dir = format!("{}/../../examples", env!("CARGO_MANIFEST_DIR"));
+    let probe = format!("{dir}/_p5p3_cli_tight_{}.datum", std::process::id());
+    std::fs::write(
+        &probe,
+        r#"
+        struct Seat { d: Length, fit: FitClass }
+        import_geometry plug "vendor/plug.step";
+        fn main() {
+            process fdm;
+            let tray = box(60.0mm, 40.0mm, 25.0mm);
+            let pocket = pocket_to_fit(tray, plug.mate_outer, g6);
+            let cradle = insertion_bevel(pocket, pocket.edge_top, plug.mate_outer, 0.15mm, 3.0mm, g6);
+            // A clearance requirement TIGHTER than the g6 fit's running gap: must FAIL.
+            obligation(clearance(cradle, plug) >= 0.50mm, fdm);
+            emit assembly(cradle);
+        }
+        "#,
+    )
+    .expect("write the tight-fit probe");
+    let (code, stdout, stderr) = run_code(&["verify", &probe]);
+    let _ = std::fs::remove_file(&probe);
+    assert_eq!(
+        code,
+        Some(1),
+        "a too-tight required clearance must HARD-FAIL (exit 1); stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("measured clearance") || stderr.contains("measured clearance"),
+        "the failure must report a MEASURED clearance value; stdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }

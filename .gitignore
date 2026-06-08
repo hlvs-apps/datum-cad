@@ -4,3 +4,11 @@
 *.step
 *.stp
 .DS_Store
+
+# Committed test FIXTURES (Pillar 5 import_geometry): these foreign-geometry
+# assets are checked in on purpose so `import_geometry` can reference an asset
+# INSIDE the project root (the E0389 sandbox forbids importing from outside it).
+# They are exempt from the built-artifact ignore rules above.
+!examples/vendor/*.step
+!examples/vendor/*.stp
+!examples/vendor/*.stl

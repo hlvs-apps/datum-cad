@@ -79,6 +79,12 @@ pub mod standard;
 pub mod check;
 pub mod eval;
 pub mod fit;
+
+// Buildability pillar (VISION.md Pillar 6): design-for-manufacture (DFM) checks.
+// Kernel-agnostic — measures a manufacturability obligation (v1: minimum wall of a
+// bored cylinder) directly off the evaluated symbolic IR and REJECTS a part its
+// declared process cannot make, with a localized E-code. Runs in the `check` phase.
+pub mod dfm;
 pub mod geom;
 pub mod geom_stub;
 pub mod typeck;
@@ -126,6 +132,13 @@ pub mod insertion;
 // the optimizer config lives in Rust / the CLI for now.
 pub mod material;
 pub mod optimize;
+
+// The BUILDABILITY pillar: the BILL OF MATERIALS. `bom` walks a design's purchasable
+// standard parts, groups identical parts into deterministically-ordered counted line
+// items, and renders a stable columnar table the CLI prints — so a design's
+// orderable parts come straight out of the compiler. Pure (no OCCT, no I/O): a
+// standard part is a norm reference, not a fabrication model.
+pub mod bom;
 
 // Orchestration.
 pub mod pipeline;

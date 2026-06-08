@@ -1,0 +1,40 @@
+// shell_box.datum — an open-top box cup, hollowed to a uniform wall.
+//
+// `shell(solid, open_faces, thickness)` HOLLOWS a solid to a uniform wall
+// `thickness`, removing the named faces so the cavity opens to the outside. Here
+// the box's TOP face is opened (`b.face_top`), leaving a 2mm-walled cup. The OCCT
+// backend builds it with `BRepOffsetAPI_MakeThickSolid`; the result has STRICTLY
+// LESS volume than the solid block (the interior is hollowed out), and its outer
+// bounding box is unchanged (only the inside is removed).
+//
+// `b.face_top` is a FACE SET — a deterministic reference to the box's `+Z` face,
+// named by a construction TAG (not a kernel index). The tag is resolved to the
+// concrete kernel face by a canonical, ε-tie-broken geometric rule owned by
+// datum-core, so the SAME source names the SAME face across OCCT versions. The box
+// face-tag catalog is: top / bottom / xmin / xmax / ymin / ymax / all.
+//
+// The wall thickness must be positive and less than half the smallest extent (else
+// E0437); the open-face set must be non-empty and not ALL faces (else E0438); a tag
+// that names no face is E0434. Here a 2mm wall on a 50 x 30 x 20mm block opens the
+// top comfortably (the smallest extent is 20mm, so the wall must stay under 10mm).
+//
+// Like `box_plate`, `fn main` sets the build process and emits the deliverable; the
+// part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit cup(width: 50.0mm, depth: 30.0mm, height: 20.0mm, wall: 2.0mm);
+}
+
+fn cup(
+    width: Length = 50.0mm,
+    depth: Length = 30.0mm,
+    height: Length = 20.0mm,
+    wall: Length = 2.0mm,
+) -> Solid {
+    require(wall > 0.0mm);          // a shell needs a positive wall
+    require(wall * 2.0 < height);   // keep the wall under half the smallest extent
+
+    let block = box(width, depth, height);
+    return shell(block, block.face_top, wall);   // open the top, 2mm wall
+}
