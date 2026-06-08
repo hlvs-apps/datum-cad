@@ -1254,4 +1254,122 @@ mod tests {
             "expected E0463 for an STL insert, got {err:?}"
         );
     }
+
+    // ---- M2: the build-time INSERTION-CHANNEL verification (`crate::channel`) ----
+    //
+    // The "verified, not hoped" teeth: against the REAL kernel, a well-formed channel's
+    // carved body must CLEAR its insert (a straight-line path sweep) with a ~0 seat
+    // overlap => the channel check is PASS. A side-face entry exercises the rotate path.
+    // A channel pointed at a DIFFERENT, larger insert than the one it carved is forced to
+    // FAIL — proving the check is not tautological.
+
+    use datum_core::channel::check_channels;
+    use datum_core::discharge::Status;
+
+    #[test]
+    fn channel_check_top_face_is_pass_with_a_clean_seat() {
+        // A good channel (box base, cube.step insert, face_top, sensible depth/clearance):
+        // the carved channel clears the insert and the seat overlap is ~0 => PASS.
+        let (design, _channel) = channel_design("top");
+        let mut b = OcctBackend::new();
+        let report = check_channels(&design, &mut b);
+        assert_eq!(report.channels.len(), 1, "one insertion_channel node");
+        let c = &report.channels[0];
+        assert_eq!(
+            c.status,
+            Status::Pass,
+            "a well-formed channel must VERIFY against the real kernel: {}",
+            c.detail
+        );
+        assert!(c.path == Status::Pass, "the path sweep must be clear: {}", c.detail);
+        // The seat overlap is measured and ~0 (the carved channel clears the seat).
+        let seat = c.seat_overlap.expect("a real-kernel seat measurement");
+        assert!(
+            seat <= datum_core::assembly_collision::PRESS_FIT_ALLOWANCE,
+            "the seat overlap must be ~0 (within the press-fit allowance), got {seat}mm³"
+        );
+        assert!(!report.has_blocked());
+        assert_eq!(report.verified(), 1);
+        eprintln!("CHANNEL CHECK [face_top]: PASS, seat_overlap={seat}mm³ — {}", c.detail);
+    }
+
+    #[test]
+    fn channel_check_side_face_is_pass() {
+        // `face_xmax` (outward normal +X) exercises the rotate + axis seat path; the
+        // carved channel still clears the insert => PASS.
+        let (design, _channel) = channel_design("xmax");
+        let mut b = OcctBackend::new();
+        let report = check_channels(&design, &mut b);
+        assert_eq!(report.channels.len(), 1);
+        let c = &report.channels[0];
+        assert_eq!(
+            c.status,
+            Status::Pass,
+            "a side-face channel must verify: {}",
+            c.detail
+        );
+        // The derived insertion direction is the +X entry normal.
+        assert_eq!(c.axis, Some([1.0, 0.0, 0.0]), "the insertion axis is the +X entry normal");
+        eprintln!("CHANNEL CHECK [face_xmax]: PASS — {}", c.detail);
+    }
+
+    #[test]
+    fn channel_check_is_deterministic() {
+        // Two independent runs produce an identical verdict + reported seat measurement.
+        let (d1, _) = channel_design("top");
+        let (d2, _) = channel_design("top");
+        let mut b1 = OcctBackend::new();
+        let mut b2 = OcctBackend::new();
+        let r1 = check_channels(&d1, &mut b1);
+        let r2 = check_channels(&d2, &mut b2);
+        assert_eq!(r1, r2, "channel verification must be reproducible across runs");
+    }
+
+    #[test]
+    fn channel_check_fails_when_the_seated_insert_breaches_the_carved_body() {
+        // PROVE the check is not tautological: build the channel carved for the cube
+        // insert, but then point the SEAT/PATH measurement at a MUCH LARGER insert than
+        // the one carved. The carved channel was sized to the cube's clearance envelope,
+        // so a far larger seated body fouls the carved walls (a path FAIL) and/or occupies
+        // the seat (a seat FAIL) — the check must report FAIL, not a false PASS.
+        //
+        // We construct this by directly using `geom::build_channel` to get the carved
+        // body and axis, then run the path/seat checks against an oversized box at the
+        // seat — mirroring what `check_one` does, but with a deliberately wrong (too big)
+        // insert, which is the cheap way to force a confident overlap. (The end-to-end
+        // `check_channels` cannot be made to fail without authoring a genuinely bad
+        // channel; the real undercut showcase in a later slice exercises that path.)
+        use datum_core::geom::build_channel;
+        use datum_core::insertion::straight_path_is_clear;
+
+        let (design, channel) = channel_design("top");
+        let mut b = OcctBackend::new();
+        let build =
+            build_channel(&design, &mut b, channel).expect("the channel builds against OCCT");
+
+        // An OVERSIZED solid placed at the seat: a box far larger than the carved channel,
+        // centred on the base's top entry face (the base is box(60,40,25); the top-face
+        // centre is (30, 20, 25), the seat sinks 8mm below to z=17). A 50x50x50 box centred
+        // there massively overlaps the carved walls and fills the seat.
+        let big = b.box3(50.0, 50.0, 50.0).expect("oversized insert");
+        let big = b
+            .translate(big, 30.0 - 25.0, 20.0 - 25.0, 17.0 - 25.0)
+            .expect("seat the oversized insert");
+
+        // PATH: sweeping the oversized body down the carved channel fouls it.
+        let path = straight_path_is_clear(&mut b, big, &[build.carved], build.axis, build.retraction);
+        // SEAT: the carved body still overlaps the oversized seated body.
+        let seat = b.common_volume(build.carved, big).expect("seat overlap");
+
+        assert!(
+            path == Status::Fail
+                || seat > datum_core::assembly_collision::PRESS_FIT_ALLOWANCE
+                    + datum_core::discharge::NEAR_BOUNDARY_EPSILON,
+            "an oversized insert must foul the carved channel (path={path:?}, seat={seat}mm³): \
+             this proves the channel check is not tautological"
+        );
+        eprintln!(
+            "CHANNEL CHECK [oversized insert]: path={path:?}, seat_overlap={seat}mm³ (forced foul)"
+        );
+    }
 }

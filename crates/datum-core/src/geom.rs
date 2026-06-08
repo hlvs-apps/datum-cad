@@ -1938,6 +1938,85 @@ pub fn lower(
 /// origin. Insertion-ordered for determinism (never a `HashMap`).
 pub type Placements = Vec<(ShapeId, Handle)>;
 
+/// The shared build products of ONE `insertion_channel` node — produced by the same
+/// `channel_build` derivation the lowering uses, so the build-time channel check
+/// ([`crate::channel`]) verifies EXACTLY the geometry the lowering carved (no second,
+/// drift-prone copy of the seat/axis math).
+///
+/// The lowering takes only [`ChannelBuild::carved`]; the check uses all four: it sweeps
+/// the [`ChannelBuild::seated_insert`] along [`ChannelBuild::axis`] from
+/// [`ChannelBuild::retraction`] mm back down to the seat against the carved body
+/// (path clearance), and measures the seated-insert/carved-body overlap at the seat.
+#[derive(Clone, Copy, Debug)]
+pub struct ChannelBuild {
+    /// The carved base body (`cut(base, swept-insert)`) — the channel itself. This is
+    /// the handle the lowering returns.
+    pub carved: Handle,
+    /// The insert seated in its final pose (rotated onto the entry normal, sunk to the
+    /// seat depth), the body the check sweeps along the insertion axis.
+    pub seated_insert: Handle,
+    /// The UNIT insertion–withdrawal axis (the entry face's outward normal `d`): the
+    /// insert is withdrawn along `+axis` and inserted along `−axis`.
+    pub axis: [f64; 3],
+    /// How far back along `axis` (mm) the seated insert starts FULLY CLEAR of the carved
+    /// body — the insert's own axial extent along `axis` plus the seat depth — so the
+    /// path sweep covers the entire approach down to the seat.
+    pub retraction: f64,
+}
+
+/// Build the [`ChannelBuild`] for ONE [`ShapeKind::InsertionChannel`] shape, lowering
+/// its base + insert with `backend` and running the SAME `channel_build` derivation the
+/// lowering uses. The build-time channel check ([`crate::channel`]) calls this per
+/// channel node so it verifies exactly the geometry the lowering carved.
+///
+/// Returns a localized diagnostic (the same E-codes the lowering raises) if `root` is
+/// not an `insertion_channel`, or its geometry could not be built. Generic over any
+/// [`GeometryBackend`]; with the dependency-free [`crate::geom::StubBackend`] the
+/// kernel ops error and the build fails — the check then reports the channel
+/// indeterminate (never a silent pass).
+pub fn build_channel(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+) -> Result<ChannelBuild, Diagnostic> {
+    let shape = design.shapes.get(root.0).ok_or_else(|| {
+        Diagnostic::error(
+            format!("internal error: dangling channel shape id {}", root.0),
+            Span::new(0, 0),
+        )
+        .with_code("E0402")
+    })?;
+    let ShapeKind::InsertionChannel {
+        entry,
+        clearance,
+        mate,
+        depth,
+        through,
+    } = &shape.kind
+    else {
+        return Err(Diagnostic::error(
+            "internal error: build_channel called on a non-channel shape",
+            shape.span,
+        )
+        .with_code("E0402"));
+    };
+    let mut lowerer = Lowerer {
+        design,
+        backend,
+        cache: vec![None; design.shapes.len()],
+        placements: Vec::new(),
+    };
+    lowerer.channel_build(
+        shape,
+        entry,
+        clearance.clone(),
+        *mate,
+        depth.value,
+        *through,
+        shape.span,
+    )
+}
+
 /// Look up the placed handle recorded for `id` in a [`Placements`] list. Linear
 /// scan over the (small) member list; returns the FIRST match in insertion order
 /// (deterministic).
@@ -3891,6 +3970,33 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         through: bool,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
+        // The lowering needs only the carved body; the build-time channel check
+        // (`crate::channel`) reuses the SAME shared `channel_build` to recover the
+        // seated insert, the insertion axis, and the retraction, so the verified
+        // geometry is byte-for-byte the geometry the lowering produced (no duplicated
+        // seat/axis derivation that could drift out of sync).
+        Ok(self
+            .channel_build(shape, entry, clearance, mate, depth, through, span)?
+            .carved)
+    }
+
+    /// The SHARED seat/axis/cutter derivation behind both [`Self::lower_insertion_channel`]
+    /// (which takes only [`ChannelBuild::carved`]) and the build-time channel insertion
+    /// check ([`crate::channel`], which needs all four fields to VERIFY the carved body
+    /// against the real built geometry). Producing the seated insert, the insertion axis,
+    /// and the carved body from ONE helper means the check measures exactly what the
+    /// lowering carved — there is no second, drift-prone copy of the lowering.
+    #[allow(clippy::too_many_arguments)]
+    fn channel_build(
+        &mut self,
+        shape: &crate::ir::Shape,
+        entry: &SubShapeRef,
+        clearance: crate::ir::ChannelClearance,
+        mate: crate::ir::MateKind,
+        depth: f64,
+        through: bool,
+        span: Span,
+    ) -> Result<ChannelBuild, Diagnostic> {
         finite_param(depth, "insertion-channel depth", span)?;
         if depth <= 0.0 {
             return Err(Diagnostic::error(
@@ -4141,13 +4247,41 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0407")
         })?;
-        self.backend.cut(base, cutter).map_err(|e| {
+        let carved = self.backend.cut(base, cutter).map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
                 format!("could not carve the insertion channel (kernel: {})", e.message),
                 span,
             )
             .with_code("E0459")
+        })?;
+
+        // The RETRACTION for the build-time check's straight-line path sweep: how far
+        // back along `d` the seated insert begins FULLY CLEAR of the carved body, so the
+        // sweep covers the whole approach down to the seat. The insert's own axial extent
+        // along `d` lifts its trailing face clear of the entry face; adding the seat
+        // `depth` (how far it sinks below that face) clears the carved channel's full
+        // depth. Measured on the BARE seated insert (not the clearance-grown `offset`),
+        // since the check sweeps the seated insert itself. A degenerate/un-measurable
+        // extent (e.g. the no-kernel stub) falls back to just the depth: still positive,
+        // and the stub's measurements are indeterminate anyway, so the check never
+        // silently passes off a too-short sweep.
+        let insert_extent = self
+            .backend
+            .bounding_extent(seated, d[0], d[1], d[2])
+            .unwrap_or(0.0);
+        let insert_extent = if insert_extent.is_finite() && insert_extent > 0.0 {
+            insert_extent
+        } else {
+            0.0
+        };
+        let retraction = insert_extent + depth;
+
+        Ok(ChannelBuild {
+            carved,
+            seated_insert: seated,
+            axis: d,
+            retraction,
         })
     }
 

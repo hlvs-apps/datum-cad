@@ -120,6 +120,15 @@ pub mod accessibility;
 // generic over the `geom::GeometryBackend` trait, so it builds and tests with no OCCT
 // (the stub yields Indeterminate — never a silent "assemblable").
 pub mod insertion;
+// `channel` is the build-time INSERTION-CHANNEL verification check: for every
+// `insertion_channel` node it rebuilds the carved body + seated insert via the SAME
+// `geom::build_channel` derivation the lowering uses, then VERIFIES (not hopes) the
+// channel clears the insert — a straight-line path sweep of the seated insert along the
+// entry-face normal against the carved body (`insertion::straight_path_is_clear`) plus a
+// seat-overlap measurement that must be ~0. Like the other M4 checks it is generic over
+// the `geom::GeometryBackend` trait, so it builds and tests with no OCCT (the stub yields
+// Indeterminate — never a silent pass on an unmeasured carve).
+pub mod channel;
 
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure
 // data, no kernel). `optimize` is the constraint-driven optimizer engine: it uses

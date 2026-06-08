@@ -760,14 +760,34 @@ fn run_assembly(file: &Path) -> ExitCode {
         );
     }
 
+    // (BUILD 3) INSERTION-CHANNEL verification: for every `insertion_channel` node, the
+    // carved channel is rebuilt (the SAME derivation the lowering uses) and VERIFIED to
+    // CLEAR its insert — a straight-line path sweep of the seated insert along the entry
+    // normal against the carved body, plus a ~0 seat overlap. This is the "verified, not
+    // hoped" gate: a kernel offset/copy-fusion quirk or a mis-seated insert is caught
+    // here. (The insert is a CARVING REFERENCE, not an assembled part, so it is correctly
+    // absent from the loose-parts / insertion-order checks above.)
+    let channels = channel_report(design);
+    if !channels.channels.is_empty() {
+        for c in &channels.channels {
+            println!("{}: insertion channel — {}", c.status.tag(), c.detail);
+        }
+        println!(
+            "channel insertion: {} verified, {} blocked, {} indeterminate",
+            channels.verified(),
+            channels.blocked(),
+            channels.indeterminate()
+        );
+    }
+
     // Exit nonzero on a loose part, a confident collision, an OBSTRUCTED fastener,
-    // or no insertion order found. An indeterminate (unmeasured) collision /
-    // accessibility / order result is NOT a pass: it surfaces as exit 3, exactly as
-    // an indeterminate obligation does in `verify`/`build`. Only a fully-measured,
-    // all-clear assembly reaches the affirmative `OK:` line and exit 0 — we never
-    // print "no collisions / collision-free insertion order" while a result is
-    // unmeasured (that would be self-contradictory and could green-light CI on an
-    // un-checked collision/order).
+    // no insertion order found, OR a channel that does not clear its insert. An
+    // indeterminate (unmeasured) collision / accessibility / order / channel result is
+    // NOT a pass: it surfaces as exit 3, exactly as an indeterminate obligation does in
+    // `verify`/`build`. Only a fully-measured, all-clear assembly reaches the affirmative
+    // `OK:` line and exit 0 — we never print "all clear" while a result is unmeasured
+    // (that would be self-contradictory and could green-light CI on an un-checked
+    // collision/order/channel).
     if loose.has_loose() {
         eprintln!("error: the assembly has loose (under-constrained) part(s)");
         ExitCode::FAILURE
@@ -780,10 +800,17 @@ fn run_assembly(file: &Path) -> ExitCode {
     } else if order.has_no_order() {
         eprintln!("error: the assembly has no collision-free insertion order");
         ExitCode::FAILURE
+    } else if channels.has_blocked() {
+        eprintln!(
+            "error: an insertion channel does not clear its insert (a carved channel fouls / \
+             mis-seats the insert)"
+        );
+        ExitCode::FAILURE
     } else {
         let indeterminate = collision.indeterminate() > 0
             || access.indeterminate() > 0
-            || order.is_indeterminate();
+            || order.is_indeterminate()
+            || channels.indeterminate() > 0;
         if indeterminate {
             if collision.indeterminate() > 0 {
                 eprintln!(
@@ -803,6 +830,13 @@ fn run_assembly(file: &Path) -> ExitCode {
                     "warning: the insertion order could not be confidently decided (indeterminate)"
                 );
             }
+            if channels.indeterminate() > 0 {
+                eprintln!(
+                    "warning: {} insertion channel(s) could not be confidently verified \
+                     (indeterminate)",
+                    channels.indeterminate()
+                );
+            }
             // No hard fail, but the assembly was not fully measured — an unmeasured
             // result must not read as "OK". Surface non-zero (exit 3) instead.
             eprintln!(
@@ -813,7 +847,7 @@ fn run_assembly(file: &Path) -> ExitCode {
         } else {
             println!(
                 "OK: assembly is fully constrained, with no collisions, all fasteners reachable, \
-                 and a collision-free insertion order"
+                 a collision-free insertion order, and every insertion channel clears its insert"
             );
             ExitCode::SUCCESS
         }
@@ -1224,6 +1258,31 @@ fn insertion_order(
     use datum_core::geom::StubBackend;
     let mut backend = StubBackend::new();
     datum_core::insertion::solve_order(design, graph, solved, &mut backend)
+}
+
+/// VERIFY every `insertion_channel` node against the best available backend: the real
+/// OCCT kernel under the `occt` feature, else the dependency-free stub. Each channel is
+/// rebuilt (the same derivation the lowering uses) and the carved channel is checked to
+/// CLEAR its insert (a path sweep) with a ~0 seat overlap.
+#[cfg(feature = "occt")]
+fn channel_report(
+    design: &datum_core::ir::Design,
+) -> datum_core::channel::ChannelReport {
+    use datum_occt::OcctBackend;
+    let mut backend = OcctBackend::new();
+    datum_core::channel::check_channels(design, &mut backend)
+}
+
+/// Without OCCT there is no kernel to build/measure the carved channel, so every
+/// `insertion_channel` is indeterminate (a soft fail), never a silent pass on an
+/// un-built carve.
+#[cfg(not(feature = "occt"))]
+fn channel_report(
+    design: &datum_core::ir::Design,
+) -> datum_core::channel::ChannelReport {
+    use datum_core::geom::StubBackend;
+    let mut backend = StubBackend::new();
+    datum_core::channel::check_channels(design, &mut backend)
 }
 
 /// Lower the EMITTED deliverable (`emitted`, BUG D2) and write it to `output`,
