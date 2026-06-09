@@ -114,7 +114,18 @@ fn sample_count(travel: f64) -> usize {
     }
     // Samples needed to bound the step: `travel / (count - 1) <= step` => at least
     // `travel / step + 1` points. `ceil` so the step never exceeds the bound.
-    let needed = (travel / MAX_SAMPLE_STEP_MM).ceil() as usize + 1;
+    //
+    // Clamp the FLOAT before the `as usize` cast: a finite-but-huge travel would
+    // saturate the cast to `usize::MAX`, and the `+ 1` then OVERFLOWS — a debug-build
+    // panic, or a release wrap to 0 that clamps DOWN to the minimum (a too-coarse sweep
+    // that could miss a collision). `MAX_SAMPLES` is the ceiling regardless, so saturate
+    // there.
+    let needed_f = (travel / MAX_SAMPLE_STEP_MM).ceil();
+    let needed = if needed_f >= MAX_SAMPLES as f64 {
+        MAX_SAMPLES
+    } else {
+        needed_f as usize + 1
+    };
     needed.clamp(INSERTION_SAMPLES, MAX_SAMPLES)
 }
 

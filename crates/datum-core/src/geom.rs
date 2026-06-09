@@ -4095,6 +4095,19 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 .with_code("E0459")
         })?;
 
+        // The entry face must belong to the BASE. `entry.shape` is the solid the tag was
+        // taken from; a tag lifted off a DIFFERENT solid (e.g. `blockB.face_top` passed as
+        // the entry of `blockA`) would carve `blockA` from a foreign tag — a wrong-location
+        // channel that still self-consistently verifies. Reject the mismatch.
+        if entry.shape != base_id {
+            return Err(Diagnostic::error(
+                "insertion_channel's entry face must be a face of the base solid (the entry \
+                 tag names a different shape)",
+                span,
+            )
+            .with_code("E0460"));
+        }
+
         // (1) REJECT an STL insert — a triangle mesh has no reliable analytic offset/sweep.
         if self.imported_solid_format(insert_id) == Some(crate::ir::AssetFormat::Stl) {
             return Err(Diagnostic::error(
@@ -4305,19 +4318,20 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // `depth` (how far it sinks below that face) clears the carved channel's full
         // depth. Measured on the BARE seated insert (not the clearance-grown `offset`),
         // since the check sweeps the seated insert itself. A degenerate/un-measurable
-        // extent (e.g. the no-kernel stub) falls back to just the depth: still positive,
-        // and the stub's measurements are indeterminate anyway, so the check never
-        // silently passes off a too-short sweep.
+        // extent (e.g. the no-kernel stub, or a real OCCT failure) falls back to a
+        // GENEROUS retraction (the base extent along the axis + depth) rather than a
+        // too-short one: an over-long sweep only ever checks MORE of the approach, never a
+        // false pass from a sweep that stopped short. (On the stub every measurement is
+        // indeterminate regardless, so the check never reports a silent pass either way.)
         let insert_extent = self
             .backend
             .bounding_extent(seated, d[0], d[1], d[2])
-            .unwrap_or(0.0);
-        let insert_extent = if insert_extent.is_finite() && insert_extent > 0.0 {
-            insert_extent
-        } else {
-            0.0
+            .ok()
+            .filter(|e| e.is_finite() && *e > 0.0);
+        let retraction = match insert_extent {
+            Some(e) => e + depth,
+            None => base_extent_along_d + depth,
         };
-        let retraction = insert_extent + depth;
 
         Ok(ChannelBuild {
             carved,

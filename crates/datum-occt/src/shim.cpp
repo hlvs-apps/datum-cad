@@ -385,6 +385,9 @@ std::size_t OcctCtx::rotate(std::size_t h, double ax, double ay, double az,
     gp_Trsf t;
     t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(ax, ay, az)), angle);
     TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
+    if (s.IsNull()) {
+      throw std::runtime_error("rotate: the rotation produced a null shape");
+    }
     shapes.push_back(s);
     return shapes.size() - 1;
   } catch (const Standard_Failure& e) {
@@ -836,6 +839,27 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
           throw std::runtime_error(
               "swept_outline: the grown silhouette had no usable outer wire");
         }
+      }
+      // VERIFY the offset actually GREW the silhouette OUTWARD. BRepOffsetAPI_MakeOffset's
+      // sign depends on the wire's orientation (which HLR / free-bound assembly does not
+      // canonicalize), so a positive `clearance` could offset INWARD or no-op while still
+      // yielding a valid positive-volume cutter — silently dropping the running clearance
+      // the author asked for (the bare insert would then "fit" its channel exactly, and
+      // the build-time check, which sweeps the bare insert, would still PASS). Require the
+      // grown silhouette's area to strictly exceed the original outer area, or reject.
+      BRepBuilderAPI_MakeFace grown_mf(grown, /*OnlyPlane=*/Standard_True);
+      if (!grown_mf.IsDone()) {
+        throw std::runtime_error(
+            "swept_outline: could not measure the grown silhouette for the clearance check");
+      }
+      GProp_GProps grown_props;
+      BRepGProp::SurfaceProperties(grown_mf.Face(), grown_props);
+      const double grown_area = std::abs(grown_props.Mass());
+      if (!(grown_area > best_area * (1.0 + 1.0e-6))) {
+        throw std::runtime_error(
+            "swept_outline: the clearance offset did not grow the insert silhouette "
+            "outward (the requested running clearance would be lost) — reduce the "
+            "clearance or supply a simpler (STEP) solid");
       }
     }
 
@@ -1479,6 +1503,13 @@ double OcctCtx::common_volume(std::size_t a, std::size_t b) {
     GProp_GProps props;
     BRepGProp::VolumeProperties(result, props);
     double vol = props.Mass();
+    // A non-finite measurement (NaN/Inf) must NOT clamp to "zero overlap": `NaN > 0.0`
+    // is false, so the clamp below would report NO interference — a caller (the channel
+    // verifier, the discharge engine) would read that as a clean clear. Surface it as an
+    // error so it becomes Indeterminate, never a silent false pass.
+    if (!std::isfinite(vol)) {
+      throw std::runtime_error("common_volume: non-finite intersection measurement");
+    }
     // Volume can come back marginally negative on a degenerate/empty result due
     // to orientation; clamp to zero so callers see a clean non-negative measure.
     return vol > 0.0 ? vol : 0.0;
