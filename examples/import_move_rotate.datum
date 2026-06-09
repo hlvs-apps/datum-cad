@@ -1,0 +1,38 @@
+// import_move_rotate.datum — RE-FRAME an imported solid with `move`/`rotate` before
+// doing anything with it (Pillar 5 + rigid-body transforms).
+//
+// A foreign `import_geometry` B-rep arrives in the VENDOR's coordinate frame — its
+// origin and orientation are whatever the supplier's CAD chose, not ours. Before we
+// boolean or connect it, we normalize that frame with two rigid motions:
+//
+//   - `rotate(solid, ax, ay, az, angle)` spins it about the axis direction
+//     `(ax, ay, az)` through the origin (bare numbers: `1,0,0` = +X). A rigid
+//     motion — volume and shape are preserved exactly, only the orientation changes.
+//   - `move(solid, dx, dy, dz)` translates it by the three Length deltas.
+//
+// Both take a `Solid` and return a `Solid` (like `fillet`/`chamfer`), so they chain
+// and compose with booleans. They transform a SOLID's geometry — they do NOT place a
+// `Part` in an assembly (member positions still derive from connectors).
+//
+// The committed `vendor/cube.step` fixture is a 20 x 20 x 20mm cube; the path passes
+// through the SAME E0389 project-root sandbox `import` uses, and is read ONLY at
+// build time (never during `datum check`).
+//
+//   datum check examples/import_move_rotate.datum                     # type-checks, NO file read
+//   datum build examples/import_move_rotate.datum -o /tmp/reframed.step  # reads the asset once, exports
+
+import_geometry cube "vendor/cube.step";
+
+fn main() {
+    process cnc_mill;
+    // Our own base plate, built at the origin:
+    let plate = box(60.0mm, 60.0mm, 8.0mm);
+    // Re-frame the bought cube: stand it on a corner (a quarter-turn about +X), then
+    // lift it to sit on top of the plate. `rotate` is about the origin, so we `move`
+    // afterwards to position it.
+    let turned  = rotate(cube, 1, 0, 0, 90deg);
+    let stacked = move(turned, 20.0mm, 20.0mm, 8.0mm);
+    // The re-framed foreign cube is an ordinary boolean operand:
+    let part = union(plate, stacked);
+    emit part;
+}

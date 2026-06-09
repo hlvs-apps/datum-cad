@@ -2536,6 +2536,15 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Chamfer { distance } => {
                 self.lower_chamfer(shape, distance.value, span)?
             }
+            ShapeKind::Translate { dx, dy, dz } => {
+                self.lower_translate(shape, dx.value, dy.value, dz.value, span)?
+            }
+            ShapeKind::Rotate {
+                ax,
+                ay,
+                az,
+                angle,
+            } => self.lower_rotate(shape, ax.value, ay.value, az.value, angle.value, span)?,
             ShapeKind::Extrude { profile, height } => {
                 self.lower_extrude(shape, *profile, height.value, span)?
             }
@@ -2882,6 +2891,98 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0433")
         })
+    }
+
+    /// Lower a `move(solid, dx, dy, dz)` ([`ShapeKind::Translate`]) to a
+    /// [`GeometryBackend::translate`] — a rigid `gp_Trsf` translation of the base
+    /// solid (`inputs[0]`) by `(dx, dy, dz)` mm. A pure rigid motion: volume and
+    /// shape are preserved, only the position changes.
+    ///
+    /// A non-finite delta is rejected HERE, at the kernel boundary, with E0408 (via
+    /// [`finite_param`]), mirroring the box (E0422) finiteness guard. The `(0,0,0)`
+    /// translation is a VALID identity — there is no positivity guard (unlike
+    /// fillet/box): a zero or negative delta is a legitimate move. A backend
+    /// translation failure (it should not fail for a finite delta) surfaces as a
+    /// localized E0408, never a panic.
+    fn lower_translate(
+        &mut self,
+        shape: &crate::ir::Shape,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(dx, "move dx", span)?;
+        finite_param(dy, "move dy", span)?;
+        finite_param(dz, "move dz", span)?;
+        // The base solid is inputs[0]; build it, then translate it.
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("move has no base solid to translate", span).with_code("E0408")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("move's base is a construction datum, not a solid", span)
+                .with_code("E0407")
+        })?;
+        self.backend
+            .translate(base, dx, dy, dz)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `rotate(solid, ax, ay, az, angle)` ([`ShapeKind::Rotate`]) to a
+    /// [`GeometryBackend::rotate`] — a rigid `gp_Trsf` rotation of the base solid
+    /// (`inputs[0]`) about the axis direction `(ax, ay, az)` through the global
+    /// origin by `angle` radians. A pure rigid motion: volume and shape are
+    /// preserved.
+    ///
+    /// Degeneracy is enforced HERE, at the kernel boundary, mirroring the box (E0422)
+    /// positivity guard:
+    ///  - a non-finite component/angle => E0408 (via [`finite_param`]);
+    ///  - a ZERO axis direction `(0, 0, 0)` has no rotation axis => E0464 (a
+    ///    localized, fix-able diagnostic, enforced in datum-core so EVERY backend —
+    ///    the OCCT kernel and the stub — rejects it identically, not just the kernel).
+    ///
+    /// The `angle == 0` rotation is a VALID identity. A backend rotation failure
+    /// surfaces as a localized E0408, never a panic.
+    fn lower_rotate(
+        &mut self,
+        shape: &crate::ir::Shape,
+        ax: f64,
+        ay: f64,
+        az: f64,
+        angle: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(ax, "rotate axis x", span)?;
+        finite_param(ay, "rotate axis y", span)?;
+        finite_param(az, "rotate axis z", span)?;
+        finite_param(angle, "rotate angle", span)?;
+        // A zero direction vector names no rotation axis: the rotation is undefined.
+        // Reject it before the kernel (the OCCT backend would also error, but a
+        // datum-core guard makes the diagnostic uniform across backends — the stub
+        // does NOT validate), like the box positivity guard (E0422) does. Tolerance,
+        // not exact float `== 0`, so a vanishingly-short direction is caught too.
+        if ax * ax + ay * ay + az * az <= f64::EPSILON {
+            return Err(Diagnostic::error(
+                "a rotate's axis direction (ax, ay, az) must be non-zero — \
+                 (0, 0, 0) names no rotation axis",
+                span,
+            )
+            .with_code("E0464"));
+        }
+        // The base solid is inputs[0]; build it, then rotate it. (E0408, not E0464:
+        // E0464 is reserved for the zero-axis case above. A missing base is the
+        // generic "cannot build geometry" guard, like lower_translate / fillet use —
+        // unreachable in practice since typeck requires a Solid first argument.)
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("rotate has no base solid to rotate", span).with_code("E0408")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("rotate's base is a construction datum, not a solid", span)
+                .with_code("E0407")
+        })?;
+        self.backend
+            .rotate(base, ax, ay, az, angle)
+            .map_err(|e| e.into_diagnostic(span))
     }
 
     /// Lower an `extrude(profile, height, axis)` to a [`GeometryBackend::profile`]

@@ -295,6 +295,8 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `bore_hole(blank: Solid, bore_diameter: Length, axis: Axis)` | `Solid` | `bore_hole(blank, 8.0mm, axis)` — drill a coaxial through-hole |
 | `fillet(solid: Solid, radius: Length)` | `Solid` | `fillet(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)` — round **all** edges of `solid` at a uniform `radius` (result is smaller in volume). radius **positive** else `E0429`; too large for the smallest edge → `E0430` |
 | `chamfer(solid: Solid, distance: Length)` | `Solid` | `chamfer(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)` — bevel **all** edges of `solid` at a uniform setback `distance` (result is smaller in volume). distance **positive** else `E0432`; too large for the smallest edge → `E0433` |
+| `move(solid: Solid, dx: Length, dy: Length, dz: Length)` | `Solid` | `move(widget, 0mm, 0mm, 10.0mm)` — rigidly **translate** `solid` by `(dx,dy,dz)` in its own frame (volume/shape preserved). Re-frame an imported B-rep, then `union`/`cut`/`emit` it. Any finite delta is valid (`0mm`/negative included); non-finite → `E0408`. **Transforms a `Solid`, not a part's assembly placement.** Apply history/mate-dependent ops (`bore_hole`, `pocket_to_fit`, `.mate_*`, tags) BEFORE the transform. |
+| `rotate(solid: Solid, ax, ay, az, angle: Angle)` | `Solid` | `rotate(widget, 1, 0, 0, 90deg)` — rigidly **rotate** `solid` by `angle` about the direction `(ax,ay,az)` through the **origin** (bare numbers: `1,0,0`=`+X`, `0,0,1`=`+Z`; need not be unit length). Zero axis `(0,0,0)` → `E0464`; `angle == 0` is a valid identity; non-finite → `E0408`. Compose with `move` to rotate about another point. |
 | `rect_profile(w: Length, h: Length)` | `Profile` | `rect_profile(40.0mm, 20.0mm)` — a closed 2D `w`x`h` rectangle centred on the origin. Dimensions **positive** else `E0439` |
 | `circle_profile(d: Length)` | `Profile` | `circle_profile(12.0mm)` — a closed circle of **diameter** `d`. `d` **positive** else `E0439` |
 | `regular_profile(n: Count, across_flats: Length)` | `Profile` | `regular_profile(6, 18.0mm)` — a regular `n`-gon sized by its **across-flats** distance (the hex-bar spanner size). `n >= 3` else `E0439` |
@@ -717,7 +719,11 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No general strings.** The only string literal is the `import "path";` path.
 - **No indexed assignment** (`xs[i] = v;` is rejected). The only assignable form is
   `part.process = <process>;`.
-- **No absolute coordinates / no translate/rotate.** Positions derive from connectors.
+- **No absolute coordinates for *part placement*.** A `Part`'s position in an
+  assembly derives from connectors (`connect`/`bolt`/`mesh`), never x/y/z. (You
+  *may* rigidly `move`/`rotate` a **`Solid`** to re-frame its own geometry — e.g.
+  to normalize an imported B-rep before booleans/connectors — but that transforms
+  geometry, not a part's assembly placement.)
 - **No `assembly` of a bare `StandardPart`** (`E0314`); join it with `bolt`/`connect`.
 - **`Part` cannot be used where `Solid` is expected** (no cast back); `assembly`
   returns `Part`, `union` returns `Solid`.

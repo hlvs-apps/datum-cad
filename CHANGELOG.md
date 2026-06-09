@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.6.0.0] - 2026-06-09
+
+datum learns to **re-frame geometry**: foreign B-reps and authored solids can be rigidly moved
+and rotated into a canonical pose before you build with them — so an `import_geometry` part that
+arrives in the vendor's coordinate frame can be stood up, dropped onto a plate, and fused, all in
+source.
+
+### Added
+
+**Rigid-body transforms — re-frame a solid before using it**
+- `move(solid, dx, dy, dz)` and `rotate(solid, ax, ay, az, angle)` apply a **rigid motion**
+  (translation / rotation about the origin) to a `Solid`, returning a `Solid` — the same
+  `Solid -> Solid` shape as `fillet`/`chamfer`, so they compose with booleans and chain freely.
+  The intended use is **normalizing foreign geometry**: an `import_geometry` B-rep arrives in the
+  vendor's coordinate frame, so you `rotate`/`move` it into a canonical pose, then `union`/`cut`/`emit`
+  it. Both are volume- and shape-preserving (verified end to end against the real OCCT kernel); they
+  transform a **`Solid`'s geometry**, never a `Part`'s assembly placement (member positions still
+  derive from the connector graph — the absolute-coordinate ban on *part placement* holds). `rotate`'s
+  axis direction is a unitless ratio (bare numbers: `1,0,0` = `+X`); it must be **non-zero** (a
+  `(0,0,0)` axis is rejected at lowering with the new **`E0464`**). A `(0,0,0)` move and an
+  `angle == 0` rotation are valid identities; a non-finite parameter is `E0408`.
+- New example `examples/import_move_rotate.datum` — rotate + move the imported cube, then union it
+  onto a base plate.
+
+### Notes
+
+- A transform makes a solid an opaque, already-posed B-rep: frame-dependent ops (`bore_hole`,
+  `pocket_to_fit`/`.mate_*`, `insertion_channel`, using a solid as an `assembly` member) expect their
+  input in its native, axis-aligned frame and should be applied *before* `move`/`rotate`. Face/edge
+  tags likewise resolve only on a primitive `box`, not through a transform (a clean `E0434`, never a
+  wrong-face pick). Making the full construction-history system transform-aware is a tracked follow-up
+  (see `TODOS.md`).
+
 ## [0.5.0.0] - 2026-06-09
 
 datum learns to **design around the SHAPE of a bought part**, not just its diameter: carve a

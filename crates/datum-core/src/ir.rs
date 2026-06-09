@@ -340,6 +340,40 @@ pub enum ShapeKind {
     /// result is always SMALLER in volume than the raw solid (material is removed at
     /// the bevelled edges).
     Chamfer { distance: Quantity },
+    /// `move(solid, dx, dy, dz)` — rigidly TRANSLATE the base solid (`inputs[0]`)
+    /// by `(dx, dy, dz)` mm in its own construction frame. Lowers to
+    /// [`crate::geom::GeometryBackend::translate`] (a `gp_Trsf` translation in the
+    /// OCCT backend). A pure rigid motion: it preserves the solid's volume and
+    /// shape exactly, only repositioning it — used to NORMALIZE the frame of an
+    /// `import_geometry` B-rep (whose origin/orientation is the vendor's, not ours)
+    /// before booleans or connectors. The `(0, 0, 0)` translation is a valid
+    /// identity; a non-finite delta is rejected at lowering (E0408), mirroring the
+    /// box (E0422) finiteness guard. This transforms a Solid's GEOMETRY — it does
+    /// NOT position a `Part` in an assembly (that stays connector-derived).
+    Translate {
+        dx: Quantity,
+        dy: Quantity,
+        dz: Quantity,
+    },
+    /// `rotate(solid, ax, ay, az, angle)` — rigidly ROTATE the base solid
+    /// (`inputs[0]`) about the axis direction `(ax, ay, az)` passing through the
+    /// global origin by `angle`. Lowers to [`crate::geom::GeometryBackend::rotate`]
+    /// (a `gp_Trsf` rotation in the OCCT backend). The direction `(ax, ay, az)` is a
+    /// unitless ratio and need not be unit length (the backend normalizes it), but
+    /// it MUST be non-zero — a zero direction has no rotation axis and is rejected at
+    /// lowering (E0464), mirroring the box (E0422) positivity guard; a non-finite
+    /// component/angle is E0408. A pure rigid motion: it preserves the solid's
+    /// volume and shape exactly. The `angle == 0` rotation is a valid identity.
+    /// Compose `move`/`rotate` to rotate about any point (move to origin, rotate,
+    /// move back). Used to RE-ORIENT an `import_geometry` B-rep into a canonical
+    /// frame. Like [`Translate`](ShapeKind::Translate), this transforms a Solid's
+    /// GEOMETRY, not a `Part`'s assembly placement.
+    Rotate {
+        ax: Quantity,
+        ay: Quantity,
+        az: Quantity,
+        angle: Quantity,
+    },
     /// `extrude(profile, height, axis)` — drag a 2D [`Profile`] (by `profile`, an
     /// index into [`Design::profiles`]) straight along the `axis` (`inputs[0]`, the
     /// `+Z` datum) for `height`, producing a prism. The degenerate ("straight")

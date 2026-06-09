@@ -363,6 +363,119 @@ fn chamfer_distance_too_large_for_the_smallest_edge_is_an_error_not_a_crash() {
     assert!(bevelled_vol < raw, "a real chamfer removes material: {bevelled_vol} < {raw}");
 }
 
+// ---- Rigid-body transforms: move / rotate ------------------------------------
+
+#[test]
+fn moved_box_preserves_volume_and_actually_relocates() {
+    // `move(solid, dx, dy, dz)` lowers to a real OCCT `gp_Trsf` translation. A rigid
+    // motion PRESERVES volume exactly (the M1 "real geometry, not a stub" check), and it
+    // must ACTUALLY relocate the solid — moving a 20mm box 100mm in X leaves the moved
+    // copy with ZERO overlap against the original (proving it is not a silent no-op).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(20.0mm, 20.0mm, 20.0mm); }
+    "#;
+    let moved_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(20.0mm, 20.0mm, 20.0mm);
+            return move(block, 100.0mm, 0mm, 0mm);
+        }
+    "#;
+    let raw_design = compile(raw_src);
+    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    let moved_design = compile(moved_src);
+    assert!(moved_design.accepted(), "moved box compile: {:?}", moved_design.diagnostics);
+
+    let mut backend = OcctBackend::new();
+    let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
+    let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
+    let moved = lower(moved_design.design.as_ref().unwrap(), &mut backend).expect("moved box lowers");
+    let moved_vol = backend.volume(moved).expect("OCCT measures moved box volume");
+
+    assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
+    assert!(
+        (moved_vol - raw_vol).abs() < raw_vol * 1e-6,
+        "a move PRESERVES volume: moved {moved_vol} should equal raw {raw_vol}"
+    );
+    // The moved copy (X in [100,120]) does not overlap the original (X in [0,20]).
+    let overlap = backend.common_volume(raw, moved).expect("OCCT measures common volume");
+    assert!(
+        overlap < raw_vol * 1e-3,
+        "a 100mm move must relocate the box clear of the original: overlap {overlap} ~ 0"
+    );
+}
+
+#[test]
+fn rotated_box_preserves_volume() {
+    // `rotate(solid, ax, ay, az, angle)` lowers to a real OCCT `gp_Trsf` rotation. A
+    // rigid rotation PRESERVES volume exactly: a 50x30x20 box quarter-turned about +Z is
+    // reoriented but still 30000 mm^3 (the M1 "real geometry, not a stub" check, and the
+    // defining invariant of a rotation vs. a deforming op like fillet/shell).
+    let raw_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid { return box(50.0mm, 30.0mm, 20.0mm); }
+    "#;
+    let rotated_src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(50.0mm, 30.0mm, 20.0mm);
+            return rotate(block, 0, 0, 1, 90deg);
+        }
+    "#;
+    let raw_design = compile(raw_src);
+    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    let rotated_design = compile(rotated_src);
+    assert!(rotated_design.accepted(), "rotated box compile: {:?}", rotated_design.diagnostics);
+
+    let mut backend = OcctBackend::new();
+    let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
+    let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
+    let rotated = lower(rotated_design.design.as_ref().unwrap(), &mut backend).expect("rotated box lowers");
+    let rotated_vol = backend.volume(rotated).expect("OCCT measures rotated box volume");
+
+    let expected = 50.0 * 30.0 * 20.0; // 30_000 mm^3
+    assert!(
+        (raw_vol - expected).abs() < 1e-3 && (rotated_vol - expected).abs() < 1e-3,
+        "a rotation PRESERVES volume: raw {raw_vol} and rotated {rotated_vol} should equal {expected}"
+    );
+}
+
+#[test]
+fn rotate_with_a_zero_axis_is_rejected_e0464_through_occt() {
+    // The zero-axis guard fires at lowering even with the REAL kernel backend (it is a
+    // datum-core guard, uniform across backends), surfacing as a clean E0464 — never a
+    // crash or an invalid `gp_Trsf`.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let block = box(20.0mm, 20.0mm, 20.0mm);
+            return rotate(block, 0, 0, 0, 45deg);
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "zero-axis rotate compiles (the guard is at lowering): {:?}", result.diagnostics);
+    let mut backend = OcctBackend::new();
+    let r = lower(result.design.as_ref().unwrap(), &mut backend);
+    assert!(r.is_err(), "a zero rotation axis must be a clean Err through OCCT, not a crash");
+    let diags = r.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0464")),
+        "expected E0464, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn import_move_rotate_example_exports_valid_stl_and_step() {
+    // The "re-frame imported geometry" showcase, end to end through the REAL kernel:
+    // read the foreign cube.step, `rotate` + `move` it into a canonical pose, `union` it
+    // onto a base plate, and export valid STL/STEP. Loaded by PATH so the relative
+    // `import_geometry` asset resolves against the example's directory and is read at
+    // build time.
+    build_and_validate_path("import_move_rotate.datum");
+}
+
 #[test]
 fn extrude_hexpost_example_exports_valid_stl_and_step() {
     // The `extrude` builder, end to end: the hex post example exports as a valid

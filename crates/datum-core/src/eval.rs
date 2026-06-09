@@ -1705,6 +1705,32 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::chamfer(&mut self.design, solid, distance, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `move(solid, dx, dy, dz)` rigidly TRANSLATES `solid` by the three
+            // Length deltas — a single IR node like `fillet`, lowering to the OCCT
+            // `gp_Trsf` translation. The `(0,0,0)` identity is valid; a non-finite
+            // delta is rejected at lowering (E0408). Used to re-frame an imported
+            // solid before booleans/connectors.
+            "move" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let dx = self.arg_number(name, argv, 1, span)?;
+                let dy = self.arg_number(name, argv, 2, span)?;
+                let dz = self.arg_number(name, argv, 3, span)?;
+                let id = geom_stub::translate_shape(&mut self.design, solid, dx, dy, dz, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `rotate(solid, ax, ay, az, angle)` rigidly ROTATES `solid` about the
+            // axis direction `(ax, ay, az)` through the origin by `angle` — a single
+            // IR node, lowering to the OCCT `gp_Trsf` rotation. A zero direction is
+            // rejected at lowering (E0464); a non-finite component/angle is E0408.
+            "rotate" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let ax = self.arg_number(name, argv, 1, span)?;
+                let ay = self.arg_number(name, argv, 2, span)?;
+                let az = self.arg_number(name, argv, 3, span)?;
+                let angle = self.arg_number(name, argv, 4, span)?;
+                let id = geom_stub::rotate_shape(&mut self.design, solid, ax, ay, az, angle, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // --- Profile builders (Pillar 2 Phase 0) -------------------------
             // Each records a 2D `Profile` in the profile arena and returns its id as
             // a `Value::Profile`. Degeneracy (a non-positive dimension; a polygon with
@@ -3581,6 +3607,8 @@ fn is_builtin(name: &str) -> bool {
             | "bore_hole"
             | "fillet"
             | "chamfer"
+            | "move"
+            | "rotate"
             | "rect_profile"
             | "circle_profile"
             | "regular_profile"
