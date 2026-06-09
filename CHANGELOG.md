@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.5.0.0] - 2026-06-09
 
 datum learns to **design around the SHAPE of a bought part**, not just its diameter: carve a
 swept clearance channel so a complex, non-round foreign insert slides past a body's
