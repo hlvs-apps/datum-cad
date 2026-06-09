@@ -729,12 +729,22 @@ All take **positional arguments only**.
 **Rigid-body transforms (re-frame an imported solid).** `move` and `rotate` apply a **rigid motion**
 to a `Solid` — a translation or a rotation that preserves its volume and shape exactly, changing only
 its position/orientation *in its own construction frame*. They take a `Solid` and return a `Solid`
-(like `fillet`/`chamfer`), so they compose with booleans (`union`, `bore_hole`) and chain freely. The
-intended use is **normalizing foreign geometry**: an `import_geometry` B-rep (§3.5) arrives in the
-vendor's coordinate frame, so you `rotate`/`move` it into a canonical pose *before* booleaning or
-connecting it. This transforms a **`Solid`'s geometry**; it does **not** place a `Part` in an assembly
-— member positions still derive from the connector graph (`connect`/`bolt`/`mesh`), never from a
-`move`/`rotate` (the absolute-coordinate ban on *part placement* holds).
+(like `fillet`/`chamfer`), so they compose with booleans (`union`, `cut` via `bore_hole`) and chain
+freely. The intended use is **normalizing foreign geometry**: an `import_geometry` B-rep (§3.5) arrives
+in the vendor's coordinate frame, so you `rotate`/`move` it into a canonical pose, then **`union`/`cut`
+it with your own geometry or `emit` it**. This transforms a **`Solid`'s geometry**; it does **not**
+place a `Part` in an assembly — member positions still derive from the connector graph
+(`connect`/`bolt`/`mesh`), never from a `move`/`rotate` (the absolute-coordinate ban on *part placement*
+holds).
+
+> **Apply frame-dependent ops BEFORE the transform.** A `move`/`rotate` makes a solid an opaque,
+> already-posed B-rep: operations that read a solid's *construction history* or *measured mate features*
+> — `bore_hole` (which drills on the `+Z` datum through the origin), the imported-part fit/channel
+> builders (`pocket_to_fit`, `insertion_channel`, `.mate_*`), and using a solid as an `assembly` member —
+> expect their input in its **native, axis-aligned frame** and do not see through a transform. Drill,
+> fit, and tag *first*, then `move`/`rotate` the finished solid. (Making the full construction-history
+> system transform-aware is a documented follow-up; today the supported downstream of a transform is a
+> boolean or `emit`.)
 
 - `move(solid, dx, dy, dz)` **translates** `solid` by the three `Length` deltas (`+X`/`+Y`/`+Z`). Any
   finite delta is valid — zero (`move(s, 0mm, 0mm, 0mm)`, an identity) and negative deltas included;

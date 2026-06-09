@@ -17,6 +17,19 @@
   _Fix: deduplicate into one canonical function._  
   _Source: adversarial review._
 
+- **[P2] Construction-history readers are not `move`/`rotate`-aware**  
+  **Priority:** P2  
+  The `Translate`/`Rotate` rigid transforms are opaque to the helpers that descend
+  construction history: `blank_height`/`shape_height` (bore_hole + assembly/insertion/
+  accessibility stack offsets), `measure_mate_feature` + `is_imported_solid` (`.mate_*` on a
+  moved import → `E0450`), and `imported_solid_format` (a moved STL insert bypasses the
+  `E0463` channel guard). Today the supported downstream of a transform is a boolean
+  (`union`/`cut`) or `emit` (documented in LANGUAGE.md §8.1), so these compositions are
+  out-of-scope rather than wrong-in-the-primary-flow — but they should be made transform-aware
+  (peel `Translate`, reject `Rotate` where frame-dependent) or rejected with a clear E-code,
+  not a misleading error or a stale-frame fallback.  
+  _Source: codex cross-model review of the move/rotate change._
+
 ## Architecture
 
 - **[P3] `PocketToFit` / `InsertionBevel` should lower to existing IR, not their own `ShapeKind` variants**  
