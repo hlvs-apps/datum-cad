@@ -681,6 +681,8 @@ All take **positional arguments only**.
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
 | `fillet(solid, radius)` | `(Solid, Length)` | `Solid` |
 | `chamfer(solid, distance)` | `(Solid, Length)` | `Solid` |
+| `move(solid, dx, dy, dz)` | `(Solid, Length, Length, Length)` | `Solid` |
+| `rotate(solid, ax, ay, az, angle)` | `(Solid, Number, Number, Number, Angle)` | `Solid` |
 | `fillet_edges(edges, radius)` | `(EdgeSet, Length)` | `Solid` |
 | `chamfer_edges(edges, distance)` | `(EdgeSet, Length)` | `Solid` |
 | `edge_between(a, b)` | `(FaceSet, FaceSet)` | `EdgeSet` |
@@ -723,6 +725,33 @@ All take **positional arguments only**.
   removed). distance must be **positive** (`E0432`); a distance too large for the smallest edge fails
   the kernel chamfer and is reported as `E0433`. Example:
   `chamfer(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)`.
+
+**Rigid-body transforms (re-frame an imported solid).** `move` and `rotate` apply a **rigid motion**
+to a `Solid` — a translation or a rotation that preserves its volume and shape exactly, changing only
+its position/orientation *in its own construction frame*. They take a `Solid` and return a `Solid`
+(like `fillet`/`chamfer`), so they compose with booleans (`union`, `bore_hole`) and chain freely. The
+intended use is **normalizing foreign geometry**: an `import_geometry` B-rep (§3.5) arrives in the
+vendor's coordinate frame, so you `rotate`/`move` it into a canonical pose *before* booleaning or
+connecting it. This transforms a **`Solid`'s geometry**; it does **not** place a `Part` in an assembly
+— member positions still derive from the connector graph (`connect`/`bolt`/`mesh`), never from a
+`move`/`rotate` (the absolute-coordinate ban on *part placement* holds).
+
+- `move(solid, dx, dy, dz)` **translates** `solid` by the three `Length` deltas (`+X`/`+Y`/`+Z`). Any
+  finite delta is valid — zero (`move(s, 0mm, 0mm, 0mm)`, an identity) and negative deltas included;
+  only a non-finite delta is rejected (`E0408`). Example: `move(widget, 0mm, 0mm, 10.0mm)` lifts the
+  part 10 mm.
+- `rotate(solid, ax, ay, az, angle)` **rotates** `solid` by `angle` about the axis direction
+  `(ax, ay, az)` passing through the **origin**. The direction is a **unitless ratio** — write bare
+  numbers (`1, 0, 0` is `+X`, `0, 0, 1` is `+Z`); it need not be unit length (it is normalized), but it
+  must be **non-zero** (`(0,0,0)` names no axis → `E0464`). `angle == 0` is a valid identity; a
+  non-finite component/angle is `E0408`. To rotate about a point other than the origin, compose:
+  `move(rotate(move(s, -cx, -cy, -cz), 1,0,0, 90deg), cx, cy, cz)`. Example:
+  `rotate(widget, 1, 0, 0, 90deg)` stands the part upright (a quarter-turn about `+X`).
+- **Face/edge tags do not pass through a transform.** A `box`'s `.face_top` / `.edge_vertical`
+  selectors (§8.3) resolve only on the *primitive* `box`, not on a `move`/`rotate` of it (a
+  rotation would change which face is "top"). Apply a tag-based op (`shell`, `fillet_edges`,
+  `chamfer_edges`) to the box **before** moving/rotating; a tag on a transformed solid resolves to
+  no faces (`E0434`), exactly as one on a non-box solid does — a clean error, never a wrong pick.
 
 **Deep-modeling vocabulary (Pillar 2).** The next four operations name a *subset* of a solid's
 faces/edges (`shell`, selective fillet/chamfer) or build from a 2D **`Profile`** dragged/blended
@@ -1128,7 +1157,8 @@ project root at build time (a TOCTOU sandbox guard), `E0459` an `insertion_chann
 offset/sweep/cut failure or non-positive clearance, `E0460`/`E0461` an `insertion_channel` entry
 face tag naming no base face / a non-box base, `E0462` an `insertion_channel` far-wall breach
 without `insertion_channel_through`, `E0463` an `insertion_channel` STL insert / an
-`insertion_channel_fit` interference fit with no positive clearance.
+`insertion_channel_fit` interference fit with no positive clearance, `E0464` a `rotate` whose axis
+direction `(ax, ay, az)` is zero (no rotation axis).
 
 **Buildability / DFM (`E05xx`)** — a hard manufacturability rejection in the `check` phase (see
 §11.1): `E0500` minimum wall below the declared process `min_wall`.

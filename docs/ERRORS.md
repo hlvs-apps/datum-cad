@@ -843,6 +843,11 @@ disambiguation.
   for the channel to slide through. **Fix:** supply a **STEP** solid as the insert; and for the fit form name
   a **clearance shaft class** (`g6`/`f7` running clearance) — or pass a direct clearance `Length` with plain
   `insertion_channel`.
+- **`E0464` (geom): rotate axis direction is zero.** A `rotate(solid, ax, ay, az, angle)` whose direction
+  `(ax, ay, az)` is `(0, 0, 0)` (or vanishingly short) — a zero vector names **no rotation axis**, so the
+  rotation is undefined. **Fix:** give a non-zero direction — a bare unit-ish vector picks the axis: `1, 0, 0`
+  for `+X`, `0, 1, 0` for `+Y`, `0, 0, 1` for `+Z` (the direction need not be unit length; it is normalized).
+  (A non-finite component or angle is `E0408`, not `E0464`; `angle == 0` is a valid identity, not an error.)
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413` (geom, stub): unmeasurable without OCCT.** These appear only on a build

@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+**Rigid-body transforms — re-frame an imported solid before using it**
+- `move(solid, dx, dy, dz)` and `rotate(solid, ax, ay, az, angle)` apply a **rigid motion**
+  (translation / rotation about the origin) to a `Solid`, returning a `Solid` — the same
+  `Solid -> Solid` shape as `fillet`/`chamfer`, so they compose with booleans and chain freely.
+  The intended use is **normalizing foreign geometry**: an `import_geometry` B-rep arrives in the
+  vendor's coordinate frame, so you `rotate`/`move` it into a canonical pose *before* booleaning or
+  connecting it. Both are volume- and shape-preserving (verified end to end against the real OCCT
+  kernel); they transform a **`Solid`'s geometry**, never a `Part`'s assembly placement (member
+  positions still derive from the connector graph — the absolute-coordinate ban on *part placement*
+  holds). `rotate`'s axis direction is a unitless ratio (bare numbers: `1,0,0` = `+X`); it must be
+  **non-zero** (a `(0,0,0)` axis is rejected at lowering with the new **`E0464`**). A `(0,0,0)` move
+  and an `angle == 0` rotation are valid identities; a non-finite parameter is `E0408`.
+- New example `examples/import_move_rotate.datum` — rotate + move the imported cube, then union it
+  onto a base plate.
+
 ## [0.5.0.0] - 2026-06-09
 
 datum learns to **design around the SHAPE of a bought part**, not just its diameter: carve a

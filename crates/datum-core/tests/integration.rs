@@ -1129,6 +1129,163 @@ fn chamfer_with_negative_distance_is_rejected_e0432() {
     );
 }
 
+// ---- Rigid-body transforms: move / rotate -----------------------------------
+
+#[test]
+fn move_and_rotate_compile_and_lower_cleanly() {
+    // `move` and `rotate` are Solid -> Solid rigid motions (like fillet/chamfer):
+    // they type-check, record a Translate/Rotate IR node, and lower on the stub
+    // backend to a valid handle. They chain and compose with booleans.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block   = box(20.0mm, 20.0mm, 20.0mm);
+            let turned  = rotate(block, 1, 0, 0, 90deg);
+            let stacked = move(turned, 0mm, 0mm, 30.0mm);
+            return union(block, stacked);
+        }
+    "#;
+    let r = compile(src);
+    assert!(
+        first_error(&r).is_none(),
+        "move/rotate must compile cleanly, got: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("a clean compile yields a design");
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(
+        result.is_ok(),
+        "move/rotate must lower on the stub backend, got: {:?}",
+        result.err()
+    );
+}
+
+#[test]
+fn rotate_with_zero_axis_is_rejected_e0464() {
+    // E0464 fires in `lower()`, not `compile()`: a zero direction `(0,0,0)` names no
+    // rotation axis. It type-checks (three scalars + an angle) and records a Rotate
+    // IR node, but the lowering pass rejects the degenerate axis before the backend —
+    // mirroring the box positivity guard (E0422). Enforced in datum-core so EVERY
+    // backend (the stub here, the OCCT kernel in prod) rejects it identically.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(20.0mm, 20.0mm, 20.0mm);
+            return rotate(block, 0, 0, 0, 90deg);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero rotation axis");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0464") || d.message.contains("non-zero")),
+        "expected E0464 or 'non-zero' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn move_zero_delta_and_rotate_zero_angle_are_valid_identities() {
+    // Unlike fillet/box, a rigid transform has NO positivity guard: a (0,0,0) move and
+    // a 0deg rotation are legitimate identity motions and must lower cleanly.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(20.0mm, 20.0mm, 20.0mm);
+            let a = move(block, 0mm, 0mm, 0mm);
+            return rotate(a, 0, 0, 1, 0deg);
+        }
+    "#;
+    let r = compile(src);
+    assert!(
+        first_error(&r).is_none(),
+        "identity move/rotate must compile, got: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("a clean compile yields a design");
+    let mut backend = StubBackend::new();
+    assert!(
+        lower(&design, &mut backend).is_ok(),
+        "identity move/rotate must lower cleanly"
+    );
+}
+
+#[test]
+fn move_requires_length_deltas_not_bare_numbers() {
+    // `move`'s deltas are Lengths (like `box`): a bare `5` is a Count, a dimension
+    // mismatch the type checker rejects — you must write `5mm`.
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(20.0mm, 20.0mm, 20.0mm);
+            return move(block, 5, 0mm, 0mm);
+        }
+    "#;
+    let r = compile(src);
+    assert!(
+        first_error(&r).is_some(),
+        "move with a bare-number delta must be a type error"
+    );
+}
+
+#[test]
+fn rotate_requires_an_angle_not_a_bare_number() {
+    // `rotate`'s last argument is an Angle: a bare `90` is a Count, rejected — you must
+    // write `90deg`/`1.57rad`. (The axis components, by contrast, are bare scalars.)
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(20.0mm, 20.0mm, 20.0mm);
+            return rotate(block, 1, 0, 0, 90);
+        }
+    "#;
+    let r = compile(src);
+    assert!(
+        first_error(&r).is_some(),
+        "rotate with a bare-number angle must be a type error"
+    );
+}
+
+#[test]
+fn pitch_diameter_sees_through_a_moved_cylinder() {
+    // A rigid `move`/`rotate` is volume- and shape-preserving, so the intrinsic
+    // (pitch) diameter a solid presents is unchanged through it — `pitch_diameter`
+    // follows `inputs[0]` like it does through a fillet/bore_hole.
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let shaft = cylinder(12.0mm, 40.0mm, datum_z());
+            return move(shaft, 5.0mm, 0mm, 0mm);
+        }
+    "#;
+    let r = compile(src);
+    let design = r.design.expect("a clean compile yields a design");
+    // The emitted solid is the last shape recorded (the `move`); walk it for the Ø.
+    let moved = ShapeId(design.shapes.len() - 1);
+    assert!(
+        matches!(design.shapes[moved.0].kind, ShapeKind::Translate { .. }),
+        "the last shape should be the Translate node"
+    );
+    let pd = pitch_diameter(&design, moved).expect("a moved cylinder still presents its Ø");
+    assert!(
+        (pd.value - 12.0).abs() < 1e-9,
+        "expected the cylinder's 12mm Ø through the move, got {}",
+        pd.value
+    );
+}
+
 // ---- Selective fillet/chamfer + edge tags (Pillar 2 Phase 2) ----------------
 
 #[test]
@@ -2399,6 +2556,18 @@ mod import_geometry_phase2 {
         assert!(
             r.accepted(),
             "import_boolean.datum must compile, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn import_move_rotate_example_compiles() {
+        // The rigid-transform showcase: `rotate`/`move` re-frame the imported cube
+        // before it is unioned onto a base plate.
+        let r = compile_example("import_move_rotate.datum");
+        assert!(
+            r.accepted(),
+            "import_move_rotate.datum must compile, got: {:?}",
             error_messages(&r)
         );
     }

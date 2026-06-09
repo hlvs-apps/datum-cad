@@ -88,6 +88,48 @@ pub fn chamfer(design: &mut Design, solid: ShapeId, distance: Quantity, span: Sp
     design.add_shape(ShapeKind::Chamfer { distance }, span, vec![solid])
 }
 
+/// `move(solid, dx, dy, dz)` — rigidly TRANSLATE `solid` by `(dx, dy, dz)`. Returns
+/// the new shape's id, construction-history-linked to the base solid (`inputs[0]`) —
+/// the same single-shape-input shape a `fillet`/`chamfer` uses. Records the deltas
+/// for lowering; a non-finite delta is rejected at geometry lowering (E0408). Named
+/// `translate_shape` (not `move`) because `move` is a Rust keyword.
+pub fn translate_shape(
+    design: &mut Design,
+    solid: ShapeId,
+    dx: Quantity,
+    dy: Quantity,
+    dz: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::Translate { dx, dy, dz }, span, vec![solid])
+}
+
+/// `rotate(solid, ax, ay, az, angle)` — rigidly ROTATE `solid` about the axis
+/// direction `(ax, ay, az)` through the origin by `angle`. Returns the new shape's
+/// id, construction-history-linked to the base solid (`inputs[0]`). Records the
+/// direction + angle for lowering; a zero axis direction is rejected at geometry
+/// lowering (E0464) and a non-finite component/angle as E0408.
+pub fn rotate_shape(
+    design: &mut Design,
+    solid: ShapeId,
+    ax: Quantity,
+    ay: Quantity,
+    az: Quantity,
+    angle: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::Rotate {
+            ax,
+            ay,
+            az,
+            angle,
+        },
+        span,
+        vec![solid],
+    )
+}
+
 // --- Profile builders (Pillar 2 Phase 0) ---------------------------------
 //
 // Each records a 2D [`Profile`] in the profile arena and returns its
@@ -527,6 +569,11 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             ShapeKind::BoreHole { .. }
             | ShapeKind::Fillet { .. }
             | ShapeKind::Chamfer { .. }
+            // A rigid `move`/`rotate` follows the base solid (`inputs[0]`) for the
+            // outer size — a translation/rotation is volume- and shape-preserving, so
+            // the intrinsic (pitch) diameter the solid presents is unchanged.
+            | ShapeKind::Translate { .. }
+            | ShapeKind::Rotate { .. }
             | ShapeKind::FilletEdges { .. }
             | ShapeKind::ChamferEdges { .. }
             | ShapeKind::Shell { .. }

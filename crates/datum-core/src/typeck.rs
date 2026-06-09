@@ -1873,6 +1873,32 @@ fn builtin(name: &str) -> Option<Builtin> {
         // large for the smallest edge (E0433), is rejected/failed at geometry lowering,
         // mirroring the fillet (E0429) positivity guard.
         "chamfer" => b(vec![Type::Solid, Type::length()], Type::Solid),
+        // --- Rigid-body transforms (normalize an imported solid's frame) --------
+        // `move(solid, dx, dy, dz)` -> a Solid TRANSLATED by the three Length
+        // deltas, in its own construction frame (the `box`-style arg shape). The
+        // `(0,0,0)` translation is a valid identity; a non-finite delta is rejected
+        // at geometry lowering (E0408). A rigid motion: it transforms a Solid's
+        // GEOMETRY (e.g. to re-frame an `import_geometry` B-rep before booleans /
+        // connectors) — it does NOT position a `Part` in an assembly.
+        "move" => b(
+            vec![Type::Solid, Type::length(), Type::length(), Type::length()],
+            Type::Solid,
+        ),
+        // `rotate(solid, ax, ay, az, angle)` -> a Solid ROTATED about the axis
+        // direction `(ax, ay, az)` (a unitless ratio — bare numbers like `1, 0, 0`)
+        // through the origin by `angle` (an Angle, e.g. `90deg`). A zero direction
+        // is rejected at geometry lowering (E0464); a non-finite component/angle is
+        // E0408. The `angle == 0` rotation is a valid identity.
+        "rotate" => b(
+            vec![
+                Type::Solid,
+                Type::dimensionless(),
+                Type::dimensionless(),
+                Type::dimensionless(),
+                Type::angle(),
+            ],
+            Type::Solid,
+        ),
         // --- Selective fillet/chamfer + edge sets (Pillar 2 Phase 2) ------------
         // `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)` -> a Solid
         // with ONLY the named edges rounded/bevelled. `edges` is an `EdgeSet` (a
