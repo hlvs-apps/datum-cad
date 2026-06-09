@@ -53,6 +53,13 @@ struct OcctCtx {
   // Rotate a copy of `h` about the global Z axis (through the origin) by `angle`
   // radians. Used to PHASE a meshing gear (seat a tooth into the mate's gap).
   std::size_t rotate_z(std::size_t h, double angle);
+  // Rotate a copy of `h` about the arbitrary axis direction `(ax, ay, az)`
+  // (through the origin) by `angle` radians. The general-axis counterpart of
+  // rotate_z. The direction need not be unit length (gp_Dir normalizes it) but
+  // MUST be non-zero; a zero direction or a non-finite argument throws (-> a Rust
+  // Err), never a crash.
+  std::size_t rotate(std::size_t h, double ax, double ay, double az,
+                     double angle);
 
   // Modification.
   // Round ALL edges of solid `h` with a single uniform `radius` (mm). Adds every
@@ -83,6 +90,44 @@ struct OcctCtx {
   // non-positive/non-finite height, or a kernel build failure, throws (-> a Rust
   // Err), never a crash.
   std::size_t extrude(std::size_t h, double height);
+
+  // Sweep the SOLID `h` along the vector `(dx, dy, dz)` (mm) — the swept-channel
+  // cutter. Unlike `extrude` (which prisms a profile FACE), this prisms a SOLID, so
+  // the result is the volume the insert sweeps out along the insertion axis. Uses
+  // BRepPrimAPI_MakePrism(solid, gp_Vec(dx,dy,dz)) and REQUIRES: all of dx,dy,dz
+  // finite; a non-degenerate vector (length >= 1e-9, else nothing is swept); the
+  // build reports success (IsDone); a non-null result; the result is a VALID solid
+  // (BRepCheck_Analyzer) — a self-intersecting sweep is rejected; and a positive
+  // volume. Any failure throws (-> a Rust Err), never a crash.
+  std::size_t prism_solid(std::size_t h, double dx, double dy, double dz);
+
+  // The EXACT swept SILHOUETTE of solid `h` along the unit direction `(dx, dy, dz)`,
+  // grown by `clearance` (mm) and extruded by `length` (mm) — the insertion-channel
+  // cutter. The swept volume of a solid along an axis equals the projection (shadow) of
+  // the solid onto the plane perpendicular to the axis, extruded along the axis: a
+  // CYLINDER yields a ROUND channel, a spool its exact square — NOT a bounding box.
+  // Method: EXACT HLR-project the solid along `d` (HLRBRep_Algo), collect the visible
+  // sharp-edge contour (VCompound) AND the smooth silhouette (OutLineVCompound),
+  // ConnectEdgesToWires them, pick the OUTER wire (largest enclosed area), grow it
+  // outward by `clearance` (BRepOffsetAPI_MakeOffset, arc joins; skipped when 0), build a
+  // planar face, position it at the insert's DEEP end along `d` (the min projection of
+  // the Bnd_Box corners), and BRepPrimAPI_MakePrism it by `length` along `+d`. Guards:
+  // finite non-zero direction; length > 0; clearance >= 0; non-empty silhouette; a closed
+  // outer wire of positive area; IsDone on every step; a VALID solid (BRepCheck_Analyzer)
+  // of positive volume. ONE projection + ONE prism — no loop of booleans, so it is fast.
+  // Any failure throws (-> a Rust Err), never a crash.
+  std::size_t swept_outline(std::size_t h, double dx, double dy, double dz,
+                            double length, double clearance);
+
+  // Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the fit
+  // clearance. Uses BRepOffsetAPI_MakeOffsetShape::PerformByJoin (OCCT 7.9 empty-ctor
+  // form) with a positive (outward) offset, BRepOffset_Skin, GeomAbs_Arc joins. Guard
+  // chain MIRRORS the shell volume-sanity guard: `dist` finite and > 0; IsDone();
+  // a non-null, single VALID solid (BRepCheck_Analyzer); a finite volume; and the
+  // output volume STRICTLY GREATER than the input within tolerance — an outward
+  // offset MUST add material, so a no-op/collapse is rejected (the geometry was too
+  // complex to offset). Any failure throws (-> a Rust Err), never a crash.
+  std::size_t offset_shape(std::size_t h, double dist);
 
   // HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named by
   // `open_faces` so the cavity opens. `open_faces` is interleaved
@@ -151,6 +196,12 @@ struct OcctCtx {
   double common_volume(std::size_t a, std::size_t b);
   // Volume of a single solid (M5 mass objective). Finite and non-negative.
   double volume(std::size_t h);
+  // The extent (mm) of solid `h` along the unit direction `(dx, dy, dz)` — the sweep
+  // length L for the swept-channel cutter. Builds the axis-aligned bounding box
+  // (Bnd_Box + BRepBndLib::Add), projects its 8 corners onto the direction, and
+  // returns (max - min). Guards: finite, non-zero direction; a non-void box. A
+  // measurement (returns f64): a failure throws (-> a Rust Err), like `volume`.
+  double bounding_extent(std::size_t h, double dx, double dy, double dz);
 
   // (Import — `import_step` / `import_stl` — is declared as a FREE function in the
   // cxx bridge, not a member here, because it returns the shared `ImportResult`

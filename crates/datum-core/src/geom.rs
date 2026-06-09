@@ -349,6 +349,30 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// A copy of `h` rotated about the arbitrary axis direction `(ax, ay, az)`
+    /// passing through the origin by `angle` radians. The general-axis counterpart
+    /// of [`rotate_z`](Self::rotate_z): `rotate_z(h, a)` equals `rotate(h, 0, 0, 1, a)`.
+    ///
+    /// The axis direction need not be unit length — the backend normalizes it — but
+    /// it MUST be non-zero (a zero direction has no rotation axis and is a clean
+    /// `Err`, never a panic). The operation is DETERMINISTIC: the same source and
+    /// arguments always produce the same shape.
+    ///
+    /// The default errors so a backend that cannot rotate need not implement it; the
+    /// real backends do.
+    fn rotate(
+        &mut self,
+        _h: Handle,
+        _ax: f64,
+        _ay: f64,
+        _az: f64,
+        _angle: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support rotation (rotate unimplemented)",
+        ))
+    }
+
     /// Round ALL edges of solid `h` with a single uniform `radius` (mm). The OCCT
     /// backend builds it with `BRepFilletAPI_MakeFillet`, adding every edge of the
     /// solid at the given radius and REQUIRING the operation report success before
@@ -413,6 +437,78 @@ pub trait GeometryBackend {
     fn extrude(&mut self, _h: Handle, _height: f64) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not extrude profiles (extrude unimplemented)",
+        ))
+    }
+
+    /// Sweep the SOLID `h` along the vector `(dx, dy, dz)` (mm) — the swept-channel
+    /// cutter. Unlike [`GeometryBackend::extrude`] (which prisms a profile FACE),
+    /// this prisms a SOLID, producing the volume the insert sweeps out along the
+    /// insertion axis. The OCCT backend builds it with `BRepPrimAPI_MakePrism` on the
+    /// solid and REQUIRES: a finite, non-degenerate sweep vector (length `>= 1e-9`); a
+    /// non-null result; a VALID solid (`BRepCheck_Analyzer` — a self-intersecting
+    /// sweep is rejected); and a positive volume. Any failure surfaces as a clean
+    /// `Err`, never a panic.
+    ///
+    /// The default errors so a focused test mock that sweeps nothing need not provide
+    /// it — a `prism_solid` it never calls surfaces as a clean `Err`, never a panic.
+    /// The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn prism_solid(
+        &mut self,
+        _h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not sweep solids (prism_solid unimplemented)",
+        ))
+    }
+
+    /// The EXACT swept SILHOUETTE of solid `h` along the unit direction `(dx, dy, dz)`,
+    /// grown by `clearance` (mm) and extruded by `length` (mm) — the insertion-channel
+    /// cutter. The swept volume of a solid along an axis equals the SHADOW of the solid
+    /// on the plane ⊥ the axis, extruded along the axis, so a CYLINDER insert yields a
+    /// ROUND channel and a spool its exact square — never a bounding box. The OCCT
+    /// backend computes the outer outline via EXACT Hidden-Line-Removal (`HLRBRep_Algo`,
+    /// collecting the visible sharp contour AND the smooth silhouette), assembles the
+    /// edges into wires, picks the largest-area OUTER wire, grows it outward by
+    /// `clearance` (a 2D offset on the projection plane), builds a planar face, seats it
+    /// at the insert's DEEP end along `d`, and prisms it by `length`. It REQUIRES a
+    /// finite non-zero direction, `length > 0`, `clearance >= 0`, a closed silhouette, a
+    /// VALID solid (`BRepCheck_Analyzer`), and positive volume. ONE projection + ONE
+    /// prism — no loop of booleans, so it runs well under a second on a real B-rep.
+    ///
+    /// The default errors so a focused test mock need not provide it. The real backends
+    /// ([`StubBackend`] and the OCCT backend) implement it.
+    fn swept_outline(
+        &mut self,
+        _h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+        _length: f64,
+        _clearance: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not project swept silhouettes (swept_outline unimplemented)",
+        ))
+    }
+
+    /// Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the
+    /// fit clearance. The OCCT backend builds it with
+    /// `BRepOffsetAPI_MakeOffsetShape::PerformByJoin` (a positive/outward skin
+    /// offset) and REQUIRES: `dist` finite and `> 0`; a non-null, single VALID solid
+    /// (`BRepCheck_Analyzer`); a finite volume; and an output volume STRICTLY GREATER
+    /// than the input (an outward offset MUST add material — a no-op/collapse is
+    /// rejected, mirroring the `shell` volume-sanity guard). A geometry too complex to
+    /// offset surfaces as a clean `Err`, never a panic.
+    ///
+    /// The default errors so a focused test mock that offsets nothing need not provide
+    /// it — an `offset_shape` it never calls surfaces as a clean `Err`, never a panic.
+    /// The real backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn offset_shape(&mut self, _h: Handle, _dist: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not offset solids (offset_shape unimplemented)",
         ))
     }
 
@@ -622,6 +718,17 @@ pub trait GeometryBackend {
     /// number. The returned value is guaranteed finite and non-negative.
     fn volume(&mut self, h: Handle) -> GeometryResult<f64>;
 
+    /// The extent (mm) of solid `h` along the unit direction `(dx, dy, dz)` — the
+    /// sweep length `L` for the swept-channel cutter. The OCCT backend builds the
+    /// axis-aligned bounding box (`Bnd_Box` + `BRepBndLib::Add`), projects its 8
+    /// corners onto the (normalized) direction, and returns `(max - min)`. The
+    /// direction must be finite and non-zero; the shape must have a non-void box.
+    ///
+    /// This is a MEASUREMENT (like [`GeometryBackend::volume`]): a backend that
+    /// cannot measure (the dependency-free [`StubBackend`]) returns an `Err`, never a
+    /// fabricated number. The returned value is guaranteed finite and non-negative.
+    fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64>;
+
     /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
 
@@ -667,6 +774,15 @@ pub enum StubNode {
     },
     /// `rotate_z(h, angle)`.
     RotateZ { inner: Handle, angle: f64 },
+    /// `rotate(h, ax, ay, az, angle)` — rotation about the arbitrary axis direction
+    /// `(ax, ay, az)` through the origin.
+    Rotate {
+        inner: Handle,
+        ax: f64,
+        ay: f64,
+        az: f64,
+        angle: f64,
+    },
     /// `fillet(h, radius)` — all edges of `inner` rounded at `radius`.
     Fillet { inner: Handle, radius: f64 },
     /// `chamfer(h, distance)` — all edges of `inner` bevelled at `distance`.
@@ -676,6 +792,29 @@ pub enum StubNode {
     Profile { points: usize },
     /// `extrude(profile, height)` — the profile face prismed `height` along `+Z`.
     Extrude { profile: Handle, height: f64 },
+    /// `prism_solid(h, dx, dy, dz)` — the SOLID `inner` swept along the vector
+    /// `(dx, dy, dz)` (the swept-channel cutter).
+    PrismSolid {
+        inner: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+    },
+    /// `swept_outline(h, dx, dy, dz, length, clearance)` — the EXACT swept SILHOUETTE
+    /// of `inner` along the direction `(dx, dy, dz)`, grown by `clearance` and extruded
+    /// by `length` (the insertion-channel cutter; round for a cylinder, exact for a
+    /// spool — not a bounding box).
+    SweptOutline {
+        inner: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        length: f64,
+        clearance: f64,
+    },
+    /// `offset_shape(h, dist)` — the solid `inner` grown OUTWARD by a uniform 3D skin
+    /// offset of `dist` (the fit clearance).
+    OffsetSolid { inner: Handle, dist: f64 },
     /// `shell(h, open_faces, thickness)` — `inner` hollowed to `thickness`, with
     /// `open_faces` faces removed (the stub records the RESOLVED open-face-key count
     /// the §3 rule selected, not the geometry).
@@ -852,6 +991,24 @@ impl GeometryBackend for StubBackend {
         Ok(self.push(StubNode::RotateZ { inner: h, angle }))
     }
 
+    fn rotate(
+        &mut self,
+        h: Handle,
+        ax: f64,
+        ay: f64,
+        az: f64,
+        angle: f64,
+    ) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Rotate {
+            inner: h,
+            ax,
+            ay,
+            az,
+            angle,
+        }))
+    }
+
     fn fillet(&mut self, h: Handle, radius: f64) -> GeometryResult<Handle> {
         self.require(h)?;
         Ok(self.push(StubNode::Fillet { inner: h, radius }))
@@ -882,6 +1039,60 @@ impl GeometryBackend for StubBackend {
             profile: h,
             height,
         }))
+    }
+
+    fn prism_solid(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::PrismSolid {
+            inner: h,
+            dx,
+            dy,
+            dz,
+        }))
+    }
+
+    fn swept_outline(
+        &mut self,
+        h: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        length: f64,
+        clearance: f64,
+    ) -> GeometryResult<Handle> {
+        self.require(h)?;
+        // Mirror the kernel boundary guards so a direct caller cannot record a
+        // degenerate silhouette sweep (the stub has no geometry to project, but it
+        // records the call the lowerer made, in order).
+        let dlen = (dx * dx + dy * dy + dz * dz).sqrt();
+        if !dlen.is_finite() || dlen < 1e-9 {
+            return Err(GeometryError::new(
+                "stub backend: swept_outline() direction must be finite and non-zero",
+            ));
+        }
+        if !length.is_finite() || length <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: swept_outline() length must be positive and finite",
+            ));
+        }
+        if !clearance.is_finite() || clearance < 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: swept_outline() clearance must be non-negative and finite",
+            ));
+        }
+        Ok(self.push(StubNode::SweptOutline {
+            inner: h,
+            dx,
+            dy,
+            dz,
+            length,
+            clearance,
+        }))
+    }
+
+    fn offset_shape(&mut self, h: Handle, dist: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::OffsetSolid { inner: h, dist }))
     }
 
     fn shell(&mut self, h: Handle, open_faces: &[FaceKey], thickness: f64) -> GeometryResult<Handle> {
@@ -1075,6 +1286,18 @@ impl GeometryBackend for StubBackend {
             "stub backend: volume() is unmeasurable without a real kernel (built without OCCT)",
         )
         .with_code("E0412"))
+    }
+
+    fn bounding_extent(&mut self, h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<f64> {
+        // Validate the handle (a bad reference is a clean error, not a panic), but the
+        // stub has no real geometry to measure: report it unmeasurable so callers see
+        // an indeterminate measure, never a fabricated number — exactly like volume()
+        // / distance() / common_volume().
+        self.require(h)?;
+        Err(GeometryError::new(
+            "stub backend: bounding_extent() is unmeasurable without a real kernel (built without OCCT)",
+        )
+        .with_code("E0413"))
     }
 
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
@@ -1796,6 +2019,85 @@ pub fn lower(
 /// origin. Insertion-ordered for determinism (never a `HashMap`).
 pub type Placements = Vec<(ShapeId, Handle)>;
 
+/// The shared build products of ONE `insertion_channel` node — produced by the same
+/// `channel_build` derivation the lowering uses, so the build-time channel check
+/// ([`crate::channel`]) verifies EXACTLY the geometry the lowering carved (no second,
+/// drift-prone copy of the seat/axis math).
+///
+/// The lowering takes only [`ChannelBuild::carved`]; the check uses all four: it sweeps
+/// the [`ChannelBuild::seated_insert`] along [`ChannelBuild::axis`] from
+/// [`ChannelBuild::retraction`] mm back down to the seat against the carved body
+/// (path clearance), and measures the seated-insert/carved-body overlap at the seat.
+#[derive(Clone, Copy, Debug)]
+pub struct ChannelBuild {
+    /// The carved base body (`cut(base, swept-insert)`) — the channel itself. This is
+    /// the handle the lowering returns.
+    pub carved: Handle,
+    /// The insert seated in its final pose (rotated onto the entry normal, sunk to the
+    /// seat depth), the body the check sweeps along the insertion axis.
+    pub seated_insert: Handle,
+    /// The UNIT insertion–withdrawal axis (the entry face's outward normal `d`): the
+    /// insert is withdrawn along `+axis` and inserted along `−axis`.
+    pub axis: [f64; 3],
+    /// How far back along `axis` (mm) the seated insert starts FULLY CLEAR of the carved
+    /// body — the insert's own axial extent along `axis` plus the seat depth — so the
+    /// path sweep covers the entire approach down to the seat.
+    pub retraction: f64,
+}
+
+/// Build the [`ChannelBuild`] for ONE [`ShapeKind::InsertionChannel`] shape, lowering
+/// its base + insert with `backend` and running the SAME `channel_build` derivation the
+/// lowering uses. The build-time channel check ([`crate::channel`]) calls this per
+/// channel node so it verifies exactly the geometry the lowering carved.
+///
+/// Returns a localized diagnostic (the same E-codes the lowering raises) if `root` is
+/// not an `insertion_channel`, or its geometry could not be built. Generic over any
+/// [`GeometryBackend`]; with the dependency-free [`crate::geom::StubBackend`] the
+/// kernel ops error and the build fails — the check then reports the channel
+/// indeterminate (never a silent pass).
+pub fn build_channel(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+) -> Result<ChannelBuild, Diagnostic> {
+    let shape = design.shapes.get(root.0).ok_or_else(|| {
+        Diagnostic::error(
+            format!("internal error: dangling channel shape id {}", root.0),
+            Span::new(0, 0),
+        )
+        .with_code("E0402")
+    })?;
+    let ShapeKind::InsertionChannel {
+        entry,
+        clearance,
+        mate,
+        depth,
+        through,
+    } = &shape.kind
+    else {
+        return Err(Diagnostic::error(
+            "internal error: build_channel called on a non-channel shape",
+            shape.span,
+        )
+        .with_code("E0402"));
+    };
+    let mut lowerer = Lowerer {
+        design,
+        backend,
+        cache: vec![None; design.shapes.len()],
+        placements: Vec::new(),
+    };
+    lowerer.channel_build(
+        shape,
+        entry,
+        clearance.clone(),
+        *mate,
+        depth.value,
+        *through,
+        shape.span,
+    )
+}
+
 /// Look up the placed handle recorded for `id` in a [`Placements`] list. Linear
 /// scan over the (small) member list; returns the FIRST match in insertion order
 /// (deterministic).
@@ -2274,6 +2576,21 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 clearance.value,
                 lead_in.value,
                 fit.clone(),
+                span,
+            )?,
+            ShapeKind::InsertionChannel {
+                entry,
+                clearance,
+                mate,
+                depth,
+                through,
+            } => self.lower_insertion_channel(
+                shape,
+                entry,
+                clearance.clone(),
+                *mate,
+                depth.value,
+                *through,
                 span,
             )?,
             ShapeKind::Opaque => {
@@ -2976,6 +3293,19 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             self.design.shapes.get(id.0).map(|s| &s.kind),
             Some(ShapeKind::ImportedSolid { .. })
         )
+    }
+
+    /// The on-disk [`crate::ir::AssetFormat`] of `id` IFF it is an
+    /// [`ShapeKind::ImportedSolid`] leaf (Pillar 5) — used by `lower_insertion_channel`
+    /// to reject an STL insert (E0463: a triangle mesh cannot be reliably offset/swept).
+    /// Returns `None` for any non-imported shape (a made solid carries no asset format).
+    fn imported_solid_format(&self, id: ShapeId) -> Option<crate::ir::AssetFormat> {
+        match self.design.shapes.get(id.0).map(|s| &s.kind) {
+            Some(ShapeKind::ImportedSolid { asset }) => {
+                self.design.imported_assets.get(asset.0).map(|a| a.format)
+            }
+            _ => None,
+        }
     }
 
     /// Resolve an edge [`SubShapeRef`] to its concrete [`EdgeKey`]s via the §3
@@ -3684,6 +4014,333 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })
     }
 
+    /// Lower an `insertion_channel(base, insert, entry, depth, clearance)` (and its
+    /// `_fit` / `_through` siblings) — the M1 headline — to the EXISTING `cut` of a
+    /// SWEPT, outward-OFFSET copy of the SEATED insert. SAME-IR: no new kernel op, just
+    /// `offset_shape` (the radial clearance) → `prism_solid` (the sweep along the axis)
+    /// → `cut`. The channel lets the foreign `insert` slide along the `entry` face's
+    /// outward normal to its seated `depth`, clearing any of `base`'s overhangs in the
+    /// path.
+    ///
+    /// Algorithm:
+    ///  1. Lower the base; REJECT an STL insert (E0463 — a mesh cannot be reliably
+    ///     offset/swept).
+    ///  2. DERIVE the insertion axis `d` (unit outward normal) + the entry-face centre
+    ///     from `base`'s box extents (v1: axis-aligned BOX faces only — a non-box base
+    ///     is E0461, an unknown tag is E0460).
+    ///  3. SEAT the insert: rotate its authored `+Z` onto `d` ([`crate::insertion::align_z_to`]),
+    ///     then translate its origin to the entry-face centre sunk inward (`−d`) by
+    ///     `depth`. (The insert is ASSUMED authored with its insertion axis along `+Z`
+    ///     through its origin, the same coaxial-on-`+Z` assumption `seat_imported_in_pocket`
+    ///     makes — see the caveat in the feature docs.)
+    ///  4. CLEARANCE: grow the seated insert outward by the radial clearance — an explicit
+    ///     `Length`, or the `Fit` band's radial gap (an interference/transition fit has
+    ///     none → E0463). A kernel offset failure is E0459.
+    ///  5. SWEEP + CUT: prism the offset insert along `d` by a generous `L` (the base's
+    ///     extent along `d` + a margin, so it fully exits the body), then cut it from the
+    ///     base. A kernel sweep/cut failure is E0459.
+    ///  6. FAR-WALL: unless `through`, a seat deeper than the body along `d` is E0462.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_insertion_channel(
+        &mut self,
+        shape: &crate::ir::Shape,
+        entry: &SubShapeRef,
+        clearance: crate::ir::ChannelClearance,
+        mate: crate::ir::MateKind,
+        depth: f64,
+        through: bool,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // The lowering needs only the carved body; the build-time channel check
+        // (`crate::channel`) reuses the SAME shared `channel_build` to recover the
+        // seated insert, the insertion axis, and the retraction, so the verified
+        // geometry is byte-for-byte the geometry the lowering produced (no duplicated
+        // seat/axis derivation that could drift out of sync).
+        Ok(self
+            .channel_build(shape, entry, clearance, mate, depth, through, span)?
+            .carved)
+    }
+
+    /// The SHARED seat/axis/cutter derivation behind both [`Self::lower_insertion_channel`]
+    /// (which takes only [`ChannelBuild::carved`]) and the build-time channel insertion
+    /// check ([`crate::channel`], which needs all four fields to VERIFY the carved body
+    /// against the real built geometry). Producing the seated insert, the insertion axis,
+    /// and the carved body from ONE helper means the check measures exactly what the
+    /// lowering carved — there is no second, drift-prone copy of the lowering.
+    #[allow(clippy::too_many_arguments)]
+    fn channel_build(
+        &mut self,
+        shape: &crate::ir::Shape,
+        entry: &SubShapeRef,
+        clearance: crate::ir::ChannelClearance,
+        mate: crate::ir::MateKind,
+        depth: f64,
+        through: bool,
+        span: Span,
+    ) -> Result<ChannelBuild, Diagnostic> {
+        finite_param(depth, "insertion-channel depth", span)?;
+        if depth <= 0.0 {
+            return Err(Diagnostic::error(
+                "an insertion channel's seat depth must be positive",
+                span,
+            )
+            .with_code("E0454"));
+        }
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("insertion_channel has no base solid to carve", span)
+                .with_code("E0459")
+        })?;
+        let insert_id = *shape.inputs.get(1).ok_or_else(|| {
+            Diagnostic::error("insertion_channel has no insert to clear a channel for", span)
+                .with_code("E0459")
+        })?;
+
+        // The entry face must belong to the BASE. `entry.shape` is the solid the tag was
+        // taken from; a tag lifted off a DIFFERENT solid (e.g. `blockB.face_top` passed as
+        // the entry of `blockA`) would carve `blockA` from a foreign tag — a wrong-location
+        // channel that still self-consistently verifies. Reject the mismatch.
+        if entry.shape != base_id {
+            return Err(Diagnostic::error(
+                "insertion_channel's entry face must be a face of the base solid (the entry \
+                 tag names a different shape)",
+                span,
+            )
+            .with_code("E0460"));
+        }
+
+        // (1) REJECT an STL insert — a triangle mesh has no reliable analytic offset/sweep.
+        if self.imported_solid_format(insert_id) == Some(crate::ir::AssetFormat::Stl) {
+            return Err(Diagnostic::error(
+                "insertion_channel needs an analytic (STEP) insert — an STL mesh cannot be \
+                 reliably offset/swept; supply a STEP solid",
+                span,
+            )
+            .with_code("E0463"));
+        }
+
+        // (2) DERIVE the insertion axis + entry-face centre from the base's box extents.
+        let (dx, dy, dz) = self.base_box_extents(base_id).ok_or_else(|| {
+            Diagnostic::error(
+                "insertion_channel's entry face must be an axis-aligned face of a box base \
+                 (angled/non-box entry faces are not yet supported)",
+                span,
+            )
+            .with_code("E0461")
+        })?;
+        // The box is built with one corner at the origin, spanning [0,dx]×[0,dy]×[0,dz].
+        // Map the entry tag → (unit outward normal `d`, entry-face centre, base extent
+        // along `d`). `base_box_extents` strips the `.face_` prefix already, so the tag
+        // is the bare `top`/`bottom`/`xmax`/… name.
+        let (d, center, base_extent_along_d) = match entry.tag.as_str() {
+            "top" => ([0.0, 0.0, 1.0], [dx / 2.0, dy / 2.0, dz], dz),
+            "bottom" => ([0.0, 0.0, -1.0], [dx / 2.0, dy / 2.0, 0.0], dz),
+            "xmax" => ([1.0, 0.0, 0.0], [dx, dy / 2.0, dz / 2.0], dx),
+            "xmin" => ([-1.0, 0.0, 0.0], [0.0, dy / 2.0, dz / 2.0], dx),
+            "ymax" => ([0.0, 1.0, 0.0], [dx / 2.0, dy, dz / 2.0], dy),
+            "ymin" => ([0.0, -1.0, 0.0], [dx / 2.0, 0.0, dz / 2.0], dy),
+            other => {
+                return Err(Diagnostic::error(
+                    format!(
+                        "insertion_channel entry face `{other}` is not a face of the base \
+                         (use base.face_top / face_xmax / ...)"
+                    ),
+                    span,
+                )
+                .with_code("E0460"));
+            }
+        };
+
+        // (6, early) FAR-WALL breach: a seat deeper than the body along `d` punches
+        // through the far wall. Reject it unless this is an intentional through-channel.
+        if !through && depth >= base_extent_along_d {
+            return Err(Diagnostic::error(
+                format!(
+                    "the insertion channel breaches the far wall of the base (seat depth \
+                     {depth:.3}mm vs body {base_extent_along_d:.3}mm along the entry normal) — \
+                     reduce the depth, or use insertion_channel_through for an intentional \
+                     open-bottom channel"
+                ),
+                span,
+            )
+            .with_code("E0462"));
+        }
+
+        // (4, derive) CLEARANCE distance (mm), radial — before building geometry so a
+        // bad fit fails fast. An explicit Length is used as-is; a Fit class's clearance
+        // band is converted to a radial gap (an interference/transition fit has none).
+        let clearance_dist = match &clearance {
+            crate::ir::ChannelClearance::Length(q) => q.value,
+            crate::ir::ChannelClearance::Fit(fit) => {
+                // Measure the insert's Outer mate Ø, then read the fit band: the radial
+                // gap is (mateØ − pocket_nominal_diameter(mateØ, fit)) / 2 when positive.
+                // `pocket_nominal_diameter` SUBTRACTS the (signed) band centre from the
+                // mate Ø, so a clearance shaft (g6/f7) yields a pocket LARGER than the
+                // mate → a positive radial gap; an interference/transition fit yields a
+                // pocket ≤ the mate → a non-positive gap, which has no channel clearance.
+                let mate_m = self.measure_mate_feature(insert_id, mate, span)?;
+                let pocket_d = self.pocket_nominal_diameter(mate_m.diameter, fit, span)?;
+                let radial_gap = (pocket_d - mate_m.diameter) / 2.0;
+                if radial_gap <= 0.0 {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "an interference/transition fit (`{}`) has no positive clearance for \
+                             a channel — use a clearance shaft class (g6/f7) or a direct \
+                             clearance length",
+                            fit.as_str()
+                        ),
+                        span,
+                    )
+                    .with_code("E0463"));
+                }
+                radial_gap
+            }
+        };
+        finite_param(clearance_dist, "insertion-channel clearance", span)?;
+        if clearance_dist <= 0.0 {
+            return Err(Diagnostic::error(
+                format!(
+                    "the insertion-channel clearance ({clearance_dist:.3}mm) must be positive — a \
+                     non-positive clearance carves no running gap"
+                ),
+                span,
+            )
+            .with_code("E0459"));
+        }
+
+        // (3) SEAT the insert: lower it, rotate its authored `+Z` onto `d`, then place
+        // its origin on the entry-face centre sunk inward by `depth`.
+        let insert = self.lower_shape(insert_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "insertion_channel's insert is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        let (ax, ay, az, ang) = crate::insertion::align_z_to(d);
+        let seated = if ang.abs() <= 1.0e-12 {
+            insert
+        } else {
+            self.backend.rotate(insert, ax, ay, az, ang).map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not rotate the insert onto the entry-face normal for the \
+                         insertion channel (kernel: {})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0459")
+            })?
+        };
+        // Sink inward (−d) by `depth` from the entry-face centre.
+        let (tx, ty, tz) = (
+            center[0] - d[0] * depth,
+            center[1] - d[1] * depth,
+            center[2] - d[2] * depth,
+        );
+        finite_param(tx, "insertion-channel seat x", span)?;
+        finite_param(ty, "insertion-channel seat y", span)?;
+        finite_param(tz, "insertion-channel seat z", span)?;
+        let seated = self.backend.translate(seated, tx, ty, tz).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not seat the insert for the insertion channel (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0459")
+        })?;
+
+        // (4) CUTTER: the EXACT SWEPT SILHOUETTE of the seated insert along the entry
+        // normal `d`, grown by the radial `clearance_dist` and prismed by a generous
+        // length. `swept_outline` projects the insert's shadow onto the plane ⊥ `d`
+        // (EXACT hidden-line removal — a CYLINDER yields a ROUND channel, the spool its
+        // exact square, NEVER a bounding box), grows it outward by the clearance (a 2D
+        // offset on the projection plane — do NOT also bbox-expand), and sweeps it from
+        // the insert's DEEP end by `length`. It is ONE projection + ONE prism: it does
+        // NOT fuse a per-step copy chain (O(copies) booleans on a complex imported B-rep,
+        // pathologically slow), yet it tightly CONTAINS the insert at every point of its
+        // straight-line travel, so the build-time check still verifies a clean path.
+        //
+        // `length` spans the insert's full axial extent along `d` plus the base's extent
+        // along `d` plus a generous margin: the cutter starts at the insert's deep end and
+        // over-runs past the entry into empty space (which cuts nothing), so it covers the
+        // whole channel without ever breaching the far wall. The insert's axial extent is
+        // MEASURED on the seated insert; a degenerate/un-measurable extent (the no-kernel
+        // stub) falls back to the base extent + margin, still generous.
+        let margin = 1.0_f64.max(depth * 0.1);
+        let insert_axial = self
+            .backend
+            .bounding_extent(seated, d[0], d[1], d[2])
+            .unwrap_or(0.0);
+        let insert_axial = if insert_axial.is_finite() && insert_axial > 0.0 {
+            insert_axial
+        } else {
+            0.0
+        };
+        let length = base_extent_along_d + insert_axial + 2.0 * margin;
+        finite_param(length, "insertion-channel sweep length", span)?;
+        let cutter = self
+            .backend
+            .swept_outline(seated, d[0], d[1], d[2], length, clearance_dist)
+            .map_err(|e| {
+                let espan = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not project the insertion-channel cutter silhouette \
+                         (kernel: {})",
+                        e.message
+                    ),
+                    espan,
+                )
+                .with_code("E0459")
+            })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "insertion_channel's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        let carved = self.backend.cut(base, cutter).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!("could not carve the insertion channel (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0459")
+        })?;
+
+        // The RETRACTION for the build-time check's straight-line path sweep: how far
+        // back along `d` the seated insert begins FULLY CLEAR of the carved body, so the
+        // sweep covers the whole approach down to the seat. The insert's own axial extent
+        // along `d` lifts its trailing face clear of the entry face; adding the seat
+        // `depth` (how far it sinks below that face) clears the carved channel's full
+        // depth. Measured on the BARE seated insert (not the clearance-grown `offset`),
+        // since the check sweeps the seated insert itself. A degenerate/un-measurable
+        // extent (e.g. the no-kernel stub, or a real OCCT failure) falls back to a
+        // GENEROUS retraction (the base extent along the axis + depth) rather than a
+        // too-short one: an over-long sweep only ever checks MORE of the approach, never a
+        // false pass from a sweep that stopped short. (On the stub every measurement is
+        // indeterminate regardless, so the check never reports a silent pass either way.)
+        let insert_extent = self
+            .backend
+            .bounding_extent(seated, d[0], d[1], d[2])
+            .ok()
+            .filter(|e| e.is_finite() && *e > 0.0);
+        let retraction = match insert_extent {
+            Some(e) => e + depth,
+            None => base_extent_along_d + depth,
+        };
+
+        Ok(ChannelBuild {
+            carved,
+            seated_insert: seated,
+            axis: d,
+            retraction,
+        })
+    }
+
     /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
     /// members, applying the CONNECTOR-DERIVED SOLVED transforms (Milestone 4).
     ///
@@ -4094,6 +4751,31 @@ mod tests {
                 if *diameter == 10.0 && *height == 5.0
         ));
         assert!(matches!(b.node(cut), Some(StubNode::Cut { .. })));
+    }
+
+    #[test]
+    fn stub_rotate_pushes_a_general_rotation_node() {
+        // The general-axis `rotate` records a `StubNode::Rotate` carrying the axis
+        // direction and angle verbatim — the stub is a faithful op recorder, not a
+        // geometry engine. A bad handle is a clean Err, never a panic.
+        let mut b = StubBackend::new();
+        let c = b.cylinder(10.0, 5.0).unwrap();
+        let r = b
+            .rotate(c, 1.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2)
+            .unwrap();
+        assert!(matches!(
+            b.node(r),
+            Some(StubNode::Rotate { inner, ax, ay, az, angle })
+                if *inner == c
+                    && *ax == 1.0
+                    && *ay == 0.0
+                    && *az == 0.0
+                    && (*angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12
+        ));
+        assert!(
+            b.rotate(Handle(99), 0.0, 0.0, 1.0, 1.0).is_err(),
+            "an out-of-range handle is an Err, not a panic"
+        );
     }
 
     #[test]
@@ -5625,10 +6307,14 @@ mod tests {
                 StubNode::Compound { .. } => "compound",
                 StubNode::GearPrism { .. } => "gear",
                 StubNode::RotateZ { .. } => "rotate_z",
+                StubNode::Rotate { .. } => "rotate",
                 StubNode::Fillet { .. } => "fillet",
                 StubNode::Chamfer { .. } => "chamfer",
                 StubNode::Profile { .. } => "profile",
                 StubNode::Extrude { .. } => "extrude",
+                StubNode::PrismSolid { .. } => "prism_solid",
+                StubNode::SweptOutline { .. } => "swept_outline",
+                StubNode::OffsetSolid { .. } => "offset_shape",
                 StubNode::Shell { .. } => "shell",
                 StubNode::FilletEdges { .. } => "fillet_edges",
                 StubNode::ChamferEdges { .. } => "chamfer_edges",

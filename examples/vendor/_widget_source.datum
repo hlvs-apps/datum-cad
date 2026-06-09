@@ -1,0 +1,35 @@
+// _widget_source.datum — the SOURCE used to generate the committed `widget.step`
+// fixture for the insertion_channel showcase (Pillar 5 / M2). It is a RE-ENTRANT
+// SPOOL whose square cross-section runs WIDE -> NARROW -> WIDE along +Z: ~20mm at the
+// leading face, pinched to a ~9mm THROAT in the middle, then back out to ~20mm, over a
+// ~24mm length. That waisted shape is the whole point of the demo: a naive seat-depth
+// pocket (a plain `cut` at the seat) leaves a NARROW mouth that the wide LEADING end
+// cannot pass — the spool is TRAPPED — whereas insertion_channel sweeps the seated
+// insert along the entry normal to carve a STRAIGHT TUNNEL the whole spool slides
+// through. (See examples/insertion_channel.datum and the killer test in datum-occt.)
+//
+// Built from a single `loft` of three square profiles placed at even heights along
+// +Z. `rect_profile(w, w)` is CENTRED ON THE LOCAL ORIGIN, and the loft places each
+// section centred on the +Z axis (section k of n at Z = k/(n-1)*height), so the spool
+// is centred on +Z through its origin — exactly the coaxial-on-+Z authoring the
+// insertion_channel seat assumes. NO connectors (it is one solid).
+//
+//   cargo run -p datum-cli -- build examples/vendor/_widget_source.datum -o examples/vendor/widget.step
+//
+// (Committing the generated `widget.step` lets `import_geometry` reference an asset
+// INSIDE the project root — the E0389 sandbox forbids importing a file outside it,
+// so the fixture cannot live in /tmp.)
+
+fn main() {
+    process fdm;
+    emit widget();
+}
+
+fn widget() -> Solid {
+    // WIDE leading end -> NARROW throat -> WIDE tail: the re-entrant waist a plain
+    // pocket cannot release but a swept channel can.
+    let wide:   Profile = rect_profile(20.0mm, 20.0mm);
+    let throat: Profile = rect_profile(9.0mm, 9.0mm);
+    let tail:   Profile = rect_profile(20.0mm, 20.0mm);
+    return loft([wide, throat, tail], 24.0mm, datum_z());
+}

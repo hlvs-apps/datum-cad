@@ -189,6 +189,43 @@ Change the part file and the pocket **re-sizes from the new measured mate Ø and
 re-verifies** — that is "design packaging against a bought part," with the compiler as
 the judge. (See `examples/packaging_tray.datum`.)
 
+#### Carving a slide-in channel for a non-round insert: `insertion_channel`
+
+When the bought part is **non-round** or **re-entrant** (a waisted spool, a stepped or
+undercut body) and must **slide past** a body's path-blocking material, a plain pocket is
+not enough: a `cut` at the seat leaves a mouth the insert's widest leading section cannot
+pass, so the part is physically **trapped**. `insertion_channel` carves a **swept clearance
+channel** — the union of the insert's silhouette along the whole travel — so the tunnel is at
+least as wide as the widest section everywhere and the insert slides clean.
+
+- **`insertion_channel(base, insert, entry_face, depth, clearance)`** carves the channel into
+  a `box` `base` along `entry_face`'s **outward normal** (there is no raw `Axis` argument — you
+  name a face, the axis follows), seating the insert `depth` deep with a radial running
+  `clearance`. `entry_face` is a `.face_*` on the base (`base.face_top` / `face_xmax` / …).
+- **The fit is verified by `datum assembly`** (not an emitted obligation): it sweeps the seated
+  insert down the entry normal against the carved body and confirms a clean path + a ~0 seat
+  overlap; a channel that does not clear its insert **hard-fails**.
+- **Siblings:** `insertion_channel_fit(…, fit)` takes the clearance from an ISO **clearance**
+  shaft class (round-dominant inserts); `insertion_channel_through(…)` lets the channel breach
+  the far wall (an open-bottom channel). The insert must be **STEP**.
+
+```datum
+import_geometry widget "vendor/widget.step";          // a re-entrant spool a pocket would trap
+
+fn main() {
+    process fdm;
+    let block  = box(60.0mm, 40.0mm, 30.0mm);
+    let carved = insertion_channel(block, widget, block.face_top, 20.0mm, 0.3mm);  // axis = +Z
+    emit assembly(carved);                              // datum assembly verifies the channel clears
+}
+```
+
+**`insertion_channel` vs `pocket_to_fit`.** Use **`pocket_to_fit`** (+ `insertion_bevel`) for a
+**round** part pressed/seated into a clearance/interference pocket — the fit is a diametral
+press/running class. Use **`insertion_channel`** when the part is **non-round or re-entrant** and
+the goal is to **slide it past path-blocking material** in a straight line — the channel clears
+the swept envelope a pocket would trap. (See `examples/insertion_channel.datum`.)
+
 ---
 
 ## 3. The type system (what is assignable to what)

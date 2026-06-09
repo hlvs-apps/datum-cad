@@ -317,6 +317,44 @@ pub fn insertion_bevel(
     )
 }
 
+/// `insertion_channel(base, insert, entry, depth, clearance)` (and its `_fit` /
+/// `_through` siblings) — carve a straight SWEPT clearance channel in `base` so the
+/// foreign `insert` can slide along the `entry` face's outward normal to its seated
+/// `depth` (the M1 headline feature). Returns the new shape's id, with `inputs[0]` the
+/// base solid (the body carved) and `inputs[1]` the insert whose seated sweep defines
+/// the cutter. Records the `entry` face ref + `clearance` mode + `mate` + `depth` +
+/// `through` for lowering; the channel geometry is DERIVED from these (the insertion
+/// axis from the entry face, the cutter from the swept-offset seated insert).
+///
+/// The STL-insert rejection (E0463), the entry-face derivation (E0460/E0461), the
+/// offset/sweep/cut kernel failures (E0459), and the far-wall breach (E0462) are all
+/// validated at geometry lowering — the builder only records the node, like
+/// `pocket_to_fit` / `insertion_bevel`.
+#[allow(clippy::too_many_arguments)]
+pub fn insertion_channel(
+    design: &mut Design,
+    base: ShapeId,
+    insert: ShapeId,
+    entry: SubShapeRef,
+    clearance: crate::ir::ChannelClearance,
+    mate: MateKind,
+    depth: Quantity,
+    through: bool,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::InsertionChannel {
+            entry,
+            clearance,
+            mate,
+            depth,
+            through,
+        },
+        span,
+        vec![base, insert],
+    )
+}
+
 /// Build an axis-aligned rectangular box of the given extents, one corner at the
 /// origin. Returns the new shape's id. Like `cylinder`, it has no construction
 /// inputs (it is a primitive) and records its dimensions for lowering.
@@ -496,7 +534,11 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // solid (`inputs[0]`) for the outer size — like a bore_hole/chamfer, the
             // derived feature does not change the diameter the shape presents.
             | ShapeKind::PocketToFit { .. }
-            | ShapeKind::InsertionBevel { .. } => {
+            | ShapeKind::InsertionBevel { .. }
+            // Carving an insertion channel (Pillar M1) follows the base solid
+            // (`inputs[0]`) for the outer size — like a bore_hole/pocket, the carved
+            // channel does not change the (pitch) diameter the shape presents.
+            | ShapeKind::InsertionChannel { .. } => {
                 // The blank / base solid is the first input; follow it for the outer
                 // size. Drilling a bore, rounding, bevelling (all or some edges), or
                 // hollowing the solid does not change the (pitch) diameter the shape

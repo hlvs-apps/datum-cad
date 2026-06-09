@@ -25,6 +25,7 @@ const TK_LIBS: &[&str] = &[
     "TKGeomAlgo",
     "TKBRep",
     "TKTopAlgo",
+    "TKHLR", // HLRBRep_Algo (exact hidden-line silhouette for the swept-channel cutter)
     "TKPrim",
     "TKOffset", // BRepOffsetAPI_ThruSections (helical gear loft)
     "TKFillet", // BRepFilletAPI_MakeFillet (the `fillet` builder, round all edges)

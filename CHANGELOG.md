@@ -4,6 +4,48 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.5.0.0] - 2026-06-09
+
+datum learns to **design around the SHAPE of a bought part**, not just its diameter: carve a
+swept clearance channel so a complex, non-round foreign insert slides past a body's
+path-blocking material — with the fit, as always, **compiler-verified rather than hoped**.
+
+### Added
+
+**General-axis insertion foundation (M1)**
+- A general-axis **rotate** geometry primitive and the `align_z_to(normal)` shortest-arc
+  helper — an insert authored on `+Z` is seated onto an arbitrary entry-face normal, off the
+  `+Z`-only assumption.
+- A reusable **straight-line path-clearance** primitive (`insertion::straight_path_is_clear`):
+  the bounded-step sweep that powers the insertion-order check, lifted into a standalone,
+  assembly-graph-free check a carved channel can be verified against.
+
+**Insertion channels — slide a non-round insert past path-blocking material (M2)**
+- `insertion_channel(base, insert, entry_face, depth, clearance)` carves a **swept clearance
+  channel** into a `box` base along an entry face's outward normal, so a foreign STEP insert
+  slides to its seated depth clearing any material in its straight-line path. The cutter is the
+  seated insert grown by `clearance` and swept along the derived axis (no raw `Axis` argument —
+  the direction follows the named face). Siblings `insertion_channel_fit(…, fit)` (round-only,
+  the clearance from an ISO clearance shaft class) and `insertion_channel_through(…)` (an
+  intentional far-wall breach).
+- **The fit is verified by `datum assembly`** (`channel::check_channels`): it rebuilds the
+  carved channel with the same derivation the lowering uses, sweeps the seated insert down the
+  entry normal against the carved body, and confirms a clean path + a ~0 seat overlap — a
+  channel that does not clear its insert **hard-fails**, an unmeasured one (no kernel) is a soft
+  fail, never a silent pass. This is "verified, not hoped" for SHAPE, the way `pocket_to_fit`
+  obligations are for diameter.
+- The swept cutter is the insert's **exact swept silhouette** (`swept_outline` backend op):
+  an EXACT hidden-line projection of the insert along the entry normal, grown by the
+  clearance with a 2D arc-offset, then prismed — so a **cylinder** insert carves a true ROUND
+  channel and a **re-entrant / tapered spool** its exact widest-section square. ONE projection
+  + ONE prism (no boolean loop), so a complex imported B-rep carves in tens of milliseconds.
+- Localized guards `E0459`–`E0463`: kernel offset/sweep/cut or non-positive clearance, an entry
+  tag naming no base face, a non-box base, a far-wall breach without `_through`, and an STL
+  insert / an interference-fit class with no positive clearance.
+- `examples/insertion_channel.datum` + the committed re-entrant-spool fixture
+  `examples/vendor/widget.step` (a wide→narrow→wide loft); an end-to-end **killer test**
+  proving a naive pocket TRAPS the spool while the swept channel CLEARS it.
+
 ## [0.4.0.0] - 2026-06-08
 
 datum stops being "tubes, discs, and gears" and becomes a language you can model

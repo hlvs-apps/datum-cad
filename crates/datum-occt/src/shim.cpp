@@ -24,14 +24,20 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepOffset_Mode.hxx>
+#include <BRepOffsetAPI_MakeOffset.hxx>
+#include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
@@ -43,13 +49,20 @@
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAbs_JoinType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_TrimmedCurve.hxx>
+#include <HLRAlgo_Projector.hxx>
+#include <HLRBRep_Algo.hxx>
+#include <HLRBRep_HLRToShape.hxx>
+#include <ShapeAnalysis_FreeBounds.hxx>
 #include <TColgp_Array1OfPnt.hxx>
+#include <TopTools_HSequenceOfShape.hxx>
 #include <gp_Circ.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Message.hxx>
@@ -71,10 +84,13 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Solid.hxx>
 #include <TopoDS_Wire.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Ax3.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
@@ -271,11 +287,27 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
 
 std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
   try {
-    TopoDS_Shape s = BRepAlgoAPI_Cut(at(a), at(b)).Shape();
+    // Build the boolean difference and REQUIRE it to report success before reading
+    // the result: an un-checked .Shape() on a failed BRepAlgoAPI_Cut hands back a
+    // null or half-built shape that a later op silently consumes (a no-silent-failure
+    // violation). Surface a failed/null difference as a clean Err instead.
+    BRepAlgoAPI_Cut op(at(a), at(b));
+    op.Build();
+    if (!op.IsDone()) {
+      throw std::runtime_error("cut: the boolean difference failed");
+    }
+    TopoDS_Shape s = op.Shape();
+    if (s.IsNull()) {
+      throw std::runtime_error("cut: produced a null shape");
+    }
     shapes.push_back(s);
     return shapes.size() - 1;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT cut: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve cut's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("cut: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT cut: unknown C++ exception");
   }
@@ -334,6 +366,37 @@ std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
     throw std::runtime_error(std::string("rotate_z: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT rotate_z: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::rotate(std::size_t h, double ax, double ay, double az,
+                            double angle) {
+  try {
+    if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az) ||
+        !std::isfinite(angle)) {
+      throw std::runtime_error("rotate: axis and angle must be finite");
+    }
+    // gp_Dir normalizes internally and throws on a near-zero direction; guard
+    // first so a zero axis surfaces as a clean, descriptive error.
+    double len = std::sqrt(ax * ax + ay * ay + az * az);
+    if (len < 1e-12) {
+      throw std::runtime_error("rotate: axis direction must be non-zero");
+    }
+    gp_Trsf t;
+    t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(ax, ay, az)), angle);
+    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
+    if (s.IsNull()) {
+      throw std::runtime_error("rotate: the rotation produced a null shape");
+    }
+    shapes.push_back(s);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT rotate: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("rotate: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT rotate: unknown C++ exception");
   }
 }
 
@@ -514,6 +577,465 @@ std::size_t OcctCtx::extrude(std::size_t h, double height) {
     throw std::runtime_error(std::string("extrude: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT extrude: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::prism_solid(std::size_t h, double dx, double dy, double dz) {
+  try {
+    // A non-finite vector would position the swept face at a NaN/Infinity coordinate
+    // and FAULT a later kernel op; a near-zero vector sweeps NOTHING (a zero-volume
+    // degenerate result). Reject both here, before OCCT, so they surface as clean
+    // Errs, never a crash.
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+      throw std::runtime_error("prism_solid: the sweep vector must be finite");
+    }
+    const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (len < 1e-9) {
+      throw std::runtime_error(
+          "prism_solid: the sweep vector is degenerate (zero length sweeps nothing)");
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("prism_solid: base solid is null");
+    }
+    const gp_Vec vec(dx, dy, dz);
+    // BRepPrimAPI_MakePrism / BRepSweep refuses to sweep a SOLID directly ("Solids are
+    // not Processed" — sweeping a 3D region is a 4D object). The swept CHANNEL the
+    // insert traces is instead assembled as the boolean UNION of:
+    //   - the original solid (the start cap),
+    //   - a copy translated by the vector (the end cap), and
+    //   - the prism of EVERY boundary face (each face prism is a valid solid — the
+    //     side walls between the two caps).
+    // The union is the exact volume the insert sweeps out along the axis, and it is
+    // robust for ANY sweep length (the caps overlap the walls so the fuses close).
+    //
+    // Collect the boundary faces: a TopoDS_Solid's outer shell (so an interior void is
+    // not swept), else every face of the shape (a shell/face/compound import).
+    TopoDS_Shape boundary = solid;
+    if (solid.ShapeType() == TopAbs_SOLID) {
+      const TopoDS_Shell outer = BRepClass3d::OuterShell(TopoDS::Solid(solid));
+      if (!outer.IsNull()) {
+        boundary = outer;
+      }
+    }
+    // End cap: a copy of the original solid translated to the vector tip.
+    gp_Trsf t;
+    t.SetTranslation(vec);
+    TopoDS_Shape end_cap = BRepBuilderAPI_Transform(solid, t, true).Shape();
+    if (end_cap.IsNull()) {
+      throw std::runtime_error("prism_solid: the swept end cap is null");
+    }
+    // Accumulate the union, starting from the two caps, then fusing each face's prism.
+    BRepAlgoAPI_Fuse caps(solid, end_cap);
+    caps.Build();
+    if (!caps.IsDone()) {
+      throw std::runtime_error(
+          "prism_solid: could not union the swept end caps");
+    }
+    TopoDS_Shape result = caps.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("prism_solid: the swept end caps are null");
+    }
+    std::size_t face_count = 0;
+    for (TopExp_Explorer ex(boundary, TopAbs_FACE); ex.More(); ex.Next()) {
+      const TopoDS_Face face = TopoDS::Face(ex.Current());
+      // Prism a single boundary FACE into a wall solid (a face IS processable, and a
+      // face prism is a closed solid).
+      BRepPrimAPI_MakePrism wall_mk(face, vec);
+      wall_mk.Build();
+      if (!wall_mk.IsDone()) {
+        throw std::runtime_error("prism_solid: a side-wall prism failed");
+      }
+      const TopoDS_Shape wall = wall_mk.Shape();
+      if (wall.IsNull()) {
+        continue;  // a degenerate (zero-area) face contributes no wall.
+      }
+      BRepAlgoAPI_Fuse acc(result, wall);
+      acc.Build();
+      if (!acc.IsDone()) {
+        throw std::runtime_error(
+            "prism_solid: could not union a swept side wall");
+      }
+      result = acc.Shape();
+      if (result.IsNull()) {
+        throw std::runtime_error("prism_solid: a side-wall union produced a null shape");
+      }
+      ++face_count;
+    }
+    if (face_count == 0) {
+      throw std::runtime_error("prism_solid: the solid has no boundary faces to sweep");
+    }
+    // A swept solid can self-intersect along this axis (the insert overlaps its own
+    // path) — the kernel reports IsDone() but the B-rep is INVALID. Require validity,
+    // never a silently-broken shape a later boolean/measure would fault on.
+    if (!BRepCheck_Analyzer(result).IsValid()) {
+      throw std::runtime_error(
+          "prism_solid: the swept solid is invalid (the insert may self-intersect "
+          "along this axis)");
+    }
+    // A valid prism of a non-degenerate solid has positive volume; a zero/negative
+    // measure means the sweep collapsed (caught here, not handed downstream).
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(result, props);
+    const double vol = props.Mass();
+    if (!std::isfinite(vol) || !(vol > 0.0)) {
+      throw std::runtime_error(
+          "prism_solid: the swept solid has no positive volume");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT prism_solid: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve prism_solid's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("prism_solid: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT prism_solid: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
+                                   double dz, double length, double clearance) {
+  try {
+    // The EXACT swept silhouette of a solid along the insertion axis `d`: the shadow
+    // (orthographic projection) of the solid onto the plane perpendicular to `d`,
+    // grown by `clearance`, then extruded along `d` by `length`. For a CYLINDER this
+    // is a ROUND tunnel (NOT a bounding box); for a polyhedral spool it is the exact
+    // square. ONE projection + ONE prism — no loop of booleans, so it is fast.
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+      throw std::runtime_error("swept_outline: the sweep direction must be finite");
+    }
+    const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dlen < 1e-9) {
+      throw std::runtime_error(
+          "swept_outline: the sweep direction is degenerate (zero length)");
+    }
+    if (!std::isfinite(length) || length <= 0.0) {
+      throw std::runtime_error("swept_outline: the sweep length must be positive and finite");
+    }
+    if (!std::isfinite(clearance) || clearance < 0.0) {
+      throw std::runtime_error("swept_outline: the clearance must be non-negative and finite");
+    }
+    const double nx = dx / dlen, ny = dy / dlen, nz = dz / dlen;
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("swept_outline: base solid is null");
+    }
+
+    // HLRBRep_Algo is NOT thread-safe: it touches OCCT process-global state (the
+    // hidden-line projector registry / internal data race), so two `swept_outline`
+    // calls on parallel threads (the test harness, a multi-channel assembly) fault
+    // with an empty Standard_Failure. Serialize the projection under a process-wide
+    // mutex — exactly the pattern `new_ctx()` uses for the global messenger. The op
+    // is ~tens of ms, so this contention is negligible.
+    static std::mutex hlr_mutex;
+    std::lock_guard<std::mutex> hlr_guard(hlr_mutex);
+
+    // (1) HLR-project the shape along `d` onto the plane (through the origin)
+    // perpendicular to `d`. EXACT HLR (HLRBRep_Algo) keeps true curves — a cylinder's
+    // side silhouette projects to a true circular arc, not a polygon.
+    Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
+    algo->Add(solid);
+    HLRAlgo_Projector projector(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz)));
+    algo->Projector(projector);
+    algo->Update();
+    algo->Hide();
+    HLRBRep_HLRToShape toShape(algo);
+
+    // The projected OUTER BOUNDARY is the UNION of the VISIBLE sharp-edge contour
+    // (VCompound — present for a polyhedral insert) AND the smooth SILHOUETTE
+    // (OutLineVCompound — present for a curved insert like a cylinder). Collect edges
+    // from BOTH; either may be empty depending on the geometry.
+    Handle(TopTools_HSequenceOfShape) edges = new TopTools_HSequenceOfShape();
+    const TopoDS_Shape sharp = toShape.VCompound();
+    const TopoDS_Shape outline = toShape.OutLineVCompound();
+    for (TopExp_Explorer ex(sharp, TopAbs_EDGE); ex.More(); ex.Next()) {
+      edges->Append(ex.Current());
+    }
+    for (TopExp_Explorer ex(outline, TopAbs_EDGE); ex.More(); ex.Next()) {
+      edges->Append(ex.Current());
+    }
+    if (edges->IsEmpty()) {
+      throw std::runtime_error(
+          "swept_outline: the projection produced no silhouette edges");
+    }
+
+    // (2) Assemble the collected edges into closed WIRES.
+    Handle(TopTools_HSequenceOfShape) wires;
+    ShapeAnalysis_FreeBounds::ConnectEdgesToWires(edges, /*toler=*/1.0e-6,
+                                                  /*shared=*/Standard_False, wires);
+    if (wires.IsNull() || wires->IsEmpty()) {
+      throw std::runtime_error(
+          "swept_outline: could not assemble the silhouette into a closed wire");
+    }
+
+    // Pick the OUTER wire = the candidate enclosing the LARGEST area (its planar face's
+    // surface mass). Inner wires (holes) are ignored for v1 — a part with a through-hole
+    // still only needs its outer silhouette to clear a straight channel.
+    TopoDS_Wire outer;
+    double best_area = -1.0;
+    for (Standard_Integer i = 1; i <= wires->Length(); ++i) {
+      const TopoDS_Shape ws = wires->Value(i);
+      if (ws.IsNull() || ws.ShapeType() != TopAbs_WIRE) {
+        continue;
+      }
+      const TopoDS_Wire w = TopoDS::Wire(ws);
+      BRepBuilderAPI_MakeFace mf(w, /*OnlyPlane=*/Standard_True);
+      if (!mf.IsDone()) {
+        continue;  // a non-closed candidate is not a face; skip it.
+      }
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(mf.Face(), props);
+      const double area = std::abs(props.Mass());
+      if (area > best_area) {
+        best_area = area;
+        outer = w;
+      }
+    }
+    if (outer.IsNull() || !(best_area > 0.0)) {
+      throw std::runtime_error(
+          "swept_outline: no closed outer silhouette wire with positive area");
+    }
+
+    // (3) Grow the outer wire OUTWARD by `clearance` (a 2D offset on the projection
+    // plane). clearance == 0 => use the wire directly.
+    TopoDS_Wire grown = outer;
+    if (clearance > 0.0) {
+      BRepOffsetAPI_MakeOffset off(outer, GeomAbs_Arc);
+      off.Perform(clearance);
+      if (!off.IsDone()) {
+        throw std::runtime_error(
+            "swept_outline: the 2D clearance offset of the silhouette failed");
+      }
+      const TopoDS_Shape grown_shape = off.Shape();
+      if (grown_shape.IsNull()) {
+        throw std::runtime_error("swept_outline: the grown silhouette wire is null");
+      }
+      // The offset of a single wire is a wire (or a compound containing one); take the
+      // single wire. A positive offset of a convex-ish silhouette grows OUTWARD; if the
+      // offset emitted several wires (rare for a simple silhouette), pick the largest by
+      // face area, mirroring the outer-wire selection above.
+      if (grown_shape.ShapeType() == TopAbs_WIRE) {
+        grown = TopoDS::Wire(grown_shape);
+      } else {
+        double g_best = -1.0;
+        for (TopExp_Explorer ex(grown_shape, TopAbs_WIRE); ex.More(); ex.Next()) {
+          const TopoDS_Wire gw = TopoDS::Wire(ex.Current());
+          BRepBuilderAPI_MakeFace mf(gw, /*OnlyPlane=*/Standard_True);
+          if (!mf.IsDone()) {
+            continue;
+          }
+          GProp_GProps props;
+          BRepGProp::SurfaceProperties(mf.Face(), props);
+          const double area = std::abs(props.Mass());
+          if (area > g_best) {
+            g_best = area;
+            grown = gw;
+          }
+        }
+        if (g_best <= 0.0) {
+          throw std::runtime_error(
+              "swept_outline: the grown silhouette had no usable outer wire");
+        }
+      }
+      // VERIFY the offset actually GREW the silhouette OUTWARD. BRepOffsetAPI_MakeOffset's
+      // sign depends on the wire's orientation (which HLR / free-bound assembly does not
+      // canonicalize), so a positive `clearance` could offset INWARD or no-op while still
+      // yielding a valid positive-volume cutter — silently dropping the running clearance
+      // the author asked for (the bare insert would then "fit" its channel exactly, and
+      // the build-time check, which sweeps the bare insert, would still PASS). Require the
+      // grown silhouette's area to strictly exceed the original outer area, or reject.
+      BRepBuilderAPI_MakeFace grown_mf(grown, /*OnlyPlane=*/Standard_True);
+      if (!grown_mf.IsDone()) {
+        throw std::runtime_error(
+            "swept_outline: could not measure the grown silhouette for the clearance check");
+      }
+      GProp_GProps grown_props;
+      BRepGProp::SurfaceProperties(grown_mf.Face(), grown_props);
+      const double grown_area = std::abs(grown_props.Mass());
+      if (!(grown_area > best_area * (1.0 + 1.0e-6))) {
+        throw std::runtime_error(
+            "swept_outline: the clearance offset did not grow the insert silhouette "
+            "outward (the requested running clearance would be lost) — reduce the "
+            "clearance or supply a simpler (STEP) solid");
+      }
+    }
+
+    // (4) Build a planar FACE from the grown wire (it lies on the projection plane).
+    BRepBuilderAPI_MakeFace face_mk(grown, /*OnlyPlane=*/Standard_True);
+    if (!face_mk.IsDone()) {
+      throw std::runtime_error(
+          "swept_outline: could not build a planar face from the grown silhouette");
+    }
+    TopoDS_Face face = face_mk.Face();
+    if (face.IsNull()) {
+      throw std::runtime_error("swept_outline: the silhouette face is null");
+    }
+
+    // (5) POSITION the face at the insert's DEEP end and PRISM along the axis by
+    // `length`, then map the cutter back into WORLD space.
+    //
+    // CRITICAL: HLRBRep_HLRToShape returns the projected silhouette in the projector's
+    // 2D VIEW coordinates — laid out in the global XY plane (Z = 0), NOT in the world
+    // plane ⊥ `d`. So we build/extrude the cutter in that LOCAL view frame (extrude
+    // along the local +Z), then transform it back to world with the inverse of the
+    // view frame's transformation. (Extruding the XY-plane face along world `d`, as a
+    // naive reading suggests, yields a ZERO-volume in-plane sweep for any d ≠ +Z — the
+    // bug this replaces.)
+    //
+    // The view frame is the same gp_Ax2 the projector used: origin at (0,0,0), main
+    // (Z) direction `d`. A point in view coords maps to world by the INVERSE of the
+    // "to-local" transformation of that frame.
+    const gp_Ax3 view_frame(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz)));
+
+    // The insert's extent along `d` (its deep end `dmin`) decides where the cutter
+    // starts: translate the face to local Z = dmin so the prism STARTS at the insert's
+    // deep end and sweeps outward by `length` — over-running past the entry into empty
+    // space cuts nothing, but the deep end (the far wall side) is never breached.
+    Bnd_Box box;
+    BRepBndLib::Add(solid, box);
+    if (box.IsVoid()) {
+      throw std::runtime_error("swept_outline: the insert has an empty bounding box");
+    }
+    Standard_Real xmin, ymin, zmin, xmax, ymax, zmax;
+    box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+    const double xs[2] = {xmin, xmax};
+    const double ys[2] = {ymin, ymax};
+    const double zs[2] = {zmin, zmax};
+    double dmin = 0.0;
+    bool first = true;
+    for (int i = 0; i < 2; ++i) {
+      for (int j = 0; j < 2; ++j) {
+        for (int k = 0; k < 2; ++k) {
+          const double p = xs[i] * nx + ys[j] * ny + zs[k] * nz;
+          if (first || p < dmin) dmin = p;
+          first = false;
+        }
+      }
+    }
+    // Shift the silhouette face along the LOCAL +Z (the d-axis in view coords) to dmin.
+    gp_Trsf seat;
+    seat.SetTranslation(gp_Vec(0.0, 0.0, dmin));
+    TopoDS_Shape seated_face = BRepBuilderAPI_Transform(face, seat, true).Shape();
+    if (seated_face.IsNull()) {
+      throw std::runtime_error("swept_outline: could not position the silhouette face");
+    }
+    // Prism along the LOCAL +Z by `length` (the silhouette lies in the local XY plane).
+    BRepPrimAPI_MakePrism prism_mk(seated_face, gp_Vec(0.0, 0.0, length));
+    prism_mk.Build();
+    if (!prism_mk.IsDone()) {
+      throw std::runtime_error("swept_outline: the silhouette prism failed");
+    }
+    TopoDS_Shape local_result = prism_mk.Shape();
+    if (local_result.IsNull()) {
+      throw std::runtime_error("swept_outline: the swept silhouette is null");
+    }
+    // Map the cutter from the view frame back to WORLD coordinates: SetTransformation
+    // builds the world→local map of `view_frame`; we want local→world, so invert it.
+    gp_Trsf to_world;
+    to_world.SetTransformation(view_frame);
+    to_world.Invert();
+    TopoDS_Shape result =
+        BRepBuilderAPI_Transform(local_result, to_world, true).Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("swept_outline: could not map the cutter into world space");
+    }
+    if (!BRepCheck_Analyzer(result).IsValid()) {
+      throw std::runtime_error(
+          "swept_outline: the swept silhouette is an invalid solid");
+    }
+    GProp_GProps vprops;
+    BRepGProp::VolumeProperties(result, vprops);
+    const double vol = vprops.Mass();
+    if (!std::isfinite(vol) || !(vol > 0.0)) {
+      throw std::runtime_error(
+          "swept_outline: the swept silhouette has no positive volume");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT swept_outline: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("swept_outline: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT swept_outline: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
+  try {
+    // A non-finite/non-positive offset cannot grow the solid OUTWARD: it would offset
+    // nothing, inward, or to a NaN coordinate. Reject here so it surfaces as a clean
+    // Err, never a crash or a silent no-op.
+    if (!std::isfinite(dist) || dist <= 0.0) {
+      throw std::runtime_error(
+          "offset_shape: the offset distance must be positive and finite");
+    }
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("offset_shape: base solid is null");
+    }
+    // OCCT 7.9 outward 3D skin offset: empty constructor + PerformByJoin with a
+    // POSITIVE offset (outside the solid), BRepOffset_Skin mode, arc joins. (The
+    // PerformBySimple path skips intersection computation and is less robust on real
+    // imported solids; PerformByJoin is the documented general path.)
+    BRepOffsetAPI_MakeOffsetShape mk;
+    mk.PerformByJoin(solid, dist, /*Tol=*/1.0e-3, BRepOffset_Skin,
+                     /*Intersection=*/Standard_False, /*SelfInter=*/Standard_False,
+                     GeomAbs_Arc);
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error(
+          "offset_shape: the outward offset failed (the geometry may be too complex "
+          "to offset; reduce the clearance or supply a simpler (STEP) solid)");
+    }
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) {
+      throw std::runtime_error("offset_shape: produced a null solid");
+    }
+    // The result must be a single VALID solid: an offset that "turns inside out" or
+    // self-intersects reports IsDone() but yields a broken B-rep — caught here, never
+    // handed downstream.
+    if (!BRepCheck_Analyzer(result).IsValid()) {
+      throw std::runtime_error(
+          "offset_shape: the outward offset produced an invalid solid (the geometry "
+          "may be too complex to offset; reduce the clearance or supply a simpler "
+          "(STEP) solid)");
+    }
+    // VOLUME-SANITY GUARD (mirrors `shell`): an outward offset MUST ADD material. If
+    // the kernel silently no-op'd or collapsed the solid, IsDone() is still true but
+    // the volume did NOT grow. Require the output volume STRICTLY GREATER than the
+    // input within tolerance; otherwise reject (never a silent wrong shape).
+    GProp_GProps in_props;
+    BRepGProp::VolumeProperties(solid, in_props);
+    GProp_GProps out_props;
+    BRepGProp::VolumeProperties(result, out_props);
+    const double in_vol = in_props.Mass();
+    const double out_vol = out_props.Mass();
+    if (!std::isfinite(out_vol)) {
+      throw std::runtime_error(
+          "offset_shape: the offset solid has a non-finite volume");
+    }
+    if (!(out_vol > in_vol * (1.0 + 1.0e-6))) {
+      throw std::runtime_error(
+          "offset_shape: the outward offset removed/did not add material — the "
+          "geometry may be too complex to offset; reduce the clearance or supply a "
+          "simpler (STEP) solid");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT offset_shape: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve offset_shape's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("offset_shape: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT offset_shape: unknown C++ exception");
   }
 }
 
@@ -981,6 +1503,13 @@ double OcctCtx::common_volume(std::size_t a, std::size_t b) {
     GProp_GProps props;
     BRepGProp::VolumeProperties(result, props);
     double vol = props.Mass();
+    // A non-finite measurement (NaN/Inf) must NOT clamp to "zero overlap": `NaN > 0.0`
+    // is false, so the clamp below would report NO interference — a caller (the channel
+    // verifier, the discharge engine) would read that as a clean clear. Surface it as an
+    // error so it becomes Indeterminate, never a silent false pass.
+    if (!std::isfinite(vol)) {
+      throw std::runtime_error("common_volume: non-finite intersection measurement");
+    }
     // Volume can come back marginally negative on a degenerate/empty result due
     // to orientation; clamp to zero so callers see a clean non-negative measure.
     return vol > 0.0 ? vol : 0.0;
@@ -1017,6 +1546,69 @@ double OcctCtx::volume(std::size_t h) {
     throw std::runtime_error(std::string("OCCT volume: ") + e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT volume: unknown C++ exception");
+  }
+}
+
+double OcctCtx::bounding_extent(std::size_t h, double dx, double dy, double dz) {
+  try {
+    // A non-finite/zero direction has no projection axis; reject before OCCT so it
+    // surfaces as a clean Err (like `volume` / `distance`), never a crash or a
+    // fabricated number across the FFI.
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+      throw std::runtime_error("bounding_extent: the direction must be finite");
+    }
+    const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (len < 1e-12) {
+      throw std::runtime_error(
+          "bounding_extent: the direction must be non-zero");
+    }
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("bounding_extent: shape is null");
+    }
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    if (box.IsVoid()) {
+      throw std::runtime_error(
+          "bounding_extent: the shape has an empty bounding box");
+    }
+    Standard_Real xmin, ymin, zmin, xmax, ymax, zmax;
+    box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+    // Normalize the direction and project all 8 box corners onto it; the extent is
+    // (max projection - min projection). For an axis-aligned direction this is just
+    // the box side length, but the projection handles ANY unit direction (the sweep
+    // axis need not be a global axis).
+    const double nx = dx / len, ny = dy / len, nz = dz / len;
+    const double xs[2] = {xmin, xmax};
+    const double ys[2] = {ymin, ymax};
+    const double zs[2] = {zmin, zmax};
+    double pmin = 0.0, pmax = 0.0;
+    bool first = true;
+    for (int i = 0; i < 2; ++i) {
+      for (int j = 0; j < 2; ++j) {
+        for (int k = 0; k < 2; ++k) {
+          const double p = xs[i] * nx + ys[j] * ny + zs[k] * nz;
+          if (first || p < pmin) pmin = p;
+          if (first || p > pmax) pmax = p;
+          first = false;
+        }
+      }
+    }
+    const double extent = pmax - pmin;
+    if (!std::isfinite(extent)) {
+      throw std::runtime_error(
+          "bounding_extent: measured a non-finite extent");
+    }
+    return extent;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT bounding_extent: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve bounding_extent's own validation messages (a std::runtime_error is not
+    // a Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("bounding_extent: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT bounding_extent: unknown C++ exception");
   }
 }
 

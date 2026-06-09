@@ -698,6 +698,9 @@ All take **positional arguments only**.
 | `circular_pattern(solid, count, radius, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
 | `pocket_to_fit(base, mate, fit)` | `(Solid, FaceSet, FitClass)` | `Solid` |
 | `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` | `(Solid, EdgeSet, FaceSet, Length, Length, FitClass)` | `Solid` |
+| `insertion_channel(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
+| `insertion_channel_fit(base, insert, entry_face, depth, fit)` | `(Solid, Solid, FaceSet, Length, FitClass)` | `Solid` |
+| `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
@@ -804,6 +807,44 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       emit assembly(cradle);   // auto-emits clearance/interference; verified against the real B-rep
   }
   ```
+- `insertion_channel(base, insert, entry_face, depth, clearance)` carves a **swept clearance channel** into
+  `base` so a complex foreign `insert` can SLIDE along the entry face's outward normal to its seated `depth`,
+  clearing any of the base's material that lies in its straight-line path. Use it (not `pocket_to_fit`) when
+  the insert is **non-round** or **re-entrant** (a waisted spool, a stepped/undercut body) and must
+  **slide past** path-blocking material: a plain pocket leaves a mouth the insert's widest leading section
+  cannot pass — it is **trapped** — whereas the channel carves the union of the insert's silhouette along the
+  whole travel, a tunnel at least as wide as the widest section everywhere.
+  - **The insertion axis is DERIVED, never an argument.** `entry_face` is a `.face_*` FaceSet **on the base**;
+    the axis is that face's outward normal. There is **no raw `Axis` argument** — you name a face, the
+    direction follows. v1 derives the axis from an **axis-aligned box face** only: a non-box base (or angled
+    face) is `E0461`, an unknown tag is `E0460`.
+  - **Direct clearance is primary.** `clearance` is a `Length` — the radial running gap carved around the
+    seated insert (a few tenths of a mm). A non-positive/degenerate clearance, or a kernel offset/sweep/cut
+    failure, is `E0459`.
+  - **The fit form is round-only.** `insertion_channel_fit(base, insert, entry_face, depth, fit)` reads the
+    radial clearance from an ISO **`fit` class** (against the insert's measured `Outer` mate Ø) instead of a
+    raw length — for a **round-dominant** insert. An interference/transition fit (no positive clearance) is
+    `E0463`; name a clearance shaft class (`g6`/`f7`).
+  - **The through variant** `insertion_channel_through(…)` is identical but allows the channel to **breach the
+    far wall** (an intentional open-bottom channel); the plain form rejects a seat deeper than the body along
+    the entry normal as `E0462`.
+  - **The insert must be STEP** (analytic) — an STL mesh has no reliable offset/sweep and is `E0463`.
+  - **Compiler-verified, not hoped.** Unlike `pocket_to_fit`/`insertion_bevel` (which emit obligations), the
+    channel is verified **directly by `datum assembly`**: it rebuilds the carved channel (the same derivation
+    the lowering uses), sweeps the seated insert down the entry normal against the carved body, and confirms a
+    clean path + a ~0 seat overlap. A channel that does not clear its insert HARD-FAILS (`datum assembly`
+    exits nonzero); an unmeasured one (no kernel) is a soft fail, never a silent pass. v1 limits: box base /
+    axis-aligned entry face / STEP insert; clearing a non-box body's undercut and centroid-seating are
+    documented follow-ups.
+  ```datum
+  import_geometry widget "vendor/widget.step";       // a re-entrant spool a pocket would trap
+  fn main() {
+      process fdm;
+      let block  = box(60.0mm, 40.0mm, 30.0mm);
+      let carved = insertion_channel(block, widget, block.face_top, 20.0mm, 0.3mm);  // axis = +Z (top normal)
+      emit assembly(carved);   // datum assembly sweeps + verifies the channel clears the spool
+  }
+  ```
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
@@ -837,6 +878,7 @@ names every face / every edge.
 |---|---|---|
 | `box(x, y, z)` | `top` `bottom` `xmin` `xmax` `ymin` `ymax` `all` | `top` (4 top-rim) `bottom` (4 bottom-rim) `vertical` (4 uprights) `all` (12) |
 | `pocket_to_fit(…)` | (inherits the base solid's face tags, e.g. `top` `all`) | `top` — pass it as `insertion_bevel`'s `mouth`; the builder synthesizes the circular pocket-rim edge from the pocket geometry, so any rim tag (`edge_top`) resolves to it `all` |
+| `insertion_channel(…)` (+ `_fit` / `_through`) | (inherits the **box base's** face tags: `top` `bottom` `xmin` `xmax` `ymin` `ymax` `all`) — the carved channel adds no new tags; the channel MOUTH is the opening where the swept tunnel meets the named `entry_face` | (inherits the box base's edge tags) |
 | any solid | `all` | `all` |
 
 - The face tags name the six planar faces of a box by their outward normal (`top`/`bottom` = ±Z,
@@ -1081,7 +1123,12 @@ names zero / ambiguous mate features, `E0452` an invalid `pocket_to_fit`/`insert
 class (a second hole where a shaft is wanted), `E0453`/`E0454` a degenerate `insertion_bevel`
 lead-in / clearance, `E0455` a derived bevel setback too large for the mouth, `E0456` a
 `pocket_to_fit` pocket that exceeds the base wall, `E0457` an imported asset whose content hash
-could not be computed (a determinism guard).
+could not be computed (a determinism guard), `E0458` an imported asset that resolves outside the
+project root at build time (a TOCTOU sandbox guard), `E0459` an `insertion_channel` kernel
+offset/sweep/cut failure or non-positive clearance, `E0460`/`E0461` an `insertion_channel` entry
+face tag naming no base face / a non-box base, `E0462` an `insertion_channel` far-wall breach
+without `insertion_channel_through`, `E0463` an `insertion_channel` STL insert / an
+`insertion_channel_fit` interference fit with no positive clearance.
 
 **Buildability / DFM (`E05xx`)** — a hard manufacturability rejection in the `check` phase (see
 §11.1): `E0500` minimum wall below the declared process `min_wall`.

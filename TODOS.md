@@ -33,6 +33,29 @@
   the pattern variants are defensible like `Union`/`Gear` — this item is only the two
   bevel/pocket variants.)_
 
+- **[P4] `prism_solid` shim op is now unused by the channel (kept as a general primitive)**  
+  **Priority:** P4  
+  `lower_insertion_channel` now builds its cutter with the EXACT swept-silhouette op
+  `swept_outline` (HLR projection → outer wire → 2D clearance offset → prism), so a
+  cylinder insert carves a ROUND channel and a spool its exact square — ONE projection +
+  ONE prism, no boolean loop. `prism_solid` (the general solid-sweep primitive, `union`
+  of start/end caps + boundary-face prisms) is no longer called by the channel but is kept
+  as a tested general op. No action needed unless a future feature needs the full swept
+  VOLUME (not just the silhouette).  
+  _Source: M2 insertion-channel exact-silhouette build (autoplan night feature)._
+
+- **[P3] `insertion_channel` v1 limits: box-axis-aligned entry faces + origin-seated insert**  
+  **Priority:** P3  
+  v1 derives the insertion axis only from an axis-aligned face of a **box** base (6
+  orthogonal axes; angled/non-box faces → E0461), and seats the insert by its authored
+  origin (+Z axis through origin), not a measured centroid — so an insert not authored
+  corner/axis-at-origin is not face-centred. Correct for the committed fixtures; general
+  inserts need a centroid/bbox-min backend op and a face-normal measurement for arbitrary
+  faces.  
+  _Fix: add a `face_normal`/`centroid` backend op; derive the axis from the measured
+  entry-face normal and centre the insert on its cross-axis centroid._  
+  _Source: M2 insertion-channel build._
+
 ## Infrastructure
 
 - **[P2] Release pipeline missing for datum-cli binary**  

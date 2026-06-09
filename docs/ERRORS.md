@@ -580,7 +580,7 @@ project; never an absolute path or `..` that escapes the root.
 
 ## 6. Phase: check / geom-lower / CLI export — the overloaded `E04xx` band
 
-**The number alone is NOT unique here.** `E0400`–`E0412` + `E0420`/`E0421` are reused by the static
+**The number alone is NOT unique here.** `E0400`–`E0413` + `E0420`/`E0421` are reused by the static
 composition **`check`** phase, the geometry **`geom-lower`** phase, and the CLI **export** path, with
 different meanings. **Always repair by the message text.** These fire only on programs that already
 pass lex/parse/typeck/eval, so an AI generating sensible source rarely hits them — but here is the
@@ -601,6 +601,7 @@ disambiguation.
 | E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | unsupported general 3D rotation; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
+| E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | — | `a gear's helix angle must be at most 45°` |
 | E0422 | — | `a box's x, y and z extents must all be positive` |
@@ -640,6 +641,11 @@ disambiguation.
 | E0456 | — | `pocket_to_fit` derived pocket Ø **exceeds the base wall** (no material left around the pocket, or a non-positive pocket) |
 | E0457 | — | `could not compute a content hash for imported geometry …` (the asset's bytes are not reproducibly pinned — a determinism guard) |
 | E0458 | — | imported geometry **resolves outside the project root at build time** — re-canonicalized at the build-time read, the asset's real target escaped the sandbox (a symlink swapped in after the load-time E0389 check — a TOCTOU escape), or canonicalization failed; the read is refused |
+| E0459 | — | `insertion_channel` **kernel offset/sweep/cut failed**, or its clearance is **non-positive/degenerate**, or its swept cutter exceeds the copy cap (the offset/prism/cut could not be built, or the base is implausibly large for the entry normal) |
+| E0460 | — | `insertion_channel` **entry face tag names no base face** (`base.face_top`/`face_xmax`/… expected; a typo'd or unknown tag) |
+| E0461 | — | `insertion_channel`'s **base is not a box** (or the entry face is not an axis-aligned box face) — the v1 insertion axis is derived from a box face's outward normal only |
+| E0462 | — | `insertion_channel` **breaches the far wall** of the base (the seat depth ≥ the body extent along the entry normal) without `insertion_channel_through` |
+| E0463 | — | `insertion_channel`'s **insert is an STL mesh** (no reliable analytic offset/sweep — supply a STEP solid), or its `insertion_channel_fit` class has **no positive clearance** (an interference/transition fit — use a clearance shaft class g6/f7) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -810,9 +816,36 @@ disambiguation.
   escapes the root, or a canonicalization that fails, is E0458 and the read is **refused**. **Fix:** keep
   the asset a genuine in-tree file; do not interpose a symlink out of the project tree between `datum check`
   and `datum build`.
+- **`E0459` (geom): insertion-channel kernel/clearance failure.** An `insertion_channel`/`_fit`/`_through`
+  whose clearance offset, swept cutter (the union of overlapping copies of the offset insert), or final cut
+  could not be built by the kernel; OR whose clearance distance is **non-positive** (a zero/negative gap
+  carves no running channel); OR whose swept cutter would need more than the copy cap (the base is
+  implausibly large for the entry normal). **Fix:** reduce the `clearance` to a small positive gap (a few
+  tenths of a mm); supply a simpler (clean STEP) insert if the offset/sweep fails; or reduce the base extent
+  / seat depth if the copy cap is hit.
+- **`E0460` (geom): insertion-channel entry tag names no face.** An `insertion_channel(base, insert, entry,
+  …)` whose `entry` FaceSet tag is not one of the base box's faces — a typo'd or unknown tag. **Fix:** pass an
+  axis-aligned box face of the base: `base.face_top` / `face_bottom` / `face_xmin` / `face_xmax` / `face_ymin`
+  / `face_ymax` (the insertion axis is that face's outward normal).
+- **`E0461` (geom): insertion-channel base is not a box.** The v1 `insertion_channel` derives its insertion
+  axis from an **axis-aligned box face's** outward normal, so the base must be a `box` (a cylinder / lofted /
+  imported base, or an angled face, is rejected). **Fix:** carve the channel into a `box` base (build the
+  tray/fixture from a box you can tag, then boolean/connect the foreign part against it); clearing a non-box
+  body's undercut is a documented follow-up.
+- **`E0462` (geom): insertion-channel breaches the far wall.** The seat `depth` is ≥ the base's extent along
+  the entry normal, so the channel would punch through the opposite wall — rejected for the plain
+  `insertion_channel` (which carves a blind channel). **Fix:** reduce the `depth` below the body's extent
+  along that face, OR use `insertion_channel_through(…)` when an intentional open-bottom (through) channel is
+  what you want.
+- **`E0463` (geom): insertion-channel insert/fit has no usable clearance.** Either the `insert` is an **STL
+  mesh** — a triangle soup with no reliable analytic offset/sweep — or an `insertion_channel_fit` was given an
+  **interference/transition fit** class (e.g. `p6`/`s6`/`k6`), which leaves **no positive radial clearance**
+  for the channel to slide through. **Fix:** supply a **STEP** solid as the insert; and for the fit form name
+  a **clearance shaft class** (`g6`/`f7` running clearance) — or pass a direct clearance `Length` with plain
+  `insertion_channel`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
-- **`E0410`/`E0411`/`E0412` (geom, stub): unmeasurable without OCCT.** These appear only on a build
+- **`E0410`/`E0411`/`E0412`/`E0413` (geom, stub): unmeasurable without OCCT.** These appear only on a build
   **without** the `occt` feature. **They are not source bugs** — see §8's invariant.
 
 ---
@@ -913,7 +946,7 @@ measured failure — not a false alarm.
 ### Key invariant for the repair loop
 
 **Source-level repair targets are the E-codes (compile time) and exit 1 (measured failures).** An
-**INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0412` "unmeasurable" messages) is
+**INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0413` "unmeasurable" messages) is
 **not** a source bug — it means the binary was built without OCCT or the geometry could not be
 measured. Do **not** rewrite the source in response to an exit-3/indeterminate result. Exit **2**
 means a **malformed CLI invocation**, not malformed datum source — fix the command, not the file.

@@ -1869,6 +1869,93 @@ impl<'a> Evaluator<'a> {
                 self.emit_fit_obligations(id, imported, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `insertion_channel(base, insert, entry_face, depth, clearance)` (M1
+            // headline) carves a straight SWEPT clearance channel in `base` so the
+            // foreign `insert` can slide along `entry_face`'s outward normal to its
+            // seated `depth`, clearing any of `base`'s overhangs/undercuts in the path.
+            // The cutter is the SEATED insert grown outward by `clearance` and swept
+            // along the axis. `entry_face` is a `.face_*` FaceSet ON the base; the axis
+            // is its outward normal (derived from the base box at lowering). The three
+            // builtins differ only in the clearance mode + the far-wall guard; they all
+            // construct the SAME IR node. (No obligations yet — a later slice verifies.)
+            "insertion_channel" => {
+                let base = self.arg_shape(name, argv, 0, span)?;
+                let insert = self.arg_shape(name, argv, 1, span)?;
+                let (entry_owner, entry_tag) = self.arg_face_set(name, argv, 2, span)?;
+                let depth = self.arg_number(name, argv, 3, span)?;
+                let clearance = self.arg_number(name, argv, 4, span)?;
+                let entry = SubShapeRef {
+                    shape: entry_owner,
+                    kind: SubShapeKind::Face,
+                    tag: entry_tag,
+                };
+                let id = geom_stub::insertion_channel(
+                    &mut self.design,
+                    base,
+                    insert,
+                    entry,
+                    crate::ir::ChannelClearance::Length(clearance),
+                    crate::ir::MateKind::Outer,
+                    depth,
+                    false,
+                    span,
+                );
+                Ok(Some(Value::Shape(id)))
+            }
+            // `insertion_channel_fit(base, insert, entry_face, depth, fit)` — the radial
+            // clearance is the ISO `fit` class's clearance band (against the insert's
+            // `Outer` mate Ø). Round-dominant inserts only; an interference fit is E0463.
+            "insertion_channel_fit" => {
+                let base = self.arg_shape(name, argv, 0, span)?;
+                let insert = self.arg_shape(name, argv, 1, span)?;
+                let (entry_owner, entry_tag) = self.arg_face_set(name, argv, 2, span)?;
+                let depth = self.arg_number(name, argv, 3, span)?;
+                let fit = self.arg_fit_class(name, argv, 4, span)?;
+                let entry = SubShapeRef {
+                    shape: entry_owner,
+                    kind: SubShapeKind::Face,
+                    tag: entry_tag,
+                };
+                let id = geom_stub::insertion_channel(
+                    &mut self.design,
+                    base,
+                    insert,
+                    entry,
+                    crate::ir::ChannelClearance::Fit(fit),
+                    crate::ir::MateKind::Outer,
+                    depth,
+                    false,
+                    span,
+                );
+                Ok(Some(Value::Shape(id)))
+            }
+            // `insertion_channel_through(base, insert, entry_face, depth, clearance)` —
+            // like `insertion_channel`, but the channel may INTENTIONALLY breach the far
+            // wall (the E0462 far-wall guard is off).
+            "insertion_channel_through" => {
+                let base = self.arg_shape(name, argv, 0, span)?;
+                let insert = self.arg_shape(name, argv, 1, span)?;
+                let (entry_owner, entry_tag) = self.arg_face_set(name, argv, 2, span)?;
+                let depth = self.arg_number(name, argv, 3, span)?;
+                let clearance = self.arg_number(name, argv, 4, span)?;
+                let entry = SubShapeRef {
+                    shape: entry_owner,
+                    kind: SubShapeKind::Face,
+                    tag: entry_tag,
+                };
+                let id = geom_stub::insertion_channel(
+                    &mut self.design,
+                    base,
+                    insert,
+                    entry,
+                    crate::ir::ChannelClearance::Length(clearance),
+                    crate::ir::MateKind::Outer,
+                    depth,
+                    true,
+                    span,
+                );
+                Ok(Some(Value::Shape(id)))
+            }
             // `edge_between(faces_a, faces_b)` (Approach C) names the edge(s) shared by
             // the two FACE sets, returning an `EdgeSet` carried by a synthesized
             // `between:<tagA>,<tagB>` tag. Both face sets must be on the SAME solid
@@ -3508,6 +3595,9 @@ fn is_builtin(name: &str) -> bool {
             | "chamfer_edges"
             | "pocket_to_fit"
             | "insertion_bevel"
+            | "insertion_channel"
+            | "insertion_channel_fit"
+            | "insertion_channel_through"
             | "edge_between"
             | "spur_gear"
             | "helical_gear"
