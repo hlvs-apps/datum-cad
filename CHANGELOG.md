@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.7.2.1] - 2026-06-13
+
+### Fixed
+
+**`datum draw` now produces a properly laid-out engineering drawing.** The previous output
+looked amateurish — views floated in the corners of their grid cells with large empty gaps,
+the view labels were stranded in the middle of the sheet (you couldn't tell which view they
+labelled), there was no orthographic alignment, the sheet was poorly used, and the FRONT view
+came out rotated 90° (its long axis vertical) so it couldn't sit under the TOP view.
+
+- **Proper third-angle layout** — TOP directly above FRONT, RIGHT beside FRONT, ISO upper-right,
+  all on ONE shared scale maximised to FILL the sheet, the view block centred, each view
+  centred and aligned in its slot (FRONT/TOP share their centre-x, FRONT/RIGHT their centre-y),
+  and a sheet **border frame**.
+- **Labels directly under each view** (no longer stranded at a cell corner).
+- **Correct view orientation** — `project_hlr`/`project_faces` now take a per-view UP vector and
+  the projector is built as `gp_Ax2(origin, dir, Vx = up × dir)`, so each view's page-X/page-up
+  are defined (previously OCCT's default x-reference rotated the FRONT view). A `box3(30,20,10)`
+  front view now reads X horizontal / Z vertical.
+- **Muted colour palette** for `--color` (the previous palette was garish) so surfaces differ
+  clearly while the sheet stays calm.
+
+box/bushing/gear now render as clean, recognisable engineering drawings (a through-bore shows as
+dashed hidden lines in the edge-on and iso views). Commit `cc2c3e6`. (An edge-on view of a
+many-toothed gear is still dense — that is geometrically faithful HLR, not a layout bug.)
+
 ## [0.7.2.0] - 2026-06-13
 
 `datum draw` learns to show what it **can't** see. Two reported drawing bugs and one feature request,
