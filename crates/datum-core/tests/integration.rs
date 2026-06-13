@@ -1196,6 +1196,72 @@ fn rotate_with_zero_axis_is_rejected_e0464() {
 }
 
 #[test]
+fn bore_hole_on_a_non_z_rotated_blank_is_rejected_e0465() {
+    // E0465 fires in `lower()`: a `bore_hole` drills along +Z and sizes its cutter
+    // from the blank's axial height. A blank rotated OFF +Z (here 90° about +X) no
+    // longer presents a readable Z-height, so the cutter cannot be sized to punch
+    // through — formerly a SILENT 2mm shallow pocket (the wrong geometry). The
+    // transform-aware reader now returns None and the lowerer rejects loudly.
+    // Backend-independent (datum-core), so the stub here proves EVERY backend rejects
+    // it identically — mirroring the E0464 zero-axis guard above.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let blank  = cylinder(20.0mm, 40.0mm, datum_z());
+            let tilted = rotate(blank, 1, 0, 0, 90deg);
+            return bore_hole(tilted, 8.0mm, datum_z());
+        }
+    "#;
+    let r = compile(src);
+    let design = r.design.expect("a clean compile yields a design");
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(
+        result.is_err(),
+        "lower() must reject boring a blank rotated off the +Z bore axis"
+    );
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0465")),
+        "expected E0465 (no readable axial height), got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn bore_hole_on_an_xy_moved_blank_is_rejected_e0465() {
+    // REGRESSION (round-2 CRITICAL #1): `bore_hole` drills a fixed `+Z` hole at the
+    // origin. A pure-`+Z` move is fine (the cutter follows it), but an XY move takes the
+    // blank OFF the bore axis (x=y=0) — `shape_z_interval` returns None and the lowerer
+    // rejects loudly with E0465 rather than building an origin-anchored cutter that would
+    // miss the blank (the former SILENT no-hole). Backend-independent (StubBackend).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let blank = cylinder(20.0mm, 40.0mm, datum_z());
+            let moved = move(blank, 50.0mm, 0mm, 0mm);
+            return bore_hole(moved, 8.0mm, datum_z());
+        }
+    "#;
+    let r = compile(src);
+    let design = r.design.expect("a clean compile yields a design");
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(
+        result.is_err(),
+        "lower() must reject boring a blank moved off the +Z bore axis"
+    );
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0465")),
+        "expected E0465 (blank off the bore axis), got: {:?}",
+        diags
+    );
+}
+
+#[test]
 fn move_zero_delta_and_rotate_zero_angle_are_valid_identities() {
     // Unlike fillet/box, a rigid transform has NO positivity guard: a (0,0,0) move and
     // a 0deg rotation are legitimate identity motions and must lower cleanly.
@@ -2441,10 +2507,14 @@ mod import_geometry_phase2 {
         );
     }
 
-    // (2.1) BOOLEAN: bore_hole against the imported solid lowers (editing the RESULT of a
-    // boolean is fine — that result is our derived solid).
+    // (2.1) BOOLEAN: bore_hole DIRECTLY into an imported B-rep is E0465 — an imported
+    // solid carries no IR-readable axial height, so the through-cutter cannot be sized.
+    // This was formerly a SILENT 2mm shallow pocket (the wrong geometry the
+    // transform-aware reader closes); a real through-bore of a bought part needs the
+    // blank to be a cylinder/box/gear, or to first `cut`/`union` it into a derived
+    // solid whose height the IR knows.
     #[test]
-    fn bore_hole_against_an_imported_solid_lowers() {
+    fn bore_hole_directly_into_an_imported_solid_is_e0465() {
         let (mut design, imported) = design_with_imported(fixture_path());
         let axis = design.add_shape(ShapeKind::Axis, Span::new(0, 0), Vec::new());
         // bore_hole's IR carries the blank + axis as inputs (the geom_stub builder).
@@ -2456,11 +2526,45 @@ mod import_geometry_phase2 {
             Span::new(0, 0),
         );
         let mut backend = StubBackend::new();
-        let root = lower(&design, &mut backend).expect("bore_hole against imported must lower");
+        let diags = lower(&design, &mut backend)
+            .expect_err("boring a heightless imported B-rep must be rejected");
         assert!(
-            matches!(backend.node(root), Some(StubNode::Cut { .. })),
-            "bore_hole lowers to a cut, got {:?}",
-            backend.node(root)
+            diags.iter().any(|d| d.code.as_deref() == Some("E0465")),
+            "boring an imported B-rep directly must be E0465, got: {diags:?}"
+        );
+    }
+
+    // (2.1) BOOLEAN: bore_hole into a union that CONTAINS an imported B-rep is E0465 — a
+    // union has no IR-knowable `+Z` through-extent (the fused foreign cube's true Z is
+    // unknown to the IR), so the through-cutter cannot be sized to punch through it. This
+    // was formerly a SILENT BLIND POCKET (the union read its first operand's height and
+    // ignored the deeper fused solid). The correct pattern is to bore the heightable
+    // plate BEFORE the union (see `examples/import_boolean.datum`).
+    #[test]
+    fn bore_hole_into_a_union_containing_an_import_is_e0465() {
+        let (mut design, imported) = design_with_imported(fixture_path());
+        let blank = datum_core::geom_stub::box3(
+            &mut design,
+            Quantity::mm(40.0),
+            Quantity::mm(40.0),
+            Quantity::mm(12.0),
+            Span::new(0, 0),
+        );
+        let fused = datum_core::geom_stub::union(&mut design, &[blank, imported], Span::new(0, 0));
+        let axis = design.add_shape(ShapeKind::Axis, Span::new(0, 0), Vec::new());
+        let _root = datum_core::geom_stub::bore_hole(
+            &mut design,
+            fused,
+            Quantity::mm(6.0),
+            axis,
+            Span::new(0, 0),
+        );
+        let mut backend = StubBackend::new();
+        let diags = lower(&design, &mut backend)
+            .expect_err("boring a union with no IR-knowable through-extent must be rejected");
+        assert!(
+            diags.iter().any(|d| d.code.as_deref() == Some("E0465")),
+            "boring a union(box, import) must be E0465 (unknowable through-extent), got: {diags:?}"
         );
     }
 
@@ -2833,6 +2937,50 @@ mod import_geometry_phase3 {
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0450")),
             "a mate on a non-imported solid must be E0450, got: {err:?}"
+        );
+    }
+
+    // A `.mate_*` on a MOVED/ROTATED import must RESOLVE (no misleading E0450):
+    // imported-solid identity is invariant under rigid motion, so `pocket_to_fit`
+    // against a `move`d plug measures the mate on the transformed handle and lowers
+    // to a cut — formerly the transform wrapper made `is_imported_solid` return false
+    // and the design was wrongly rejected with E0450 ("not an imported solid").
+    #[test]
+    fn mate_on_a_moved_import_resolves_no_e0450() {
+        let (mut design, base, plug) = design_with_base_and_plug(fixture_path());
+        // Re-frame the bought part: move + rotate it before fitting a pocket to it.
+        let rotated = datum_core::geom_stub::rotate_shape(
+            &mut design,
+            plug,
+            Quantity::ratio(0.0),
+            Quantity::ratio(0.0),
+            Quantity::ratio(1.0),
+            Quantity::rad(std::f64::consts::FRAC_PI_2),
+            span(),
+        );
+        let moved = datum_core::geom_stub::translate_shape(
+            &mut design,
+            rotated,
+            Quantity::mm(4.0),
+            Quantity::mm(0.0),
+            Quantity::mm(0.0),
+            span(),
+        );
+        let _pocket = datum_core::geom_stub::pocket_to_fit(
+            &mut design,
+            base,
+            moved,
+            MateKind::Outer,
+            shaft("g6"),
+            span(),
+        );
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend)
+            .expect("a pocket fit to a MOVED import must lower (no E0450)");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Cut { .. })),
+            "pocket_to_fit against a moved import lowers to a cut, got {:?}",
+            backend.node(root)
         );
     }
 

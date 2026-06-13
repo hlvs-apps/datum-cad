@@ -737,14 +737,18 @@ place a `Part` in an assembly — member positions still derive from the connect
 (`connect`/`bolt`/`mesh`), never from a `move`/`rotate` (the absolute-coordinate ban on *part placement*
 holds).
 
-> **Apply frame-dependent ops BEFORE the transform.** A `move`/`rotate` makes a solid an opaque,
-> already-posed B-rep: operations that read a solid's *construction history* or *measured mate features*
-> — `bore_hole` (which drills on the `+Z` datum through the origin), the imported-part fit/channel
-> builders (`pocket_to_fit`, `insertion_channel`, `.mate_*`), and using a solid as an `assembly` member —
-> expect their input in its **native, axis-aligned frame** and do not see through a transform. Drill,
-> fit, and tag *first*, then `move`/`rotate` the finished solid. (Making the full construction-history
-> system transform-aware is a documented follow-up; today the supported downstream of a transform is a
-> boolean or `emit`.)
+> **The construction-history readers are transform-aware (v0.6.0.1).** Re-framing a solid no longer
+> silently breaks the ops that read its history or mate features. The imported-part fit/channel
+> builders (`pocket_to_fit`, `insertion_channel`, `.mate_*`) resolve correctly **through** a
+> `move`/`rotate` — an imported part's identity and on-disk format are invariant under rigid motion,
+> so a `move`d plug still fits and a `move`d STL still trips the `E0463` mesh guard. `bore_hole`
+> tolerates a **pure-`+Z`** move of its blank (the through-cutter follows it) and a **rotation about
+> `+Z`** (which commutes with the `+Z` origin bore). What a `+Z` bore CANNOT see through is an **XY**
+> move (off the bore axis) or a **tilt** (rotation off `+Z`) — those, plus boring a `union`/imported
+> B-rep whose through-extent the IR cannot know, are a localized **`E0465`** (never a silent
+> shallow/mispositioned pocket); drill *before* the transform for those. (The `pocket_to_fit` base
+> placement reader (`base_box_extents`) is the one remaining non-transform-aware reader — a
+> documented follow-up.)
 
 - `move(solid, dx, dy, dz)` **translates** `solid` by the three `Length` deltas (`+X`/`+Y`/`+Z`). Any
   finite delta is valid — zero (`move(s, 0mm, 0mm, 0mm)`, an identity) and negative deltas included;

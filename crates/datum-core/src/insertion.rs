@@ -82,7 +82,7 @@ use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{lower_with_placements, placement_of, GeometryBackend, Handle, Placements};
-use crate::ir::{ConnectorKind, Design, ShapeId};
+use crate::ir::{ConnectorKind, Design};
 
 /// The MINIMUM number of positions along the insertion axis each part's envelope is
 /// sampled at, from the RETRACTED start (sample `0`) down to the SEATED position (the
@@ -721,7 +721,7 @@ fn retraction_offset(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
             .placement(member)
             .map(|tf: Transform| tf.trans[2])
             .unwrap_or(0.0);
-        let height = shape_height(design, part.shape).unwrap_or(0.0);
+        let height = crate::history::shape_height(design, part.shape).unwrap_or(0.0);
         if height.is_finite() && height > max_height {
             max_height = height;
         }
@@ -779,29 +779,6 @@ fn coaxially_mated(design: &Design, graph: &AssemblyGraph, i: usize, j: usize) -
                 .map(|c| c.kind == ConnectorKind::Coaxial)
                 .unwrap_or(false)
     })
-}
-
-/// The axial height (mm) of a shape, descending construction history (a `bore_hole`
-/// keeps the blank's height). Mirrors the assembly solver / accessibility height
-/// reader so insertion extents agree with the solved stack. Iterative; never panics.
-fn shape_height(design: &Design, shape: ShapeId) -> Option<f64> {
-    let mut cur = shape;
-    let mut guard = design.shapes.len() + 1;
-    loop {
-        if guard == 0 {
-            return None;
-        }
-        guard -= 1;
-        let s = design.shapes.get(cur.0)?;
-        match &s.kind {
-            crate::ir::ShapeKind::Cylinder { height, .. } => return Some(height.value),
-            crate::ir::ShapeKind::Gear { width, .. } => return Some(width.value),
-            crate::ir::ShapeKind::BoreHole { .. } => {
-                cur = *s.inputs.first()?;
-            }
-            _ => return None,
-        }
-    }
 }
 
 /// Decide a [`Status`] for a measured insertion-sample common volume against the

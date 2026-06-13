@@ -47,6 +47,14 @@ pub mod units;
 // IR.
 pub mod ir;
 
+// Construction-history READERS: pure, backend-independent functions over a
+// `Design` that descend a shape's `inputs[0]` history to read a fact about the
+// underlying solid (axial height, imported-solid identity, the deliverable root),
+// transform-aware (peeling `move`/`rotate`). Shared by `geom` and the assembly /
+// insertion / accessibility solvers so they all agree, instead of each carrying a
+// drifting copy. No kernel.
+pub mod history;
+
 // LANGUAGE v2: the built-in PROCESS table (fdm/sla/cnc_mill/turning/casting and
 // their manufacturing parameters), replacing v1's top-level `target` decls. Pure
 // data — it lowers to the same `ir::TargetInfo` a v1 `target` produced, so the

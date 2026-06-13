@@ -578,32 +578,9 @@ fn member_top_z(
     let height = graph
         .parts
         .get(member)
-        .and_then(|p| shape_height(design, p.shape))
+        .and_then(|p| crate::history::shape_height(design, p.shape))
         .unwrap_or(0.0);
     Some(base_z + height)
-}
-
-/// The axial height (mm) of a shape, descending construction history (a `bore_hole`
-/// keeps the blank's height). Mirrors the assembly solver's own height reader so the
-/// head face and the bolted-stack offset agree. Iterative; never panics.
-fn shape_height(design: &Design, shape: ShapeId) -> Option<f64> {
-    let mut cur = shape;
-    let mut guard = design.shapes.len() + 1;
-    loop {
-        if guard == 0 {
-            return None;
-        }
-        guard -= 1;
-        let s = design.shapes.get(cur.0)?;
-        match &s.kind {
-            crate::ir::ShapeKind::Cylinder { height, .. } => return Some(height.value),
-            crate::ir::ShapeKind::Gear { width, .. } => return Some(width.value),
-            crate::ir::ShapeKind::BoreHole { .. } => {
-                cur = *s.inputs.first()?;
-            }
-            _ => return None,
-        }
-    }
 }
 
 /// Build the tool-clearance cylinder solid: a `+Z` cylinder of `diameter` × `length`

@@ -848,6 +848,16 @@ disambiguation.
   rotation is undefined. **Fix:** give a non-zero direction — a bare unit-ish vector picks the axis: `1, 0, 0`
   for `+X`, `0, 1, 0` for `+Y`, `0, 0, 1` for `+Z` (the direction need not be unit length; it is normalized).
   (A non-finite component or angle is `E0408`, not `E0464`; `angle == 0` is a valid identity, not an error.)
+- **`E0465` (geom): bore_hole blank has no IR-knowable `+Z` extent on the bore axis.** `bore_hole` drills a
+  fixed `+Z` hole at the origin and sizes AND places its cutter from the blank's symbolic `+Z` interval. The
+  interval is exact for a cylinder/box/gear-derived solid sitting on the `+Z` axis at the origin; a `+Z`
+  `move` is fine (the cutter follows it) and a rotation **about `+Z`** is fine (it commutes with the bore).
+  But an **XY move** (off the bore axis), a **rotation off `+Z`**, a **`union`**, or an **imported B-rep**
+  has no IR-knowable through-extent → E0465. Note: every rotation in a chain must individually be about `+Z`
+  — composed off-`+Z` rotations that net to a `+Z` rotation are still rejected (by design, the reader is
+  conservative). Replaces a former silent shallow / mispositioned pocket. **Fix:** bore a single heightable
+  blank (you may `move` it along `+Z` and `rotate` it about `+Z`), or bore the plate **BEFORE** you
+  `union`/`import` (drill the geometry whose height the IR knows, then fuse the foreign part onto it).
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413` (geom, stub): unmeasurable without OCCT.** These appear only on a build
