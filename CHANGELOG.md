@@ -4,6 +4,44 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.7.3.0] - 2026-06-14
+
+### Changed
+
+**`datum draw --color` is now a real OpenCascade SHADED render** — not the hand-rolled
+painter's-fill it shipped as in `0.7.2.0`. The old `--color` colored every face a different
+palette color (noise, not information) and could not cut holes: only the outer wires were
+projected and filled solid, so a through-bore survived merely as a black edge, never an actual
+hole. The new path hands the part to OCCT's actual renderer. Each view is rendered offscreen by
+the V3d / OpenGl engine (`V3d_View::ToPixMap`, orthographic, white background) → real shading,
+correct **hidden-surface removal**, **holes that are real holes**, crisp edges. Each SOLID gets
+its own color from a per-part palette (so the two gears in a pair read as distinct parts, but
+surfaces *within* a part read by **shading**, not per-face noise). All three formats embed the
+RGB raster: PNG blits it (8-bit RGB, `color_type 2`), SVG carries it as
+`<image href="data:image/png;base64,…">`, PDF as an image XObject. Commit `64febc4`.
+
+- **Painter's-fill path removed.** The whole `0.7.2.0` colored-surface machinery is gone —
+  `Face2D`, `FACE_PALETTE`, `canonicalize_faces`, the scanline/polygon fills, the `project_faces`
+  OCCT op. `--color` now drives `render_shaded` instead.
+- **Title-block overall dims fixed.** `bounding_extent` now boxes the **exact geometry**
+  (`BRepBndLib::Add`, `useTriangulation=false`; STL export still falls back to the mesh). A shaded
+  render meshes the shape, and the previous default boxed that coarse mesh and inflated the dims
+  (a Ø20 bushing read **20.0761**); the dims are clean — **20 × 20 × 12** — and order-independent
+  again.
+
+### Notes
+
+- **The shaded render is a GPU render: it is deterministic per-machine but is NOT part of the
+  cross-platform byte-identity guarantee** (its tests assert *structure* — an embedded `<image>` /
+  image XObject / RGB PNG — never bytes). The **default** (no-`--color`) line drawing is unchanged
+  and keeps the full determinism guarantee: two runs are byte-identical on a fixed platform, and
+  the geometry is the same across kernels.
+- An edge-on view of a many-toothed gear is still a dense bar — that is a **faithful** render of a
+  lot of coincident geometry, not a bug.
+- On a `--no-default-features` (no-OCCT) build the `--color` render is the coded stub error
+  **`E0416`** ("unrenderable without a real kernel"); the default line drawing's stub stays
+  **`E0414`**.
+
 ## [0.7.2.1] - 2026-06-13
 
 ### Fixed

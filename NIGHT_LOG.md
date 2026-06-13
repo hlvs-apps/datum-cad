@@ -1121,3 +1121,62 @@ wireframe on top is the precise geometry either way.
 **Commits:** `1b1f822` (hidden-line dashed edges + the upright-PNG-text font fix), `1813a24`
 (`datum draw --color` colored-surface fills — `project_faces` + painter's algorithm + RGB PNG).
 VERSION `0.7.1.0 → 0.7.2.0`.
+
+---
+
+## M11 Phase 2 — `datum draw --color` becomes a real OCCT SHADED render ✅ — 2026-06-14
+
+**User feedback on the shipped painter's `--color`.** Two complaints + a directive: (1) the per-face
+palette colored **every** face a different color — **noise**, not information (you couldn't read the
+form, you read a kaleidoscope); (2) **holes were not rendered** — only the outer wires were projected
+and filled solid, so a through-bore survived merely as the **black edge** drawn over a solid fill, never
+as an actual hole; (3) the directive: **"use OCCT rendering"** — stop hand-rolling a fake fill, hand the
+part to OpenCascade's actual renderer and get shading / hidden-surface removal / real holes for free.
+
+**Feasibility tested first.** Before committing to the rewrite I confirmed OCCT 7.9 can render
+**offscreen** with no on-screen window: `V3d_View::ToPixMap` over an `Aspect_NeutralWindow` on the
+OpenGl driver renders to an in-memory `Image_PixMap` (RGB bytes) headless. That made the pivot real, so
+I built it.
+
+**The pivot — `render_shaded` (`64febc4`).** A new OCCT op renders each view as a proper shaded 3D
+solid:
+- Offscreen `V3d_View::ToPixMap` (OpenGl driver, `Aspect_NeutralWindow`, **orthographic**, white bg).
+  Each SOLID is added shaded in a **per-part palette color** with black face-boundary edges, the camera
+  is set from the view dir/up (same convention as `project_hlr`), `FitAll`, then `ToPixMap` → **RGB
+  bytes**. So: real shading, correct **hidden-surface removal**, **real holes** (the bore is an actual
+  hole), crisp edges — all from the kernel, none hand-rolled.
+- **MANDATORY GL mutex.** `V3d` / the GL context are **not** thread-safe; a global mutex around the
+  whole render serializes it so it runs clean under parallel `cargo test`. `build.rs` links
+  `TKV3d`/`TKOpenGl`/`TKService` + the macOS `OpenGL`/`Cocoa` frameworks.
+- **datum-core:** a `render_shaded` trait method (default `Err`; the StubBackend returns the coded
+  **`E0416`** — "unrenderable without a real kernel" — on a no-OCCT build); a `RasterImage`; the
+  per-view shaded raster is carried on the layout with its placed sheet rect. The three renderers
+  **EMBED** it: PNG blits it (8-bit RGB, `color_type 2`), SVG `<image href="data:image/png;base64,…">`,
+  PDF an image XObject (dynamic object + xref). The whole **painter's path was removed** — `Face2D`,
+  `FACE_PALETTE`, `canonicalize_faces`, the scanline/polygon fills, the `project_faces` op. The default
+  line drawing is unchanged.
+- **Per-part colors + real holes + shading** are the whole point: the two gears of a pair read as
+  distinct parts (per-part color), but surfaces *within* a part now read by **shading**, not per-face
+  noise; and a bore is a hole you can see through, not a black edge over a fill.
+
+**The `bounding_extent` dims fix (same commit).** A shaded render **meshes** the shape, and the old
+`bounding_extent` default boxed that **coarse mesh** — inflating the title-block dims (a Ø20 bushing
+read **20.0761**, and the value drifted with render order). `bounding_extent` now boxes the **EXACT
+geometry** (`BRepBndLib::Add`, `useTriangulation=false`; STL export still falls back to the mesh). Dims
+are clean — **20 × 20 × 12** — and render-order-independent.
+
+**Determinism caveat (logged, important).** The shaded render is a **GPU render**: deterministic
+**per-machine** but **NOT** part of the cross-platform byte-identity guarantee — its tests assert
+**structure** (an embedded `<image>` / image XObject / RGB PNG), never bytes. The **default** line
+drawing keeps the **full** guarantee (byte-identical per platform, same geometry across kernels). The
+old `E0415` (`project_faces` stub) is **retired** with the op; the current no-OCCT stub codes are
+`E0410`–`E0414` + **`E0416`**.
+
+**Gates.** `cargo test --workspace` green; `cargo clippy --all-targets -- -D warnings` clean; the
+no-OCCT `datum-core` mirror green (StubBackend `render_shaded` → `E0416`). **Visual validation:**
+`bushing` + `gear_pair` ISO render as proper shaded 3D solids with **real bore holes** and **per-part
+colors**, clean dims. (An edge-on view of a many-toothed gear is still a dense bar — a faithful render
+of a lot of coincident geometry, not a bug.)
+
+**Commit:** `64febc4` (`datum draw --color` → OCCT shaded render via `render_shaded` + the
+`bounding_extent` exact-geometry dims fix; painter's path removed). VERSION `0.7.2.1 → 0.7.3.0`.

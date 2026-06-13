@@ -69,9 +69,13 @@ seeds of tolerance semantics: ISO fit classes (`H7/g6`, `fit.rs`), dimensioned
 quantities, `obligation(...)` predicates measured against real geometry, and
 norm-part interfaces. The sheet now also draws **hidden (dashed) lines** (an
 occluded bore shows dashed in its edge-on views, via the `HCompound` channel of
-`project_hlr`) and an opt-in **`--color`** mode that fills surfaces with distinct
-colors (a `project_faces` op + painter's-algorithm fills under the wireframe) so
-faces are differentiable. What ships is still **orthographic views + a title block**
+`project_hlr`) and an opt-in **`--color`** mode that is a real **OpenCascade shaded
+render** (offscreen `V3d_View::ToPixMap`): correct shading, hidden-surface removal,
+and **real holes** (a bore is an actual hole, not a black edge over a fill), each
+solid in its own per-part color — embedded as a raster in all three formats. (It is
+a GPU render, deterministic per-machine but not cross-platform byte-stable; the
+default line drawing keeps the full byte-identity guarantee.) What ships is still
+**orthographic views + a title block**
 — there are **no dimension/GD&T callouts, no tolerances on the drawing, no
 view-declaration grammar, and no section/detail views yet** — those are the rest
 of Phase 2; a full toleranced/GD&T drawing is still ahead.

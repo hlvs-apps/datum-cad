@@ -1215,20 +1215,28 @@ Subcommands (each accepts a `.datum` file or a module directory):
   engineering convention (visible edges stay solid). All three formats dash them deterministically (a
   fixed dash length); a segment visible in any view never also draws dashed.
 
-  **`--color` — colored surface fills.** Pass `--color` to fill each surface with a distinct color so
-  the faces are easy to tell apart (most useful in the iso view): the front-facing faces are projected
-  to 2D polygons and filled **back-to-front** UNDER the wireframe, so the crisp black visible/dashed
-  outlines still read on top. This is **opt-in** — the default output stays a clean black-on-white line
-  drawing. In color mode the **PNG becomes 8-bit RGB** (the default PNG is grayscale); SVG/PDF gain
-  filled polygons. The fill is a painter's-algorithm approximation (whole faces sorted by depth, no
-  per-pixel depth test) — clean for convex parts, approximate for complex non-convex ones — meant to
-  *differentiate surfaces*, not to render a shaded solid.
+  **`--color` — OCCT shaded render.** Pass `--color` to render each view as a proper **shaded 3D
+  solid** through OpenCascade's actual renderer (the V3d / OpenGl engine, offscreen via
+  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. You get real
+  shading, correct **hidden-surface removal**, and **holes that are real holes** (a through-bore reads
+  as an actual hole, not a black edge over a solid fill). Each SOLID is drawn in its own per-part
+  palette color, so the two gears of a pair read as distinct parts while surfaces *within* a part read
+  by **shading**, not noise; visible edges stay crisp and black. This is **opt-in** — the default
+  output stays a clean black-on-white line drawing. All three formats **embed the RGB raster**: the
+  PNG blits it (8-bit RGB, the default PNG is grayscale), SVG carries it as
+  `<image href="data:image/png;base64,…">`, PDF as an image XObject.
+
+  Because this is a **GPU render**, its output is deterministic **per-machine** but is **not** part of
+  the cross-platform byte-identity guarantee (its tests assert *structure* — an embedded image / RGB
+  PNG — never bytes). The default line drawing keeps the full determinism guarantee. (An edge-on view
+  of a many-toothed gear is still a dense bar — a faithful render of a lot of coincident geometry, not
+  a bug.)
 
   ```sh
   datum draw examples/box_plate.datum -o /tmp/box_plate.svg
   datum draw examples/box_plate.datum -o /tmp/box_plate.pdf
   datum draw examples/box_plate.datum -o /tmp/box_plate.png
-  datum draw examples/bushing.datum   -o /tmp/bushing.png  --color   # RGB, faces filled
+  datum draw examples/bushing.datum   -o /tmp/bushing.png  --color   # RGB, OCCT shaded render
   ```
 
   **Phase 2 limits (see `VISION.md` / `TODOS.md`):** hidden (dashed) lines and colored surfaces now

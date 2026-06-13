@@ -123,7 +123,7 @@
 These extend the M11 `datum draw` slice (deterministic 4 HLR views + title block). **Phase 2a
 shipped:** `datum draw -o out.{svg|pdf|png}` — PDF + PNG (image) export alongside SVG (one shared
 `SheetLayout`, all three byte-deterministic). **Phase 2 (cont.) shipped:** **hidden (dashed) lines**
-and opt-in **colored surfaces** (`--color`). **Remaining Phase-2:** fit/GD&T callouts, the
+and an opt-in **OCCT shaded `--color` render** (real holes / shading / HSR). **Remaining Phase-2:** fit/GD&T callouts, the
 `drawing { view … }` grammar, per-feature dimension lines, and section/detail views. Each is derived
 from the drawings spec §7 (`.context/m11-drawings-spec.md`).
 
@@ -163,18 +163,25 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   fix for upside-down PNG text (the 5×7 font packs bit 0 = top row; `draw_text` read bit `6−r`).
   _Source: M11 drawings spec §7(c) / `.context/m11-hidden-lines-spec.md`._
 
-- **[DONE — Phase 2] Colored surface fills (`datum draw --color`)** — ✅ `1813a24`  
-  Opt-in `--color` fills each surface with a distinct color so faces are differentiable (esp. the iso
-  view); the default stays a clean grayscale line drawing. A new OCCT op `project_faces` projects each
-  **front-facing** face (back-face culled — a front view keeps 1 face, an iso keeps 3, pinned by
-  box face-count tests) to a 2D polygon + depth + a stable per-face palette color; the renderers fill
-  them **back-to-front (painter's algorithm)** UNDER the wireframe, so black visible/dashed outlines
-  read on top. The PNG switches to 8-bit RGB (`color_type 2`) in color mode; SVG emits `<polygon>`
-  fills, PDF `rg`/`f`; without `--color` the output is byte-for-byte unchanged.
-  **Limitation:** painter's algorithm sorts whole faces by a representative depth with **no per-pixel
-  depth test** — clean for convex parts, approximate for complex non-convex parts (faces that
-  interpenetrate in the view can fill in a slightly wrong order); the wireframe on top remains exact.
-  _Source: M11 drawings spec §7 / `.context/m11-colored-surfaces-spec.md`._
+- **[DONE — Phase 2] OCCT shaded render (`datum draw --color`)** — ✅ `64febc4` (superseded `1813a24`)  
+  Opt-in `--color` is now a real **OpenCascade shaded render** — not face fills. Each view is rendered
+  offscreen by the V3d / OpenGl engine (`V3d_View::ToPixMap`, orthographic, white bg) via the new
+  `render_shaded` op: real shading, correct **hidden-surface removal**, **real holes** (a bore is an
+  actual hole, not a black edge over a solid fill), crisp edges. Each SOLID is shaded in its own
+  per-part palette color (the two gears of a pair differ; surfaces *within* a part read by shading,
+  not per-face noise). All three formats embed the RGB raster — PNG blits it (8-bit RGB), SVG carries
+  `<image data:image/png;base64,…>`, PDF an image XObject. The default (no-`--color`) line drawing is
+  unchanged. This **replaced** the `1813a24` per-face painter's fill (every face a palette color = noise,
+  and only outer wires were projected so a bore filled solid and survived only as a black edge); the
+  whole painter's path was removed (`Face2D`, `FACE_PALETTE`, `canonicalize_faces`, scanline fills,
+  `project_faces`). Also fixed: `bounding_extent` now boxes the **exact geometry**
+  (`BRepBndLib::Add`, `useTriangulation=false`) — a shaded render meshes the shape, and the old default
+  boxed the coarse mesh and inflated the title-block dims (Ø20 read 20.0761 → clean 20 × 20 × 12).
+  **Determinism caveat:** the shaded render is a **GPU render** — deterministic per-machine but **not**
+  cross-platform byte-identical (its tests assert structure: embedded `<image>` / image XObject / RGB
+  PNG); the default line drawing keeps the full byte-identity guarantee. (An edge-on view of a
+  many-toothed gear is still a dense bar — a faithful render, not a bug.)
+  _Source: M11 drawings spec §7 / user request ("use OCCT rendering")._
 
 - **[P3] Per-feature dimension witness / extension lines**  
   **Priority:** P3  
