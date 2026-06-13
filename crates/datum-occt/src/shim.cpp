@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -51,6 +52,8 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <GCPnts_UniformAbscissa.hxx>
+#include <GeomAbs_CurveType.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAbs_JoinType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
@@ -78,6 +81,7 @@
 #include <Standard_Failure.hxx>
 #include <StlAPI_Writer.hxx>
 #include <TopAbs_ShapeEnum.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
@@ -86,6 +90,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <gp_Ax1.hxx>
@@ -962,6 +967,126 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
     throw std::runtime_error(std::string("swept_outline: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT swept_outline: unknown C++ exception");
+  }
+}
+
+rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
+                                       double dz) {
+  try {
+    // HLR-project the solid along the view direction `d` and read back its VISIBLE
+    // edges as flat 2D segments [x1,y1,x2,y2, …]. The projection machinery MIRRORS
+    // `swept_outline` (same guards, same HLR setup, same mutex); only the read-back
+    // diverges — here we walk the projected edges directly into segments instead of
+    // assembling a wire/prism.
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+      throw std::runtime_error("project_hlr: the view direction must be finite");
+    }
+    const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dlen < 1e-9) {
+      throw std::runtime_error(
+          "project_hlr: the view direction is degenerate (zero length)");
+    }
+    const double nx = dx / dlen, ny = dy / dlen, nz = dz / dlen;
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("project_hlr: base solid is null");
+    }
+
+    // HLRBRep_Algo is NOT thread-safe: it touches OCCT process-global state, so two
+    // HLR calls on parallel threads (the test harness) fault with an empty
+    // Standard_Failure. Serialize the projection under a process-wide mutex — the
+    // SAME pattern `swept_outline` uses. The op is ~tens of ms, so this is negligible.
+    static std::mutex hlr_mutex;
+    std::lock_guard<std::mutex> hlr_guard(hlr_mutex);
+
+    // EXACT HLR-project the shape along `d` onto the plane (through the origin)
+    // perpendicular to `d`. HLR keeps true curves — a cylinder's side silhouette
+    // projects to a true circular arc (which we then tessellate deterministically).
+    Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
+    algo->Add(solid);
+    HLRAlgo_Projector projector(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz)));
+    algo->Projector(projector);
+    algo->Update();
+    algo->Hide();
+    HLRBRep_HLRToShape toShape(algo);
+
+    // The FIXED tessellation point count for a curved projected edge. A guaranteed
+    // count (NOT a deflection) makes the segment count reproducible across parts /
+    // OCCT versions — the determinism constant for curved drawing edges. A line is
+    // emitted as its exact two endpoints (no tessellation), so this only governs arcs.
+    static const Standard_Integer DRAW_ARC_POINTS = 32;
+
+    rust::Vec<double> out;
+
+    // The VISIBLE drawing edges are the UNION of the sharp-edge contour (VCompound)
+    // AND the smooth silhouette (OutLineVCompound) — either may be empty depending on
+    // the geometry. CRITICAL: HLRBRep_HLRToShape lays the projected edges out in the
+    // global XY plane with Z≈0, so each vertex's (X, Y) IS the 2D drawing coordinate;
+    // read X(),Y() DIRECTLY, do NOT transform (see the swept_outline note ~880-886).
+    const TopoDS_Shape comps[2] = {toShape.VCompound(), toShape.OutLineVCompound()};
+    for (const TopoDS_Shape& comp : comps) {
+      if (comp.IsNull()) {
+        continue;
+      }
+      for (TopExp_Explorer ex(comp, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+        if (edge.IsNull()) {
+          continue;
+        }
+        // A defensive curve adaptor: a degenerate/null projected edge is SKIPPED
+        // (mirrors swept_outline's skip-on-bad-candidate), never fatal.
+        BRepAdaptor_Curve ac;
+        try {
+          ac = BRepAdaptor_Curve(edge);
+        } catch (const Standard_Failure&) {
+          continue;  // an unbuildable curve adaptor is not a drawable edge; skip it.
+        }
+        if (ac.GetType() == GeomAbs_Line) {
+          // A straight edge → ONE exact segment from its two endpoints (the projected
+          // Z≈0, so X,Y are the page coords).
+          TopoDS_Vertex v1, v2;
+          TopExp::Vertices(edge, v1, v2);
+          if (v1.IsNull() || v2.IsNull()) {
+            continue;
+          }
+          const gp_Pnt p1 = BRep_Tool::Pnt(v1);
+          const gp_Pnt p2 = BRep_Tool::Pnt(v2);
+          out.push_back(p1.X());
+          out.push_back(p1.Y());
+          out.push_back(p2.X());
+          out.push_back(p2.Y());
+        } else {
+          // A curved edge → tessellate into a FIXED point count and emit a segment
+          // between each consecutive sampled point. GCPnts_UniformAbscissa gives a
+          // guaranteed point count independent of parameterization (cross-kernel
+          // stable). A degenerate sample (< 2 points) is skipped.
+          GCPnts_UniformAbscissa ua(ac, DRAW_ARC_POINTS);
+          if (!ua.IsDone() || ua.NbPoints() < 2) {
+            continue;
+          }
+          for (Standard_Integer i = 1; i < ua.NbPoints(); ++i) {
+            const gp_Pnt a = ac.Value(ua.Parameter(i));
+            const gp_Pnt b = ac.Value(ua.Parameter(i + 1));
+            out.push_back(a.X());
+            out.push_back(a.Y());
+            out.push_back(b.X());
+            out.push_back(b.Y());
+          }
+        }
+      }
+    }
+
+    // An edge-free projection returns an EMPTY Vec (NOT a throw) — the all-views-empty
+    // case is handled upstream as E0470. The segments are in raw TopExp order; the
+    // Rust wrapper (canonicalize_segments) is the single ordering authority.
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT project_hlr: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("project_hlr: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT project_hlr: unknown C++ exception");
   }
 }
 

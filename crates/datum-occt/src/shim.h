@@ -119,6 +119,26 @@ struct OcctCtx {
   std::size_t swept_outline(std::size_t h, double dx, double dy, double dz,
                             double length, double clearance);
 
+  // HLR-project solid `h` along the view direction `(dx, dy, dz)` and return its
+  // VISIBLE 2D edges as flat segments [x1,y1,x2,y2, …] (mm). The headline of the M11
+  // drawings slice — the orthographic vector projection an AI reads back to verify
+  // intent. Method: EXACT HLR-project the solid along `d` (HLRBRep_Algo, the same
+  // machinery as `swept_outline`), then collect the visible edges from BOTH
+  // VCompound() (sharp) AND OutLineVCompound() (silhouette). HLRBRep_HLRToShape lays
+  // the projected edges out in the global XY plane with Z≈0, so each vertex's (X, Y)
+  // IS the 2D drawing coordinate — read directly, no re-projection. A straight edge
+  // becomes ONE segment (its two endpoints); a curved edge is tessellated into a
+  // FIXED point count (DRAW_ARC_POINTS, for cross-kernel-reproducible segment counts).
+  // The C++ side emits the segments in raw TopExp order — NO sort, NO rounding here;
+  // ALL canonicalization (quantize + orient + sort + dedup) happens in the Rust
+  // wrapper (datum_core::geom::canonicalize_segments), the single ordering authority.
+  // Guards: finite, non-zero direction; a non-null solid; the same process-wide HLR
+  // mutex `swept_outline` uses (HLRBRep_Algo touches OCCT process-global state and
+  // faults on parallel calls). An edge-free projection returns an EMPTY Vec (the
+  // all-views-empty case is handled upstream as E0470); a genuine OCCT failure throws
+  // (-> a Rust Err), never a crash. Hidden edges are NOT returned in Phase 1.
+  rust::Vec<double> project_hlr(std::size_t h, double dx, double dy, double dz);
+
   // Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the fit
   // clearance. Uses BRepOffsetAPI_MakeOffsetShape::PerformByJoin (OCCT 7.9 empty-ctor
   // form) with a positive (outward) offset, BRepOffset_Skin, GeomAbs_Arc joins. Guard

@@ -12,8 +12,8 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    EdgeKey, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle, MateMeasurement,
-    PathSpec, PathSpecKind,
+    canonicalize_segments, EdgeKey, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle,
+    MateMeasurement, PathSpec, PathSpecKind, Segment2D,
 };
 
 #[cxx::bridge(namespace = "datum_occt")]
@@ -95,6 +95,17 @@ mod ffi {
             length: f64,
             clearance: f64,
         ) -> Result<usize>;
+        // HLR-project solid `h` along `(dx,dy,dz)` and return its visible edges as a
+        // flat segment buffer [x1,y1,x2,y2, …]. A bridge MEMBER (Vec<f64> is a cxx
+        // built-in, so — unlike ImportResult/MateResult — it needs no free-function
+        // workaround). The wrapper canonicalizes the flat buffer into Segment2Ds.
+        fn project_hlr(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+        ) -> Result<Vec<f64>>;
         fn offset_shape(self: Pin<&mut OcctCtx>, h: usize, dist: f64) -> Result<usize>;
         fn shell(
             self: Pin<&mut OcctCtx>,
@@ -323,6 +334,32 @@ impl GeometryBackend for OcctBackend {
             .swept_outline(h.0, dx, dy, dz, length, clearance)
             .map(Handle)
             .map_err(err)
+    }
+
+    fn project_hlr(
+        &mut self,
+        h: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+    ) -> GeometryResult<Vec<Segment2D>> {
+        // The shim returns the visible projected edges as a flat [x1,y1,x2,y2, …]
+        // buffer in raw kernel order. Reassemble it into Segment2Ds, then run it
+        // through `canonicalize_segments` (quantize + orient a<=b + total-order sort +
+        // dedup) — the single ordering authority, so the same solid yields the same
+        // Vec (and hence a byte-identical SVG) on a fixed platform.
+        let flat = self.ctx.pin_mut().project_hlr(h.0, dx, dy, dz).map_err(err)?;
+        if flat.len() % 4 != 0 {
+            return Err(GeometryError::new("project_hlr: malformed segment buffer"));
+        }
+        let segs: Vec<Segment2D> = flat
+            .chunks_exact(4)
+            .map(|c| Segment2D {
+                a: (c[0], c[1]),
+                b: (c[2], c[3]),
+            })
+            .collect();
+        Ok(canonicalize_segments(segs))
     }
 
     fn offset_shape(&mut self, h: Handle, dist: f64) -> GeometryResult<Handle> {
@@ -1957,6 +1994,94 @@ mod tests {
         eprintln!(
             "E0463: p6 interference rejected; g6 clearance verified (carved={carved}, {})",
             report.channels[0].detail
+        );
+    }
+
+    // ---- M11 drawings: project_hlr HLR-projects a solid into 2D drawing segments ----
+    //
+    // HERMETIC: every solid is built directly via the backend (no STEP fixtures), so
+    // these run with nothing but the kernel. The Rust wrapper canonicalizes the segment
+    // order, so two projections of the same solid are EQUAL (determinism).
+
+    /// The 2D X-extent (max x − min x) of a projected segment list.
+    fn x_extent(segs: &[Segment2D]) -> f64 {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for s in segs {
+            for x in [s.a.0, s.b.0] {
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+        }
+        hi - lo
+    }
+
+    #[test]
+    fn project_hlr_front_view_of_a_cube_has_the_cube_extent() {
+        // The FRONT view (look along −Y) of a 20mm cube projects to a 20×20 square
+        // outline: non-empty, and the 2D X-extent is ~20mm. (Straight-edge path.)
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
+        let segs = b.project_hlr(cube, 0.0, -1.0, 0.0).expect("front view");
+        assert!(!segs.is_empty(), "the cube's front view has visible edges");
+        let ex = x_extent(&segs);
+        assert!(
+            (ex - 20.0).abs() < 1e-2,
+            "the front view's 2D X-extent should be ~20mm, got {ex}"
+        );
+    }
+
+    #[test]
+    fn project_hlr_iso_view_of_a_cube_is_deterministic() {
+        // The ISO (pictorial) view of a 20mm cube is non-empty, and two calls return
+        // the SAME Vec<Segment2D> — canonicalize_segments fixes the order, so the kernel's
+        // unstable TopExp order never leaks through.
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
+        let a = b.project_hlr(cube, 1.0, 1.0, 1.0).expect("iso view 1");
+        let c = b.project_hlr(cube, 1.0, 1.0, 1.0).expect("iso view 2");
+        assert!(!a.is_empty(), "the cube's iso view has visible edges");
+        assert_eq!(
+            a, c,
+            "two projections of the same solid must be byte-identical (canonical order)"
+        );
+    }
+
+    #[test]
+    fn project_hlr_of_a_cylinder_tessellates_its_curved_silhouette() {
+        // The FRONT view of a Ø12 × 10mm cylinder (axis +Z) has curved top/bottom rims
+        // whose projected silhouette is tessellated by the UniformAbscissa path —
+        // exercising the CURVED-edge branch. Non-empty is the assertion (the exact
+        // segment count is a tessellation detail).
+        let mut b = OcctBackend::new();
+        let cyl = b.cylinder(12.0, 10.0).expect("cylinder");
+        let segs = b.project_hlr(cyl, 0.0, -1.0, 0.0).expect("front view");
+        assert!(
+            !segs.is_empty(),
+            "the cylinder's front view has visible (curved + straight) edges"
+        );
+        // Determinism holds for the curved path too.
+        let segs2 = b.project_hlr(cyl, 0.0, -1.0, 0.0).expect("front view 2");
+        assert_eq!(segs, segs2, "the cylinder projection must be deterministic");
+    }
+
+    #[test]
+    fn project_hlr_guards_bad_inputs_with_clean_errors() {
+        // A zero/degenerate direction and an out-of-range handle are clean Errs, never
+        // a crash (mirrors swept_outline's guard tests).
+        let mut b = OcctBackend::new();
+        let cube = b.box3(10.0, 10.0, 10.0).expect("cube");
+        assert!(
+            b.project_hlr(cube, 0.0, 0.0, 0.0).is_err(),
+            "a zero view direction is a clean Err, not a crash"
+        );
+        assert!(
+            b.project_hlr(cube, f64::NAN, 0.0, 1.0).is_err(),
+            "a non-finite view direction is a clean Err, not a crash"
+        );
+        assert!(
+            b.project_hlr(Handle(99), 0.0, -1.0, 0.0).is_err(),
+            "an out-of-range handle is a clean Err, not a crash"
         );
     }
 }
