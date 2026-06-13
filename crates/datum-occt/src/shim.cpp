@@ -975,7 +975,8 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
 }
 
 rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
-                                       double dz) {
+                                       double dz, double ux, double uy,
+                                       double uz) {
   try {
     // HLR-project the solid along the view direction `d` and read back BOTH its
     // VISIBLE and its HIDDEN edges as flat 2D segments [x1,y1,x2,y2,kind, …] (kind
@@ -1010,7 +1011,20 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
     // projects to a true circular arc (which we then tessellate deterministically).
     Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
     algo->Add(solid);
-    HLRAlgo_Projector projector(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz)));
+    // Orient the projector with the per-view page-UP `(ux,uy,uz)`: the page-X axis is
+    // Vx = up × dir, so gp_Ax2(origin, dir, Vx) lays out page-X = Vx and page-up =
+    // dir × Vx = up (when up ⊥ dir). This makes every view's 2D orientation consistent
+    // (third-angle alignment). Guard: if up is ~parallel to dir (Vx ~zero), fall back to
+    // the default single-arg frame so gp_Ax2 never throws.
+    const double vx = uy * nz - uz * ny;
+    const double vy = uz * nx - ux * nz;
+    const double vz = ux * ny - uy * nx;
+    const double vlen = std::sqrt(vx * vx + vy * vy + vz * vz);
+    const gp_Ax2 view_ax2 =
+        vlen < 1e-9
+            ? gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz))
+            : gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz), gp_Dir(vx, vy, vz));
+    HLRAlgo_Projector projector(view_ax2);
     algo->Projector(projector);
     algo->Update();
     algo->Hide();
@@ -1111,7 +1125,8 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
 }
 
 rust::Vec<double> OcctCtx::project_faces(std::size_t h, double dx, double dy,
-                                         double dz) {
+                                         double dz, double ux, double uy,
+                                         double uz) {
   try {
     // Project the solid's FRONT-FACING faces to 2D colored polygons for the
     // painter's-algorithm fills of `datum draw --color`. UNLIKE project_hlr (which
@@ -1138,9 +1153,21 @@ rust::Vec<double> OcctCtx::project_faces(std::size_t h, double dx, double dy,
     // (world-space) back-face dot product (amendment C: compare the normal to `d`
     // directly, do NOT transform the normal).
     const gp_Dir view_dir(nx, ny, nz);
+    // Orient the projector with the per-view page-UP `(ux,uy,uz)`: the page-X axis is
+    // Vx = up × dir, so gp_Ax2(origin, dir, Vx) lays out page-X = Vx and page-up = up
+    // (when up ⊥ dir) — the SAME orientation project_hlr uses, so the fills register with
+    // the edges. Guard: if up is ~parallel to dir (Vx ~zero), fall back to the default
+    // single-arg frame so gp_Ax2 never throws.
+    const double vx = uy * nz - uz * ny;
+    const double vy = uz * nx - ux * nz;
+    const double vz = ux * ny - uy * nx;
+    const double vlen = std::sqrt(vx * vx + vy * vy + vz * vz);
+    const gp_Ax2 view_ax2 =
+        vlen < 1e-9 ? gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), view_dir)
+                    : gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), view_dir, gp_Dir(vx, vy, vz));
     // The AFFINE projector (amendment H: use Transform, never Project — the latter
     // applies perspective). gp_Pnt -> X,Y page coords, Z = signed depth along `d`.
-    HLRAlgo_Projector projector(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), view_dir));
+    HLRAlgo_Projector projector(view_ax2);
 
     // The FIXED tessellation point count for a curved boundary edge — the SAME
     // determinism constant project_hlr uses (a guaranteed count, not a deflection, so

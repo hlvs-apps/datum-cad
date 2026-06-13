@@ -17,6 +17,10 @@ use datum_core::geom::{
     FACE_PALETTE,
 };
 
+// `project_hlr` / `project_faces` each take a handle + a view dir + a page-up (8 args
+// once cxx adds the `self` receiver), one over clippy's default — the up vector is the
+// M11 view-orientation contract, not an accidental bloat. Allow it on the bridge module.
+#[allow(clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "datum_occt")]
 mod ffi {
     /// The result of importing a foreign B-rep (Pillar 5): the arena handle of the
@@ -96,28 +100,38 @@ mod ffi {
             length: f64,
             clearance: f64,
         ) -> Result<usize>;
-        // HLR-project solid `h` along `(dx,dy,dz)` and return its visible edges as a
-        // flat segment buffer [x1,y1,x2,y2, …]. A bridge MEMBER (Vec<f64> is a cxx
-        // built-in, so — unlike ImportResult/MateResult — it needs no free-function
-        // workaround). The wrapper canonicalizes the flat buffer into Segment2Ds.
+        // HLR-project solid `h` along `(dx,dy,dz)`, oriented so the page-UP is
+        // `(ux,uy,uz)` (consistent view orientation — third-angle alignment), and return
+        // its visible edges as a flat segment buffer [x1,y1,x2,y2, …]. A bridge MEMBER
+        // (Vec<f64> is a cxx built-in, so — unlike ImportResult/MateResult — it needs no
+        // free-function workaround). The wrapper canonicalizes the flat buffer into
+        // Segment2Ds.
         fn project_hlr(
             self: Pin<&mut OcctCtx>,
             h: usize,
             dx: f64,
             dy: f64,
             dz: f64,
+            ux: f64,
+            uy: f64,
+            uz: f64,
         ) -> Result<Vec<f64>>;
-        // Project solid `h`'s FRONT-FACING faces along `(dx,dy,dz)` and return them as a
-        // flat, variable-length record buffer: per kept face [stable_index, depth, n_pts,
-        // x0,y0, x1,y1, …]. A bridge MEMBER (Vec<f64> is a cxx built-in). The wrapper parses
-        // the records, assigns each a FACE_PALETTE color from its stable index, and
-        // canonicalizes the result into painter's order.
+        // Project solid `h`'s FRONT-FACING faces along `(dx,dy,dz)`, oriented so the
+        // page-UP is `(ux,uy,uz)` (the SAME up-oriented frame project_hlr uses, so the
+        // fills register with the edges), and return them as a flat, variable-length
+        // record buffer: per kept face [stable_index, depth, n_pts, x0,y0, x1,y1, …]. A
+        // bridge MEMBER (Vec<f64> is a cxx built-in). The wrapper parses the records,
+        // assigns each a FACE_PALETTE color from its stable index, and canonicalizes the
+        // result into painter's order.
         fn project_faces(
             self: Pin<&mut OcctCtx>,
             h: usize,
             dx: f64,
             dy: f64,
             dz: f64,
+            ux: f64,
+            uy: f64,
+            uz: f64,
         ) -> Result<Vec<f64>>;
         fn offset_shape(self: Pin<&mut OcctCtx>, h: usize, dist: f64) -> Result<usize>;
         fn shell(
@@ -355,14 +369,22 @@ impl GeometryBackend for OcctBackend {
         dx: f64,
         dy: f64,
         dz: f64,
+        ux: f64,
+        uy: f64,
+        uz: f64,
     ) -> GeometryResult<Vec<Segment2D>> {
         // The shim returns the projected edges as a flat [x1,y1,x2,y2,kind, …] buffer
         // in raw kernel order (kind 0.0 = Visible, else Hidden — the visible/hidden
-        // edge sets concatenated). Reassemble it into Segment2Ds, then run it through
-        // `canonicalize_segments` (quantize + orient a<=b + total-order sort + dedup,
-        // visible-wins) — the single ordering authority, so the same solid yields the
-        // same Vec (and hence a byte-identical SVG) on a fixed platform.
-        let flat = self.ctx.pin_mut().project_hlr(h.0, dx, dy, dz).map_err(err)?;
+        // edge sets concatenated). The projector is oriented by the page-UP `(ux,uy,uz)`
+        // so views are consistently oriented. Reassemble it into Segment2Ds, then run it
+        // through `canonicalize_segments` (quantize + orient a<=b + total-order sort +
+        // dedup, visible-wins) — the single ordering authority, so the same solid yields
+        // the same Vec (and hence a byte-identical SVG) on a fixed platform.
+        let flat = self
+            .ctx
+            .pin_mut()
+            .project_hlr(h.0, dx, dy, dz, ux, uy, uz)
+            .map_err(err)?;
         if flat.len() % 5 != 0 {
             return Err(GeometryError::new("project_hlr: malformed segment buffer"));
         }
@@ -387,15 +409,24 @@ impl GeometryBackend for OcctBackend {
         dx: f64,
         dy: f64,
         dz: f64,
+        ux: f64,
+        uy: f64,
+        uz: f64,
     ) -> GeometryResult<Vec<Face2D>> {
         // The shim returns the front faces as a flat buffer of VARIABLE-LENGTH records,
-        // one per kept face: [stable_index, depth, n_pts, x0,y0, x1,y1, …]. Walk the
-        // buffer record by record (a short/malformed record is an Err), build a Face2D
-        // per record — `color = FACE_PALETTE[stable_index % N]` (the palette lives in
-        // datum-core, the assignment is by the STABLE index so adjacent faces differ) —
-        // then run `canonicalize_faces` (quantize + drop degenerate + painter's-order
-        // sort), the single ordering authority, so the same solid yields the same Vec.
-        let flat = self.ctx.pin_mut().project_faces(h.0, dx, dy, dz).map_err(err)?;
+        // one per kept face: [stable_index, depth, n_pts, x0,y0, x1,y1, …], projected in
+        // the SAME up-oriented `(ux,uy,uz)` frame as project_hlr so the fills register
+        // with the edges. Walk the buffer record by record (a short/malformed record is an
+        // Err), build a Face2D per record — `color = FACE_PALETTE[stable_index % N]` (the
+        // palette lives in datum-core, the assignment is by the STABLE index so adjacent
+        // faces differ) — then run `canonicalize_faces` (quantize + drop degenerate +
+        // painter's-order sort), the single ordering authority, so the same solid yields
+        // the same Vec.
+        let flat = self
+            .ctx
+            .pin_mut()
+            .project_faces(h.0, dx, dy, dz, ux, uy, uz)
+            .map_err(err)?;
         let mut faces: Vec<Face2D> = Vec::new();
         let mut i = 0usize;
         while i < flat.len() {
@@ -2083,6 +2114,19 @@ mod tests {
         hi - lo
     }
 
+    /// The 2D Y-extent (max y − min y) of a projected segment list.
+    fn y_extent(segs: &[Segment2D]) -> f64 {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for s in segs {
+            for y in [s.a.1, s.b.1] {
+                lo = lo.min(y);
+                hi = hi.max(y);
+            }
+        }
+        hi - lo
+    }
+
     #[test]
     fn project_hlr_front_view_of_a_cube_has_the_cube_extent() {
         // The FRONT view (look along −Y) of a 20mm cube projects to a 20×20 square
@@ -2091,16 +2135,51 @@ mod tests {
         // (dashed) edges in this view.
         let mut b = OcctBackend::new();
         let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
-        let segs = b.project_hlr(cube, 0.0, -1.0, 0.0).expect("front view");
+        let segs = b
+            .project_hlr(cube, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("front view");
         assert!(!segs.is_empty(), "the cube's front view has visible edges");
         assert!(
             segs.iter().all(|s| s.kind == EdgeKind::Visible),
             "a face-on box has no hidden edges; every front-view segment is Visible"
         );
+        // The up-oriented projector (page-up +Z) gives a face-on square: BOTH the X-extent
+        // and the Y-extent are ~20mm. (For a symmetric square the orientation rotation is
+        // moot; this guards against the up-oriented projector regressing/throwing.)
         let ex = x_extent(&segs);
+        let ey = y_extent(&segs);
         assert!(
             (ex - 20.0).abs() < 1e-2,
             "the front view's 2D X-extent should be ~20mm, got {ex}"
+        );
+        assert!(
+            (ey - 20.0).abs() < 1e-2,
+            "the front view's 2D Y-extent should be ~20mm, got {ey}"
+        );
+    }
+
+    #[test]
+    fn project_hlr_front_view_orients_x_horizontal_via_up_vector() {
+        // A NON-square box proves the page-UP `(0,0,1)` orients the FRONT view (dir
+        // `(0,-1,0)`) with world X HORIZONTAL and world Z VERTICAL. box3(30,20,10) is
+        // 30 along X, 10 along Z: the front view's 2D X-extent must be ~30 (X horizontal)
+        // and its Y-extent ~10 (Z vertical). Without the up vector OCCT's default
+        // x-reference would lay X out vertically and this would fail.
+        let mut b = OcctBackend::new();
+        let bx = b.box3(30.0, 20.0, 10.0).expect("box");
+        let segs = b
+            .project_hlr(bx, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("front view");
+        assert!(!segs.is_empty(), "the box's front view has visible edges");
+        let ex = x_extent(&segs);
+        let ey = y_extent(&segs);
+        assert!(
+            (ex - 30.0).abs() < 1e-2,
+            "with up (0,0,1) the FRONT view's X-extent is world X (~30mm horizontal), got {ex}"
+        );
+        assert!(
+            (ey - 10.0).abs() < 1e-2,
+            "with up (0,0,1) the FRONT view's Y-extent is world Z (~10mm vertical), got {ey}"
         );
     }
 
@@ -2113,7 +2192,7 @@ mod tests {
         // and the result is deterministic across two calls (canonicalize fixes order).
         let mut b = OcctBackend::new();
         let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
-        let segs = b.project_hlr(cube, 1.0, 1.0, 1.0).expect("iso view");
+        let segs = b.project_hlr(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0).expect("iso view");
         assert!(
             segs.iter().any(|s| s.kind == EdgeKind::Visible),
             "the iso view of a box has visible edges"
@@ -2122,7 +2201,9 @@ mod tests {
             segs.iter().any(|s| s.kind == EdgeKind::Hidden),
             "the iso view of a solid box has hidden back-corner edges (dashed)"
         );
-        let segs2 = b.project_hlr(cube, 1.0, 1.0, 1.0).expect("iso view 2");
+        let segs2 = b
+            .project_hlr(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso view 2");
         assert_eq!(
             segs, segs2,
             "the visible+hidden iso projection must be deterministic (canonical order)"
@@ -2136,8 +2217,12 @@ mod tests {
         // unstable TopExp order never leaks through.
         let mut b = OcctBackend::new();
         let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
-        let a = b.project_hlr(cube, 1.0, 1.0, 1.0).expect("iso view 1");
-        let c = b.project_hlr(cube, 1.0, 1.0, 1.0).expect("iso view 2");
+        let a = b
+            .project_hlr(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso view 1");
+        let c = b
+            .project_hlr(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso view 2");
         assert!(!a.is_empty(), "the cube's iso view has visible edges");
         assert_eq!(
             a, c,
@@ -2153,13 +2238,17 @@ mod tests {
         // segment count is a tessellation detail).
         let mut b = OcctBackend::new();
         let cyl = b.cylinder(12.0, 10.0).expect("cylinder");
-        let segs = b.project_hlr(cyl, 0.0, -1.0, 0.0).expect("front view");
+        let segs = b
+            .project_hlr(cyl, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("front view");
         assert!(
             !segs.is_empty(),
             "the cylinder's front view has visible (curved + straight) edges"
         );
         // Determinism holds for the curved path too.
-        let segs2 = b.project_hlr(cyl, 0.0, -1.0, 0.0).expect("front view 2");
+        let segs2 = b
+            .project_hlr(cyl, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("front view 2");
         assert_eq!(segs, segs2, "the cylinder projection must be deterministic");
     }
 
@@ -2170,15 +2259,15 @@ mod tests {
         let mut b = OcctBackend::new();
         let cube = b.box3(10.0, 10.0, 10.0).expect("cube");
         assert!(
-            b.project_hlr(cube, 0.0, 0.0, 0.0).is_err(),
+            b.project_hlr(cube, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0).is_err(),
             "a zero view direction is a clean Err, not a crash"
         );
         assert!(
-            b.project_hlr(cube, f64::NAN, 0.0, 1.0).is_err(),
+            b.project_hlr(cube, f64::NAN, 0.0, 1.0, 0.0, 0.0, 1.0).is_err(),
             "a non-finite view direction is a clean Err, not a crash"
         );
         assert!(
-            b.project_hlr(Handle(99), 0.0, -1.0, 0.0).is_err(),
+            b.project_hlr(Handle(99), 0.0, -1.0, 0.0, 0.0, 0.0, 1.0).is_err(),
             "an out-of-range handle is a clean Err, not a crash"
         );
     }
@@ -2198,7 +2287,9 @@ mod tests {
         // sign together with the iso test below.
         let mut b = OcctBackend::new();
         let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
-        let faces = b.project_faces(cube, 0.0, -1.0, 0.0).expect("front faces");
+        let faces = b
+            .project_faces(cube, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("front faces");
         assert_eq!(
             faces.len(),
             1,
@@ -2222,7 +2313,9 @@ mod tests {
         // calls. PINS the cull sign with the front-view test.
         let mut b = OcctBackend::new();
         let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
-        let faces = b.project_faces(cube, 1.0, 1.0, 1.0).expect("iso faces");
+        let faces = b
+            .project_faces(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso faces");
         assert_eq!(
             faces.len(),
             3,
@@ -2239,7 +2332,9 @@ mod tests {
         assert_eq!(colors.len(), 3, "the three iso faces must have distinct colors");
 
         // Determinism: a second identical call yields an EQUAL Vec (canonical order).
-        let faces2 = b.project_faces(cube, 1.0, 1.0, 1.0).expect("iso faces 2");
+        let faces2 = b
+            .project_faces(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso faces 2");
         assert_eq!(
             faces, faces2,
             "two iso projections of the same box must be byte-identical (canonical order)"
@@ -2254,10 +2349,14 @@ mod tests {
         // reproducibility (the near-draws-last ordering is unit-tested in datum-core).
         let mut b = OcctBackend::new();
         let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
-        let faces = b.project_faces(cube, 0.0, 0.0, 1.0).expect("top view");
+        let faces = b
+            .project_faces(cube, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0)
+            .expect("top view");
         assert_eq!(faces.len(), 1, "a +Z top view keeps exactly the top face");
         assert_eq!(faces[0].points.len(), 4, "the top face is a 4-point quad");
-        let faces2 = b.project_faces(cube, 0.0, 0.0, 1.0).expect("top view 2");
+        let faces2 = b
+            .project_faces(cube, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0)
+            .expect("top view 2");
         assert_eq!(faces, faces2, "the top view must be deterministic");
     }
 
@@ -2269,13 +2368,17 @@ mod tests {
         // sampling branch. No panic, deterministic.
         let mut b = OcctBackend::new();
         let cyl = b.cylinder(12.0, 10.0).expect("cylinder");
-        let faces = b.project_faces(cyl, 1.0, 1.0, 1.0).expect("iso cylinder faces");
+        let faces = b
+            .project_faces(cyl, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso cylinder faces");
         assert!(!faces.is_empty(), "the cylinder view returns front faces");
         assert!(
             faces.iter().any(|f| f.points.len() > 4),
             "a cylinder front face must include a tessellated (>4-point) curved polygon"
         );
-        let faces2 = b.project_faces(cyl, 1.0, 1.0, 1.0).expect("iso cylinder faces 2");
+        let faces2 = b
+            .project_faces(cyl, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso cylinder faces 2");
         assert_eq!(faces, faces2, "the cylinder face projection must be deterministic");
     }
 
@@ -2286,15 +2389,15 @@ mod tests {
         let mut b = OcctBackend::new();
         let cube = b.box3(10.0, 10.0, 10.0).expect("cube");
         assert!(
-            b.project_faces(cube, 0.0, 0.0, 0.0).is_err(),
+            b.project_faces(cube, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0).is_err(),
             "a zero view direction is a clean Err, not a crash"
         );
         assert!(
-            b.project_faces(cube, f64::NAN, 0.0, 1.0).is_err(),
+            b.project_faces(cube, f64::NAN, 0.0, 1.0, 0.0, 0.0, 1.0).is_err(),
             "a non-finite view direction is a clean Err, not a crash"
         );
         assert!(
-            b.project_faces(Handle(99), 0.0, -1.0, 0.0).is_err(),
+            b.project_faces(Handle(99), 0.0, -1.0, 0.0, 0.0, 0.0, 1.0).is_err(),
             "an out-of-range handle is a clean Err, not a crash"
         );
     }

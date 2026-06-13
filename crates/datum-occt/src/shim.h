@@ -119,8 +119,11 @@ struct OcctCtx {
   std::size_t swept_outline(std::size_t h, double dx, double dy, double dz,
                             double length, double clearance);
 
-  // HLR-project solid `h` along the view direction `(dx, dy, dz)` and return its
-  // VISIBLE 2D edges as flat segments [x1,y1,x2,y2, …] (mm). The headline of the M11
+  // HLR-project solid `h` along the view direction `(dx, dy, dz)`, oriented so the
+  // page-UP is `(ux, uy, uz)` (the projector's page-X = up × dir, so views are
+  // consistently oriented — third-angle alignment), and return its VISIBLE 2D edges as
+  // flat segments [x1,y1,x2,y2, …] (mm). A page-up ~parallel to the view direction (or a
+  // zero up) falls back to OCCT's default x-reference, never throwing. The headline of the M11
   // drawings slice — the orthographic vector projection an AI reads back to verify
   // intent. Method: EXACT HLR-project the solid along `d` (HLRBRep_Algo, the same
   // machinery as `swept_outline`), then collect the visible edges from BOTH
@@ -137,10 +140,14 @@ struct OcctCtx {
   // faults on parallel calls). An edge-free projection returns an EMPTY Vec (the
   // all-views-empty case is handled upstream as E0470); a genuine OCCT failure throws
   // (-> a Rust Err), never a crash. Hidden edges are NOT returned in Phase 1.
-  rust::Vec<double> project_hlr(std::size_t h, double dx, double dy, double dz);
+  rust::Vec<double> project_hlr(std::size_t h, double dx, double dy, double dz,
+                                double ux, double uy, double uz);
 
-  // Project solid `h`'s FRONT-FACING faces along the view direction `(dx, dy, dz)` to
-  // 2D colored polygons — the painter's-algorithm fills of `datum draw --color`. For
+  // Project solid `h`'s FRONT-FACING faces along the view direction `(dx, dy, dz)`,
+  // oriented so the page-UP is `(ux, uy, uz)` (the SAME up-oriented projector frame
+  // project_hlr uses, so the fills register with the edges; page-X = up × dir, with the
+  // single-arg fallback when up is ~parallel to dir), to 2D colored polygons — the
+  // painter's-algorithm fills of `datum draw --color`. For
   // each kernel face (iterated in the STABLE TopExp::MapShapes order, the index being
   // the color/sort key): compute the TRUE-OUTWARD normal at the UV mid via the
   // orientation-aware BRepGProp_Face, BACK-FACE CULL by the world-space dot n·d (keep
@@ -157,7 +164,8 @@ struct OcctCtx {
   // catch maps a genuine OCCT failure to a Rust Err. A solid with no front faces returns
   // an EMPTY Vec. The Rust wrapper parses the records, assigns each a FACE_PALETTE color
   // from its stable index, and runs canonicalize_faces (the single ordering authority).
-  rust::Vec<double> project_faces(std::size_t h, double dx, double dy, double dz);
+  rust::Vec<double> project_faces(std::size_t h, double dx, double dy, double dz,
+                                  double ux, double uy, double uz);
 
   // Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the fit
   // clearance. Uses BRepOffsetAPI_MakeOffsetShape::PerformByJoin (OCCT 7.9 empty-ctor

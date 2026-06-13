@@ -50,6 +50,25 @@ impl ViewDir {
         }
     }
 
+    /// The view's page-UP vector — the 3D direction that maps to "up the sheet" — which
+    /// pins the projector's 2D orientation so the four views align as a third-angle
+    /// drawing. CONVENTION (matches the backend shim): page-up = `up`, page-X = `up × dir`
+    /// (both hold when `up ⊥ dir`). The values are chosen so the standard views align, and
+    /// every `up` is non-parallel to its `dir` so the page-X cross product is well-defined:
+    ///
+    /// - FRONT `dir=(0,-1,0)`, `up=(0,0,1)` ⇒ page-X=+X, page-up=+Z (X-horizontal, Z-vertical).
+    /// - TOP `dir=(0,0,-1)`, `up=(0,-1,0)` ⇒ page-X=+X (aligns with FRONT on X), page-up=-Y.
+    /// - RIGHT `dir=(-1,0,0)`, `up=(0,0,1)` ⇒ page-up=+Z (aligns with FRONT on Z).
+    /// - ISO `up=(0,0,1)` ⇒ Z up, the conventional pictorial.
+    pub fn up(self) -> (f64, f64, f64) {
+        match self {
+            ViewDir::Front => (0.0, 0.0, 1.0),
+            ViewDir::Top => (0.0, -1.0, 0.0),
+            ViewDir::Right => (0.0, 0.0, 1.0),
+            ViewDir::Iso => (0.0, 0.0, 1.0),
+        }
+    }
+
     /// The view's title-block label.
     pub fn label(self) -> &'static str {
         match self {
@@ -61,8 +80,8 @@ impl ViewDir {
     }
 }
 
-/// The fixed Phase-1 view set, in render order (the 2×2 grid + projection loop both
-/// iterate this — a single source of truth, so the order is never iteration-dependent).
+/// The fixed Phase-1 view set, in render order (the third-angle layout + projection loop
+/// both iterate this — a single source of truth, so the order is never iteration-dependent).
 pub const PHASE1_VIEWS: [ViewDir; 4] = [ViewDir::Front, ViewDir::Top, ViewDir::Right, ViewDir::Iso];
 
 /// One projected view: its direction + 2D segments (already quantized and
@@ -146,7 +165,11 @@ pub fn project_drawing_with(
     // warning (resilient), so one bad projection never sinks the whole drawing.
     for &dir in &PHASE1_VIEWS {
         let (dx, dy, dz) = dir.dir();
-        let segments = match backend.project_hlr(root, dx, dy, dz) {
+        // The page-UP vector pins each view's 2D orientation (page-X = up × dir) so the
+        // views align as a third-angle drawing; threaded into both projection ops so the
+        // edges and the colored fills share one frame.
+        let (ux, uy, uz) = dir.up();
+        let segments = match backend.project_hlr(root, dx, dy, dz, ux, uy, uz) {
             Ok(segments) => segments,
             Err(e) => {
                 warnings.push(format!("view {} could not be projected: {}", dir.label(), e));
@@ -157,7 +180,7 @@ pub fn project_drawing_with(
         // (the stub path, or a single failed view) yields NO faces + a warning, never a
         // hard failure.
         let faces = if with_faces {
-            match backend.project_faces(root, dx, dy, dz) {
+            match backend.project_faces(root, dx, dy, dz, ux, uy, uz) {
                 Ok(faces) => faces,
                 Err(e) => {
                     warnings
@@ -207,15 +230,19 @@ pub fn project_drawing_with(
 }
 
 // ---------------------------------------------------------------------------
-// The shared sheet layout (format-agnostic placement) — M11 Phase 2a.
+// The shared sheet layout (format-agnostic placement) — M11.
 //
-// The placement math lives ONCE in [`Drawing::layout`]: it folds the sheet scale,
-// seats each view in its grid cell (flipping Y within the cell), and lays out the
-// title-block rows, emitting format-agnostic [`LineP`] / [`RectP`] / [`TextP`]
-// primitives into ordered [`LayoutSection`]s. Every serializer — SVG here, PDF in
-// [`crate::draw_pdf`], PNG in `draw_png` — consumes that ONE layout, so the three
-// formats can never disagree (the same-IR / DRY invariant). Coordinate frame:
-// top-left origin, Y grows DOWN, millimetres (the PDF renderer flips Y itself).
+// The placement math lives ONCE in [`Drawing::layout`]: it folds ONE shared scale
+// (maximized to fill the drawing area), seats the four views in the standard
+// third-angle arrangement (TOP above FRONT, RIGHT beside FRONT, ISO upper-right) —
+// each view CENTERED on its slot and aligned so FRONT/TOP share a center-x and
+// FRONT/RIGHT a center-y — drops each view's label directly under it, frames the sheet
+// with a border, and lays out the title-block rows. It emits format-agnostic
+// [`LineP`] / [`RectP`] / [`TextP`] / [`FillP`] primitives into ordered
+// [`LayoutSection`]s. Every serializer — SVG here, PDF in [`crate::draw_pdf`], PNG in
+// `draw_png` — consumes that ONE layout, so the three formats can never disagree (the
+// same-IR / DRY invariant). Coordinate frame: top-left origin, Y grows DOWN,
+// millimetres (the PDF renderer flips Y itself).
 // ---------------------------------------------------------------------------
 
 /// A placed COLORED face fill on the sheet (mm, top-left origin, Y-down) — M11 `datum
@@ -327,17 +354,27 @@ pub struct SheetLayout {
 /// The sheet dimensions (SVG user units = mm), an A4-ish landscape sheet.
 const SHEET_W: f64 = 297.0;
 const SHEET_H: f64 = 210.0;
-/// Fixed margins / cell geometry (mm) — no iteration- or extent-derived layout, so the
-/// grid is a deterministic function of the views.
+/// Fixed margins (mm) — no iteration- or extent-derived layout, so the placement is a
+/// deterministic function of the views.
 const MARGIN: f64 = 12.0;
 /// The height (mm) reserved at the bottom of the sheet for the title block.
 const TITLE_H: f64 = 28.0;
-/// The gap (mm) between the two grid columns / rows.
-const GUTTER: f64 = 10.0;
+/// The gap (mm) between the two view columns / rows of the aligned third-angle block —
+/// the channel the projection lines would run through.
+const GAP: f64 = 10.0;
+/// The gap (mm) between a view's placed bottom edge and its label baseline.
+const LABEL_GAP: f64 = 4.0;
+/// The fraction of the available area the scaled view block fills (the rest is breathing
+/// room + label space). Bigger ⇒ larger views; `0.9` fills the sheet without crowding the
+/// border or stranding the labels.
+const FILL: f64 = 0.9;
 /// The view-edge stroke width (mm), used by every serializer.
 const EDGE_WIDTH: f64 = 0.25;
 /// The title-block frame stroke width (mm).
 const FRAME_WIDTH: f64 = 0.35;
+/// The sheet-border frame stroke width (mm) — the classic drawing frame inset `MARGIN`
+/// from the sheet edge.
+const BORDER_WIDTH: f64 = 0.5;
 /// The hidden-edge dash length (mm) — a FIXED on/off length (equal dash and gap) so the
 /// dashed pattern is a deterministic constant, never derived from anything variable.
 /// Shared by every serializer (SVG `stroke-dasharray`, PDF `d`, PNG dashed Bresenham).
@@ -369,64 +406,105 @@ fn view_bbox(segs: &[Segment2D]) -> Option<(f64, f64, f64, f64)> {
 
 impl Drawing {
     /// Compute the deterministic sheet layout — the placement math, ONCE. The four views
-    /// lay out in a fixed 2×2 grid (front top-left, top bottom-left, right top-right, iso
-    /// bottom-right), a single sheet scale chosen from the largest view extent. Every
-    /// coordinate is quantized via [`crate::geom::quantize`]; sections come back in fixed
-    /// order ([`PHASE1_VIEWS`] then the title block). All placement here is moved VERBATIM
-    /// from the former `render()` — same numbers, same NaN-safety, same quantize — only the
-    /// SINK changed (format-agnostic [`LineP`] / [`RectP`] / [`TextP`] instead of SVG text),
-    /// so every serializer shares one placement and they can never disagree.
+    /// lay out in the standard THIRD-ANGLE arrangement (TOP directly above FRONT, RIGHT
+    /// directly beside FRONT, ISO in the upper-right), under ONE shared scale maximized to
+    /// FILL the drawing area; each view is CENTERED on its slot and aligned so FRONT/TOP
+    /// share a center-x (vertical projection lines) and FRONT/RIGHT a center-y (horizontal
+    /// projection lines). Each view's label sits directly under it; a BORDER frames the
+    /// sheet; the title block stays at the bottom. Every coordinate is quantized via
+    /// [`crate::geom::quantize`]; sections come back in fixed order ([`PHASE1_VIEWS`] then
+    /// the title block), iterating only `Vec`s and the fixed view array (no `HashMap`), so
+    /// the placement is a deterministic function of the views and the three serializers can
+    /// never disagree.
     pub fn layout(&self) -> SheetLayout {
-        // The drawing area above the title block, split into a 2×2 grid of cells.
+        // The drawing area above the title block (the border sits at MARGIN; the views fill
+        // inside it). `area_h_views` reserves a sliver of the bottom of each row for the
+        // labels-under-views, so a maximally-scaled view never overruns its own label.
+        let area_x = MARGIN;
+        let area_y = MARGIN;
         let area_w = SHEET_W - 2.0 * MARGIN;
         let area_h = SHEET_H - 2.0 * MARGIN - TITLE_H;
-        let cell_w = (area_w - GUTTER) / 2.0;
-        let cell_h = (area_h - GUTTER) / 2.0;
+        // Two label rows (top row + bottom row), each LABEL_GAP + a line of text tall.
+        let label_room = 2.0 * (LABEL_GAP + 4.0);
+        let area_h_views = area_h - label_room;
 
-        // The largest view extent (width or height) across all views, NaN-safe: fold in
-        // fixed PHASE1_VIEWS order with a strict `>` compare, treating empty/non-finite
-        // as 0.0 — never partial_cmp().unwrap().
-        let mut max_extent = 0.0_f64;
-        for &dir in &PHASE1_VIEWS {
-            if let Some(v) = self.views.iter().find(|v| v.dir == dir) {
-                if let Some((min_x, min_y, max_x, max_y)) = view_bbox(&v.segments) {
+        // Each view's raw 2D extent (vw, vh) at scale 1, NaN-safe (empty → 0). Computed in
+        // fixed PHASE1_VIEWS order; the helper folds with strict compares, never unwrap.
+        let extent = |dir: ViewDir| -> (f64, f64) {
+            self.views
+                .iter()
+                .find(|v| v.dir == dir)
+                .and_then(|v| view_bbox(&v.segments))
+                .map(|(min_x, min_y, max_x, max_y)| {
                     let w = max_x - min_x;
                     let h = max_y - min_y;
-                    if w.is_finite() && w > max_extent {
-                        max_extent = w;
-                    }
-                    if h.is_finite() && h > max_extent {
-                        max_extent = h;
-                    }
-                }
-            }
-        }
+                    (
+                        if w.is_finite() && w > 0.0 { w } else { 0.0 },
+                        if h.is_finite() && h > 0.0 { h } else { 0.0 },
+                    )
+                })
+                .unwrap_or((0.0, 0.0))
+        };
+        let (front_w, front_h) = extent(ViewDir::Front);
+        let (top_w, top_h) = extent(ViewDir::Top);
+        let (right_w, right_h) = extent(ViewDir::Right);
+        let (iso_w, iso_h) = extent(ViewDir::Iso);
 
-        // One sheet scale so every view fits its cell. The denominator is quantized so it
-        // carries no trailing-bit noise (determinism). A degenerate (zero) extent falls
-        // back to scale 1 — never a divide-by-zero / NaN.
-        let cell_min = if cell_w < cell_h { cell_w } else { cell_h };
-        let denom = crate::geom::quantize(max_extent);
-        let scale = if denom > 0.0 && cell_min.is_finite() {
-            // Leave a little padding inside the cell so labels and edges never touch the
-            // cell border.
-            (cell_min * 0.8) / denom
-        } else {
-            1.0
+        // The aligned block's column widths and row heights (raw, at scale 1). Left column
+        // = FRONT over TOP (share center-x); right column = RIGHT under ISO. Top row = TOP
+        // / ISO; bottom row = FRONT / RIGHT. `max` keeps both members of a column/row
+        // inside it.
+        let max2 = |a: f64, b: f64| -> f64 { if a > b { a } else { b } };
+        let left_col_w = max2(front_w, top_w);
+        let right_col_w = max2(right_w, iso_w);
+        let top_row_h = max2(top_h, iso_h);
+        let bot_row_h = max2(front_h, right_h);
+
+        // ONE shared scale, maximized to FILL the area. The block needs
+        // (left_col_w + right_col_w) wide + GAP and (top_row_h + bot_row_h) tall + GAP, so
+        // pick the scale that just fits both, times FILL. Denominators are quantized (no
+        // trailing-bit noise); a degenerate / non-finite block falls back to scale 1 —
+        // never a divide-by-zero or NaN.
+        let block_raw_w = crate::geom::quantize(left_col_w + right_col_w);
+        let block_raw_h = crate::geom::quantize(top_row_h + bot_row_h);
+        let scale = {
+            let avail_w = area_w - GAP;
+            let avail_h = area_h_views - GAP;
+            let s_w = if block_raw_w > 0.0 && avail_w.is_finite() && avail_w > 0.0 {
+                avail_w / block_raw_w
+            } else {
+                f64::INFINITY
+            };
+            let s_h = if block_raw_h > 0.0 && avail_h.is_finite() && avail_h > 0.0 {
+                avail_h / block_raw_h
+            } else {
+                f64::INFINITY
+            };
+            let s = FILL * if s_w < s_h { s_w } else { s_h };
+            if s.is_finite() && s > 0.0 { s } else { 1.0 }
         };
         let scale = crate::geom::quantize(scale);
 
-        // The top-left origin of each grid cell, in fixed grid order.
-        let col0 = MARGIN;
-        let col1 = MARGIN + cell_w + GUTTER;
-        let row0 = MARGIN;
-        let row1 = MARGIN + cell_h + GUTTER;
-        let cell_origin = |dir: ViewDir| -> (f64, f64) {
+        // The assembled block size at the final scale, then CENTER it in the area.
+        let block_w = (left_col_w + right_col_w) * scale + GAP;
+        let block_h = (top_row_h + bot_row_h) * scale + GAP;
+        let block_x = area_x + (area_w - block_w) / 2.0;
+        let block_y = area_y + (area_h_views - block_h) / 2.0;
+
+        // The slot CENTERS (the point each view is centered on). Columns: left column holds
+        // FRONT/TOP, right column holds RIGHT/ISO. Rows: top row holds TOP/ISO, bottom row
+        // holds FRONT/RIGHT. FRONT & TOP therefore share `left_cx`; FRONT & RIGHT share
+        // `bot_cy` — exactly the third-angle alignment.
+        let left_cx = block_x + left_col_w * scale / 2.0;
+        let right_cx = block_x + left_col_w * scale + GAP + right_col_w * scale / 2.0;
+        let top_cy = block_y + top_row_h * scale / 2.0;
+        let bot_cy = block_y + top_row_h * scale + GAP + bot_row_h * scale / 2.0;
+        let slot_center = |dir: ViewDir| -> (f64, f64) {
             match dir {
-                ViewDir::Front => (col0, row0), // top-left
-                ViewDir::Top => (col0, row1),   // bottom-left
-                ViewDir::Right => (col1, row0), // top-right
-                ViewDir::Iso => (col1, row1),   // bottom-right
+                ViewDir::Front => (left_cx, bot_cy),  // anchor (lower-left)
+                ViewDir::Top => (left_cx, top_cy),    // directly ABOVE front (shared cx)
+                ViewDir::Right => (right_cx, bot_cy), // directly RIGHT of front (shared cy)
+                ViewDir::Iso => (right_cx, top_cy),   // upper-right spare slot
             }
         };
 
@@ -438,22 +516,39 @@ impl Drawing {
             let Some(view) = self.views.iter().find(|v| v.dir == dir) else {
                 continue;
             };
-            let (ox, oy) = cell_origin(dir);
+            let (cx, cy) = slot_center(dir);
             let mut lines: Vec<LineP> = Vec::with_capacity(view.segments.len());
             let mut fills: Vec<FillP> = Vec::with_capacity(view.faces.len());
 
-            // Place the view's geometry: scale it, flip Y (sheet Y grows downward, drawing
-            // Y grows upward), and seat its bbox at the cell origin. If the view is empty
-            // there is no bbox — just the label. The face bbox MUST share the segment bbox
-            // (so fills register exactly with the wireframe); the fills are placed with the
-            // SAME `place` transform, NOT a face-only bbox.
-            if let Some((min_x, _min_y, _max_x, max_y)) = view_bbox(&view.segments) {
+            // Place the view's geometry CENTERED on its slot center: scale it about the
+            // view's own bbox center, flip Y (sheet Y grows downward, drawing Y grows
+            // upward). A view smaller than its slot is centered, not corner-stuck; an empty
+            // view has no bbox — just its label. The fills are placed with the SAME `place`
+            // transform as the lines (NOT a face-only bbox), so they register EXACTLY.
+            //
+            // Track the PLACED bbox (min/max x & y) so the label can sit centered under the
+            // view's actual extent.
+            let mut placed_bbox: Option<(f64, f64, f64, f64)> = None;
+            if let Some((min_x, min_y, max_x, max_y)) = view_bbox(&view.segments) {
+                let view_cx = (min_x + max_x) / 2.0;
+                let view_cy = (min_y + max_y) / 2.0;
                 let place = |x: f64, y: f64| -> (f64, f64) {
-                    let px = ox + (x - min_x) * scale;
-                    // Flip Y about the view's own top so the part is upright (sheet Y grows
+                    let px = cx + (x - view_cx) * scale;
+                    // Flip Y about the view center so the part is upright (sheet Y grows
                     // downward, drawing Y grows upward).
-                    let py = oy + (max_y - y) * scale;
+                    let py = cy - (y - view_cy) * scale;
                     (crate::geom::quantize(px), crate::geom::quantize(py))
+                };
+                let mut grow = |x: f64, y: f64| {
+                    placed_bbox = Some(match placed_bbox {
+                        None => (x, y, x, y),
+                        Some((lx, ly, hx, hy)) => (
+                            if x < lx { x } else { lx },
+                            if y < ly { y } else { ly },
+                            if x > hx { x } else { hx },
+                            if y > hy { y } else { hy },
+                        ),
+                    });
                 };
                 // Place the colored faces FIRST so they precede the lines (painter's order
                 // is already established by canonicalize_faces; placement preserves it).
@@ -465,16 +560,29 @@ impl Drawing {
                 for s in &view.segments {
                     let (x1, y1) = place(s.a.0, s.a.1);
                     let (x2, y2) = place(s.b.0, s.b.1);
+                    grow(x1, y1);
+                    grow(x2, y2);
                     // Carry the segment's visibility through to the line so the serializer
                     // draws hidden edges dashed; visible edges solid.
                     lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH, kind: s.kind });
                 }
             }
 
-            // The view label, seated at the cell's bottom-left corner (left-baseline).
-            let lx = crate::geom::quantize(ox);
-            let ly = crate::geom::quantize(oy + cell_h);
-            let texts = vec![TextP { x: lx, y: ly, size: 3.0, content: dir.label().to_string() }];
+            // The view label, centered horizontally on the view's PLACED bbox center-x,
+            // just BELOW its placed bottom (LABEL_GAP). An empty view has no placed bbox →
+            // fall back to the slot center so the label still sits in the slot. The mono
+            // label is approx-centered by shifting the left-baseline anchor left by half
+            // its rendered width (`chars * 0.6 * size`) — deterministic, no measurement.
+            let label = dir.label();
+            let label_size = 3.0_f64;
+            let (label_cx, label_bottom) = match placed_bbox {
+                Some((lx, _ly, hx, hy)) => ((lx + hx) / 2.0, hy),
+                None => (cx, cy),
+            };
+            let half_text = 0.5 * label.chars().count() as f64 * 0.6 * label_size;
+            let lx = crate::geom::quantize(label_cx - half_text);
+            let ly = crate::geom::quantize(label_bottom + LABEL_GAP + label_size);
+            let texts = vec![TextP { x: lx, y: ly, size: label_size, content: label.to_string() }];
 
             sections.push(LayoutSection {
                 kind: SectionKind::View(dir),
@@ -495,6 +603,16 @@ impl Drawing {
             w: crate::geom::quantize(tb_w),
             h: TITLE_H,
             width: FRAME_WIDTH,
+        };
+        // The sheet BORDER: a classic drawing frame inset MARGIN from the sheet edge,
+        // wrapping the whole drawing (views + title block). It is a RectP like the
+        // title-block frame, so every serializer already draws it.
+        let border = RectP {
+            x: crate::geom::quantize(MARGIN),
+            y: crate::geom::quantize(MARGIN),
+            w: crate::geom::quantize(SHEET_W - 2.0 * MARGIN),
+            h: crate::geom::quantize(SHEET_H - 2.0 * MARGIN),
+            width: BORDER_WIDTH,
         };
 
         // Overall dimensions: "W × D × H mm" via format_value, or "—" when unmeasurable
@@ -533,7 +651,8 @@ impl Drawing {
             kind: SectionKind::TitleBlock,
             fills: Vec::new(),
             lines: Vec::new(),
-            rects: vec![frame],
+            // The sheet border first (outermost frame), then the title-block strip frame.
+            rects: vec![border, frame],
             texts,
         });
 
@@ -775,12 +894,18 @@ mod tests {
             Ok(0)
         }
         // The drawing primitive under test: hand back the next pre-canned view result.
+        // The up vector is ignored by the mock (it returns fixed data); the signature is
+        // threaded only so it matches the trait.
+        #[allow(clippy::too_many_arguments)]
         fn project_hlr(
             &mut self,
             _h: Handle,
             _dx: f64,
             _dy: f64,
             _dz: f64,
+            _ux: f64,
+            _uy: f64,
+            _uz: f64,
         ) -> GeometryResult<Vec<Segment2D>> {
             let i = self.next;
             self.next += 1;
@@ -790,13 +915,18 @@ mod tests {
                 .unwrap_or_else(|| Ok(Vec::new()))
         }
         // The colored-faces primitive (M11 `--color`): return the configured faces for
-        // every view, or an Err when none were configured (the no-faces path).
+        // every view, or an Err when none were configured (the no-faces path). The up
+        // vector is ignored by the mock; the signature is threaded to match the trait.
+        #[allow(clippy::too_many_arguments)]
         fn project_faces(
             &mut self,
             _h: Handle,
             _dx: f64,
             _dy: f64,
             _dz: f64,
+            _ux: f64,
+            _uy: f64,
+            _uz: f64,
         ) -> GeometryResult<Vec<Face2D>> {
             match &self.faces {
                 Some(faces) => Ok(faces.clone()),
@@ -956,10 +1086,11 @@ mod tests {
             assert_eq!(sec.kind, SectionKind::View(dir));
             assert!(!sec.lines.is_empty(), "view {} has placed edges", dir.label());
         }
-        // The last is the title block: a frame rect + the dims text row.
+        // The last is the title block: the sheet border + the title-block strip frame +
+        // the dims text row.
         let tb = &layout.sections[4];
         assert_eq!(tb.kind, SectionKind::TitleBlock);
-        assert_eq!(tb.rects.len(), 1, "the title-block frame");
+        assert_eq!(tb.rects.len(), 2, "the sheet border + the title-block frame");
         assert!(
             tb.texts.iter().any(|t| t.content.contains("overall: 20")),
             "the title block carries the dims text",
@@ -1097,18 +1228,19 @@ mod tests {
         assert!(!png.is_empty());
     }
 
-    /// Two distinct colored quads, near and far, for the `--color` tests.
+    /// Two distinct colored quads, near and far, for the `--color` tests. The colors are
+    /// the first two FACE_PALETTE entries so the test exercises the real (muted) palette.
     fn two_faces() -> Vec<Face2D> {
         vec![
             Face2D {
                 points: vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)],
                 depth: 1.0,
-                color: 0xE06666,
+                color: crate::geom::FACE_PALETTE[0],
             },
             Face2D {
                 points: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
                 depth: 9.0,
-                color: 0x6CC8D8,
+                color: crate::geom::FACE_PALETTE[1],
             },
         ]
     }
@@ -1188,7 +1320,7 @@ mod tests {
         let svg = drawing.render_svg();
         assert!(svg.contains(r#"<polygon points="#), "colored faces emit <polygon>");
         assert!(svg.contains(r##"fill="#"##), "the polygon carries a hex fill");
-        assert!(svg.contains(r##"fill="#e06666""##), "the palette color is formatted as #rrggbb");
+        assert!(svg.contains(r##"fill="#7d9ec0""##), "the palette color is formatted as #rrggbb");
 
         // WITHOUT faces (no-color path): no `<polygon>` anywhere — byte-identical to the
         // wireframe-only SVG.
@@ -1204,5 +1336,222 @@ mod tests {
         .expect("projection succeeds");
         let svg = drawing.render_svg();
         assert!(!svg.contains("<polygon"), "no faces ⇒ no <polygon>");
+    }
+
+    /// The placed (min_x, min_y, max_x, max_y) bbox of a section's LINES, NaN-safe. Used
+    /// by the third-angle alignment tests to read each view's actual sheet placement.
+    fn section_line_bbox(sec: &LayoutSection) -> Option<(f64, f64, f64, f64)> {
+        let mut acc: Option<(f64, f64, f64, f64)> = None;
+        for l in &sec.lines {
+            for &(x, y) in &[(l.x1, l.y1), (l.x2, l.y2)] {
+                acc = Some(match acc {
+                    None => (x, y, x, y),
+                    Some((lx, ly, hx, hy)) => (
+                        if x < lx { x } else { lx },
+                        if y < ly { y } else { ly },
+                        if x > hx { x } else { hx },
+                        if y > hy { y } else { hy },
+                    ),
+                });
+            }
+        }
+        acc
+    }
+
+    /// The View section for a given direction.
+    fn view_section(layout: &SheetLayout, dir: ViewDir) -> &LayoutSection {
+        layout
+            .sections
+            .iter()
+            .find(|s| s.kind == SectionKind::View(dir))
+            .expect("view section present")
+    }
+
+    /// A drawing whose four views have DISTINCT extents (so alignment/centering is a real
+    /// test, not a symmetric coincidence). Front/right are wider, top is taller, etc.
+    fn distinct_drawing() -> Drawing {
+        let per_view = vec![
+            Ok(square_segments(40.0)), // front
+            Ok(square_segments(30.0)), // top
+            Ok(square_segments(25.0)), // right
+            Ok(square_segments(20.0)), // iso
+        ];
+        let mut backend = MockBackend::new(per_view, Some(40.0));
+        project_drawing(
+            &mut backend,
+            Handle(0),
+            "distinct".to_string(),
+            "0.7.2.0".to_string(),
+        )
+        .expect("projection succeeds")
+        .0
+    }
+
+    #[test]
+    fn third_angle_front_and_top_share_center_x() {
+        // TOP sits directly ABOVE FRONT: their placed geometry shares a common center-x
+        // (vertical projection lines). Assert the centers match within a small tolerance.
+        let drawing = distinct_drawing();
+        let layout = drawing.layout();
+        let (fl, _, fh, _) = section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
+        let (tl, _, th, _) = section_line_bbox(view_section(&layout, ViewDir::Top)).unwrap();
+        let front_cx = (fl + fh) / 2.0;
+        let top_cx = (tl + th) / 2.0;
+        assert!(
+            (front_cx - top_cx).abs() < 0.01,
+            "FRONT center-x {front_cx} must align with TOP center-x {top_cx}",
+        );
+        // And TOP is genuinely ABOVE FRONT (smaller Y = higher on the sheet).
+        let (_, _, _, front_maxy) = section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
+        let (_, top_miny, _, _) = section_line_bbox(view_section(&layout, ViewDir::Top)).unwrap();
+        assert!(top_miny < front_maxy, "TOP sits above FRONT on the sheet");
+    }
+
+    #[test]
+    fn third_angle_front_and_right_share_center_y() {
+        // RIGHT sits directly BESIDE FRONT: their placed geometry shares a common center-y
+        // (horizontal projection lines). Assert the centers match within a small tolerance.
+        let drawing = distinct_drawing();
+        let layout = drawing.layout();
+        let (_, ft, _, fb) = section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
+        let (_, rt, _, rb) = section_line_bbox(view_section(&layout, ViewDir::Right)).unwrap();
+        let front_cy = (ft + fb) / 2.0;
+        let right_cy = (rt + rb) / 2.0;
+        assert!(
+            (front_cy - right_cy).abs() < 0.01,
+            "FRONT center-y {front_cy} must align with RIGHT center-y {right_cy}",
+        );
+        // And RIGHT is genuinely to the RIGHT of FRONT (larger X).
+        let (_, _, front_maxx, _) = section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
+        let (right_minx, _, _, _) = section_line_bbox(view_section(&layout, ViewDir::Right)).unwrap();
+        assert!(right_minx > front_maxx, "RIGHT sits to the right of FRONT");
+    }
+
+    #[test]
+    fn each_label_is_centered_under_its_view() {
+        // Each view's label's center-x ≈ its view's placed center-x, and its baseline is
+        // BELOW the view (labels-under-views, not stranded at a cell corner).
+        let drawing = distinct_drawing();
+        let layout = drawing.layout();
+        for &dir in &PHASE1_VIEWS {
+            let sec = view_section(&layout, dir);
+            let (lx, _ly, hx, hy) = section_line_bbox(sec).unwrap();
+            let view_cx = (lx + hx) / 2.0;
+            let label = &sec.texts[0];
+            // The label is a left-baseline anchor shifted left by half its width; recover
+            // its center the same way the layout placed it.
+            let half_text = 0.5 * label.content.chars().count() as f64 * 0.6 * label.size;
+            let label_cx = label.x + half_text;
+            assert!(
+                (label_cx - view_cx).abs() < 0.5,
+                "{} label center-x {label_cx} ≈ view center-x {view_cx}",
+                dir.label(),
+            );
+            assert!(label.y > hy, "{} label sits BELOW its view", dir.label());
+        }
+    }
+
+    #[test]
+    fn the_sheet_border_rect_exists() {
+        // The title-block section carries a BORDER rect inset MARGIN from the sheet edge
+        // (the classic drawing frame), in addition to the title-block strip frame.
+        let drawing = distinct_drawing();
+        let layout = drawing.layout();
+        let tb = layout.sections.last().unwrap();
+        assert_eq!(tb.kind, SectionKind::TitleBlock);
+        let border = tb.rects.iter().find(|r| {
+            (r.x - MARGIN).abs() < 1e-6
+                && (r.y - MARGIN).abs() < 1e-6
+                && (r.w - (SHEET_W - 2.0 * MARGIN)).abs() < 1e-6
+                && (r.h - (SHEET_H - 2.0 * MARGIN)).abs() < 1e-6
+        });
+        assert!(border.is_some(), "a sheet-border frame inset MARGIN exists");
+        // The SVG renders it (it's a RectP, drawn natively by the SVG path).
+        let svg = drawing.render_svg();
+        assert!(svg.contains("<rect"), "the border + frame render as <rect>");
+    }
+
+    #[test]
+    fn layout_is_deterministic_across_calls() {
+        // Two layout() calls on the same drawing are structurally equal (no HashMap, fixed
+        // consts, quantized coords).
+        let drawing = distinct_drawing();
+        let a = drawing.layout();
+        let b = drawing.layout();
+        assert_eq!(a, b, "two layouts of the same drawing are identical");
+    }
+
+    #[test]
+    fn render_svg_and_png_are_byte_identical_across_runs() {
+        // Determinism end-to-end: the SVG and PNG of the same drawing are byte-identical
+        // across runs (the new centered/aligned placement preserves it).
+        let drawing = distinct_drawing();
+        assert_eq!(drawing.render_svg(), drawing.render_svg(), "SVG byte-identical");
+        assert_eq!(drawing.render_png(), drawing.render_png(), "PNG byte-identical");
+    }
+
+    #[test]
+    fn views_fill_the_drawing_area() {
+        // FILL-to-sheet: the assembled block of placed views spans a large fraction of the
+        // BINDING dimension of the drawing area (proving the over-conservative 0.8×cell
+        // scaling is gone). One axis is maximized; the other is constrained by aspect
+        // ratio, so we require the union to fill ~FILL of whichever axis bound the scale.
+        let drawing = distinct_drawing();
+        let layout = drawing.layout();
+        let mut union: Option<(f64, f64, f64, f64)> = None;
+        for &dir in &PHASE1_VIEWS {
+            if let Some((lx, ly, hx, hy)) = section_line_bbox(view_section(&layout, dir)) {
+                union = Some(match union {
+                    None => (lx, ly, hx, hy),
+                    Some((ux, uy, uxx, uyy)) => {
+                        (ux.min(lx), uy.min(ly), uxx.max(hx), uyy.max(hy))
+                    }
+                });
+            }
+        }
+        let (ux, uy, uxx, uyy) = union.expect("some placed geometry");
+        let span_w = uxx - ux;
+        let span_h = uyy - uy;
+        let area_w = SHEET_W - 2.0 * MARGIN;
+        // The label-reduced view area height (mirrors `area_h_views` in `layout`).
+        let area_h = SHEET_H - 2.0 * MARGIN - TITLE_H;
+        let area_h_views = area_h - 2.0 * (LABEL_GAP + 4.0);
+        let frac_w = span_w / area_w;
+        let frac_h = span_h / area_h_views;
+        // At least one axis is filled near FILL (the other is aspect-constrained).
+        assert!(
+            frac_w > 0.75 || frac_h > 0.75,
+            "the views fill the sheet on the binding axis: frac_w {frac_w}, frac_h {frac_h}",
+        );
+    }
+
+    #[test]
+    fn view_dir_up_table_and_non_parallel_to_dir() {
+        // The page-UP vector per view (the third-angle alignment fix): the four fixed
+        // values, plus the invariant that `up` is never parallel to `dir` — otherwise the
+        // projector's page-X = up × dir would collapse to zero and the orientation would be
+        // undefined.
+        assert_eq!(ViewDir::Front.up(), (0.0, 0.0, 1.0));
+        assert_eq!(ViewDir::Right.up(), (0.0, 0.0, 1.0));
+        assert_eq!(ViewDir::Iso.up(), (0.0, 0.0, 1.0));
+        assert_eq!(ViewDir::Top.up(), (0.0, -1.0, 0.0));
+
+        // For every view, up × dir is non-zero (up not parallel to dir), so page-X is
+        // well-defined.
+        for &dir in &PHASE1_VIEWS {
+            let (dx, dy, dz) = dir.dir();
+            let (ux, uy, uz) = dir.up();
+            let cx = uy * dz - uz * dy;
+            let cy = uz * dx - ux * dz;
+            let cz = ux * dy - uy * dx;
+            let cross_mag2 = cx * cx + cy * cy + cz * cz;
+            assert!(
+                cross_mag2 > 1e-9,
+                "{}: up {:?} must not be parallel to dir {:?} (|up×dir|²={cross_mag2})",
+                dir.label(),
+                (ux, uy, uz),
+                (dx, dy, dz),
+            );
+        }
     }
 }

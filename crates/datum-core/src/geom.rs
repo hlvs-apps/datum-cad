@@ -196,29 +196,29 @@ pub struct Face2D {
     pub color: u32,
 }
 
-/// A fixed palette of distinguishable, MEDIUM-LIGHTNESS `0xRRGGBB` fill colors for
-/// [`Face2D`] surfaces. Twelve hues spread around the wheel; each is light enough that
-/// the black visible-edge / dashed-hidden-edge wireframe drawn ON TOP stays legible, yet
-/// saturated enough that adjacent faces read as clearly different surfaces. The backend
-/// assigns `color = FACE_PALETTE[stable_face_index % FACE_PALETTE.len()]`, so the
-/// assignment is a deterministic function of the (stable) face index — never OCCT
-/// iteration order.
+/// A fixed palette of distinguishable, MUTED `0xRRGGBB` fill colors for [`Face2D`]
+/// surfaces. Twelve soft, mid-lightness categorical hues spread around the wheel — chosen
+/// so adjacent faces still read as clearly different surfaces while the sheet stays CALM
+/// (no garish primaries), and so the black visible-edge / dashed-hidden-edge wireframe
+/// drawn ON TOP always wins. The backend assigns `color = FACE_PALETTE[stable_face_index %
+/// FACE_PALETTE.len()]`, so the assignment is a deterministic function of the (stable) face
+/// index — never OCCT iteration order.
 ///
-/// The twelve colors (medium tone, ~0.55–0.75 lightness): red, orange, amber, lime,
-/// green, teal, cyan, azure, blue, violet, magenta, rose.
+/// The twelve colors (muted, ~0.60–0.72 lightness): soft blue, soft green, soft orange,
+/// soft purple, teal, tan, rose, olive, slate-blue, sage, dusty-cyan, mauve.
 pub const FACE_PALETTE: [u32; 12] = [
-    0xE06666, // red
-    0xE0986C, // orange
-    0xE0C36C, // amber
-    0xB6D86C, // lime
-    0x82C882, // green
-    0x6CC8B0, // teal
-    0x6CC8D8, // cyan
-    0x6CA8E0, // azure
-    0x7C8CE0, // blue
-    0xA87CE0, // violet
-    0xD87CD8, // magenta
-    0xE07CA8, // rose
+    0x7D9EC0, // soft blue
+    0x8FB58A, // soft green
+    0xD6A977, // soft orange
+    0xA48AC0, // soft purple
+    0x6FB3AD, // teal
+    0xCBB892, // tan
+    0xC98F9B, // rose
+    0x9BA56B, // olive
+    0x8593B8, // slate-blue
+    0xA7BE9A, // sage
+    0x8AB6BE, // dusty-cyan
+    0xB793AE, // mauve
 ];
 
 /// THE determinism knob for projected-drawing coordinates: round `v` to 1e-4 mm
@@ -754,6 +754,10 @@ pub trait GeometryBackend {
     /// HLR-project solid `h` along view direction `(dx, dy, dz)` and return its VISIBLE
     /// edges as 2D segments in the projector's XY plane (the projected Z≈0, so each
     /// segment's `(x, y)` IS the 2D drawing coordinate — no re-projection needed).
+    /// `(ux, uy, uz)` is the page-UP vector that fixes the projector's 2D orientation:
+    /// the page-X is `up × dir` and the page-up is `up` (when `up ⊥ dir`), so the views
+    /// orient consistently and third-angle alignment is real. A backend whose `up` is
+    /// ~parallel to `dir` (or degenerate) falls back to its default x-reference.
     /// Curved edges are tessellated with fixed constants; the segment order is canonical
     /// (kernel-iteration-order independent, via [`canonicalize_segments`]) so the same
     /// solid yields the same Vec. Hidden edges are NOT returned in Phase 1.
@@ -761,12 +765,16 @@ pub trait GeometryBackend {
     /// The real backends (the OCCT backend) implement it; the [`StubBackend`] returns a
     /// coded Err (no real kernel). The default errors so focused test mocks need not
     /// implement it.
+    #[allow(clippy::too_many_arguments)]
     fn project_hlr(
         &mut self,
         _h: Handle,
         _dx: f64,
         _dy: f64,
         _dz: f64,
+        _ux: f64,
+        _uy: f64,
+        _uz: f64,
     ) -> GeometryResult<Vec<Segment2D>> {
         Err(GeometryError::new(
             "this backend does not project drawings (project_hlr unimplemented)",
@@ -775,7 +783,9 @@ pub trait GeometryBackend {
 
     /// Project the FRONT-FACING faces of solid `h` along view direction `(dx, dy, dz)` to
     /// 2D colored polygons ([`Face2D`]) for painter's-algorithm surface fills (M11 —
-    /// `datum draw --color`). Each visible face becomes a closed 2D ring in the projector's
+    /// `datum draw --color`). `(ux, uy, uz)` is the page-UP vector (same convention as
+    /// [`project_hlr`](GeometryBackend::project_hlr)) so the fills register EXACTLY with
+    /// the edges. Each visible face becomes a closed 2D ring in the projector's
     /// XY plane (the [`project_hlr`](GeometryBackend::project_hlr) frame) with a
     /// representative depth (raw projector-Z, larger = nearer) and a palette color; the
     /// result is canonicalized ([`canonicalize_faces`]) so the same solid yields the same
@@ -784,12 +794,16 @@ pub trait GeometryBackend {
     /// The real OCCT backend implements it; the [`StubBackend`] returns a coded Err (no
     /// real kernel). The default errors so focused test mocks need not implement it (it is
     /// only called when `--color` is set), mirroring [`project_hlr`](GeometryBackend::project_hlr).
+    #[allow(clippy::too_many_arguments)]
     fn project_faces(
         &mut self,
         _h: Handle,
         _dx: f64,
         _dy: f64,
         _dz: f64,
+        _ux: f64,
+        _uy: f64,
+        _uz: f64,
     ) -> GeometryResult<Vec<Face2D>> {
         Err(GeometryError::new(
             "this backend does not project colored faces (project_faces unimplemented)",
@@ -1618,12 +1632,16 @@ impl GeometryBackend for StubBackend {
         .with_code("E0413"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_hlr(
         &mut self,
         h: Handle,
         _dx: f64,
         _dy: f64,
         _dz: f64,
+        _ux: f64,
+        _uy: f64,
+        _uz: f64,
     ) -> GeometryResult<Vec<Segment2D>> {
         // Validate the handle (a bad reference is a clean error, not a panic), but the
         // stub has no real kernel to project: report it unmeasurable so callers see a
@@ -1637,12 +1655,16 @@ impl GeometryBackend for StubBackend {
         .with_code("E0414"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_faces(
         &mut self,
         h: Handle,
         _dx: f64,
         _dy: f64,
         _dz: f64,
+        _ux: f64,
+        _uy: f64,
+        _uz: f64,
     ) -> GeometryResult<Vec<Face2D>> {
         // Validate the handle (a bad reference is a clean error, not a panic), but the
         // stub has no real kernel to project faces from: report it unmeasurable so the
@@ -7061,7 +7083,7 @@ mod tests {
         let mut b = StubBackend::new();
         let h = b.cylinder(10.0, 5.0).expect("cylinder builds");
         let err = b
-            .project_hlr(h, 0.0, -1.0, 0.0)
+            .project_hlr(h, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
             .expect_err("the stub has no kernel to project");
         assert_eq!(err.code.as_deref(), Some("E0414"));
         assert!(err.message.contains("project_hlr"));
@@ -7074,7 +7096,7 @@ mod tests {
         let mut b = StubBackend::new();
         let h = b.cylinder(10.0, 5.0).expect("cylinder builds");
         let err = b
-            .project_faces(h, 1.0, 1.0, 1.0)
+            .project_faces(h, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
             .expect_err("the stub has no kernel to project faces");
         assert_eq!(err.code.as_deref(), Some("E0415"));
         assert!(err.message.contains("project_faces"));
