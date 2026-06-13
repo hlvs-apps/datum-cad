@@ -4,6 +4,60 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.7.0.0] - 2026-06-13
+
+datum learns to **draw what it built**: from the same source `build` consumes, `datum draw`
+HLR-projects the emitted part into the four standard engineering views and writes a
+**deterministic SVG** — the first slice of Pillar 1 (toleranced drawings) and the cheapest path
+to Pillar 7's "the AI must see what it built" (an orthographic vector projection an AI can read
+back to verify intent, far cheaper than the M14 viewer). It generalizes the existing
+`swept_outline` HLR machinery rather than duplicating it.
+
+### Added
+
+**`datum draw <file.datum> -o out.svg` — deterministic 2D engineering-drawing export (M11 Phase 1)**
+- A new CLI verb that compiles a part on the **same path as `build`** (`compile_input → Design +
+  emits`), selects the single emitted deliverable (reusing `select_export_target`), lowers it to
+  the OCCT B-rep, HLR-projects it into **four** standard views — **front, top, right, iso** — and
+  writes an SVG: the projected **visible** edges of each view laid out in a fixed 2×2 grid on a
+  297×210 (A4) sheet, with view labels and a **title block** (part name, measured overall
+  W×D×H mm, scale, units, `datum cad v<VERSION>`, sheet 1/1). Needs the `occt` feature (like
+  `build`); a `--no-default-features` binary prints the same clean "built without OCCT" error as
+  `export`. Output must end in `.svg` (a non-`.svg` `-o` is a usage error, exit 2, before any
+  build).
+- **`GeometryBackend::project_hlr`** — a new backend op: HLR-project a solid along a view
+  direction and return its **visible** edges as 2D `Segment2D`s in the projector's XY plane
+  (hidden edges are not returned in Phase 1). Lines come back as exact 2-point segments; curved
+  edges are tessellated with a **fixed point count** (`DRAW_ARC_POINTS = 32`) for cross-kernel-
+  stable output. It is a post-lower query (a drawing is derived metadata — no new `ShapeKind`, no
+  IR-geometry node, no change to the lowering walk). The trait method is defaulted-`Err` so the
+  focused test mocks need not implement it; the `StubBackend` mirror returns a coded `Err`.
+- **Determinism** — same source ⇒ byte-identical SVG on a fixed platform. The C++ shim emits raw
+  segments in any order; **all** canonicalization lives in the Rust `OcctBackend` wrapper and is
+  unit-testable: every coordinate is **quantized** to 1e-4 mm (`−0.0 → 0.0`), each segment is
+  oriented `a ≤ b`, the list is **canonical-sorted** (`f64::total_cmp`) and deduped. Floats are
+  serialized via `ir::format_value`; iteration is `Vec`/`BTreeMap` only, never `HashMap`. The
+  measured overall dims in the title block run through the same quantize (so it reads
+  `60 × 40 × 5 mm`, not kernel noise like `60.0000002 …`).
+
+### Notes
+
+- **No silent failures.** A degenerate or empty solid that projects **zero** edges in **every**
+  view is the hard error **`E0470`** ("drawing projection produced no visible edges …") — a blank
+  SVG is never written. Projection is **per-view resilient**: if one view fails to project (≥1
+  other view non-empty), the drawing is still written and each dropped view is surfaced as a
+  `note:` line, never silently. The new `StubBackend` (no-OCCT) `project_hlr` returns the coded
+  **`E0414`** ("unmeasurable without a real kernel"); like `E0410`–`E0413` it is an indeterminate
+  build property, not a source bug.
+- **Phase 1 is a vertical slice, not the full Pillar 1.** Deferred to Phase 2 (see `TODOS.md`): the
+  `drawing { view … }` declaration grammar, fit/GD&T tolerance callouts via `fit::classify_pair`,
+  hidden-line (dashed) edges, per-feature dimension witness/extension lines, a PDF wrapper, and
+  section/detail views. Projection runs in the backend (lower/build phase), never in the
+  fuel-limited evaluator (`datum check` does no projection and no I/O).
+- Commits: `d8b66bd` (datum-core drawings layer — `Segment2D`, the `project_hlr` trait seam,
+  the deterministic SVG writer), `e18621b` (OCCT `project_hlr` HLR backend op), `6190b23`
+  (quantize the measured title-block dims), `45c3e2d` (the `datum draw` CLI verb).
+
 ## [0.6.0.1] - 2026-06-13
 
 A correctness follow-up to the 0.6.0.0 rigid transforms: the construction-history READERS that

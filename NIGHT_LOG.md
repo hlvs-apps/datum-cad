@@ -871,3 +871,82 @@ cap on imported assets is a noted future E-code extension (the read is at lower 
 the evaluator regardless).
 
 **Nothing reverted.** Both shipped slices passed both gates on the first green and were committed.
+
+---
+
+## M11 Phase 1 — deterministic 2D engineering-drawing export (`datum draw`) ✅ — 2026-06-13
+
+**Status:** DONE, green, committed (5 commits). Both gates green; the `--no-default-features` (no-OCCT)
+build still green. Subagents did the editing; I integrated + gated.
+
+**CEO pick rationale.** With Pillar 5 (import + fit-to-foreign) shipped through M12.6, the next
+**unbuilt** pillar was Pillar 1 (toleranced drawings). The drawings layer is also **double leverage**:
+it is the cheapest path to **Pillar 7** ("the AI must see what it built") — an orthographic vector
+projection an AI can read back to verify intent, far cheaper than the M14 viewer. So Phase 1 is scoped
+as the *vertical slice* that unblocks both pillars: real HLR-projected views + a measured title block,
+deterministic, no grammar yet. (Office-hours-style framing: ship the wedge — the SVG views — not the
+full toleranced-PDF pillar in one night.)
+
+**Flow: understand → review → implement.** Two understanding workflows first (one mapping the existing
+HLR machinery — `swept_outline` — so we **generalize the one engine, don't duplicate it**; one mapping
+the full `drawing { view … }` front-end path so the deferred grammar is a known quantity, not a guess).
+Then a **3-lens adversarial review** of the contract (determinism / no-silent-failure / same-IR), whose
+binding amendments (spec §10) drove the final design. Then **3 implementation subagents** along the
+dependency DAG: (1) datum-core layer, (2) datum-occt `project_hlr` (the one C++ relink, serial), (3) the
+CLI verb.
+
+**Key decisions (logged):**
+- **Generalize the HLR engine, don't duplicate.** `project_hlr` reuses `swept_outline`'s direction
+  guards, the **mandatory** process-global `hlr_mutex` (HLRBRep_Algo is not thread-safe), and the HLR
+  setup; it diverges only in *what it collects* (visible `VCompound` + `OutLineVCompound` edges, not a
+  swept prism). The projected edges land in the global XY plane (Z≈0) so X,Y **are** the 2D page coords.
+- **No grammar in Phase 1.** A drawing is **derived metadata** — no new `ShapeKind`, no IR-geometry node,
+  no change to the lowering walk. `project_hlr` is a post-lower query like the discharge engine's
+  measurements. The four views are hard-coded (`PHASE1_VIEWS`); the `drawing{}` grammar is Phase 2.
+- **Determinism via quantize + canonical-sort-in-Rust.** The C++ shim emits raw segments in *any* order
+  (no sort/round in C++); **all** canonicalization lives in the Rust `OcctBackend` wrapper and is
+  unit-testable: quantize every coord to 1e-4 mm (`−0.0 → 0.0`), orient each segment `a ≤ b`, sort by
+  `f64::total_cmp`, dedup. Curves tessellate to a **fixed point count** (`DRAW_ARC_POINTS = 32`), not a
+  deflection, so the segment count is cross-kernel-stable. The writer is pure datum-core (Vec/BTreeMap,
+  floats via `ir::format_value`). A follow-up fix quantizes the measured title-block dims too (they
+  showed raw `bounding_extent` noise like `60.0000002`).
+- **Per-view resilient, never silently incomplete.** `project_drawing` returns `(Drawing, Vec<String>)`:
+  a view that fails to project becomes an empty view **plus a warning** the CLI prints as a `note:` line.
+  **All** views empty → the hard **`E0470`** (a blank SVG is never written). A partially-empty drawing
+  (≥1 view) is allowed by design.
+- **`E0470` / `E0414`.** `E0470` is the no-visible-edges guard (`project_drawing`). `E0414` is the
+  `StubBackend` `project_hlr` "unmeasurable without a real kernel" code — the next free code after the
+  `E0410`–`E0413` stub-measurement run; like its siblings it is an indeterminate build property, not a
+  source bug.
+
+**What shipped.** `datum draw <file.datum> -o out.svg`: compiles a part on the `build` path, selects the
+single emitted deliverable (reused `select_export_target`), lowers it, HLR-projects the four standard
+views (front/top/right/iso), and writes a deterministic SVG — projected visible edges in a fixed 2×2 A4
+(297×210) layout, view labels, and a title block (part name, measured overall W×D×H mm, scale, units,
+`datum cad v<VERSION>` via `include_str!` of the `VERSION` file, sheet 1/1). Non-`.svg` `-o` is a usage
+error (exit 2) before any build; the no-OCCT binary prints the same clean error as `export`.
+
+**Tests: +13.** datum-core +11 (`render` of a hand-built `Drawing` is a valid SVG with the part name +
+overall dims + view labels; **byte-identity across two `render` runs**; `overall = None` renders `—`,
+never a number; `project_drawing` with a mock backend builds the expected `Drawing`; an all-empty-views
+mock → `Err` **E0470**; a one-non-empty-view mock → `Ok` + a warning per empty view; `StubBackend`
+`project_hlr` → coded **E0414**; the `canonicalize_segments` quantize/orient/sort/dedup logic on an
+unsorted+duplicated buffer). datum-occt +4 (hermetic `box3` cube front-view extent ≈ 20 mm + non-empty;
+iso two-call determinism; the cylinder curved-edge path non-empty; degenerate/zero-direction → clean
+`Err`). datum-cli +5 cli_build (box_plate structural SVG; revolve_disc curved path; missing file → exit
+2; non-`.svg` → exit 2; two-run byte-identity — each a **unique** temp file to dodge the known shared-temp
+race).
+
+**Gates.** `cargo test --workspace` green; `cargo clippy --all-targets -- -D warnings` clean;
+`cargo build -p datum-core --no-default-features` green (the no-OCCT mirror). Real run verified:
+`box_plate` and `revolve_disc` both draw, two runs byte-identical.
+
+**Deferred to Phase 2 (→ `TODOS.md`):** the `drawing { view … }` declaration grammar (front-end path
+fully mapped), fit/GD&T tolerance callouts via `fit::classify_pair` (the differentiator — a callout that
+**is** the thing the compiler checked), hidden-line (dashed) edges via `HCompound`/`OutLineHCompound`,
+per-feature dimension witness/extension lines, section/detail views, and the vector **PDF** wrapper.
+Phase 1 is a vertical slice — the full toleranced-PDF Pillar 1 is still ahead.
+
+**Commits:** `d8b66bd` (datum-core drawings layer — `Segment2D`, the `project_hlr` trait seam, the
+deterministic SVG writer), `e18621b` (OCCT `project_hlr` HLR backend op), `6190b23` (quantize the
+measured title-block dims), `45c3e2d` (the `datum draw` CLI verb). VERSION `0.6.0.1 → 0.7.0.0`.

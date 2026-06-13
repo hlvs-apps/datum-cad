@@ -55,10 +55,16 @@ specified in **text** — no mouse-placed dimensions. The drawing is a *derived
 view of the model plus its declared tolerances*, so it can never silently
 disagree with the geometry.
 
-**Today.** STL/STEP export from OCCT exists. The language already carries the
-seeds of tolerance semantics: ISO fit classes (`H7/g6`, `fit.rs`), dimensioned
-quantities, `obligation(...)` predicates measured against real geometry, and
-norm-part interfaces. There is **no 2D drafting or PDF output yet.**
+**Today.** STL/STEP export from OCCT exists, and **Phase 1 of the drafting layer
+has shipped**: `datum draw -o out.svg` HLR-projects the emitted part into the four
+standard orthographic/pictorial views (front/top/right/iso) and writes a
+**deterministic** SVG with a measured title block, via the new `project_hlr`
+backend op (generalizing the M12.5 `swept_outline` HLR machinery). The language
+already carries the seeds of tolerance semantics: ISO fit classes (`H7/g6`,
+`fit.rs`), dimensioned quantities, `obligation(...)` predicates measured against
+real geometry, and norm-part interfaces. There is **no PDF, no dimension/GD&T
+callouts, no hidden lines, and no view-declaration grammar yet** — those are
+Phase 2.
 
 **Gap.** A drafting layer: deterministic orthographic projection from the OCCT
 B-rep (HLR — hidden-line removal is in OCCT), a text-driven view/dimension/GD&T
@@ -238,7 +244,7 @@ contract; each phase must hold all three invariants and the same-IR rule.
 |------|-------|----------------------|
 | **M10** | **Deep modeling I** (Pillar 2) | sweep / revolve / loft / fillet / chamfer / shell / pattern behind `GeometryBackend`; language depth to express feature trees |
 | **M10.5** | **Deep modeling vocabulary** (Pillar 2) | edge/face references + profile/path for selective fillet/chamfer, sweep, loft, shell — design: [`docs/design/pillar2-modeling-vocabulary.md`](docs/design/pillar2-modeling-vocabulary.md) |
-| **M11** | **Drawings & PDF** (Pillar 1) | text-driven views + dimensions + tolerances/GD&T → deterministic vector **PDF** drawing, fed by the existing fit/obligation system |
+| **M11** | **Drawings & PDF** (Pillar 1) — *Phase 1 shipped* | **Phase 1 shipped:** `datum draw -o out.svg` — deterministic orthographic **SVG** views (front/top/right/iso, HLR-projected) + a measured title block, via the new `project_hlr` backend op. **Still ahead:** the text-driven view/dimension declaration grammar, tolerances/**GD&T** callouts fed by the fit/obligation system, hidden lines, section/detail views, and the vector **PDF** writer |
 | **M12** | **Import + fit-to-foreign** (Pillar 5) | STEP/STL **import** as immutable reference solid; **insertion-bevel / lead-in** builder parameterized by tolerance + clearance + distance (packaging) — design: [`docs/design/pillar5-import-and-insertion-bevel.md`](docs/design/pillar5-import-and-insertion-bevel.md) |
 | **M12.5** | **Insertion channels** (Pillar 5) | exact swept-silhouette clearance channel (`swept_outline`, OCCT HLR projection) so a complex **non-round** STEP insert slides past a body's path-blocking material along a box-face axis (off the `+Z`-only assumption via a general `rotate`); `insertion_channel` / `_fit` / `_through`, verified by `datum assembly` |
 | **M13** | **Norm library + BOM** (Pillar 3) | large norm-part catalog (generated from tables) with procurement metadata; `datum bom` emits a purchasable bill of materials |

@@ -602,6 +602,7 @@ disambiguation.
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
+| E0414 | — | (stub) `project_hlr() is unmeasurable without a real kernel` (the `datum draw` HLR op on a no-OCCT build) |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | — | `a gear's helix angle must be at most 45°` |
 | E0422 | — | `a box's x, y and z extents must all be positive` |
@@ -858,10 +859,17 @@ disambiguation.
   conservative). Replaces a former silent shallow / mispositioned pocket. **Fix:** bore a single heightable
   blank (you may `move` it along `+Z` and `rotate` it about `+Z`), or bore the plate **BEFORE** you
   `union`/`import` (drill the geometry whose height the IR knows, then fuse the foreign part onto it).
+- **`E0470` (draw): drawing projection produced no visible edges.** Fired by `datum draw` (`project_drawing`)
+  when the emitted deliverable HLR-projects **zero** visible edges in **every** one of the four standard
+  views — a degenerate or empty solid. A no-silent-failure guard: a blank SVG is never written. (A drawing
+  with ≥1 non-empty view is written normally; a single dropped view is surfaced as a `note:` line, not an
+  error.) **Fix:** this is not a normal source bug for a real part — emit a non-degenerate solid (the same
+  deliverable `build -o part.step` would export). It can only fire on a solid that projects nothing at all.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
-- **`E0410`/`E0411`/`E0412`/`E0413` (geom, stub): unmeasurable without OCCT.** These appear only on a build
-  **without** the `occt` feature. **They are not source bugs** — see §8's invariant.
+- **`E0410`/`E0411`/`E0412`/`E0413`/`E0414` (geom, stub): unmeasurable without OCCT.** These appear only on a
+  build **without** the `occt` feature (`distance`/`common_volume`/`volume`/`bounding_extent`/`project_hlr`).
+  **They are not source bugs** — see §8's invariant.
 
 ---
 
@@ -961,7 +969,7 @@ measured failure — not a false alarm.
 ### Key invariant for the repair loop
 
 **Source-level repair targets are the E-codes (compile time) and exit 1 (measured failures).** An
-**INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0413` "unmeasurable" messages) is
+**INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0414` "unmeasurable" messages) is
 **not** a source bug — it means the binary was built without OCCT or the geometry could not be
 measured. Do **not** rewrite the source in response to an exit-3/indeterminate result. Exit **2**
 means a **malformed CLI invocation**, not malformed datum source — fix the command, not the file.

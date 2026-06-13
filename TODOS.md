@@ -118,6 +118,90 @@
   _Source: codex adversarial review of the transform-aware-readers (`E0465`) change. Pre-existing;
   out of scope for that change (parameter positivity, not transform-awareness)._
 
+## Drawings (Pillar 1, Phase 2)
+
+These extend the M11 Phase 1 `datum draw` slice (deterministic SVG: 4 HLR views + title block).
+Each is derived from the drawings spec §7 (`.context/m11-drawings-spec.md`).
+
+- **[P2] Fit / GD&T tolerance callouts on the drawing, derived from `fit::classify_pair`**  
+  **Priority:** P2  
+  The differentiator: a drawing callout should be the **literal** thing the compiler verified, not a
+  hand-typed number. Phase 1 draws geometry only. Annotate toleranced features (a `pocket_to_fit`
+  pocket, a connected `H7/g6` bore/shaft, a press fit) with their fit band / GD&T frame computed by
+  the **same** `fit::classify_pair` the `check` phase already runs — so the drawing can never silently
+  disagree with the model. This is the highest-value Phase-2 item (it is what makes a datum drawing a
+  *toleranced* drawing).  
+  _Fix: walk the emitted deliverable's connectors / fit-carrying interfaces; for each, render the fit
+  band (`fit::classify_pair`) and a feature-control-frame callout near the projected feature in
+  `draw.rs`; deterministic placement (no iteration-order dependence)._  
+  _Effort: human ~1 wk → CC a focused session (the fit math + projection seam already exist; the work
+  is feature↔projected-edge association + deterministic callout layout)._  
+  _Source: M11 drawings spec §7 / §1._
+
+- **[P3] `drawing { view … }` declaration grammar (text-driven views)**  
+  **Priority:** P3  
+  Phase 1 hard-codes the four standard views. Phase 2 adds a front-end `drawing { view front; view
+  section A-A; … }` block so an author selects/labels views (and later, dimensions) in source. The
+  understanding doc maps the full front-end path (lexer token → parser block → typeck → an IR drawing
+  spec consumed by `draw.rs`), so this is mostly plumbing, not new geometry.  
+  _Fix: add the `drawing`/`view` keywords + a parsed `DrawingSpec` (reference the M11 understanding doc
+  for the mapped lexer/parser/typeck/IR path); `draw.rs` consumes the spec instead of `PHASE1_VIEWS`._  
+  _Effort: human ~1 wk → CC a session (front-end-only, no IR-geometry change; mirrors the M9 grammar work)._  
+  _Source: M11 drawings spec §7(a)._
+
+- **[P3] Hidden-line (dashed) edges via `HCompound` / `OutLineHCompound`**  
+  **Priority:** P3  
+  Phase 1 draws only **visible** edges (`VCompound` + `OutLineVCompound`). A real engineering drawing
+  shows occluded edges as **dashed** hidden lines. The OCCT HLR machinery already computes them — the
+  `project_hlr` op just doesn't return them.  
+  _Fix: extend `project_hlr` to also collect `HCompound()`/`OutLineHCompound()` into a second
+  (hidden) `Segment2D` channel; canonicalize/quantize them the same way; render them with a dashed
+  stroke in `draw.rs`._  
+  _Effort: human ~2-3 days → CC a short session (one shim addition + one relink + a render branch)._  
+  _Source: M11 drawings spec §7(c)._
+
+- **[P3] Per-feature dimension witness / extension lines**  
+  **Priority:** P3  
+  A drawing needs **dimensioned** features — witness/extension lines with measured values — not just
+  the projected outline. This pairs with the fit/GD&T callouts and the `drawing{}` grammar (which view
+  carries which dimension).  
+  _Fix: derive each measured dimension from the projected view's 2D bbox / named feature edges and
+  render extension + dimension lines deterministically in `draw.rs`._  
+  _Effort: human ~1 wk → CC a session (deterministic 2D dimension-line layout is the bulk of it)._  
+  _Source: M11 drawings spec §7(d)._
+
+- **[P3] Section / detail views**  
+  **Priority:** P3  
+  Phase 1 has the four orthographic/pictorial views only. Phase 2 adds **section** (cut-plane) and
+  **detail** (zoomed) views — each a new projection mode through the same `project_hlr` seam plus a
+  cut/clip step, surfaced via the `drawing{}` grammar.  
+  _Fix: add a section cut-plane (clip the solid against a plane before projecting) and a detail
+  (scaled sub-region) view kind; both flow through `project_hlr` + the view-declaration grammar._  
+  _Effort: human ~1-2 wk → CC a session (depends on the `drawing{}` grammar landing first)._  
+  _Source: M11 drawings spec §7(f)._
+
+- **[P3] PDF wrapper (vector PDF output)**  
+  **Priority:** P3  
+  The Pillar 1 north star is a vector **PDF** drawing, not an SVG. Phase 1 emits SVG (the cheapest
+  deterministic vector format with no extra dependency). Phase 2 wraps the same deterministic geometry
+  in a PDF (`datum draw -o out.pdf`), preserving byte-determinism.  
+  _Fix: add a `.pdf` output arm that serializes the same `Drawing` to a minimal deterministic PDF
+  (or routes the SVG through a vetted deterministic SVG→PDF path); keep two-run byte-identity._  
+  _Effort: human ~1 wk → CC a session (a small hand-rolled deterministic PDF writer keeps the no-deps
+  / determinism invariants; a third-party converter risks non-determinism)._  
+  _Source: M11 drawings spec §7(e)._
+
+- **[P4] Wire Cargo's package version to the `VERSION` file (`datum --version` reports `0.0.0`)**  
+  **Priority:** P4  
+  The workspace Cargo version is a `0.0.0` placeholder, so `datum --version` reports `0.0.0`. The
+  **real** version lives in the `VERSION` file (now embedded in the drawing title block via
+  `include_str!`, e.g. `datum cad v0.7.0.0`). The two should agree.  
+  _Fix: drive Cargo's `[package] version` (or a `clap` version string) from the `VERSION` file at
+  build time (a `build.rs` that re-exports it, or a workspace version sync) so `datum --version` and
+  the title block both read `VERSION`._  
+  _Effort: human ~1-2 hrs → CC a quick task (one `build.rs` / version-sync change)._  
+  _Source: noticed wiring the title-block version in the M11 `datum draw` build._
+
 ## Completed
 
 - **[P2] `bore_hole` cutter height fallback produced silent wrong geometry** — `lower_bore_hole`
