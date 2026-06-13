@@ -1222,7 +1222,23 @@ impl GeometryBackend for StubBackend {
         // resolves + measures the actual B-rep). The handle MUST name a recorded import
         // node; anything else is a clean Err (never a fabricated number on a non-import).
         self.require(h)?;
-        let StubNode::Imported { hash, .. } = &self.nodes[h.0] else {
+        // A mate feature is invariant under rigid motion: a `move`d / `rotate`d
+        // import is still that import (the real OCCT backend measures the baked-in
+        // transformed B-rep). Peel any Translate/Rotate wrappers to the underlying
+        // recorded import node, bounded by the arena length so it never loops.
+        let mut cur = h.0;
+        let mut guard = self.nodes.len() + 1;
+        while let StubNode::Translate { inner, .. }
+        | StubNode::RotateZ { inner, .. }
+        | StubNode::Rotate { inner, .. } = &self.nodes[cur]
+        {
+            cur = inner.0;
+            guard -= 1;
+            if guard == 0 {
+                break;
+            }
+        }
+        let StubNode::Imported { hash, .. } = &self.nodes[cur] else {
             return Err(GeometryError::new(
                 "stub backend: measure_mate() requires an imported solid handle",
             ));
@@ -2116,7 +2132,7 @@ pub fn lower_with_placements(
     design: &Design,
     backend: &mut impl GeometryBackend,
 ) -> Result<(Handle, Placements), Vec<Diagnostic>> {
-    let root = match assembly_root(design) {
+    let root = match crate::history::assembly_root(design) {
         Some(r) => r,
         None => {
             // No made-part b-rep graph to build. If the design is a PURE purchased
@@ -2208,39 +2224,6 @@ fn lower_root(
         .with_code("E0401")]),
         Err(d) => Err(vec![d]),
     }
-}
-
-/// Find the assembly root: the LAST shape that is not consumed as an input by any
-/// other shape. The evaluator builds shapes in dependency order and appends the
-/// assembly entry-point's result last, so the final un-consumed shape is the
-/// deliverable. Returns `None` if the design has no shapes.
-fn assembly_root(design: &Design) -> Option<ShapeId> {
-    if design.shapes.is_empty() {
-        return None;
-    }
-    // Mark every shape that appears as someone's input.
-    let mut consumed = vec![false; design.shapes.len()];
-    for s in &design.shapes {
-        for input in &s.inputs {
-            if let Some(slot) = consumed.get_mut(input.0) {
-                *slot = true;
-            }
-        }
-    }
-    // The last un-consumed *solid* shape (skip bare axes, which are datums). If
-    // every un-consumed shape is an axis, fall back to the last un-consumed shape
-    // so the caller can report a precise "root is a datum" error.
-    let mut last_unconsumed: Option<ShapeId> = None;
-    for (i, s) in design.shapes.iter().enumerate() {
-        if consumed[i] {
-            continue;
-        }
-        last_unconsumed = Some(s.id);
-        if !matches!(s.kind, ShapeKind::Axis) {
-            // Keep scanning; we want the LAST un-consumed solid.
-        }
-    }
-    last_unconsumed
 }
 
 // ---------------------------------------------------------------------------
@@ -2638,22 +2621,37 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0405")
         })?;
-        // The cutter must be at least as tall as the blank to punch through. Read
-        // the blank's height from the IR; add a margin on each end so the boolean
-        // produces clean through-faces rather than a coincident-face sliver.
-        let blank_height = self.blank_height(blank_id).unwrap_or(0.0);
-        let margin = 1.0_f64.max(blank_height * 0.1);
-        let cutter_height = blank_height + 2.0 * margin;
+        // The cutter must span the blank's full `+Z` extent on the bore axis to punch
+        // through. Read that exact interval from the IR (transform-aware: it FOLLOWS a
+        // pure-`+Z` move and a `+Z` rotation, both of which the bore commutes with);
+        // add a margin on each end so the boolean produces clean through-faces rather
+        // than a coincident-face sliver. A blank with no IR-knowable on-axis extent (an
+        // imported B-rep, a union, an XY move off the bore axis, or a rotation off `+Z`)
+        // is E0465 — never a silent shallow / mispositioned pocket.
+        let (z0, z1) = crate::history::shape_z_interval(self.design, blank_id).ok_or_else(|| {
+            Diagnostic::error(
+                "bore_hole cannot determine the blank's +Z extent on the bore axis: the blank \
+                 is not a cylinder/box/gear-derived solid on the +Z axis at the origin. A +Z \
+                 move is fine and a rotation about +Z is fine, but an XY move (off the bore \
+                 axis), a rotation off +Z, a union, or an imported B-rep has no IR-knowable \
+                 through-extent — bore a single heightable blank, or bore BEFORE you union/import.",
+                span,
+            )
+            .with_code("E0465")
+        })?;
+        let span_z = z1 - z0;
+        let margin = 1.0_f64.max(span_z * 0.1);
+        let cutter_height = span_z + 2.0 * margin;
         finite_param(bore, "bore diameter", span)?;
         finite_param(cutter_height, "bore cutter height", span)?;
         let cutter = self
             .backend
             .cylinder(bore, cutter_height)
             .map_err(|e| e.into_diagnostic(span))?;
-        // Lower the cutter so it overlaps the blank below `Z = 0` too.
+        // Place the cutter to span [z0 - margin, z1 + margin] — follows a +Z-moved blank.
         let cutter = self
             .backend
-            .translate(cutter, 0.0, 0.0, -margin)
+            .translate(cutter, 0.0, 0.0, z0 - margin)
             .map_err(|e| e.into_diagnostic(span))?;
         self.backend
             .cut(blank, cutter)
@@ -3390,6 +3388,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// operand"). The all-edges `fillet`/`chamfer` and the booleans stay legal — they
     /// produce a NEW derived solid and never name the foreign part's history.
     fn is_imported_solid(&self, id: ShapeId) -> bool {
+        // Imported-solid identity is invariant under rigid motion: a `move`d /
+        // `rotate`d bought part is still that bought part. Peel to the leaf first.
+        let id = crate::history::strip_rigid_transforms(self.design, id);
         matches!(
             self.design.shapes.get(id.0).map(|s| &s.kind),
             Some(ShapeKind::ImportedSolid { .. })
@@ -3401,6 +3402,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// to reject an STL insert (E0463: a triangle mesh cannot be reliably offset/swept).
     /// Returns `None` for any non-imported shape (a made solid carries no asset format).
     fn imported_solid_format(&self, id: ShapeId) -> Option<crate::ir::AssetFormat> {
+        // The on-disk format is invariant under rigid motion (a `move`d / `rotate`d
+        // STL is still an STL): peel to the leaf so the E0463 STL guard is never
+        // silently bypassed by a transform wrapper.
+        let id = crate::history::strip_rigid_transforms(self.design, id);
         match self.design.shapes.get(id.0).map(|s| &s.kind) {
             Some(ShapeKind::ImportedSolid { asset }) => {
                 self.design.imported_assets.get(asset.0).map(|a| a.format)
@@ -4756,22 +4761,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .map_err(|e| e.into_diagnostic(span))
     }
 
-    /// The blank height of a shape, read from the IR. A cylinder reports its own
-    /// height; a bore_hole reports the height of the blank it was drilled into.
-    /// Returns `None` for a shape with no readable height. Used by `lower_bore_hole`
-    /// to size the through-cutter.
-    fn blank_height(&self, id: ShapeId) -> Option<f64> {
-        let shape = self.design.shapes.get(id.0)?;
-        match &shape.kind {
-            ShapeKind::Cylinder { height, .. } => Some(height.value),
-            ShapeKind::Gear { width, .. } => Some(width.value),
-            ShapeKind::BoreHole { .. } => {
-                let blank = shape.inputs.first()?;
-                self.blank_height(*blank)
-            }
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]

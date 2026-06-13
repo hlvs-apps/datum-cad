@@ -5,11 +5,12 @@
 // measurable, CONNECTABLE, and BOOLEAN-ABLE. Here we DERIVE a new part by booleaning
 // it against geometry we built:
 //
-//   - `union(blank, cube)` fuses our blank with the imported cube into one derived
-//     solid (the foreign cube is an ordinary operand);
-//   - `bore_hole(fused, …)` then drills the DERIVED result — editing the RESULT of a
-//     boolean is fine: that result is OUR solid, not the bought part. The foreign cube
-//     itself is never edited in place (that would be E0449).
+//   - `bore_hole(plate, …)` drills geometry WE built — editing our own solid, never
+//     the foreign cube in place (that would be E0449). bore_hole sizes its cutter from
+//     the blank's IR-known `+Z` extent, so we drill the plate BEFORE fusing the cube:
+//     a union that contains a foreign B-rep has no IR-knowable through-extent (E0465).
+//   - `union(drilled, cube)` then fuses the bought cube onto the drilled plate (the
+//     foreign cube is an ordinary first-class boolean operand).
 //
 // The committed `vendor/cube.step` fixture is a 20 x 20 x 20mm cube exported by the
 // STEP writer; the path passes through the SAME E0389 project-root sandbox `import`
@@ -23,10 +24,13 @@ import_geometry cube "vendor/cube.step";
 fn main() {
     process cnc_mill;
     let axis: Axis = datum_z();
-    // Geometry WE build, then fuse the bought cube into it (the cube is an operand):
-    let blank = box(40.0mm, 40.0mm, 12.0mm);
-    let fused = union(blank, cube);
-    // Drill the DERIVED result (editing our boolean output, never the foreign cube):
-    let part  = bore_hole(fused, 6.0mm, axis);
+    // Drill geometry WE built (editing our own solid — never the foreign cube in
+    // place, which is E0449). bore_hole sizes its cutter from the blank's IR-known
+    // +Z extent, so drill the plate BEFORE fusing the foreign cube (a union that
+    // contains a foreign B-rep has no IR-knowable through-extent → E0465).
+    let plate   = box(40.0mm, 40.0mm, 12.0mm);
+    let drilled = bore_hole(plate, 6.0mm, axis);
+    // The bought cube is a first-class BOOLEAN operand; fuse it onto the drilled plate:
+    let part    = union(drilled, cube);
     emit part;
 }

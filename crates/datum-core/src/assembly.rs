@@ -270,7 +270,7 @@ pub fn build_graph(design: &Design) -> AssemblyGraph {
 /// non-union root (e.g. a lone `bushing`) is itself the only member; a design with
 /// no shapes has no members.
 fn top_level_members(design: &Design) -> Vec<ShapeId> {
-    let Some(root) = assembly_root(design) else {
+    let Some(root) = crate::history::assembly_root(design) else {
         return Vec::new();
     };
     let mut members = Vec::new();
@@ -305,31 +305,6 @@ fn flatten_union_members(
         }
         _ => members.push(shape),
     }
-}
-
-/// The assembly root: the LAST shape not consumed as an input by any other shape
-/// (the evaluator appends the entry-point's result last). Mirrors the geometry
-/// lowerer's root-finding so the part graph and the lowered geometry agree on
-/// which shape is the deliverable. Returns `None` for a design with no shapes.
-fn assembly_root(design: &Design) -> Option<ShapeId> {
-    if design.shapes.is_empty() {
-        return None;
-    }
-    let mut consumed = vec![false; design.shapes.len()];
-    for s in &design.shapes {
-        for input in &s.inputs {
-            if let Some(slot) = consumed.get_mut(input.0) {
-                *slot = true;
-            }
-        }
-    }
-    let mut last_unconsumed = None;
-    for (i, s) in design.shapes.iter().enumerate() {
-        if !consumed[i] {
-            last_unconsumed = Some(s.id);
-        }
-    }
-    last_unconsumed
 }
 
 /// A map from every shape id to the member index whose construction-history
@@ -774,34 +749,13 @@ fn gear_params(sig: &Signature) -> Option<(f64, f64)> {
     }
 }
 
-/// The axial height (mm) of a member's solid, read from the IR — the stack offset a
-/// bolted joint uses. A cylinder reports its own height; a bore_hole reports the
-/// blank's height. `None` if no height is readable.
+/// The intrinsic axial height (mm) of a member's solid, read from the IR — the stack
+/// offset a bolted joint uses. Read via the CONSERVATIVE [`crate::history::shape_height`]
+/// (a Z-rotated or identity-moved member reports its intrinsic height; a non-identity
+/// `move` / `union` / import returns `None`). `None` if no height is readable.
 fn member_height(design: &Design, graph: &AssemblyGraph, member: usize) -> Option<f64> {
     let part = graph.parts.get(member)?;
-    shape_height(design, part.shape)
-}
-
-/// The axial height of a shape, descending construction history (a bore_hole keeps
-/// the blank's height). Iterative to avoid stack growth on a deep history.
-fn shape_height(design: &Design, shape: ShapeId) -> Option<f64> {
-    let mut cur = shape;
-    let mut guard = design.shapes.len() + 1;
-    loop {
-        if guard == 0 {
-            return None;
-        }
-        guard -= 1;
-        let s = design.shapes.get(cur.0)?;
-        match &s.kind {
-            crate::ir::ShapeKind::Cylinder { height, .. } => return Some(height.value),
-            crate::ir::ShapeKind::Gear { width, .. } => return Some(width.value),
-            crate::ir::ShapeKind::BoreHole { .. } => {
-                cur = *s.inputs.first()?;
-            }
-            _ => return None,
-        }
-    }
+    crate::history::shape_height(design, part.shape)
 }
 
 // ---------------------------------------------------------------------------

@@ -1388,6 +1388,74 @@ mod tests {
         );
     }
 
+    #[test]
+    fn insertion_channel_rejects_a_moved_stl_insert_with_e0463() {
+        // Regression for the transform-blind format reader (TODOS P2 #3): a `move`d
+        // (or `rotate`d) STL insert is STILL an STL — the on-disk format is invariant
+        // under rigid motion. `imported_solid_format` now peels the transform to the
+        // leaf, so the E0463 guard fires; it was formerly SILENTLY bypassed (a mesh
+        // would be offset/swept, which it must never be).
+        let sp = Span::new(0, 0);
+        let mut design = Design::default();
+        let base = geom_stub::box3(
+            &mut design,
+            Quantity::mm(60.0),
+            Quantity::mm(40.0),
+            Quantity::mm(25.0),
+            sp,
+        );
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: "vendor/mesh_insert.stl".to_string(),
+            format: AssetFormat::Stl,
+            content_hash: None,
+            root: None,
+            span: sp,
+        });
+        let insert = design.add_shape(ShapeKind::ImportedSolid { asset }, sp, Vec::new());
+        // Wrap the STL leaf in a rigid move + rotate: it must still be recognized as STL.
+        let rotated = geom_stub::rotate_shape(
+            &mut design,
+            insert,
+            Quantity::ratio(0.0),
+            Quantity::ratio(0.0),
+            Quantity::ratio(1.0),
+            Quantity::rad(std::f64::consts::FRAC_PI_2),
+            sp,
+        );
+        let moved = geom_stub::translate_shape(
+            &mut design,
+            rotated,
+            Quantity::mm(3.0),
+            Quantity::mm(0.0),
+            Quantity::mm(0.0),
+            sp,
+        );
+        let entry = SubShapeRef {
+            shape: base,
+            kind: SubShapeKind::Face,
+            tag: "top".to_string(),
+        };
+        let channel = geom_stub::insertion_channel(
+            &mut design,
+            base,
+            moved,
+            entry,
+            ChannelClearance::Length(Quantity::mm(0.2)),
+            MateKind::Outer,
+            Quantity::mm(8.0),
+            false,
+            sp,
+        );
+
+        let mut b = OcctBackend::new();
+        let err = lower_shape_to(&design, &mut b, channel)
+            .expect_err("a moved STL insert must still be rejected");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0463")),
+            "expected E0463 for a moved/rotated STL insert, got {err:?}"
+        );
+    }
+
     // ---- M2: the build-time INSERTION-CHANNEL verification (`crate::channel`) ----
     //
     // The "verified, not hoped" teeth: against the REAL kernel, a well-formed channel's

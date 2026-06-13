@@ -4,6 +4,46 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.6.0.1] - 2026-06-13
+
+A correctness follow-up to the 0.6.0.0 rigid transforms: the construction-history READERS that
+descend a solid's `inputs[0]` are now **transform-aware**, so `move`/`rotate` no longer silently
+produces wrong geometry where the IR can know the answer exactly — and where it cannot, the result
+is a localized error, never a guess. The readers are deduped into one `datum_core::history` module
+so the geometry lowerer and the assembly / insertion / accessibility solvers all agree.
+
+### Fixed
+
+- **`bore_hole` now sizes AND places its through-cutter from the blank's symbolic `+Z` interval.**
+  `bore_hole` drills a fixed `+Z` hole at the origin; it now reads the blank's exact on-axis
+  `(z_min, z_max)` and builds a cutter that spans it. A **pure-`+Z` move** of the blank is followed
+  (the cutter shifts with it — fixing a hole-less solid), and a rotation **about `+Z`** is tolerated
+  (it commutes with the bore). A blank with no IR-knowable through-extent — an imported B-rep, a
+  `union` (the fused operands' extents are unknown to the IR), an **XY move** off the bore axis, or a
+  rotation **off `+Z`** — is now the localized **`E0465`** instead of a silently shallow /
+  mispositioned pocket. (`box` blanks are borable: a box's `dz` is read as its axial extent.)
+- **`examples/import_boolean.datum` now drills the plate BEFORE fusing the foreign cube.** The old
+  `bore_hole(union(plate, cube), …)` bored a blind pocket (the union ignored the fused cube's true
+  Z-extent); the pattern is now `union(bore_hole(plate, …), cube)` — drill the heightable solid you
+  built, then fuse the bought part onto it.
+- **`.mate_*` on a `move`d / `rotate`d import resolves** instead of a misleading `E0450` ("not an
+  imported solid"): imported-solid identity is invariant under rigid motion, so the reader peels the
+  transform to the leaf. The mate Ø is measured on the (correctly transformed) handle.
+- **A `move`d / `rotate`d STL insert still trips the `E0463` STL guard** in `insertion_channel`
+  instead of silently bypassing it: the on-disk asset format is read through the transform, so an
+  STL mesh can never be offset/swept.
+
+### Internal
+
+- New `datum_core::history` module holds the shared, backend-independent IR readers: `shape_height`
+  (conservative intrinsic axial height — exact for an on-axis primitive, `None` otherwise),
+  `shape_z_interval` (the exact on-bore-axis `+Z` interval used by `bore_hole`), `strip_rigid_transforms`,
+  and `assembly_root`. Removes the triplicated `shape_height` (assembly / insertion / accessibility)
+  and the duplicated `assembly_root` (geom / assembly). The assembly / insertion / accessibility
+  solvers' deeper use of the exact `z_max` is a tracked follow-up (see `TODOS.md`) — this release
+  does **not** close every silent fallback (the `base_box_extents` / pocket fallback is still
+  deferred to a future `E0466`).
+
 ## [0.6.0.0] - 2026-06-09
 
 datum learns to **re-frame geometry**: foreign B-reps and authored solids can be rigidly moved

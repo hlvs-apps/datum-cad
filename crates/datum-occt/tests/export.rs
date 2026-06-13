@@ -467,6 +467,115 @@ fn rotate_with_a_zero_axis_is_rejected_e0464_through_occt() {
 }
 
 #[test]
+fn bore_hole_through_a_z_moved_cylinder_removes_the_full_through_annulus() {
+    // REGRESSION (round-2 CRITICAL #1): the cutter must FOLLOW a pure-`+Z` move of the
+    // blank, not stay anchored at the origin. `bore_hole` sizes AND places its cutter
+    // from the blank's IR `+Z` interval (`shape_z_interval`), which a `move(_,0,0,25mm)`
+    // shifts to [25, 25+h]. A correct through-bore leaves the analytic through-annulus
+    // volume π·(R²−r²)·h; the former origin-anchored cutter would miss the moved blank
+    // and ship the FULL solid (no hole) — this volume equality is the proof it followed.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let blank = cylinder(20.0mm, 40.0mm, datum_z());
+            let moved = move(blank, 0mm, 0mm, 25.0mm);
+            return bore_hole(moved, 8.0mm, datum_z());
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of moved-cylinder bore failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("moved-cylinder bore produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("moved-cylinder bore should lower");
+    let vol = backend.volume(handle).expect("OCCT measures the bored volume");
+
+    let big_r = 10.0_f64; // Ø20 → R = 10
+    let bore_r = 4.0_f64; // Ø8  → r = 4
+    let h = 40.0_f64;
+    let expected = std::f64::consts::PI * (big_r * big_r - bore_r * bore_r) * h;
+    assert!(
+        (vol - expected).abs() < 1.0,
+        "a through-bore of a +Z-moved cylinder must leave the annulus {expected}, got {vol} \
+         (a wrong value near the FULL solid {} means the cutter did not follow the move)",
+        std::f64::consts::PI * big_r * big_r * h
+    );
+}
+
+#[test]
+fn bore_hole_through_a_box_removes_a_corner_quarter_cylinder() {
+    // A `box(dx,dy,dz)` blank is borable: `box3` places the box with a corner at the
+    // origin, and the cutter is the coaxial `+Z` cylinder at x=y=0 (that corner), so the
+    // through-bore removes exactly a QUARTER cylinder (¼·π·r²·dz) over the full `dz`.
+    // Proves "box blanks borable" + the corner placement is intentional (the cutter
+    // height spans the full box `dz`, not a 2mm sliver).
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            return bore_hole(box(40.0mm, 40.0mm, 12.0mm), 8.0mm, datum_z());
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of box bore failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("box bore produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("box bore should lower");
+    let vol = backend.volume(handle).expect("OCCT measures the bored box volume");
+
+    let bore_r = 4.0_f64; // Ø8 → r = 4
+    let dz = 12.0_f64;
+    let box_vol = 40.0 * 40.0 * dz;
+    let quarter_cyl = 0.25 * std::f64::consts::PI * bore_r * bore_r * dz;
+    let expected = box_vol - quarter_cyl;
+    assert!(
+        (vol - expected).abs() < 1.0,
+        "a corner bore of the box must remove a quarter cylinder: expected {expected}, got {vol}"
+    );
+}
+
+#[test]
+fn bore_hole_through_a_plain_cylinder_removes_the_full_through_annulus() {
+    // The baseline: a plain (un-moved) cylinder still through-bores to the analytic
+    // annulus π·(R²−r²)·h — the conservative `shape_z_interval` of a Cylinder is exactly
+    // [0, h]. (Ø20 wall − Ø8 bore leaves a 6mm wall, clear of fdm's 1.2mm min wall.)
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            return bore_hole(cylinder(20.0mm, 40.0mm, datum_z()), 8.0mm, datum_z());
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of plain-cylinder bore failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("plain-cylinder bore produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("plain-cylinder bore should lower");
+    let vol = backend.volume(handle).expect("OCCT measures the bored volume");
+
+    let big_r = 10.0_f64;
+    let bore_r = 4.0_f64;
+    let h = 40.0_f64;
+    let expected = std::f64::consts::PI * (big_r * big_r - bore_r * bore_r) * h;
+    assert!(
+        (vol - expected).abs() < 1.0,
+        "a plain through-bore must leave the annulus {expected}, got {vol}"
+    );
+}
+
+#[test]
 fn import_move_rotate_example_exports_valid_stl_and_step() {
     // The "re-frame imported geometry" showcase, end to end through the REAL kernel:
     // read the foreign cube.step, `rotate` + `move` it into a canonical pose, `union` it
