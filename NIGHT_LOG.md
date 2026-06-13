@@ -1028,3 +1028,96 @@ toleranced/GD&T Pillar 1 is still ahead.
 **Commits:** `a72a5a5` (shared `SheetLayout` refactor + the deterministic vector PDF renderer),
 `9c77a82` (the deterministic grayscale PNG raster renderer), `df980fd` (the `.pdf`/`.png` CLI format
 dispatch + tests). VERSION `0.7.0.0 → 0.7.1.0`.
+
+---
+
+## M11 Phase 2 — hidden lines + colored surfaces for `datum draw` ✅ — 2026-06-13
+
+**Trigger.** Two **user bug reports** + one **feature request**, all off the first render of
+`datum draw … -o test.png`:
+1. *"inner holes don't get displayed correctly."* A through-bore was shown only where it was directly
+   visible (face-on, iso) and **dropped** from the edge-on (front/right) views where it sits behind
+   material — there was no hidden geometry on the sheet at all.
+2. *"the png text rendering does not work."* The PNG title block + view labels came out **upside-down**.
+3. *"i want the possibility for colored surfaces so different surfaces can more easily be
+   differentiated."* The drawing was wireframe-only; in the iso view especially it was hard to tell one
+   face from another.
+
+**Root causes (both bugs, found by reading the source).**
+- **Visible-only HLR.** `project_hlr` collected only the **VISIBLE** edge compounds (`VCompound` +
+  `OutLineVCompound`). OCCT *already* computes the **HIDDEN** edges (`HCompound` + `OutLineHCompound`)
+  in the same HLR pass — the op simply never returned them, so a bore occluded behind material was
+  drawn nowhere. The engineering convention is to show occluded features as **dashed** lines.
+- **Font bit-row flip.** The 5×7 bitmap `FONT` packs each column **LSB = top** (bit 0 = top row), but
+  `draw_text` blitted row `r` from bit `6−r` (treating bit 6 as top), flipping **every** glyph
+  vertically. A one-character fix: read bit `r`. (SVG/PDF text was never affected — only the PNG
+  rasterizer.) A pixel-decoding test on an asymmetric glyph (`'L'`) now pins it upright.
+
+**Fix 1 — hidden (dashed) lines (`1b1f822`).** `project_hlr` now also collects the hidden pair the same
+way (same `TopExp` edge walk, same straight/curved tessellation) and tags each segment: the FFI buffer
+went to **5 doubles/segment** (`x1,y1,x2,y2,kind`, kind 0=Visible 1=Hidden); `Segment2D` carries a new
+`EdgeKind {Visible, Hidden}`; `canonicalize_segments` dedups **visible-over-hidden** (a segment visible
+in any edge set never *also* draws dashed). All three renderers dash hidden edges with a **fixed** dash
+constant (deterministic, not derived from anything variable) — SVG `stroke-dasharray`, PDF dash pattern,
+PNG dashed Bresenham (`DASH_PX` from the fixed mm constant). The bore now shows as dashed lines in its
+edge-on + iso views.
+
+**Fix 2 — colored surfaces (`1813a24`).** A new **opt-in** `datum draw --color`. Design:
+- A new OCCT op **`project_faces(shape, dx,dy,dz)`** projects each **front-facing** face to a 2D
+  polygon + a representative depth + a stable per-face index. Faces are iterated in a **stable order**
+  (`TopExp::MapShapes(…, TopAbs_FACE, map)` → the index is the color/sort key); the **back-face cull**
+  is a dot product `n·d` (outward normal vs view dir) whose sign was **pinned empirically by box
+  face-count tests** — a FRONT view of `box3(20,20,20)` keeps **exactly 1** face, an ISO view keeps
+  **exactly 3** (grazing/edge-on faces `|n·d|<eps` culled too). The outer wire is walked with the
+  2-arg `BRepTools_WireExplorer(wire, face)` and **every** sampled 3D point is run through
+  `projector.Transform` (the page X,Y + linear depth Z) — these are real 3D edges, not pre-projected.
+- datum-core: `Face2D` + a fixed `FACE_PALETTE` + `canonicalize_faces` (quantize, drop degenerate,
+  ring-rotate each polygon to its lex-min start so the stored order is wire-start-invariant, painter's
+  sort = depth so the **near face draws last**, total-order `f64::total_cmp` — never a
+  `partial_cmp().unwrap()`). The renderers fill the polygons **back-to-front UNDER** the wireframe
+  (SVG `<polygon>`, PDF `rg`/`f`, PNG scanline fill); the **PNG switches to 8-bit RGB** (`color_type 2`,
+  3 B/px) in color mode. Without `--color`, `fills` is empty → output is byte-for-byte the prior
+  grayscale/fill-free sheet (a regression guard).
+
+**Adversarial OCCT review *before* building (spec §8 amendments — caught the real traps).** An
+OCCT-specifics review of the colored-surfaces contract found and pre-empted the bugs most likely to
+ship:
+- **Cull + depth signs are ambiguous against OCCT's eye convention** — easy to get backwards. The
+  amendment forced the cull to be a `n·d` dot product whose sign is chosen by making **both** box
+  face-count tests pass (1 front / 3 iso), and pinned **larger projector-Z = nearer** so the painter's
+  sort draws the near face last. (Don't assume the sign — assert face counts.)
+- **The "Transform every sampled point" trap.** Unlike `project_hlr` (whose edges arrive
+  pre-projected from `HLRBRep_HLRToShape`), `project_faces` walks **real 3D** outer-wire edges — the
+  review flagged that forgetting `projector.Transform` on each sampled point (reading raw 3D X,Y) was
+  the single most likely bug, so it became a binding §8(D) item.
+- Plus: use the orientation-aware `BRepGProp_Face` normal (don't double-flip on `REVERSED`), no
+  `hlr_mutex` needed (re-entrant calls only), per-face 3-arm catch + `continue` (a bad face is skipped,
+  never fatal), null/degenerate guards (`OuterWire.IsNull`, zero normal, zero shoelace area).
+
+**Gates.** `cargo test --workspace` green; `cargo clippy --all-targets -- -D warnings` clean;
+`cargo build -p datum-core --no-default-features` green (the no-OCCT mirror — the StubBackend
+`project_faces` returns the new coded **`E0415`** "unmeasurable without a real kernel", mirroring
+`project_hlr`/`E0414`). Determinism preserved: fixed dash constants, stable face index → palette color,
+total-order sorts, no `HashMap` — two runs of every format (with and without `--color`) byte-identical.
+
+**Visual validation.** `bushing`/`gear_pair` re-rendered: PNG text **upright**; the bore shows as
+**dashed** lines in the edge-on + iso views; `--color` fills each surface with a distinct palette color
+under crisp black visible/dashed outlines; the non-`--color` output is unchanged (clean grayscale line
+drawing). On the real binary, `datum draw examples/bushing.datum -o c.png --color` exits 0 (RGB PNG,
+~3.0 MB vs ~1.0 MB grayscale), `-o c.svg --color` emits `<polygon …fill="#…">`, and the default sheet
+is byte-for-byte the prior behavior.
+
+**Still deferred (→ `TODOS.md`).** Hidden lines + colored surfaces now ship; remaining Phase 2 is the
+**fit/GD&T tolerance callouts** (the differentiator, via `fit::classify_pair`), the
+`drawing { view … }` declaration grammar, per-feature dimension witness/extension lines, and
+section/detail views — a full toleranced/GD&T Pillar-1 drawing is still ahead.
+
+**Note on painter's algorithm (logged, not a bug).** `--color` sorts **whole faces** by a
+representative depth with **no per-pixel depth test** — clean for convex parts (the bushing), but for a
+complex non-convex part where two faces interpenetrate in the view the fill order can be slightly off
+in the overlap region. It is meant to *differentiate surfaces*, not to render a shaded solid; the black
+wireframe on top is the precise geometry either way.
+
+**Commits:** `1b1f822` (hidden-line dashed edges + the upright-PNG-text font fix), `1813a24`
+(`datum draw --color` colored-surface fills — `project_faces` + painter's algorithm + RGB PNG).
+VERSION `0.7.1.0 → 0.7.2.0`.

@@ -67,10 +67,14 @@ literal Pillar-1 deliverable, `qpdf --check`-validated; the PDF box is now
 raster an AI's vision front-end can read back). The language already carries the
 seeds of tolerance semantics: ISO fit classes (`H7/g6`, `fit.rs`), dimensioned
 quantities, `obligation(...)` predicates measured against real geometry, and
-norm-part interfaces. What ships is still **orthographic views + a title block in
-three formats** — there are **no dimension/GD&T callouts, no tolerances on the
-drawing, no hidden lines, and no view-declaration grammar yet** — those are the
-rest of Phase 2; a full toleranced/GD&T drawing is still ahead.
+norm-part interfaces. The sheet now also draws **hidden (dashed) lines** (an
+occluded bore shows dashed in its edge-on views, via the `HCompound` channel of
+`project_hlr`) and an opt-in **`--color`** mode that fills surfaces with distinct
+colors (a `project_faces` op + painter's-algorithm fills under the wireframe) so
+faces are differentiable. What ships is still **orthographic views + a title block**
+— there are **no dimension/GD&T callouts, no tolerances on the drawing, no
+view-declaration grammar, and no section/detail views yet** — those are the rest
+of Phase 2; a full toleranced/GD&T drawing is still ahead.
 
 **Gap.** A drafting layer: deterministic orthographic projection from the OCCT
 B-rep (HLR — hidden-line removal is in OCCT), a text-driven view/dimension/GD&T
@@ -250,7 +254,7 @@ contract; each phase must hold all three invariants and the same-IR rule.
 |------|-------|----------------------|
 | **M10** | **Deep modeling I** (Pillar 2) | sweep / revolve / loft / fillet / chamfer / shell / pattern behind `GeometryBackend`; language depth to express feature trees |
 | **M10.5** | **Deep modeling vocabulary** (Pillar 2) | edge/face references + profile/path for selective fillet/chamfer, sweep, loft, shell — design: [`docs/design/pillar2-modeling-vocabulary.md`](docs/design/pillar2-modeling-vocabulary.md) |
-| **M11** | **Drawings & PDF** (Pillar 1) — *Phase 1 + 2a shipped* | **Shipped:** `datum draw -o out.{svg\|pdf\|png}` — deterministic orthographic views (front/top/right/iso, HLR-projected) + a measured title block, via the new `project_hlr` backend op, in **three formats from one shared `SheetLayout`**: SVG (Phase 1) plus a **deterministic vector PDF 1.4** (Phase 2a — the Pillar-1 PDF box now *partially* ticked, `qpdf`-validated) and a **deterministic grayscale PNG raster** (Phase 2a — the AI-readback format), both hand-rolled + dependency-free. **Still ahead:** the text-driven view/dimension declaration grammar, tolerances/**GD&T** callouts fed by the fit/obligation system, hidden lines, and section/detail views (a full toleranced/GD&T drawing) |
+| **M11** | **Drawings & PDF** (Pillar 1) — *Phase 1 + 2 (partial) shipped* | **Shipped:** `datum draw -o out.{svg\|pdf\|png}` — deterministic orthographic views (front/top/right/iso, HLR-projected) + a measured title block, via the new `project_hlr` backend op, in **three formats from one shared `SheetLayout`**: SVG (Phase 1) plus a **deterministic vector PDF 1.4** (`qpdf`-validated, the Pillar-1 PDF box now *partially* ticked) and a **deterministic grayscale PNG raster** (the AI-readback format), both hand-rolled + dependency-free. **Phase 2:** occluded features now draw as **dashed hidden lines** (the `HCompound` channel of `project_hlr`), and opt-in **`--color`** fills surfaces with distinct colors (a `project_faces` op + painter's-algorithm fills under the wireframe) for differentiability. **Still ahead:** tolerances/**GD&T** callouts fed by the fit/obligation system, the text-driven `drawing { view … }` declaration grammar, per-feature dimension lines, and section/detail views (a full toleranced/GD&T drawing) |
 | **M12** | **Import + fit-to-foreign** (Pillar 5) | STEP/STL **import** as immutable reference solid; **insertion-bevel / lead-in** builder parameterized by tolerance + clearance + distance (packaging) — design: [`docs/design/pillar5-import-and-insertion-bevel.md`](docs/design/pillar5-import-and-insertion-bevel.md) |
 | **M12.5** | **Insertion channels** (Pillar 5) | exact swept-silhouette clearance channel (`swept_outline`, OCCT HLR projection) so a complex **non-round** STEP insert slides past a body's path-blocking material along a box-face axis (off the `+Z`-only assumption via a general `rotate`); `insertion_channel` / `_fit` / `_through`, verified by `datum assembly` |
 | **M13** | **Norm library + BOM** (Pillar 3) | large norm-part catalog (generated from tables) with procurement metadata; `datum bom` emits a purchasable bill of materials |

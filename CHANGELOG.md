@@ -4,6 +4,57 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.7.2.0] - 2026-06-13
+
+`datum draw` learns to show what it **can't** see. Two reported drawing bugs and one feature request,
+all on the same projection seam: **occluded features now render as dashed hidden lines** (a through-bore
+finally appears in the views where it is hidden behind material), the PNG **text is upright** again, and
+a new opt-in **`datum draw --color`** fills each surface so they are easy to tell apart. The default
+output is unchanged — a clean black-on-white engineering drawing — so `--color` is the only new
+opt-in behavior.
+
+### Added
+
+**`datum draw <file> -o out.{svg|pdf|png}` — hidden (dashed) lines (M11)**
+- `project_hlr` now also returns the **HIDDEN** edges (`HCompound` + `OutLineHCompound`), tagged via a
+  new `EdgeKind {Visible, Hidden}` carried on every `Segment2D` (a 5-stride FFI buffer); all three
+  renderers draw hidden edges **DASHED** — SVG `stroke-dasharray`, PDF dash pattern, PNG dashed
+  Bresenham, each with a **fixed** dash constant (deterministic). This fixes "inner holes don't display
+  correctly": a through-bore is occluded in the edge-on views (front/right) and in parts of the iso, and
+  is now shown as the engineering-convention dashed lines there, not dropped. `canonicalize_segments`
+  dedups **visible-over-hidden** (a segment that is visible in any view set never also draws dashed).
+
+**`datum draw <file> -o out.png` — upright PNG text (M11)**
+- The 5×7 bitmap font packs **bit 0 = top row**, but `draw_text` read bit `(6 − r)`, flipping every
+  glyph vertically (upside-down labels + title block). One-character fix: read bit `r`. (SVG/PDF text
+  was never affected.)
+
+**`datum draw <file> -o out.{svg|pdf|png} --color` — colored surface fills (M11)**
+- A new opt-in flag so different surfaces are differentiable (especially in the iso view). A new OCCT op
+  **`project_faces`** projects each **front-facing** face to a 2D polygon + a representative depth + a
+  **stable per-face palette color**; the renderers fill them **back-to-front (painter's algorithm)**
+  UNDER the wireframe, so you get colored regions with crisp black visible outlines + dashed hidden
+  lines on top. Back-face culling is pinned by box face-count tests (a front view keeps **1** face, an
+  iso view keeps **3**). The PNG switches to **8-bit RGB** (`color_type 2`) in color mode; SVG emits
+  `<polygon>` fills, PDF `rg`/`f` fills. **Without `--color` the output is byte-for-byte unchanged** —
+  a clean grayscale PNG / fill-free vector sheet.
+
+### Notes
+
+- **Painter's algorithm is an approximation** — it sorts whole faces by a representative depth with **no
+  per-pixel depth test**, so it is clean for convex parts (e.g. the bushing) and acceptably readable but
+  not pixel-exact for complex non-convex parts where faces interpenetrate in the view. It is meant to
+  *differentiate surfaces*, not to be a rendered solid; the black wireframe on top remains the precise
+  geometry.
+- Determinism holds for both milestones: fixed dash constants, a stable per-face index → palette color,
+  total-order painter's sort (`f64::total_cmp`, never a `partial_cmp().unwrap()`), no `HashMap` — two
+  runs of every format (with or without `--color`) are byte-identical on a fixed platform.
+- **Still Phase 2** (see `TODOS.md` / `VISION.md`): hidden lines + colored surfaces now ship, but
+  fit/GD&T tolerance callouts (the differentiator), the `drawing { view … }` declaration grammar,
+  per-feature dimension witness/extension lines, and section/detail views all remain.
+- Commits: `1b1f822` (hidden-line dashed edges + the upright-PNG-text font fix), `1813a24` (the
+  `--color` colored-surface fills — `project_faces` + painter's algorithm + RGB PNG).
+
 ## [0.7.1.0] - 2026-06-13
 
 `datum draw` now draws in **three formats** — the output extension picks one. Phase 1 shipped SVG;

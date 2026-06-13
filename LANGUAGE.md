@@ -1210,16 +1210,30 @@ Subcommands (each accepts a `.datum` file or a module directory):
   A view that fails to project while ≥1 other view succeeds is **not** an error — the drawing is
   still written and the dropped view is surfaced as a `note:` line, never silently.
 
+  **Hidden (dashed) lines.** A feature occluded behind material — e.g. a through-bore in an edge-on
+  (front/right) view, or where it is hidden in the iso — is drawn as **dashed** hidden lines, the
+  engineering convention (visible edges stay solid). All three formats dash them deterministically (a
+  fixed dash length); a segment visible in any view never also draws dashed.
+
+  **`--color` — colored surface fills.** Pass `--color` to fill each surface with a distinct color so
+  the faces are easy to tell apart (most useful in the iso view): the front-facing faces are projected
+  to 2D polygons and filled **back-to-front** UNDER the wireframe, so the crisp black visible/dashed
+  outlines still read on top. This is **opt-in** — the default output stays a clean black-on-white line
+  drawing. In color mode the **PNG becomes 8-bit RGB** (the default PNG is grayscale); SVG/PDF gain
+  filled polygons. The fill is a painter's-algorithm approximation (whole faces sorted by depth, no
+  per-pixel depth test) — clean for convex parts, approximate for complex non-convex ones — meant to
+  *differentiate surfaces*, not to render a shaded solid.
+
   ```sh
   datum draw examples/box_plate.datum -o /tmp/box_plate.svg
   datum draw examples/box_plate.datum -o /tmp/box_plate.pdf
   datum draw examples/box_plate.datum -o /tmp/box_plate.png
+  datum draw examples/bushing.datum   -o /tmp/bushing.png  --color   # RGB, faces filled
   ```
 
-  **Phase 2 limits (see `VISION.md` / `TODOS.md`):** no fit/GD&T tolerance callouts, no hidden
-  (dashed) lines, no per-feature dimension witness/extension lines, no `drawing { view … }`
-  declaration grammar, and no section/detail views. (The Phase-1 list also named the PDF wrapper —
-  Phase 2a now ships PDF + PNG export.)
+  **Phase 2 limits (see `VISION.md` / `TODOS.md`):** hidden (dashed) lines and colored surfaces now
+  ship, but there are still no fit/GD&T tolerance callouts, no per-feature dimension witness/extension
+  lines, no `drawing { view … }` declaration grammar, and no section/detail views.
 - `datum lex FILE` — token dump.
 
 Exit codes:

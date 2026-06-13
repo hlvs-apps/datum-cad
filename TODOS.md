@@ -121,10 +121,11 @@
 ## Drawings (Pillar 1, Phase 2)
 
 These extend the M11 `datum draw` slice (deterministic 4 HLR views + title block). **Phase 2a
-shipped:** `datum draw -o out.{svg|pdf|png}` — PDF + PNG (image) export now ship alongside SVG (one
-shared `SheetLayout`, all three byte-deterministic). **Remaining Phase-2:** fit/GD&T callouts, hidden
-(dashed) lines, the `drawing { view … }` grammar, per-feature dimension lines, and section/detail
-views. Each is derived from the drawings spec §7 (`.context/m11-drawings-spec.md`).
+shipped:** `datum draw -o out.{svg|pdf|png}` — PDF + PNG (image) export alongside SVG (one shared
+`SheetLayout`, all three byte-deterministic). **Phase 2 (cont.) shipped:** **hidden (dashed) lines**
+and opt-in **colored surfaces** (`--color`). **Remaining Phase-2:** fit/GD&T callouts, the
+`drawing { view … }` grammar, per-feature dimension lines, and section/detail views. Each is derived
+from the drawings spec §7 (`.context/m11-drawings-spec.md`).
 
 - **[P2] Fit / GD&T tolerance callouts on the drawing, derived from `fit::classify_pair`**  
   **Priority:** P2  
@@ -152,16 +153,28 @@ views. Each is derived from the drawings spec §7 (`.context/m11-drawings-spec.m
   _Effort: human ~1 wk → CC a session (front-end-only, no IR-geometry change; mirrors the M9 grammar work)._  
   _Source: M11 drawings spec §7(a)._
 
-- **[P3] Hidden-line (dashed) edges via `HCompound` / `OutLineHCompound`**  
-  **Priority:** P3  
-  Phase 1 draws only **visible** edges (`VCompound` + `OutLineVCompound`). A real engineering drawing
-  shows occluded edges as **dashed** hidden lines. The OCCT HLR machinery already computes them — the
-  `project_hlr` op just doesn't return them.  
-  _Fix: extend `project_hlr` to also collect `HCompound()`/`OutLineHCompound()` into a second
-  (hidden) `Segment2D` channel; canonicalize/quantize them the same way; render them with a dashed
-  stroke in `draw.rs`._  
-  _Effort: human ~2-3 days → CC a short session (one shim addition + one relink + a render branch)._  
-  _Source: M11 drawings spec §7(c)._
+- **[DONE — Phase 2] Hidden-line (dashed) edges via `HCompound` / `OutLineHCompound`** — ✅ `1b1f822`  
+  Occluded edges now draw as **dashed** hidden lines (engineering convention) — a through-bore appears
+  in the views where it is hidden behind material (edge-on front/right, parts of the iso), not dropped.
+  `project_hlr` now also returns the `HCompound()`/`OutLineHCompound()` edges, tagged via a new
+  `EdgeKind {Visible, Hidden}` on every `Segment2D` (5-stride FFI buffer); `canonicalize_segments`
+  dedups **visible-over-hidden**; all three renderers dash hidden edges deterministically (a fixed dash
+  length — SVG `stroke-dasharray`, PDF dash pattern, PNG dashed Bresenham). Shipped alongside a one-char
+  fix for upside-down PNG text (the 5×7 font packs bit 0 = top row; `draw_text` read bit `6−r`).
+  _Source: M11 drawings spec §7(c) / `.context/m11-hidden-lines-spec.md`._
+
+- **[DONE — Phase 2] Colored surface fills (`datum draw --color`)** — ✅ `1813a24`  
+  Opt-in `--color` fills each surface with a distinct color so faces are differentiable (esp. the iso
+  view); the default stays a clean grayscale line drawing. A new OCCT op `project_faces` projects each
+  **front-facing** face (back-face culled — a front view keeps 1 face, an iso keeps 3, pinned by
+  box face-count tests) to a 2D polygon + depth + a stable per-face palette color; the renderers fill
+  them **back-to-front (painter's algorithm)** UNDER the wireframe, so black visible/dashed outlines
+  read on top. The PNG switches to 8-bit RGB (`color_type 2`) in color mode; SVG emits `<polygon>`
+  fills, PDF `rg`/`f`; without `--color` the output is byte-for-byte unchanged.
+  **Limitation:** painter's algorithm sorts whole faces by a representative depth with **no per-pixel
+  depth test** — clean for convex parts, approximate for complex non-convex parts (faces that
+  interpenetrate in the view can fill in a slightly wrong order); the wireframe on top remains exact.
+  _Source: M11 drawings spec §7 / `.context/m11-colored-surfaces-spec.md`._
 
 - **[P3] Per-feature dimension witness / extension lines**  
   **Priority:** P3  
