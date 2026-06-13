@@ -217,6 +217,10 @@ enum Command {
         /// Output file (REQUIRED). Extension selects the format: `.svg`, `.pdf`, `.png`.
         #[arg(short, long)]
         output: PathBuf,
+
+        /// Fill faces with distinct colors so surfaces are differentiable.
+        #[arg(long)]
+        color: bool,
     },
 
     /// Print the token stream for a source file (front-end debugging).
@@ -257,7 +261,11 @@ fn main() -> ExitCode {
             material,
         ),
         Command::Bom { file } => run_bom(&file),
-        Command::Draw { file, output } => run_draw(&file, &output),
+        Command::Draw {
+            file,
+            output,
+            color,
+        } => run_draw(&file, &output, color),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -931,8 +939,10 @@ fn run_bom(file: &Path) -> ExitCode {
 /// exit 1) → surface non-error notes → `result.design` (exit 2 if none) →
 /// `select_export_target` (reused; multiple emits + one `-o` ⇒ exit 2) →
 /// `describe_deliverables` → the cfg-paired `draw`. A degenerate part that projects no
-/// visible edges is the hard error E0470 (exit 1), never a blank SVG.
-fn run_draw(file: &Path, output: &Path) -> ExitCode {
+/// visible edges is the hard error E0470 (exit 1), never a blank SVG. `color` is the
+/// `--color` flag: when set, the cfg `draw` also projects the part's front faces and the
+/// renderers fill them with distinct colors (M11) — off by default (a clean line drawing).
+fn run_draw(file: &Path, output: &Path, color: bool) -> ExitCode {
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -1000,7 +1010,7 @@ fn run_draw(file: &Path, output: &Path) -> ExitCode {
         describe_default_process(&result)
     );
 
-    match draw(design, emitted, output, &title) {
+    match draw(design, emitted, output, &title, color) {
         Ok(message) => {
             println!("{message}");
             ExitCode::SUCCESS
@@ -1033,6 +1043,7 @@ fn draw(
     emitted: Option<datum_core::ir::ShapeId>,
     output: &Path,
     title: &str,
+    color: bool,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_core::geom::{lower_shape_to, lower_standard_part};
     use datum_core::{Diagnostic, Span};
@@ -1059,9 +1070,18 @@ fn draw(
     let version = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"))
         .trim()
         .to_string();
-    let (drawing, warnings) =
-        datum_core::draw::project_drawing(&mut backend, handle, title.to_string(), version)
-            .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+    // `--color` (`color`) opts into the colored-surface fills: `project_drawing_with`
+    // ALSO projects each view's front faces and the renderers fill them (the PNG switches
+    // to RGB). Off by default — a clean black-on-white line drawing, byte-for-byte the
+    // wireframe output.
+    let (drawing, warnings) = datum_core::draw::project_drawing_with(
+        &mut backend,
+        handle,
+        title.to_string(),
+        version,
+        color,
+    )
+    .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
     // A dropped view is never silent (amendment D/F): print each per-view warning.
     for w in &warnings {
         println!("note: {w}");
@@ -1108,10 +1128,11 @@ fn draw(
         }
     };
     Ok(format!(
-        "OK: wrote {} ({}, {})",
+        "OK: wrote {} ({}, {}){}",
         output.display(),
         label,
-        file_size(output)
+        file_size(output),
+        if color { " (colored)" } else { "" }
     ))
 }
 
@@ -1122,6 +1143,7 @@ fn draw(
     _emitted: Option<datum_core::ir::ShapeId>,
     _output: &Path,
     _title: &str,
+    _color: bool,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     eprintln!(
         "error: this `datum` was built without OCCT (--no-default-features); \

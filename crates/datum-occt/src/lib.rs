@@ -12,8 +12,9 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    canonicalize_segments, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
-    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D,
+    canonicalize_faces, canonicalize_segments, EdgeKey, EdgeKind, Face2D, FaceKey, GeometryBackend,
+    GeometryError, GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D,
+    FACE_PALETTE,
 };
 
 #[cxx::bridge(namespace = "datum_occt")]
@@ -100,6 +101,18 @@ mod ffi {
         // built-in, so — unlike ImportResult/MateResult — it needs no free-function
         // workaround). The wrapper canonicalizes the flat buffer into Segment2Ds.
         fn project_hlr(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+        ) -> Result<Vec<f64>>;
+        // Project solid `h`'s FRONT-FACING faces along `(dx,dy,dz)` and return them as a
+        // flat, variable-length record buffer: per kept face [stable_index, depth, n_pts,
+        // x0,y0, x1,y1, …]. A bridge MEMBER (Vec<f64> is a cxx built-in). The wrapper parses
+        // the records, assigns each a FACE_PALETTE color from its stable index, and
+        // canonicalizes the result into painter's order.
+        fn project_faces(
             self: Pin<&mut OcctCtx>,
             h: usize,
             dx: f64,
@@ -366,6 +379,54 @@ impl GeometryBackend for OcctBackend {
             })
             .collect();
         Ok(canonicalize_segments(segs))
+    }
+
+    fn project_faces(
+        &mut self,
+        h: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+    ) -> GeometryResult<Vec<Face2D>> {
+        // The shim returns the front faces as a flat buffer of VARIABLE-LENGTH records,
+        // one per kept face: [stable_index, depth, n_pts, x0,y0, x1,y1, …]. Walk the
+        // buffer record by record (a short/malformed record is an Err), build a Face2D
+        // per record — `color = FACE_PALETTE[stable_index % N]` (the palette lives in
+        // datum-core, the assignment is by the STABLE index so adjacent faces differ) —
+        // then run `canonicalize_faces` (quantize + drop degenerate + painter's-order
+        // sort), the single ordering authority, so the same solid yields the same Vec.
+        let flat = self.ctx.pin_mut().project_faces(h.0, dx, dy, dz).map_err(err)?;
+        let mut faces: Vec<Face2D> = Vec::new();
+        let mut i = 0usize;
+        while i < flat.len() {
+            // Each record needs at least the 3-double header [index, depth, n_pts].
+            if i + 3 > flat.len() {
+                return Err(GeometryError::new("project_faces: truncated record header"));
+            }
+            let index = flat[i] as usize;
+            let depth = flat[i + 1];
+            let n_pts = flat[i + 2];
+            // n_pts must be a non-negative integer the buffer can satisfy.
+            if !(n_pts.is_finite() && n_pts >= 0.0 && n_pts.fract() == 0.0) {
+                return Err(GeometryError::new("project_faces: invalid point count"));
+            }
+            let n_pts = n_pts as usize;
+            let body = i + 3;
+            if body + 2 * n_pts > flat.len() {
+                return Err(GeometryError::new("project_faces: truncated record body"));
+            }
+            let mut points: Vec<(f64, f64)> = Vec::with_capacity(n_pts);
+            for k in 0..n_pts {
+                points.push((flat[body + 2 * k], flat[body + 2 * k + 1]));
+            }
+            faces.push(Face2D {
+                points,
+                depth,
+                color: FACE_PALETTE[index % FACE_PALETTE.len()],
+            });
+            i = body + 2 * n_pts;
+        }
+        Ok(canonicalize_faces(faces))
     }
 
     fn offset_shape(&mut self, h: Handle, dist: f64) -> GeometryResult<Handle> {
@@ -2118,6 +2179,122 @@ mod tests {
         );
         assert!(
             b.project_hlr(Handle(99), 0.0, -1.0, 0.0).is_err(),
+            "an out-of-range handle is a clean Err, not a crash"
+        );
+    }
+
+    // ---- M11 colored surfaces: project_faces projects FRONT-FACING faces to polygons ----
+    //
+    // HERMETIC: solids are built directly via the backend (no STEP fixtures). The cull
+    // sign + depth direction are EMPIRICAL (amendment A/B): these tests PIN them — a
+    // FRONT view of a box keeps EXACTLY 1 face, an ISO view EXACTLY 3. The Rust wrapper
+    // canonicalizes (painter's order), so two projections of the same solid are EQUAL.
+
+    #[test]
+    fn project_faces_front_view_of_a_box_keeps_exactly_one_quad() {
+        // The FRONT view (look along −Y) of a 20mm box keeps EXACTLY the single
+        // front-facing quad (the y=0 face whose outward normal is −Y, pointing toward
+        // the viewer along the view dir). It is a 4-point polygon. This PINS the cull
+        // sign together with the iso test below.
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
+        let faces = b.project_faces(cube, 0.0, -1.0, 0.0).expect("front faces");
+        assert_eq!(
+            faces.len(),
+            1,
+            "a face-on FRONT view of a box keeps exactly 1 front face, got {}",
+            faces.len()
+        );
+        assert_eq!(
+            faces[0].points.len(),
+            4,
+            "the front face of a box is a 4-point quad, got {}",
+            faces[0].points.len()
+        );
+    }
+
+    #[test]
+    fn project_faces_iso_view_of_a_box_keeps_three_distinct_colored_quads() {
+        // The ISO view (look along (1,1,1)) of a 20mm box keeps EXACTLY the 3 visible
+        // faces — the x=0, y=0, z=0 quads (their outward normals −X/−Y/−Z each face the
+        // viewer). Each is a 4-point quad, the colors are DISTINCT (the palette is indexed
+        // by the stable per-face index), and the projection is deterministic across two
+        // calls. PINS the cull sign with the front-view test.
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
+        let faces = b.project_faces(cube, 1.0, 1.0, 1.0).expect("iso faces");
+        assert_eq!(
+            faces.len(),
+            3,
+            "the iso view of a box keeps exactly 3 front faces, got {}",
+            faces.len()
+        );
+        for f in &faces {
+            assert_eq!(f.points.len(), 4, "each iso box face is a 4-point quad");
+        }
+        // Distinct colors: the three stable indices map to three different palette slots.
+        let mut colors: Vec<u32> = faces.iter().map(|f| f.color).collect();
+        colors.sort_unstable();
+        colors.dedup();
+        assert_eq!(colors.len(), 3, "the three iso faces must have distinct colors");
+
+        // Determinism: a second identical call yields an EQUAL Vec (canonical order).
+        let faces2 = b.project_faces(cube, 1.0, 1.0, 1.0).expect("iso faces 2");
+        assert_eq!(
+            faces, faces2,
+            "two iso projections of the same box must be byte-identical (canonical order)"
+        );
+    }
+
+    #[test]
+    fn project_faces_top_view_of_a_box_returns_a_face_deterministically() {
+        // A +Z top view (look along −Z, i.e. dir (0,0,1)) of a box returns its single
+        // top (z=20) face, and the result is deterministic. The painter's order puts the
+        // near face LAST (amendment B); with one face the assertion is its presence +
+        // reproducibility (the near-draws-last ordering is unit-tested in datum-core).
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
+        let faces = b.project_faces(cube, 0.0, 0.0, 1.0).expect("top view");
+        assert_eq!(faces.len(), 1, "a +Z top view keeps exactly the top face");
+        assert_eq!(faces[0].points.len(), 4, "the top face is a 4-point quad");
+        let faces2 = b.project_faces(cube, 0.0, 0.0, 1.0).expect("top view 2");
+        assert_eq!(faces, faces2, "the top view must be deterministic");
+    }
+
+    #[test]
+    fn project_faces_of_a_cylinder_tessellates_a_curved_face() {
+        // The view of a Ø12 × 10mm cylinder (axis +Z) returns at least one face, and at
+        // least one returned face is a TESSELLATED curved polygon (> 4 points) — the
+        // curved side wall or a circular cap, exercising the GCPnts_UniformAbscissa
+        // sampling branch. No panic, deterministic.
+        let mut b = OcctBackend::new();
+        let cyl = b.cylinder(12.0, 10.0).expect("cylinder");
+        let faces = b.project_faces(cyl, 1.0, 1.0, 1.0).expect("iso cylinder faces");
+        assert!(!faces.is_empty(), "the cylinder view returns front faces");
+        assert!(
+            faces.iter().any(|f| f.points.len() > 4),
+            "a cylinder front face must include a tessellated (>4-point) curved polygon"
+        );
+        let faces2 = b.project_faces(cyl, 1.0, 1.0, 1.0).expect("iso cylinder faces 2");
+        assert_eq!(faces, faces2, "the cylinder face projection must be deterministic");
+    }
+
+    #[test]
+    fn project_faces_guards_bad_inputs_with_clean_errors() {
+        // A zero/degenerate direction and an out-of-range handle are clean Errs, never a
+        // crash (mirrors project_hlr's guard tests).
+        let mut b = OcctBackend::new();
+        let cube = b.box3(10.0, 10.0, 10.0).expect("cube");
+        assert!(
+            b.project_faces(cube, 0.0, 0.0, 0.0).is_err(),
+            "a zero view direction is a clean Err, not a crash"
+        );
+        assert!(
+            b.project_faces(cube, f64::NAN, 0.0, 1.0).is_err(),
+            "a non-finite view direction is a clean Err, not a crash"
+        );
+        assert!(
+            b.project_faces(Handle(99), 0.0, -1.0, 0.0).is_err(),
             "an out-of-range handle is a clean Err, not a crash"
         );
     }

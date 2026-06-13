@@ -1626,3 +1626,182 @@ fn draw_png_output_is_byte_identical_across_two_runs() {
     let _ = std::fs::remove_file(&out1);
     let _ = std::fs::remove_file(&out2);
 }
+
+// ---- M11 colored surfaces: `datum draw --color` -----------------------------
+//
+// `--color` opts into the colored-surface fills: each view's front faces are
+// projected and filled (a `<polygon>` per face in SVG, an ` rg` fill op in PDF,
+// and an RGB raster in PNG). The default (no `--color`) stays a clean grayscale
+// line drawing with no fills — the regression guard below pins that contrast.
+//
+// The IHDR color-type byte sits at a FIXED PNG offset: 8-byte signature + 4 length
+// + 4 "IHDR" + 4 width + 4 height + 1 bit-depth = offset 25 is the color type
+// (0 = grayscale, 2 = RGB). Same UNIQUE-temp-filename convention as the tests above.
+
+/// The byte offset of the IHDR color-type field in a PNG: 8 (signature) + 4 (chunk
+/// length) + 4 ("IHDR") + 4 (width) + 4 (height) + 1 (bit depth) = 25.
+const PNG_COLORTYPE_OFFSET: usize = 25;
+
+#[test]
+fn draw_color_svg_has_filled_polygons() {
+    // `--color` fills faces: the SVG must carry at least one `<polygon ... fill="#...`.
+    let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate.svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--color",
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw --color to .svg should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let svg = std::fs::read_to_string(&out).expect("svg written");
+    assert!(
+        svg.contains("<polygon") && svg.contains("fill=\"#"),
+        "a colored SVG must contain filled <polygon> faces:\n{svg}"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_color_png_is_rgb_colortype_two() {
+    // `--color` switches the PNG to RGB: the IHDR color-type byte (offset 25) is 2.
+    let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate_png.png");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--color",
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw --color to .png should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let bytes = std::fs::read(&out).expect("png written");
+    assert!(
+        bytes.starts_with(PNG_SIGNATURE),
+        "the output must be a PNG (8-byte signature)"
+    );
+    assert!(
+        bytes.len() > PNG_COLORTYPE_OFFSET,
+        "the PNG must be long enough to hold an IHDR header"
+    );
+    assert_eq!(
+        bytes[PNG_COLORTYPE_OFFSET], 2,
+        "a colored PNG must use IHDR color type 2 (RGB), got {}",
+        bytes[PNG_COLORTYPE_OFFSET]
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_color_pdf_has_an_rg_fill_operator() {
+    // `--color` fills faces in the PDF: the content stream must carry an ` rg` fill
+    // operator (read as latin1 bytes — the PDF is binary).
+    let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate_pdf.pdf");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--color",
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw --color to .pdf should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let bytes = std::fs::read(&out).expect("pdf written");
+    assert!(bytes.starts_with(b"%PDF"), "the output must be a PDF document");
+    // Decode latin1 (each byte is a code point) so we can substring-search the binary
+    // content stream for the ` rg` (set-fill-color) operator.
+    let text: String = bytes.iter().map(|&b| b as char).collect();
+    assert!(
+        text.contains(" rg"),
+        "a colored PDF must carry an ` rg` fill-color operator"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_without_color_stays_grayscale_and_has_no_polygons() {
+    // Regression guard: WITHOUT `--color`, the PNG stays grayscale (IHDR color type 0)
+    // and the SVG has NO `<polygon>` fills — the default is a clean line drawing.
+    let png = std::env::temp_dir().join("datum_cli_draw_default_gray_png.png");
+    let svg = std::env::temp_dir().join("datum_cli_draw_default_no_polygon.svg");
+    let _ = std::fs::remove_file(&png);
+    let _ = std::fs::remove_file(&svg);
+
+    let (pc, ps, pe) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        png.to_str().unwrap(),
+    ]);
+    assert_eq!(pc, Some(0), "default png draw must exit 0; stdout:\n{ps}\nstderr:\n{pe}");
+    let png_bytes = std::fs::read(&png).expect("png written");
+    assert!(png_bytes.starts_with(PNG_SIGNATURE), "must be a PNG");
+    assert_eq!(
+        png_bytes[PNG_COLORTYPE_OFFSET], 0,
+        "the default PNG must be grayscale (IHDR color type 0), got {}",
+        png_bytes[PNG_COLORTYPE_OFFSET]
+    );
+
+    let (sc, ss, se) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        svg.to_str().unwrap(),
+    ]);
+    assert_eq!(sc, Some(0), "default svg draw must exit 0; stdout:\n{ss}\nstderr:\n{se}");
+    let svg_text = std::fs::read_to_string(&svg).expect("svg written");
+    assert!(
+        !svg_text.contains("<polygon"),
+        "the default (no --color) SVG must have NO <polygon> fills:\n{svg_text}"
+    );
+
+    let _ = std::fs::remove_file(&png);
+    let _ = std::fs::remove_file(&svg);
+}
+
+#[test]
+fn draw_color_png_is_byte_identical_across_two_runs() {
+    // Determinism: two `--color` `.png` runs of the SAME design are byte-identical
+    // (deterministic face order, color assignment, painter's sort, and raster).
+    let out1 = std::env::temp_dir().join("datum_cli_draw_color_png_determ_1.png");
+    let out2 = std::env::temp_dir().join("datum_cli_draw_color_png_determ_2.png");
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+    let (c1, _s1, e1) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out1.to_str().unwrap(),
+        "--color",
+    ]);
+    let (c2, _s2, e2) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out2.to_str().unwrap(),
+        "--color",
+    ]);
+    assert_eq!(c1, Some(0), "first colored png run must exit 0; stderr:\n{e1}");
+    assert_eq!(c2, Some(0), "second colored png run must exit 0; stderr:\n{e2}");
+    let png1 = std::fs::read(&out1).expect("png 1 written");
+    let png2 = std::fs::read(&out2).expect("png 2 written");
+    assert_eq!(
+        png1, png2,
+        "the colored PNG must be byte-identical across two runs (deterministic)"
+    );
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+}

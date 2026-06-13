@@ -27,7 +27,7 @@
 //! panic / `unwrap` on any path — every plotted pixel is bounds-guarded (Amendment N1) and
 //! every glyph byte is provably in range (Amendment N6).
 
-use crate::draw::{LineP, RectP, SheetLayout, HIDDEN_DASH_MM};
+use crate::draw::{FillP, LineP, RectP, SheetLayout, HIDDEN_DASH_MM};
 use crate::geom::EdgeKind;
 
 /// Pixels per millimetre. The A4-landscape sheet (297×210 mm) rasterises to ≈1188×840 px
@@ -57,41 +57,60 @@ fn to_px(mm: f64, dim: u32) -> i64 {
         .clamp(0.0, (dim - 1) as f64) as i64
 }
 
-/// Render a placed [`SheetLayout`] as a deterministic, dependency-free 8-bit grayscale PNG
-/// byte stream (black line art on a white background).
+/// Render a placed [`SheetLayout`] as a deterministic, dependency-free PNG byte stream of
+/// black line art on a white background.
+///
+/// Two MODES, chosen by whether ANY section carries colored fills (M11 `--color`):
+///  - **No fills (the default):** 8-bit **GRAYSCALE** (PNG color_type 0, 1 byte/px) — the
+///    output is BYTE-FOR-BYTE the pre-M11 wireframe PNG (a hard regression invariant).
+///  - **Any fills:** 8-bit **RGB** (PNG color_type 2, 3 bytes/px) — the colored faces are
+///    scanline-filled first (painter's order), then the same black edges + font are drawn
+///    on top (black = `(0,0,0)` in RGB).
 ///
 /// The raster is `w = round(sheet_w * PX_PER_MM) × h = round(sheet_h * PX_PER_MM)` px,
-/// initialised white (255). Every [`LineP`] and every [`RectP`] edge is drawn black (0)
-/// via integer Bresenham; every `TextP` is blitted with the embedded 5×7 font. The pixel
-/// buffer is then PNG-encoded (signature + IHDR + IDAT(zlib/stored) + IEND).
+/// initialised white. Every [`LineP`]/[`RectP`] edge is black via integer Bresenham; every
+/// `TextP` is blitted with the embedded 5×7 font. The buffer is then PNG-encoded
+/// (signature + IHDR + IDAT(zlib/stored) + IEND), with the IHDR color_type, the raster
+/// size (`w*h*bpp`), and the filtered scanline width (`1 + w*bpp`) all switching on `bpp`.
 pub fn render(layout: &SheetLayout) -> Vec<u8> {
     // The raster size, via the same rounding rule used for coordinates (consistency).
     let w = (layout.sheet_w * PX_PER_MM as f64).round().max(1.0) as u32;
     let h = (layout.sheet_h * PX_PER_MM as f64).round().max(1.0) as u32;
 
-    // The grayscale framebuffer, one byte per pixel, row-major, initialised white.
-    let mut buf = vec![255u8; (w as usize) * (h as usize)];
+    // Colored mode iff any section carries a fill. The no-fill path stays grayscale and
+    // byte-identical to the pre-M11 output (regression invariant).
+    let color = layout.sections.iter().any(|s| !s.fills.is_empty());
+    let bpp: usize = if color { 3 } else { 1 };
+
+    // The framebuffer, `bpp` bytes per pixel, row-major, initialised white (255 in every
+    // channel — white for both grayscale and RGB).
+    let mut buf = vec![255u8; (w as usize) * (h as usize) * bpp];
 
     // Rasterise every section's geometry. Sections / Vecs iterate in fixed order, so the
     // pixel buffer is a deterministic function of the layout.
     for section in &layout.sections {
+        // Colored surface fills FIRST (painter's order, back-to-front), so the black edges
+        // below cover them. Only reached in color mode (a grayscale buffer has no fills).
+        for f in &section.fills {
+            fill_polygon(&mut buf, w, h, bpp, f);
+        }
         for l in &section.lines {
-            draw_line(&mut buf, w, h, l);
+            draw_line(&mut buf, w, h, bpp, l);
         }
         for r in &section.rects {
             // A RectP renders as its FOUR edges (matching the PDF path), each through the
             // same Bresenham line routine — no native rectangle, so the frame is one
             // consistent code path.
             for edge in rect_edges(r) {
-                draw_line(&mut buf, w, h, &edge);
+                draw_line(&mut buf, w, h, bpp, &edge);
             }
         }
         for t in &section.texts {
-            draw_text(&mut buf, w, h, t);
+            draw_text(&mut buf, w, h, bpp, t);
         }
     }
 
-    encode_png(w, h, &buf)
+    encode_png(w, h, bpp, &buf)
 }
 
 /// The four edges of a rectangle frame as [`LineP`]s (top, right, bottom, left), in mm,
@@ -108,14 +127,124 @@ fn rect_edges(r: &RectP) -> [LineP; 4] {
     ]
 }
 
-/// Plot one black pixel — the SINGLE bounds-guarded write (Amendment N1). EVERY pixel
+/// Plot one BLACK pixel — the SINGLE bounds-guarded write (Amendment N1). EVERY pixel
 /// painted (Bresenham steps AND glyph cells) goes through here, so a coordinate at the
 /// sheet edge (`x == w`, `y == h`, or a negative interpolation) can never index out of
-/// bounds. Silently drops any pixel outside `0..w × 0..h`.
+/// bounds. Silently drops any pixel outside `0..w × 0..h`. Writes black in EVERY channel:
+/// one `0` byte in grayscale (`bpp == 1`), three `0` bytes (0,0,0) in RGB (`bpp == 3`).
 #[inline]
-fn plot(buf: &mut [u8], w: u32, h: u32, x: i64, y: i64) {
+fn plot(buf: &mut [u8], w: u32, h: u32, bpp: usize, x: i64, y: i64) {
     if x >= 0 && (x as u32) < w && y >= 0 && (y as u32) < h {
-        buf[(y as u32 * w + x as u32) as usize] = 0;
+        let base = ((y as u32 * w + x as u32) as usize) * bpp;
+        for c in 0..bpp {
+            buf[base + c] = 0;
+        }
+    }
+}
+
+/// Set one pixel to an arbitrary `0xRRGGBB` color — the bounds-guarded COLOR write used by
+/// the scanline fill (RGB mode only, `bpp == 3`). In grayscale mode (`bpp == 1`) there are
+/// no fills, so this is never reached for `bpp != 3`; it nonetheless degrades safely
+/// (writing the red channel's value) rather than panicking. Drops any out-of-bounds pixel.
+#[inline]
+fn plot_rgb(buf: &mut [u8], w: u32, h: u32, bpp: usize, x: i64, y: i64, color: u32) {
+    if x >= 0 && (x as u32) < w && y >= 0 && (y as u32) < h {
+        let base = ((y as u32 * w + x as u32) as usize) * bpp;
+        let r = ((color >> 16) & 0xFF) as u8;
+        let g = ((color >> 8) & 0xFF) as u8;
+        let b = (color & 0xFF) as u8;
+        if bpp >= 3 {
+            buf[base] = r;
+            buf[base + 1] = g;
+            buf[base + 2] = b;
+        } else {
+            buf[base] = r;
+        }
+    }
+}
+
+/// Fill one [`FillP`] polygon with its color via a deterministic INTEGER scanline fill
+/// (even-odd rule). For each raster row `y` between the polygon's min/max pixel rows, it
+/// collects the x of every edge crossing that row's center, sorts them (ascending integer
+/// order), and fills the pixel span between each consecutive crossing PAIR. All arithmetic
+/// is integer / bounds-clamped: spans are clipped to `0..w`, rows to `0..h`, so there is
+/// no OOB write and no panic. A polygon with fewer than 3 vertices is skipped.
+fn fill_polygon(buf: &mut [u8], w: u32, h: u32, bpp: usize, f: &FillP) {
+    let n = f.points.len();
+    if n < 3 {
+        return;
+    }
+    // Convert the ring to integer pixel vertices (the same to_px rule the edges use, so a
+    // fill registers with its wireframe). The y is used at row centers below.
+    let verts: Vec<(i64, i64)> =
+        f.points.iter().map(|&(x, y)| (to_px(x, w), to_px(y, h))).collect();
+
+    // The polygon's pixel-row extent, clamped to the raster.
+    let mut y_min = i64::MAX;
+    let mut y_max = i64::MIN;
+    for &(_, vy) in &verts {
+        if vy < y_min {
+            y_min = vy;
+        }
+        if vy > y_max {
+            y_max = vy;
+        }
+    }
+    let y_lo = y_min.max(0);
+    let y_hi = y_max.min(h as i64 - 1);
+
+    // A reusable crossing buffer (cleared per row) — no per-row allocation churn beyond
+    // its capacity, and deterministic.
+    let mut xs: Vec<i64> = Vec::with_capacity(verts.len());
+    for y in y_lo..=y_hi {
+        // Sample at the row CENTER (y + 0.5) so a horizontal edge exactly on `y` never
+        // double-counts; in integer terms compare against `2*y + 1` vs doubled vertex ys.
+        let yy = 2 * y + 1;
+        xs.clear();
+        for i in 0..n {
+            let (x0, y0) = verts[i];
+            let (x1, y1) = verts[(i + 1) % n];
+            let (ya, yb) = (2 * y0, 2 * y1);
+            // Does the scan line (at yy) cross this edge's y-range? Half-open in the higher
+            // endpoint so shared vertices count exactly once (even-odd correctness).
+            let crosses = (ya <= yy && yy < yb) || (yb <= yy && yy < ya);
+            if crosses {
+                // Linear interpolation of the crossing x at yy, in integer math (rounded).
+                // x = x0 + (x1 - x0) * (yy - ya) / (yb - ya).
+                let dy = yb - ya;
+                if dy != 0 {
+                    let num = (x1 - x0) * (yy - ya);
+                    // Round to nearest integer pixel.
+                    let xc = x0 + div_round(num, dy);
+                    xs.push(xc);
+                }
+            }
+        }
+        xs.sort_unstable();
+        // Fill spans between crossing PAIRS (even-odd): (xs[0],xs[1]), (xs[2],xs[3]), …
+        let mut k = 0;
+        while k + 1 < xs.len() {
+            let xa = xs[k].max(0);
+            let xb = xs[k + 1].min(w as i64 - 1);
+            let mut x = xa;
+            while x <= xb {
+                plot_rgb(buf, w, h, bpp, x, y, f.color);
+                x += 1;
+            }
+            k += 2;
+        }
+    }
+}
+
+/// Integer division of `a` by `b` rounded to the nearest integer (ties away from zero),
+/// for the scanline crossing-x interpolation. `b` is guaranteed non-zero by the caller.
+fn div_round(a: i64, b: i64) -> i64 {
+    // Work with the sign factored out so rounding is symmetric.
+    let (a, b) = if b < 0 { (-a, -b) } else { (a, b) };
+    if a >= 0 {
+        (a + b / 2) / b
+    } else {
+        -((-a + b / 2) / b)
     }
 }
 
@@ -125,13 +254,13 @@ fn plot(buf: &mut [u8], w: u32, h: u32, x: i64, y: i64) {
 /// Endpoints come through the single [`to_px`] conversion (rounded + clamped in-bounds);
 /// the inner loop still guards every plotted pixel via [`plot`]. No anti-aliasing — crisp
 /// 1px lines are both correct for technical line art and trivially deterministic.
-fn draw_line(buf: &mut [u8], w: u32, h: u32, l: &LineP) {
+fn draw_line(buf: &mut [u8], w: u32, h: u32, bpp: usize, l: &LineP) {
     let dashed = l.kind == EdgeKind::Hidden;
     bresenham(l, w, h, |step, x, y| {
         // Solid: ink every step. Dashed: ink only the "on" half of the DASH_PX cycle —
         // `(step / DASH_PX) % 2 == 0` is on, the next run is the gap, and so on.
         if !dashed || (step / DASH_PX) % 2 == 0 {
-            plot(buf, w, h, x, y);
+            plot(buf, w, h, bpp, x, y);
         }
     });
 }
@@ -178,7 +307,7 @@ fn bresenham(l: &LineP, w: u32, h: u32, mut step_fn: impl FnMut(i64, i64, i64)) 
 /// (top = `baseline_y - 7*s`). Each char is transliterated to a printable ASCII byte in
 /// `0x20..=0x7E` (so the `FONT` index is provably valid — never an OOB panic), drawn at an
 /// integer scale `s`, and the pen advances `(5 + 1) * s` px per char.
-fn draw_text(buf: &mut [u8], w: u32, h: u32, t: &crate::draw::TextP) {
+fn draw_text(buf: &mut [u8], w: u32, h: u32, bpp: usize, t: &crate::draw::TextP) {
     // Integer pixel scale: the glyph is 7 rows tall, so a `size_mm`-tall cap maps to
     // s = round(size_mm * PX_PER_MM / 7), at least 1.
     let s = ((t.size * PX_PER_MM as f64 / 7.0).round() as i64).max(1);
@@ -215,7 +344,7 @@ fn draw_text(buf: &mut [u8], w: u32, h: u32, t: &crate::draw::TextP) {
                     let py0 = top_y + r * s;
                     for ddy in 0..s {
                         for ddx in 0..s {
-                            plot(buf, w, h, px0 + ddx, py0 + ddy);
+                            plot(buf, w, h, bpp, px0 + ddx, py0 + ddy);
                         }
                     }
                 }
@@ -231,35 +360,41 @@ fn draw_text(buf: &mut [u8], w: u32, h: u32, t: &crate::draw::TextP) {
 // PNG encoding (hand-rolled — signature + IHDR + IDAT(zlib/stored DEFLATE) + IEND).
 // ---------------------------------------------------------------------------
 
-/// Encode a `w × h` 8-bit grayscale buffer as a complete PNG byte stream. Layout:
-/// signature, IHDR (13 bytes), IDAT (a zlib stream of stored DEFLATE blocks over the
-/// filtered scanlines), IEND. Every chunk carries a BIG-endian CRC-32 over `type + data`.
-fn encode_png(w: u32, h: u32, buf: &[u8]) -> Vec<u8> {
+/// Encode a `w × h` 8-bit buffer as a complete PNG byte stream. `bpp` selects the mode:
+/// `1` = GRAYSCALE (color_type 0), `3` = RGB (color_type 2). Layout: signature, IHDR (13
+/// bytes), IDAT (a zlib stream of stored DEFLATE blocks over the filtered scanlines), IEND.
+/// Every chunk carries a BIG-endian CRC-32 over `type + data`. Only the IHDR color_type
+/// and the filtered scanline width (`1 + w*bpp`) depend on `bpp`; the
+/// stored-DEFLATE/CRC/Adler machinery is identical, so the grayscale (`bpp == 1`) output is
+/// byte-for-byte the pre-M11 encoder.
+fn encode_png(w: u32, h: u32, bpp: usize, buf: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     // PNG signature (fixed 8 bytes).
     out.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
 
     // --- IHDR (13 data bytes) ---
-    // width (4 BE), height (4 BE), bit_depth=8, color_type=0 (grayscale),
+    // width (4 BE), height (4 BE), bit_depth=8, color_type (0 grayscale / 2 RGB),
     // compression=0, filter=0, interlace=0. Width/height are BIG-endian (N7).
+    let color_type: u8 = if bpp == 3 { 2 } else { 0 };
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&w.to_be_bytes());
     ihdr.extend_from_slice(&h.to_be_bytes());
     ihdr.push(8); // bit depth
-    ihdr.push(0); // color type: 0 = grayscale
+    ihdr.push(color_type); // color type: 0 = grayscale, 2 = RGB
     ihdr.push(0); // compression method: 0 = deflate
     ihdr.push(0); // filter method: 0
     ihdr.push(0); // interlace method: 0 = none
     write_chunk(&mut out, b"IHDR", &ihdr);
 
     // --- IDAT (zlib stream of the filtered scanlines) ---
-    // Build the filtered raster: for each row, a 0x00 filter-type byte then the row's `w`
-    // grayscale bytes. Total = h*(1+w) bytes.
-    let mut filtered = Vec::with_capacity((h as usize) * (1 + w as usize));
+    // Build the filtered raster: for each row, a 0x00 filter-type byte then the row's
+    // `w*bpp` sample bytes. Total = h*(1 + w*bpp) bytes.
+    let row_bytes = w as usize * bpp;
+    let mut filtered = Vec::with_capacity((h as usize) * (1 + row_bytes));
     for row in 0..h as usize {
         filtered.push(0); // filter type 0 (None)
-        let start = row * w as usize;
-        filtered.extend_from_slice(&buf[start..start + w as usize]);
+        let start = row * row_bytes;
+        filtered.extend_from_slice(&buf[start..start + row_bytes]);
     }
     let idat = zlib_stored(&filtered);
     write_chunk(&mut out, b"IDAT", &idat);
@@ -484,6 +619,7 @@ mod tests {
     fn mock_layout() -> SheetLayout {
         let view = LayoutSection {
             kind: SectionKind::View(ViewDir::Front),
+            fills: Vec::new(),
             lines: vec![
                 LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind: EdgeKind::Visible },
                 LineP { x1: 50.0, y1: 10.0, x2: 50.0, y2: 40.0, width: 0.25, kind: EdgeKind::Visible },
@@ -493,6 +629,7 @@ mod tests {
         };
         let tb = LayoutSection {
             kind: SectionKind::TitleBlock,
+            fills: Vec::new(),
             lines: Vec::new(),
             rects: vec![RectP { x: 12.0, y: 170.0, w: 273.0, h: 28.0, width: 0.35 }],
             texts: vec![TextP {
@@ -684,6 +821,7 @@ mod tests {
             scale: 1.0,
             sections: vec![LayoutSection {
                 kind: SectionKind::TitleBlock,
+                fills: Vec::new(),
                 lines: Vec::new(),
                 rects: Vec::new(),
                 texts: vec![TextP {
@@ -775,6 +913,7 @@ mod tests {
             scale: 1.0,
             sections: vec![LayoutSection {
                 kind: SectionKind::TitleBlock,
+                fills: Vec::new(),
                 lines: Vec::new(),
                 rects: Vec::new(),
                 texts: vec![TextP { x: 20.0, y: 100.0, size, content: "L".to_string() }],
@@ -815,6 +954,7 @@ mod tests {
             scale: 1.0,
             sections: vec![LayoutSection {
                 kind: SectionKind::View(ViewDir::Front),
+                fills: Vec::new(),
                 lines: vec![LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind }],
                 rects: Vec::new(),
                 texts: Vec::new(),
@@ -878,5 +1018,118 @@ mod tests {
         let png = render(&mock_layout());
         assert!(!png.is_empty());
         assert_eq!(&png[0..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    }
+
+    // --- M11 `--color` RGB-mode tests ---
+
+    /// The mock layout PLUS a colored fill in the view section, to drive the RGB path. The
+    /// fill is a 30×30 mm quad anchored at (10,10) so its interior covers known pixels.
+    fn colored_mock_layout() -> SheetLayout {
+        let mut layout = mock_layout();
+        layout.sections[0].fills.push(FillP {
+            points: vec![(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)],
+            color: 0xE06666,
+        });
+        layout
+    }
+
+    /// Decode a rendered RGB PNG back to `(w, h, pixels)` where `pixels[(y*w+x)*3 + c]` is
+    /// channel `c` (test-only). Reuses the stored-DEFLATE walk; strips the 1-byte filter of
+    /// each `w*3`-byte row.
+    fn decode_rgb(png: &[u8]) -> (usize, usize, Vec<u8>) {
+        let chunks = parse_chunks(png);
+        let ihdr = &chunks[0].1;
+        let w = be_u32(&ihdr[0..4]) as usize;
+        let h = be_u32(&ihdr[4..8]) as usize;
+        let idat: Vec<u8> = chunks
+            .into_iter()
+            .find(|c| &c.0 == b"IDAT")
+            .map(|c| c.1)
+            .expect("IDAT present");
+        let body = &idat[2..idat.len() - 4];
+        let mut p = 0usize;
+        let mut filtered = Vec::new();
+        loop {
+            let bfinal = body[p] & 1 == 1;
+            let len = u16::from_le_bytes([body[p + 1], body[p + 2]]) as usize;
+            p += 5;
+            filtered.extend_from_slice(&body[p..p + len]);
+            p += len;
+            if bfinal {
+                break;
+            }
+        }
+        let row_bytes = w * 3;
+        let mut pixels = Vec::with_capacity(row_bytes * h);
+        for row in 0..h {
+            let start = row * (1 + row_bytes) + 1;
+            pixels.extend_from_slice(&filtered[start..start + row_bytes]);
+        }
+        (w, h, pixels)
+    }
+
+    #[test]
+    fn no_fills_stays_grayscale_color_type_0() {
+        // The no-color path: IHDR color_type byte is 0 (grayscale), the pre-M11 default.
+        let png = render(&mock_layout());
+        let chunks = parse_chunks(&png);
+        assert_eq!(chunks[0].1[9], 0, "no fills ⇒ color_type 0 (grayscale)");
+    }
+
+    #[test]
+    fn fills_switch_to_rgb_color_type_2_and_fill_a_pixel() {
+        // With a fill present: IHDR color_type is 2 (RGB), and a pixel inside the quad is
+        // the fill color (0xE06666) — proving the scanline fill ran.
+        let png = render(&colored_mock_layout());
+        let chunks = parse_chunks(&png);
+        assert_eq!(chunks[0].1[9], 2, "fills present ⇒ color_type 2 (RGB)");
+
+        let (w, _h, px) = decode_rgb(&png);
+        // A pixel well inside the quad (mm (25,25) → px (100,100)).
+        let (x, y) = (100usize, 100usize);
+        let base = (y * w + x) * 3;
+        assert_eq!(
+            (px[base], px[base + 1], px[base + 2]),
+            (0xE0, 0x66, 0x66),
+            "the quad interior is filled with 0xE06666",
+        );
+    }
+
+    #[test]
+    fn rgb_render_is_byte_identical_across_runs() {
+        // Determinism in color mode: two renders of the same colored layout are identical.
+        let a = render(&colored_mock_layout());
+        let b = render(&colored_mock_layout());
+        assert_eq!(a, b, "the colored PNG must be byte-identical across runs");
+    }
+
+    #[test]
+    fn black_edge_draws_on_top_of_fill() {
+        // The painter's order: a black edge over a colored fill must leave a BLACK pixel
+        // (0,0,0) where the edge runs, not the fill color — fills are drawn before lines.
+        let mut layout = mock_layout();
+        layout.sections[0].fills.push(FillP {
+            points: vec![(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)],
+            color: 0xE06666,
+        });
+        // A horizontal edge across the quad interior at y = 25mm (px row 100).
+        layout.sections[0].lines.push(LineP {
+            x1: 10.0,
+            y1: 25.0,
+            x2: 40.0,
+            y2: 25.0,
+            width: 0.25,
+            kind: EdgeKind::Visible,
+        });
+        let png = render(&layout);
+        let (w, _h, px) = decode_rgb(&png);
+        // The edge row is y = round(25*4) = 100; pick an x mid-span (mm 25 → px 100).
+        let (x, y) = (100usize, 100usize);
+        let base = (y * w + x) * 3;
+        assert_eq!(
+            (px[base], px[base + 1], px[base + 2]),
+            (0, 0, 0),
+            "the black edge draws ON TOP of the fill",
+        );
     }
 }

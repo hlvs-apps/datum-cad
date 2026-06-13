@@ -20,7 +20,9 @@
 //! builds with NO OCCT. [`project_drawing`] is generic over the backend trait, so the
 //! real `OcctBackend` drives it in production and a mock drives it in tests.
 
-use crate::geom::{EdgeKind, GeometryBackend, GeometryError, GeometryResult, Handle, Segment2D};
+use crate::geom::{
+    EdgeKind, Face2D, GeometryBackend, GeometryError, GeometryResult, Handle, Segment2D,
+};
 use crate::ir::format_value;
 use std::fmt::Write as _;
 
@@ -72,6 +74,11 @@ pub struct ProjectedView {
     /// The view's visible edges as 2D segments (canonical order, may be empty if the
     /// view failed to project — see [`project_drawing`]).
     pub segments: Vec<Segment2D>,
+    /// The view's COLORED front faces in painter's order (M11 — `datum draw --color`).
+    /// EMPTY unless faces were requested (`with_faces`) AND the view's face projection
+    /// succeeded; an Err or the no-color path leaves it empty (so the wireframe-only
+    /// output is unchanged). See [`project_drawing_with`].
+    pub faces: Vec<Face2D>,
 }
 
 /// A full drawing: the projected views + measured overall extents + title-block fields.
@@ -109,6 +116,29 @@ pub fn project_drawing(
     title: String,
     version: String,
 ) -> GeometryResult<(Drawing, Vec<String>)> {
+    // The wireframe-only path: no colored faces (so existing callers / the no-`--color`
+    // CLI path are byte-for-byte unchanged).
+    project_drawing_with(backend, root, title, version, false)
+}
+
+/// Project the four Phase-1 views of `root` like [`project_drawing`], OPTIONALLY also
+/// projecting each view's COLORED front faces for surface fills (M11 — `datum draw
+/// --color`).
+///
+/// When `with_faces` is true, each view ALSO calls
+/// [`project_faces`](GeometryBackend::project_faces); the result is stored on
+/// [`ProjectedView::faces`]. Like the edge projection it is PER-VIEW RESILIENT: an `Err`
+/// (e.g. the stub / no-kernel path, or a single view that fails) becomes NO faces for that
+/// view plus a `note:` warning — never a hard failure. When `with_faces` is false (the
+/// default [`project_drawing`] path), no face projection runs and every view's `faces` is
+/// empty, so the output is identical to the wireframe-only drawing.
+pub fn project_drawing_with(
+    backend: &mut impl GeometryBackend,
+    root: Handle,
+    title: String,
+    version: String,
+    with_faces: bool,
+) -> GeometryResult<(Drawing, Vec<String>)> {
     let mut views: Vec<ProjectedView> = Vec::with_capacity(PHASE1_VIEWS.len());
     let mut warnings: Vec<String> = Vec::new();
 
@@ -116,16 +146,29 @@ pub fn project_drawing(
     // warning (resilient), so one bad projection never sinks the whole drawing.
     for &dir in &PHASE1_VIEWS {
         let (dx, dy, dz) = dir.dir();
-        match backend.project_hlr(root, dx, dy, dz) {
-            Ok(segments) => views.push(ProjectedView { dir, segments }),
+        let segments = match backend.project_hlr(root, dx, dy, dz) {
+            Ok(segments) => segments,
             Err(e) => {
                 warnings.push(format!("view {} could not be projected: {}", dir.label(), e));
-                views.push(ProjectedView {
-                    dir,
-                    segments: Vec::new(),
-                });
+                Vec::new()
             }
-        }
+        };
+        // Colored faces, only when requested. Per-view resilient like the edges: an Err
+        // (the stub path, or a single failed view) yields NO faces + a warning, never a
+        // hard failure.
+        let faces = if with_faces {
+            match backend.project_faces(root, dx, dy, dz) {
+                Ok(faces) => faces,
+                Err(e) => {
+                    warnings
+                        .push(format!("view {} faces could not be projected: {}", dir.label(), e));
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        views.push(ProjectedView { dir, segments, faces });
     }
 
     // A drawing with ZERO visible edges anywhere is degenerate — a hard error, never a
@@ -174,6 +217,19 @@ pub fn project_drawing(
 // formats can never disagree (the same-IR / DRY invariant). Coordinate frame:
 // top-left origin, Y grows DOWN, millimetres (the PDF renderer flips Y itself).
 // ---------------------------------------------------------------------------
+
+/// A placed COLORED face fill on the sheet (mm, top-left origin, Y-down) — M11 `datum
+/// draw --color`. `points` is the placed closed polygon (already scaled, Y-flipped, and
+/// seated at the cell origin like the lines, so it registers EXACTLY with the wireframe);
+/// `color` is packed `0xRRGGBB`. Fills are stored in painter's order (back-to-front) and
+/// every serializer draws them BEFORE the section's lines, so the black edges read on top.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FillP {
+    /// The placed closed polygon ring `(x, y)` (mm, top-left origin, Y-down).
+    pub points: Vec<(f64, f64)>,
+    /// The fill color as packed `0xRRGGBB`.
+    pub color: u32,
+}
 
 /// A placed line on the sheet (mm, top-left origin, Y-down). `width` is the stroke
 /// width (mm); `kind` selects solid (Visible) vs dashed (Hidden) rendering.
@@ -240,6 +296,11 @@ pub enum SectionKind {
 pub struct LayoutSection {
     /// What this section is.
     pub kind: SectionKind,
+    /// Placed COLORED face fills (M11 — `datum draw --color`), in painter's order
+    /// (back-to-front). EMPTY unless `--color` was set; every serializer draws these
+    /// BEFORE [`lines`](LayoutSection::lines) so edges read on top. When empty the output
+    /// is byte-for-byte the wireframe-only drawing.
+    pub fills: Vec<FillP>,
     /// Placed lines (view edges, etc.).
     pub lines: Vec<LineP>,
     /// Placed rectangle frames (the title-block frame).
@@ -379,10 +440,13 @@ impl Drawing {
             };
             let (ox, oy) = cell_origin(dir);
             let mut lines: Vec<LineP> = Vec::with_capacity(view.segments.len());
+            let mut fills: Vec<FillP> = Vec::with_capacity(view.faces.len());
 
             // Place the view's geometry: scale it, flip Y (sheet Y grows downward, drawing
             // Y grows upward), and seat its bbox at the cell origin. If the view is empty
-            // there is no bbox — just the label.
+            // there is no bbox — just the label. The face bbox MUST share the segment bbox
+            // (so fills register exactly with the wireframe); the fills are placed with the
+            // SAME `place` transform, NOT a face-only bbox.
             if let Some((min_x, _min_y, _max_x, max_y)) = view_bbox(&view.segments) {
                 let place = |x: f64, y: f64| -> (f64, f64) {
                     let px = ox + (x - min_x) * scale;
@@ -391,6 +455,13 @@ impl Drawing {
                     let py = oy + (max_y - y) * scale;
                     (crate::geom::quantize(px), crate::geom::quantize(py))
                 };
+                // Place the colored faces FIRST so they precede the lines (painter's order
+                // is already established by canonicalize_faces; placement preserves it).
+                for f in &view.faces {
+                    let points: Vec<(f64, f64)> =
+                        f.points.iter().map(|&(x, y)| place(x, y)).collect();
+                    fills.push(FillP { points, color: f.color });
+                }
                 for s in &view.segments {
                     let (x1, y1) = place(s.a.0, s.a.1);
                     let (x2, y2) = place(s.b.0, s.b.1);
@@ -407,6 +478,7 @@ impl Drawing {
 
             sections.push(LayoutSection {
                 kind: SectionKind::View(dir),
+                fills,
                 lines,
                 rects: Vec::new(),
                 texts,
@@ -459,6 +531,7 @@ impl Drawing {
 
         sections.push(LayoutSection {
             kind: SectionKind::TitleBlock,
+            fills: Vec::new(),
             lines: Vec::new(),
             rects: vec![frame],
             texts,
@@ -498,6 +571,23 @@ impl Drawing {
             match &section.kind {
                 SectionKind::View(dir) => {
                     let _ = writeln!(out, r#"  <g data-view="{}">"#, dir.label());
+                    // Colored surface fills FIRST (painter's order, back-to-front) so the
+                    // black edges below draw on top. Empty when `--color` is off, so the
+                    // output is then byte-for-byte the wireframe-only SVG.
+                    for f in &section.fills {
+                        let mut pts = String::new();
+                        for (i, &(x, y)) in f.points.iter().enumerate() {
+                            if i > 0 {
+                                pts.push(' ');
+                            }
+                            let _ = write!(pts, "{},{}", format_value(x), format_value(y));
+                        }
+                        let _ = writeln!(
+                            out,
+                            r##"    <polygon points="{}" fill="#{:06x}" stroke="none"/>"##,
+                            pts, f.color,
+                        );
+                    }
                     for l in &section.lines {
                         // A hidden edge gets a fixed (deterministic) dash pattern in mm
                         // user units; a visible edge has no dash attribute.
@@ -603,6 +693,9 @@ mod tests {
         /// `Some(ext)` ⇒ `bounding_extent` returns `Ok(ext)`; `None` ⇒ it errors (the
         /// overall=None path).
         extent: Option<f64>,
+        /// `Some(faces)` ⇒ `project_faces` returns `Ok(faces.clone())` for EVERY view;
+        /// `None` ⇒ it returns an `Err` (the no-faces path). Used by the `--color` tests.
+        faces: Option<Vec<Face2D>>,
     }
 
     impl MockBackend {
@@ -611,6 +704,21 @@ mod tests {
                 per_view,
                 next: 0,
                 extent,
+                faces: None,
+            }
+        }
+
+        /// Build a mock that ALSO returns the given faces for every `project_faces` call.
+        fn with_faces(
+            per_view: Vec<GeometryResult<Vec<Segment2D>>>,
+            extent: Option<f64>,
+            faces: Vec<Face2D>,
+        ) -> Self {
+            MockBackend {
+                per_view,
+                next: 0,
+                extent,
+                faces: Some(faces),
             }
         }
     }
@@ -680,6 +788,20 @@ mod tests {
                 .get(i)
                 .cloned()
                 .unwrap_or_else(|| Ok(Vec::new()))
+        }
+        // The colored-faces primitive (M11 `--color`): return the configured faces for
+        // every view, or an Err when none were configured (the no-faces path).
+        fn project_faces(
+            &mut self,
+            _h: Handle,
+            _dx: f64,
+            _dy: f64,
+            _dz: f64,
+        ) -> GeometryResult<Vec<Face2D>> {
+            match &self.faces {
+                Some(faces) => Ok(faces.clone()),
+                None => Err(GeometryError::new("mock: no faces configured")),
+            }
         }
     }
 
@@ -973,5 +1095,114 @@ mod tests {
             "PNG signature",
         );
         assert!(!png.is_empty());
+    }
+
+    /// Two distinct colored quads, near and far, for the `--color` tests.
+    fn two_faces() -> Vec<Face2D> {
+        vec![
+            Face2D {
+                points: vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)],
+                depth: 1.0,
+                color: 0xE06666,
+            },
+            Face2D {
+                points: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
+                depth: 9.0,
+                color: 0x6CC8D8,
+            },
+        ]
+    }
+
+    #[test]
+    fn project_drawing_with_faces_builds_fills_in_the_layout() {
+        // The `--color` happy path: a mock whose project_faces returns two quads ⇒ the
+        // Drawing carries faces per view ⇒ the layout's view sections carry placed fills.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::with_faces(per_view, Some(20.0), two_faces());
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "colored".to_string(),
+            "0.7.2.0".to_string(),
+            true,
+        )
+        .expect("projection succeeds");
+
+        // Every view carries the two faces.
+        assert!(drawing.views.iter().all(|v| v.faces.len() == 2), "each view has its faces");
+
+        let layout = drawing.layout();
+        // The view sections carry placed fills (the title block does not).
+        let view_fills: usize = layout
+            .sections
+            .iter()
+            .filter(|s| matches!(s.kind, SectionKind::View(_)))
+            .map(|s| s.fills.len())
+            .sum();
+        assert!(view_fills > 0, "the view sections carry placed fills");
+        // The title block never has fills.
+        let tb = layout.sections.last().unwrap();
+        assert_eq!(tb.kind, SectionKind::TitleBlock);
+        assert!(tb.fills.is_empty(), "the title block carries no fills");
+    }
+
+    #[test]
+    fn project_drawing_with_false_leaves_fills_empty() {
+        // `with_faces = false` (the default project_drawing path) ⇒ no project_faces call
+        // ⇒ every view's faces empty ⇒ no fills in the layout (wireframe-only, unchanged).
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        // Even though the mock COULD return faces, with_faces=false must not call it.
+        let mut backend = MockBackend::with_faces(per_view, Some(20.0), two_faces());
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "plain".to_string(),
+            "0.7.2.0".to_string(),
+            false,
+        )
+        .expect("projection succeeds");
+        assert!(drawing.views.iter().all(|v| v.faces.is_empty()), "no faces when with_faces=false");
+        let layout = drawing.layout();
+        assert!(
+            layout.sections.iter().all(|s| s.fills.is_empty()),
+            "no fills anywhere when colors are off",
+        );
+    }
+
+    #[test]
+    fn render_svg_emits_polygon_iff_faces_present() {
+        // WITH faces: the SVG carries a `<polygon … fill="#` for the colored surfaces.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::with_faces(per_view, Some(20.0), two_faces());
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "colored".to_string(),
+            "0.7.2.0".to_string(),
+            true,
+        )
+        .expect("projection succeeds");
+        let svg = drawing.render_svg();
+        assert!(svg.contains(r#"<polygon points="#), "colored faces emit <polygon>");
+        assert!(svg.contains(r##"fill="#"##), "the polygon carries a hex fill");
+        assert!(svg.contains(r##"fill="#e06666""##), "the palette color is formatted as #rrggbb");
+
+        // WITHOUT faces (no-color path): no `<polygon>` anywhere — byte-identical to the
+        // wireframe-only SVG.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "plain".to_string(),
+            "0.7.2.0".to_string(),
+        )
+        .expect("projection succeeds");
+        let svg = drawing.render_svg();
+        assert!(!svg.contains("<polygon"), "no faces ⇒ no <polygon>");
     }
 }

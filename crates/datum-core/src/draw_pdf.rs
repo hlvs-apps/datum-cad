@@ -16,7 +16,7 @@
 //! Like the rest of the writer layer this is PURE [`crate`] (no OCCT, no I/O, no external
 //! crates): it takes the placed layout and returns bytes; the CLI writes the file.
 
-use crate::draw::{LineP, RectP, SheetLayout, TextP, HIDDEN_DASH_MM};
+use crate::draw::{FillP, LineP, RectP, SheetLayout, TextP, HIDDEN_DASH_MM};
 use crate::geom::EdgeKind;
 use crate::ir::format_value;
 
@@ -126,6 +126,12 @@ fn build_content_stream(layout: &SheetLayout) -> Vec<u8> {
     s.extend_from_slice(b"q\n");
 
     for section in &layout.sections {
+        // Colored surface fills FIRST (M11 `--color`, painter's order back-to-front), so
+        // the strokes below draw on top. Empty when colors are off ⇒ no fill ops emitted
+        // ⇒ byte-for-byte the wireframe-only PDF.
+        for f in &section.fills {
+            emit_fill(&mut s, layout.sheet_h, f);
+        }
         // Emit all SOLID strokes first (visible edges + every rect-frame edge), then —
         // after ONE dash-pattern set — all HIDDEN strokes, then reset to solid. Grouping
         // by kind avoids per-line dash toggling and keeps the stream deterministic.
@@ -182,6 +188,40 @@ fn rect_edges(r: &RectP) -> [LineP; 4] {
         LineP { x1: xr, y1: yb, x2: xl, y2: yb, width: w, kind: k }, // bottom
         LineP { x1: xl, y1: yb, x2: xl, y2: yt, width: w, kind: k }, // left
     ]
+}
+
+/// Emit one COLORED face fill (M11 `--color`): set the nonstroking color (`r g b rg`),
+/// build the closed polygon path (`x0 y0 m  x1 y1 l … h`) with Y flipped per vertex like
+/// the strokes, and fill it nonzero (`f`). The r/g/b components are the `0xRRGGBB` channels
+/// divided by 255, printed via [`format_value`] (so 0..1). A polygon with fewer than 3
+/// vertices is skipped (no degenerate path). The next stroke resets its own color (every
+/// stroke is black by default — PDF has no color until an `rg`/`RG`, and we never set a
+/// stroking color, so strokes stay black).
+fn emit_fill(s: &mut Vec<u8>, sheet_h: f64, f: &FillP) {
+    if f.points.len() < 3 {
+        return;
+    }
+    // 0xRRGGBB → three 0..1 components.
+    let r = format_value(((f.color >> 16) & 0xFF) as f64 / 255.0);
+    let g = format_value(((f.color >> 8) & 0xFF) as f64 / 255.0);
+    let b = format_value((f.color & 0xFF) as f64 / 255.0);
+    s.extend_from_slice(r.as_bytes());
+    s.push(b' ');
+    s.extend_from_slice(g.as_bytes());
+    s.push(b' ');
+    s.extend_from_slice(b.as_bytes());
+    s.extend_from_slice(b" rg\n");
+    // Build the path: move to the first vertex, line to the rest, close, fill.
+    for (i, &(x, y)) in f.points.iter().enumerate() {
+        let xp = format_value(x * K);
+        let yp = format_value((sheet_h - y) * K);
+        s.extend_from_slice(xp.as_bytes());
+        s.push(b' ');
+        s.extend_from_slice(yp.as_bytes());
+        s.extend_from_slice(if i == 0 { b" m\n" } else { b" l\n" });
+    }
+    // `h` closes the subpath; `f` fills it (nonzero winding).
+    s.extend_from_slice(b"h f\n");
 }
 
 /// Emit one stroked line: set the line width (pt), move to the first endpoint, line to the
@@ -271,6 +311,7 @@ mod tests {
     fn mock_layout() -> SheetLayout {
         let view = LayoutSection {
             kind: SectionKind::View(ViewDir::Front),
+            fills: Vec::new(),
             lines: vec![
                 LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind: EdgeKind::Visible },
                 LineP { x1: 50.0, y1: 10.0, x2: 50.0, y2: 40.0, width: 0.25, kind: EdgeKind::Visible },
@@ -280,6 +321,7 @@ mod tests {
         };
         let tb = LayoutSection {
             kind: SectionKind::TitleBlock,
+            fills: Vec::new(),
             lines: Vec::new(),
             rects: vec![RectP { x: 12.0, y: 170.0, w: 273.0, h: 28.0, width: 0.35 }],
             texts: vec![TextP {
@@ -347,6 +389,27 @@ mod tests {
         assert!(contains(&dashed, set.as_bytes()), "the dash pattern is set for the hidden edge");
         // And it is reset to solid afterwards.
         assert!(contains(&dashed, b"[] 0 d\n"), "the dash pattern is reset to solid");
+    }
+
+    #[test]
+    fn colored_face_emits_an_rg_fill_op_no_faces_does_not() {
+        // M11 `--color`: a layout with a FillP emits an `rg` fill color op + an `h f` fill;
+        // a layout with no fills emits neither (byte-for-byte the wireframe PDF).
+        let plain = render(&mock_layout());
+        assert!(!contains(&plain, b" rg\n"), "no fills ⇒ no `rg` color op");
+        assert!(!contains(&plain, b"h f\n"), "no fills ⇒ no fill op");
+
+        let mut layout = mock_layout();
+        layout.sections[0].fills.push(FillP {
+            points: vec![(10.0, 10.0), (50.0, 10.0), (50.0, 40.0), (10.0, 40.0)],
+            color: 0xE06666,
+        });
+        let colored = render(&layout);
+        assert!(contains(&colored, b" rg\n"), "a fill sets a nonstroking color (`rg`)");
+        assert!(contains(&colored, b"h f\n"), "a fill closes and fills the path (`h f`)");
+        // The exact red channel 0xE0/255 ≈ 0.878 leads the `rg` triple.
+        let r = format_value(0xE0 as f64 / 255.0);
+        assert!(contains(&colored, r.as_bytes()), "the red channel is format_value'd 0..1");
     }
 
     #[test]

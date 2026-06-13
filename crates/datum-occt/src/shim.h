@@ -139,6 +139,26 @@ struct OcctCtx {
   // (-> a Rust Err), never a crash. Hidden edges are NOT returned in Phase 1.
   rust::Vec<double> project_hlr(std::size_t h, double dx, double dy, double dz);
 
+  // Project solid `h`'s FRONT-FACING faces along the view direction `(dx, dy, dz)` to
+  // 2D colored polygons — the painter's-algorithm fills of `datum draw --color`. For
+  // each kernel face (iterated in the STABLE TopExp::MapShapes order, the index being
+  // the color/sort key): compute the TRUE-OUTWARD normal at the UV mid via the
+  // orientation-aware BRepGProp_Face, BACK-FACE CULL by the world-space dot n·d (keep
+  // front-facing, drop back-facing + edge-on grazing faces), walk the OUTER wire with
+  // BRepTools_WireExplorer collecting each edge's ordered point(s) — a line as its
+  // start vertex, a curve uniform-abscissa-sampled into DRAW_ARC_POINTS — and AFFINELY
+  // project EVERY 3D point with the HLRAlgo_Projector (X,Y = page coords, Z = depth =
+  // (P-origin)·d; amendment H: Transform, never Project). Emits a flat, variable-length
+  // record per kept face: [ stable_index, depth, n_pts, x0,y0, x1,y1, … ]. Depth is the
+  // projected Z of the face center (larger = nearer; the Rust side sorts painter's
+  // order). Unlike project_hlr this touches NO HLRBRep_Algo / OCCT global, so it needs
+  // NO mutex (amendment G). A per-face 3-arm catch skips a bad face (degenerate normal,
+  // null outer wire, < 3 points, or ~zero projected area), never fatal; an outer 3-arm
+  // catch maps a genuine OCCT failure to a Rust Err. A solid with no front faces returns
+  // an EMPTY Vec. The Rust wrapper parses the records, assigns each a FACE_PALETTE color
+  // from its stable index, and runs canonicalize_faces (the single ordering authority).
+  rust::Vec<double> project_faces(std::size_t h, double dx, double dy, double dz);
+
   // Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the fit
   // clearance. Uses BRepOffsetAPI_MakeOffsetShape::PerformByJoin (OCCT 7.9 empty-ctor
   // form) with a positive (outward) offset, BRepOffset_Skin, GeomAbs_Arc joins. Guard

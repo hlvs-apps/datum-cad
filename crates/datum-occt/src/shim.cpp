@@ -44,10 +44,13 @@
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepGProp.hxx>
+#include <BRepGProp_Face.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
+#include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
@@ -84,6 +87,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
@@ -1103,6 +1107,197 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
     throw std::runtime_error(std::string("project_hlr: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT project_hlr: unknown C++ exception");
+  }
+}
+
+rust::Vec<double> OcctCtx::project_faces(std::size_t h, double dx, double dy,
+                                         double dz) {
+  try {
+    // Project the solid's FRONT-FACING faces to 2D colored polygons for the
+    // painter's-algorithm fills of `datum draw --color`. UNLIKE project_hlr (which
+    // HLR-projects pre-flattened edges), this walks the REAL 3D outer wire of each
+    // kernel face and AFFINELY transforms every point into the projector frame
+    // (X,Y = page coords, Z = depth = (P-origin)·d). No HLRBRep_Algo is touched, so —
+    // confirmed in the M11 OCCT review (amendment G) — NO hlr_mutex is needed: TopExp /
+    // BRepGProp_Face / BRepTools / projector.Transform are all re-entrant.
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+      throw std::runtime_error("project_faces: the view direction must be finite");
+    }
+    const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dlen < 1e-9) {
+      throw std::runtime_error(
+          "project_faces: the view direction is degenerate (zero length)");
+    }
+    const double nx = dx / dlen, ny = dy / dlen, nz = dz / dlen;
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("project_faces: base solid is null");
+    }
+
+    // The view direction as a gp_Dir, reused for the projector frame and the
+    // (world-space) back-face dot product (amendment C: compare the normal to `d`
+    // directly, do NOT transform the normal).
+    const gp_Dir view_dir(nx, ny, nz);
+    // The AFFINE projector (amendment H: use Transform, never Project — the latter
+    // applies perspective). gp_Pnt -> X,Y page coords, Z = signed depth along `d`.
+    HLRAlgo_Projector projector(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), view_dir));
+
+    // The FIXED tessellation point count for a curved boundary edge — the SAME
+    // determinism constant project_hlr uses (a guaranteed count, not a deflection, so
+    // the polygon vertex count is reproducible across parts / OCCT versions).
+    static const Standard_Integer DRAW_ARC_POINTS = 32;
+    // Back-face / edge-on cull threshold (amendment A): a grazing face with
+    // |n·d| < eps is edge-on and skipped; the kept-vs-culled SIGN is pinned by the box
+    // face-count tests (front view keeps 1, iso keeps 3).
+    static const double CULL_EPS = 1e-9;
+    // A degenerate-normal magnitude floor (amendment E).
+    static const double NORMAL_TOL = 1e-12;
+
+    rust::Vec<double> out;
+
+    // Iterate faces in a STABLE order: TopExp::MapShapes gives an index `i` per build
+    // that is reproducible (the stable color/sort key). TopoDS::Face(map(i)) carries the
+    // solid-cumulated orientation, so BRepGProp_Face::Normal is already TRUE-OUTWARD.
+    TopTools_IndexedMapOfShape map;
+    TopExp::MapShapes(solid, TopAbs_FACE, map);
+    for (Standard_Integer i = 1; i <= map.Extent(); ++i) {
+      // A bad single face is SKIPPED (continue), never fatal — mirrors swept_outline's
+      // skip-on-bad-candidate. The 3-arm catch covers OCCT, std, and anything else.
+      try {
+        const TopoDS_Face face = TopoDS::Face(map(i));
+        if (face.IsNull()) {
+          continue;
+        }
+
+        // (1) OUTWARD NORMAL at the face UV-mid (amendment C): BRepGProp_Face is
+        // orientation-aware (it flips on TopAbs_REVERSED), and the mapped face already
+        // carries solid-cumulated orientation — so the normal is the TRUE outward
+        // normal; do NOT manually flip on REVERSED (that would double-flip).
+        BRepGProp_Face gprop(face);
+        Standard_Real u1, u2, v1, v2;
+        gprop.Bounds(u1, u2, v1, v2);
+        gp_Pnt center;
+        gp_Vec vnor;
+        gprop.Normal(0.5 * (u1 + u2), 0.5 * (v1 + v2), center, vnor);
+        const double nmag = vnor.Magnitude();
+        if (nmag <= NORMAL_TOL) {
+          continue;  // a degenerate normal is not a cull-able face; skip it.
+        }
+        vnor.Normalize();
+        // The back-face test in WORLD space (amendment C): n·d. The SIGN that keeps the
+        // FRONT face (and culls the back + the edge-on grazing faces) is pinned by the
+        // box tests: a FRONT view (d=(0,-1,0)) keeps EXACTLY 1 face, an ISO view
+        // (d=(1,1,1)) keeps EXACTLY 3. Keep when n·d > eps (front-facing toward `d`);
+        // cull back-facing (n·d < -eps) and edge-on (|n·d| <= eps).
+        const double nd = vnor.Dot(gp_Vec(view_dir));
+        if (nd <= CULL_EPS) {
+          continue;
+        }
+
+        // (2) OUTER POLYGON (amendment D — the critical one): walk the OUTER wire with
+        // the 2-arg BRepTools_WireExplorer(wire, face); each ordered edge contributes
+        // its ordered start vertex (a line) or a uniform-abscissa sampling (a curve).
+        // EVERY collected 3D point is run through projector.Transform to get its page
+        // X,Y — these are REAL 3D edges (unlike project_hlr's pre-projected ones), so
+        // forgetting the Transform would read raw 3D coords.
+        const TopoDS_Wire ow = BRepTools::OuterWire(face);
+        if (ow.IsNull()) {
+          continue;
+        }
+        std::vector<double> poly;  // flat [x0,y0,x1,y1,...] page coords.
+        for (BRepTools_WireExplorer we(ow, face); we.More(); we.Next()) {
+          const TopoDS_Edge edge = we.Current();
+          BRepAdaptor_Curve ac;
+          try {
+            ac = BRepAdaptor_Curve(edge);
+          } catch (const Standard_Failure&) {
+            continue;  // an unbuildable curve adaptor contributes no point; skip it.
+          }
+          if (ac.GetType() == GeomAbs_Line) {
+            // A straight edge contributes its ORDERED start vertex (the WireExplorer
+            // hands them in wire order, so the ring closes without duplicating).
+            const TopoDS_Vertex sv = we.CurrentVertex();
+            if (sv.IsNull()) {
+              continue;
+            }
+            gp_Pnt p = BRep_Tool::Pnt(sv);
+            projector.Transform(p);
+            poly.push_back(p.X());
+            poly.push_back(p.Y());
+          } else {
+            // A curved edge is sampled into a FIXED point count over its parameter
+            // range; each sample is transformed to page coords. The wire order is
+            // preserved by sampling First->Last (a degenerate < 2-point sample is
+            // skipped, as in project_hlr).
+            GCPnts_UniformAbscissa ua(ac, DRAW_ARC_POINTS);
+            if (!ua.IsDone() || ua.NbPoints() < 2) {
+              continue;
+            }
+            // Drop the LAST sample of each curved edge: the WireExplorer's next edge
+            // starts at this same vertex, so emitting it here would duplicate it (the
+            // ring is built from each edge's [first, last) run).
+            for (Standard_Integer k = 1; k < ua.NbPoints(); ++k) {
+              gp_Pnt p = ac.Value(ua.Parameter(k));
+              projector.Transform(p);
+              poly.push_back(p.X());
+              poly.push_back(p.Y());
+            }
+          }
+        }
+        const std::size_t npts = poly.size() / 2;
+        if (npts < 3) {
+          continue;  // not a polygon (amendment E).
+        }
+        // Projected shoelace area ~0 => a degenerate (edge-on / collapsed) polygon
+        // (amendment E, belt-and-suspenders with the Rust-side drop in
+        // canonicalize_faces). A signed area near zero is dropped.
+        double area2 = 0.0;
+        for (std::size_t k = 0; k < npts; ++k) {
+          const double x0 = poly[2 * k];
+          const double y0 = poly[2 * k + 1];
+          const std::size_t kn = (k + 1) % npts;
+          const double x1 = poly[2 * kn];
+          const double y1 = poly[2 * kn + 1];
+          area2 += x0 * y1 - x1 * y0;
+        }
+        if (std::fabs(area2) < 1e-9) {
+          continue;
+        }
+
+        // (3) DEPTH: the projected Z of the face CENTER (amendment B: larger = nearer;
+        // the Rust/canonicalize side does the painter's sort). `center` came from the
+        // BRepGProp_Face normal eval at the UV mid.
+        gp_Pnt depth_pnt = center;
+        projector.Transform(depth_pnt);
+        const double depth = depth_pnt.Z();
+
+        // (4) EMIT the per-face record: [ stable_index i, depth, n_pts, x0,y0, ... ].
+        out.push_back(static_cast<double>(i));
+        out.push_back(depth);
+        out.push_back(static_cast<double>(npts));
+        for (double v : poly) {
+          out.push_back(v);
+        }
+      } catch (const Standard_Failure&) {
+        continue;  // a bad face is skipped, never fatal.
+      } catch (const std::exception&) {
+        continue;
+      } catch (...) {
+        continue;
+      }
+    }
+
+    // An empty result (no front faces — impossible for a closed solid, but be safe)
+    // returns an empty Vec. The records are in raw map order (stable index i); the Rust
+    // wrapper (canonicalize_faces) is the single ordering authority.
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT project_faces: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("project_faces: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT project_faces: unknown C++ exception");
   }
 }
 

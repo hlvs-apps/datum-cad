@@ -165,6 +165,62 @@ pub struct Segment2D {
     pub kind: EdgeKind,
 }
 
+/// A projected, COLORED face polygon for painter's-algorithm surface fills (M11 —
+/// `datum draw --color`). The backend projects each FRONT-FACING face of the solid to a
+/// 2D closed ring in the projector's XY plane (the same frame as [`Segment2D`]), tags it
+/// with a representative `depth` and a palette `color`; the renderers fill these
+/// back-to-front UNDER the wireframe, so colored regions read with crisp black
+/// visible/dashed-hidden outlines on top. Painter's is an approximation (no per-pixel
+/// depth test) — fine for "differentiate surfaces", clean for convex parts.
+///
+/// `points` is the closed outer boundary (>= 3 distinct points), quantized.
+///
+/// DEPTH CONVENTION (amendment B, BINDING): `depth` is the RAW projector-Z of the face
+/// CENTER, where **larger = NEARER** the viewer. [`canonicalize_faces`] sorts ASCENDING
+/// (far/small first, near/large LAST), so the NEAR face draws LAST and wins — the
+/// painter's order. Do NOT read `depth` as "smaller = nearer".
+#[derive(Clone, Debug, PartialEq)]
+pub struct Face2D {
+    /// The closed outer boundary `(x, y)` ring (mm on the projection plane), >= 3
+    /// distinct points after [`canonicalize_faces`], quantized. The ring is rotated to
+    /// start at its lexicographically-smallest quantized vertex (amendment F) so the
+    /// stored order is invariant to the backend's arbitrary wire start.
+    pub points: Vec<(f64, f64)>,
+    /// The representative depth: the RAW projector-Z of the face center, where LARGER =
+    /// NEARER the viewer (see the type doc). [`canonicalize_faces`] sorts by this
+    /// ASCENDING so the nearest face draws last.
+    pub depth: f64,
+    /// The fill color as packed `0xRRGGBB` (assigned by the backend from a STABLE face
+    /// index into [`FACE_PALETTE`], so adjacent faces differ and the assignment is
+    /// deterministic).
+    pub color: u32,
+}
+
+/// A fixed palette of distinguishable, MEDIUM-LIGHTNESS `0xRRGGBB` fill colors for
+/// [`Face2D`] surfaces. Twelve hues spread around the wheel; each is light enough that
+/// the black visible-edge / dashed-hidden-edge wireframe drawn ON TOP stays legible, yet
+/// saturated enough that adjacent faces read as clearly different surfaces. The backend
+/// assigns `color = FACE_PALETTE[stable_face_index % FACE_PALETTE.len()]`, so the
+/// assignment is a deterministic function of the (stable) face index — never OCCT
+/// iteration order.
+///
+/// The twelve colors (medium tone, ~0.55–0.75 lightness): red, orange, amber, lime,
+/// green, teal, cyan, azure, blue, violet, magenta, rose.
+pub const FACE_PALETTE: [u32; 12] = [
+    0xE06666, // red
+    0xE0986C, // orange
+    0xE0C36C, // amber
+    0xB6D86C, // lime
+    0x82C882, // green
+    0x6CC8B0, // teal
+    0x6CC8D8, // cyan
+    0x6CA8E0, // azure
+    0x7C8CE0, // blue
+    0xA87CE0, // violet
+    0xD87CD8, // magenta
+    0xE07CA8, // rose
+];
+
 /// THE determinism knob for projected-drawing coordinates: round `v` to 1e-4 mm
 /// (0.1 µm — finer than any drawing needs, coarser than kernel ULP noise) and
 /// normalize `-0.0 → 0.0`.
@@ -249,6 +305,95 @@ fn edge_kind_ord(k: EdgeKind) -> u8 {
 /// NaN-safe, signed-zero-safe total order — never `partial_cmp().unwrap()`).
 fn point_total_cmp(p: (f64, f64), q: (f64, f64)) -> std::cmp::Ordering {
     p.0.total_cmp(&q.0).then_with(|| p.1.total_cmp(&q.1))
+}
+
+/// The twice-signed-area shoelace sum of a closed 2D ring (the doubled signed area).
+/// `|shoelace| / 2` is the polygon area; we only ever compare `|shoelace|` against a
+/// tiny epsilon to drop degenerate (zero-area / collinear) faces, so the sign and the
+/// factor of two are immaterial.
+fn shoelace2(points: &[(f64, f64)]) -> f64 {
+    let n = points.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut acc = 0.0_f64;
+    for i in 0..n {
+        let (x0, y0) = points[i];
+        let (x1, y1) = points[(i + 1) % n];
+        acc += x0 * y1 - x1 * y0;
+    }
+    acc
+}
+
+/// Canonicalize a freshly-projected face list into the determinism-critical FILL order
+/// (M11 — `datum draw --color`). Like [`canonicalize_segments`] this — NOT the backend —
+/// is the sole ordering authority, kernel-free and unit-tested. For each face:
+///
+///  1. [`quantize`] every point (collapse sub-ULP kernel noise to 1e-4 mm).
+///  2. DROP it if it is degenerate: fewer than 3 DISTINCT quantized vertices, or a
+///     near-zero shoelace area (collinear / pinched).
+///  3. **Amendment F** — rotate the closed ring to START at its lexicographically-smallest
+///     quantized vertex (by [`point_total_cmp`]), so the stored `points` (and the
+///     first-point tiebreak below) are invariant to the backend's arbitrary wire-start
+///     vertex.
+///
+/// Then sort the surviving faces into PAINTER'S order. **Amendment B**: `depth` is the
+/// raw projector-Z where LARGER = NEARER, so sort by `depth` ASCENDING (far/small first,
+/// near/large LAST) — the near face draws last and wins. Ties break on the first point
+/// then the color, ALL via [`f64::total_cmp`] / integer compare (never a
+/// `partial_cmp().unwrap()`), so the order is a total order and fully deterministic.
+pub fn canonicalize_faces(faces: Vec<Face2D>) -> Vec<Face2D> {
+    let mut out: Vec<Face2D> = faces
+        .into_iter()
+        .filter_map(|f| {
+            // Quantize every point first (collapse sub-ULP noise).
+            let pts: Vec<(f64, f64)> =
+                f.points.iter().map(|&(x, y)| (quantize(x), quantize(y))).collect();
+
+            // Drop a ring with fewer than 3 DISTINCT quantized vertices (count uniques
+            // via a sorted total-order pass — no HashMap, deterministic).
+            let mut sorted = pts.clone();
+            sorted.sort_by(|a, b| point_total_cmp(*a, *b));
+            sorted.dedup();
+            if sorted.len() < 3 {
+                return None;
+            }
+            // Drop a degenerate (near-zero area) ring — belt-and-suspenders with the
+            // backend's own area guard.
+            if shoelace2(&pts).abs() < 1.0e-6 {
+                return None;
+            }
+
+            // Amendment F: rotate the ring to start at its lexicographically-smallest
+            // quantized vertex, so the stored order is wire-start invariant. Pick the
+            // index of the minimum point via the total order (NEVER partial_cmp).
+            let mut min_i = 0usize;
+            for i in 1..pts.len() {
+                if point_total_cmp(pts[i], pts[min_i]) == std::cmp::Ordering::Less {
+                    min_i = i;
+                }
+            }
+            let rotated: Vec<(f64, f64)> =
+                pts[min_i..].iter().chain(pts[..min_i].iter()).copied().collect();
+
+            Some(Face2D { points: rotated, depth: quantize(f.depth), color: f.color })
+        })
+        .collect();
+
+    // Painter's order: depth ASCENDING (amendment B — larger depth = nearer draws LAST),
+    // then a stable tiebreak on the first point (total_cmp) then the color. A total order,
+    // never a partial_cmp().unwrap().
+    out.sort_by(|x, y| {
+        x.depth
+            .total_cmp(&y.depth)
+            .then_with(|| {
+                let xp = x.points.first().copied().unwrap_or((0.0, 0.0));
+                let yp = y.points.first().copied().unwrap_or((0.0, 0.0));
+                point_total_cmp(xp, yp)
+            })
+            .then_with(|| x.color.cmp(&y.color))
+    });
+    out
 }
 
 /// The DERIVED geometry of a `pocket_to_fit` node (Pillar 5 Phase 3): its computed
@@ -625,6 +770,29 @@ pub trait GeometryBackend {
     ) -> GeometryResult<Vec<Segment2D>> {
         Err(GeometryError::new(
             "this backend does not project drawings (project_hlr unimplemented)",
+        ))
+    }
+
+    /// Project the FRONT-FACING faces of solid `h` along view direction `(dx, dy, dz)` to
+    /// 2D colored polygons ([`Face2D`]) for painter's-algorithm surface fills (M11 —
+    /// `datum draw --color`). Each visible face becomes a closed 2D ring in the projector's
+    /// XY plane (the [`project_hlr`](GeometryBackend::project_hlr) frame) with a
+    /// representative depth (raw projector-Z, larger = nearer) and a palette color; the
+    /// result is canonicalized ([`canonicalize_faces`]) so the same solid yields the same
+    /// painter's-ordered Vec.
+    ///
+    /// The real OCCT backend implements it; the [`StubBackend`] returns a coded Err (no
+    /// real kernel). The default errors so focused test mocks need not implement it (it is
+    /// only called when `--color` is set), mirroring [`project_hlr`](GeometryBackend::project_hlr).
+    fn project_faces(
+        &mut self,
+        _h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+    ) -> GeometryResult<Vec<Face2D>> {
+        Err(GeometryError::new(
+            "this backend does not project colored faces (project_faces unimplemented)",
         ))
     }
 
@@ -1467,6 +1635,25 @@ impl GeometryBackend for StubBackend {
             "stub backend: project_hlr() is unmeasurable without a real kernel (built without OCCT)",
         )
         .with_code("E0414"))
+    }
+
+    fn project_faces(
+        &mut self,
+        h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+    ) -> GeometryResult<Vec<Face2D>> {
+        // Validate the handle (a bad reference is a clean error, not a panic), but the
+        // stub has no real kernel to project faces from: report it unmeasurable so the
+        // caller sees a coded error, never a fabricated (blank) fill set — exactly like
+        // project_hlr(). E0415 is the next free stub-measurement code after E0414. Push
+        // NO node: this is a query, not a construction.
+        self.require(h)?;
+        Err(GeometryError::new(
+            "stub backend: project_faces() is unmeasurable without a real kernel (built without OCCT)",
+        )
+        .with_code("E0415"))
     }
 
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
@@ -6878,5 +7065,95 @@ mod tests {
             .expect_err("the stub has no kernel to project");
         assert_eq!(err.code.as_deref(), Some("E0414"));
         assert!(err.message.contains("project_hlr"));
+    }
+
+    #[test]
+    fn stub_project_faces_returns_the_coded_unmeasurable_error() {
+        // The stub has no real kernel, so project_faces is a coded Err (E0415 — the next
+        // free stub-measurement code after project_hlr's E0414), never a fabricated fill.
+        let mut b = StubBackend::new();
+        let h = b.cylinder(10.0, 5.0).expect("cylinder builds");
+        let err = b
+            .project_faces(h, 1.0, 1.0, 1.0)
+            .expect_err("the stub has no kernel to project faces");
+        assert_eq!(err.code.as_deref(), Some("E0415"));
+        assert!(err.message.contains("project_faces"));
+    }
+
+    /// A unit quad ring at the given depth/color (CCW). Used by the canonicalize tests.
+    fn quad(depth: f64, color: u32) -> Face2D {
+        Face2D {
+            points: vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            depth,
+            color,
+        }
+    }
+
+    #[test]
+    fn canonicalize_faces_drops_degenerate_faces() {
+        // < 3 distinct points (a 2-vertex "ring") AND a zero-area collinear ring both drop.
+        let two_pt = Face2D {
+            points: vec![(0.0, 0.0), (1.0, 1.0), (0.0, 0.0)],
+            depth: 0.0,
+            color: 0x111111,
+        };
+        let collinear = Face2D {
+            points: vec![(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)],
+            depth: 0.0,
+            color: 0x222222,
+        };
+        let good = quad(0.0, 0x333333);
+        let out = canonicalize_faces(vec![two_pt, collinear, good.clone()]);
+        assert_eq!(out.len(), 1, "both degenerate faces dropped, the quad survives");
+        assert_eq!(out[0].color, 0x333333);
+    }
+
+    #[test]
+    fn canonicalize_faces_ring_rotation_is_start_invariant() {
+        // Amendment F: two faces that are the SAME ring but listed starting at DIFFERENT
+        // vertices must canonicalize to byte-identical `points` (rotated to the lex-min
+        // vertex). Both should start at (0,0), the lex-smallest vertex.
+        let a = Face2D {
+            points: vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            depth: 5.0,
+            color: 0xAAAAAA,
+        };
+        let b = Face2D {
+            points: vec![(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)],
+            depth: 5.0,
+            color: 0xAAAAAA,
+        };
+        let ca = canonicalize_faces(vec![a]);
+        let cb = canonicalize_faces(vec![b]);
+        assert_eq!(ca[0].points, cb[0].points, "wire start must not affect the stored ring");
+        assert_eq!(ca[0].points[0], (0.0, 0.0), "ring starts at the lex-smallest vertex");
+    }
+
+    #[test]
+    fn canonicalize_faces_paints_near_face_last() {
+        // Amendment B: depth larger = nearer; the painter's sort is depth ASCENDING, so the
+        // NEAR (large-depth) face is the LAST element (drawn on top).
+        let far = quad(1.0, 0x111111);
+        let near = quad(9.0, 0x222222);
+        // Feed near-first to prove the order is by depth, not input order.
+        let out = canonicalize_faces(vec![near, far]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].depth, 1.0, "the far (small-depth) face is first");
+        assert_eq!(out.last().unwrap().depth, 9.0, "the near (large-depth) face draws LAST");
+    }
+
+    #[test]
+    fn canonicalize_faces_is_deterministic() {
+        // Same input (in two different orders) ⇒ identical canonical output.
+        let f1 = quad(2.0, 0x010203);
+        let f2 = quad(7.0, 0x040506);
+        let f3 = Face2D {
+            points: vec![(5.0, 5.0), (6.0, 5.0), (6.0, 6.0)],
+            depth: 7.0,
+            color: 0x070809,
+        };
+        let a = canonicalize_faces(vec![f1.clone(), f2.clone(), f3.clone()]);
+        let b = canonicalize_faces(vec![f3, f2, f1]);
+        assert_eq!(a, b, "canonicalize_faces is a deterministic function of the input set");
     }
 }
