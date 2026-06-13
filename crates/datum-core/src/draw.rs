@@ -144,7 +144,12 @@ pub fn project_drawing(
         backend.bounding_extent(root, 0.0, 1.0, 0.0),
         backend.bounding_extent(root, 0.0, 0.0, 1.0),
     ) {
-        (Ok(x), Ok(y), Ok(z)) => Some((x, y, z)),
+        // Quantize the measured extents (the same 1e-4 mm determinism knob the
+        // segments use): a raw OCCT `bounding_extent` carries ~1e-7 kernel noise
+        // (e.g. 60.0000002), which the title block must not show verbatim.
+        (Ok(x), Ok(y), Ok(z)) => {
+            Some((crate::geom::quantize(x), crate::geom::quantize(y), crate::geom::quantize(z)))
+        }
         _ => None,
     };
 
