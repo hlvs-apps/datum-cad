@@ -555,6 +555,14 @@ impl Drawing {
     pub fn render_pdf(&self) -> Vec<u8> {
         crate::draw_pdf::render(&self.layout())
     }
+
+    /// Render the drawing as a deterministic, dependency-free 8-bit grayscale RASTER PNG —
+    /// over the same shared [`Drawing::layout`] (so it can never disagree with the
+    /// SVG/PDF). This is the "the AI must SEE what it built" format: vision models consume
+    /// raster pixels, not vector markup.
+    pub fn render_png(&self) -> Vec<u8> {
+        crate::draw_png::render(&self.layout())
+    }
 }
 
 #[cfg(test)]
@@ -834,5 +842,29 @@ mod tests {
         let pdf = drawing.render_pdf();
         assert!(pdf.starts_with(b"%PDF"), "PDF magic header");
         assert!(!pdf.is_empty());
+    }
+
+    #[test]
+    fn render_png_smoke_via_mock_backend() {
+        // The PNG path runs over the SAME layout as the SVG/PDF: a happy-path projection
+        // renders non-empty bytes with the 8-byte PNG signature.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "widget".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+
+        let png = drawing.render_png();
+        assert_eq!(
+            &png[0..8],
+            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+            "PNG signature",
+        );
+        assert!(!png.is_empty());
     }
 }

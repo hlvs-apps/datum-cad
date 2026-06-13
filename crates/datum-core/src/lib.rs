@@ -168,6 +168,13 @@ pub mod draw;
 // object order, byte-exact xref offsets, no timestamps. Pure (no OCCT, no I/O, no deps).
 pub mod draw_pdf;
 
+// Pillar 7 Phase 2a: the deterministic, dependency-free RASTER PNG serializer. Consumes the
+// same `draw::SheetLayout` and hand-rolls a minimal 8-bit grayscale PNG — Bresenham line
+// art, an embedded 5×7 bitmap font, and a stored-DEFLATE zlib stream with hand-rolled
+// CRC-32 / Adler-32 (no compressor nondeterminism). The "AI must SEE what it built" format
+// (vision models consume raster). Pure (no OCCT, no I/O, no deps).
+pub mod draw_png;
+
 // Orchestration.
 pub mod pipeline;
 
