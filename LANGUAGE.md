@@ -1187,28 +1187,39 @@ Subcommands (each accepts a `.datum` file or a module directory):
 - `datum build FILE -o out.stl|.step` — compile, lower, export, discharge obligations.
 - `datum verify FILE` — compile + measure obligations (no export).
 - `datum assembly FILE` — solve the assembly and print derived member positions.
-- `datum draw FILE -o out.svg` — compile a part (the same path as `build`), select the single
-  emitted deliverable, and write a **deterministic 2D engineering drawing** (M11 Phase 1). The
+- `datum draw FILE -o out.{svg|pdf|png}` — compile a part (the same path as `build`), select the
+  single emitted deliverable, and write a **deterministic 2D engineering drawing** (M11). The
   emitted solid is HLR-projected from the OCCT B-rep into the **four** standard views —
   **front, top, right, iso** — and laid out in a fixed 2×2 grid on a 297×210 (A4) sheet, with
   view labels and a **title block** (part name, measured overall W×D×H mm, scale, units,
-  `datum cad v<VERSION>`, sheet 1/1). The SVG is **deterministic**: two runs are byte-identical
-  on a fixed platform (coordinates quantized to 1e-4 mm, segments canonical-sorted, floats via the
-  same formatter the rest of the compiler uses). The output extension must be `.svg`. Like
-  `build`, this verb needs the **`occt` feature** (the default); a `--no-default-features` binary
-  prints a clean "built without OCCT" error. Exit codes follow the table below: **0** drawing
-  written, **1** rejected program or a degenerate solid that projects no visible edges
-  (**`E0470`**), **2** usage / I/O (missing file, a non-`.svg` `-o`, or multiple emits + one `-o`).
+  `datum cad v<VERSION>`, sheet 1/1). The **output format is chosen by the extension**:
+  - **`.svg`** — the Phase-1 deterministic SVG vector sheet.
+  - **`.pdf`** — a deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14
+    Helvetica) — the literal Pillar-1 "vector PDF drawing" (validated with `qpdf --check`).
+  - **`.png`** — a deterministic, dependency-free **8-bit grayscale raster** (1188×840 @ 4 px/mm) —
+    the AI-readback format (vision models consume raster, not SVG/PDF markup).
+
+  All three render the **same** projected drawing through one shared `SheetLayout`, so they can never
+  disagree; each is **deterministic** (two runs byte-identical on a fixed platform — coordinates
+  quantized to 1e-4 mm, segments canonical-sorted, floats via the same formatter the rest of the
+  compiler uses; the PDF/PNG writers are hand-rolled, no new dependencies). Like `build`, this verb
+  needs the **`occt` feature** (the default); a `--no-default-features` binary prints a clean
+  "built without OCCT" error. Exit codes follow the table below: **0** drawing written, **1**
+  rejected program or a degenerate solid that projects no visible edges (**`E0470`**), **2** usage /
+  I/O (missing file, an extension that is not `.svg`/`.pdf`/`.png`, or multiple emits + one `-o`).
   A view that fails to project while ≥1 other view succeeds is **not** an error — the drawing is
   still written and the dropped view is surfaced as a `note:` line, never silently.
 
   ```sh
   datum draw examples/box_plate.datum -o /tmp/box_plate.svg
+  datum draw examples/box_plate.datum -o /tmp/box_plate.pdf
+  datum draw examples/box_plate.datum -o /tmp/box_plate.png
   ```
 
-  **Phase 1 limits (Phase 2, see `VISION.md` / `TODOS.md`):** no fit/GD&T tolerance callouts, no
-  hidden (dashed) lines, no per-feature dimension witness/extension lines, no `drawing { view … }`
-  declaration grammar, no section/detail views, and no PDF wrapper.
+  **Phase 2 limits (see `VISION.md` / `TODOS.md`):** no fit/GD&T tolerance callouts, no hidden
+  (dashed) lines, no per-feature dimension witness/extension lines, no `drawing { view … }`
+  declaration grammar, and no section/detail views. (The Phase-1 list also named the PDF wrapper —
+  Phase 2a now ships PDF + PNG export.)
 - `datum lex FILE` — token dump.
 
 Exit codes:

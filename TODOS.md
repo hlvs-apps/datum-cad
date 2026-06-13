@@ -120,8 +120,11 @@
 
 ## Drawings (Pillar 1, Phase 2)
 
-These extend the M11 Phase 1 `datum draw` slice (deterministic SVG: 4 HLR views + title block).
-Each is derived from the drawings spec §7 (`.context/m11-drawings-spec.md`).
+These extend the M11 `datum draw` slice (deterministic 4 HLR views + title block). **Phase 2a
+shipped:** `datum draw -o out.{svg|pdf|png}` — PDF + PNG (image) export now ship alongside SVG (one
+shared `SheetLayout`, all three byte-deterministic). **Remaining Phase-2:** fit/GD&T callouts, hidden
+(dashed) lines, the `drawing { view … }` grammar, per-feature dimension lines, and section/detail
+views. Each is derived from the drawings spec §7 (`.context/m11-drawings-spec.md`).
 
 - **[P2] Fit / GD&T tolerance callouts on the drawing, derived from `fit::classify_pair`**  
   **Priority:** P2  
@@ -180,16 +183,19 @@ Each is derived from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Effort: human ~1-2 wk → CC a session (depends on the `drawing{}` grammar landing first)._  
   _Source: M11 drawings spec §7(f)._
 
-- **[P3] PDF wrapper (vector PDF output)**  
-  **Priority:** P3  
-  The Pillar 1 north star is a vector **PDF** drawing, not an SVG. Phase 1 emits SVG (the cheapest
-  deterministic vector format with no extra dependency). Phase 2 wraps the same deterministic geometry
-  in a PDF (`datum draw -o out.pdf`), preserving byte-determinism.  
-  _Fix: add a `.pdf` output arm that serializes the same `Drawing` to a minimal deterministic PDF
-  (or routes the SVG through a vetted deterministic SVG→PDF path); keep two-run byte-identity._  
-  _Effort: human ~1 wk → CC a session (a small hand-rolled deterministic PDF writer keeps the no-deps
-  / determinism invariants; a third-party converter risks non-determinism)._  
-  _Source: M11 drawings spec §7(e)._
+- **[DONE — Phase 2a] PDF wrapper (vector PDF output)** — ✅ `a72a5a5`  
+  The Pillar 1 north star is a vector **PDF** drawing. Shipped: `datum draw -o out.pdf` writes a
+  deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14 Helvetica/WinAnsi) — the
+  same four views + title block, serialized from the shared `SheetLayout`. Hand-rolled (no converter,
+  no new crate), so it keeps the no-deps / byte-determinism invariants; structure validated with
+  `qpdf --check`. _Source: M11 drawings spec §7(e)._
+
+- **[DONE — Phase 2a] PNG (raster image) output** — ✅ `9c77a82`  
+  The Pillar-7 "the AI must *see* what it built" format (vision models consume raster, not SVG/PDF
+  markup). Shipped: `datum draw -o out.png` writes a deterministic, dependency-free **8-bit grayscale
+  raster** (1188×840 @ 4 px/mm) from the same `SheetLayout` — Bresenham lines + an embedded 5×7 bitmap
+  font, with hand-rolled CRC-32 / Adler-32 / stored-DEFLATE (no compression crate). Byte-identical per
+  platform. (`df980fd` wired the `.svg`/`.pdf`/`.png` CLI format dispatch.)
 
 - **[P4] Wire Cargo's package version to the `VERSION` file (`datum --version` reports `0.0.0`)**  
   **Priority:** P4  

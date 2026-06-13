@@ -950,3 +950,81 @@ Phase 1 is a vertical slice — the full toleranced-PDF Pillar 1 is still ahead.
 **Commits:** `d8b66bd` (datum-core drawings layer — `Segment2D`, the `project_hlr` trait seam, the
 deterministic SVG writer), `e18621b` (OCCT `project_hlr` HLR backend op), `6190b23` (quantize the
 measured title-block dims), `45c3e2d` (the `datum draw` CLI verb). VERSION `0.6.0.1 → 0.7.0.0`.
+
+---
+
+## M11 Phase 2a — PDF + PNG (image) export for `datum draw` ✅ — 2026-06-13
+
+**Status:** DONE, green, committed (3 commits). Both gates green; the `--no-default-features` (no-OCCT)
+build still green. Subagents did the editing; I integrated + gated. **No C++ relink** — both new
+renderers are pure `datum-core`.
+
+**Rationale.** The user asked for **image + PDF** output. Both land on the roadmap exactly: the **PDF**
+is the *literal* Pillar-1 deliverable (the vision is "export a proper engineering drawing as a PDF") —
+Phase 1 emitted SVG as the cheap deterministic stand-in, so this ticks the actual PDF box. The **PNG**
+is the **Pillar-7** "the AI must *see* what it built" format: vision models read **raster**, not SVG/PDF
+markup, so a PNG is the AI's eyes on its own geometry. Two formats, two pillars, one projection.
+
+**Approach: one layout → three renderers.** The crux is that SVG, PDF, and PNG must **never disagree**.
+So the first move was a refactor: extract the placement math (scale fold, 2×2 cell origins, per-view
+Y-flip, title-block rows) out of `render()` into a format-agnostic **`SheetLayout`** — `LineP` / `RectP`
+/ `TextP` in millimetres (top-left origin, Y-down). SVG was reimplemented over the layout (`render_svg`),
+and PDF/PNG are two more serializers of the *same* layout (same-IR / DRY — the view placement is computed
+**once**). Both new writers are **hand-rolled and dependency-free** (no new crates), preserving the
+no-deps + byte-determinism invariants a third-party converter/compressor would risk.
+
+**2-lens adversarial byte-format review (before building — caught real corruption).** The contract went
+through a byte-level review whose binding amendments (spec §10) drove the implementation and **caught
+bugs that would have shipped broken files**:
+- **PDF — the `String`-vs-`Vec<u8>` corruption.** Building the content stream as a Rust `String`
+  silently **re-encodes a raw `0xD7`** (the `×` WinAnsi byte) **to UTF-8**, corrupting the PDF. Fix: the
+  stream is a `Vec<u8>`; a **total** `winansi_byte(c)` maps every char (never `char as u8` on a
+  multibyte char — that was the second latent bug); rects draw as **four explicit edges** (no `re`
+  lower-left/top-left corner trap); xref offsets are byte-exact from the live write cursor.
+- **PNG — three byte bugs caught pre-build.** (N1) An **OOB panic at the sheet edge**: `x_mm=297 → px
+  1188 == w` is one past the last index — fixed by one `round().clamp(0, dim-1)` conversion **plus** a
+  per-pixel bounds guard in the Bresenham inner loop. (N2) **Adler-32 overflow**: deferring the `% 65521`
+  over the ~1 M-byte raster overflows `u32` — the mod must run **inside** the loop. (N3) **Stored-block
+  split**: blocks split by exhaustion with exactly one `BFINAL=1` final block (+ an empty-raster guard),
+  and `!len` taken as a **`u16`** (16-bit ones-complement), never on a `usize`. Plus panic-proof font
+  indexing with Unicode transliteration (N6). Endianness (BE CRC/Adler) locked with code comments (N7).
+
+**What shipped.** `datum draw <file.datum> -o out.{svg|pdf|png}` — the output **format is the extension**:
+- **`.pdf`** → a deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14
+  Helvetica/WinAnsi): the four views + title block as the PDF content stream, byte-exact xref, no
+  `/CreationDate` / `/ID` / timestamps.
+- **`.png`** → a deterministic, dependency-free **8-bit grayscale raster** (1188×840 @ 4 px/mm): crisp
+  1 px integer-Bresenham lines + an embedded **5×7 ASCII bitmap font**, encoded with hand-written
+  **CRC-32** (per chunk) + **Adler-32** (over the filtered scanlines) + **stored DEFLATE** (no
+  compressor → no nondeterminism).
+- CLI: `run_draw`'s extension guard now accepts `svg|pdf|png` (else **exit 2** before any build); the
+  `draw` verb dispatches to `render_svg`/`render_pdf`/`render_png` and writes text or bytes. The success
+  line reports the format label + byte size; the per-view `note:` warnings and the `E0470`
+  all-views-empty guard are unchanged (shared via `project_drawing`).
+
+**External validation.** On the real binary: **`qpdf --check`** passes the PDF (no syntax/stream errors,
+v1.4, 1 page); **`pdfinfo`** reports the A4 page; **`file`** reads the PNG as `PNG image data, 1188 x 840,
+8-bit grayscale`; **`sips`** + a **python `zlib`** roundtrip decompress the IDAT stream to 998 760
+filtered bytes (every chunk CRC valid, Adler valid); all-`0xFF` Adler == `0x32570e5a`. Two runs of each
+format `cmp` byte-identical.
+
+**Tests.** datum-core: `layout()` shape (4 views + title block), `winansi_byte` totality + a non-Latin1
+title (`é→°`) renders clean, PDF header/EOF/catalog/stream + xref offsets each land on `N 0 obj`
+(offset-drift guard) + two-run byte-identity; PNG chunk-CRC recompute, zlib stored-block + Adler
+roundtrip, all-`0xFF` Adler, empty-block, Unicode-font no-panic, two-run byte-identity. datum-cli: `.pdf`
+exits 0 + starts `%PDF`, `.png` exits 0 + PNG signature, `.svg` regression, `.dxf` → exit 2, two-run
+byte-identity for pdf + png (unique temp files per test).
+
+**Gates.** `cargo test --workspace` green; `cargo clippy --all-targets -- -D warnings` clean;
+`cargo build -p datum-core --no-default-features` green (the no-OCCT mirror). Real run verified:
+`box_plate` draws to all three formats, each two runs byte-identical.
+
+**Still deferred (→ `TODOS.md`).** This is **orthographic views + a title block in three formats** — not
+a full toleranced drawing. Remaining Phase 2: fit/GD&T tolerance callouts via `fit::classify_pair` (the
+differentiator), hidden-line (dashed) edges via `HCompound`/`OutLineHCompound`, the `drawing { view … }`
+declaration grammar, per-feature dimension witness/extension lines, and section/detail views. The full
+toleranced/GD&T Pillar 1 is still ahead.
+
+**Commits:** `a72a5a5` (shared `SheetLayout` refactor + the deterministic vector PDF renderer),
+`9c77a82` (the deterministic grayscale PNG raster renderer), `df980fd` (the `.pdf`/`.png` CLI format
+dispatch + tests). VERSION `0.7.0.0 → 0.7.1.0`.

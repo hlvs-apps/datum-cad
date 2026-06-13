@@ -55,16 +55,22 @@ specified in **text** — no mouse-placed dimensions. The drawing is a *derived
 view of the model plus its declared tolerances*, so it can never silently
 disagree with the geometry.
 
-**Today.** STL/STEP export from OCCT exists, and **Phase 1 of the drafting layer
-has shipped**: `datum draw -o out.svg` HLR-projects the emitted part into the four
-standard orthographic/pictorial views (front/top/right/iso) and writes a
-**deterministic** SVG with a measured title block, via the new `project_hlr`
-backend op (generalizing the M12.5 `swept_outline` HLR machinery). The language
-already carries the seeds of tolerance semantics: ISO fit classes (`H7/g6`,
-`fit.rs`), dimensioned quantities, `obligation(...)` predicates measured against
-real geometry, and norm-part interfaces. There is **no PDF, no dimension/GD&T
-callouts, no hidden lines, and no view-declaration grammar yet** — those are
-Phase 2.
+**Today.** STL/STEP export from OCCT exists, and **the drafting layer has shipped
+through Phase 2a**: `datum draw -o out.{svg|pdf|png}` HLR-projects the emitted part
+into the four standard orthographic/pictorial views (front/top/right/iso) and
+writes a **deterministic** sheet with a measured title block, via the new
+`project_hlr` backend op (generalizing the M12.5 `swept_outline` HLR machinery).
+The output format is picked by the extension, all three rendered from one shared
+`SheetLayout`: SVG (Phase 1), a deterministic **vector PDF 1.4** (Phase 2a — the
+literal Pillar-1 deliverable, `qpdf --check`-validated; the PDF box is now
+*partially* ticked), and a deterministic **grayscale PNG raster** (Phase 2a — the
+raster an AI's vision front-end can read back). The language already carries the
+seeds of tolerance semantics: ISO fit classes (`H7/g6`, `fit.rs`), dimensioned
+quantities, `obligation(...)` predicates measured against real geometry, and
+norm-part interfaces. What ships is still **orthographic views + a title block in
+three formats** — there are **no dimension/GD&T callouts, no tolerances on the
+drawing, no hidden lines, and no view-declaration grammar yet** — those are the
+rest of Phase 2; a full toleranced/GD&T drawing is still ahead.
 
 **Gap.** A drafting layer: deterministic orthographic projection from the OCCT
 B-rep (HLR — hidden-line removal is in OCCT), a text-driven view/dimension/GD&T
@@ -244,7 +250,7 @@ contract; each phase must hold all three invariants and the same-IR rule.
 |------|-------|----------------------|
 | **M10** | **Deep modeling I** (Pillar 2) | sweep / revolve / loft / fillet / chamfer / shell / pattern behind `GeometryBackend`; language depth to express feature trees |
 | **M10.5** | **Deep modeling vocabulary** (Pillar 2) | edge/face references + profile/path for selective fillet/chamfer, sweep, loft, shell — design: [`docs/design/pillar2-modeling-vocabulary.md`](docs/design/pillar2-modeling-vocabulary.md) |
-| **M11** | **Drawings & PDF** (Pillar 1) — *Phase 1 shipped* | **Phase 1 shipped:** `datum draw -o out.svg` — deterministic orthographic **SVG** views (front/top/right/iso, HLR-projected) + a measured title block, via the new `project_hlr` backend op. **Still ahead:** the text-driven view/dimension declaration grammar, tolerances/**GD&T** callouts fed by the fit/obligation system, hidden lines, section/detail views, and the vector **PDF** writer |
+| **M11** | **Drawings & PDF** (Pillar 1) — *Phase 1 + 2a shipped* | **Shipped:** `datum draw -o out.{svg\|pdf\|png}` — deterministic orthographic views (front/top/right/iso, HLR-projected) + a measured title block, via the new `project_hlr` backend op, in **three formats from one shared `SheetLayout`**: SVG (Phase 1) plus a **deterministic vector PDF 1.4** (Phase 2a — the Pillar-1 PDF box now *partially* ticked, `qpdf`-validated) and a **deterministic grayscale PNG raster** (Phase 2a — the AI-readback format), both hand-rolled + dependency-free. **Still ahead:** the text-driven view/dimension declaration grammar, tolerances/**GD&T** callouts fed by the fit/obligation system, hidden lines, and section/detail views (a full toleranced/GD&T drawing) |
 | **M12** | **Import + fit-to-foreign** (Pillar 5) | STEP/STL **import** as immutable reference solid; **insertion-bevel / lead-in** builder parameterized by tolerance + clearance + distance (packaging) — design: [`docs/design/pillar5-import-and-insertion-bevel.md`](docs/design/pillar5-import-and-insertion-bevel.md) |
 | **M12.5** | **Insertion channels** (Pillar 5) | exact swept-silhouette clearance channel (`swept_outline`, OCCT HLR projection) so a complex **non-round** STEP insert slides past a body's path-blocking material along a box-face axis (off the `+Z`-only assumption via a general `rotate`); `insertion_channel` / `_fit` / `_through`, verified by `datum assembly` |
 | **M13** | **Norm library + BOM** (Pillar 3) | large norm-part catalog (generated from tables) with procurement metadata; `datum bom` emits a purchasable bill of materials |

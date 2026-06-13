@@ -4,6 +4,60 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.7.1.0] - 2026-06-13
+
+`datum draw` now draws in **three formats** — the output extension picks one. Phase 1 shipped SVG;
+this phase adds a **vector PDF** (the literal Pillar-1 "vector PDF drawing" deliverable) and a
+**raster PNG** (the Pillar-7 "the AI must *see* what it built" format — vision models consume raster,
+not SVG/PDF markup). All three render the **same** projected drawing through **one shared
+`SheetLayout`**, so they can never disagree. Both new writers are **hand-rolled and dependency-free**
+(no new crates) and **byte-identical across runs** on a fixed platform.
+
+### Added
+
+**`datum draw <file.datum> -o out.{svg|pdf|png}` — PDF + PNG export (M11 Phase 2a)**
+- **PDF** — a deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14
+  Helvetica/WinAnsi): the same four views + title block as the SVG, emitted as the PDF content
+  stream. Structure validated with **`qpdf --check`** (no syntax/stream errors, v1.4, 1 page). The
+  content stream is built as a `Vec<u8>`, not a `String` (a `String` silently re-encodes a raw
+  `0xD7` byte to UTF-8 and corrupts the file); a **total** `winansi_byte` map handles arbitrary
+  source text (never `char as u8`); rectangles draw as four explicit edges (no `re` corner trap); the
+  xref offsets are byte-exact from the live write cursor; no `/CreationDate`, no `/ID`, no timestamps.
+- **PNG** — a deterministic, dependency-free **8-bit grayscale raster** (1188×840 @ 4 px/mm): the
+  views drawn as crisp 1 px integer-Bresenham lines + an embedded **5×7 ASCII bitmap font** for the
+  labels and title block. The encoder is hand-rolled — hand-written **CRC-32** (per chunk) and
+  **Adler-32** (over the filtered scanlines), a zlib stream of **stored (uncompressed) DEFLATE**
+  blocks (no compressor → no nondeterminism). Byte-format hardening from the review is in: every
+  plotted pixel is bounds-guarded (no out-of-bounds panic at the sheet edge), Adler is reduced inside
+  the loop (the ~1 M-byte raster would otherwise overflow), stored blocks split by exhaustion with
+  exactly one `BFINAL=1` block (+ an empty-raster guard), and the font index is panic-proof with
+  Unicode transliteration (`×`→`x`, `—`→`-`, anything outside `0x20–0x7E` → `?`).
+- **Format dispatch** — `run_draw`'s extension guard now accepts `svg|pdf|png` (any other extension is
+  a usage error, **exit 2**, before any build); the `draw` verb dispatches on the output extension to
+  `render_svg` / `render_pdf` / `render_png` and writes text or bytes accordingly. The success line
+  reports the format label and byte size (`OK: wrote … (PDF, N bytes)`); the per-view `note:` warnings
+  and the `E0470` all-views-empty guard are unchanged (shared via `project_drawing`).
+- **One shared `SheetLayout`** — the placement math (scale fold, 2×2 cell origins, per-view Y-flip,
+  title-block rows) was extracted from `render()` into a format-agnostic `SheetLayout` of `LineP` /
+  `RectP` / `TextP` in millimetres (top-left origin, Y-down). SVG, PDF, and PNG each serialize that one
+  layout, so the three formats are derived from the **same** projection and can never disagree
+  (same-IR / DRY). The renderers are pure `datum-core` — they take the layout and return bytes; the CLI
+  writes the file. Both build with **no OCCT** (`--no-default-features`).
+
+### Notes
+
+- Determinism holds for **all three** formats: two runs of each are byte-identical. Coordinates are
+  already quantized to 1e-4 mm and canonical-ordered by the backend; the PDF omits all timestamps/IDs
+  and uses byte-exact xref offsets; the PNG fixes its raster size, filter, and uses stored DEFLATE with
+  correct CRC/Adler.
+- **Still Phase 2, still ahead** (see `TODOS.md` / `VISION.md`): this is orthographic views + a title
+  block in three formats — **not** a full toleranced drawing. Fit/GD&T tolerance callouts (the
+  differentiator), hidden (dashed) lines, the `drawing { view … }` declaration grammar, per-feature
+  dimension witness/extension lines, and section/detail views all remain.
+- Commits: `a72a5a5` (shared `SheetLayout` refactor + the deterministic vector PDF renderer),
+  `9c77a82` (the deterministic grayscale PNG raster renderer), `df980fd` (the `.pdf`/`.png` CLI format
+  dispatch + tests).
+
 ## [0.7.0.0] - 2026-06-13
 
 datum learns to **draw what it built**: from the same source `build` consumes, `datum draw`
