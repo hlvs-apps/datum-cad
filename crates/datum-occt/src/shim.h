@@ -143,30 +143,6 @@ struct OcctCtx {
   rust::Vec<double> project_hlr(std::size_t h, double dx, double dy, double dz,
                                 double ux, double uy, double uz);
 
-  // Project solid `h`'s FRONT-FACING faces along the view direction `(dx, dy, dz)`,
-  // oriented so the page-UP is `(ux, uy, uz)` (the SAME up-oriented projector frame
-  // project_hlr uses, so the fills register with the edges; page-X = up × dir, with the
-  // single-arg fallback when up is ~parallel to dir), to 2D colored polygons — the
-  // painter's-algorithm fills of `datum draw --color`. For
-  // each kernel face (iterated in the STABLE TopExp::MapShapes order, the index being
-  // the color/sort key): compute the TRUE-OUTWARD normal at the UV mid via the
-  // orientation-aware BRepGProp_Face, BACK-FACE CULL by the world-space dot n·d (keep
-  // front-facing, drop back-facing + edge-on grazing faces), walk the OUTER wire with
-  // BRepTools_WireExplorer collecting each edge's ordered point(s) — a line as its
-  // start vertex, a curve uniform-abscissa-sampled into DRAW_ARC_POINTS — and AFFINELY
-  // project EVERY 3D point with the HLRAlgo_Projector (X,Y = page coords, Z = depth =
-  // (P-origin)·d; amendment H: Transform, never Project). Emits a flat, variable-length
-  // record per kept face: [ stable_index, depth, n_pts, x0,y0, x1,y1, … ]. Depth is the
-  // projected Z of the face center (larger = nearer; the Rust side sorts painter's
-  // order). Unlike project_hlr this touches NO HLRBRep_Algo / OCCT global, so it needs
-  // NO mutex (amendment G). A per-face 3-arm catch skips a bad face (degenerate normal,
-  // null outer wire, < 3 points, or ~zero projected area), never fatal; an outer 3-arm
-  // catch maps a genuine OCCT failure to a Rust Err. A solid with no front faces returns
-  // an EMPTY Vec. The Rust wrapper parses the records, assigns each a FACE_PALETTE color
-  // from its stable index, and runs canonicalize_faces (the single ordering authority).
-  rust::Vec<double> project_faces(std::size_t h, double dx, double dy, double dz,
-                                  double ux, double uy, double uz);
-
   // Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the fit
   // clearance. Uses BRepOffsetAPI_MakeOffsetShape::PerformByJoin (OCCT 7.9 empty-ctor
   // form) with a positive (outward) offset, BRepOffset_Skin, GeomAbs_Arc joins. Guard
@@ -176,6 +152,26 @@ struct OcctCtx {
   // offset MUST add material, so a no-op/collapse is rejected (the geometry was too
   // complex to offset). Any failure throws (-> a Rust Err), never a crash.
   std::size_t offset_shape(std::size_t h, double dist);
+
+  // OFFSCREEN SHADED RENDER of solid `h` along the view direction `(dx, dy, dz)`,
+  // page-up `(ux, uy, uz)`, into a `w` x `hgt` RGB raster (`w*hgt*3` bytes, ROW-MAJOR
+  // top-down, exactly R,G,B per pixel). The `--color` path of `datum draw`: OCCT's REAL
+  // renderer (V3d_View::ToPixMap over an OpenGl_GraphicDriver), so holes, shading, and
+  // hidden-surface removal are all correct in ONE pass — replacing the broken
+  // painter's-fill `project_faces`. Each SOLID (TopExp_Explorer; the shape itself when it
+  // has none) is displayed as its own AIS_Shape in AIS_Shaded with a soft palette color
+  // (indexed by solid order, so a 2-gear compound shows 2 colors) and crisp BLACK
+  // face-boundary edges; the camera is orthographic on a WHITE background, framed by
+  // FitAll. Pixels are read format-agnostically via Image_PixMap::PixelColor (RGB vs
+  // RGBA is handled transparently) and emitted as RGB. GL / V3d is NOT thread-safe, so
+  // the whole body runs under a process-wide mutex (cargo test runs in parallel). Guards:
+  // finite non-zero direction; w > 0 && hgt > 0; a non-null solid. Any GL/OCCT failure
+  // throws (-> a Rust Err), never a crash. Determinism caveat: a GPU render is
+  // per-machine reproducible, NOT byte-identical across drivers — the SAME category the
+  // OCCT measurements already accept (tests assert structure, never cross-platform bytes).
+  rust::Vec<std::uint8_t> render_shaded(std::size_t h, double dx, double dy,
+                                        double dz, double ux, double uy, double uz,
+                                        std::size_t w, std::size_t hgt);
 
   // HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named by
   // `open_faces` so the cavity opens. `open_faces` is interleaved

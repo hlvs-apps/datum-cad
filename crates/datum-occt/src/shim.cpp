@@ -20,6 +20,10 @@
 #include <stdexcept>
 #include <string>
 
+#include <AIS_InteractiveContext.hxx>
+#include <AIS_Shape.hxx>
+#include <Aspect_DisplayConnection.hxx>
+#include <Aspect_NeutralWindow.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
@@ -44,13 +48,10 @@
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepGProp.hxx>
-#include <BRepGProp_Face.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
-#include <BRepTools.hxx>
-#include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
@@ -63,9 +64,12 @@
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_TrimmedCurve.hxx>
+#include <Graphic3d_Camera.hxx>
+#include <Image_PixMap.hxx>
 #include <HLRAlgo_Projector.hxx>
 #include <HLRBRep_Algo.hxx>
 #include <HLRBRep_HLRToShape.hxx>
+#include <OpenGl_GraphicDriver.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
@@ -76,6 +80,9 @@
 #include <Message_PrinterOStream.hxx>
 #include <OSD.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Prs3d_Drawer.hxx>
+#include <Prs3d_LineAspect.hxx>
+#include <Quantity_Color.hxx>
 #include <RWStl.hxx>
 #include <STEPControl_Reader.hxx>
 #include <StlAPI_Reader.hxx>
@@ -87,7 +94,6 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
-#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
@@ -97,6 +103,9 @@
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
 #include <TopTools_ListOfShape.hxx>
+#include <V3d_TypeOfOrientation.hxx>
+#include <V3d_View.hxx>
+#include <V3d_Viewer.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
@@ -1124,210 +1133,6 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
   }
 }
 
-rust::Vec<double> OcctCtx::project_faces(std::size_t h, double dx, double dy,
-                                         double dz, double ux, double uy,
-                                         double uz) {
-  try {
-    // Project the solid's FRONT-FACING faces to 2D colored polygons for the
-    // painter's-algorithm fills of `datum draw --color`. UNLIKE project_hlr (which
-    // HLR-projects pre-flattened edges), this walks the REAL 3D outer wire of each
-    // kernel face and AFFINELY transforms every point into the projector frame
-    // (X,Y = page coords, Z = depth = (P-origin)·d). No HLRBRep_Algo is touched, so —
-    // confirmed in the M11 OCCT review (amendment G) — NO hlr_mutex is needed: TopExp /
-    // BRepGProp_Face / BRepTools / projector.Transform are all re-entrant.
-    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
-      throw std::runtime_error("project_faces: the view direction must be finite");
-    }
-    const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (dlen < 1e-9) {
-      throw std::runtime_error(
-          "project_faces: the view direction is degenerate (zero length)");
-    }
-    const double nx = dx / dlen, ny = dy / dlen, nz = dz / dlen;
-    const TopoDS_Shape& solid = at(h);
-    if (solid.IsNull()) {
-      throw std::runtime_error("project_faces: base solid is null");
-    }
-
-    // The view direction as a gp_Dir, reused for the projector frame and the
-    // (world-space) back-face dot product (amendment C: compare the normal to `d`
-    // directly, do NOT transform the normal).
-    const gp_Dir view_dir(nx, ny, nz);
-    // Orient the projector with the per-view page-UP `(ux,uy,uz)`: the page-X axis is
-    // Vx = up × dir, so gp_Ax2(origin, dir, Vx) lays out page-X = Vx and page-up = up
-    // (when up ⊥ dir) — the SAME orientation project_hlr uses, so the fills register with
-    // the edges. Guard: if up is ~parallel to dir (Vx ~zero), fall back to the default
-    // single-arg frame so gp_Ax2 never throws.
-    const double vx = uy * nz - uz * ny;
-    const double vy = uz * nx - ux * nz;
-    const double vz = ux * ny - uy * nx;
-    const double vlen = std::sqrt(vx * vx + vy * vy + vz * vz);
-    const gp_Ax2 view_ax2 =
-        vlen < 1e-9 ? gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), view_dir)
-                    : gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), view_dir, gp_Dir(vx, vy, vz));
-    // The AFFINE projector (amendment H: use Transform, never Project — the latter
-    // applies perspective). gp_Pnt -> X,Y page coords, Z = signed depth along `d`.
-    HLRAlgo_Projector projector(view_ax2);
-
-    // The FIXED tessellation point count for a curved boundary edge — the SAME
-    // determinism constant project_hlr uses (a guaranteed count, not a deflection, so
-    // the polygon vertex count is reproducible across parts / OCCT versions).
-    static const Standard_Integer DRAW_ARC_POINTS = 32;
-    // Back-face / edge-on cull threshold (amendment A): a grazing face with
-    // |n·d| < eps is edge-on and skipped; the kept-vs-culled SIGN is pinned by the box
-    // face-count tests (front view keeps 1, iso keeps 3).
-    static const double CULL_EPS = 1e-9;
-    // A degenerate-normal magnitude floor (amendment E).
-    static const double NORMAL_TOL = 1e-12;
-
-    rust::Vec<double> out;
-
-    // Iterate faces in a STABLE order: TopExp::MapShapes gives an index `i` per build
-    // that is reproducible (the stable color/sort key). TopoDS::Face(map(i)) carries the
-    // solid-cumulated orientation, so BRepGProp_Face::Normal is already TRUE-OUTWARD.
-    TopTools_IndexedMapOfShape map;
-    TopExp::MapShapes(solid, TopAbs_FACE, map);
-    for (Standard_Integer i = 1; i <= map.Extent(); ++i) {
-      // A bad single face is SKIPPED (continue), never fatal — mirrors swept_outline's
-      // skip-on-bad-candidate. The 3-arm catch covers OCCT, std, and anything else.
-      try {
-        const TopoDS_Face face = TopoDS::Face(map(i));
-        if (face.IsNull()) {
-          continue;
-        }
-
-        // (1) OUTWARD NORMAL at the face UV-mid (amendment C): BRepGProp_Face is
-        // orientation-aware (it flips on TopAbs_REVERSED), and the mapped face already
-        // carries solid-cumulated orientation — so the normal is the TRUE outward
-        // normal; do NOT manually flip on REVERSED (that would double-flip).
-        BRepGProp_Face gprop(face);
-        Standard_Real u1, u2, v1, v2;
-        gprop.Bounds(u1, u2, v1, v2);
-        gp_Pnt center;
-        gp_Vec vnor;
-        gprop.Normal(0.5 * (u1 + u2), 0.5 * (v1 + v2), center, vnor);
-        const double nmag = vnor.Magnitude();
-        if (nmag <= NORMAL_TOL) {
-          continue;  // a degenerate normal is not a cull-able face; skip it.
-        }
-        vnor.Normalize();
-        // The back-face test in WORLD space (amendment C): n·d. The SIGN that keeps the
-        // FRONT face (and culls the back + the edge-on grazing faces) is pinned by the
-        // box tests: a FRONT view (d=(0,-1,0)) keeps EXACTLY 1 face, an ISO view
-        // (d=(1,1,1)) keeps EXACTLY 3. Keep when n·d > eps (front-facing toward `d`);
-        // cull back-facing (n·d < -eps) and edge-on (|n·d| <= eps).
-        const double nd = vnor.Dot(gp_Vec(view_dir));
-        if (nd <= CULL_EPS) {
-          continue;
-        }
-
-        // (2) OUTER POLYGON (amendment D — the critical one): walk the OUTER wire with
-        // the 2-arg BRepTools_WireExplorer(wire, face); each ordered edge contributes
-        // its ordered start vertex (a line) or a uniform-abscissa sampling (a curve).
-        // EVERY collected 3D point is run through projector.Transform to get its page
-        // X,Y — these are REAL 3D edges (unlike project_hlr's pre-projected ones), so
-        // forgetting the Transform would read raw 3D coords.
-        const TopoDS_Wire ow = BRepTools::OuterWire(face);
-        if (ow.IsNull()) {
-          continue;
-        }
-        std::vector<double> poly;  // flat [x0,y0,x1,y1,...] page coords.
-        for (BRepTools_WireExplorer we(ow, face); we.More(); we.Next()) {
-          const TopoDS_Edge edge = we.Current();
-          BRepAdaptor_Curve ac;
-          try {
-            ac = BRepAdaptor_Curve(edge);
-          } catch (const Standard_Failure&) {
-            continue;  // an unbuildable curve adaptor contributes no point; skip it.
-          }
-          if (ac.GetType() == GeomAbs_Line) {
-            // A straight edge contributes its ORDERED start vertex (the WireExplorer
-            // hands them in wire order, so the ring closes without duplicating).
-            const TopoDS_Vertex sv = we.CurrentVertex();
-            if (sv.IsNull()) {
-              continue;
-            }
-            gp_Pnt p = BRep_Tool::Pnt(sv);
-            projector.Transform(p);
-            poly.push_back(p.X());
-            poly.push_back(p.Y());
-          } else {
-            // A curved edge is sampled into a FIXED point count over its parameter
-            // range; each sample is transformed to page coords. The wire order is
-            // preserved by sampling First->Last (a degenerate < 2-point sample is
-            // skipped, as in project_hlr).
-            GCPnts_UniformAbscissa ua(ac, DRAW_ARC_POINTS);
-            if (!ua.IsDone() || ua.NbPoints() < 2) {
-              continue;
-            }
-            // Drop the LAST sample of each curved edge: the WireExplorer's next edge
-            // starts at this same vertex, so emitting it here would duplicate it (the
-            // ring is built from each edge's [first, last) run).
-            for (Standard_Integer k = 1; k < ua.NbPoints(); ++k) {
-              gp_Pnt p = ac.Value(ua.Parameter(k));
-              projector.Transform(p);
-              poly.push_back(p.X());
-              poly.push_back(p.Y());
-            }
-          }
-        }
-        const std::size_t npts = poly.size() / 2;
-        if (npts < 3) {
-          continue;  // not a polygon (amendment E).
-        }
-        // Projected shoelace area ~0 => a degenerate (edge-on / collapsed) polygon
-        // (amendment E, belt-and-suspenders with the Rust-side drop in
-        // canonicalize_faces). A signed area near zero is dropped.
-        double area2 = 0.0;
-        for (std::size_t k = 0; k < npts; ++k) {
-          const double x0 = poly[2 * k];
-          const double y0 = poly[2 * k + 1];
-          const std::size_t kn = (k + 1) % npts;
-          const double x1 = poly[2 * kn];
-          const double y1 = poly[2 * kn + 1];
-          area2 += x0 * y1 - x1 * y0;
-        }
-        if (std::fabs(area2) < 1e-9) {
-          continue;
-        }
-
-        // (3) DEPTH: the projected Z of the face CENTER (amendment B: larger = nearer;
-        // the Rust/canonicalize side does the painter's sort). `center` came from the
-        // BRepGProp_Face normal eval at the UV mid.
-        gp_Pnt depth_pnt = center;
-        projector.Transform(depth_pnt);
-        const double depth = depth_pnt.Z();
-
-        // (4) EMIT the per-face record: [ stable_index i, depth, n_pts, x0,y0, ... ].
-        out.push_back(static_cast<double>(i));
-        out.push_back(depth);
-        out.push_back(static_cast<double>(npts));
-        for (double v : poly) {
-          out.push_back(v);
-        }
-      } catch (const Standard_Failure&) {
-        continue;  // a bad face is skipped, never fatal.
-      } catch (const std::exception&) {
-        continue;
-      } catch (...) {
-        continue;
-      }
-    }
-
-    // An empty result (no front faces — impossible for a closed solid, but be safe)
-    // returns an empty Vec. The records are in raw map order (stable index i); the Rust
-    // wrapper (canonicalize_faces) is the single ordering authority.
-    return out;
-  } catch (const Standard_Failure& e) {
-    throw std::runtime_error(std::string("OCCT project_faces: ") +
-                             e.GetMessageString());
-  } catch (const std::exception& e) {
-    throw std::runtime_error(std::string("project_faces: ") + e.what());
-  } catch (...) {
-    throw std::runtime_error("OCCT project_faces: unknown C++ exception");
-  }
-}
-
 std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
   try {
     // A non-finite/non-positive offset cannot grow the solid OUTWARD: it would offset
@@ -1399,6 +1204,158 @@ std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
     throw std::runtime_error(std::string("offset_shape: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT offset_shape: unknown C++ exception");
+  }
+}
+
+rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double dy,
+                                               double dz, double ux, double uy,
+                                               double uz, std::size_t w,
+                                               std::size_t hgt) {
+  // V3d / OpenGl is NOT thread-safe: it drives a single process GL context and touches
+  // OCCT graphic-driver global state. `cargo test` runs in parallel and a second
+  // concurrent render WILL fault the context. Serialize EVERY render under a
+  // process-wide mutex — the same pattern the HLR ops use. A render is ~tens of ms, so
+  // the contention is negligible. (This mutex is non-negotiable.)
+  static std::mutex render_mutex;
+  std::lock_guard<std::mutex> g(render_mutex);
+  try {
+    // Guards (mirror project_hlr): a finite, non-zero view direction; a positive raster
+    // size; a non-null solid. Any failure is a clean Err, never a crash.
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+      throw std::runtime_error("render_shaded: the view direction must be finite");
+    }
+    const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dlen < 1e-9) {
+      throw std::runtime_error(
+          "render_shaded: the view direction is degenerate (zero length)");
+    }
+    if (!std::isfinite(ux) || !std::isfinite(uy) || !std::isfinite(uz)) {
+      throw std::runtime_error("render_shaded: the page-up direction must be finite");
+    }
+    if (w == 0 || hgt == 0) {
+      throw std::runtime_error("render_shaded: the raster size must be positive");
+    }
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("render_shaded: base solid is null");
+    }
+
+    // Offscreen viewer/view setup — EXACTLY the path /tmp/occt_render_test.cpp proved
+    // works in this environment: a headless display connection, a software/GL graphic
+    // driver with buffer-swap disabled (we read pixels, never present), a viewer with
+    // default lights on, and a V3d_View bound to a sizeless neutral window of (w, hgt).
+    Handle(Aspect_DisplayConnection) disp = new Aspect_DisplayConnection();
+    Handle(OpenGl_GraphicDriver) driver =
+        new OpenGl_GraphicDriver(disp, Standard_False);
+    driver->ChangeOptions().buffersNoSwap = Standard_True;
+    Handle(V3d_Viewer) viewer = new V3d_Viewer(driver);
+    viewer->SetDefaultLights();
+    viewer->SetLightOn();
+    Handle(V3d_View) view = viewer->CreateView();
+    Handle(Aspect_NeutralWindow) win = new Aspect_NeutralWindow();
+    win->SetSize(static_cast<Standard_Integer>(w),
+                 static_cast<Standard_Integer>(hgt));
+    view->SetWindow(win);
+    if (view->Window().IsNull()) {
+      throw std::runtime_error("render_shaded: could not set the offscreen window");
+    }
+    // A WHITE background so the render composites cleanly into the white drawing sheet.
+    view->SetBackgroundColor(Quantity_Color(Quantity_NOC_WHITE));
+    // An ORTHOGRAPHIC camera — a technical drawing is parallel-projected, not perspective.
+    view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
+    Handle(AIS_InteractiveContext) ctx = new AIS_InteractiveContext(viewer);
+
+    // A small fixed palette of soft hues, indexed by SOLID ORDER, so a single part shows
+    // one color and a 2-gear compound shows two. Fixed + deterministic per machine.
+    static const Quantity_Color PALETTE[] = {
+        Quantity_Color(0.62, 0.71, 0.86, Quantity_TOC_RGB),  // soft blue
+        Quantity_Color(0.86, 0.71, 0.62, Quantity_TOC_RGB),  // soft tan
+        Quantity_Color(0.70, 0.84, 0.66, Quantity_TOC_RGB),  // soft green
+        Quantity_Color(0.86, 0.66, 0.72, Quantity_TOC_RGB),  // soft rose
+        Quantity_Color(0.80, 0.78, 0.60, Quantity_TOC_RGB),  // soft gold
+        Quantity_Color(0.72, 0.66, 0.84, Quantity_TOC_RGB),  // soft violet
+    };
+    const std::size_t PALETTE_N = sizeof(PALETTE) / sizeof(PALETTE[0]);
+
+    // Collect the solids in stable TopExp order (the color/order key). If the shape has
+    // none (a bare face / shell / mesh import), display the shape itself as a single AIS.
+    std::vector<TopoDS_Shape> solids;
+    for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+      solids.push_back(ex.Current());
+    }
+    if (solids.empty()) {
+      solids.push_back(shape);
+    }
+    for (std::size_t i = 0; i < solids.size(); ++i) {
+      Handle(AIS_Shape) ais = new AIS_Shape(solids[i]);
+      ais->SetColor(PALETTE[i % PALETTE_N]);
+      ais->SetDisplayMode(AIS_Shaded);
+      // Draw crisp BLACK face-boundary edges over the shaded surface so the render reads
+      // as a clean technical view (edges + shading registered in ONE pass).
+      ais->Attributes()->SetFaceBoundaryDraw(Standard_True);
+      Handle(Prs3d_LineAspect) la =
+          new Prs3d_LineAspect(Quantity_NOC_BLACK, Aspect_TOL_SOLID, 1.0);
+      ais->Attributes()->SetFaceBoundaryAspect(la);
+      ctx->Display(ais, Standard_False);
+    }
+
+    // Orient the camera from the requested view direction + page-up. SetProj points the
+    // eye along `(dx,dy,dz)`; SetUp sets the page-up. A degenerate up (parallel to the
+    // direction) makes V3d throw — fall back to the standard iso orientation so a bad up
+    // never aborts the render. Then frame the part (FitAll) and draw.
+    try {
+      view->SetProj(dx, dy, dz);
+      view->SetUp(ux, uy, uz);
+    } catch (const Standard_Failure&) {
+      view->SetProj(V3d_XposYnegZpos);
+    }
+    view->FitAll(0.05, Standard_False);
+    view->Redraw();
+
+    // Read the framebuffer. Request RGB; OCCT may hand back an RGBA buffer instead — we
+    // read every pixel format-agnostically via PixelColor (normalized 0..1 floats) and
+    // emit exactly R,G,B, so the channel count / row stride never leak into the output.
+    Image_PixMap pix;
+    if (!pix.InitZero(Image_Format_RGB, w, hgt)) {
+      throw std::runtime_error("render_shaded: could not allocate the pixel buffer");
+    }
+    if (!view->ToPixMap(pix, static_cast<Standard_Integer>(w),
+                        static_cast<Standard_Integer>(hgt))) {
+      throw std::runtime_error("render_shaded: ToPixMap failed (offscreen GL render)");
+    }
+
+    rust::Vec<std::uint8_t> out;
+    out.reserve(w * hgt * 3);
+    // Row-major, TOP-DOWN. PixelColor((x,y)) returns the de-linearized sRGB color at
+    // (x, y) regardless of the buffer's true format/stride; scale each channel to a byte.
+    auto to_byte = [](double f) -> std::uint8_t {
+      if (f <= 0.0) return 0;
+      if (f >= 1.0) return 255;
+      return static_cast<std::uint8_t>(f * 255.0 + 0.5);
+    };
+    for (std::size_t y = 0; y < hgt; ++y) {
+      for (std::size_t x = 0; x < w; ++x) {
+        // GetRGB() drops alpha and gives the color as 0..1 doubles, so RGB vs RGBA in
+        // the underlying buffer is irrelevant — we always emit R, G, B.
+        const Quantity_Color c =
+            pix.PixelColor(static_cast<Standard_Integer>(x),
+                           static_cast<Standard_Integer>(y))
+                .GetRGB();
+        out.push_back(to_byte(c.Red()));
+        out.push_back(to_byte(c.Green()));
+        out.push_back(to_byte(c.Blue()));
+      }
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT render_shaded: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve render_shaded's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("render_shaded: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT render_shaded: unknown C++ exception");
   }
 }
 
@@ -1930,7 +1887,17 @@ double OcctCtx::bounding_extent(std::size_t h, double dx, double dy, double dz) 
       throw std::runtime_error("bounding_extent: shape is null");
     }
     Bnd_Box box;
-    BRepBndLib::Add(shape, box);
+    // Use the EXACT geometry (useTriangulation = false), NOT any cached triangulation:
+    // `render_shaded` (and any other display/mesh) stores a deflection-based triangulation
+    // on the shared B-rep, and `BRepBndLib::Add(shape, box)` (default true) would then box
+    // the coarse mesh and inflate the result (e.g. a Ø20 cylinder reads 20.0761 after a
+    // shaded render). The exact-geometry box is tight + measurement-stable regardless of
+    // render order. A mesh-only shape (an imported STL has no analytic surfaces) yields a
+    // void exact box — fall back to the triangulation there so STL still measures.
+    BRepBndLib::Add(shape, box, Standard_False);
+    if (box.IsVoid()) {
+      BRepBndLib::Add(shape, box, Standard_True);
+    }
     if (box.IsVoid()) {
       throw std::runtime_error(
           "bounding_extent: the shape has an empty bounding box");

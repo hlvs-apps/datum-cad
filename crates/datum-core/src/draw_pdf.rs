@@ -16,13 +16,19 @@
 //! Like the rest of the writer layer this is PURE [`crate`] (no OCCT, no I/O, no external
 //! crates): it takes the placed layout and returns bytes; the CLI writes the file.
 
-use crate::draw::{FillP, LineP, RectP, SheetLayout, TextP, HIDDEN_DASH_MM};
+use crate::draw::{LineP, RectP, SheetLayout, TextP, HIDDEN_DASH_MM};
 use crate::geom::EdgeKind;
 use crate::ir::format_value;
+use std::fmt::Write as _;
 
 /// Points per millimetre: PDF's user space is 1/72 inch, and 1 inch = 25.4 mm, so a mm is
 /// `72/25.4` pt. Every layout coordinate scales by this into PDF user space.
 const K: f64 = 72.0 / 25.4;
+
+/// A placed sheet rect `(x, y, w, h)` in mm (top-left origin, Y-down) — where a shaded
+/// view's raster goes (M11 `--color`). A named alias so the image-draw signatures stay
+/// readable.
+type PlacedRect = (f64, f64, f64, f64);
 
 /// Render a placed [`SheetLayout`] as a deterministic, dependency-free PDF 1.4 byte
 /// stream.
@@ -33,24 +39,67 @@ const K: f64 = 72.0 / 25.4;
 /// `[0 0 W_pt H_pt]`.
 ///
 /// Objects are emitted in fixed order: `1` Catalog, `2` Pages, `3` Page, `4` the content
-/// stream, `5` the Helvetica font. The cross-reference table records each object's exact
-/// start byte offset so the file is a valid, seekable PDF.
+/// stream, `5` the Helvetica font, then `6 …` one image XObject per SHADED view (M11
+/// `--color`). The object set is therefore DYNAMIC (a wireframe drawing has the fixed 5;
+/// each shaded view adds one image). The cross-reference table records each object's exact
+/// start byte offset so the file is a valid, seekable PDF, with its `/Size` and entry count
+/// sized from the actual object list.
 pub fn render(layout: &SheetLayout) -> Vec<u8> {
     let w_pt = layout.sheet_w * K;
     let h_pt = layout.sheet_h * K;
 
-    // --- Build the content stream first: we need its exact byte length for /Length. ---
-    let content = build_content_stream(layout);
+    // Collect each SHADED view's raster, assign it an image-XObject object number (after the
+    // fixed 5) + a resource name `/Im<i>`. The content stream draws image i by that name; the
+    // page Resources lists `/Im<i> <obj> 0 R`. The order is the fixed section order, so the
+    // numbering is deterministic.
+    struct ImageRef {
+        obj_num: usize,
+        res_name: String,
+        raster: crate::draw::RasterImage,
+        placed: (f64, f64, f64, f64),
+    }
+    let mut images: Vec<ImageRef> = Vec::new();
+    for section in &layout.sections {
+        if let (Some(raster), Some(placed)) = (&section.shaded, section.placed) {
+            let i = images.len();
+            images.push(ImageRef {
+                obj_num: 6 + i, // objects 1..=5 are fixed; images start at 6
+                res_name: format!("Im{i}"),
+                raster: raster.clone(),
+                placed,
+            });
+        }
+    }
 
-    // The five object bodies (the bytes BETWEEN `N 0 obj\n` and `\nendobj`). MediaBox and
-    // the content stream are the only data-dependent dicts; the rest are fixed.
+    // --- Build the content stream first: we need its exact byte length for /Length. ---
+    // The content references each image by its `/Im<i>` resource name + placed rect.
+    let content = build_content_stream(
+        layout,
+        &images.iter().map(|im| (im.res_name.clone(), im.placed)).collect::<Vec<_>>(),
+    );
+
+    // The five fixed object bodies (the bytes BETWEEN `N 0 obj\n` and `\nendobj`). MediaBox,
+    // the Resources /XObject map, and the content stream are the data-dependent dicts.
     let obj1 = b"<< /Type /Catalog /Pages 2 0 R >>".to_vec();
     let obj2 = b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec();
+    // The page Resources gets an /XObject sub-dict mapping each image name to its object —
+    // empty (omitted) when there are no images, so the wireframe page dict is unchanged.
+    let xobject_res = if images.is_empty() {
+        String::new()
+    } else {
+        let mut m = String::from(" /XObject <<");
+        for im in &images {
+            let _ = write!(m, " /{} {} 0 R", im.res_name, im.obj_num);
+        }
+        m.push_str(" >>");
+        m
+    };
     let obj3 = format!(
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] \
-/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+/Resources << /Font << /F1 5 0 R >>{} >> /Contents 4 0 R >>",
         format_value(w_pt),
         format_value(h_pt),
+        xobject_res,
     )
     .into_bytes();
     // Object 4 wraps the content stream. /Length is the EXACT byte count between the
@@ -62,7 +111,24 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
             .to_vec();
 
-    let objects: [&[u8]; 5] = [&obj1, &obj2, &obj3, &obj4, &obj5];
+    // The object bodies as owned Vecs, in object-number order: the 5 fixed, then one image
+    // XObject per shaded view. Each image is `<< … /Length N >>\nstream\n<raw RGB>\nendstream`
+    // with the raw RGB bytes (no filter — deterministic + simple).
+    let mut objects: Vec<Vec<u8>> = vec![obj1, obj2, obj3, obj4, obj5];
+    for im in &images {
+        let rgb = &im.raster.rgb;
+        let mut body = format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} \
+/ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            im.raster.w,
+            im.raster.h,
+            rgb.len(),
+        )
+        .into_bytes();
+        body.extend_from_slice(rgb);
+        body.extend_from_slice(b"\nendstream");
+        objects.push(body);
+    }
 
     // --- Assemble the body, recording each object's start offset. ---
     // The header is `%PDF-1.4\n` (9 bytes) then the binary-comment line `%\xE2\xE3\xCF\xD3\n`
@@ -73,9 +139,9 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
     out.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n");
 
     // `offsets[i]` is the byte offset of object `i+1`'s leading `N 0 obj` from file start.
-    let mut offsets: [usize; 5] = [0; 5];
+    let mut offsets: Vec<usize> = Vec::with_capacity(objects.len());
     for (i, body) in objects.iter().enumerate() {
-        offsets[i] = out.len();
+        offsets.push(out.len());
         // `N 0 obj\n<body>\nendobj\n` — N is 1-based.
         out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
         out.extend_from_slice(body);
@@ -83,11 +149,14 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
     }
 
     // --- Cross-reference table. ---
-    // `xref_off` is the byte offset of the `xref` keyword; `startxref` points here.
+    // `xref_off` is the byte offset of the `xref` keyword; `startxref` points here. The
+    // subsection count is `1 + objects.len()` (object 0 free-list head + every in-use
+    // object) — sized from the ACTUAL object list, not a hardcoded 6.
+    let n_entries = objects.len() + 1;
     let xref_off = out.len();
     out.extend_from_slice(b"xref\n");
-    // Subsection header: 6 entries, object 0 first.
-    out.extend_from_slice(b"0 6\n");
+    // Subsection header: `0 <n_entries>`, object 0 first.
+    out.extend_from_slice(format!("0 {n_entries}\n").as_bytes());
     // Object 0 is the free-list head. This entry is EXACTLY 20 bytes:
     // "0000000000 65535 f \n" — 10 + 1 + 5 + 1 + 1 + 1 + 1 = 20 (note the trailing space
     // BEFORE the newline; a fixed-width 20-byte record is mandatory so a reader can index
@@ -104,8 +173,8 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
 
     // --- Trailer. ---
     // No /CreationDate, no /ID, no timestamps — determinism. /Size is the object count
-    // including object 0 (so 6). /Root points at the Catalog.
-    out.extend_from_slice(b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n");
+    // including object 0 (so `n_entries`). /Root points at the Catalog.
+    out.extend_from_slice(format!("trailer\n<< /Size {n_entries} /Root 1 0 R >>\nstartxref\n").as_bytes());
     out.extend_from_slice(format!("{xref_off}\n").as_bytes());
     out.extend_from_slice(b"%%EOF\n");
 
@@ -114,29 +183,39 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
 
 /// Build the page content stream (the drawing operators), wrapped in a `q … Q` graphics
 /// state save/restore. Every LineP and every RectP edge becomes a stroked path; every
-/// TextP becomes a `BT … ET` text-show. Coordinates flip Y per endpoint into PDF user
-/// space. Numbers print via [`format_value`] (stable, never exponent notation).
+/// TextP becomes a `BT … ET` text-show. A SHADED view (M11 `--color`) instead draws its
+/// image XObject (`q  w_pt 0 0 h_pt x_pt y_pt cm  /Im<i> Do  Q`) at its placed rect and
+/// NONE of its wireframe lines (the raster already carries shaded surfaces + black edges).
+/// Coordinates flip Y per endpoint into PDF user space. Numbers print via [`format_value`].
+///
+/// `images` pairs each shaded section's resource name with its placed rect, IN THE FIXED
+/// SECTION ORDER the caller assigned numbers — consumed front-to-back as shaded sections
+/// are visited, so the names line up with the page Resources map.
 ///
 /// The stream is built as a `Vec<u8>`, NOT a `String` — TextP content is WinAnsi-encoded
 /// to raw bytes (e.g. `×` → 0xD7, `—` → 0x97) that are NOT valid UTF-8, so they must be
 /// pushed as bytes. (Pushing a byte as a `char` into a `String` would re-encode it to
 /// multibyte UTF-8 and corrupt the PDF — the Amendment-P1 trap.)
-fn build_content_stream(layout: &SheetLayout) -> Vec<u8> {
+fn build_content_stream(layout: &SheetLayout, images: &[(String, PlacedRect)]) -> Vec<u8> {
     let mut s: Vec<u8> = Vec::new();
     s.extend_from_slice(b"q\n");
 
+    let mut img_cursor = 0usize;
     for section in &layout.sections {
-        // Colored surface fills FIRST (M11 `--color`, painter's order back-to-front), so
-        // the strokes below draw on top. Empty when colors are off ⇒ no fill ops emitted
-        // ⇒ byte-for-byte the wireframe-only PDF.
-        for f in &section.fills {
-            emit_fill(&mut s, layout.sheet_h, f);
-        }
-        // Emit all SOLID strokes first (visible edges + every rect-frame edge), then —
-        // after ONE dash-pattern set — all HIDDEN strokes, then reset to solid. Grouping
-        // by kind avoids per-line dash toggling and keeps the stream deterministic.
-        for l in section.lines.iter().filter(|l| l.kind == EdgeKind::Visible) {
-            emit_line(&mut s, layout.sheet_h, l);
+        // A SHADED view draws its image XObject INSTEAD of its wireframe lines. The image
+        // resource name + placed rect were pre-assigned in section order, so we consume the
+        // next one here.
+        let is_shaded = section.shaded.is_some() && section.placed.is_some();
+        if is_shaded {
+            if let Some((name, placed)) = images.get(img_cursor) {
+                emit_image(&mut s, layout.sheet_h, name, *placed);
+            }
+            img_cursor += 1;
+        } else {
+            // Visible strokes (view edges) — only when NOT a shaded view.
+            for l in section.lines.iter().filter(|l| l.kind == EdgeKind::Visible) {
+                emit_line(&mut s, layout.sheet_h, l);
+            }
         }
         for r in &section.rects {
             // Amendment P2: render a RectP as its FOUR edges, NOT the `re` operator (whose
@@ -148,10 +227,12 @@ fn build_content_stream(layout: &SheetLayout) -> Vec<u8> {
             }
         }
         // Hidden edges, dashed. Set the dash pattern once, stroke, then reset to solid so
-        // a later section's strokes are unaffected. The dash/gap lengths are the fixed
-        // HIDDEN_DASH_MM scaled into points (deterministic).
-        let hidden: Vec<&LineP> =
-            section.lines.iter().filter(|l| l.kind == EdgeKind::Hidden).collect();
+        // a later section's strokes are unaffected. A shaded view has no wireframe to dash.
+        let hidden: Vec<&LineP> = if is_shaded {
+            Vec::new()
+        } else {
+            section.lines.iter().filter(|l| l.kind == EdgeKind::Hidden).collect()
+        };
         if !hidden.is_empty() {
             let dash_pt = format_value(HIDDEN_DASH_MM * K);
             // `[<dash> <gap>] 0 d` sets a dashed line style with zero phase.
@@ -175,6 +256,32 @@ fn build_content_stream(layout: &SheetLayout) -> Vec<u8> {
     s
 }
 
+/// Emit one image XObject draw at a placed sheet rect (M11 `--color`). PDF image space is
+/// the unit square `[0,1]²`; the `cm` matrix `w_pt 0 0 h_pt x_pt y_pt` scales it to the
+/// rect's point size and positions its lower-left at `(x_pt, y_pt)`. The placed rect is
+/// `(x, y, w, h)` in mm, top-left origin, Y-down; PDF is Y-up, so the rect's BOTTOM edge
+/// (`y + h` in layout mm) maps to `y_pt = (sheet_h - (y + h)) * K`. Wrapped in `q … Q` so
+/// the matrix change is local.
+fn emit_image(s: &mut Vec<u8>, sheet_h: f64, name: &str, placed: PlacedRect) {
+    let (x, y, w, h) = placed;
+    let w_pt = format_value(w * K);
+    let h_pt = format_value(h * K);
+    let x_pt = format_value(x * K);
+    // The image's lower-left in PDF (Y-up): the layout rect's bottom edge is y + h.
+    let y_pt = format_value((sheet_h - (y + h)) * K);
+    s.extend_from_slice(b"q\n");
+    s.extend_from_slice(w_pt.as_bytes());
+    s.extend_from_slice(b" 0 0 ");
+    s.extend_from_slice(h_pt.as_bytes());
+    s.push(b' ');
+    s.extend_from_slice(x_pt.as_bytes());
+    s.push(b' ');
+    s.extend_from_slice(y_pt.as_bytes());
+    s.extend_from_slice(b" cm\n/");
+    s.extend_from_slice(name.as_bytes());
+    s.extend_from_slice(b" Do\nQ\n");
+}
+
 /// The four edges of a rectangle frame as [`LineP`]s (top, right, bottom, left), in mm,
 /// Y-down — the same frame the layout placed. Each edge carries the rect's stroke width.
 fn rect_edges(r: &RectP) -> [LineP; 4] {
@@ -188,40 +295,6 @@ fn rect_edges(r: &RectP) -> [LineP; 4] {
         LineP { x1: xr, y1: yb, x2: xl, y2: yb, width: w, kind: k }, // bottom
         LineP { x1: xl, y1: yb, x2: xl, y2: yt, width: w, kind: k }, // left
     ]
-}
-
-/// Emit one COLORED face fill (M11 `--color`): set the nonstroking color (`r g b rg`),
-/// build the closed polygon path (`x0 y0 m  x1 y1 l … h`) with Y flipped per vertex like
-/// the strokes, and fill it nonzero (`f`). The r/g/b components are the `0xRRGGBB` channels
-/// divided by 255, printed via [`format_value`] (so 0..1). A polygon with fewer than 3
-/// vertices is skipped (no degenerate path). The next stroke resets its own color (every
-/// stroke is black by default — PDF has no color until an `rg`/`RG`, and we never set a
-/// stroking color, so strokes stay black).
-fn emit_fill(s: &mut Vec<u8>, sheet_h: f64, f: &FillP) {
-    if f.points.len() < 3 {
-        return;
-    }
-    // 0xRRGGBB → three 0..1 components.
-    let r = format_value(((f.color >> 16) & 0xFF) as f64 / 255.0);
-    let g = format_value(((f.color >> 8) & 0xFF) as f64 / 255.0);
-    let b = format_value((f.color & 0xFF) as f64 / 255.0);
-    s.extend_from_slice(r.as_bytes());
-    s.push(b' ');
-    s.extend_from_slice(g.as_bytes());
-    s.push(b' ');
-    s.extend_from_slice(b.as_bytes());
-    s.extend_from_slice(b" rg\n");
-    // Build the path: move to the first vertex, line to the rest, close, fill.
-    for (i, &(x, y)) in f.points.iter().enumerate() {
-        let xp = format_value(x * K);
-        let yp = format_value((sheet_h - y) * K);
-        s.extend_from_slice(xp.as_bytes());
-        s.push(b' ');
-        s.extend_from_slice(yp.as_bytes());
-        s.extend_from_slice(if i == 0 { b" m\n" } else { b" l\n" });
-    }
-    // `h` closes the subpath; `f` fills it (nonzero winding).
-    s.extend_from_slice(b"h f\n");
 }
 
 /// Emit one stroked line: set the line width (pt), move to the first endpoint, line to the
@@ -311,7 +384,8 @@ mod tests {
     fn mock_layout() -> SheetLayout {
         let view = LayoutSection {
             kind: SectionKind::View(ViewDir::Front),
-            fills: Vec::new(),
+            shaded: None,
+            placed: None,
             lines: vec![
                 LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind: EdgeKind::Visible },
                 LineP { x1: 50.0, y1: 10.0, x2: 50.0, y2: 40.0, width: 0.25, kind: EdgeKind::Visible },
@@ -321,7 +395,8 @@ mod tests {
         };
         let tb = LayoutSection {
             kind: SectionKind::TitleBlock,
-            fills: Vec::new(),
+            shaded: None,
+            placed: None,
             lines: Vec::new(),
             rects: vec![RectP { x: 12.0, y: 170.0, w: 273.0, h: 28.0, width: 0.35 }],
             texts: vec![TextP {
@@ -391,51 +466,63 @@ mod tests {
         assert!(contains(&dashed, b"[] 0 d\n"), "the dash pattern is reset to solid");
     }
 
-    #[test]
-    fn colored_face_emits_an_rg_fill_op_no_faces_does_not() {
-        // M11 `--color`: a layout with a FillP emits an `rg` fill color op + an `h f` fill;
-        // a layout with no fills emits neither (byte-for-byte the wireframe PDF).
-        let plain = render(&mock_layout());
-        assert!(!contains(&plain, b" rg\n"), "no fills ⇒ no `rg` color op");
-        assert!(!contains(&plain, b"h f\n"), "no fills ⇒ no fill op");
-
+    /// `mock_layout` PLUS a SHADED raster on the view section, to drive the image-XObject
+    /// path. A tiny 2×2 RGB raster placed at a known rect.
+    fn shaded_mock_layout() -> SheetLayout {
         let mut layout = mock_layout();
-        layout.sections[0].fills.push(FillP {
-            points: vec![(10.0, 10.0), (50.0, 10.0), (50.0, 40.0), (10.0, 40.0)],
-            color: 0xE06666,
+        layout.sections[0].shaded = Some(crate::draw::RasterImage {
+            w: 2,
+            h: 2,
+            rgb: vec![0xE0, 0x66, 0x66, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90],
         });
-        let colored = render(&layout);
-        assert!(contains(&colored, b" rg\n"), "a fill sets a nonstroking color (`rg`)");
-        assert!(contains(&colored, b"h f\n"), "a fill closes and fills the path (`h f`)");
-        // The exact red channel 0xE0/255 ≈ 0.878 leads the `rg` triple.
-        let r = format_value(0xE0 as f64 / 255.0);
-        assert!(contains(&colored, r.as_bytes()), "the red channel is format_value'd 0..1");
+        layout.sections[0].placed = Some((10.0, 10.0, 40.0, 30.0));
+        layout
     }
 
     #[test]
-    fn xref_offsets_each_point_at_an_obj_header() {
-        // The offset-drift guard (§6): parse the five 20-byte in-use xref entries, index
-        // into the bytes at each recorded offset, and assert each lands EXACTLY on the
-        // matching `N 0 obj` introducer. If any offset computation drifted by even one
-        // byte this fails — the validity crux made testable.
-        let pdf = render(&mock_layout());
+    fn shaded_view_emits_an_image_xobject_no_raster_does_not() {
+        // M11 `--color`: a layout with a shaded raster emits an image XObject (`/Subtype
+        // /Image`) + draws it (`/Im0 Do`); a layout with no raster emits neither (byte-for-
+        // byte the wireframe PDF — no `/Image`, no `Do`).
+        let plain = render(&mock_layout());
+        assert!(!contains(&plain, b"/Subtype /Image"), "no raster ⇒ no image XObject");
+        assert!(!contains(&plain, b" Do\n"), "no raster ⇒ no image draw op");
 
-        // Locate the xref subsection. After "xref\n0 6\n" comes the free entry (20 bytes)
-        // then five in-use entries (20 bytes each).
-        let xref_kw = find(&pdf, b"xref\n0 6\n").expect("xref subsection present");
-        let entries_start = xref_kw + b"xref\n0 6\n".len();
-        // Skip the 20-byte free entry (object 0).
+        let shaded = render(&shaded_mock_layout());
+        assert!(contains(&shaded, b"/Subtype /Image"), "a shaded view emits an image XObject");
+        assert!(contains(&shaded, b"/ColorSpace /DeviceRGB"), "the image is DeviceRGB");
+        assert!(contains(&shaded, b"/Im0 Do\n"), "the content stream draws the image");
+        // The page Resources lists the image XObject.
+        assert!(contains(&shaded, b"/XObject << /Im0 6 0 R >>"), "Resources maps /Im0 to object 6");
+        // The raw RGB stream bytes are embedded (the first pixel 0xE0 0x66 0x66).
+        assert!(contains(&shaded, &[0xE0, 0x66, 0x66]), "the raw RGB bytes are embedded");
+    }
+
+    /// Walk every in-use xref entry and assert it points at its `N 0 obj` header. Sizes the
+    /// entry count from the xref subsection header (`0 <n>\n`), so it works for the dynamic
+    /// object count (5 fixed + one image per shaded view). The offset-drift guard (§6).
+    fn assert_xref_offsets_point_at_obj_headers(pdf: &[u8]) {
+        // Parse the subsection header `xref\n0 <n>\n` to learn the entry count.
+        let xref_kw = find(pdf, b"xref\n0 ").expect("xref subsection present");
+        let count_start = xref_kw + b"xref\n0 ".len();
+        let nl = count_start + pdf[count_start..].iter().position(|&b| b == b'\n').unwrap();
+        let n_entries: usize = std::str::from_utf8(&pdf[count_start..nl])
+            .unwrap()
+            .trim()
+            .parse()
+            .expect("a decimal entry count");
+        let entries_start = nl + 1;
+        // The 20-byte free-list head entry (object 0).
         let free = &pdf[entries_start..entries_start + 20];
         assert_eq!(free, b"0000000000 65535 f \n", "free-list head entry, 20 bytes");
 
-        for n in 1..=5usize {
-            let off = entries_start + 20 /* free */ + (n - 1) * 20;
+        // Every IN-USE entry (objects 1..n_entries-1) must point at its `N 0 obj` header.
+        for n in 1..n_entries {
+            let off = entries_start + n * 20; // entry 0 is the free head
             let entry = &pdf[off..off + 20];
             assert_eq!(entry.len(), 20, "every xref entry is exactly 20 bytes");
-            // Parse the 10-digit offset field.
             let digits = std::str::from_utf8(&entry[0..10]).expect("ascii digits");
             let obj_off: usize = digits.parse().expect("a decimal offset");
-            // Index into the file at that offset: it MUST begin "N 0 obj".
             let header = format!("{n} 0 obj");
             let at = &pdf[obj_off..obj_off + header.len()];
             assert_eq!(
@@ -444,6 +531,26 @@ mod tests {
                 "xref offset for object {n} must point at its `{n} 0 obj` header",
             );
         }
+    }
+
+    #[test]
+    fn xref_offsets_each_point_at_an_obj_header() {
+        // Wireframe (5 objects): every xref offset lands on its `N 0 obj` header.
+        let pdf = render(&mock_layout());
+        // The wireframe subsection header is exactly `0 6` (5 objects + the free head).
+        assert!(contains(&pdf, b"xref\n0 6\n"), "wireframe PDF has 6 xref entries");
+        assert_xref_offsets_point_at_obj_headers(&pdf);
+    }
+
+    #[test]
+    fn shaded_xref_is_dynamic_and_offsets_stay_exact() {
+        // M11 dynamic xref: a shaded view adds an image XObject, so the object set grows
+        // (here to 6 objects ⇒ 7 xref entries). Every offset — including the image's — must
+        // still point at its `N 0 obj` header, AND /Size matches.
+        let pdf = render(&shaded_mock_layout());
+        assert!(contains(&pdf, b"xref\n0 7\n"), "one image ⇒ 7 xref entries (6 objects + free)");
+        assert!(contains(&pdf, b"/Size 7 "), "the trailer /Size grows with the image object");
+        assert_xref_offsets_point_at_obj_headers(&pdf);
     }
 
     #[test]

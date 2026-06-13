@@ -12,12 +12,11 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    canonicalize_faces, canonicalize_segments, EdgeKey, EdgeKind, Face2D, FaceKey, GeometryBackend,
-    GeometryError, GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D,
-    FACE_PALETTE,
+    canonicalize_segments, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
+    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D,
 };
 
-// `project_hlr` / `project_faces` each take a handle + a view dir + a page-up (8 args
+// `project_hlr` / `render_shaded` each take a handle + a view dir + a page-up (8+ args
 // once cxx adds the `self` receiver), one over clippy's default — the up vector is the
 // M11 view-orientation contract, not an accidental bloat. Allow it on the bridge module.
 #[allow(clippy::too_many_arguments)]
@@ -116,14 +115,14 @@ mod ffi {
             uy: f64,
             uz: f64,
         ) -> Result<Vec<f64>>;
-        // Project solid `h`'s FRONT-FACING faces along `(dx,dy,dz)`, oriented so the
-        // page-UP is `(ux,uy,uz)` (the SAME up-oriented frame project_hlr uses, so the
-        // fills register with the edges), and return them as a flat, variable-length
-        // record buffer: per kept face [stable_index, depth, n_pts, x0,y0, x1,y1, …]. A
-        // bridge MEMBER (Vec<f64> is a cxx built-in). The wrapper parses the records,
-        // assigns each a FACE_PALETTE color from its stable index, and canonicalizes the
-        // result into painter's order.
-        fn project_faces(
+        fn offset_shape(self: Pin<&mut OcctCtx>, h: usize, dist: f64) -> Result<usize>;
+        // OFFSCREEN SHADED RENDER of solid `h` along `(dx,dy,dz)` with page-up
+        // `(ux,uy,uz)` into a `w` x `hgt` RGB raster (`w*hgt*3` bytes, row-major
+        // top-down). OCCT's real GL renderer (V3d_View::ToPixMap) — holes / shading /
+        // hidden-surface removal all correct in one pass. The shim serializes every
+        // render under a process-wide mutex (GL is not thread-safe). `Vec<u8>` is a cxx
+        // built-in, so this is a plain bridge MEMBER (no free-function workaround).
+        fn render_shaded(
             self: Pin<&mut OcctCtx>,
             h: usize,
             dx: f64,
@@ -132,8 +131,9 @@ mod ffi {
             ux: f64,
             uy: f64,
             uz: f64,
-        ) -> Result<Vec<f64>>;
-        fn offset_shape(self: Pin<&mut OcctCtx>, h: usize, dist: f64) -> Result<usize>;
+            w: usize,
+            hgt: usize,
+        ) -> Result<Vec<u8>>;
         fn shell(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -403,7 +403,19 @@ impl GeometryBackend for OcctBackend {
         Ok(canonicalize_segments(segs))
     }
 
-    fn project_faces(
+    /// Offscreen SHADED RENDER of solid `h` along the view direction `(dx, dy, dz)`
+    /// with page-up `(ux, uy, uz)`, into a `w` x `hgt` RGB raster — the `--color` path
+    /// of `datum draw`. Returns `w * hgt * 3` bytes (row-major, top-down, R,G,B per
+    /// pixel) from OCCT's real GL renderer, so holes / shading / hidden-surface removal
+    /// are all correct in one pass (replacing the broken painter's-fill `project_faces`).
+    ///
+    /// Determinism caveat: a GPU render is per-machine reproducible, NOT byte-identical
+    /// across drivers/platforms — the SAME category the OCCT measurements already accept
+    /// (callers assert structure, never cross-platform bytes).
+    // handle + view dir (3) + page-up (3) + raster size (2): the M11 view-orientation
+    // contract, not accidental bloat — the same reason the ffi bridge module is allowed.
+    #[allow(clippy::too_many_arguments)]
+    fn render_shaded(
         &mut self,
         h: Handle,
         dx: f64,
@@ -412,52 +424,26 @@ impl GeometryBackend for OcctBackend {
         ux: f64,
         uy: f64,
         uz: f64,
-    ) -> GeometryResult<Vec<Face2D>> {
-        // The shim returns the front faces as a flat buffer of VARIABLE-LENGTH records,
-        // one per kept face: [stable_index, depth, n_pts, x0,y0, x1,y1, …], projected in
-        // the SAME up-oriented `(ux,uy,uz)` frame as project_hlr so the fills register
-        // with the edges. Walk the buffer record by record (a short/malformed record is an
-        // Err), build a Face2D per record — `color = FACE_PALETTE[stable_index % N]` (the
-        // palette lives in datum-core, the assignment is by the STABLE index so adjacent
-        // faces differ) — then run `canonicalize_faces` (quantize + drop degenerate +
-        // painter's-order sort), the single ordering authority, so the same solid yields
-        // the same Vec.
-        let flat = self
+        w: u32,
+        hgt: u32,
+    ) -> GeometryResult<Vec<u8>> {
+        let rgb = self
             .ctx
             .pin_mut()
-            .project_faces(h.0, dx, dy, dz, ux, uy, uz)
+            .render_shaded(
+                h.0, dx, dy, dz, ux, uy, uz, w as usize, hgt as usize,
+            )
             .map_err(err)?;
-        let mut faces: Vec<Face2D> = Vec::new();
-        let mut i = 0usize;
-        while i < flat.len() {
-            // Each record needs at least the 3-double header [index, depth, n_pts].
-            if i + 3 > flat.len() {
-                return Err(GeometryError::new("project_faces: truncated record header"));
-            }
-            let index = flat[i] as usize;
-            let depth = flat[i + 1];
-            let n_pts = flat[i + 2];
-            // n_pts must be a non-negative integer the buffer can satisfy.
-            if !(n_pts.is_finite() && n_pts >= 0.0 && n_pts.fract() == 0.0) {
-                return Err(GeometryError::new("project_faces: invalid point count"));
-            }
-            let n_pts = n_pts as usize;
-            let body = i + 3;
-            if body + 2 * n_pts > flat.len() {
-                return Err(GeometryError::new("project_faces: truncated record body"));
-            }
-            let mut points: Vec<(f64, f64)> = Vec::with_capacity(n_pts);
-            for k in 0..n_pts {
-                points.push((flat[body + 2 * k], flat[body + 2 * k + 1]));
-            }
-            faces.push(Face2D {
-                points,
-                depth,
-                color: FACE_PALETTE[index % FACE_PALETTE.len()],
-            });
-            i = body + 2 * n_pts;
+        // The shim contract is exactly w*hgt*3 RGB bytes; a short/over buffer is a bug,
+        // surfaced as a clean Err (never a silently-malformed raster downstream).
+        let expected = (w as usize) * (hgt as usize) * 3;
+        if rgb.len() != expected {
+            return Err(GeometryError::new(format!(
+                "render_shaded: expected {expected} RGB bytes for {w}x{hgt}, got {}",
+                rgb.len()
+            )));
         }
-        Ok(canonicalize_faces(faces))
+        Ok(rgb)
     }
 
     fn offset_shape(&mut self, h: Handle, dist: f64) -> GeometryResult<Handle> {
@@ -907,6 +893,82 @@ mod tests {
     fn out_of_range_handle_is_an_error() {
         let mut b = OcctBackend::new();
         assert!(b.cut(Handle(99), Handle(100)).is_err());
+    }
+
+    // ---- M11: render_shaded — the PROOF that offscreen GL runs under cargo test ----
+    //
+    // The critical step-1 gate: the OCCT shaded-render op (V3d_View::ToPixMap over an
+    // OpenGl_GraphicDriver) must link AND actually run a GL render INSIDE the parallel
+    // `cargo test` harness — not just in a standalone binary. Build a box with a
+    // through-bore, render it at an iso direction into a 200x150 RGB raster, and assert
+    // the render produced real, varied, deterministic content. If offscreen GL could not
+    // initialize in the harness this test would Err/panic loudly — exactly the signal
+    // the feature design needs before wiring the rest of the pipeline.
+    #[test]
+    fn render_shaded_runs_a_real_gl_render_under_cargo_test() {
+        // A 40x30x10 box with a Ø12 bore cut through it (the hole is the interesting
+        // case — a correct render shows it as a real hole, not a painted-over disc).
+        let mut b = OcctBackend::new();
+        let blank = b.box3(40.0, 30.0, 10.0).expect("box");
+        let bore = b.cylinder(12.0, 20.0).expect("bore cutter");
+        // Center the bore on the box top and overshoot through it.
+        let bore = b.translate(bore, 20.0, 15.0, -5.0).expect("place bore");
+        let part = b.cut(blank, bore).expect("cut the bore");
+
+        // Iso direction (+X, -Y, +Z) with page-up +Z — the standard iso the line drawing
+        // uses, so the shaded render reads the same way.
+        let (w, hgt) = (200u32, 150u32);
+        let rgb = b
+            .render_shaded(part, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, w, hgt)
+            .expect("render_shaded must run a real GL render under cargo test");
+
+        // (1) Exact RGB length.
+        let expected = (w as usize) * (hgt as usize) * 3;
+        assert_eq!(
+            rgb.len(),
+            expected,
+            "render_shaded must return exactly w*hgt*3 RGB bytes"
+        );
+
+        // (2) NON-BLANK: a real shaded render has variation (shading + edges + the white
+        // background), so the bytes are not all one value. An all-identical buffer would
+        // mean the GL render produced nothing.
+        let min = *rgb.iter().min().expect("non-empty raster");
+        let max = *rgb.iter().max().expect("non-empty raster");
+        assert!(
+            min != max,
+            "a real shaded render has pixel variation (min {min} != max {max}); \
+             an all-identical buffer means GL rendered nothing"
+        );
+
+        // (3) DETERMINISM on THIS machine: a second identical render yields the same
+        // bytes (same driver + same scene => same pixels). The determinism caveat is
+        // cross-PLATFORM, not same-machine; this asserts the per-machine guarantee.
+        let rgb2 = b
+            .render_shaded(part, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, w, hgt)
+            .expect("second render_shaded");
+        assert_eq!(
+            rgb, rgb2,
+            "the same scene + view must render bit-identically on this machine"
+        );
+
+        // (4) Guarded failures, never panics: a zero direction and a bad handle are clean
+        // Errs (the mutex + 3-arm catch keep GL faults out of the process).
+        assert!(
+            b.render_shaded(part, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, w, hgt)
+                .is_err(),
+            "a zero view direction is a clean Err, not a crash"
+        );
+        assert!(
+            b.render_shaded(Handle(9999), 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, w, hgt)
+                .is_err(),
+            "an out-of-range handle is a clean Err, not a crash"
+        );
+        assert!(
+            b.render_shaded(part, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, 0, hgt)
+                .is_err(),
+            "a zero-width raster is a clean Err, not a crash"
+        );
     }
 
     // ---- Pillar 5: import_step / import_stl round-trips --------------------
@@ -2272,133 +2334,4 @@ mod tests {
         );
     }
 
-    // ---- M11 colored surfaces: project_faces projects FRONT-FACING faces to polygons ----
-    //
-    // HERMETIC: solids are built directly via the backend (no STEP fixtures). The cull
-    // sign + depth direction are EMPIRICAL (amendment A/B): these tests PIN them — a
-    // FRONT view of a box keeps EXACTLY 1 face, an ISO view EXACTLY 3. The Rust wrapper
-    // canonicalizes (painter's order), so two projections of the same solid are EQUAL.
-
-    #[test]
-    fn project_faces_front_view_of_a_box_keeps_exactly_one_quad() {
-        // The FRONT view (look along −Y) of a 20mm box keeps EXACTLY the single
-        // front-facing quad (the y=0 face whose outward normal is −Y, pointing toward
-        // the viewer along the view dir). It is a 4-point polygon. This PINS the cull
-        // sign together with the iso test below.
-        let mut b = OcctBackend::new();
-        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
-        let faces = b
-            .project_faces(cube, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
-            .expect("front faces");
-        assert_eq!(
-            faces.len(),
-            1,
-            "a face-on FRONT view of a box keeps exactly 1 front face, got {}",
-            faces.len()
-        );
-        assert_eq!(
-            faces[0].points.len(),
-            4,
-            "the front face of a box is a 4-point quad, got {}",
-            faces[0].points.len()
-        );
-    }
-
-    #[test]
-    fn project_faces_iso_view_of_a_box_keeps_three_distinct_colored_quads() {
-        // The ISO view (look along (1,1,1)) of a 20mm box keeps EXACTLY the 3 visible
-        // faces — the x=0, y=0, z=0 quads (their outward normals −X/−Y/−Z each face the
-        // viewer). Each is a 4-point quad, the colors are DISTINCT (the palette is indexed
-        // by the stable per-face index), and the projection is deterministic across two
-        // calls. PINS the cull sign with the front-view test.
-        let mut b = OcctBackend::new();
-        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
-        let faces = b
-            .project_faces(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
-            .expect("iso faces");
-        assert_eq!(
-            faces.len(),
-            3,
-            "the iso view of a box keeps exactly 3 front faces, got {}",
-            faces.len()
-        );
-        for f in &faces {
-            assert_eq!(f.points.len(), 4, "each iso box face is a 4-point quad");
-        }
-        // Distinct colors: the three stable indices map to three different palette slots.
-        let mut colors: Vec<u32> = faces.iter().map(|f| f.color).collect();
-        colors.sort_unstable();
-        colors.dedup();
-        assert_eq!(colors.len(), 3, "the three iso faces must have distinct colors");
-
-        // Determinism: a second identical call yields an EQUAL Vec (canonical order).
-        let faces2 = b
-            .project_faces(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
-            .expect("iso faces 2");
-        assert_eq!(
-            faces, faces2,
-            "two iso projections of the same box must be byte-identical (canonical order)"
-        );
-    }
-
-    #[test]
-    fn project_faces_top_view_of_a_box_returns_a_face_deterministically() {
-        // A +Z top view (look along −Z, i.e. dir (0,0,1)) of a box returns its single
-        // top (z=20) face, and the result is deterministic. The painter's order puts the
-        // near face LAST (amendment B); with one face the assertion is its presence +
-        // reproducibility (the near-draws-last ordering is unit-tested in datum-core).
-        let mut b = OcctBackend::new();
-        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
-        let faces = b
-            .project_faces(cube, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0)
-            .expect("top view");
-        assert_eq!(faces.len(), 1, "a +Z top view keeps exactly the top face");
-        assert_eq!(faces[0].points.len(), 4, "the top face is a 4-point quad");
-        let faces2 = b
-            .project_faces(cube, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0)
-            .expect("top view 2");
-        assert_eq!(faces, faces2, "the top view must be deterministic");
-    }
-
-    #[test]
-    fn project_faces_of_a_cylinder_tessellates_a_curved_face() {
-        // The view of a Ø12 × 10mm cylinder (axis +Z) returns at least one face, and at
-        // least one returned face is a TESSELLATED curved polygon (> 4 points) — the
-        // curved side wall or a circular cap, exercising the GCPnts_UniformAbscissa
-        // sampling branch. No panic, deterministic.
-        let mut b = OcctBackend::new();
-        let cyl = b.cylinder(12.0, 10.0).expect("cylinder");
-        let faces = b
-            .project_faces(cyl, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
-            .expect("iso cylinder faces");
-        assert!(!faces.is_empty(), "the cylinder view returns front faces");
-        assert!(
-            faces.iter().any(|f| f.points.len() > 4),
-            "a cylinder front face must include a tessellated (>4-point) curved polygon"
-        );
-        let faces2 = b
-            .project_faces(cyl, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
-            .expect("iso cylinder faces 2");
-        assert_eq!(faces, faces2, "the cylinder face projection must be deterministic");
-    }
-
-    #[test]
-    fn project_faces_guards_bad_inputs_with_clean_errors() {
-        // A zero/degenerate direction and an out-of-range handle are clean Errs, never a
-        // crash (mirrors project_hlr's guard tests).
-        let mut b = OcctBackend::new();
-        let cube = b.box3(10.0, 10.0, 10.0).expect("cube");
-        assert!(
-            b.project_faces(cube, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0).is_err(),
-            "a zero view direction is a clean Err, not a crash"
-        );
-        assert!(
-            b.project_faces(cube, f64::NAN, 0.0, 1.0, 0.0, 0.0, 1.0).is_err(),
-            "a non-finite view direction is a clean Err, not a crash"
-        );
-        assert!(
-            b.project_faces(Handle(99), 0.0, -1.0, 0.0, 0.0, 0.0, 1.0).is_err(),
-            "an out-of-range handle is a clean Err, not a crash"
-        );
-    }
 }

@@ -1643,8 +1643,9 @@ fn draw_png_output_is_byte_identical_across_two_runs() {
 const PNG_COLORTYPE_OFFSET: usize = 25;
 
 #[test]
-fn draw_color_svg_has_filled_polygons() {
-    // `--color` fills faces: the SVG must carry at least one `<polygon ... fill="#...`.
+fn draw_color_svg_embeds_a_raster_image() {
+    // `--color` is an OCCT SHADED render: the SVG embeds each view's raster as an
+    // `<image ... href="data:image/png;base64,...">`.
     let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate.svg");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run_code(&[
@@ -1661,8 +1662,8 @@ fn draw_color_svg_has_filled_polygons() {
     );
     let svg = std::fs::read_to_string(&out).expect("svg written");
     assert!(
-        svg.contains("<polygon") && svg.contains("fill=\"#"),
-        "a colored SVG must contain filled <polygon> faces:\n{svg}"
+        svg.contains("<image") && svg.contains("data:image/png;base64,"),
+        "a shaded (--color) SVG must embed a raster <image>:\n{svg}"
     );
     let _ = std::fs::remove_file(&out);
 }
@@ -1702,9 +1703,9 @@ fn draw_color_png_is_rgb_colortype_two() {
 }
 
 #[test]
-fn draw_color_pdf_has_an_rg_fill_operator() {
-    // `--color` fills faces in the PDF: the content stream must carry an ` rg` fill
-    // operator (read as latin1 bytes — the PDF is binary).
+fn draw_color_pdf_embeds_an_image_xobject() {
+    // `--color` is an OCCT SHADED render: the PDF embeds each view's raster as an
+    // image XObject (`/Subtype /Image`).
     let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate_pdf.pdf");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run_code(&[
@@ -1722,19 +1723,19 @@ fn draw_color_pdf_has_an_rg_fill_operator() {
     let bytes = std::fs::read(&out).expect("pdf written");
     assert!(bytes.starts_with(b"%PDF"), "the output must be a PDF document");
     // Decode latin1 (each byte is a code point) so we can substring-search the binary
-    // content stream for the ` rg` (set-fill-color) operator.
+    // PDF for the image XObject subtype.
     let text: String = bytes.iter().map(|&b| b as char).collect();
     assert!(
-        text.contains(" rg"),
-        "a colored PDF must carry an ` rg` fill-color operator"
+        text.contains("/Subtype /Image") || text.contains("/Subtype/Image"),
+        "a shaded (--color) PDF must embed an image XObject (/Subtype /Image)"
     );
     let _ = std::fs::remove_file(&out);
 }
 
 #[test]
-fn draw_without_color_stays_grayscale_and_has_no_polygons() {
+fn draw_without_color_stays_grayscale_line_drawing() {
     // Regression guard: WITHOUT `--color`, the PNG stays grayscale (IHDR color type 0)
-    // and the SVG has NO `<polygon>` fills — the default is a clean line drawing.
+    // and the SVG embeds NO raster `<image>` — the default is a clean line drawing.
     let png = std::env::temp_dir().join("datum_cli_draw_default_gray_png.png");
     let svg = std::env::temp_dir().join("datum_cli_draw_default_no_polygon.svg");
     let _ = std::fs::remove_file(&png);
@@ -1764,8 +1765,8 @@ fn draw_without_color_stays_grayscale_and_has_no_polygons() {
     assert_eq!(sc, Some(0), "default svg draw must exit 0; stdout:\n{ss}\nstderr:\n{se}");
     let svg_text = std::fs::read_to_string(&svg).expect("svg written");
     assert!(
-        !svg_text.contains("<polygon"),
-        "the default (no --color) SVG must have NO <polygon> fills:\n{svg_text}"
+        !svg_text.contains("<image"),
+        "the default (no --color) SVG must embed NO raster <image>:\n{svg_text}"
     );
 
     let _ = std::fs::remove_file(&png);
@@ -1773,11 +1774,13 @@ fn draw_without_color_stays_grayscale_and_has_no_polygons() {
 }
 
 #[test]
-fn draw_color_png_is_byte_identical_across_two_runs() {
-    // Determinism: two `--color` `.png` runs of the SAME design are byte-identical
-    // (deterministic face order, color assignment, painter's sort, and raster).
-    let out1 = std::env::temp_dir().join("datum_cli_draw_color_png_determ_1.png");
-    let out2 = std::env::temp_dir().join("datum_cli_draw_color_png_determ_2.png");
+fn draw_color_png_is_a_valid_rgb_render() {
+    // `--color` is an OCCT GPU SHADED render: unlike the deterministic line drawing, the
+    // rendered raster is NOT part of the cross-platform byte guarantee, so this asserts
+    // STRUCTURE — a valid RGB PNG of the expected sheet size from two runs (each run a
+    // valid render), not byte-identity (a GL render can vary run-to-run / across drivers).
+    let out1 = std::env::temp_dir().join("datum_cli_draw_color_png_render_1.png");
+    let out2 = std::env::temp_dir().join("datum_cli_draw_color_png_render_2.png");
     let _ = std::fs::remove_file(&out1);
     let _ = std::fs::remove_file(&out2);
     let (c1, _s1, e1) = run_code(&[
@@ -1798,10 +1801,15 @@ fn draw_color_png_is_byte_identical_across_two_runs() {
     assert_eq!(c2, Some(0), "second colored png run must exit 0; stderr:\n{e2}");
     let png1 = std::fs::read(&out1).expect("png 1 written");
     let png2 = std::fs::read(&out2).expect("png 2 written");
-    assert_eq!(
-        png1, png2,
-        "the colored PNG must be byte-identical across two runs (deterministic)"
-    );
+    for png in [&png1, &png2] {
+        assert!(png.starts_with(PNG_SIGNATURE), "each run must be a valid PNG");
+        assert_eq!(
+            png[PNG_COLORTYPE_OFFSET], 2,
+            "a shaded (--color) PNG must be RGB (IHDR color type 2)"
+        );
+    }
+    // Same sheet, same size — a sanity floor below full byte-identity.
+    assert_eq!(png1.len(), png2.len(), "both renders are the same fixed sheet size");
     let _ = std::fs::remove_file(&out1);
     let _ = std::fs::remove_file(&out2);
 }

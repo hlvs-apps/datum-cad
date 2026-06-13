@@ -21,10 +21,17 @@
 //! real `OcctBackend` drives it in production and a mock drives it in tests.
 
 use crate::geom::{
-    EdgeKind, Face2D, GeometryBackend, GeometryError, GeometryResult, Handle, Segment2D,
+    EdgeKind, GeometryBackend, GeometryError, GeometryResult, Handle, Segment2D,
 };
 use crate::ir::format_value;
 use std::fmt::Write as _;
+
+/// Pixels per millimetre for shaded raster renders — a fixed 4 px/mm, the same scale the
+/// PNG serializer ([`crate::draw_png`]) rasterises at, so a view's OCCT render is sized to
+/// match its placed sheet slot. Kept here (not imported) so the no-default-features build
+/// of this module needs nothing from the renderers; the PNG module keeps its own private
+/// copy for its line raster.
+const PX_PER_MM: f64 = 4.0;
 
 /// A standard orthographic / pictorial view direction. Fixed set for Phase 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +91,19 @@ impl ViewDir {
 /// both iterate this — a single source of truth, so the order is never iteration-dependent).
 pub const PHASE1_VIEWS: [ViewDir; 4] = [ViewDir::Front, ViewDir::Top, ViewDir::Right, ViewDir::Iso];
 
+/// A raw RGB raster image — the bytes of a shaded OCCT render (M11 — `datum draw
+/// --color`). `rgb` is `w * h * 3` bytes, row-major, top-down (one byte each for R, G, B
+/// per pixel). The renderers blit/embed it into the view's placed sheet rect.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RasterImage {
+    /// The raster width in pixels.
+    pub w: u32,
+    /// The raster height in pixels.
+    pub h: u32,
+    /// The RGB bytes, `w * h * 3`, row-major top-down.
+    pub rgb: Vec<u8>,
+}
+
 /// One projected view: its direction + 2D segments (already quantized and
 /// canonical-ordered by the backend), used with its own 2D bounding box for layout.
 #[derive(Clone, Debug)]
@@ -93,11 +113,16 @@ pub struct ProjectedView {
     /// The view's visible edges as 2D segments (canonical order, may be empty if the
     /// view failed to project — see [`project_drawing`]).
     pub segments: Vec<Segment2D>,
-    /// The view's COLORED front faces in painter's order (M11 — `datum draw --color`).
-    /// EMPTY unless faces were requested (`with_faces`) AND the view's face projection
-    /// succeeded; an Err or the no-color path leaves it empty (so the wireframe-only
-    /// output is unchanged). See [`project_drawing_with`].
-    pub faces: Vec<Face2D>,
+    /// The view's SHADED raster (M11 — `datum draw --color`). `None` unless shaded mode
+    /// was requested (`shaded`) AND the view's render succeeded; an Err or the no-color
+    /// path leaves it `None` (so the wireframe-only output is unchanged). When `Some`, the
+    /// renderers draw THIS raster (not the wireframe lines) at the view's [`placed`] rect.
+    /// See [`project_drawing_with`].
+    pub shaded: Option<RasterImage>,
+    /// The view's PLACED sheet rect `(x, y, w, h)` in mm (top-left origin, Y-down), set by
+    /// [`Drawing::layout`]. `None` for an empty view (no placed geometry). The renderers
+    /// read this to know where to blit/embed the shaded raster.
+    pub placed: Option<(f64, f64, f64, f64)>,
 }
 
 /// A full drawing: the projected views + measured overall extents + title-block fields.
@@ -135,39 +160,42 @@ pub fn project_drawing(
     title: String,
     version: String,
 ) -> GeometryResult<(Drawing, Vec<String>)> {
-    // The wireframe-only path: no colored faces (so existing callers / the no-`--color`
+    // The wireframe-only path: no shaded render (so existing callers / the no-`--color`
     // CLI path are byte-for-byte unchanged).
     project_drawing_with(backend, root, title, version, false)
 }
 
 /// Project the four Phase-1 views of `root` like [`project_drawing`], OPTIONALLY also
-/// projecting each view's COLORED front faces for surface fills (M11 — `datum draw
-/// --color`).
+/// rendering each view as a SHADED raster (M11 — `datum draw --color`).
 ///
-/// When `with_faces` is true, each view ALSO calls
-/// [`project_faces`](GeometryBackend::project_faces); the result is stored on
-/// [`ProjectedView::faces`]. Like the edge projection it is PER-VIEW RESILIENT: an `Err`
-/// (e.g. the stub / no-kernel path, or a single view that fails) becomes NO faces for that
-/// view plus a `note:` warning — never a hard failure. When `with_faces` is false (the
-/// default [`project_drawing`] path), no face projection runs and every view's `faces` is
-/// empty, so the output is identical to the wireframe-only drawing.
+/// The HLR edge projection ALWAYS runs (the line geometry sizes the layout slots and is
+/// the default render mode). When `shaded` is true, each view ALSO calls
+/// [`render_shaded`](GeometryBackend::render_shaded) at the pixel size of its placed sheet
+/// slot (`slot_mm × PX_PER_MM`), and the resulting raster is stored on
+/// [`ProjectedView::shaded`]. Like the edge projection it is PER-VIEW RESILIENT: an `Err`
+/// (e.g. the stub / no-kernel path, or a single view that fails) leaves `shaded = None`
+/// for that view plus a `note:` warning — never a hard failure. When `shaded` is false
+/// (the default [`project_drawing`] path), no render runs and every view's `shaded` is
+/// `None`, so the output is identical to the wireframe-only drawing. In shaded mode the
+/// renderers draw the RASTER (not the lines).
 pub fn project_drawing_with(
     backend: &mut impl GeometryBackend,
     root: Handle,
     title: String,
     version: String,
-    with_faces: bool,
+    shaded: bool,
 ) -> GeometryResult<(Drawing, Vec<String>)> {
     let mut views: Vec<ProjectedView> = Vec::with_capacity(PHASE1_VIEWS.len());
     let mut warnings: Vec<String> = Vec::new();
 
-    // Project each standard view in fixed order. A failed view degrades to empty + a
-    // warning (resilient), so one bad projection never sinks the whole drawing.
+    // Project each standard view's EDGES in fixed order. A failed view degrades to empty +
+    // a warning (resilient), so one bad projection never sinks the whole drawing. The
+    // shaded render (when requested) happens in a SECOND pass below, once the line geometry
+    // has sized each view's placed slot.
     for &dir in &PHASE1_VIEWS {
         let (dx, dy, dz) = dir.dir();
         // The page-UP vector pins each view's 2D orientation (page-X = up × dir) so the
-        // views align as a third-angle drawing; threaded into both projection ops so the
-        // edges and the colored fills share one frame.
+        // views align as a third-angle drawing.
         let (ux, uy, uz) = dir.up();
         let segments = match backend.project_hlr(root, dx, dy, dz, ux, uy, uz) {
             Ok(segments) => segments,
@@ -176,22 +204,7 @@ pub fn project_drawing_with(
                 Vec::new()
             }
         };
-        // Colored faces, only when requested. Per-view resilient like the edges: an Err
-        // (the stub path, or a single failed view) yields NO faces + a warning, never a
-        // hard failure.
-        let faces = if with_faces {
-            match backend.project_faces(root, dx, dy, dz, ux, uy, uz) {
-                Ok(faces) => faces,
-                Err(e) => {
-                    warnings
-                        .push(format!("view {} faces could not be projected: {}", dir.label(), e));
-                    Vec::new()
-                }
-            }
-        } else {
-            Vec::new()
-        };
-        views.push(ProjectedView { dir, segments, faces });
+        views.push(ProjectedView { dir, segments, shaded: None, placed: None });
     }
 
     // A drawing with ZERO visible edges anywhere is degenerate — a hard error, never a
@@ -201,6 +214,61 @@ pub fn project_drawing_with(
             "drawing projection produced no visible edges (degenerate or empty solid)",
         )
         .with_code("E0470"));
+    }
+
+    // Shaded second pass (M11 `--color`): the line geometry now sizes each view's placed
+    // slot, so render each view at that slot's PIXEL size. We lay out a provisional drawing
+    // (with no rasters yet) to read each view's placed sheet rect, then render to that
+    // aspect. Per-view resilient: an Err leaves `shaded = None` + a warning, mirroring the
+    // edge pass. The HLR edges still exist, so a shaded view carries BOTH the raster and
+    // the line bbox (the layout sizes slots from the lines).
+    if shaded {
+        // The placed rect of each view, in mm, from a provisional layout over the lines.
+        let provisional = Drawing {
+            title: title.clone(),
+            views: views.clone(),
+            overall: None,
+            units: "mm",
+            version: version.clone(),
+        };
+        let provisional_layout = provisional.layout();
+        for view in views.iter_mut() {
+            // The placed slot rect (mm) for this view, from the provisional layout.
+            let Some((_x, _y, w_mm, h_mm)) = provisional_layout
+                .sections
+                .iter()
+                .find(|s| s.kind == SectionKind::View(view.dir))
+                .and_then(|s| s.placed)
+            else {
+                // An empty view (no placed geometry) gets no raster — just its label.
+                continue;
+            };
+            // Target pixel size from the slot's mm size × PX_PER_MM, at least 1 px so a
+            // sliver view never asks the kernel for a zero-size buffer.
+            let w_px = ((w_mm * PX_PER_MM).round() as i64).max(1) as u32;
+            let h_px = ((h_mm * PX_PER_MM).round() as i64).max(1) as u32;
+            let (dx, dy, dz) = view.dir.dir();
+            let (ux, uy, uz) = view.dir.up();
+            match backend.render_shaded(root, dx, dy, dz, ux, uy, uz, w_px, h_px) {
+                Ok(rgb) if rgb.len() == (w_px as usize) * (h_px as usize) * 3 => {
+                    view.shaded = Some(RasterImage { w: w_px, h: h_px, rgb });
+                }
+                Ok(rgb) => {
+                    warnings.push(format!(
+                        "view {} shaded render returned {} bytes, expected {} ({}×{}×3) — skipped",
+                        view.dir.label(),
+                        rgb.len(),
+                        (w_px as usize) * (h_px as usize) * 3,
+                        w_px,
+                        h_px,
+                    ));
+                }
+                Err(e) => {
+                    warnings
+                        .push(format!("view {} could not be shaded-rendered: {}", view.dir.label(), e));
+                }
+            }
+        }
     }
 
     // Overall extents along X/Y/Z. Any unmeasurable axis ⇒ no overall (the title block
@@ -238,25 +306,13 @@ pub fn project_drawing_with(
 // each view CENTERED on its slot and aligned so FRONT/TOP share a center-x and
 // FRONT/RIGHT a center-y — drops each view's label directly under it, frames the sheet
 // with a border, and lays out the title-block rows. It emits format-agnostic
-// [`LineP`] / [`RectP`] / [`TextP`] / [`FillP`] primitives into ordered
+// [`LineP`] / [`RectP`] / [`TextP`] primitives (plus, in shaded mode, each view's raster
+// + placed rect) into ordered
 // [`LayoutSection`]s. Every serializer — SVG here, PDF in [`crate::draw_pdf`], PNG in
 // `draw_png` — consumes that ONE layout, so the three formats can never disagree (the
 // same-IR / DRY invariant). Coordinate frame: top-left origin, Y grows DOWN,
 // millimetres (the PDF renderer flips Y itself).
 // ---------------------------------------------------------------------------
-
-/// A placed COLORED face fill on the sheet (mm, top-left origin, Y-down) — M11 `datum
-/// draw --color`. `points` is the placed closed polygon (already scaled, Y-flipped, and
-/// seated at the cell origin like the lines, so it registers EXACTLY with the wireframe);
-/// `color` is packed `0xRRGGBB`. Fills are stored in painter's order (back-to-front) and
-/// every serializer draws them BEFORE the section's lines, so the black edges read on top.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FillP {
-    /// The placed closed polygon ring `(x, y)` (mm, top-left origin, Y-down).
-    pub points: Vec<(f64, f64)>,
-    /// The fill color as packed `0xRRGGBB`.
-    pub color: u32,
-}
 
 /// A placed line on the sheet (mm, top-left origin, Y-down). `width` is the stroke
 /// width (mm); `kind` selects solid (Visible) vs dashed (Hidden) rendering.
@@ -323,11 +379,15 @@ pub enum SectionKind {
 pub struct LayoutSection {
     /// What this section is.
     pub kind: SectionKind,
-    /// Placed COLORED face fills (M11 — `datum draw --color`), in painter's order
-    /// (back-to-front). EMPTY unless `--color` was set; every serializer draws these
-    /// BEFORE [`lines`](LayoutSection::lines) so edges read on top. When empty the output
-    /// is byte-for-byte the wireframe-only drawing.
-    pub fills: Vec<FillP>,
+    /// The view's SHADED raster (M11 — `datum draw --color`), carried through from the
+    /// [`ProjectedView`]. `None` unless shaded mode was requested AND the view rendered;
+    /// the no-color path leaves it `None`, so the output is byte-for-byte the wireframe
+    /// drawing. When `Some`, every serializer draws THIS raster at [`placed`](
+    /// LayoutSection::placed) INSTEAD of the section's wireframe lines.
+    pub shaded: Option<RasterImage>,
+    /// The view's PLACED sheet rect `(x, y, w, h)` in mm (top-left origin, Y-down) — where
+    /// the shaded raster goes. `None` for the title block / an empty view.
+    pub placed: Option<(f64, f64, f64, f64)>,
     /// Placed lines (view edges, etc.).
     pub lines: Vec<LineP>,
     /// Placed rectangle frames (the title-block frame).
@@ -402,6 +462,43 @@ fn view_bbox(segs: &[Segment2D]) -> Option<(f64, f64, f64, f64)> {
         }
     }
     acc
+}
+
+/// Standard-alphabet base64 encode (RFC 4648), with `=` padding — a tiny deterministic
+/// encoder (std ships none) used only to inline a shaded PNG into an SVG `data:` URI. Pure
+/// byte math, no allocation churn beyond the output `String`, fully deterministic.
+fn base64_encode(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    let mut chunks = data.chunks_exact(3);
+    for c in &mut chunks {
+        let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
+        out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
+        out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
+        out.push(ALPHABET[((n >> 6) & 0x3F) as usize] as char);
+        out.push(ALPHABET[(n & 0x3F) as usize] as char);
+    }
+    // The final 1 or 2 leftover bytes pad with `=`.
+    let rem = chunks.remainder();
+    match rem.len() {
+        1 => {
+            let n = (rem[0] as u32) << 16;
+            out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
+            out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        2 => {
+            let n = ((rem[0] as u32) << 16) | ((rem[1] as u32) << 8);
+            out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
+            out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
+            out.push(ALPHABET[((n >> 6) & 0x3F) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
 }
 
 impl Drawing {
@@ -518,16 +615,14 @@ impl Drawing {
             };
             let (cx, cy) = slot_center(dir);
             let mut lines: Vec<LineP> = Vec::with_capacity(view.segments.len());
-            let mut fills: Vec<FillP> = Vec::with_capacity(view.faces.len());
 
             // Place the view's geometry CENTERED on its slot center: scale it about the
             // view's own bbox center, flip Y (sheet Y grows downward, drawing Y grows
             // upward). A view smaller than its slot is centered, not corner-stuck; an empty
-            // view has no bbox — just its label. The fills are placed with the SAME `place`
-            // transform as the lines (NOT a face-only bbox), so they register EXACTLY.
+            // view has no bbox — just its label.
             //
             // Track the PLACED bbox (min/max x & y) so the label can sit centered under the
-            // view's actual extent.
+            // view's actual extent AND the shaded raster knows where to go.
             let mut placed_bbox: Option<(f64, f64, f64, f64)> = None;
             if let Some((min_x, min_y, max_x, max_y)) = view_bbox(&view.segments) {
                 let view_cx = (min_x + max_x) / 2.0;
@@ -550,13 +645,6 @@ impl Drawing {
                         ),
                     });
                 };
-                // Place the colored faces FIRST so they precede the lines (painter's order
-                // is already established by canonicalize_faces; placement preserves it).
-                for f in &view.faces {
-                    let points: Vec<(f64, f64)> =
-                        f.points.iter().map(|&(x, y)| place(x, y)).collect();
-                    fills.push(FillP { points, color: f.color });
-                }
                 for s in &view.segments {
                     let (x1, y1) = place(s.a.0, s.a.1);
                     let (x2, y2) = place(s.b.0, s.b.1);
@@ -567,6 +655,18 @@ impl Drawing {
                     lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH, kind: s.kind });
                 }
             }
+
+            // The placed sheet rect (mm, top-left origin, Y-down) of this view — where the
+            // shaded raster goes. Derived from the placed line bbox; `None` for an empty
+            // view. Quantized like every other coordinate so the layout stays deterministic.
+            let placed = placed_bbox.map(|(lx, ly, hx, hy)| {
+                (
+                    crate::geom::quantize(lx),
+                    crate::geom::quantize(ly),
+                    crate::geom::quantize(hx - lx),
+                    crate::geom::quantize(hy - ly),
+                )
+            });
 
             // The view label, centered horizontally on the view's PLACED bbox center-x,
             // just BELOW its placed bottom (LABEL_GAP). An empty view has no placed bbox →
@@ -586,7 +686,10 @@ impl Drawing {
 
             sections.push(LayoutSection {
                 kind: SectionKind::View(dir),
-                fills,
+                // Carry the view's shaded raster (if any) + its placed rect so the
+                // serializers can blit/embed it. `None` on the wireframe path.
+                shaded: view.shaded.clone(),
+                placed,
                 lines,
                 rects: Vec::new(),
                 texts,
@@ -649,7 +752,8 @@ impl Drawing {
 
         sections.push(LayoutSection {
             kind: SectionKind::TitleBlock,
-            fills: Vec::new(),
+            shaded: None,
+            placed: None,
             lines: Vec::new(),
             // The sheet border first (outermost frame), then the title-block strip frame.
             rects: vec![border, frame],
@@ -690,44 +794,47 @@ impl Drawing {
             match &section.kind {
                 SectionKind::View(dir) => {
                     let _ = writeln!(out, r#"  <g data-view="{}">"#, dir.label());
-                    // Colored surface fills FIRST (painter's order, back-to-front) so the
-                    // black edges below draw on top. Empty when `--color` is off, so the
-                    // output is then byte-for-byte the wireframe-only SVG.
-                    for f in &section.fills {
-                        let mut pts = String::new();
-                        for (i, &(x, y)) in f.points.iter().enumerate() {
-                            if i > 0 {
-                                pts.push(' ');
-                            }
-                            let _ = write!(pts, "{},{}", format_value(x), format_value(y));
+                    // SHADED mode (M11 `--color`): a view with a raster embeds it as a
+                    // base64 PNG `<image>` at its placed rect — INSTEAD of the wireframe
+                    // lines (the raster already carries shaded surfaces + black edges). The
+                    // no-color path has no raster, so the lines below render as today.
+                    if let (Some(raster), Some((px, py, pw, ph))) =
+                        (&section.shaded, section.placed)
+                    {
+                        let png = crate::draw_png::encode_rgb_png(raster.w, raster.h, &raster.rgb);
+                        let b64 = base64_encode(&png);
+                        let _ = writeln!(
+                            out,
+                            r#"    <image x="{}" y="{}" width="{}" height="{}" href="data:image/png;base64,{}"/>"#,
+                            format_value(px),
+                            format_value(py),
+                            format_value(pw),
+                            format_value(ph),
+                            b64,
+                        );
+                    } else {
+                        for l in &section.lines {
+                            // A hidden edge gets a fixed (deterministic) dash pattern in mm
+                            // user units; a visible edge has no dash attribute.
+                            let dash = match l.kind {
+                                EdgeKind::Visible => String::new(),
+                                EdgeKind::Hidden => format!(
+                                    r#" stroke-dasharray="{} {}""#,
+                                    format_value(HIDDEN_DASH_MM),
+                                    format_value(HIDDEN_DASH_MM),
+                                ),
+                            };
+                            let _ = writeln!(
+                                out,
+                                r#"    <line x1="{}" y1="{}" x2="{}" y2="{}" stroke="black" stroke-width="{}"{}/>"#,
+                                format_value(l.x1),
+                                format_value(l.y1),
+                                format_value(l.x2),
+                                format_value(l.y2),
+                                format_value(l.width),
+                                dash,
+                            );
                         }
-                        let _ = writeln!(
-                            out,
-                            r##"    <polygon points="{}" fill="#{:06x}" stroke="none"/>"##,
-                            pts, f.color,
-                        );
-                    }
-                    for l in &section.lines {
-                        // A hidden edge gets a fixed (deterministic) dash pattern in mm
-                        // user units; a visible edge has no dash attribute.
-                        let dash = match l.kind {
-                            EdgeKind::Visible => String::new(),
-                            EdgeKind::Hidden => format!(
-                                r#" stroke-dasharray="{} {}""#,
-                                format_value(HIDDEN_DASH_MM),
-                                format_value(HIDDEN_DASH_MM),
-                            ),
-                        };
-                        let _ = writeln!(
-                            out,
-                            r#"    <line x1="{}" y1="{}" x2="{}" y2="{}" stroke="black" stroke-width="{}"{}/>"#,
-                            format_value(l.x1),
-                            format_value(l.y1),
-                            format_value(l.x2),
-                            format_value(l.y2),
-                            format_value(l.width),
-                            dash,
-                        );
                     }
                     for t in &section.texts {
                         let _ = writeln!(
@@ -812,10 +919,15 @@ mod tests {
         /// `Some(ext)` ⇒ `bounding_extent` returns `Ok(ext)`; `None` ⇒ it errors (the
         /// overall=None path).
         extent: Option<f64>,
-        /// `Some(faces)` ⇒ `project_faces` returns `Ok(faces.clone())` for EVERY view;
-        /// `None` ⇒ it returns an `Err` (the no-faces path). Used by the `--color` tests.
-        faces: Option<Vec<Face2D>>,
+        /// `true` ⇒ `render_shaded` returns a known FIXED RGB buffer of the requested size
+        /// (the recognizable mock pattern); `false` ⇒ it returns an `Err` (the no-render
+        /// path). Used by the `--color` (shaded) tests. The render is a deterministic
+        /// function of `(w, hgt)`, so the renderer logic is tested deterministically.
+        render: bool,
     }
+
+    /// The single mock-render fill color (so a sheet pixel can be checked against it).
+    const MOCK_RENDER_RGB: (u8, u8, u8) = (0x11, 0x88, 0xCC);
 
     impl MockBackend {
         fn new(per_view: Vec<GeometryResult<Vec<Segment2D>>>, extent: Option<f64>) -> Self {
@@ -823,21 +935,18 @@ mod tests {
                 per_view,
                 next: 0,
                 extent,
-                faces: None,
+                render: false,
             }
         }
 
-        /// Build a mock that ALSO returns the given faces for every `project_faces` call.
-        fn with_faces(
-            per_view: Vec<GeometryResult<Vec<Segment2D>>>,
-            extent: Option<f64>,
-            faces: Vec<Face2D>,
-        ) -> Self {
+        /// Build a mock whose `render_shaded` returns a known solid-color RGB buffer of the
+        /// requested size (the shaded-mode tests).
+        fn with_render(per_view: Vec<GeometryResult<Vec<Segment2D>>>, extent: Option<f64>) -> Self {
             MockBackend {
                 per_view,
                 next: 0,
                 extent,
-                faces: Some(faces),
+                render: true,
             }
         }
     }
@@ -914,11 +1023,13 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| Ok(Vec::new()))
         }
-        // The colored-faces primitive (M11 `--color`): return the configured faces for
-        // every view, or an Err when none were configured (the no-faces path). The up
-        // vector is ignored by the mock; the signature is threaded to match the trait.
+        // The shaded-render primitive (M11 `--color`): return a known FIXED solid-color RGB
+        // buffer of the requested size, or an Err when rendering is off (the no-render
+        // path). The direction/up vectors are ignored by the mock; the signature is
+        // threaded to match the trait. Because the bytes are a deterministic function of
+        // (w, hgt), the renderer logic is tested deterministically.
         #[allow(clippy::too_many_arguments)]
-        fn project_faces(
+        fn render_shaded(
             &mut self,
             _h: Handle,
             _dx: f64,
@@ -927,12 +1038,59 @@ mod tests {
             _ux: f64,
             _uy: f64,
             _uz: f64,
-        ) -> GeometryResult<Vec<Face2D>> {
-            match &self.faces {
-                Some(faces) => Ok(faces.clone()),
-                None => Err(GeometryError::new("mock: no faces configured")),
+            w: u32,
+            hgt: u32,
+        ) -> GeometryResult<Vec<u8>> {
+            if !self.render {
+                return Err(GeometryError::new("mock: rendering disabled"));
+            }
+            let (r, g, b) = MOCK_RENDER_RGB;
+            Ok([r, g, b].repeat((w as usize) * (hgt as usize)))
+        }
+    }
+
+    /// Decode an RGB PNG (color_type 2) rendered by `draw_png` back to `(w, h, pixels)`
+    /// where `pixels[(y*w+x)*3 + c]` is channel `c` (test-only). Walks the stored-DEFLATE
+    /// blocks the encoder emits and strips each row's leading filter byte.
+    fn decode_rgb_png(png: &[u8]) -> (usize, usize, Vec<u8>) {
+        // IHDR data starts at byte 16 (sig 8 + len 4 + type 4); width/height are BE u32s.
+        let be = |b: &[u8]| {
+            ((b[0] as usize) << 24) | ((b[1] as usize) << 16) | ((b[2] as usize) << 8) | b[3] as usize
+        };
+        let w = be(&png[16..20]);
+        let h = be(&png[20..24]);
+        // Walk chunks for the IDAT.
+        let mut i = 8usize;
+        let mut idat: Vec<u8> = Vec::new();
+        while i + 8 <= png.len() {
+            let len = be(&png[i..i + 4]);
+            let kind = &png[i + 4..i + 8];
+            if kind == b"IDAT" {
+                idat.extend_from_slice(&png[i + 8..i + 8 + len]);
+            }
+            i = i + 8 + len + 4;
+        }
+        // Strip the 2-byte zlib header + 4-byte Adler trailer, walk stored blocks.
+        let body = &idat[2..idat.len() - 4];
+        let mut p = 0usize;
+        let mut filtered = Vec::new();
+        loop {
+            let bfinal = body[p] & 1 == 1;
+            let len = u16::from_le_bytes([body[p + 1], body[p + 2]]) as usize;
+            p += 5;
+            filtered.extend_from_slice(&body[p..p + len]);
+            p += len;
+            if bfinal {
+                break;
             }
         }
+        let row_bytes = w * 3;
+        let mut pixels = Vec::with_capacity(row_bytes * h);
+        for row in 0..h {
+            let start = row * (1 + row_bytes) + 1;
+            pixels.extend_from_slice(&filtered[start..start + row_bytes]);
+        }
+        (w, h, pixels)
     }
 
     /// A simple closed square of VISIBLE edges — a few segments with a known 20mm extent
@@ -1228,102 +1386,93 @@ mod tests {
         assert!(!png.is_empty());
     }
 
-    /// Two distinct colored quads, near and far, for the `--color` tests. The colors are
-    /// the first two FACE_PALETTE entries so the test exercises the real (muted) palette.
-    fn two_faces() -> Vec<Face2D> {
-        vec![
-            Face2D {
-                points: vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)],
-                depth: 1.0,
-                color: crate::geom::FACE_PALETTE[0],
-            },
-            Face2D {
-                points: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
-                depth: 9.0,
-                color: crate::geom::FACE_PALETTE[1],
-            },
-        ]
-    }
-
     #[test]
-    fn project_drawing_with_faces_builds_fills_in_the_layout() {
-        // The `--color` happy path: a mock whose project_faces returns two quads ⇒ the
-        // Drawing carries faces per view ⇒ the layout's view sections carry placed fills.
+    fn project_drawing_with_shaded_builds_rasters_and_placed_rects() {
+        // The `--color` happy path: a mock whose render_shaded returns a known buffer ⇒
+        // every view carries a shaded raster + a placed rect, and the layout's view sections
+        // carry the raster + placed.
         let segs = square_segments(20.0);
         let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
-        let mut backend = MockBackend::with_faces(per_view, Some(20.0), two_faces());
+        let mut backend = MockBackend::with_render(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
             Handle(0),
-            "colored".to_string(),
-            "0.7.2.0".to_string(),
+            "shaded".to_string(),
+            "0.7.3.0".to_string(),
             true,
         )
         .expect("projection succeeds");
 
-        // Every view carries the two faces.
-        assert!(drawing.views.iter().all(|v| v.faces.len() == 2), "each view has its faces");
+        // Every view carries a shaded raster of its slot's pixel size (w*h*3 bytes).
+        assert!(
+            drawing.views.iter().all(|v| {
+                v.shaded
+                    .as_ref()
+                    .is_some_and(|r| r.rgb.len() == (r.w as usize) * (r.h as usize) * 3 && r.w > 0)
+            }),
+            "each view has a correctly-sized shaded raster",
+        );
 
         let layout = drawing.layout();
-        // The view sections carry placed fills (the title block does not).
-        let view_fills: usize = layout
+        // The view sections carry the raster + placed rect (the title block does not).
+        let shaded_views = layout
             .sections
             .iter()
             .filter(|s| matches!(s.kind, SectionKind::View(_)))
-            .map(|s| s.fills.len())
-            .sum();
-        assert!(view_fills > 0, "the view sections carry placed fills");
-        // The title block never has fills.
+            .filter(|s| s.shaded.is_some() && s.placed.is_some())
+            .count();
+        assert!(shaded_views > 0, "the view sections carry the shaded raster + placed rect");
+        // The title block never carries a raster.
         let tb = layout.sections.last().unwrap();
         assert_eq!(tb.kind, SectionKind::TitleBlock);
-        assert!(tb.fills.is_empty(), "the title block carries no fills");
+        assert!(tb.shaded.is_none(), "the title block carries no raster");
     }
 
     #[test]
-    fn project_drawing_with_false_leaves_fills_empty() {
-        // `with_faces = false` (the default project_drawing path) ⇒ no project_faces call
-        // ⇒ every view's faces empty ⇒ no fills in the layout (wireframe-only, unchanged).
+    fn project_drawing_with_false_leaves_shaded_none() {
+        // `shaded = false` (the default project_drawing path) ⇒ no render_shaded call ⇒
+        // every view's shaded is None ⇒ no raster in the layout (wireframe-only, unchanged).
         let segs = square_segments(20.0);
         let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
-        // Even though the mock COULD return faces, with_faces=false must not call it.
-        let mut backend = MockBackend::with_faces(per_view, Some(20.0), two_faces());
+        // Even though the mock COULD render, shaded=false must not call it.
+        let mut backend = MockBackend::with_render(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
             Handle(0),
             "plain".to_string(),
-            "0.7.2.0".to_string(),
+            "0.7.3.0".to_string(),
             false,
         )
         .expect("projection succeeds");
-        assert!(drawing.views.iter().all(|v| v.faces.is_empty()), "no faces when with_faces=false");
+        assert!(drawing.views.iter().all(|v| v.shaded.is_none()), "no raster when shaded=false");
         let layout = drawing.layout();
         assert!(
-            layout.sections.iter().all(|s| s.fills.is_empty()),
-            "no fills anywhere when colors are off",
+            layout.sections.iter().all(|s| s.shaded.is_none()),
+            "no raster anywhere when colors are off",
         );
     }
 
     #[test]
-    fn render_svg_emits_polygon_iff_faces_present() {
-        // WITH faces: the SVG carries a `<polygon … fill="#` for the colored surfaces.
+    fn render_svg_emits_image_iff_shaded() {
+        // SHADED: the SVG embeds a base64 PNG `<image … data:image/png;base64,` per view.
         let segs = square_segments(20.0);
         let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
-        let mut backend = MockBackend::with_faces(per_view, Some(20.0), two_faces());
+        let mut backend = MockBackend::with_render(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
             Handle(0),
-            "colored".to_string(),
-            "0.7.2.0".to_string(),
+            "shaded".to_string(),
+            "0.7.3.0".to_string(),
             true,
         )
         .expect("projection succeeds");
         let svg = drawing.render_svg();
-        assert!(svg.contains(r#"<polygon points="#), "colored faces emit <polygon>");
-        assert!(svg.contains(r##"fill="#"##), "the polygon carries a hex fill");
-        assert!(svg.contains(r##"fill="#7d9ec0""##), "the palette color is formatted as #rrggbb");
+        assert!(svg.contains("<image "), "a shaded view embeds an <image>");
+        assert!(svg.contains("data:image/png;base64,"), "the image is a base64 PNG data URI");
+        // A shaded view draws the raster INSTEAD of wireframe lines.
+        assert!(!svg.contains("<line"), "a shaded view draws no wireframe lines");
 
-        // WITHOUT faces (no-color path): no `<polygon>` anywhere — byte-identical to the
-        // wireframe-only SVG.
+        // WITHOUT shaded (no-color path): no `<image>` anywhere — the wireframe-only SVG.
         let segs = square_segments(20.0);
         let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
         let mut backend = MockBackend::new(per_view, Some(20.0));
@@ -1331,11 +1480,109 @@ mod tests {
             &mut backend,
             Handle(0),
             "plain".to_string(),
-            "0.7.2.0".to_string(),
+            "0.7.3.0".to_string(),
         )
         .expect("projection succeeds");
         let svg = drawing.render_svg();
-        assert!(!svg.contains("<polygon"), "no faces ⇒ no <polygon>");
+        assert!(!svg.contains("<image"), "no shaded ⇒ no <image>");
+        assert!(svg.contains("<line"), "the no-color path draws wireframe lines");
+    }
+
+    #[test]
+    fn base64_encode_round_trips_known_vectors() {
+        // The tiny base64 encoder used for the SVG data URI — RFC 4648 standard alphabet,
+        // `=` padding. A few canonical vectors pin the alphabet + padding.
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        // The two non-alphanumeric alphabet chars (`+`, `/`) appear for the right bytes.
+        assert_eq!(base64_encode(&[0xFB, 0xFF]), "+/8=");
+    }
+
+    #[test]
+    fn shaded_png_is_rgb_and_renders_the_blit() {
+        // End-to-end shaded PNG: color_type 2 (RGB), and a pixel inside a placed view rect
+        // is the mock render color (the blit ran).
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "shaded".to_string(),
+            "0.7.3.0".to_string(),
+            true,
+        )
+        .expect("projection succeeds");
+        let png = drawing.render_png();
+        // color_type byte is at IHDR offset 9 (after the 8-byte sig + 4 len + 4 type + 8
+        // w/h + 1 depth). Locate the IHDR data start: sig(8)+len(4)+type(4) = 16, +9 = 25.
+        assert_eq!(png[25], 2, "a shaded drawing renders an RGB PNG (color_type 2)");
+        // Find a placed view rect (FRONT) and check a pixel near its center is the mock RGB.
+        let layout = drawing.layout();
+        let front = layout
+            .sections
+            .iter()
+            .find(|s| s.kind == SectionKind::View(ViewDir::Front))
+            .unwrap();
+        let (px, py, pw, ph) = front.placed.expect("front is placed");
+        let cx_mm = px + pw / 2.0;
+        let cy_mm = py + ph / 2.0;
+        let cx = (cx_mm * 4.0).round() as usize; // PX_PER_MM = 4
+        let cy = (cy_mm * 4.0).round() as usize;
+        let (w_px, _h_px, pixels) = decode_rgb_png(&png);
+        let base = (cy * w_px + cx) * 3;
+        assert_eq!(
+            (pixels[base], pixels[base + 1], pixels[base + 2]),
+            MOCK_RENDER_RGB,
+            "the placed view rect blits the mock render color",
+        );
+    }
+
+    #[test]
+    fn shaded_pdf_embeds_an_image_and_keeps_exact_xref() {
+        // End-to-end shaded PDF: an image XObject (`/Subtype /Image`), and the dynamic xref
+        // still has each entry pointing at its `N 0 obj` header.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "shaded".to_string(),
+            "0.7.3.0".to_string(),
+            true,
+        )
+        .expect("projection succeeds");
+        let pdf = drawing.render_pdf();
+        let find = |needle: &[u8]| {
+            (0..=pdf.len().saturating_sub(needle.len())).any(|i| &pdf[i..i + needle.len()] == needle)
+        };
+        assert!(find(b"/Subtype /Image"), "the shaded PDF embeds an image XObject");
+        // Parse the xref entry count + assert each offset points at its `N 0 obj` header.
+        let xref_kw = (0..pdf.len() - 7)
+            .find(|&i| &pdf[i..i + 7] == b"xref\n0 ")
+            .expect("xref subsection");
+        let count_start = xref_kw + 7;
+        let nl = count_start + pdf[count_start..].iter().position(|&b| b == b'\n').unwrap();
+        let n_entries: usize =
+            std::str::from_utf8(&pdf[count_start..nl]).unwrap().trim().parse().unwrap();
+        let entries_start = nl + 1;
+        for n in 1..n_entries {
+            let off = entries_start + n * 20;
+            let digits = std::str::from_utf8(&pdf[off..off + 10]).unwrap();
+            let obj_off: usize = digits.parse().unwrap();
+            let header = format!("{n} 0 obj");
+            assert_eq!(
+                &pdf[obj_off..obj_off + header.len()],
+                header.as_bytes(),
+                "shaded-PDF xref offset for object {n} still points at its header",
+            );
+        }
     }
 
     /// The placed (min_x, min_y, max_x, max_y) bbox of a section's LINES, NaN-safe. Used

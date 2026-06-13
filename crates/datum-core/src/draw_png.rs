@@ -27,7 +27,7 @@
 //! panic / `unwrap` on any path — every plotted pixel is bounds-guarded (Amendment N1) and
 //! every glyph byte is provably in range (Amendment N6).
 
-use crate::draw::{FillP, LineP, RectP, SheetLayout, HIDDEN_DASH_MM};
+use crate::draw::{LineP, RectP, SheetLayout, HIDDEN_DASH_MM};
 use crate::geom::EdgeKind;
 
 /// Pixels per millimetre. The A4-landscape sheet (297×210 mm) rasterises to ≈1188×840 px
@@ -60,12 +60,13 @@ fn to_px(mm: f64, dim: u32) -> i64 {
 /// Render a placed [`SheetLayout`] as a deterministic, dependency-free PNG byte stream of
 /// black line art on a white background.
 ///
-/// Two MODES, chosen by whether ANY section carries colored fills (M11 `--color`):
-///  - **No fills (the default):** 8-bit **GRAYSCALE** (PNG color_type 0, 1 byte/px) — the
+/// Two MODES, chosen by whether ANY view carries a SHADED raster (M11 `--color`):
+///  - **No raster (the default):** 8-bit **GRAYSCALE** (PNG color_type 0, 1 byte/px) — the
 ///    output is BYTE-FOR-BYTE the pre-M11 wireframe PNG (a hard regression invariant).
-///  - **Any fills:** 8-bit **RGB** (PNG color_type 2, 3 bytes/px) — the colored faces are
-///    scanline-filled first (painter's order), then the same black edges + font are drawn
-///    on top (black = `(0,0,0)` in RGB).
+///  - **Any raster:** 8-bit **RGB** (PNG color_type 2, 3 bytes/px) — each shaded view's
+///    raster is BLITTED (nearest-neighbour) into its placed sheet rect, then the labels +
+///    border + title block are drawn in BLACK on top. A shaded view draws NO wireframe
+///    (the raster already carries shaded surfaces + black edges from OCCT).
 ///
 /// The raster is `w = round(sheet_w * PX_PER_MM) × h = round(sheet_h * PX_PER_MM)` px,
 /// initialised white. Every [`LineP`]/[`RectP`] edge is black via integer Bresenham; every
@@ -77,9 +78,9 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
     let w = (layout.sheet_w * PX_PER_MM as f64).round().max(1.0) as u32;
     let h = (layout.sheet_h * PX_PER_MM as f64).round().max(1.0) as u32;
 
-    // Colored mode iff any section carries a fill. The no-fill path stays grayscale and
-    // byte-identical to the pre-M11 output (regression invariant).
-    let color = layout.sections.iter().any(|s| !s.fills.is_empty());
+    // Colored mode iff any view carries a shaded raster. The no-raster path stays grayscale
+    // and byte-identical to the pre-M11 output (regression invariant).
+    let color = layout.sections.iter().any(|s| s.shaded.is_some());
     let bpp: usize = if color { 3 } else { 1 };
 
     // The framebuffer, `bpp` bytes per pixel, row-major, initialised white (255 in every
@@ -89,13 +90,15 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
     // Rasterise every section's geometry. Sections / Vecs iterate in fixed order, so the
     // pixel buffer is a deterministic function of the layout.
     for section in &layout.sections {
-        // Colored surface fills FIRST (painter's order, back-to-front), so the black edges
-        // below cover them. Only reached in color mode (a grayscale buffer has no fills).
-        for f in &section.fills {
-            fill_polygon(&mut buf, w, h, bpp, f);
-        }
-        for l in &section.lines {
-            draw_line(&mut buf, w, h, bpp, l);
+        // SHADED view (M11 `--color`): blit the raster into its placed rect INSTEAD of the
+        // wireframe lines (the raster already has shaded surfaces + black edges). Only
+        // reached in color mode (a grayscale buffer never has a shaded raster).
+        if let (Some(raster), Some(placed)) = (&section.shaded, section.placed) {
+            blit_raster(&mut buf, w, h, bpp, raster, placed);
+        } else {
+            for l in &section.lines {
+                draw_line(&mut buf, w, h, bpp, l);
+            }
         }
         for r in &section.rects {
             // A RectP renders as its FOUR edges (matching the PDF path), each through the
@@ -111,6 +114,57 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
     }
 
     encode_png(w, h, bpp, &buf)
+}
+
+/// Blit a shaded [`RasterImage`](crate::draw::RasterImage) into its placed sheet rect via
+/// nearest-neighbour sampling (M11 `--color`). The placed rect `(x, y, w, h)` is in mm
+/// (top-left origin, Y-down); it maps to sheet pixels by `× PX_PER_MM`. For each
+/// destination pixel in that rect, the source sample is `(dst_frac × raster_dim)`, clamped
+/// into the raster — so a raster of any size scales to fill the slot. Every write is
+/// bounds-guarded (no OOB), so a rect at the sheet edge simply clips. RGB only (`bpp == 3`,
+/// the only mode that has a raster); a degenerate (zero-size) rect or raster is a no-op.
+fn blit_raster(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    bpp: usize,
+    raster: &crate::draw::RasterImage,
+    placed: (f64, f64, f64, f64),
+) {
+    if bpp < 3 || raster.w == 0 || raster.h == 0 {
+        return;
+    }
+    let (rx, ry, rw, rh) = placed;
+    // The destination pixel rect on the sheet (the same to_px rule the edges use).
+    let dx0 = to_px(rx, w);
+    let dy0 = to_px(ry, h);
+    let dx1 = to_px(rx + rw, w);
+    let dy1 = to_px(ry + rh, h);
+    let dw = dx1 - dx0;
+    let dh = dy1 - dy0;
+    if dw <= 0 || dh <= 0 {
+        return;
+    }
+    for dy in 0..dh {
+        // Source row: the destination-row fraction mapped onto the raster height.
+        let sy = ((dy * raster.h as i64) / dh).clamp(0, raster.h as i64 - 1);
+        for dx in 0..dw {
+            let sx = ((dx * raster.w as i64) / dw).clamp(0, raster.w as i64 - 1);
+            let src = ((sy * raster.w as i64 + sx) * 3) as usize;
+            // The source RGB triple (the raster is provably w*h*3 — checked at carry time).
+            if src + 2 >= raster.rgb.len() {
+                continue;
+            }
+            let (px, py) = (dx0 + dx, dy0 + dy);
+            if px < 0 || px as u32 >= w || py < 0 || py as u32 >= h {
+                continue;
+            }
+            let base = ((py as u32 * w + px as u32) as usize) * bpp;
+            buf[base] = raster.rgb[src];
+            buf[base + 1] = raster.rgb[src + 1];
+            buf[base + 2] = raster.rgb[src + 2];
+        }
+    }
 }
 
 /// The four edges of a rectangle frame as [`LineP`]s (top, right, bottom, left), in mm,
@@ -139,112 +193,6 @@ fn plot(buf: &mut [u8], w: u32, h: u32, bpp: usize, x: i64, y: i64) {
         for c in 0..bpp {
             buf[base + c] = 0;
         }
-    }
-}
-
-/// Set one pixel to an arbitrary `0xRRGGBB` color — the bounds-guarded COLOR write used by
-/// the scanline fill (RGB mode only, `bpp == 3`). In grayscale mode (`bpp == 1`) there are
-/// no fills, so this is never reached for `bpp != 3`; it nonetheless degrades safely
-/// (writing the red channel's value) rather than panicking. Drops any out-of-bounds pixel.
-#[inline]
-fn plot_rgb(buf: &mut [u8], w: u32, h: u32, bpp: usize, x: i64, y: i64, color: u32) {
-    if x >= 0 && (x as u32) < w && y >= 0 && (y as u32) < h {
-        let base = ((y as u32 * w + x as u32) as usize) * bpp;
-        let r = ((color >> 16) & 0xFF) as u8;
-        let g = ((color >> 8) & 0xFF) as u8;
-        let b = (color & 0xFF) as u8;
-        if bpp >= 3 {
-            buf[base] = r;
-            buf[base + 1] = g;
-            buf[base + 2] = b;
-        } else {
-            buf[base] = r;
-        }
-    }
-}
-
-/// Fill one [`FillP`] polygon with its color via a deterministic INTEGER scanline fill
-/// (even-odd rule). For each raster row `y` between the polygon's min/max pixel rows, it
-/// collects the x of every edge crossing that row's center, sorts them (ascending integer
-/// order), and fills the pixel span between each consecutive crossing PAIR. All arithmetic
-/// is integer / bounds-clamped: spans are clipped to `0..w`, rows to `0..h`, so there is
-/// no OOB write and no panic. A polygon with fewer than 3 vertices is skipped.
-fn fill_polygon(buf: &mut [u8], w: u32, h: u32, bpp: usize, f: &FillP) {
-    let n = f.points.len();
-    if n < 3 {
-        return;
-    }
-    // Convert the ring to integer pixel vertices (the same to_px rule the edges use, so a
-    // fill registers with its wireframe). The y is used at row centers below.
-    let verts: Vec<(i64, i64)> =
-        f.points.iter().map(|&(x, y)| (to_px(x, w), to_px(y, h))).collect();
-
-    // The polygon's pixel-row extent, clamped to the raster.
-    let mut y_min = i64::MAX;
-    let mut y_max = i64::MIN;
-    for &(_, vy) in &verts {
-        if vy < y_min {
-            y_min = vy;
-        }
-        if vy > y_max {
-            y_max = vy;
-        }
-    }
-    let y_lo = y_min.max(0);
-    let y_hi = y_max.min(h as i64 - 1);
-
-    // A reusable crossing buffer (cleared per row) — no per-row allocation churn beyond
-    // its capacity, and deterministic.
-    let mut xs: Vec<i64> = Vec::with_capacity(verts.len());
-    for y in y_lo..=y_hi {
-        // Sample at the row CENTER (y + 0.5) so a horizontal edge exactly on `y` never
-        // double-counts; in integer terms compare against `2*y + 1` vs doubled vertex ys.
-        let yy = 2 * y + 1;
-        xs.clear();
-        for i in 0..n {
-            let (x0, y0) = verts[i];
-            let (x1, y1) = verts[(i + 1) % n];
-            let (ya, yb) = (2 * y0, 2 * y1);
-            // Does the scan line (at yy) cross this edge's y-range? Half-open in the higher
-            // endpoint so shared vertices count exactly once (even-odd correctness).
-            let crosses = (ya <= yy && yy < yb) || (yb <= yy && yy < ya);
-            if crosses {
-                // Linear interpolation of the crossing x at yy, in integer math (rounded).
-                // x = x0 + (x1 - x0) * (yy - ya) / (yb - ya).
-                let dy = yb - ya;
-                if dy != 0 {
-                    let num = (x1 - x0) * (yy - ya);
-                    // Round to nearest integer pixel.
-                    let xc = x0 + div_round(num, dy);
-                    xs.push(xc);
-                }
-            }
-        }
-        xs.sort_unstable();
-        // Fill spans between crossing PAIRS (even-odd): (xs[0],xs[1]), (xs[2],xs[3]), …
-        let mut k = 0;
-        while k + 1 < xs.len() {
-            let xa = xs[k].max(0);
-            let xb = xs[k + 1].min(w as i64 - 1);
-            let mut x = xa;
-            while x <= xb {
-                plot_rgb(buf, w, h, bpp, x, y, f.color);
-                x += 1;
-            }
-            k += 2;
-        }
-    }
-}
-
-/// Integer division of `a` by `b` rounded to the nearest integer (ties away from zero),
-/// for the scanline crossing-x interpolation. `b` is guaranteed non-zero by the caller.
-fn div_round(a: i64, b: i64) -> i64 {
-    // Work with the sign factored out so rounding is symmetric.
-    let (a, b) = if b < 0 { (-a, -b) } else { (a, b) };
-    if a >= 0 {
-        (a + b / 2) / b
-    } else {
-        -((-a + b / 2) / b)
     }
 }
 
@@ -403,6 +351,24 @@ fn encode_png(w: u32, h: u32, bpp: usize, buf: &[u8]) -> Vec<u8> {
     write_chunk(&mut out, b"IEND", &[]);
 
     out
+}
+
+/// Encode a raw `w × h` RGB buffer (`w*h*3` bytes, row-major top-down) as a complete PNG
+/// byte stream (color_type 2). Used by the SVG serializer to inline a shaded view raster
+/// as a base64 `data:image/png` URI — it reuses the exact chunk / stored-DEFLATE / CRC /
+/// Adler machinery [`render`] uses, so the embedded PNG is as deterministic as the sheet.
+/// A buffer shorter than `w*h*3` is padded white (defensive — the carry already guarantees
+/// the length), so this is total and never panics.
+pub(crate) fn encode_rgb_png(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
+    let need = (w as usize) * (h as usize) * 3;
+    if rgb.len() == need {
+        encode_png(w, h, 3, rgb)
+    } else {
+        let mut buf = vec![255u8; need];
+        let n = rgb.len().min(need);
+        buf[..n].copy_from_slice(&rgb[..n]);
+        encode_png(w, h, 3, &buf)
+    }
 }
 
 /// Write one PNG chunk: length (4 BE) + type (4 ASCII) + data + CRC-32 (4 BE) over
@@ -619,7 +585,8 @@ mod tests {
     fn mock_layout() -> SheetLayout {
         let view = LayoutSection {
             kind: SectionKind::View(ViewDir::Front),
-            fills: Vec::new(),
+            shaded: None,
+            placed: None,
             lines: vec![
                 LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind: EdgeKind::Visible },
                 LineP { x1: 50.0, y1: 10.0, x2: 50.0, y2: 40.0, width: 0.25, kind: EdgeKind::Visible },
@@ -629,7 +596,8 @@ mod tests {
         };
         let tb = LayoutSection {
             kind: SectionKind::TitleBlock,
-            fills: Vec::new(),
+            shaded: None,
+            placed: None,
             lines: Vec::new(),
             rects: vec![RectP { x: 12.0, y: 170.0, w: 273.0, h: 28.0, width: 0.35 }],
             texts: vec![TextP {
@@ -821,7 +789,8 @@ mod tests {
             scale: 1.0,
             sections: vec![LayoutSection {
                 kind: SectionKind::TitleBlock,
-                fills: Vec::new(),
+                shaded: None,
+                placed: None,
                 lines: Vec::new(),
                 rects: Vec::new(),
                 texts: vec![TextP {
@@ -913,7 +882,8 @@ mod tests {
             scale: 1.0,
             sections: vec![LayoutSection {
                 kind: SectionKind::TitleBlock,
-                fills: Vec::new(),
+                shaded: None,
+                placed: None,
                 lines: Vec::new(),
                 rects: Vec::new(),
                 texts: vec![TextP { x: 20.0, y: 100.0, size, content: "L".to_string() }],
@@ -954,7 +924,8 @@ mod tests {
             scale: 1.0,
             sections: vec![LayoutSection {
                 kind: SectionKind::View(ViewDir::Front),
-                fills: Vec::new(),
+                shaded: None,
+                placed: None,
                 lines: vec![LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind }],
                 rects: Vec::new(),
                 texts: Vec::new(),
@@ -1020,16 +991,21 @@ mod tests {
         assert_eq!(&png[0..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
     }
 
-    // --- M11 `--color` RGB-mode tests ---
+    // --- M11 `--color` shaded-raster (RGB) tests ---
 
-    /// The mock layout PLUS a colored fill in the view section, to drive the RGB path. The
-    /// fill is a 30×30 mm quad anchored at (10,10) so its interior covers known pixels.
-    fn colored_mock_layout() -> SheetLayout {
+    /// The mock layout PLUS a SHADED raster on the view section, to drive the RGB blit path.
+    /// The raster is a solid 0xE06666 fill at a known placed rect so a sheet pixel inside it
+    /// is a checkable, predictable color.
+    fn shaded_mock_layout() -> SheetLayout {
         let mut layout = mock_layout();
-        layout.sections[0].fills.push(FillP {
-            points: vec![(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)],
-            color: 0xE06666,
-        });
+        // An 8×8 solid-color raster placed at the view's rect (10,10)→(40,40) mm.
+        let raster = crate::draw::RasterImage {
+            w: 8,
+            h: 8,
+            rgb: [0xE0, 0x66, 0x66].repeat(8 * 8),
+        };
+        layout.sections[0].shaded = Some(raster);
+        layout.sections[0].placed = Some((10.0, 10.0, 30.0, 30.0));
         layout
     }
 
@@ -1069,67 +1045,85 @@ mod tests {
     }
 
     #[test]
-    fn no_fills_stays_grayscale_color_type_0() {
+    fn no_raster_stays_grayscale_color_type_0() {
         // The no-color path: IHDR color_type byte is 0 (grayscale), the pre-M11 default.
         let png = render(&mock_layout());
         let chunks = parse_chunks(&png);
-        assert_eq!(chunks[0].1[9], 0, "no fills ⇒ color_type 0 (grayscale)");
+        assert_eq!(chunks[0].1[9], 0, "no raster ⇒ color_type 0 (grayscale)");
     }
 
     #[test]
-    fn fills_switch_to_rgb_color_type_2_and_fill_a_pixel() {
-        // With a fill present: IHDR color_type is 2 (RGB), and a pixel inside the quad is
-        // the fill color (0xE06666) — proving the scanline fill ran.
-        let png = render(&colored_mock_layout());
+    fn shaded_view_switches_to_rgb_and_blits_the_raster() {
+        // With a shaded raster present: IHDR color_type is 2 (RGB), and a pixel inside the
+        // placed rect is the blitted raster color (0xE06666) — proving the blit ran.
+        let png = render(&shaded_mock_layout());
         let chunks = parse_chunks(&png);
-        assert_eq!(chunks[0].1[9], 2, "fills present ⇒ color_type 2 (RGB)");
+        assert_eq!(chunks[0].1[9], 2, "a shaded raster ⇒ color_type 2 (RGB)");
 
         let (w, _h, px) = decode_rgb(&png);
-        // A pixel well inside the quad (mm (25,25) → px (100,100)).
+        // A pixel well inside the placed rect (mm (25,25) → px (100,100)).
         let (x, y) = (100usize, 100usize);
         let base = (y * w + x) * 3;
         assert_eq!(
             (px[base], px[base + 1], px[base + 2]),
             (0xE0, 0x66, 0x66),
-            "the quad interior is filled with 0xE06666",
+            "the placed rect is filled with the blitted raster color 0xE06666",
         );
     }
 
     #[test]
     fn rgb_render_is_byte_identical_across_runs() {
-        // Determinism in color mode: two renders of the same colored layout are identical.
-        let a = render(&colored_mock_layout());
-        let b = render(&colored_mock_layout());
-        assert_eq!(a, b, "the colored PNG must be byte-identical across runs");
+        // Determinism in color mode: two renders of the same shaded layout are identical
+        // (the blit + encode are pure functions of the layout).
+        let a = render(&shaded_mock_layout());
+        let b = render(&shaded_mock_layout());
+        assert_eq!(a, b, "the shaded PNG must be byte-identical across runs");
     }
 
     #[test]
-    fn black_edge_draws_on_top_of_fill() {
-        // The painter's order: a black edge over a colored fill must leave a BLACK pixel
-        // (0,0,0) where the edge runs, not the fill color — fills are drawn before lines.
-        let mut layout = mock_layout();
-        layout.sections[0].fills.push(FillP {
-            points: vec![(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)],
-            color: 0xE06666,
-        });
-        // A horizontal edge across the quad interior at y = 25mm (px row 100).
-        layout.sections[0].lines.push(LineP {
-            x1: 10.0,
-            y1: 25.0,
-            x2: 40.0,
-            y2: 25.0,
-            width: 0.25,
-            kind: EdgeKind::Visible,
-        });
-        let png = render(&layout);
+    fn shaded_view_draws_no_wireframe_but_keeps_labels_and_border() {
+        // A shaded view draws the raster INSTEAD of its lines; the title-block frame +
+        // labels still render in black on top. Confirm the title-block frame's BLACK pixels
+        // are present (the border draws over white outside the raster).
+        let png = render(&shaded_mock_layout());
         let (w, _h, px) = decode_rgb(&png);
-        // The edge row is y = round(25*4) = 100; pick an x mid-span (mm 25 → px 100).
-        let (x, y) = (100usize, 100usize);
+        // The title-block frame's top edge: y = round(170*4) = 680, x inside the strip.
+        let (x, y) = (200usize, 680usize);
         let base = (y * w + x) * 3;
         assert_eq!(
             (px[base], px[base + 1], px[base + 2]),
             (0, 0, 0),
-            "the black edge draws ON TOP of the fill",
+            "the title-block frame still draws black over the sheet",
         );
+    }
+
+    #[test]
+    fn blit_is_bounds_clamped_for_an_oversize_rect() {
+        // A placed rect that runs off the sheet must not panic and must clip cleanly: a
+        // raster placed near the bottom-right edge blits without OOB.
+        let mut layout = mock_layout();
+        layout.sections[0].shaded = Some(crate::draw::RasterImage {
+            w: 4,
+            h: 4,
+            rgb: [0x10, 0x20, 0x30].repeat(16),
+        });
+        // A rect partly off the right/bottom sheet edge (sheet is 297×210 mm).
+        layout.sections[0].placed = Some((290.0, 205.0, 40.0, 40.0));
+        let png = render(&layout); // must not panic
+        assert_eq!(&png[0..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    }
+
+    #[test]
+    fn encode_rgb_png_is_a_valid_png_of_the_given_size() {
+        // The pub(crate) RGB encoder used by the SVG path: a 2×2 RGB buffer encodes to a
+        // valid color_type-2 PNG with the right IHDR dimensions.
+        let rgb = vec![0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF];
+        let png = encode_rgb_png(2, 2, &rgb);
+        assert_eq!(&png[0..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        let chunks = parse_chunks(&png);
+        let ihdr = &chunks[0].1;
+        assert_eq!(be_u32(&ihdr[0..4]), 2, "IHDR width");
+        assert_eq!(be_u32(&ihdr[4..8]), 2, "IHDR height");
+        assert_eq!(ihdr[9], 2, "color type 2 (RGB)");
     }
 }
