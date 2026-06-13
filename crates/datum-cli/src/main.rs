@@ -202,6 +202,22 @@ enum Command {
         file: PathBuf,
     },
 
+    /// Project orthographic engineering views of a part and write a deterministic SVG.
+    ///
+    /// Compiles the source (same checks as `check`), selects the single emitted
+    /// deliverable (reusing the same `emit`-controls-export rule as `build`), lowers it
+    /// to an OpenCascade b-rep, HLR-projects it into the four standard views (front,
+    /// top, right, iso), and writes a deterministic SVG sheet with measured overall
+    /// dimensions and a title block. The `-o` output is REQUIRED and must end in `.svg`.
+    Draw {
+        /// The .datum source file to compile.
+        file: PathBuf,
+
+        /// Output file (REQUIRED). Must have the `.svg` extension.
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+
     /// Print the token stream for a source file (front-end debugging).
     Lex {
         /// The .datum source file to tokenize.
@@ -240,6 +256,7 @@ fn main() -> ExitCode {
             material,
         ),
         Command::Bom { file } => run_bom(&file),
+        Command::Draw { file, output } => run_draw(&file, &output),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -902,6 +919,173 @@ fn run_bom(file: &Path) -> ExitCode {
     let bom = Bom::of(design);
     print!("{}", bom.render());
     ExitCode::SUCCESS
+}
+
+/// Compile, select the single emitted deliverable, project its four standard views,
+/// and write a deterministic SVG to `output`.
+///
+/// Mirrors [`run_build`] (minus the export-format/deflection/obligations machinery):
+/// `missing_file_guard` (exit 2) → reject a non-`.svg` output extension as a usage error
+/// (exit 2, BEFORE compiling) → `compile_input` → `accepted()` gate (render diagnostics,
+/// exit 1) → surface non-error notes → `result.design` (exit 2 if none) →
+/// `select_export_target` (reused; multiple emits + one `-o` ⇒ exit 2) →
+/// `describe_deliverables` → the cfg-paired `draw`. A degenerate part that projects no
+/// visible edges is the hard error E0470 (exit 1), never a blank SVG.
+fn run_draw(file: &Path, output: &Path) -> ExitCode {
+    // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
+
+    // Reject a non-`.svg` output extension as a usage error (exit 2) BEFORE compiling —
+    // `draw` only writes SVG, and there is no `check` fallback for a bad `-o`.
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "svg" {
+        eprintln!("error: unsupported output extension (use .svg)");
+        return ExitCode::from(2);
+    }
+
+    let filename = file.display().to_string();
+    let result = compile_input(file);
+    let source = result.source.clone();
+
+    if !result.accepted() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        return ExitCode::FAILURE;
+    }
+    // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+    }
+
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to draw");
+        return ExitCode::from(2);
+    };
+
+    // `emit` controls which deliverable is drawn (same rule as `build`): exactly one
+    // emit selects THAT emit's shape; multiple emits + one `-o` is a usage error (exit 2).
+    let emitted = match select_export_target(&result, output) {
+        Ok(e) => e,
+        Err(code) => return code,
+    };
+
+    // The title block names the SINGLE selected deliverable (amendment F): its `emit`
+    // name, not the `describe_deliverables` sentence. `select_export_target` guaranteed
+    // exactly one emit, so the slice has exactly one element here.
+    let title = match result.emits.as_slice() {
+        [one] => one.name.clone(),
+        // Defensive: `select_export_target` already rejected the zero/many cases.
+        _ => filename.clone(),
+    };
+
+    // Surface every deliverable + its effective process alongside the draw.
+    println!(
+        "{}{}",
+        describe_deliverables(&result, &filename),
+        describe_default_process(&result)
+    );
+
+    match draw(design, emitted, output, &title) {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(diags) => {
+            if !diags.is_empty() {
+                eprint!("{}", render_all(&diags, &filename, &source));
+            }
+            eprintln!("error: drawing export failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Lower the EMITTED deliverable, project its four standard views, and write a
+/// deterministic SVG to `output`. Mirrors [`export`] (the lowering is IDENTICAL): a
+/// made-solid emit lowers its recorded shape; a pure purchased part (`emitted` is `None`)
+/// lowers its envelope via the design's last standard part. `title` names the deliverable
+/// in the title block. The per-view warnings from `project_drawing` are printed as
+/// `note:` lines (amendment D/F — a dropped view is never silent). An all-views-empty
+/// projection surfaces as the E0470 diagnostic. Returns a success line, or diagnostics.
+#[cfg(feature = "occt")]
+fn draw(
+    design: &datum_core::ir::Design,
+    emitted: Option<datum_core::ir::ShapeId>,
+    output: &Path,
+    title: &str,
+) -> Result<String, Vec<datum_core::Diagnostic>> {
+    use datum_core::geom::{lower_shape_to, lower_standard_part};
+    use datum_core::{Diagnostic, Span};
+    use datum_occt::OcctBackend;
+
+    let mut backend = OcctBackend::new();
+    let handle = match emitted {
+        Some(root) => lower_shape_to(design, &mut backend, root).map(|(h, _placements)| h)?,
+        None => {
+            let Some(part) = design.standard_parts.last() else {
+                return Err(vec![Diagnostic::error(
+                    "nothing to draw: the emitted deliverable has no buildable geometry",
+                    Span::new(0, 0),
+                )
+                .with_code("E0403")]);
+            };
+            lower_standard_part(part, &mut backend).map_err(|e| vec![e.into_diagnostic(part.span)])?
+        }
+    };
+
+    // The project's canonical version is the workspace `VERSION` file (the Cargo
+    // workspace version is a `0.0.0` placeholder), embedded at compile time — no
+    // runtime I/O, deterministic.
+    let version = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"))
+        .trim()
+        .to_string();
+    let (drawing, warnings) =
+        datum_core::draw::project_drawing(&mut backend, handle, title.to_string(), version)
+            .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+    // A dropped view is never silent (amendment D/F): print each per-view warning.
+    for w in &warnings {
+        println!("note: {w}");
+    }
+
+    let svg = drawing.render();
+    std::fs::write(output, &svg).map_err(|e| {
+        vec![Diagnostic::error(
+            format!("could not write {}: {e}", output.display()),
+            Span::new(0, 0),
+        )]
+    })?;
+    Ok(format!(
+        "OK: wrote {} (SVG, {})",
+        output.display(),
+        file_size(output)
+    ))
+}
+
+/// Without the `occt` feature there is no kernel to project the drawing.
+#[cfg(not(feature = "occt"))]
+fn draw(
+    _design: &datum_core::ir::Design,
+    _emitted: Option<datum_core::ir::ShapeId>,
+    _output: &Path,
+    _title: &str,
+) -> Result<String, Vec<datum_core::Diagnostic>> {
+    eprintln!(
+        "error: this `datum` was built without OCCT (--no-default-features); \
+         `draw` needs the `occt` feature"
+    );
+    Err(vec![])
 }
 
 /// Run the Milestone-5 OPTIMIZER: either a PARAM search (`--var/--range/--minimize|

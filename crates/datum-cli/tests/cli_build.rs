@@ -1338,3 +1338,135 @@ fn verify_packaging_tray_hard_fails_with_a_too_tight_clearance() {
         "the failure must report a MEASURED clearance value; stdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
+
+// ---- M11 Phase 1: `datum draw` — deterministic SVG engineering drawings -----
+//
+// Each test uses a UNIQUE temp filename (the test name is in the path) to dodge the
+// known pre-existing shared-temp-file race; never reuse a shared path.
+
+#[test]
+fn draw_box_plate_to_svg_exits_zero_and_writes_structural_svg() {
+    // The straight-edged box, end to end through the CLI: `datum draw` must project the
+    // four standard views and write a structurally valid SVG (xml/svg header, at least
+    // one projected line, a closing tag), exiting 0.
+    let out = std::env::temp_dir().join("datum_cli_draw_box_plate.svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw of box_plate should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let svg = std::fs::read_to_string(&out).expect("svg written");
+    assert!(
+        svg.starts_with("<?xml") || svg.contains("<svg"),
+        "the drawing must be an SVG document:\n{svg}"
+    );
+    assert!(svg.contains("<line"), "the drawing must contain projected edges:\n{svg}");
+    assert!(svg.contains("</svg>"), "the SVG must be closed:\n{svg}");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_revolve_disc_to_svg_exits_zero_curved_edge_path() {
+    // A round part (the revolved disc) exercises the CURVED-edge tessellation path end
+    // to end through the CLI: it still projects non-empty views and writes a valid SVG,
+    // exiting 0.
+    let out = std::env::temp_dir().join("datum_cli_draw_revolve_disc.svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("revolve_disc.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw of revolve_disc (curved) should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let svg = std::fs::read_to_string(&out).expect("svg written");
+    assert!(
+        svg.starts_with("<?xml") || svg.contains("<svg"),
+        "the drawing must be an SVG document:\n{svg}"
+    );
+    assert!(svg.contains("<line"), "the curved part must still project edges:\n{svg}");
+    assert!(svg.contains("</svg>"), "the SVG must be closed:\n{svg}");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_missing_file_exits_two() {
+    // A missing input path is a usage / I/O error: exit 2, distinct from a compile
+    // rejection (exit 1).
+    let out = std::env::temp_dir().join("datum_cli_draw_missing.svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, _stdout, stderr) = run_code(&[
+        "draw",
+        &example("no_such_file_at_all_draw_99999.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "a missing input file must exit 2");
+    assert!(
+        stderr.contains("cannot read"),
+        "stderr must report the read failure:\n{stderr}"
+    );
+    assert!(!out.exists(), "no SVG must be written for a missing input");
+}
+
+#[test]
+fn draw_non_svg_output_extension_exits_two() {
+    // A non-`.svg` output extension is a usage error (exit 2), rejected BEFORE compiling.
+    let out = std::env::temp_dir().join("datum_cli_draw_wrong_ext.png");
+    let _ = std::fs::remove_file(&out);
+    let (code, _stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "a non-.svg output extension must exit 2");
+    assert!(
+        stderr.contains(".svg"),
+        "the usage error must tell the user to use .svg:\n{stderr}"
+    );
+    assert!(!out.exists(), "no file must be written for a bad output extension");
+}
+
+#[test]
+fn draw_output_is_byte_identical_across_two_runs() {
+    // Determinism: two `datum draw` runs of the SAME design to two UNIQUE files produce
+    // byte-identical SVGs (coords are quantized at 1e-4, so this holds per platform).
+    let out1 = std::env::temp_dir().join("datum_cli_draw_determ_1.svg");
+    let out2 = std::env::temp_dir().join("datum_cli_draw_determ_2.svg");
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+    let (c1, _s1, e1) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out1.to_str().unwrap(),
+    ]);
+    let (c2, _s2, e2) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out2.to_str().unwrap(),
+    ]);
+    assert_eq!(c1, Some(0), "first draw run must exit 0; stderr:\n{e1}");
+    assert_eq!(c2, Some(0), "second draw run must exit 0; stderr:\n{e2}");
+    let svg1 = std::fs::read(&out1).expect("svg 1 written");
+    let svg2 = std::fs::read(&out2).expect("svg 2 written");
+    assert_eq!(
+        svg1, svg2,
+        "the projected SVG must be byte-identical across two runs (deterministic)"
+    );
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+}
