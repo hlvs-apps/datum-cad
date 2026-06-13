@@ -202,18 +202,19 @@ enum Command {
         file: PathBuf,
     },
 
-    /// Project orthographic engineering views of a part and write a deterministic SVG.
+    /// Project orthographic engineering views of a part and write a deterministic drawing.
     ///
     /// Compiles the source (same checks as `check`), selects the single emitted
     /// deliverable (reusing the same `emit`-controls-export rule as `build`), lowers it
     /// to an OpenCascade b-rep, HLR-projects it into the four standard views (front,
-    /// top, right, iso), and writes a deterministic SVG sheet with measured overall
-    /// dimensions and a title block. The `-o` output is REQUIRED and must end in `.svg`.
+    /// top, right, iso), and writes a deterministic sheet with measured overall
+    /// dimensions and a title block. The `-o` output is REQUIRED; its extension selects
+    /// the format: `.svg` / `.pdf` (vector) or `.png` (raster).
     Draw {
         /// The .datum source file to compile.
         file: PathBuf,
 
-        /// Output file (REQUIRED). Must have the `.svg` extension.
+        /// Output file (REQUIRED). Extension selects the format: `.svg`, `.pdf`, `.png`.
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -937,15 +938,17 @@ fn run_draw(file: &Path, output: &Path) -> ExitCode {
         return code;
     }
 
-    // Reject a non-`.svg` output extension as a usage error (exit 2) BEFORE compiling —
-    // `draw` only writes SVG, and there is no `check` fallback for a bad `-o`.
+    // The output extension selects the format: `.svg` / `.pdf` (vector) or `.png`
+    // (raster). Reject any other extension as a usage error (exit 2) BEFORE compiling —
+    // `draw` writes only these three, and there is no `check` fallback for a bad `-o`.
+    // The cfg-paired `draw` fn dispatches on the SAME (lowercased) extension.
     let ext = output
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if ext != "svg" {
-        eprintln!("error: unsupported output extension (use .svg)");
+    if !matches!(ext.as_str(), "svg" | "pdf" | "png") {
+        eprintln!("error: unsupported output extension (use .svg, .pdf, or .png)");
         return ExitCode::from(2);
     }
 
@@ -1013,12 +1016,17 @@ fn run_draw(file: &Path, output: &Path) -> ExitCode {
 }
 
 /// Lower the EMITTED deliverable, project its four standard views, and write a
-/// deterministic SVG to `output`. Mirrors [`export`] (the lowering is IDENTICAL): a
-/// made-solid emit lowers its recorded shape; a pure purchased part (`emitted` is `None`)
-/// lowers its envelope via the design's last standard part. `title` names the deliverable
-/// in the title block. The per-view warnings from `project_drawing` are printed as
-/// `note:` lines (amendment D/F — a dropped view is never silent). An all-views-empty
-/// projection surfaces as the E0470 diagnostic. Returns a success line, or diagnostics.
+/// deterministic drawing to `output` in the format chosen by its extension: `.svg`
+/// (vector text), `.pdf` (vector bytes), or `.png` (raster bytes). All three serialize
+/// the SAME projected `Drawing` (via `render_svg` / `render_pdf` / `render_png`), so they
+/// can never disagree. Mirrors [`export`] (the lowering is IDENTICAL): a made-solid emit
+/// lowers its recorded shape; a pure purchased part (`emitted` is `None`) lowers its
+/// envelope via the design's last standard part. `title` names the deliverable in the
+/// title block. The per-view warnings from `project_drawing` are printed as `note:` lines
+/// (amendment D/F — a dropped view is never silent). An all-views-empty projection
+/// surfaces as the E0470 diagnostic. The extension is already validated by [`run_draw`]
+/// (exit 2 for anything but svg/pdf/png), so the dispatch never panics on a bad one.
+/// Returns a success line, or diagnostics.
 #[cfg(feature = "occt")]
 fn draw(
     design: &datum_core::ir::Design,
@@ -1059,16 +1067,50 @@ fn draw(
         println!("note: {w}");
     }
 
-    let svg = drawing.render();
-    std::fs::write(output, &svg).map_err(|e| {
+    // Dispatch on the output extension (already validated by `run_draw` to be one of
+    // svg/pdf/png). All three render the SAME `drawing`, so the formats can never
+    // disagree. A `std::fs::write` failure is a plain error Diagnostic (no code),
+    // matching the surrounding pattern.
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let write_err = |e: std::io::Error| {
         vec![Diagnostic::error(
             format!("could not write {}: {e}", output.display()),
             Span::new(0, 0),
         )]
-    })?;
+    };
+    let label = match ext.as_str() {
+        "svg" => {
+            let text = drawing.render_svg();
+            std::fs::write(output, text).map_err(write_err)?;
+            "SVG"
+        }
+        "pdf" => {
+            let bytes = drawing.render_pdf();
+            std::fs::write(output, &bytes).map_err(write_err)?;
+            "PDF"
+        }
+        "png" => {
+            let bytes = drawing.render_png();
+            std::fs::write(output, &bytes).map_err(write_err)?;
+            "PNG"
+        }
+        // `run_draw` already guaranteed svg/pdf/png, so this is unreachable in practice —
+        // surface a clean error rather than panic if that guarantee ever changes.
+        other => {
+            return Err(vec![Diagnostic::error(
+                format!("unsupported output extension `.{other}` (use .svg, .pdf, or .png)"),
+                Span::new(0, 0),
+            )]);
+        }
+    };
     Ok(format!(
-        "OK: wrote {} (SVG, {})",
+        "OK: wrote {} ({}, {})",
         output.display(),
+        label,
         file_size(output)
     ))
 }
