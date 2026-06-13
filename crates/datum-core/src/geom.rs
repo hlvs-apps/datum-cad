@@ -139,6 +139,89 @@ pub struct MateMeasurement {
     pub depth: f64,
 }
 
+/// One straight 2D segment of a projected drawing view, in the view's own 2D frame
+/// (mm, the HLR projector's XY plane). Curved projected edges are pre-tessellated into
+/// these by the backend with FIXED point-count constants (determinism). Holds `f64`
+/// coordinates, so it matches the [`MateMeasurement`]/[`EdgeKey`] derive set
+/// (`PartialEq`, NOT `Eq`/`Hash`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Segment2D {
+    /// One endpoint `(x, y)` of the segment, in mm on the projection plane.
+    pub a: (f64, f64),
+    /// The other endpoint `(x, y)` of the segment, in mm on the projection plane.
+    pub b: (f64, f64),
+}
+
+/// THE determinism knob for projected-drawing coordinates: round `v` to 1e-4 mm
+/// (0.1 µm — finer than any drawing needs, coarser than kernel ULP noise) and
+/// normalize `-0.0 → 0.0`.
+///
+/// A real kernel emits projected vertices that differ by sub-ULP noise across runs /
+/// OCCT versions; quantizing every coordinate at the source (the `OcctBackend`
+/// wrapper, before [`canonicalize_segments`] orders them) collapses that noise so the
+/// same solid yields a byte-identical SVG on a fixed platform. The `-0.0 → 0.0`
+/// normalization keeps `f64::total_cmp` and `format_value` from distinguishing the two
+/// zeros.
+pub fn quantize(v: f64) -> f64 {
+    let q = (v * 1.0e4).round() / 1.0e4;
+    // Normalize signed zero so total_cmp / formatting never split -0.0 from 0.0.
+    if q == 0.0 {
+        0.0
+    } else {
+        q
+    }
+}
+
+/// Canonicalize a freshly-projected segment list into the determinism-critical order
+/// the writer relies on. The kernel emits segments in whatever `TopExp` order it
+/// pleases (NOT stable across runs / OCCT versions), so this — NOT the backend — fixes
+/// the order, kernel-free and unit-tested:
+///
+///  1. [`quantize`] every coordinate (collapse sub-ULP noise to 1e-4 mm).
+///  2. Canonicalize each segment so `a <= b`, comparing the `(x, y)` tuples with
+///     [`f64::total_cmp`] (swap the endpoints when `b < a`), so a segment and its
+///     reverse become identical.
+///  3. Sort the Vec by `f64::total_cmp` over the full tuple `(a.0, a.1, b.0, b.1)` —
+///     full precision AFTER quantize, a collision-free TOTAL order (NOT rounded keys).
+///  4. Dedup exactly-equal adjacent segments.
+///
+/// The result is a deterministic function of the (quantized) segment SET, so two runs
+/// over the same solid produce the same Vec and hence the same SVG.
+pub fn canonicalize_segments(segs: Vec<Segment2D>) -> Vec<Segment2D> {
+    // Quantize every coordinate, then orient each segment canonically (a <= b).
+    let mut out: Vec<Segment2D> = segs
+        .into_iter()
+        .map(|s| {
+            let a = (quantize(s.a.0), quantize(s.a.1));
+            let b = (quantize(s.b.0), quantize(s.b.1));
+            // total_cmp gives a total order even in the presence of NaN/-0.0; orient
+            // so the smaller endpoint is `a` and a reversed duplicate collapses.
+            if point_total_cmp(b, a) == std::cmp::Ordering::Less {
+                Segment2D { a: b, b: a }
+            } else {
+                Segment2D { a, b }
+            }
+        })
+        .collect();
+
+    // A total order over the full (quantized, full-precision) tuple — collision-free,
+    // so the order is a deterministic function of the segment set.
+    out.sort_by(|x, y| {
+        point_total_cmp(x.a, y.a)
+            .then_with(|| point_total_cmp(x.b, y.b))
+    });
+    // Drop exactly-equal adjacent segments (PartialEq is exact f64 equality, which is
+    // fine post-quantize).
+    out.dedup();
+    out
+}
+
+/// A total order over a 2D point, comparing `x` then `y` with [`f64::total_cmp`] (a
+/// NaN-safe, signed-zero-safe total order — never `partial_cmp().unwrap()`).
+fn point_total_cmp(p: (f64, f64), q: (f64, f64)) -> std::cmp::Ordering {
+    p.0.total_cmp(&q.0).then_with(|| p.1.total_cmp(&q.1))
+}
+
 /// The DERIVED geometry of a `pocket_to_fit` node (Pillar 5 Phase 3): its computed
 /// pocket diameter and the placement (centre + top-Z + engagement depth) the cutter and
 /// the bevel-mouth both read, so they agree exactly. Kept as a named struct (not a wide
@@ -491,6 +574,28 @@ pub trait GeometryBackend {
     ) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not project swept silhouettes (swept_outline unimplemented)",
+        ))
+    }
+
+    /// HLR-project solid `h` along view direction `(dx, dy, dz)` and return its VISIBLE
+    /// edges as 2D segments in the projector's XY plane (the projected Z≈0, so each
+    /// segment's `(x, y)` IS the 2D drawing coordinate — no re-projection needed).
+    /// Curved edges are tessellated with fixed constants; the segment order is canonical
+    /// (kernel-iteration-order independent, via [`canonicalize_segments`]) so the same
+    /// solid yields the same Vec. Hidden edges are NOT returned in Phase 1.
+    ///
+    /// The real backends (the OCCT backend) implement it; the [`StubBackend`] returns a
+    /// coded Err (no real kernel). The default errors so focused test mocks need not
+    /// implement it.
+    fn project_hlr(
+        &mut self,
+        _h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+    ) -> GeometryResult<Vec<Segment2D>> {
+        Err(GeometryError::new(
+            "this backend does not project drawings (project_hlr unimplemented)",
         ))
     }
 
@@ -1314,6 +1419,25 @@ impl GeometryBackend for StubBackend {
             "stub backend: bounding_extent() is unmeasurable without a real kernel (built without OCCT)",
         )
         .with_code("E0413"))
+    }
+
+    fn project_hlr(
+        &mut self,
+        h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+    ) -> GeometryResult<Vec<Segment2D>> {
+        // Validate the handle (a bad reference is a clean error, not a panic), but the
+        // stub has no real kernel to project: report it unmeasurable so callers see a
+        // coded error, never a fabricated (blank) drawing — exactly like volume() /
+        // distance() / common_volume() / bounding_extent(). Push NO node: this is a
+        // query, not a construction.
+        self.require(h)?;
+        Err(GeometryError::new(
+            "stub backend: project_hlr() is unmeasurable without a real kernel (built without OCCT)",
+        )
+        .with_code("E0414"))
     }
 
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
@@ -6629,5 +6753,72 @@ mod tests {
             &mut b
         )
         .is_err());
+    }
+
+    // ---- M11 drawings: projection primitives (Segment2D / quantize / canonicalize) ----
+
+    #[test]
+    fn quantize_normalizes_signed_zero_and_rounds_to_1e4() {
+        // -0.0 must normalize to a plain 0.0 (so total_cmp / format never split them).
+        assert_eq!(quantize(-0.0), 0.0);
+        assert!(quantize(-0.0).is_sign_positive());
+        // Sub-1e-4 noise above an integer rounds back to the clean value.
+        assert_eq!(quantize(7.000_000_01), 7.0);
+        // Just-under noise rounds up to the clean value too.
+        assert_eq!(quantize(6.999_999_9), 7.0);
+        // Idempotent: quantizing an already-quantized value is a no-op.
+        let q = quantize(12.345_6);
+        assert_eq!(quantize(q), q);
+    }
+
+    #[test]
+    fn canonicalize_segments_is_deterministic_and_dedups_reversed_duplicates() {
+        // An UNSORTED list with a reversed-endpoint duplicate and a true duplicate.
+        let raw = vec![
+            Segment2D { a: (10.0, 0.0), b: (0.0, 0.0) }, // reversed of the next
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0) },
+            Segment2D { a: (0.0, 0.0), b: (0.0, 5.0) },
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0) }, // exact duplicate
+            Segment2D { a: (-0.0, 0.0), b: (0.0, 5.0) }, // -0.0 ≡ 0.0 after quantize
+        ];
+        let out = canonicalize_segments(raw);
+        // Two distinct canonical segments survive: the horizontal and the vertical.
+        assert_eq!(
+            out,
+            vec![
+                Segment2D { a: (0.0, 0.0), b: (0.0, 5.0) },
+                Segment2D { a: (0.0, 0.0), b: (10.0, 0.0) },
+            ],
+        );
+
+        // Determinism: a different INPUT order yields the SAME canonical Vec.
+        let reshuffled = vec![
+            Segment2D { a: (0.0, 5.0), b: (0.0, 0.0) },
+            Segment2D { a: (10.0, 0.0), b: (0.0, 0.0) },
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0) },
+        ];
+        assert_eq!(canonicalize_segments(reshuffled), out);
+    }
+
+    #[test]
+    fn canonicalize_segments_keeps_distinct_points_beyond_the_quantum() {
+        // Two points that differ by MORE than 1e-4 stay separate (the quantum does not
+        // collapse genuinely distinct geometry).
+        let out = canonicalize_segments(vec![
+            Segment2D { a: (0.0, 0.0), b: (1.0, 0.0) },
+            Segment2D { a: (0.0, 0.0), b: (1.000_2, 0.0) },
+        ]);
+        assert_eq!(out.len(), 2, "points differing by > 1e-4 must not collapse");
+    }
+
+    #[test]
+    fn stub_project_hlr_returns_the_coded_unmeasurable_error() {
+        let mut b = StubBackend::new();
+        let h = b.cylinder(10.0, 5.0).expect("cylinder builds");
+        let err = b
+            .project_hlr(h, 0.0, -1.0, 0.0)
+            .expect_err("the stub has no kernel to project");
+        assert_eq!(err.code.as_deref(), Some("E0414"));
+        assert!(err.message.contains("project_hlr"));
     }
 }

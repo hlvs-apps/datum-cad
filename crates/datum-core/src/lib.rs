@@ -157,6 +157,12 @@ pub mod optimize;
 // standard part is a norm reference, not a fabrication model.
 pub mod bom;
 
+// Pillar 1 Phase 1: deterministic 2D engineering DRAWINGS. `draw` projects a lowered
+// solid's four standard views via the backend's `project_hlr` and renders a stable,
+// byte-identical SVG sheet (canonical segment order, every float via `format_value`).
+// Pure (no OCCT, no I/O): the projection runs in the backend; the writer is `datum-core`.
+pub mod draw;
+
 // Orchestration.
 pub mod pipeline;
 
