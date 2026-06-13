@@ -27,7 +27,8 @@
 //! panic / `unwrap` on any path — every plotted pixel is bounds-guarded (Amendment N1) and
 //! every glyph byte is provably in range (Amendment N6).
 
-use crate::draw::{LineP, RectP, SheetLayout};
+use crate::draw::{LineP, RectP, SheetLayout, HIDDEN_DASH_MM};
+use crate::geom::EdgeKind;
 
 /// Pixels per millimetre. The A4-landscape sheet (297×210 mm) rasterises to ≈1188×840 px
 /// — crisp enough for a vision model to read view geometry and the title block, small
@@ -37,6 +38,14 @@ use crate::draw::{LineP, RectP, SheetLayout};
 /// (`round` then `clamp(0, dim-1)`), used for EVERY endpoint — so `x_mm = 297 → 1188`
 /// (one past the last index `w-1 = 1187`) can never land out of bounds.
 const PX_PER_MM: u32 = 4;
+
+/// The hidden-edge dash length, in PIXELS — the fixed [`HIDDEN_DASH_MM`] scaled by
+/// [`PX_PER_MM`], rounded, at least 1. A dashed line inks one `DASH_PX`-long run, skips
+/// the next, and repeats, counted by integer Bresenham step index — fully deterministic.
+const DASH_PX: i64 = {
+    let px = (HIDDEN_DASH_MM * PX_PER_MM as f64).round() as i64;
+    if px < 1 { 1 } else { px }
+};
 
 /// The ONE f64→pixel conversion (Amendment N5): scale mm→px, round to the nearest pixel,
 /// then clamp into `0..=dim-1`. Returns `i64` so Bresenham runs in `i64` (Amendment N1)
@@ -90,11 +99,12 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
 fn rect_edges(r: &RectP) -> [LineP; 4] {
     let (xl, yt, xr, yb) = (r.x, r.y, r.x + r.w, r.y + r.h);
     let w = r.width;
+    let k = EdgeKind::Visible; // a frame is always solid
     [
-        LineP { x1: xl, y1: yt, x2: xr, y2: yt, width: w }, // top
-        LineP { x1: xr, y1: yt, x2: xr, y2: yb, width: w }, // right
-        LineP { x1: xr, y1: yb, x2: xl, y2: yb, width: w }, // bottom
-        LineP { x1: xl, y1: yb, x2: xl, y2: yt, width: w }, // left
+        LineP { x1: xl, y1: yt, x2: xr, y2: yt, width: w, kind: k }, // top
+        LineP { x1: xr, y1: yt, x2: xr, y2: yb, width: w, kind: k }, // right
+        LineP { x1: xr, y1: yb, x2: xl, y2: yb, width: w, kind: k }, // bottom
+        LineP { x1: xl, y1: yb, x2: xl, y2: yt, width: w, kind: k }, // left
     ]
 }
 
@@ -109,11 +119,28 @@ fn plot(buf: &mut [u8], w: u32, h: u32, x: i64, y: i64) {
     }
 }
 
-/// Draw one [`LineP`] black via integer Bresenham in `i64` (Amendment N1). Endpoints come
-/// through the single [`to_px`] conversion (rounded + clamped in-bounds); the inner loop
-/// still guards every plotted pixel via [`plot`]. No anti-aliasing — crisp 1px lines are
-/// both correct for technical line art and trivially deterministic.
+/// Draw one [`LineP`] black via integer Bresenham in `i64` (Amendment N1). A Visible line
+/// is SOLID; a Hidden line is DASHED — same stepper, but a step is inked only on the "on"
+/// half of a fixed [`DASH_PX`] on/off cycle, counted by integer step index (deterministic).
+/// Endpoints come through the single [`to_px`] conversion (rounded + clamped in-bounds);
+/// the inner loop still guards every plotted pixel via [`plot`]. No anti-aliasing — crisp
+/// 1px lines are both correct for technical line art and trivially deterministic.
 fn draw_line(buf: &mut [u8], w: u32, h: u32, l: &LineP) {
+    let dashed = l.kind == EdgeKind::Hidden;
+    bresenham(l, w, h, |step, x, y| {
+        // Solid: ink every step. Dashed: ink only the "on" half of the DASH_PX cycle —
+        // `(step / DASH_PX) % 2 == 0` is on, the next run is the gap, and so on.
+        if !dashed || (step / DASH_PX) % 2 == 0 {
+            plot(buf, w, h, x, y);
+        }
+    });
+}
+
+/// March a [`LineP`]'s integer Bresenham steps (all-octant, i64 — Amendment N1) and call
+/// `step_fn(step_index, x, y)` at each pixel, `step_index` counting 0, 1, 2, … from the
+/// first endpoint. Factoring the stepper lets the solid and dashed paths share ONE
+/// rasteriser, so they can never drift apart.
+fn bresenham(l: &LineP, w: u32, h: u32, mut step_fn: impl FnMut(i64, i64, i64)) {
     let x0 = to_px(l.x1, w);
     let y0 = to_px(l.y1, h);
     let x1 = to_px(l.x2, w);
@@ -127,8 +154,9 @@ fn draw_line(buf: &mut [u8], w: u32, h: u32, l: &LineP) {
     let sy = if y0 < y1 { 1 } else { -1 };
     let mut err = dx + dy;
     let (mut x, mut y) = (x0, y0);
+    let mut step = 0i64;
     loop {
-        plot(buf, w, h, x, y);
+        step_fn(step, x, y);
         if x == x1 && y == y1 {
             break;
         }
@@ -141,6 +169,7 @@ fn draw_line(buf: &mut [u8], w: u32, h: u32, l: &LineP) {
             err += dx;
             y += sy;
         }
+        step += 1;
     }
 }
 
@@ -179,9 +208,9 @@ fn draw_text(buf: &mut [u8], w: u32, h: u32, t: &crate::draw::TextP) {
         // edge is simply truncated, never an OOB write.
         for (col, &bits) in glyph.iter().enumerate() {
             for r in 0..7i64 {
-                // Bit `6-r` of the column byte is row `r` (top row = bit 6). A set bit is
-                // an inked font pixel.
-                if (bits >> (6 - r)) & 1 == 1 {
+                // The FONT packs bit 0 = TOP row (LSB-top), so row `r` is bit `r`. (Reading
+                // `6 - r` here flipped every glyph vertically — the upside-down-text bug.)
+                if (bits >> r) & 1 == 1 {
                     let px0 = pen_x + col as i64 * s;
                     let py0 = top_y + r * s;
                     for ddy in 0..s {
@@ -333,8 +362,8 @@ fn crc32(data: &[u8]) -> u32 {
 //
 // Transcribed from the classic public-domain 5×7 "thin"/"font5x7" cell font widely
 // shipped with Arduino/Adafruit-GFX-style libraries (released to the public domain). Each
-// glyph is 5 columns; each column is a u8 whose 7 low bits are the rows TOP→BOTTOM read
-// from bit 6 (top) down to bit 0 (bottom). So `(col >> (6 - row)) & 1` is the pixel at
+// glyph is 5 columns; each column is a u8 whose 7 low bits are the rows packed LSB-TOP:
+// bit 0 = TOP row, bit 6 = bottom row. So `(col >> row) & 1` is the pixel at
 // (column, row). Bit 7 is unused (always 0).
 //
 // FONT[i] is the glyph for byte `0x20 + i`. The table is COMPLETE over 0x20..=0x7E, so the
@@ -344,7 +373,7 @@ fn crc32(data: &[u8]) -> u32 {
 /// The number of glyphs: ASCII 0x20 (space) through 0x7E (`~`) inclusive = 95.
 const N_GLYPHS: usize = 0x7E - 0x20 + 1;
 
-/// 5×7 bitmap font, column-major, 7 rows packed into a u8 (bit 6 = top row). Indexed by
+/// 5×7 bitmap font, column-major, 7 rows packed into a u8 (bit 0 = top row). Indexed by
 /// `byte - 0x20`. See the module comment for the bit layout.
 #[rustfmt::skip]
 const FONT: [[u8; 5]; N_GLYPHS] = [
@@ -456,8 +485,8 @@ mod tests {
         let view = LayoutSection {
             kind: SectionKind::View(ViewDir::Front),
             lines: vec![
-                LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25 },
-                LineP { x1: 50.0, y1: 10.0, x2: 50.0, y2: 40.0, width: 0.25 },
+                LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind: EdgeKind::Visible },
+                LineP { x1: 50.0, y1: 10.0, x2: 50.0, y2: 40.0, width: 0.25, kind: EdgeKind::Visible },
             ],
             rects: Vec::new(),
             texts: vec![TextP { x: 10.0, y: 45.0, size: 3.0, content: "FRONT".to_string() }],
@@ -691,6 +720,122 @@ mod tests {
         // Subtract the h filter bytes (all 0x00) to be sure the ink, not the filter, is
         // what we counted.
         assert!(black > EXP_H as usize, "the font blit inked real pixels");
+    }
+
+    /// Decode a rendered PNG back to a `(w, h, pixels)` grayscale buffer (test-only),
+    /// stripping the per-row filter byte. Reuses the stored-DEFLATE block walk the other
+    /// tests use, so a pixel can be read at `pixels[y * w + x]`.
+    fn decode_pixels(png: &[u8]) -> (usize, usize, Vec<u8>) {
+        let chunks = parse_chunks(png);
+        let ihdr = &chunks[0].1;
+        let w = be_u32(&ihdr[0..4]) as usize;
+        let h = be_u32(&ihdr[4..8]) as usize;
+        let idat: Vec<u8> = chunks
+            .into_iter()
+            .find(|c| &c.0 == b"IDAT")
+            .map(|c| c.1)
+            .expect("IDAT present");
+        let body = &idat[2..idat.len() - 4];
+        let mut p = 0usize;
+        let mut filtered = Vec::new();
+        loop {
+            let bfinal = body[p] & 1 == 1;
+            let len = u16::from_le_bytes([body[p + 1], body[p + 2]]) as usize;
+            p += 5;
+            filtered.extend_from_slice(&body[p..p + len]);
+            p += len;
+            if bfinal {
+                break;
+            }
+        }
+        // Strip the leading filter byte (0x00) of each row.
+        let mut pixels = Vec::with_capacity(w * h);
+        for row in 0..h {
+            let start = row * (1 + w) + 1;
+            pixels.extend_from_slice(&filtered[start..start + w]);
+        }
+        (w, h, pixels)
+    }
+
+    #[test]
+    fn font_blits_upright_not_vertically_flipped() {
+        // Blit a single asymmetric glyph and prove the TOP row and BOTTOM row are inked as
+        // the FONT bytes dictate (a vertical flip would swap them and fail).
+        //
+        // 'L' = FONT[0x4C - 0x20] = [0x7F, 0x40, 0x40, 0x40, 0x40]:
+        //   column 0 = 0x7F = 0b0111_1111 → bits 0..=6 all set → ALL 7 rows inked (the stem)
+        //   columns 1..=4 = 0x40 = 0b0100_0000 → only bit 6 set → only row 6 (BOTTOM) inked
+        // So upright, the TOP row inks ONLY column 0, and the BOTTOM row inks ALL 5 columns
+        // (the foot). The rightmost column (col 4) is therefore EMPTY at the top and INKED
+        // at the bottom — a flip would invert exactly that.
+        let size = 7.0; // 7mm cap → integer scale s = round(7*4/7) = 4 px/cell
+        let layout = SheetLayout {
+            sheet_w: 297.0,
+            sheet_h: 210.0,
+            scale: 1.0,
+            sections: vec![LayoutSection {
+                kind: SectionKind::TitleBlock,
+                lines: Vec::new(),
+                rects: Vec::new(),
+                texts: vec![TextP { x: 20.0, y: 100.0, size, content: "L".to_string() }],
+            }],
+        };
+        let (w, _h, px) = decode_pixels(&render(&layout));
+
+        // Recompute the glyph geometry exactly as draw_text does.
+        let s = ((size * PX_PER_MM as f64 / 7.0).round() as i64).max(1); // = 4
+        let base_x = (20.0_f64 * PX_PER_MM as f64).round() as i64;
+        let base_y = (100.0_f64 * PX_PER_MM as f64).round() as i64;
+        let top_y = base_y - 7 * s;
+
+        // A reader for the top-left pixel of glyph cell (col, row).
+        let cell = |col: i64, row: i64| -> u8 {
+            let x = (base_x + col * s) as usize;
+            let y = (top_y + row * s) as usize;
+            px[y * w + x]
+        };
+        // Confirm the glyph bytes are what we assert against (guard against table drift).
+        assert_eq!(FONT[(b'L' - 0x20) as usize], [0x7F, 0x40, 0x40, 0x40, 0x40]);
+
+        // TOP row (row 0): column 0 inked (stem), column 4 EMPTY.
+        assert_eq!(cell(0, 0), 0, "'L' top-left (stem) is inked");
+        assert_eq!(cell(4, 0), 255, "'L' top-right is empty (white) — not flipped");
+        // BOTTOM row (row 6): column 4 inked (the foot). A vertical flip would have put the
+        // foot at the top, failing the two asserts above; this pins it the right way up.
+        assert_eq!(cell(4, 6), 0, "'L' bottom-right (foot) is inked");
+    }
+
+    #[test]
+    fn hidden_line_is_dashed_visible_line_is_solid() {
+        // A long horizontal HIDDEN line must ink a GAPPED run (some on, some off pixels
+        // along its span); the SAME geometry as a VISIBLE line inks a CONTIGUOUS run.
+        let mk = |kind| SheetLayout {
+            sheet_w: 297.0,
+            sheet_h: 210.0,
+            scale: 1.0,
+            sections: vec![LayoutSection {
+                kind: SectionKind::View(ViewDir::Front),
+                lines: vec![LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind }],
+                rects: Vec::new(),
+                texts: Vec::new(),
+            }],
+        };
+
+        // The line lives on row y = round(10*4) = 40, spanning x = 40..=200.
+        let (xa, xb, yrow) = (40usize, 200usize, 40usize);
+
+        // Visible: every pixel across the span is inked (contiguous run, no gaps).
+        let (w, _h, vis) = decode_pixels(&render(&mk(EdgeKind::Visible)));
+        let row_vis: Vec<u8> = (xa..=xb).map(|x| vis[yrow * w + x]).collect();
+        assert!(row_vis.iter().all(|&b| b == 0), "a visible line is a solid contiguous run");
+
+        // Hidden: the span has BOTH inked and white pixels (a broken/gapped run).
+        let (w2, _h2, hid) = decode_pixels(&render(&mk(EdgeKind::Hidden)));
+        let row_hid: Vec<u8> = (xa..=xb).map(|x| hid[yrow * w2 + x]).collect();
+        let on = row_hid.iter().filter(|&&b| b == 0).count();
+        let off = row_hid.iter().filter(|&&b| b == 255).count();
+        assert!(on > 0, "a dashed line inks some pixels");
+        assert!(off > 0, "a dashed line leaves GAPS (some white pixels along the span)");
     }
 
     #[test]

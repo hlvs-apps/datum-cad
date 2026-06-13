@@ -16,7 +16,8 @@
 //! Like the rest of the writer layer this is PURE [`crate`] (no OCCT, no I/O, no external
 //! crates): it takes the placed layout and returns bytes; the CLI writes the file.
 
-use crate::draw::{LineP, RectP, SheetLayout, TextP};
+use crate::draw::{LineP, RectP, SheetLayout, TextP, HIDDEN_DASH_MM};
+use crate::geom::EdgeKind;
 use crate::ir::format_value;
 
 /// Points per millimetre: PDF's user space is 1/72 inch, and 1 inch = 25.4 mm, so a mm is
@@ -125,16 +126,39 @@ fn build_content_stream(layout: &SheetLayout) -> Vec<u8> {
     s.extend_from_slice(b"q\n");
 
     for section in &layout.sections {
-        for l in &section.lines {
+        // Emit all SOLID strokes first (visible edges + every rect-frame edge), then —
+        // after ONE dash-pattern set — all HIDDEN strokes, then reset to solid. Grouping
+        // by kind avoids per-line dash toggling and keeps the stream deterministic.
+        for l in section.lines.iter().filter(|l| l.kind == EdgeKind::Visible) {
             emit_line(&mut s, layout.sheet_h, l);
         }
         for r in &section.rects {
             // Amendment P2: render a RectP as its FOUR edges, NOT the `re` operator (whose
             // corner convention — lower-left + signed w/h — is a trap once Y is flipped).
-            // The four edges go through the exact same Y-flip-per-endpoint line path.
+            // The four edges go through the exact same Y-flip-per-endpoint line path, and
+            // a frame is always solid (Visible).
             for edge in rect_edges(r) {
                 emit_line(&mut s, layout.sheet_h, &edge);
             }
+        }
+        // Hidden edges, dashed. Set the dash pattern once, stroke, then reset to solid so
+        // a later section's strokes are unaffected. The dash/gap lengths are the fixed
+        // HIDDEN_DASH_MM scaled into points (deterministic).
+        let hidden: Vec<&LineP> =
+            section.lines.iter().filter(|l| l.kind == EdgeKind::Hidden).collect();
+        if !hidden.is_empty() {
+            let dash_pt = format_value(HIDDEN_DASH_MM * K);
+            // `[<dash> <gap>] 0 d` sets a dashed line style with zero phase.
+            s.push(b'[');
+            s.extend_from_slice(dash_pt.as_bytes());
+            s.push(b' ');
+            s.extend_from_slice(dash_pt.as_bytes());
+            s.extend_from_slice(b"] 0 d\n");
+            for l in hidden {
+                emit_line(&mut s, layout.sheet_h, l);
+            }
+            // Reset to a solid (empty) dash array.
+            s.extend_from_slice(b"[] 0 d\n");
         }
         for t in &section.texts {
             emit_text(&mut s, layout.sheet_h, t);
@@ -151,11 +175,12 @@ fn rect_edges(r: &RectP) -> [LineP; 4] {
     // The frame's four corners (top-left origin, Y-down): left/right x and top/bottom y.
     let (xl, yt, xr, yb) = (r.x, r.y, r.x + r.w, r.y + r.h);
     let w = r.width;
+    let k = EdgeKind::Visible; // a frame is always solid
     [
-        LineP { x1: xl, y1: yt, x2: xr, y2: yt, width: w }, // top
-        LineP { x1: xr, y1: yt, x2: xr, y2: yb, width: w }, // right
-        LineP { x1: xr, y1: yb, x2: xl, y2: yb, width: w }, // bottom
-        LineP { x1: xl, y1: yb, x2: xl, y2: yt, width: w }, // left
+        LineP { x1: xl, y1: yt, x2: xr, y2: yt, width: w, kind: k }, // top
+        LineP { x1: xr, y1: yt, x2: xr, y2: yb, width: w, kind: k }, // right
+        LineP { x1: xr, y1: yb, x2: xl, y2: yb, width: w, kind: k }, // bottom
+        LineP { x1: xl, y1: yb, x2: xl, y2: yt, width: w, kind: k }, // left
     ]
 }
 
@@ -247,8 +272,8 @@ mod tests {
         let view = LayoutSection {
             kind: SectionKind::View(ViewDir::Front),
             lines: vec![
-                LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25 },
-                LineP { x1: 50.0, y1: 10.0, x2: 50.0, y2: 40.0, width: 0.25 },
+                LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind: EdgeKind::Visible },
+                LineP { x1: 50.0, y1: 10.0, x2: 50.0, y2: 40.0, width: 0.25, kind: EdgeKind::Visible },
             ],
             rects: Vec::new(),
             texts: vec![TextP { x: 10.0, y: 45.0, size: 3.0, content: "FRONT".to_string() }],
@@ -293,6 +318,35 @@ mod tests {
         // The drawing operators actually made it into the stream.
         assert!(contains(&pdf, b" l S\n"), "a stroked line path");
         assert!(contains(&pdf, b"BT /F1"), "a text-show");
+    }
+
+    #[test]
+    fn hidden_line_emits_a_dash_operator_visible_only_does_not() {
+        // An all-visible layout has NO `d` dash operator; a layout with a hidden edge
+        // sets the dash pattern (`[<dash> <gap>] 0 d`) before stroking it, then resets.
+        let solid = render(&mock_layout());
+        assert!(
+            !contains(&solid, b"] 0 d\n"),
+            "an all-visible drawing emits no dash operator",
+        );
+
+        // Add a hidden edge to the view section.
+        let mut layout = mock_layout();
+        layout.sections[0].lines.push(LineP {
+            x1: 10.0,
+            y1: 20.0,
+            x2: 50.0,
+            y2: 20.0,
+            width: 0.25,
+            kind: EdgeKind::Hidden,
+        });
+        let dashed = render(&layout);
+        // The dash-set operator with the fixed dash length (in pt) is present.
+        let dash_pt = format_value(HIDDEN_DASH_MM * K);
+        let set = format!("[{dash_pt} {dash_pt}] 0 d\n");
+        assert!(contains(&dashed, set.as_bytes()), "the dash pattern is set for the hidden edge");
+        // And it is reset to solid afterwards.
+        assert!(contains(&dashed, b"[] 0 d\n"), "the dash pattern is reset to solid");
     }
 
     #[test]

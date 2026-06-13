@@ -973,11 +973,13 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
 rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
                                        double dz) {
   try {
-    // HLR-project the solid along the view direction `d` and read back its VISIBLE
-    // edges as flat 2D segments [x1,y1,x2,y2, …]. The projection machinery MIRRORS
-    // `swept_outline` (same guards, same HLR setup, same mutex); only the read-back
-    // diverges — here we walk the projected edges directly into segments instead of
-    // assembling a wire/prism.
+    // HLR-project the solid along the view direction `d` and read back BOTH its
+    // VISIBLE and its HIDDEN edges as flat 2D segments [x1,y1,x2,y2,kind, …] (kind
+    // = 0.0 Visible, 1.0 Hidden). The hidden edges are drawn dashed upstream, so a
+    // bore occluded behind material in an edge-on view still shows. The projection
+    // machinery MIRRORS `swept_outline` (same guards, same HLR setup, same mutex);
+    // only the read-back diverges — here we walk the projected edges directly into
+    // segments instead of assembling a wire/prism.
     if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
       throw std::runtime_error("project_hlr: the view direction must be finite");
     }
@@ -1018,15 +1020,16 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
 
     rust::Vec<double> out;
 
-    // The VISIBLE drawing edges are the UNION of the sharp-edge contour (VCompound)
-    // AND the smooth silhouette (OutLineVCompound) — either may be empty depending on
-    // the geometry. CRITICAL: HLRBRep_HLRToShape lays the projected edges out in the
-    // global XY plane with Z≈0, so each vertex's (X, Y) IS the 2D drawing coordinate;
-    // read X(),Y() DIRECTLY, do NOT transform (see the swept_outline note ~880-886).
-    const TopoDS_Shape comps[2] = {toShape.VCompound(), toShape.OutLineVCompound()};
-    for (const TopoDS_Shape& comp : comps) {
+    // Walk one projected compound, emitting every drawing edge as flat segments
+    // [x1,y1,x2,y2,kind] into `out`. Shared by the VISIBLE and HIDDEN read-backs so
+    // both follow the SAME straight-vs-curved tessellation (DRY). CRITICAL:
+    // HLRBRep_HLRToShape lays the projected edges out in the global XY plane with
+    // Z≈0 — visible AND hidden alike — so each vertex's (X, Y) IS the 2D drawing
+    // coordinate; read X(),Y() DIRECTLY, do NOT transform (see the swept_outline
+    // note ~880-886). A null/empty compound contributes nothing.
+    auto emit_compound = [&](const TopoDS_Shape& comp, double kind) {
       if (comp.IsNull()) {
-        continue;
+        return;
       }
       for (TopExp_Explorer ex(comp, TopAbs_EDGE); ex.More(); ex.Next()) {
         const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
@@ -1055,6 +1058,7 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
           out.push_back(p1.Y());
           out.push_back(p2.X());
           out.push_back(p2.Y());
+          out.push_back(kind);
         } else {
           // A curved edge → tessellate into a FIXED point count and emit a segment
           // between each consecutive sampled point. GCPnts_UniformAbscissa gives a
@@ -1071,10 +1075,22 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
             out.push_back(a.Y());
             out.push_back(b.X());
             out.push_back(b.Y());
+            out.push_back(kind);
           }
         }
       }
-    }
+    };
+
+    // The VISIBLE drawing edges are the UNION of the sharp-edge contour (VCompound)
+    // AND the smooth silhouette (OutLineVCompound); tagged 0.0 (Visible).
+    emit_compound(toShape.VCompound(), /*kind=*/0.0);
+    emit_compound(toShape.OutLineVCompound(), /*kind=*/0.0);
+    // The HIDDEN drawing edges are the matching occluded pair (HCompound /
+    // OutLineHCompound); tagged 1.0 (Hidden). These are empty for a face-on view of
+    // a box but non-empty for an oblique/iso view (the back corner's hidden edges)
+    // or any edge-on view of a bored part — either way, the same walk handles them.
+    emit_compound(toShape.HCompound(), /*kind=*/1.0);
+    emit_compound(toShape.OutLineHCompound(), /*kind=*/1.0);
 
     // An edge-free projection returns an EMPTY Vec (NOT a throw) — the all-views-empty
     // case is handled upstream as E0470. The segments are in raw TopExp order; the

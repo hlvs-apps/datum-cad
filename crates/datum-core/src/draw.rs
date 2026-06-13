@@ -20,7 +20,7 @@
 //! builds with NO OCCT. [`project_drawing`] is generic over the backend trait, so the
 //! real `OcctBackend` drives it in production and a mock drives it in tests.
 
-use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, Segment2D};
+use crate::geom::{EdgeKind, GeometryBackend, GeometryError, GeometryResult, Handle, Segment2D};
 use crate::ir::format_value;
 use std::fmt::Write as _;
 
@@ -176,7 +176,7 @@ pub fn project_drawing(
 // ---------------------------------------------------------------------------
 
 /// A placed line on the sheet (mm, top-left origin, Y-down). `width` is the stroke
-/// width (mm).
+/// width (mm); `kind` selects solid (Visible) vs dashed (Hidden) rendering.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineP {
     /// First endpoint x (mm).
@@ -189,6 +189,9 @@ pub struct LineP {
     pub y2: f64,
     /// The stroke width (mm).
     pub width: f64,
+    /// Whether this line is solid (Visible) or dashed (Hidden). Title-block / rect-frame
+    /// lines are always [`EdgeKind::Visible`]; only projected hidden edges are dashed.
+    pub kind: EdgeKind,
 }
 
 /// A placed text item. `(x, y)` is the LEFT BASELINE anchor (mm) — the same anchor an
@@ -274,6 +277,10 @@ const GUTTER: f64 = 10.0;
 const EDGE_WIDTH: f64 = 0.25;
 /// The title-block frame stroke width (mm).
 const FRAME_WIDTH: f64 = 0.35;
+/// The hidden-edge dash length (mm) — a FIXED on/off length (equal dash and gap) so the
+/// dashed pattern is a deterministic constant, never derived from anything variable.
+/// Shared by every serializer (SVG `stroke-dasharray`, PDF `d`, PNG dashed Bresenham).
+pub const HIDDEN_DASH_MM: f64 = 1.2;
 
 /// The axis-aligned 2D bounding box of a segment list: `(min_x, min_y, max_x, max_y)`,
 /// or `None` for an empty list. NaN-SAFE: it folds with a strict `>` / `<` compare in a
@@ -387,7 +394,9 @@ impl Drawing {
                 for s in &view.segments {
                     let (x1, y1) = place(s.a.0, s.a.1);
                     let (x2, y2) = place(s.b.0, s.b.1);
-                    lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH });
+                    // Carry the segment's visibility through to the line so the serializer
+                    // draws hidden edges dashed; visible edges solid.
+                    lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH, kind: s.kind });
                 }
             }
 
@@ -490,14 +499,25 @@ impl Drawing {
                 SectionKind::View(dir) => {
                     let _ = writeln!(out, r#"  <g data-view="{}">"#, dir.label());
                     for l in &section.lines {
+                        // A hidden edge gets a fixed (deterministic) dash pattern in mm
+                        // user units; a visible edge has no dash attribute.
+                        let dash = match l.kind {
+                            EdgeKind::Visible => String::new(),
+                            EdgeKind::Hidden => format!(
+                                r#" stroke-dasharray="{} {}""#,
+                                format_value(HIDDEN_DASH_MM),
+                                format_value(HIDDEN_DASH_MM),
+                            ),
+                        };
                         let _ = writeln!(
                             out,
-                            r#"    <line x1="{}" y1="{}" x2="{}" y2="{}" stroke="black" stroke-width="{}"/>"#,
+                            r#"    <line x1="{}" y1="{}" x2="{}" y2="{}" stroke="black" stroke-width="{}"{}/>"#,
                             format_value(l.x1),
                             format_value(l.y1),
                             format_value(l.x2),
                             format_value(l.y2),
                             format_value(l.width),
+                            dash,
                         );
                     }
                     for t in &section.texts {
@@ -663,14 +683,14 @@ mod tests {
         }
     }
 
-    /// A simple closed square — a few segments with a known 20mm extent so
-    /// the rendered SVG / overall dims are checkable.
+    /// A simple closed square of VISIBLE edges — a few segments with a known 20mm extent
+    /// so the rendered SVG / overall dims are checkable.
     fn square_segments(side: f64) -> Vec<Segment2D> {
         vec![
-            Segment2D { a: (0.0, 0.0), b: (side, 0.0) },
-            Segment2D { a: (side, 0.0), b: (side, side) },
-            Segment2D { a: (side, side), b: (0.0, side) },
-            Segment2D { a: (0.0, side), b: (0.0, 0.0) },
+            Segment2D { a: (0.0, 0.0), b: (side, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (side, 0.0), b: (side, side), kind: EdgeKind::Visible },
+            Segment2D { a: (side, side), b: (0.0, side), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, side), b: (0.0, 0.0), kind: EdgeKind::Visible },
         ]
     }
 
@@ -821,6 +841,93 @@ mod tests {
         assert!(
             tb.texts.iter().any(|t| t.content.contains("overall: 20")),
             "the title block carries the dims text",
+        );
+    }
+
+    /// A square whose four edges are HIDDEN (an occluded feature) — to exercise the
+    /// dashed render path end-to-end.
+    fn hidden_square_segments(side: f64) -> Vec<Segment2D> {
+        vec![
+            Segment2D { a: (0.0, 0.0), b: (side, 0.0), kind: EdgeKind::Hidden },
+            Segment2D { a: (side, 0.0), b: (side, side), kind: EdgeKind::Hidden },
+            Segment2D { a: (side, side), b: (0.0, side), kind: EdgeKind::Hidden },
+            Segment2D { a: (0.0, side), b: (0.0, 0.0), kind: EdgeKind::Hidden },
+        ]
+    }
+
+    #[test]
+    fn layout_carries_segment_kind_into_line_kind() {
+        // A view whose first edge is Visible and whose second is Hidden must produce a
+        // layout where the matching LineP carries the SAME kind — the layout is the single
+        // source the three serializers read, so kind must round-trip through it.
+        let segs = vec![
+            Segment2D { a: (0.0, 0.0), b: (20.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, 5.0), b: (20.0, 5.0), kind: EdgeKind::Hidden },
+        ];
+        let per_view = vec![Ok(segs.clone()), Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "kinds".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+
+        let layout = drawing.layout();
+        let front = &layout.sections[0];
+        assert_eq!(front.kind, SectionKind::View(ViewDir::Front));
+        // The canonical order sorts by geometry; both edges survive, one of each kind.
+        assert_eq!(front.lines.len(), 2, "both edges placed");
+        assert!(
+            front.lines.iter().any(|l| l.kind == EdgeKind::Visible),
+            "a visible line is present",
+        );
+        assert!(
+            front.lines.iter().any(|l| l.kind == EdgeKind::Hidden),
+            "a hidden line is present",
+        );
+    }
+
+    #[test]
+    fn render_svg_emits_dasharray_iff_a_hidden_line_is_present() {
+        // All-visible: no `stroke-dasharray` anywhere.
+        let vis = square_segments(20.0);
+        let per_view = vec![Ok(vis.clone()), Ok(vis.clone()), Ok(vis.clone()), Ok(vis)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "all-visible".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+        let svg = drawing.render_svg();
+        assert!(
+            !svg.contains("stroke-dasharray"),
+            "an all-visible drawing has NO dashed lines",
+        );
+
+        // A view containing hidden edges: the SVG carries `stroke-dasharray` with the
+        // fixed dash length.
+        let hid = hidden_square_segments(20.0);
+        let per_view = vec![Ok(hid), Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "has-hidden".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+        let svg = drawing.render_svg();
+        assert!(
+            svg.contains(&format!(
+                r#"stroke-dasharray="{} {}""#,
+                format_value(HIDDEN_DASH_MM),
+                format_value(HIDDEN_DASH_MM),
+            )),
+            "a hidden line renders a fixed-length dash pattern",
         );
     }
 

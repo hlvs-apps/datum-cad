@@ -139,17 +139,30 @@ pub struct MateMeasurement {
     pub depth: f64,
 }
 
+/// Whether a projected drawing edge is directly VISIBLE or HIDDEN behind material.
+/// Hidden edges (a through-bore seen edge-on, the back corners of an iso box) are drawn
+/// DASHED — the engineering convention — so an occluded feature is shown, never dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeKind {
+    /// Directly visible from the view direction — drawn solid.
+    Visible,
+    /// Occluded behind material — drawn dashed.
+    Hidden,
+}
+
 /// One straight 2D segment of a projected drawing view, in the view's own 2D frame
 /// (mm, the HLR projector's XY plane). Curved projected edges are pre-tessellated into
 /// these by the backend with FIXED point-count constants (determinism). Holds `f64`
 /// coordinates, so it matches the [`MateMeasurement`]/[`EdgeKey`] derive set
-/// (`PartialEq`, NOT `Eq`/`Hash`).
+/// (`PartialEq`, NOT `Eq`/`Hash`). `kind` tags it visible (solid) or hidden (dashed).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Segment2D {
     /// One endpoint `(x, y)` of the segment, in mm on the projection plane.
     pub a: (f64, f64),
     /// The other endpoint `(x, y)` of the segment, in mm on the projection plane.
     pub b: (f64, f64),
+    /// Whether this edge is directly visible (solid) or hidden behind material (dashed).
+    pub kind: EdgeKind,
 }
 
 /// THE determinism knob for projected-drawing coordinates: round `v` to 1e-4 mm
@@ -180,15 +193,20 @@ pub fn quantize(v: f64) -> f64 {
 ///  1. [`quantize`] every coordinate (collapse sub-ULP noise to 1e-4 mm).
 ///  2. Canonicalize each segment so `a <= b`, comparing the `(x, y)` tuples with
 ///     [`f64::total_cmp`] (swap the endpoints when `b < a`), so a segment and its
-///     reverse become identical.
+///     reverse become identical. `kind` rides along unchanged.
 ///  3. Sort the Vec by `f64::total_cmp` over the full tuple `(a.0, a.1, b.0, b.1)` —
-///     full precision AFTER quantize, a collision-free TOTAL order (NOT rounded keys).
-///  4. Dedup exactly-equal adjacent segments.
+///     full precision AFTER quantize, a collision-free TOTAL order (NOT rounded keys) —
+///     with `kind` as a FINAL tiebreaker where `Visible` sorts BEFORE `Hidden`.
+///  4. Dedup by GEOMETRY only (ignoring `kind`), keeping the FIRST of each equal-geometry
+///     run. Because Visible sorts first, an edge that is visible in one HLR set and hidden
+///     in another renders ONCE, as Visible — "visible wins", so an occluded duplicate of a
+///     visible edge never also draws dashed.
 ///
 /// The result is a deterministic function of the (quantized) segment SET, so two runs
 /// over the same solid produce the same Vec and hence the same SVG.
 pub fn canonicalize_segments(segs: Vec<Segment2D>) -> Vec<Segment2D> {
-    // Quantize every coordinate, then orient each segment canonically (a <= b).
+    // Quantize every coordinate, then orient each segment canonically (a <= b). `kind`
+    // is preserved on each segment.
     let mut out: Vec<Segment2D> = segs
         .into_iter()
         .map(|s| {
@@ -197,23 +215,34 @@ pub fn canonicalize_segments(segs: Vec<Segment2D>) -> Vec<Segment2D> {
             // total_cmp gives a total order even in the presence of NaN/-0.0; orient
             // so the smaller endpoint is `a` and a reversed duplicate collapses.
             if point_total_cmp(b, a) == std::cmp::Ordering::Less {
-                Segment2D { a: b, b: a }
+                Segment2D { a: b, b: a, kind: s.kind }
             } else {
-                Segment2D { a, b }
+                Segment2D { a, b, kind: s.kind }
             }
         })
         .collect();
 
-    // A total order over the full (quantized, full-precision) tuple — collision-free,
-    // so the order is a deterministic function of the segment set.
+    // A total order over the full (quantized, full-precision) geometry tuple —
+    // collision-free — then `kind` as a FINAL tiebreaker (Visible < Hidden), so among
+    // equal-geometry duplicates the Visible one sorts first.
     out.sort_by(|x, y| {
         point_total_cmp(x.a, y.a)
             .then_with(|| point_total_cmp(x.b, y.b))
+            .then_with(|| edge_kind_ord(x.kind).cmp(&edge_kind_ord(y.kind)))
     });
-    // Drop exactly-equal adjacent segments (PartialEq is exact f64 equality, which is
-    // fine post-quantize).
-    out.dedup();
+    // Dedup by GEOMETRY only (ignoring `kind`): the kept first-of-run is the Visible one
+    // if any duplicate was Visible (visible wins). PartialEq on the endpoints is exact
+    // f64 equality, which is fine post-quantize.
+    out.dedup_by(|x, y| x.a == y.a && x.b == y.b);
     out
+}
+
+/// Sort rank for [`EdgeKind`] so `Visible` orders before `Hidden` (visible-wins dedup).
+fn edge_kind_ord(k: EdgeKind) -> u8 {
+    match k {
+        EdgeKind::Visible => 0,
+        EdgeKind::Hidden => 1,
+    }
 }
 
 /// A total order over a 2D point, comparing `x` then `y` with [`f64::total_cmp`] (a
@@ -6775,27 +6804,27 @@ mod tests {
     fn canonicalize_segments_is_deterministic_and_dedups_reversed_duplicates() {
         // An UNSORTED list with a reversed-endpoint duplicate and a true duplicate.
         let raw = vec![
-            Segment2D { a: (10.0, 0.0), b: (0.0, 0.0) }, // reversed of the next
-            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0) },
-            Segment2D { a: (0.0, 0.0), b: (0.0, 5.0) },
-            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0) }, // exact duplicate
-            Segment2D { a: (-0.0, 0.0), b: (0.0, 5.0) }, // -0.0 ≡ 0.0 after quantize
+            Segment2D { a: (10.0, 0.0), b: (0.0, 0.0), kind: EdgeKind::Visible }, // reversed of next
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible }, // exact duplicate
+            Segment2D { a: (-0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Visible }, // -0.0 ≡ 0.0 after quantize
         ];
         let out = canonicalize_segments(raw);
         // Two distinct canonical segments survive: the horizontal and the vertical.
         assert_eq!(
             out,
             vec![
-                Segment2D { a: (0.0, 0.0), b: (0.0, 5.0) },
-                Segment2D { a: (0.0, 0.0), b: (10.0, 0.0) },
+                Segment2D { a: (0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Visible },
+                Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
             ],
         );
 
         // Determinism: a different INPUT order yields the SAME canonical Vec.
         let reshuffled = vec![
-            Segment2D { a: (0.0, 5.0), b: (0.0, 0.0) },
-            Segment2D { a: (10.0, 0.0), b: (0.0, 0.0) },
-            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0) },
+            Segment2D { a: (0.0, 5.0), b: (0.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (10.0, 0.0), b: (0.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
         ];
         assert_eq!(canonicalize_segments(reshuffled), out);
     }
@@ -6805,10 +6834,39 @@ mod tests {
         // Two points that differ by MORE than 1e-4 stay separate (the quantum does not
         // collapse genuinely distinct geometry).
         let out = canonicalize_segments(vec![
-            Segment2D { a: (0.0, 0.0), b: (1.0, 0.0) },
-            Segment2D { a: (0.0, 0.0), b: (1.000_2, 0.0) },
+            Segment2D { a: (0.0, 0.0), b: (1.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, 0.0), b: (1.000_2, 0.0), kind: EdgeKind::Visible },
         ]);
         assert_eq!(out.len(), 2, "points differing by > 1e-4 must not collapse");
+    }
+
+    #[test]
+    fn canonicalize_segments_visible_wins_over_hidden_duplicate() {
+        // The SAME geometry fed as BOTH a Visible and a Hidden edge (a feature that is
+        // visible in one HLR set and occluded in another) must collapse to a SINGLE
+        // Visible segment — visible wins, so it never also draws dashed. Input order is
+        // varied to prove the dedup is order-independent (Hidden first, then Visible).
+        let out = canonicalize_segments(vec![
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Hidden },
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
+        ]);
+        assert_eq!(
+            out,
+            vec![Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible }],
+            "equal geometry collapses to one Visible segment",
+        );
+
+        // A genuinely-hidden-only edge stays Hidden (no Visible twin to win over it).
+        let only_hidden = canonicalize_segments(vec![Segment2D {
+            a: (0.0, 0.0),
+            b: (0.0, 5.0),
+            kind: EdgeKind::Hidden,
+        }]);
+        assert_eq!(
+            only_hidden,
+            vec![Segment2D { a: (0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Hidden }],
+            "a hidden-only edge stays Hidden",
+        );
     }
 
     #[test]

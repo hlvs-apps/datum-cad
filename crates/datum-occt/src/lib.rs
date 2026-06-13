@@ -12,8 +12,8 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    canonicalize_segments, EdgeKey, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle,
-    MateMeasurement, PathSpec, PathSpecKind, Segment2D,
+    canonicalize_segments, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
+    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D,
 };
 
 #[cxx::bridge(namespace = "datum_occt")]
@@ -343,20 +343,26 @@ impl GeometryBackend for OcctBackend {
         dy: f64,
         dz: f64,
     ) -> GeometryResult<Vec<Segment2D>> {
-        // The shim returns the visible projected edges as a flat [x1,y1,x2,y2, …]
-        // buffer in raw kernel order. Reassemble it into Segment2Ds, then run it
-        // through `canonicalize_segments` (quantize + orient a<=b + total-order sort +
-        // dedup) — the single ordering authority, so the same solid yields the same
-        // Vec (and hence a byte-identical SVG) on a fixed platform.
+        // The shim returns the projected edges as a flat [x1,y1,x2,y2,kind, …] buffer
+        // in raw kernel order (kind 0.0 = Visible, else Hidden — the visible/hidden
+        // edge sets concatenated). Reassemble it into Segment2Ds, then run it through
+        // `canonicalize_segments` (quantize + orient a<=b + total-order sort + dedup,
+        // visible-wins) — the single ordering authority, so the same solid yields the
+        // same Vec (and hence a byte-identical SVG) on a fixed platform.
         let flat = self.ctx.pin_mut().project_hlr(h.0, dx, dy, dz).map_err(err)?;
-        if flat.len() % 4 != 0 {
+        if flat.len() % 5 != 0 {
             return Err(GeometryError::new("project_hlr: malformed segment buffer"));
         }
         let segs: Vec<Segment2D> = flat
-            .chunks_exact(4)
+            .chunks_exact(5)
             .map(|c| Segment2D {
                 a: (c[0], c[1]),
                 b: (c[2], c[3]),
+                kind: if c[4] == 0.0 {
+                    EdgeKind::Visible
+                } else {
+                    EdgeKind::Hidden
+                },
             })
             .collect();
         Ok(canonicalize_segments(segs))
@@ -2019,15 +2025,46 @@ mod tests {
     #[test]
     fn project_hlr_front_view_of_a_cube_has_the_cube_extent() {
         // The FRONT view (look along −Y) of a 20mm cube projects to a 20×20 square
-        // outline: non-empty, and the 2D X-extent is ~20mm. (Straight-edge path.)
+        // outline: non-empty, and the 2D X-extent is ~20mm. (Straight-edge path.) A
+        // face-on box occludes nothing, so EVERY projected edge is Visible — no hidden
+        // (dashed) edges in this view.
         let mut b = OcctBackend::new();
         let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
         let segs = b.project_hlr(cube, 0.0, -1.0, 0.0).expect("front view");
         assert!(!segs.is_empty(), "the cube's front view has visible edges");
+        assert!(
+            segs.iter().all(|s| s.kind == EdgeKind::Visible),
+            "a face-on box has no hidden edges; every front-view segment is Visible"
+        );
         let ex = x_extent(&segs);
         assert!(
             (ex - 20.0).abs() < 1e-2,
             "the front view's 2D X-extent should be ~20mm, got {ex}"
+        );
+    }
+
+    #[test]
+    fn project_hlr_iso_view_of_a_cube_has_visible_and_hidden_edges() {
+        // A solid box seen isometrically (look along the (1,1,1) diagonal) always has
+        // 3 HIDDEN back edges meeting at the rear corner, occluded behind the near
+        // faces. So the projection must carry BOTH at least one Visible edge AND at
+        // least one Hidden edge (HCompound / OutLineHCompound now feed the read-back),
+        // and the result is deterministic across two calls (canonicalize fixes order).
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
+        let segs = b.project_hlr(cube, 1.0, 1.0, 1.0).expect("iso view");
+        assert!(
+            segs.iter().any(|s| s.kind == EdgeKind::Visible),
+            "the iso view of a box has visible edges"
+        );
+        assert!(
+            segs.iter().any(|s| s.kind == EdgeKind::Hidden),
+            "the iso view of a solid box has hidden back-corner edges (dashed)"
+        );
+        let segs2 = b.project_hlr(cube, 1.0, 1.0, 1.0).expect("iso view 2");
+        assert_eq!(
+            segs, segs2,
+            "the visible+hidden iso projection must be deterministic (canonical order)"
         );
     }
 
