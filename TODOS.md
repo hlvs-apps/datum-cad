@@ -183,6 +183,32 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   many-toothed gear is still a dense bar — a faithful render, not a bug.)
   _Source: M11 drawings spec §7 / user request ("use OCCT rendering")._
 
+- **[P3] `--color` shaded-render hardening (pre-landing review follow-ups)**  
+  **Priority:** P3  
+  Non-blocking findings from the `/ship` adversarial review of the `render_shaded` (`--color`) path
+  (the default line drawing is clean). All on the GPU-render path:  
+  • **Honor `Image_PixMap::IsTopDown()`** — `render_shaded` reads `PixelColor(x,y)` top-down; if a
+  future OCCT hands back a bottom-up buffer the shaded view flips silently (visually upright today).
+  Assert/flip on the flag. _(shim.cpp `render_shaded` pixel readback.)_  
+  • **GL-context lifecycle** — a driver/viewer/view/context is created per view per call (relying on
+  `Handle` destruction). Fine for the CLI one-shot; confirm no leak / reuse the context if `draw
+  --color` is ever called in a long-lived/loop process. _(shim.cpp `render_shaded`.)_  
+  • **Dimension cap** — `render_shaded(w,hgt)` accepts arbitrary `u32`; `w*hgt*3` has no overflow
+  guard (the CLI only passes bounded A4 sizes). Reject sizes above a sane max. _(shim.cpp / the
+  OcctBackend wrapper.)_  
+  _Source: M11 `/ship` pre-landing review (Claude + Codex)._
+
+- **[P3] Non-macOS GL linking for `--color` / no-OCCT CLI E-code surfacing**  
+  **Priority:** P3  
+  Two portability/consistency gaps from the same review: (1) `build.rs` links `TKV3d`/`TKOpenGl`/
+  `TKService` + the `OpenGL`/`Cocoa` frameworks **macOS-only** — a Linux build of `--color` needs
+  libGL/EGL/X11 wired (the whole `datum-occt` crate is already macOS/brew-OCCT bound, so this is the
+  existing limitation, not a new regression). (2) The no-OCCT CLI `datum draw` prints an **uncoded**
+  "built without OCCT" error + exit 1, so the documented stub codes `E0414`/`E0416` are unreachable
+  via the CLI (they only fire when datum-core's StubBackend is driven directly). Align the docs or
+  surface the code from the CLI no-OCCT path.  
+  _Source: M11 `/ship` pre-landing review (Codex)._
+
 - **[P3] Per-feature dimension witness / extension lines**  
   **Priority:** P3  
   A drawing needs **dimensioned** features — witness/extension lines with measured values — not just
