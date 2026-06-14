@@ -867,6 +867,13 @@ disambiguation.
   with ≥1 non-empty view is written normally; a single dropped view is surfaced as a `note:` line, not an
   error.) **Fix:** this is not a normal source bug for a real part — emit a non-degenerate solid (the same
   deliverable `build -o part.step` would export). It can only fire on a solid that projects nothing at all.
+- **`E0471` (draw): `--color` shaded render failed for every view.** Fired by `datum draw --color`
+  (`project_drawing_with`, shaded mode) when not **one** of the four views produced a shaded raster —
+  typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
+  a grayscale line drawing while reporting success, it errors, and the message carries the first
+  shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
+  views surface as `note:` lines.) **Fix:** run where an OCCT/GL context is available, or drop `--color` to
+  emit the wireframe line drawing.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**

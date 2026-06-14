@@ -178,6 +178,12 @@ pub fn project_drawing(
 /// (the default [`project_drawing`] path), no render runs and every view's `shaded` is
 /// `None`, so the output is identical to the wireframe-only drawing. In shaded mode the
 /// renderers draw the RASTER (not the lines).
+///
+/// But if `shaded` was requested and EVERY view fails to render (no kernel / no GL in a
+/// headless run) so not one raster is produced, that is the hard error **E0471** — never a
+/// silent degrade to a grayscale line drawing claiming `--color` succeeded. The first
+/// shaded-render warning is carried into the message so the user sees why. A PARTIAL
+/// failure (≥1 view rendered) stays `Ok` (resilient, warnings surfaced as notes).
 pub fn project_drawing_with(
     backend: &mut impl GeometryBackend,
     root: Handle,
@@ -223,6 +229,10 @@ pub fn project_drawing_with(
     // edge pass. The HLR edges still exist, so a shaded view carries BOTH the raster and
     // the line bbox (the layout sizes slots from the lines).
     if shaded {
+        // Remember how many warnings predate the shaded pass, so the all-fail guard below
+        // can report the FIRST shaded-render warning (the reason colour rendering failed),
+        // not an earlier edge-projection note.
+        let warnings_before_shading = warnings.len();
         // The placed rect of each view, in mm, from a provisional layout over the lines.
         let provisional = Drawing {
             title: title.clone(),
@@ -268,6 +278,26 @@ pub fn project_drawing_with(
                         .push(format!("view {} could not be shaded-rendered: {}", view.dir.label(), e));
                 }
             }
+        }
+
+        // ALL-SHADED-FAIL guard (the no-silent-failure invariant): `--color` was requested
+        // but NOT ONE view produced a raster (e.g. no kernel / no GL in a headless run).
+        // Returning Ok here would ship a grayscale line drawing while the CLI prints
+        // "(colored)" and exits 0 — a wrong artifact claiming success. So this is a hard
+        // error, with the FIRST shaded-render warning carried into the message so the user
+        // sees WHY. A PARTIAL failure (≥1 view rendered) stays Ok and surfaces the warnings
+        // as `note:` lines (resilient — unchanged). The PNG/title-block guard E0470 covers
+        // the all-empty-edges case; this is its `--color` analogue (the next free drawing
+        // code, E0471).
+        if views.iter().all(|v| v.shaded.is_none()) {
+            let first = warnings
+                .get(warnings_before_shading)
+                .map(String::as_str)
+                .unwrap_or("no view produced a shaded raster");
+            return Err(GeometryError::new(format!(
+                "--color shaded render failed for every view (no kernel/GL available): {first}"
+            ))
+            .with_code("E0471"));
         }
     }
 
@@ -462,6 +492,19 @@ fn view_bbox(segs: &[Segment2D]) -> Option<(f64, f64, f64, f64)> {
         }
     }
     acc
+}
+
+/// Escape a string for inclusion in SVG/XML text content and double-quoted attribute
+/// values. `&` is replaced FIRST (so the `&` it introduces in the other replacements is
+/// not double-escaped), then `<`, `>`, `"`. Pure char math, fully deterministic — every
+/// piece of DYNAMIC text written into the SVG (title-block rows, view labels, the
+/// `data-view` attribute) runs through this so a `&`/`<`/`>`/`"` in a user's `emit` name
+/// never produces malformed XML. Machine-generated numeric coordinates are NOT escaped.
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// Standard-alphabet base64 encode (RFC 4648), with `=` padding — a tiny deterministic
@@ -793,7 +836,7 @@ impl Drawing {
         for section in &layout.sections {
             match &section.kind {
                 SectionKind::View(dir) => {
-                    let _ = writeln!(out, r#"  <g data-view="{}">"#, dir.label());
+                    let _ = writeln!(out, r#"  <g data-view="{}">"#, escape_xml(dir.label()));
                     // SHADED mode (M11 `--color`): a view with a raster embeds it as a
                     // base64 PNG `<image>` at its placed rect — INSTEAD of the wireframe
                     // lines (the raster already carries shaded surfaces + black edges). The
@@ -843,7 +886,7 @@ impl Drawing {
                             format_value(t.x),
                             format_value(t.y),
                             format_value(t.size),
-                            t.content,
+                            escape_xml(&t.content),
                         );
                     }
                     let _ = writeln!(out, "  </g>");
@@ -868,7 +911,7 @@ impl Drawing {
                             format_value(t.x),
                             format_value(t.y),
                             format_value(t.size),
-                            t.content,
+                            escape_xml(&t.content),
                         );
                     }
                     let _ = writeln!(out, "  </g>");
@@ -1453,6 +1496,47 @@ mod tests {
     }
 
     #[test]
+    fn shaded_all_views_fail_is_the_e0471_hard_error() {
+        // `--color` requested but render_shaded ALWAYS errs (no kernel/GL): not one view
+        // produces a raster ⇒ the hard error E0471, never a grayscale line drawing claiming
+        // success (the no-silent-failure invariant). The message carries the first
+        // shaded-render warning so the user sees WHY.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        // `new` ⇒ render disabled ⇒ render_shaded is always Err, while project_hlr succeeds.
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let err = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "no-gl".to_string(),
+            "0.7.3.0".to_string(),
+            true,
+        )
+        .expect_err("an all-shaded-fail --color render is a hard error");
+        assert_eq!(err.code.as_deref(), Some("E0471"));
+        assert!(
+            err.message.contains("could not be shaded-rendered"),
+            "the message carries the first shaded-render warning, got: {}",
+            err.message,
+        );
+
+        // The non-shaded (shaded=false) path is UNAFFECTED: the same backend renders a plain
+        // wireframe drawing with no error.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "no-gl".to_string(),
+            "0.7.3.0".to_string(),
+            false,
+        )
+        .expect("the no-color path is unaffected by the all-shaded-fail guard");
+        assert!(drawing.views.iter().all(|v| v.shaded.is_none()));
+    }
+
+    #[test]
     fn render_svg_emits_image_iff_shaded() {
         // SHADED: the SVG embeds a base64 PNG `<image … data:image/png;base64,` per view.
         let segs = square_segments(20.0);
@@ -1501,6 +1585,52 @@ mod tests {
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
         // The two non-alphanumeric alphabet chars (`+`, `/`) appear for the right bytes.
         assert_eq!(base64_encode(&[0xFB, 0xFF]), "+/8=");
+    }
+
+    #[test]
+    fn escape_xml_escapes_the_xml_metacharacters_and_amp_first() {
+        // `&` is escaped FIRST so it is never double-escaped; `<`/`>`/`"` follow.
+        assert_eq!(escape_xml("a & b"), "a &amp; b");
+        assert_eq!(escape_xml("<part>"), "&lt;part&gt;");
+        assert_eq!(escape_xml("x\"y"), "x&quot;y");
+        // The amp introduced by a later replacement must not be re-escaped.
+        assert_eq!(escape_xml(r#"R&D <part> "x""#), "R&amp;D &lt;part&gt; &quot;x&quot;");
+        // No metacharacters ⇒ unchanged.
+        assert_eq!(escape_xml("plain title"), "plain title");
+    }
+
+    #[test]
+    fn render_svg_escapes_a_title_with_xml_metacharacters() {
+        // A title carrying `&`, `<`, `>`, `"` must be XML-escaped in the SVG: the escaped
+        // forms appear and the RAW `<part>` does NOT (which would corrupt the markup).
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            r#"R&D <part> "x""#.to_string(),
+            "0.7.3.0".to_string(),
+        )
+        .expect("projection succeeds");
+        let svg = drawing.render_svg();
+        assert!(
+            svg.contains("R&amp;D &lt;part&gt; &quot;x&quot;"),
+            "the title is XML-escaped in the SVG",
+        );
+        assert!(!svg.contains("<part>"), "the raw <part> must not appear (it would be malformed)");
+        // The dynamic title introduces no stray `&`: every `&` in the SVG begins a known
+        // entity (`&amp;`/`&lt;`/`&gt;`/`&quot;`), so the document stays well-formed.
+        for (i, _) in svg.match_indices('&') {
+            let tail = &svg[i..];
+            assert!(
+                tail.starts_with("&amp;")
+                    || tail.starts_with("&lt;")
+                    || tail.starts_with("&gt;")
+                    || tail.starts_with("&quot;"),
+                "every & must begin a known XML entity, found a bare & at byte {i}",
+            );
+        }
     }
 
     #[test]
