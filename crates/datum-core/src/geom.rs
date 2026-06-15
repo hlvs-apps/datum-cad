@@ -139,6 +139,118 @@ pub struct MateMeasurement {
     pub depth: f64,
 }
 
+/// Whether a projected drawing edge is directly VISIBLE or HIDDEN behind material.
+/// Hidden edges (a through-bore seen edge-on, the back corners of an iso box) are drawn
+/// DASHED — the engineering convention — so an occluded feature is shown, never dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeKind {
+    /// Directly visible from the view direction — drawn solid.
+    Visible,
+    /// Occluded behind material — drawn dashed.
+    Hidden,
+}
+
+/// One straight 2D segment of a projected drawing view, in the view's own 2D frame
+/// (mm, the HLR projector's XY plane). Curved projected edges are pre-tessellated into
+/// these by the backend with FIXED point-count constants (determinism). Holds `f64`
+/// coordinates, so it matches the [`MateMeasurement`]/[`EdgeKey`] derive set
+/// (`PartialEq`, NOT `Eq`/`Hash`). `kind` tags it visible (solid) or hidden (dashed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Segment2D {
+    /// One endpoint `(x, y)` of the segment, in mm on the projection plane.
+    pub a: (f64, f64),
+    /// The other endpoint `(x, y)` of the segment, in mm on the projection plane.
+    pub b: (f64, f64),
+    /// Whether this edge is directly visible (solid) or hidden behind material (dashed).
+    pub kind: EdgeKind,
+}
+
+/// THE determinism knob for projected-drawing coordinates: round `v` to 1e-4 mm
+/// (0.1 µm — finer than any drawing needs, coarser than kernel ULP noise) and
+/// normalize `-0.0 → 0.0`.
+///
+/// A real kernel emits projected vertices that differ by sub-ULP noise across runs /
+/// OCCT versions; quantizing every coordinate at the source (the `OcctBackend`
+/// wrapper, before [`canonicalize_segments`] orders them) collapses that noise so the
+/// same solid yields a byte-identical SVG on a fixed platform. The `-0.0 → 0.0`
+/// normalization keeps `f64::total_cmp` and `format_value` from distinguishing the two
+/// zeros.
+pub fn quantize(v: f64) -> f64 {
+    let q = (v * 1.0e4).round() / 1.0e4;
+    // Normalize signed zero so total_cmp / formatting never split -0.0 from 0.0.
+    if q == 0.0 {
+        0.0
+    } else {
+        q
+    }
+}
+
+/// Canonicalize a freshly-projected segment list into the determinism-critical order
+/// the writer relies on. The kernel emits segments in whatever `TopExp` order it
+/// pleases (NOT stable across runs / OCCT versions), so this — NOT the backend — fixes
+/// the order, kernel-free and unit-tested:
+///
+///  1. [`quantize`] every coordinate (collapse sub-ULP noise to 1e-4 mm).
+///  2. Canonicalize each segment so `a <= b`, comparing the `(x, y)` tuples with
+///     [`f64::total_cmp`] (swap the endpoints when `b < a`), so a segment and its
+///     reverse become identical. `kind` rides along unchanged.
+///  3. Sort the Vec by `f64::total_cmp` over the full tuple `(a.0, a.1, b.0, b.1)` —
+///     full precision AFTER quantize, a collision-free TOTAL order (NOT rounded keys) —
+///     with `kind` as a FINAL tiebreaker where `Visible` sorts BEFORE `Hidden`.
+///  4. Dedup by GEOMETRY only (ignoring `kind`), keeping the FIRST of each equal-geometry
+///     run. Because Visible sorts first, an edge that is visible in one HLR set and hidden
+///     in another renders ONCE, as Visible — "visible wins", so an occluded duplicate of a
+///     visible edge never also draws dashed.
+///
+/// The result is a deterministic function of the (quantized) segment SET, so two runs
+/// over the same solid produce the same Vec and hence the same SVG.
+pub fn canonicalize_segments(segs: Vec<Segment2D>) -> Vec<Segment2D> {
+    // Quantize every coordinate, then orient each segment canonically (a <= b). `kind`
+    // is preserved on each segment.
+    let mut out: Vec<Segment2D> = segs
+        .into_iter()
+        .map(|s| {
+            let a = (quantize(s.a.0), quantize(s.a.1));
+            let b = (quantize(s.b.0), quantize(s.b.1));
+            // total_cmp gives a total order even in the presence of NaN/-0.0; orient
+            // so the smaller endpoint is `a` and a reversed duplicate collapses.
+            if point_total_cmp(b, a) == std::cmp::Ordering::Less {
+                Segment2D { a: b, b: a, kind: s.kind }
+            } else {
+                Segment2D { a, b, kind: s.kind }
+            }
+        })
+        .collect();
+
+    // A total order over the full (quantized, full-precision) geometry tuple —
+    // collision-free — then `kind` as a FINAL tiebreaker (Visible < Hidden), so among
+    // equal-geometry duplicates the Visible one sorts first.
+    out.sort_by(|x, y| {
+        point_total_cmp(x.a, y.a)
+            .then_with(|| point_total_cmp(x.b, y.b))
+            .then_with(|| edge_kind_ord(x.kind).cmp(&edge_kind_ord(y.kind)))
+    });
+    // Dedup by GEOMETRY only (ignoring `kind`): the kept first-of-run is the Visible one
+    // if any duplicate was Visible (visible wins). PartialEq on the endpoints is exact
+    // f64 equality, which is fine post-quantize.
+    out.dedup_by(|x, y| x.a == y.a && x.b == y.b);
+    out
+}
+
+/// Sort rank for [`EdgeKind`] so `Visible` orders before `Hidden` (visible-wins dedup).
+fn edge_kind_ord(k: EdgeKind) -> u8 {
+    match k {
+        EdgeKind::Visible => 0,
+        EdgeKind::Hidden => 1,
+    }
+}
+
+/// A total order over a 2D point, comparing `x` then `y` with [`f64::total_cmp`] (a
+/// NaN-safe, signed-zero-safe total order — never `partial_cmp().unwrap()`).
+fn point_total_cmp(p: (f64, f64), q: (f64, f64)) -> std::cmp::Ordering {
+    p.0.total_cmp(&q.0).then_with(|| p.1.total_cmp(&q.1))
+}
+
 /// The DERIVED geometry of a `pocket_to_fit` node (Pillar 5 Phase 3): its computed
 /// pocket diameter and the placement (centre + top-Z + engagement depth) the cutter and
 /// the bevel-mouth both read, so they agree exactly. Kept as a named struct (not a wide
@@ -491,6 +603,68 @@ pub trait GeometryBackend {
     ) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not project swept silhouettes (swept_outline unimplemented)",
+        ))
+    }
+
+    /// HLR-project solid `h` along view direction `(dx, dy, dz)` and return its VISIBLE
+    /// edges as 2D segments in the projector's XY plane (the projected Z≈0, so each
+    /// segment's `(x, y)` IS the 2D drawing coordinate — no re-projection needed).
+    /// `(ux, uy, uz)` is the page-UP vector that fixes the projector's 2D orientation:
+    /// the page-X is `up × dir` and the page-up is `up` (when `up ⊥ dir`), so the views
+    /// orient consistently and third-angle alignment is real. A backend whose `up` is
+    /// ~parallel to `dir` (or degenerate) falls back to its default x-reference.
+    /// Curved edges are tessellated with fixed constants; the segment order is canonical
+    /// (kernel-iteration-order independent, via [`canonicalize_segments`]) so the same
+    /// solid yields the same Vec. Hidden edges are NOT returned in Phase 1.
+    ///
+    /// The real backends (the OCCT backend) implement it; the [`StubBackend`] returns a
+    /// coded Err (no real kernel). The default errors so focused test mocks need not
+    /// implement it.
+    #[allow(clippy::too_many_arguments)]
+    fn project_hlr(
+        &mut self,
+        _h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+        _ux: f64,
+        _uy: f64,
+        _uz: f64,
+    ) -> GeometryResult<Vec<Segment2D>> {
+        Err(GeometryError::new(
+            "this backend does not project drawings (project_hlr unimplemented)",
+        ))
+    }
+
+    /// Render solid `h` as a SHADED raster image (M11 — `datum draw --color`): an
+    /// offscreen, white-background, orthographic shaded render `w × hgt` pixels, returned
+    /// as `w * hgt * 3` RGB bytes (top-down rows). `(dx, dy, dz)` is the view DIRECTION and
+    /// `(ux, uy, uz)` the page-UP vector — the same convention as
+    /// [`project_hlr`](GeometryBackend::project_hlr) — so the render frames the part the
+    /// way the line drawing does. Each solid is shaded its own palette color with crisp
+    /// black face boundaries, and holes/HSR come free (it's a real render), so this replaces
+    /// the broken painter's-fill path: surfaces are shaded AND bores cut through.
+    ///
+    /// The real OCCT backend implements it (a GPU render — deterministic per-machine, NOT
+    /// guaranteed byte-identical across platforms, the same category as OCCT-measured
+    /// geometry). The [`StubBackend`] returns a coded Err (no real kernel); the default
+    /// errors so focused test mocks need not implement it (it is only called when `--color`
+    /// is set), mirroring [`project_hlr`](GeometryBackend::project_hlr).
+    #[allow(clippy::too_many_arguments)]
+    fn render_shaded(
+        &mut self,
+        _h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+        _ux: f64,
+        _uy: f64,
+        _uz: f64,
+        _w: u32,
+        _hgt: u32,
+    ) -> GeometryResult<Vec<u8>> {
+        Err(GeometryError::new(
+            "this backend does not render shaded images (render_shaded unimplemented)",
         ))
     }
 
@@ -1314,6 +1488,54 @@ impl GeometryBackend for StubBackend {
             "stub backend: bounding_extent() is unmeasurable without a real kernel (built without OCCT)",
         )
         .with_code("E0413"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_hlr(
+        &mut self,
+        h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+        _ux: f64,
+        _uy: f64,
+        _uz: f64,
+    ) -> GeometryResult<Vec<Segment2D>> {
+        // Validate the handle (a bad reference is a clean error, not a panic), but the
+        // stub has no real kernel to project: report it unmeasurable so callers see a
+        // coded error, never a fabricated (blank) drawing — exactly like volume() /
+        // distance() / common_volume() / bounding_extent(). Push NO node: this is a
+        // query, not a construction.
+        self.require(h)?;
+        Err(GeometryError::new(
+            "stub backend: project_hlr() is unmeasurable without a real kernel (built without OCCT)",
+        )
+        .with_code("E0414"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_shaded(
+        &mut self,
+        h: Handle,
+        _dx: f64,
+        _dy: f64,
+        _dz: f64,
+        _ux: f64,
+        _uy: f64,
+        _uz: f64,
+        _w: u32,
+        _hgt: u32,
+    ) -> GeometryResult<Vec<u8>> {
+        // Validate the handle (a bad reference is a clean error, not a panic), but the
+        // stub has no real kernel to render: report it unrenderable so the caller sees a
+        // coded error, never a fabricated (blank) raster — exactly like project_hlr().
+        // E0416 is the next free stub-measurement code after E0415. Push NO node: this is
+        // a query, not a construction.
+        self.require(h)?;
+        Err(GeometryError::new(
+            "stub backend: render_shaded() is unrenderable without a real kernel (built without OCCT)",
+        )
+        .with_code("E0416"))
     }
 
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
@@ -6629,5 +6851,115 @@ mod tests {
             &mut b
         )
         .is_err());
+    }
+
+    // ---- M11 drawings: projection primitives (Segment2D / quantize / canonicalize) ----
+
+    #[test]
+    fn quantize_normalizes_signed_zero_and_rounds_to_1e4() {
+        // -0.0 must normalize to a plain 0.0 (so total_cmp / format never split them).
+        assert_eq!(quantize(-0.0), 0.0);
+        assert!(quantize(-0.0).is_sign_positive());
+        // Sub-1e-4 noise above an integer rounds back to the clean value.
+        assert_eq!(quantize(7.000_000_01), 7.0);
+        // Just-under noise rounds up to the clean value too.
+        assert_eq!(quantize(6.999_999_9), 7.0);
+        // Idempotent: quantizing an already-quantized value is a no-op.
+        let q = quantize(12.345_6);
+        assert_eq!(quantize(q), q);
+    }
+
+    #[test]
+    fn canonicalize_segments_is_deterministic_and_dedups_reversed_duplicates() {
+        // An UNSORTED list with a reversed-endpoint duplicate and a true duplicate.
+        let raw = vec![
+            Segment2D { a: (10.0, 0.0), b: (0.0, 0.0), kind: EdgeKind::Visible }, // reversed of next
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible }, // exact duplicate
+            Segment2D { a: (-0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Visible }, // -0.0 ≡ 0.0 after quantize
+        ];
+        let out = canonicalize_segments(raw);
+        // Two distinct canonical segments survive: the horizontal and the vertical.
+        assert_eq!(
+            out,
+            vec![
+                Segment2D { a: (0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Visible },
+                Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
+            ],
+        );
+
+        // Determinism: a different INPUT order yields the SAME canonical Vec.
+        let reshuffled = vec![
+            Segment2D { a: (0.0, 5.0), b: (0.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (10.0, 0.0), b: (0.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
+        ];
+        assert_eq!(canonicalize_segments(reshuffled), out);
+    }
+
+    #[test]
+    fn canonicalize_segments_keeps_distinct_points_beyond_the_quantum() {
+        // Two points that differ by MORE than 1e-4 stay separate (the quantum does not
+        // collapse genuinely distinct geometry).
+        let out = canonicalize_segments(vec![
+            Segment2D { a: (0.0, 0.0), b: (1.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, 0.0), b: (1.000_2, 0.0), kind: EdgeKind::Visible },
+        ]);
+        assert_eq!(out.len(), 2, "points differing by > 1e-4 must not collapse");
+    }
+
+    #[test]
+    fn canonicalize_segments_visible_wins_over_hidden_duplicate() {
+        // The SAME geometry fed as BOTH a Visible and a Hidden edge (a feature that is
+        // visible in one HLR set and occluded in another) must collapse to a SINGLE
+        // Visible segment — visible wins, so it never also draws dashed. Input order is
+        // varied to prove the dedup is order-independent (Hidden first, then Visible).
+        let out = canonicalize_segments(vec![
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Hidden },
+            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
+        ]);
+        assert_eq!(
+            out,
+            vec![Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible }],
+            "equal geometry collapses to one Visible segment",
+        );
+
+        // A genuinely-hidden-only edge stays Hidden (no Visible twin to win over it).
+        let only_hidden = canonicalize_segments(vec![Segment2D {
+            a: (0.0, 0.0),
+            b: (0.0, 5.0),
+            kind: EdgeKind::Hidden,
+        }]);
+        assert_eq!(
+            only_hidden,
+            vec![Segment2D { a: (0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Hidden }],
+            "a hidden-only edge stays Hidden",
+        );
+    }
+
+    #[test]
+    fn stub_project_hlr_returns_the_coded_unmeasurable_error() {
+        let mut b = StubBackend::new();
+        let h = b.cylinder(10.0, 5.0).expect("cylinder builds");
+        let err = b
+            .project_hlr(h, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+            .expect_err("the stub has no kernel to project");
+        assert_eq!(err.code.as_deref(), Some("E0414"));
+        assert!(err.message.contains("project_hlr"));
+    }
+
+    #[test]
+    fn stub_render_shaded_returns_the_coded_unrenderable_error() {
+        // The stub has no real kernel, so render_shaded is a coded Err (E0416 — the next
+        // free stub-measurement code after project_hlr's E0414 / the removed E0415), never
+        // a fabricated raster.
+        let mut b = StubBackend::new();
+        let h = b.cylinder(10.0, 5.0).expect("cylinder builds");
+        let err = b
+            .render_shaded(h, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 64, 48)
+            .expect_err("the stub has no kernel to render");
+        assert_eq!(err.code.as_deref(), Some("E0416"));
+        assert!(err.message.contains("render_shaded"));
     }
 }

@@ -20,6 +20,11 @@
 #include <stdexcept>
 #include <string>
 
+#include <AIS_InteractiveContext.hxx>
+#include <AIS_Shape.hxx>
+#include <Aspect_DisplayConnection.hxx>
+#include <Aspect_NeutralWindow.hxx>
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -51,15 +56,20 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <GCPnts_UniformAbscissa.hxx>
+#include <GeomAbs_CurveType.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAbs_JoinType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_TrimmedCurve.hxx>
+#include <Graphic3d_Camera.hxx>
+#include <Image_PixMap.hxx>
 #include <HLRAlgo_Projector.hxx>
 #include <HLRBRep_Algo.hxx>
 #include <HLRBRep_HLRToShape.hxx>
+#include <OpenGl_GraphicDriver.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
@@ -70,6 +80,9 @@
 #include <Message_PrinterOStream.hxx>
 #include <OSD.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Prs3d_Drawer.hxx>
+#include <Prs3d_LineAspect.hxx>
+#include <Quantity_Color.hxx>
 #include <RWStl.hxx>
 #include <STEPControl_Reader.hxx>
 #include <StlAPI_Reader.hxx>
@@ -78,6 +91,7 @@
 #include <Standard_Failure.hxx>
 #include <StlAPI_Writer.hxx>
 #include <TopAbs_ShapeEnum.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
@@ -86,8 +100,12 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
 #include <TopTools_ListOfShape.hxx>
+#include <V3d_TypeOfOrientation.hxx>
+#include <V3d_View.hxx>
+#include <V3d_Viewer.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
@@ -965,6 +983,156 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
   }
 }
 
+rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
+                                       double dz, double ux, double uy,
+                                       double uz) {
+  try {
+    // HLR-project the solid along the view direction `d` and read back BOTH its
+    // VISIBLE and its HIDDEN edges as flat 2D segments [x1,y1,x2,y2,kind, …] (kind
+    // = 0.0 Visible, 1.0 Hidden). The hidden edges are drawn dashed upstream, so a
+    // bore occluded behind material in an edge-on view still shows. The projection
+    // machinery MIRRORS `swept_outline` (same guards, same HLR setup, same mutex);
+    // only the read-back diverges — here we walk the projected edges directly into
+    // segments instead of assembling a wire/prism.
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+      throw std::runtime_error("project_hlr: the view direction must be finite");
+    }
+    const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dlen < 1e-9) {
+      throw std::runtime_error(
+          "project_hlr: the view direction is degenerate (zero length)");
+    }
+    const double nx = dx / dlen, ny = dy / dlen, nz = dz / dlen;
+    const TopoDS_Shape& solid = at(h);
+    if (solid.IsNull()) {
+      throw std::runtime_error("project_hlr: base solid is null");
+    }
+
+    // HLRBRep_Algo is NOT thread-safe: it touches OCCT process-global state, so two
+    // HLR calls on parallel threads (the test harness) fault with an empty
+    // Standard_Failure. Serialize the projection under a process-wide mutex — the
+    // SAME pattern `swept_outline` uses. The op is ~tens of ms, so this is negligible.
+    static std::mutex hlr_mutex;
+    std::lock_guard<std::mutex> hlr_guard(hlr_mutex);
+
+    // EXACT HLR-project the shape along `d` onto the plane (through the origin)
+    // perpendicular to `d`. HLR keeps true curves — a cylinder's side silhouette
+    // projects to a true circular arc (which we then tessellate deterministically).
+    Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
+    algo->Add(solid);
+    // Orient the projector with the per-view page-UP `(ux,uy,uz)`: the page-X axis is
+    // Vx = up × dir, so gp_Ax2(origin, dir, Vx) lays out page-X = Vx and page-up =
+    // dir × Vx = up (when up ⊥ dir). This makes every view's 2D orientation consistent
+    // (third-angle alignment). Guard: if up is ~parallel to dir (Vx ~zero), fall back to
+    // the default single-arg frame so gp_Ax2 never throws.
+    const double vx = uy * nz - uz * ny;
+    const double vy = uz * nx - ux * nz;
+    const double vz = ux * ny - uy * nx;
+    const double vlen = std::sqrt(vx * vx + vy * vy + vz * vz);
+    const gp_Ax2 view_ax2 =
+        vlen < 1e-9
+            ? gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz))
+            : gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz), gp_Dir(vx, vy, vz));
+    HLRAlgo_Projector projector(view_ax2);
+    algo->Projector(projector);
+    algo->Update();
+    algo->Hide();
+    HLRBRep_HLRToShape toShape(algo);
+
+    // The FIXED tessellation point count for a curved projected edge. A guaranteed
+    // count (NOT a deflection) makes the segment count reproducible across parts /
+    // OCCT versions — the determinism constant for curved drawing edges. A line is
+    // emitted as its exact two endpoints (no tessellation), so this only governs arcs.
+    static const Standard_Integer DRAW_ARC_POINTS = 32;
+
+    rust::Vec<double> out;
+
+    // Walk one projected compound, emitting every drawing edge as flat segments
+    // [x1,y1,x2,y2,kind] into `out`. Shared by the VISIBLE and HIDDEN read-backs so
+    // both follow the SAME straight-vs-curved tessellation (DRY). CRITICAL:
+    // HLRBRep_HLRToShape lays the projected edges out in the global XY plane with
+    // Z≈0 — visible AND hidden alike — so each vertex's (X, Y) IS the 2D drawing
+    // coordinate; read X(),Y() DIRECTLY, do NOT transform (see the swept_outline
+    // note ~880-886). A null/empty compound contributes nothing.
+    auto emit_compound = [&](const TopoDS_Shape& comp, double kind) {
+      if (comp.IsNull()) {
+        return;
+      }
+      for (TopExp_Explorer ex(comp, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+        if (edge.IsNull()) {
+          continue;
+        }
+        // A defensive curve adaptor: a degenerate/null projected edge is SKIPPED
+        // (mirrors swept_outline's skip-on-bad-candidate), never fatal.
+        BRepAdaptor_Curve ac;
+        try {
+          ac = BRepAdaptor_Curve(edge);
+        } catch (const Standard_Failure&) {
+          continue;  // an unbuildable curve adaptor is not a drawable edge; skip it.
+        }
+        if (ac.GetType() == GeomAbs_Line) {
+          // A straight edge → ONE exact segment from its two endpoints (the projected
+          // Z≈0, so X,Y are the page coords).
+          TopoDS_Vertex v1, v2;
+          TopExp::Vertices(edge, v1, v2);
+          if (v1.IsNull() || v2.IsNull()) {
+            continue;
+          }
+          const gp_Pnt p1 = BRep_Tool::Pnt(v1);
+          const gp_Pnt p2 = BRep_Tool::Pnt(v2);
+          out.push_back(p1.X());
+          out.push_back(p1.Y());
+          out.push_back(p2.X());
+          out.push_back(p2.Y());
+          out.push_back(kind);
+        } else {
+          // A curved edge → tessellate into a FIXED point count and emit a segment
+          // between each consecutive sampled point. GCPnts_UniformAbscissa gives a
+          // guaranteed point count independent of parameterization (cross-kernel
+          // stable). A degenerate sample (< 2 points) is skipped.
+          GCPnts_UniformAbscissa ua(ac, DRAW_ARC_POINTS);
+          if (!ua.IsDone() || ua.NbPoints() < 2) {
+            continue;
+          }
+          for (Standard_Integer i = 1; i < ua.NbPoints(); ++i) {
+            const gp_Pnt a = ac.Value(ua.Parameter(i));
+            const gp_Pnt b = ac.Value(ua.Parameter(i + 1));
+            out.push_back(a.X());
+            out.push_back(a.Y());
+            out.push_back(b.X());
+            out.push_back(b.Y());
+            out.push_back(kind);
+          }
+        }
+      }
+    };
+
+    // The VISIBLE drawing edges are the UNION of the sharp-edge contour (VCompound)
+    // AND the smooth silhouette (OutLineVCompound); tagged 0.0 (Visible).
+    emit_compound(toShape.VCompound(), /*kind=*/0.0);
+    emit_compound(toShape.OutLineVCompound(), /*kind=*/0.0);
+    // The HIDDEN drawing edges are the matching occluded pair (HCompound /
+    // OutLineHCompound); tagged 1.0 (Hidden). These are empty for a face-on view of
+    // a box but non-empty for an oblique/iso view (the back corner's hidden edges)
+    // or any edge-on view of a bored part — either way, the same walk handles them.
+    emit_compound(toShape.HCompound(), /*kind=*/1.0);
+    emit_compound(toShape.OutLineHCompound(), /*kind=*/1.0);
+
+    // An edge-free projection returns an EMPTY Vec (NOT a throw) — the all-views-empty
+    // case is handled upstream as E0470. The segments are in raw TopExp order; the
+    // Rust wrapper (canonicalize_segments) is the single ordering authority.
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT project_hlr: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("project_hlr: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT project_hlr: unknown C++ exception");
+  }
+}
+
 std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
   try {
     // A non-finite/non-positive offset cannot grow the solid OUTWARD: it would offset
@@ -1036,6 +1204,158 @@ std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
     throw std::runtime_error(std::string("offset_shape: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT offset_shape: unknown C++ exception");
+  }
+}
+
+rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double dy,
+                                               double dz, double ux, double uy,
+                                               double uz, std::size_t w,
+                                               std::size_t hgt) {
+  // V3d / OpenGl is NOT thread-safe: it drives a single process GL context and touches
+  // OCCT graphic-driver global state. `cargo test` runs in parallel and a second
+  // concurrent render WILL fault the context. Serialize EVERY render under a
+  // process-wide mutex — the same pattern the HLR ops use. A render is ~tens of ms, so
+  // the contention is negligible. (This mutex is non-negotiable.)
+  static std::mutex render_mutex;
+  std::lock_guard<std::mutex> g(render_mutex);
+  try {
+    // Guards (mirror project_hlr): a finite, non-zero view direction; a positive raster
+    // size; a non-null solid. Any failure is a clean Err, never a crash.
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+      throw std::runtime_error("render_shaded: the view direction must be finite");
+    }
+    const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dlen < 1e-9) {
+      throw std::runtime_error(
+          "render_shaded: the view direction is degenerate (zero length)");
+    }
+    if (!std::isfinite(ux) || !std::isfinite(uy) || !std::isfinite(uz)) {
+      throw std::runtime_error("render_shaded: the page-up direction must be finite");
+    }
+    if (w == 0 || hgt == 0) {
+      throw std::runtime_error("render_shaded: the raster size must be positive");
+    }
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("render_shaded: base solid is null");
+    }
+
+    // Offscreen viewer/view setup — EXACTLY the path /tmp/occt_render_test.cpp proved
+    // works in this environment: a headless display connection, a software/GL graphic
+    // driver with buffer-swap disabled (we read pixels, never present), a viewer with
+    // default lights on, and a V3d_View bound to a sizeless neutral window of (w, hgt).
+    Handle(Aspect_DisplayConnection) disp = new Aspect_DisplayConnection();
+    Handle(OpenGl_GraphicDriver) driver =
+        new OpenGl_GraphicDriver(disp, Standard_False);
+    driver->ChangeOptions().buffersNoSwap = Standard_True;
+    Handle(V3d_Viewer) viewer = new V3d_Viewer(driver);
+    viewer->SetDefaultLights();
+    viewer->SetLightOn();
+    Handle(V3d_View) view = viewer->CreateView();
+    Handle(Aspect_NeutralWindow) win = new Aspect_NeutralWindow();
+    win->SetSize(static_cast<Standard_Integer>(w),
+                 static_cast<Standard_Integer>(hgt));
+    view->SetWindow(win);
+    if (view->Window().IsNull()) {
+      throw std::runtime_error("render_shaded: could not set the offscreen window");
+    }
+    // A WHITE background so the render composites cleanly into the white drawing sheet.
+    view->SetBackgroundColor(Quantity_Color(Quantity_NOC_WHITE));
+    // An ORTHOGRAPHIC camera — a technical drawing is parallel-projected, not perspective.
+    view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
+    Handle(AIS_InteractiveContext) ctx = new AIS_InteractiveContext(viewer);
+
+    // A small fixed palette of soft hues, indexed by SOLID ORDER, so a single part shows
+    // one color and a 2-gear compound shows two. Fixed + deterministic per machine.
+    static const Quantity_Color PALETTE[] = {
+        Quantity_Color(0.62, 0.71, 0.86, Quantity_TOC_RGB),  // soft blue
+        Quantity_Color(0.86, 0.71, 0.62, Quantity_TOC_RGB),  // soft tan
+        Quantity_Color(0.70, 0.84, 0.66, Quantity_TOC_RGB),  // soft green
+        Quantity_Color(0.86, 0.66, 0.72, Quantity_TOC_RGB),  // soft rose
+        Quantity_Color(0.80, 0.78, 0.60, Quantity_TOC_RGB),  // soft gold
+        Quantity_Color(0.72, 0.66, 0.84, Quantity_TOC_RGB),  // soft violet
+    };
+    const std::size_t PALETTE_N = sizeof(PALETTE) / sizeof(PALETTE[0]);
+
+    // Collect the solids in stable TopExp order (the color/order key). If the shape has
+    // none (a bare face / shell / mesh import), display the shape itself as a single AIS.
+    std::vector<TopoDS_Shape> solids;
+    for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+      solids.push_back(ex.Current());
+    }
+    if (solids.empty()) {
+      solids.push_back(shape);
+    }
+    for (std::size_t i = 0; i < solids.size(); ++i) {
+      Handle(AIS_Shape) ais = new AIS_Shape(solids[i]);
+      ais->SetColor(PALETTE[i % PALETTE_N]);
+      ais->SetDisplayMode(AIS_Shaded);
+      // Draw crisp BLACK face-boundary edges over the shaded surface so the render reads
+      // as a clean technical view (edges + shading registered in ONE pass).
+      ais->Attributes()->SetFaceBoundaryDraw(Standard_True);
+      Handle(Prs3d_LineAspect) la =
+          new Prs3d_LineAspect(Quantity_NOC_BLACK, Aspect_TOL_SOLID, 1.0);
+      ais->Attributes()->SetFaceBoundaryAspect(la);
+      ctx->Display(ais, Standard_False);
+    }
+
+    // Orient the camera from the requested view direction + page-up. SetProj points the
+    // eye along `(dx,dy,dz)`; SetUp sets the page-up. A degenerate up (parallel to the
+    // direction) makes V3d throw — fall back to the standard iso orientation so a bad up
+    // never aborts the render. Then frame the part (FitAll) and draw.
+    try {
+      view->SetProj(dx, dy, dz);
+      view->SetUp(ux, uy, uz);
+    } catch (const Standard_Failure&) {
+      view->SetProj(V3d_XposYnegZpos);
+    }
+    view->FitAll(0.05, Standard_False);
+    view->Redraw();
+
+    // Read the framebuffer. Request RGB; OCCT may hand back an RGBA buffer instead — we
+    // read every pixel format-agnostically via PixelColor (normalized 0..1 floats) and
+    // emit exactly R,G,B, so the channel count / row stride never leak into the output.
+    Image_PixMap pix;
+    if (!pix.InitZero(Image_Format_RGB, w, hgt)) {
+      throw std::runtime_error("render_shaded: could not allocate the pixel buffer");
+    }
+    if (!view->ToPixMap(pix, static_cast<Standard_Integer>(w),
+                        static_cast<Standard_Integer>(hgt))) {
+      throw std::runtime_error("render_shaded: ToPixMap failed (offscreen GL render)");
+    }
+
+    rust::Vec<std::uint8_t> out;
+    out.reserve(w * hgt * 3);
+    // Row-major, TOP-DOWN. PixelColor((x,y)) returns the de-linearized sRGB color at
+    // (x, y) regardless of the buffer's true format/stride; scale each channel to a byte.
+    auto to_byte = [](double f) -> std::uint8_t {
+      if (f <= 0.0) return 0;
+      if (f >= 1.0) return 255;
+      return static_cast<std::uint8_t>(f * 255.0 + 0.5);
+    };
+    for (std::size_t y = 0; y < hgt; ++y) {
+      for (std::size_t x = 0; x < w; ++x) {
+        // GetRGB() drops alpha and gives the color as 0..1 doubles, so RGB vs RGBA in
+        // the underlying buffer is irrelevant — we always emit R, G, B.
+        const Quantity_Color c =
+            pix.PixelColor(static_cast<Standard_Integer>(x),
+                           static_cast<Standard_Integer>(y))
+                .GetRGB();
+        out.push_back(to_byte(c.Red()));
+        out.push_back(to_byte(c.Green()));
+        out.push_back(to_byte(c.Blue()));
+      }
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT render_shaded: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve render_shaded's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("render_shaded: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT render_shaded: unknown C++ exception");
   }
 }
 
@@ -1567,7 +1887,17 @@ double OcctCtx::bounding_extent(std::size_t h, double dx, double dy, double dz) 
       throw std::runtime_error("bounding_extent: shape is null");
     }
     Bnd_Box box;
-    BRepBndLib::Add(shape, box);
+    // Use the EXACT geometry (useTriangulation = false), NOT any cached triangulation:
+    // `render_shaded` (and any other display/mesh) stores a deflection-based triangulation
+    // on the shared B-rep, and `BRepBndLib::Add(shape, box)` (default true) would then box
+    // the coarse mesh and inflate the result (e.g. a Ø20 cylinder reads 20.0761 after a
+    // shaded render). The exact-geometry box is tight + measurement-stable regardless of
+    // render order. A mesh-only shape (an imported STL has no analytic surfaces) yields a
+    // void exact box — fall back to the triangulation there so STL still measures.
+    BRepBndLib::Add(shape, box, Standard_False);
+    if (box.IsVoid()) {
+      BRepBndLib::Add(shape, box, Standard_True);
+    }
     if (box.IsVoid()) {
       throw std::runtime_error(
           "bounding_extent: the shape has an empty bounding box");

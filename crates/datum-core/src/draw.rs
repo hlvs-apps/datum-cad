@@ -1,0 +1,1934 @@
+//! Deterministic 2D engineering-DRAWING export — Pillar 1 Phase 1 (`datum draw`).
+//!
+//! A drawing is metadata/derived output: this module projects a lowered solid into the
+//! four standard views (front, top, right, iso) via the backend's
+//! [`project_hlr`](crate::geom::GeometryBackend::project_hlr), measures the part's
+//! overall extents, and renders a stable SVG sheet. It is the cheapest path to "the AI
+//! must see what it built" — an orthographic vector projection a model can read back to
+//! verify intent.
+//!
+//! Determinism is a hard invariant: same source ⇒ byte-identical SVG on a fixed
+//! platform. Every coordinate is already QUANTIZED to 1e-4 mm and canonically ORDERED by
+//! the backend wrapper ([`crate::geom::canonicalize_segments`]), every float prints via
+//! [`crate::ir::format_value`], iteration runs over the fixed [`PHASE1_VIEWS`] array and
+//! `Vec`s (never a `HashMap`), and there are NO timestamps, absolute paths, or RNG ids.
+//! So [`Drawing::render`] is a pure function of the [`Drawing`] — byte-identical across
+//! runs (regression-tested below, mirroring `bom.rs`).
+//!
+//! Like `bom.rs` the WRITER is PURE [`crate`] (no OCCT, no I/O): the projection runs in
+//! the backend (the lower/build phase), so this module needs no geometry kernel and
+//! builds with NO OCCT. [`project_drawing`] is generic over the backend trait, so the
+//! real `OcctBackend` drives it in production and a mock drives it in tests.
+
+use crate::geom::{
+    EdgeKind, GeometryBackend, GeometryError, GeometryResult, Handle, Segment2D,
+};
+use crate::ir::format_value;
+use std::fmt::Write as _;
+
+/// Pixels per millimetre for shaded raster renders — a fixed 4 px/mm, the same scale the
+/// PNG serializer ([`crate::draw_png`]) rasterises at, so a view's OCCT render is sized to
+/// match its placed sheet slot. Kept here (not imported) so the no-default-features build
+/// of this module needs nothing from the renderers; the PNG module keeps its own private
+/// copy for its line raster.
+const PX_PER_MM: f64 = 4.0;
+
+/// A standard orthographic / pictorial view direction. Fixed set for Phase 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ViewDir {
+    /// Looking along `-Y` at the XZ face.
+    Front,
+    /// Looking along `-Z` at the XY face.
+    Top,
+    /// Looking along `-X` at the YZ face.
+    Right,
+    /// A pictorial isometric view (looking along `+X+Y+Z`).
+    Iso,
+}
+
+impl ViewDir {
+    /// The HLR projection direction (looking ALONG this vector toward the part).
+    pub fn dir(self) -> (f64, f64, f64) {
+        match self {
+            ViewDir::Front => (0.0, -1.0, 0.0), // look along -Y (the XZ face)
+            ViewDir::Top => (0.0, 0.0, -1.0),   // look along -Z (the XY face)
+            ViewDir::Right => (-1.0, 0.0, 0.0), // look along -X (the YZ face)
+            ViewDir::Iso => (1.0, 1.0, 1.0),    // pictorial
+        }
+    }
+
+    /// The view's page-UP vector — the 3D direction that maps to "up the sheet" — which
+    /// pins the projector's 2D orientation so the four views align as a third-angle
+    /// drawing. CONVENTION (matches the backend shim): page-up = `up`, page-X = `up × dir`
+    /// (both hold when `up ⊥ dir`). The values are chosen so the standard views align, and
+    /// every `up` is non-parallel to its `dir` so the page-X cross product is well-defined:
+    ///
+    /// - FRONT `dir=(0,-1,0)`, `up=(0,0,1)` ⇒ page-X=+X, page-up=+Z (X-horizontal, Z-vertical).
+    /// - TOP `dir=(0,0,-1)`, `up=(0,-1,0)` ⇒ page-X=+X (aligns with FRONT on X), page-up=-Y.
+    /// - RIGHT `dir=(-1,0,0)`, `up=(0,0,1)` ⇒ page-up=+Z (aligns with FRONT on Z).
+    /// - ISO `up=(0,0,1)` ⇒ Z up, the conventional pictorial.
+    pub fn up(self) -> (f64, f64, f64) {
+        match self {
+            ViewDir::Front => (0.0, 0.0, 1.0),
+            ViewDir::Top => (0.0, -1.0, 0.0),
+            ViewDir::Right => (0.0, 0.0, 1.0),
+            ViewDir::Iso => (0.0, 0.0, 1.0),
+        }
+    }
+
+    /// The view's title-block label.
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewDir::Front => "FRONT",
+            ViewDir::Top => "TOP",
+            ViewDir::Right => "RIGHT",
+            ViewDir::Iso => "ISO",
+        }
+    }
+}
+
+/// The fixed Phase-1 view set, in render order (the third-angle layout + projection loop
+/// both iterate this — a single source of truth, so the order is never iteration-dependent).
+pub const PHASE1_VIEWS: [ViewDir; 4] = [ViewDir::Front, ViewDir::Top, ViewDir::Right, ViewDir::Iso];
+
+/// A raw RGB raster image — the bytes of a shaded OCCT render (M11 — `datum draw
+/// --color`). `rgb` is `w * h * 3` bytes, row-major, top-down (one byte each for R, G, B
+/// per pixel). The renderers blit/embed it into the view's placed sheet rect.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RasterImage {
+    /// The raster width in pixels.
+    pub w: u32,
+    /// The raster height in pixels.
+    pub h: u32,
+    /// The RGB bytes, `w * h * 3`, row-major top-down.
+    pub rgb: Vec<u8>,
+}
+
+/// One projected view: its direction + 2D segments (already quantized and
+/// canonical-ordered by the backend), used with its own 2D bounding box for layout.
+#[derive(Clone, Debug)]
+pub struct ProjectedView {
+    /// Which standard view this is.
+    pub dir: ViewDir,
+    /// The view's visible edges as 2D segments (canonical order, may be empty if the
+    /// view failed to project — see [`project_drawing`]).
+    pub segments: Vec<Segment2D>,
+    /// The view's SHADED raster (M11 — `datum draw --color`). `None` unless shaded mode
+    /// was requested (`shaded`) AND the view's render succeeded; an Err or the no-color
+    /// path leaves it `None` (so the wireframe-only output is unchanged). When `Some`, the
+    /// renderers draw THIS raster (not the wireframe lines) at the view's [`placed`] rect.
+    /// See [`project_drawing_with`].
+    pub shaded: Option<RasterImage>,
+    /// The view's PLACED sheet rect `(x, y, w, h)` in mm (top-left origin, Y-down), set by
+    /// [`Drawing::layout`]. `None` for an empty view (no placed geometry). The renderers
+    /// read this to know where to blit/embed the shaded raster.
+    pub placed: Option<(f64, f64, f64, f64)>,
+}
+
+/// A full drawing: the projected views + measured overall extents + title-block fields.
+#[derive(Clone, Debug)]
+pub struct Drawing {
+    /// The deliverable name(s) shown in the title block.
+    pub title: String,
+    /// The four projected views, in [`PHASE1_VIEWS`] order.
+    pub views: Vec<ProjectedView>,
+    /// The measured overall W×D×H (X, Y, Z mm); `None` when unmeasurable (the stub /
+    /// no-kernel path) so the title block shows "—", never a fabricated number.
+    pub overall: Option<(f64, f64, f64)>,
+    /// The drawing units (always `"mm"` in Phase 1).
+    pub units: &'static str,
+    /// The crate VERSION string stamped into the title block.
+    pub version: String,
+}
+
+/// Project the four Phase-1 views of `root` and measure its overall extents, returning
+/// the [`Drawing`] plus a list of human-readable WARNINGS (one per view that could not
+/// be projected — the CLI prints these as `note:` lines so a dropped view is never
+/// silent).
+///
+/// Per-view RESILIENT: an `Err` from [`project_hlr`](GeometryBackend::project_hlr)
+/// becomes an EMPTY view plus a warning, not a hard failure — a part can still draw if
+/// at least one view projects. But all-views-empty is the hard error **E0470**
+/// ("drawing projection produced no visible edges"), never a blank SVG.
+///
+/// Overall extents come from three `bounding_extent` measures (X, Y, Z); if ANY errors
+/// (the stub / no-kernel path), `overall` is `None` and the title block shows "—" — the
+/// discharge-engine Indeterminate policy, never a fabricated dimension.
+pub fn project_drawing(
+    backend: &mut impl GeometryBackend,
+    root: Handle,
+    title: String,
+    version: String,
+) -> GeometryResult<(Drawing, Vec<String>)> {
+    // The wireframe-only path: no shaded render (so existing callers / the no-`--color`
+    // CLI path are byte-for-byte unchanged).
+    project_drawing_with(backend, root, title, version, false)
+}
+
+/// Project the four Phase-1 views of `root` like [`project_drawing`], OPTIONALLY also
+/// rendering each view as a SHADED raster (M11 — `datum draw --color`).
+///
+/// The HLR edge projection ALWAYS runs (the line geometry sizes the layout slots and is
+/// the default render mode). When `shaded` is true, each view ALSO calls
+/// [`render_shaded`](GeometryBackend::render_shaded) at the pixel size of its placed sheet
+/// slot (`slot_mm × PX_PER_MM`), and the resulting raster is stored on
+/// [`ProjectedView::shaded`]. Like the edge projection it is PER-VIEW RESILIENT: an `Err`
+/// (e.g. the stub / no-kernel path, or a single view that fails) leaves `shaded = None`
+/// for that view plus a `note:` warning — never a hard failure. When `shaded` is false
+/// (the default [`project_drawing`] path), no render runs and every view's `shaded` is
+/// `None`, so the output is identical to the wireframe-only drawing. In shaded mode the
+/// renderers draw the RASTER (not the lines).
+///
+/// But if `shaded` was requested and EVERY view fails to render (no kernel / no GL in a
+/// headless run) so not one raster is produced, that is the hard error **E0471** — never a
+/// silent degrade to a grayscale line drawing claiming `--color` succeeded. The first
+/// shaded-render warning is carried into the message so the user sees why. A PARTIAL
+/// failure (≥1 view rendered) stays `Ok` (resilient, warnings surfaced as notes).
+pub fn project_drawing_with(
+    backend: &mut impl GeometryBackend,
+    root: Handle,
+    title: String,
+    version: String,
+    shaded: bool,
+) -> GeometryResult<(Drawing, Vec<String>)> {
+    let mut views: Vec<ProjectedView> = Vec::with_capacity(PHASE1_VIEWS.len());
+    let mut warnings: Vec<String> = Vec::new();
+
+    // Project each standard view's EDGES in fixed order. A failed view degrades to empty +
+    // a warning (resilient), so one bad projection never sinks the whole drawing. The
+    // shaded render (when requested) happens in a SECOND pass below, once the line geometry
+    // has sized each view's placed slot.
+    for &dir in &PHASE1_VIEWS {
+        let (dx, dy, dz) = dir.dir();
+        // The page-UP vector pins each view's 2D orientation (page-X = up × dir) so the
+        // views align as a third-angle drawing.
+        let (ux, uy, uz) = dir.up();
+        let segments = match backend.project_hlr(root, dx, dy, dz, ux, uy, uz) {
+            Ok(segments) => segments,
+            Err(e) => {
+                warnings.push(format!("view {} could not be projected: {}", dir.label(), e));
+                Vec::new()
+            }
+        };
+        views.push(ProjectedView { dir, segments, shaded: None, placed: None });
+    }
+
+    // A drawing with ZERO visible edges anywhere is degenerate — a hard error, never a
+    // blank sheet (the no-silent-failure invariant).
+    if views.iter().all(|v| v.segments.is_empty()) {
+        return Err(GeometryError::new(
+            "drawing projection produced no visible edges (degenerate or empty solid)",
+        )
+        .with_code("E0470"));
+    }
+
+    // Shaded second pass (M11 `--color`): the line geometry now sizes each view's placed
+    // slot, so render each view at that slot's PIXEL size. We lay out a provisional drawing
+    // (with no rasters yet) to read each view's placed sheet rect, then render to that
+    // aspect. Per-view resilient: an Err leaves `shaded = None` + a warning, mirroring the
+    // edge pass. The HLR edges still exist, so a shaded view carries BOTH the raster and
+    // the line bbox (the layout sizes slots from the lines).
+    if shaded {
+        // Remember how many warnings predate the shaded pass, so the all-fail guard below
+        // can report the FIRST shaded-render warning (the reason colour rendering failed),
+        // not an earlier edge-projection note.
+        let warnings_before_shading = warnings.len();
+        // The placed rect of each view, in mm, from a provisional layout over the lines.
+        let provisional = Drawing {
+            title: title.clone(),
+            views: views.clone(),
+            overall: None,
+            units: "mm",
+            version: version.clone(),
+        };
+        let provisional_layout = provisional.layout();
+        for view in views.iter_mut() {
+            // The placed slot rect (mm) for this view, from the provisional layout.
+            let Some((_x, _y, w_mm, h_mm)) = provisional_layout
+                .sections
+                .iter()
+                .find(|s| s.kind == SectionKind::View(view.dir))
+                .and_then(|s| s.placed)
+            else {
+                // An empty view (no placed geometry) gets no raster — just its label.
+                continue;
+            };
+            // Target pixel size from the slot's mm size × PX_PER_MM, at least 1 px so a
+            // sliver view never asks the kernel for a zero-size buffer.
+            let w_px = ((w_mm * PX_PER_MM).round() as i64).max(1) as u32;
+            let h_px = ((h_mm * PX_PER_MM).round() as i64).max(1) as u32;
+            let (dx, dy, dz) = view.dir.dir();
+            let (ux, uy, uz) = view.dir.up();
+            match backend.render_shaded(root, dx, dy, dz, ux, uy, uz, w_px, h_px) {
+                Ok(rgb) if rgb.len() == (w_px as usize) * (h_px as usize) * 3 => {
+                    view.shaded = Some(RasterImage { w: w_px, h: h_px, rgb });
+                }
+                Ok(rgb) => {
+                    warnings.push(format!(
+                        "view {} shaded render returned {} bytes, expected {} ({}×{}×3) — skipped",
+                        view.dir.label(),
+                        rgb.len(),
+                        (w_px as usize) * (h_px as usize) * 3,
+                        w_px,
+                        h_px,
+                    ));
+                }
+                Err(e) => {
+                    warnings
+                        .push(format!("view {} could not be shaded-rendered: {}", view.dir.label(), e));
+                }
+            }
+        }
+
+        // ALL-SHADED-FAIL guard (the no-silent-failure invariant): `--color` was requested
+        // but NOT ONE view produced a raster (e.g. no kernel / no GL in a headless run).
+        // Returning Ok here would ship a grayscale line drawing while the CLI prints
+        // "(colored)" and exits 0 — a wrong artifact claiming success. So this is a hard
+        // error, with the FIRST shaded-render warning carried into the message so the user
+        // sees WHY. A PARTIAL failure (≥1 view rendered) stays Ok and surfaces the warnings
+        // as `note:` lines (resilient — unchanged). The PNG/title-block guard E0470 covers
+        // the all-empty-edges case; this is its `--color` analogue (the next free drawing
+        // code, E0471).
+        if views.iter().all(|v| v.shaded.is_none()) {
+            let first = warnings
+                .get(warnings_before_shading)
+                .map(String::as_str)
+                .unwrap_or("no view produced a shaded raster");
+            return Err(GeometryError::new(format!(
+                "--color shaded render failed for every view (no kernel/GL available): {first}"
+            ))
+            .with_code("E0471"));
+        }
+    }
+
+    // Overall extents along X/Y/Z. Any unmeasurable axis ⇒ no overall (the title block
+    // shows "—"); never a fabricated number from a partial measure.
+    let overall = match (
+        backend.bounding_extent(root, 1.0, 0.0, 0.0),
+        backend.bounding_extent(root, 0.0, 1.0, 0.0),
+        backend.bounding_extent(root, 0.0, 0.0, 1.0),
+    ) {
+        // Quantize the measured extents (the same 1e-4 mm determinism knob the
+        // segments use): a raw OCCT `bounding_extent` carries ~1e-7 kernel noise
+        // (e.g. 60.0000002), which the title block must not show verbatim.
+        (Ok(x), Ok(y), Ok(z)) => {
+            Some((crate::geom::quantize(x), crate::geom::quantize(y), crate::geom::quantize(z)))
+        }
+        _ => None,
+    };
+
+    let drawing = Drawing {
+        title,
+        views,
+        overall,
+        units: "mm",
+        version,
+    };
+    Ok((drawing, warnings))
+}
+
+// ---------------------------------------------------------------------------
+// The shared sheet layout (format-agnostic placement) — M11.
+//
+// The placement math lives ONCE in [`Drawing::layout`]: it folds ONE shared scale
+// (maximized to fill the drawing area), seats the four views in the standard
+// third-angle arrangement (TOP above FRONT, RIGHT beside FRONT, ISO upper-right) —
+// each view CENTERED on its slot and aligned so FRONT/TOP share a center-x and
+// FRONT/RIGHT a center-y — drops each view's label directly under it, frames the sheet
+// with a border, and lays out the title-block rows. It emits format-agnostic
+// [`LineP`] / [`RectP`] / [`TextP`] primitives (plus, in shaded mode, each view's raster
+// + placed rect) into ordered
+// [`LayoutSection`]s. Every serializer — SVG here, PDF in [`crate::draw_pdf`], PNG in
+// `draw_png` — consumes that ONE layout, so the three formats can never disagree (the
+// same-IR / DRY invariant). Coordinate frame: top-left origin, Y grows DOWN,
+// millimetres (the PDF renderer flips Y itself).
+// ---------------------------------------------------------------------------
+
+/// A placed line on the sheet (mm, top-left origin, Y-down). `width` is the stroke
+/// width (mm); `kind` selects solid (Visible) vs dashed (Hidden) rendering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineP {
+    /// First endpoint x (mm).
+    pub x1: f64,
+    /// First endpoint y (mm, Y-down).
+    pub y1: f64,
+    /// Second endpoint x (mm).
+    pub x2: f64,
+    /// Second endpoint y (mm, Y-down).
+    pub y2: f64,
+    /// The stroke width (mm).
+    pub width: f64,
+    /// Whether this line is solid (Visible) or dashed (Hidden). Title-block / rect-frame
+    /// lines are always [`EdgeKind::Visible`]; only projected hidden edges are dashed.
+    pub kind: EdgeKind,
+}
+
+/// A placed text item. `(x, y)` is the LEFT BASELINE anchor (mm) — the same anchor an
+/// SVG `<text>` uses and the PDF text origin after the Y-flip; `size` is the font
+/// (cap/em) height (mm).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextP {
+    /// The left-baseline anchor x (mm).
+    pub x: f64,
+    /// The left-baseline anchor y (mm, Y-down).
+    pub y: f64,
+    /// The font size (mm).
+    pub size: f64,
+    /// The text content (arbitrary source text — may carry non-ASCII like `×`/`—`).
+    pub content: String,
+}
+
+/// A placed rectangle frame (mm). Drawn as a frame (no fill); each serializer renders
+/// it as its four edges (the PDF/PNG paths) or a native `<rect>` (SVG).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectP {
+    /// The frame's top-left x (mm).
+    pub x: f64,
+    /// The frame's top-left y (mm, Y-down).
+    pub y: f64,
+    /// The frame width (mm).
+    pub w: f64,
+    /// The frame height (mm).
+    pub h: f64,
+    /// The stroke width (mm).
+    pub width: f64,
+}
+
+/// What a [`LayoutSection`] represents: one of the standard views, or the title block.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SectionKind {
+    /// A projected view (carries which one).
+    View(ViewDir),
+    /// The bottom-of-sheet title block.
+    TitleBlock,
+}
+
+/// One section of the sheet: a `View` (its placed edges + label) or the `TitleBlock`
+/// (its frame + text rows). Primitives are pre-placed in mm, top-left origin, Y-down.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutSection {
+    /// What this section is.
+    pub kind: SectionKind,
+    /// The view's SHADED raster (M11 — `datum draw --color`), carried through from the
+    /// [`ProjectedView`]. `None` unless shaded mode was requested AND the view rendered;
+    /// the no-color path leaves it `None`, so the output is byte-for-byte the wireframe
+    /// drawing. When `Some`, every serializer draws THIS raster at [`placed`](
+    /// LayoutSection::placed) INSTEAD of the section's wireframe lines.
+    pub shaded: Option<RasterImage>,
+    /// The view's PLACED sheet rect `(x, y, w, h)` in mm (top-left origin, Y-down) — where
+    /// the shaded raster goes. `None` for the title block / an empty view.
+    pub placed: Option<(f64, f64, f64, f64)>,
+    /// Placed lines (view edges, etc.).
+    pub lines: Vec<LineP>,
+    /// Placed rectangle frames (the title-block frame).
+    pub rects: Vec<RectP>,
+    /// Placed text items (view labels, title-block rows).
+    pub texts: Vec<TextP>,
+}
+
+/// The fully-placed sheet: the format-agnostic primitives every renderer serializes.
+/// Sections are in fixed order — one `View` per [`PHASE1_VIEWS`] entry (front, top,
+/// right, iso) then one `TitleBlock` — so iteration is never order-dependent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SheetLayout {
+    /// The sheet width (mm) — [`SHEET_W`].
+    pub sheet_w: f64,
+    /// The sheet height (mm) — [`SHEET_H`].
+    pub sheet_h: f64,
+    /// The chosen single view scale (for the title block).
+    pub scale: f64,
+    /// The placed sections, in fixed `[views…, title block]` order.
+    pub sections: Vec<LayoutSection>,
+}
+
+/// The sheet dimensions (SVG user units = mm), an A4-ish landscape sheet.
+const SHEET_W: f64 = 297.0;
+const SHEET_H: f64 = 210.0;
+/// Fixed margins (mm) — no iteration- or extent-derived layout, so the placement is a
+/// deterministic function of the views.
+const MARGIN: f64 = 12.0;
+/// The height (mm) reserved at the bottom of the sheet for the title block.
+const TITLE_H: f64 = 28.0;
+/// The gap (mm) between the two view columns / rows of the aligned third-angle block —
+/// the channel the projection lines would run through.
+const GAP: f64 = 10.0;
+/// The gap (mm) between a view's placed bottom edge and its label baseline.
+const LABEL_GAP: f64 = 4.0;
+/// The fraction of the available area the scaled view block fills (the rest is breathing
+/// room + label space). Bigger ⇒ larger views; `0.9` fills the sheet without crowding the
+/// border or stranding the labels.
+const FILL: f64 = 0.9;
+/// The view-edge stroke width (mm), used by every serializer.
+const EDGE_WIDTH: f64 = 0.25;
+/// The title-block frame stroke width (mm).
+const FRAME_WIDTH: f64 = 0.35;
+/// The sheet-border frame stroke width (mm) — the classic drawing frame inset `MARGIN`
+/// from the sheet edge.
+const BORDER_WIDTH: f64 = 0.5;
+/// The hidden-edge dash length (mm) — a FIXED on/off length (equal dash and gap) so the
+/// dashed pattern is a deterministic constant, never derived from anything variable.
+/// Shared by every serializer (SVG `stroke-dasharray`, PDF `d`, PNG dashed Bresenham).
+pub const HIDDEN_DASH_MM: f64 = 1.2;
+
+/// The axis-aligned 2D bounding box of a segment list: `(min_x, min_y, max_x, max_y)`,
+/// or `None` for an empty list. NaN-SAFE: it folds with a strict `>` / `<` compare in a
+/// fixed order, treating non-finite coordinates as no-ops — never `partial_cmp().unwrap()`.
+fn view_bbox(segs: &[Segment2D]) -> Option<(f64, f64, f64, f64)> {
+    let mut acc: Option<(f64, f64, f64, f64)> = None;
+    for s in segs {
+        for &(x, y) in &[s.a, s.b] {
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            acc = Some(match acc {
+                None => (x, y, x, y),
+                Some((min_x, min_y, max_x, max_y)) => (
+                    if x < min_x { x } else { min_x },
+                    if y < min_y { y } else { min_y },
+                    if x > max_x { x } else { max_x },
+                    if y > max_y { y } else { max_y },
+                ),
+            });
+        }
+    }
+    acc
+}
+
+/// Escape a string for inclusion in SVG/XML text content and double-quoted attribute
+/// values. `&` is replaced FIRST (so the `&` it introduces in the other replacements is
+/// not double-escaped), then `<`, `>`, `"`. Pure char math, fully deterministic — every
+/// piece of DYNAMIC text written into the SVG (title-block rows, view labels, the
+/// `data-view` attribute) runs through this so a `&`/`<`/`>`/`"` in a user's `emit` name
+/// never produces malformed XML. Machine-generated numeric coordinates are NOT escaped.
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Standard-alphabet base64 encode (RFC 4648), with `=` padding — a tiny deterministic
+/// encoder (std ships none) used only to inline a shaded PNG into an SVG `data:` URI. Pure
+/// byte math, no allocation churn beyond the output `String`, fully deterministic.
+fn base64_encode(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    let mut chunks = data.chunks_exact(3);
+    for c in &mut chunks {
+        let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
+        out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
+        out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
+        out.push(ALPHABET[((n >> 6) & 0x3F) as usize] as char);
+        out.push(ALPHABET[(n & 0x3F) as usize] as char);
+    }
+    // The final 1 or 2 leftover bytes pad with `=`.
+    let rem = chunks.remainder();
+    match rem.len() {
+        1 => {
+            let n = (rem[0] as u32) << 16;
+            out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
+            out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        2 => {
+            let n = ((rem[0] as u32) << 16) | ((rem[1] as u32) << 8);
+            out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
+            out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
+            out.push(ALPHABET[((n >> 6) & 0x3F) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
+}
+
+impl Drawing {
+    /// Compute the deterministic sheet layout — the placement math, ONCE. The four views
+    /// lay out in the standard THIRD-ANGLE arrangement (TOP directly above FRONT, RIGHT
+    /// directly beside FRONT, ISO in the upper-right), under ONE shared scale maximized to
+    /// FILL the drawing area; each view is CENTERED on its slot and aligned so FRONT/TOP
+    /// share a center-x (vertical projection lines) and FRONT/RIGHT a center-y (horizontal
+    /// projection lines). Each view's label sits directly under it; a BORDER frames the
+    /// sheet; the title block stays at the bottom. Every coordinate is quantized via
+    /// [`crate::geom::quantize`]; sections come back in fixed order ([`PHASE1_VIEWS`] then
+    /// the title block), iterating only `Vec`s and the fixed view array (no `HashMap`), so
+    /// the placement is a deterministic function of the views and the three serializers can
+    /// never disagree.
+    pub fn layout(&self) -> SheetLayout {
+        // The drawing area above the title block (the border sits at MARGIN; the views fill
+        // inside it). `area_h_views` reserves a sliver of the bottom of each row for the
+        // labels-under-views, so a maximally-scaled view never overruns its own label.
+        let area_x = MARGIN;
+        let area_y = MARGIN;
+        let area_w = SHEET_W - 2.0 * MARGIN;
+        let area_h = SHEET_H - 2.0 * MARGIN - TITLE_H;
+        // Two label rows (top row + bottom row), each LABEL_GAP + a line of text tall.
+        let label_room = 2.0 * (LABEL_GAP + 4.0);
+        let area_h_views = area_h - label_room;
+
+        // Each view's raw 2D extent (vw, vh) at scale 1, NaN-safe (empty → 0). Computed in
+        // fixed PHASE1_VIEWS order; the helper folds with strict compares, never unwrap.
+        let extent = |dir: ViewDir| -> (f64, f64) {
+            self.views
+                .iter()
+                .find(|v| v.dir == dir)
+                .and_then(|v| view_bbox(&v.segments))
+                .map(|(min_x, min_y, max_x, max_y)| {
+                    let w = max_x - min_x;
+                    let h = max_y - min_y;
+                    (
+                        if w.is_finite() && w > 0.0 { w } else { 0.0 },
+                        if h.is_finite() && h > 0.0 { h } else { 0.0 },
+                    )
+                })
+                .unwrap_or((0.0, 0.0))
+        };
+        let (front_w, front_h) = extent(ViewDir::Front);
+        let (top_w, top_h) = extent(ViewDir::Top);
+        let (right_w, right_h) = extent(ViewDir::Right);
+        let (iso_w, iso_h) = extent(ViewDir::Iso);
+
+        // The aligned block's column widths and row heights (raw, at scale 1). Left column
+        // = FRONT over TOP (share center-x); right column = RIGHT under ISO. Top row = TOP
+        // / ISO; bottom row = FRONT / RIGHT. `max` keeps both members of a column/row
+        // inside it.
+        let max2 = |a: f64, b: f64| -> f64 { if a > b { a } else { b } };
+        let left_col_w = max2(front_w, top_w);
+        let right_col_w = max2(right_w, iso_w);
+        let top_row_h = max2(top_h, iso_h);
+        let bot_row_h = max2(front_h, right_h);
+
+        // ONE shared scale, maximized to FILL the area. The block needs
+        // (left_col_w + right_col_w) wide + GAP and (top_row_h + bot_row_h) tall + GAP, so
+        // pick the scale that just fits both, times FILL. Denominators are quantized (no
+        // trailing-bit noise); a degenerate / non-finite block falls back to scale 1 —
+        // never a divide-by-zero or NaN.
+        let block_raw_w = crate::geom::quantize(left_col_w + right_col_w);
+        let block_raw_h = crate::geom::quantize(top_row_h + bot_row_h);
+        let scale = {
+            let avail_w = area_w - GAP;
+            let avail_h = area_h_views - GAP;
+            let s_w = if block_raw_w > 0.0 && avail_w.is_finite() && avail_w > 0.0 {
+                avail_w / block_raw_w
+            } else {
+                f64::INFINITY
+            };
+            let s_h = if block_raw_h > 0.0 && avail_h.is_finite() && avail_h > 0.0 {
+                avail_h / block_raw_h
+            } else {
+                f64::INFINITY
+            };
+            let s = FILL * if s_w < s_h { s_w } else { s_h };
+            if s.is_finite() && s > 0.0 { s } else { 1.0 }
+        };
+        let scale = crate::geom::quantize(scale);
+
+        // The assembled block size at the final scale, then CENTER it in the area.
+        let block_w = (left_col_w + right_col_w) * scale + GAP;
+        let block_h = (top_row_h + bot_row_h) * scale + GAP;
+        let block_x = area_x + (area_w - block_w) / 2.0;
+        let block_y = area_y + (area_h_views - block_h) / 2.0;
+
+        // The slot CENTERS (the point each view is centered on). Columns: left column holds
+        // FRONT/TOP, right column holds RIGHT/ISO. Rows: top row holds TOP/ISO, bottom row
+        // holds FRONT/RIGHT. FRONT & TOP therefore share `left_cx`; FRONT & RIGHT share
+        // `bot_cy` — exactly the third-angle alignment.
+        let left_cx = block_x + left_col_w * scale / 2.0;
+        let right_cx = block_x + left_col_w * scale + GAP + right_col_w * scale / 2.0;
+        let top_cy = block_y + top_row_h * scale / 2.0;
+        let bot_cy = block_y + top_row_h * scale + GAP + bot_row_h * scale / 2.0;
+        let slot_center = |dir: ViewDir| -> (f64, f64) {
+            match dir {
+                ViewDir::Front => (left_cx, bot_cy),  // anchor (lower-left)
+                ViewDir::Top => (left_cx, top_cy),    // directly ABOVE front (shared cx)
+                ViewDir::Right => (right_cx, bot_cy), // directly RIGHT of front (shared cy)
+                ViewDir::Iso => (right_cx, top_cy),   // upper-right spare slot
+            }
+        };
+
+        let mut sections: Vec<LayoutSection> = Vec::with_capacity(PHASE1_VIEWS.len() + 1);
+
+        // One View section per PHASE1_VIEWS entry, in fixed order; segments are already
+        // canonical-ordered by the backend.
+        for &dir in &PHASE1_VIEWS {
+            let Some(view) = self.views.iter().find(|v| v.dir == dir) else {
+                continue;
+            };
+            let (cx, cy) = slot_center(dir);
+            let mut lines: Vec<LineP> = Vec::with_capacity(view.segments.len());
+
+            // Place the view's geometry CENTERED on its slot center: scale it about the
+            // view's own bbox center, flip Y (sheet Y grows downward, drawing Y grows
+            // upward). A view smaller than its slot is centered, not corner-stuck; an empty
+            // view has no bbox — just its label.
+            //
+            // Track the PLACED bbox (min/max x & y) so the label can sit centered under the
+            // view's actual extent AND the shaded raster knows where to go.
+            let mut placed_bbox: Option<(f64, f64, f64, f64)> = None;
+            if let Some((min_x, min_y, max_x, max_y)) = view_bbox(&view.segments) {
+                let view_cx = (min_x + max_x) / 2.0;
+                let view_cy = (min_y + max_y) / 2.0;
+                let place = |x: f64, y: f64| -> (f64, f64) {
+                    let px = cx + (x - view_cx) * scale;
+                    // Flip Y about the view center so the part is upright (sheet Y grows
+                    // downward, drawing Y grows upward).
+                    let py = cy - (y - view_cy) * scale;
+                    (crate::geom::quantize(px), crate::geom::quantize(py))
+                };
+                let mut grow = |x: f64, y: f64| {
+                    placed_bbox = Some(match placed_bbox {
+                        None => (x, y, x, y),
+                        Some((lx, ly, hx, hy)) => (
+                            if x < lx { x } else { lx },
+                            if y < ly { y } else { ly },
+                            if x > hx { x } else { hx },
+                            if y > hy { y } else { hy },
+                        ),
+                    });
+                };
+                for s in &view.segments {
+                    let (x1, y1) = place(s.a.0, s.a.1);
+                    let (x2, y2) = place(s.b.0, s.b.1);
+                    grow(x1, y1);
+                    grow(x2, y2);
+                    // Carry the segment's visibility through to the line so the serializer
+                    // draws hidden edges dashed; visible edges solid.
+                    lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH, kind: s.kind });
+                }
+            }
+
+            // The placed sheet rect (mm, top-left origin, Y-down) of this view — where the
+            // shaded raster goes. Derived from the placed line bbox; `None` for an empty
+            // view. Quantized like every other coordinate so the layout stays deterministic.
+            let placed = placed_bbox.map(|(lx, ly, hx, hy)| {
+                (
+                    crate::geom::quantize(lx),
+                    crate::geom::quantize(ly),
+                    crate::geom::quantize(hx - lx),
+                    crate::geom::quantize(hy - ly),
+                )
+            });
+
+            // The view label, centered horizontally on the view's PLACED bbox center-x,
+            // just BELOW its placed bottom (LABEL_GAP). An empty view has no placed bbox →
+            // fall back to the slot center so the label still sits in the slot. The mono
+            // label is approx-centered by shifting the left-baseline anchor left by half
+            // its rendered width (`chars * 0.6 * size`) — deterministic, no measurement.
+            let label = dir.label();
+            let label_size = 3.0_f64;
+            let (label_cx, label_bottom) = match placed_bbox {
+                Some((lx, _ly, hx, hy)) => ((lx + hx) / 2.0, hy),
+                None => (cx, cy),
+            };
+            let half_text = 0.5 * label.chars().count() as f64 * 0.6 * label_size;
+            let lx = crate::geom::quantize(label_cx - half_text);
+            let ly = crate::geom::quantize(label_bottom + LABEL_GAP + label_size);
+            let texts = vec![TextP { x: lx, y: ly, size: label_size, content: label.to_string() }];
+
+            sections.push(LayoutSection {
+                kind: SectionKind::View(dir),
+                // Carry the view's shaded raster (if any) + its placed rect so the
+                // serializers can blit/embed it. `None` on the wireframe path.
+                shaded: view.shaded.clone(),
+                placed,
+                lines,
+                rects: Vec::new(),
+                texts,
+            });
+        }
+
+        // The title block: a framed strip across the bottom of the sheet.
+        let tb_y = SHEET_H - MARGIN - TITLE_H;
+        let tb_x = MARGIN;
+        let tb_w = SHEET_W - 2.0 * MARGIN;
+        let frame = RectP {
+            x: crate::geom::quantize(tb_x),
+            y: crate::geom::quantize(tb_y),
+            w: crate::geom::quantize(tb_w),
+            h: TITLE_H,
+            width: FRAME_WIDTH,
+        };
+        // The sheet BORDER: a classic drawing frame inset MARGIN from the sheet edge,
+        // wrapping the whole drawing (views + title block). It is a RectP like the
+        // title-block frame, so every serializer already draws it.
+        let border = RectP {
+            x: crate::geom::quantize(MARGIN),
+            y: crate::geom::quantize(MARGIN),
+            w: crate::geom::quantize(SHEET_W - 2.0 * MARGIN),
+            h: crate::geom::quantize(SHEET_H - 2.0 * MARGIN),
+            width: BORDER_WIDTH,
+        };
+
+        // Overall dimensions: "W × D × H mm" via format_value, or "—" when unmeasurable
+        // (never a fabricated number).
+        let dims = match self.overall {
+            Some((w, d, h)) => format!(
+                "{} × {} × {} {}",
+                format_value(w),
+                format_value(d),
+                format_value(h),
+                self.units,
+            ),
+            None => format!("— {}", self.units),
+        };
+        // The title-block text rows, at fixed offsets inside the strip (deterministic).
+        let row = |i: f64| -> f64 { crate::geom::quantize(tb_y + 5.0 + i * 5.0) };
+        let tx = crate::geom::quantize(tb_x + 3.0);
+        let texts = vec![
+            TextP { x: tx, y: row(0.0), size: 3.5, content: self.title.clone() },
+            TextP { x: tx, y: row(1.0), size: 3.0, content: format!("overall: {dims}") },
+            TextP {
+                x: tx,
+                y: row(2.0),
+                size: 3.0,
+                content: format!("scale: {}:1   units: {}", format_value(scale), self.units),
+            },
+            TextP {
+                x: tx,
+                y: row(3.0),
+                size: 3.0,
+                content: format!("datum cad v{}   sheet 1/1", self.version),
+            },
+        ];
+
+        sections.push(LayoutSection {
+            kind: SectionKind::TitleBlock,
+            shaded: None,
+            placed: None,
+            lines: Vec::new(),
+            // The sheet border first (outermost frame), then the title-block strip frame.
+            rects: vec![border, frame],
+            texts,
+        });
+
+        SheetLayout {
+            sheet_w: SHEET_W,
+            sheet_h: SHEET_H,
+            scale,
+            sections,
+        }
+    }
+
+    /// Render the drawing as a deterministic, newline-terminated SVG sheet — over the
+    /// shared [`Drawing::layout`].
+    ///
+    /// Emits a `<g data-view="LABEL">` per `View` section (its `<line>`s with the LineP
+    /// stroke width + the label `<text>`) and a `<g data-title-block="1">` with the
+    /// `<rect>` (from the RectP) + the text rows. Every number prints via
+    /// [`format_value`]; sections and their Vecs iterate in fixed order (no `HashMap`), so
+    /// the output is BYTE-IDENTICAL across runs.
+    pub fn render_svg(&self) -> String {
+        let layout = self.layout();
+
+        let mut out = String::new();
+        let _ = writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+        let _ = writeln!(
+            out,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}" width="{}mm" height="{}mm">"#,
+            format_value(layout.sheet_w),
+            format_value(layout.sheet_h),
+            format_value(layout.sheet_w),
+            format_value(layout.sheet_h),
+        );
+
+        for section in &layout.sections {
+            match &section.kind {
+                SectionKind::View(dir) => {
+                    let _ = writeln!(out, r#"  <g data-view="{}">"#, escape_xml(dir.label()));
+                    // SHADED mode (M11 `--color`): a view with a raster embeds it as a
+                    // base64 PNG `<image>` at its placed rect — INSTEAD of the wireframe
+                    // lines (the raster already carries shaded surfaces + black edges). The
+                    // no-color path has no raster, so the lines below render as today.
+                    if let (Some(raster), Some((px, py, pw, ph))) =
+                        (&section.shaded, section.placed)
+                    {
+                        let png = crate::draw_png::encode_rgb_png(raster.w, raster.h, &raster.rgb);
+                        let b64 = base64_encode(&png);
+                        let _ = writeln!(
+                            out,
+                            r#"    <image x="{}" y="{}" width="{}" height="{}" href="data:image/png;base64,{}"/>"#,
+                            format_value(px),
+                            format_value(py),
+                            format_value(pw),
+                            format_value(ph),
+                            b64,
+                        );
+                    } else {
+                        for l in &section.lines {
+                            // A hidden edge gets a fixed (deterministic) dash pattern in mm
+                            // user units; a visible edge has no dash attribute.
+                            let dash = match l.kind {
+                                EdgeKind::Visible => String::new(),
+                                EdgeKind::Hidden => format!(
+                                    r#" stroke-dasharray="{} {}""#,
+                                    format_value(HIDDEN_DASH_MM),
+                                    format_value(HIDDEN_DASH_MM),
+                                ),
+                            };
+                            let _ = writeln!(
+                                out,
+                                r#"    <line x1="{}" y1="{}" x2="{}" y2="{}" stroke="black" stroke-width="{}"{}/>"#,
+                                format_value(l.x1),
+                                format_value(l.y1),
+                                format_value(l.x2),
+                                format_value(l.y2),
+                                format_value(l.width),
+                                dash,
+                            );
+                        }
+                    }
+                    for t in &section.texts {
+                        let _ = writeln!(
+                            out,
+                            r#"    <text x="{}" y="{}" font-family="monospace" font-size="{}">{}</text>"#,
+                            format_value(t.x),
+                            format_value(t.y),
+                            format_value(t.size),
+                            escape_xml(&t.content),
+                        );
+                    }
+                    let _ = writeln!(out, "  </g>");
+                }
+                SectionKind::TitleBlock => {
+                    let _ = writeln!(out, r#"  <g data-title-block="1">"#);
+                    for r in &section.rects {
+                        let _ = writeln!(
+                            out,
+                            r#"    <rect x="{}" y="{}" width="{}" height="{}" fill="none" stroke="black" stroke-width="{}"/>"#,
+                            format_value(r.x),
+                            format_value(r.y),
+                            format_value(r.w),
+                            format_value(r.h),
+                            format_value(r.width),
+                        );
+                    }
+                    for t in &section.texts {
+                        let _ = writeln!(
+                            out,
+                            r#"    <text x="{}" y="{}" font-family="monospace" font-size="{}">{}</text>"#,
+                            format_value(t.x),
+                            format_value(t.y),
+                            format_value(t.size),
+                            escape_xml(&t.content),
+                        );
+                    }
+                    let _ = writeln!(out, "  </g>");
+                }
+            }
+        }
+
+        let _ = writeln!(out, "</svg>");
+        out
+    }
+
+    /// A thin delegating shim kept so existing callers (the CLI) keep compiling while they
+    /// migrate to [`Drawing::render_svg`]. Do NOT remove until every caller is updated.
+    pub fn render(&self) -> String {
+        self.render_svg()
+    }
+
+    /// Render the drawing as a deterministic, dependency-free vector PDF — over the same
+    /// shared [`Drawing::layout`] (so it can never disagree with the SVG/PNG).
+    pub fn render_pdf(&self) -> Vec<u8> {
+        crate::draw_pdf::render(&self.layout())
+    }
+
+    /// Render the drawing as a deterministic, dependency-free 8-bit grayscale RASTER PNG —
+    /// over the same shared [`Drawing::layout`] (so it can never disagree with the
+    /// SVG/PDF). This is the "the AI must SEE what it built" format: vision models consume
+    /// raster pixels, not vector markup.
+    pub fn render_png(&self) -> Vec<u8> {
+        crate::draw_png::render(&self.layout())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal mock backend that implements EVERY abstract trait method (so it
+    /// compiles) and OVERRIDES the defaulted `project_hlr` / `bounding_extent` to feed
+    /// `project_drawing` controlled data. Per-view behaviour and extents are configured
+    /// per construction so each test drives one path.
+    struct MockBackend {
+        /// What `project_hlr` returns for each successive call (one per PHASE1_VIEWS,
+        /// front→top→right→iso). Each is `Ok(segments)` or an `Err` to simulate a failed
+        /// view.
+        per_view: Vec<GeometryResult<Vec<Segment2D>>>,
+        /// The cursor into `per_view`.
+        next: usize,
+        /// `Some(ext)` ⇒ `bounding_extent` returns `Ok(ext)`; `None` ⇒ it errors (the
+        /// overall=None path).
+        extent: Option<f64>,
+        /// `true` ⇒ `render_shaded` returns a known FIXED RGB buffer of the requested size
+        /// (the recognizable mock pattern); `false` ⇒ it returns an `Err` (the no-render
+        /// path). Used by the `--color` (shaded) tests. The render is a deterministic
+        /// function of `(w, hgt)`, so the renderer logic is tested deterministically.
+        render: bool,
+    }
+
+    /// The single mock-render fill color (so a sheet pixel can be checked against it).
+    const MOCK_RENDER_RGB: (u8, u8, u8) = (0x11, 0x88, 0xCC);
+
+    impl MockBackend {
+        fn new(per_view: Vec<GeometryResult<Vec<Segment2D>>>, extent: Option<f64>) -> Self {
+            MockBackend {
+                per_view,
+                next: 0,
+                extent,
+                render: false,
+            }
+        }
+
+        /// Build a mock whose `render_shaded` returns a known solid-color RGB buffer of the
+        /// requested size (the shaded-mode tests).
+        fn with_render(per_view: Vec<GeometryResult<Vec<Segment2D>>>, extent: Option<f64>) -> Self {
+            MockBackend {
+                per_view,
+                next: 0,
+                extent,
+                render: true,
+            }
+        }
+    }
+
+    impl GeometryBackend for MockBackend {
+        fn cylinder(&mut self, _d: f64, _h: f64) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn box3(&mut self, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn cut(&mut self, _a: Handle, _b: Handle) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn fuse(&mut self, _a: Handle, _b: Handle) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn translate(&mut self, h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<Handle> {
+            Ok(h)
+        }
+        fn compound(&mut self, _parts: &[Handle]) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn distance(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn bounding_extent(
+            &mut self,
+            _h: Handle,
+            _dx: f64,
+            _dy: f64,
+            _dz: f64,
+        ) -> GeometryResult<f64> {
+            match self.extent {
+                Some(e) => Ok(e),
+                None => Err(GeometryError::new("mock: unmeasurable")),
+            }
+        }
+        fn write_step(&mut self, _h: Handle, _path: &std::path::Path) -> GeometryResult<()> {
+            Ok(())
+        }
+        fn write_stl(
+            &mut self,
+            _h: Handle,
+            _path: &std::path::Path,
+            _linear_deflection: f64,
+        ) -> GeometryResult<usize> {
+            Ok(0)
+        }
+        // The drawing primitive under test: hand back the next pre-canned view result.
+        // The up vector is ignored by the mock (it returns fixed data); the signature is
+        // threaded only so it matches the trait.
+        #[allow(clippy::too_many_arguments)]
+        fn project_hlr(
+            &mut self,
+            _h: Handle,
+            _dx: f64,
+            _dy: f64,
+            _dz: f64,
+            _ux: f64,
+            _uy: f64,
+            _uz: f64,
+        ) -> GeometryResult<Vec<Segment2D>> {
+            let i = self.next;
+            self.next += 1;
+            self.per_view
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| Ok(Vec::new()))
+        }
+        // The shaded-render primitive (M11 `--color`): return a known FIXED solid-color RGB
+        // buffer of the requested size, or an Err when rendering is off (the no-render
+        // path). The direction/up vectors are ignored by the mock; the signature is
+        // threaded to match the trait. Because the bytes are a deterministic function of
+        // (w, hgt), the renderer logic is tested deterministically.
+        #[allow(clippy::too_many_arguments)]
+        fn render_shaded(
+            &mut self,
+            _h: Handle,
+            _dx: f64,
+            _dy: f64,
+            _dz: f64,
+            _ux: f64,
+            _uy: f64,
+            _uz: f64,
+            w: u32,
+            hgt: u32,
+        ) -> GeometryResult<Vec<u8>> {
+            if !self.render {
+                return Err(GeometryError::new("mock: rendering disabled"));
+            }
+            let (r, g, b) = MOCK_RENDER_RGB;
+            Ok([r, g, b].repeat((w as usize) * (hgt as usize)))
+        }
+    }
+
+    /// Decode an RGB PNG (color_type 2) rendered by `draw_png` back to `(w, h, pixels)`
+    /// where `pixels[(y*w+x)*3 + c]` is channel `c` (test-only). Walks the stored-DEFLATE
+    /// blocks the encoder emits and strips each row's leading filter byte.
+    fn decode_rgb_png(png: &[u8]) -> (usize, usize, Vec<u8>) {
+        // IHDR data starts at byte 16 (sig 8 + len 4 + type 4); width/height are BE u32s.
+        let be = |b: &[u8]| {
+            ((b[0] as usize) << 24) | ((b[1] as usize) << 16) | ((b[2] as usize) << 8) | b[3] as usize
+        };
+        let w = be(&png[16..20]);
+        let h = be(&png[20..24]);
+        // Walk chunks for the IDAT.
+        let mut i = 8usize;
+        let mut idat: Vec<u8> = Vec::new();
+        while i + 8 <= png.len() {
+            let len = be(&png[i..i + 4]);
+            let kind = &png[i + 4..i + 8];
+            if kind == b"IDAT" {
+                idat.extend_from_slice(&png[i + 8..i + 8 + len]);
+            }
+            i = i + 8 + len + 4;
+        }
+        // Strip the 2-byte zlib header + 4-byte Adler trailer, walk stored blocks.
+        let body = &idat[2..idat.len() - 4];
+        let mut p = 0usize;
+        let mut filtered = Vec::new();
+        loop {
+            let bfinal = body[p] & 1 == 1;
+            let len = u16::from_le_bytes([body[p + 1], body[p + 2]]) as usize;
+            p += 5;
+            filtered.extend_from_slice(&body[p..p + len]);
+            p += len;
+            if bfinal {
+                break;
+            }
+        }
+        let row_bytes = w * 3;
+        let mut pixels = Vec::with_capacity(row_bytes * h);
+        for row in 0..h {
+            let start = row * (1 + row_bytes) + 1;
+            pixels.extend_from_slice(&filtered[start..start + row_bytes]);
+        }
+        (w, h, pixels)
+    }
+
+    /// A simple closed square of VISIBLE edges — a few segments with a known 20mm extent
+    /// so the rendered SVG / overall dims are checkable.
+    fn square_segments(side: f64) -> Vec<Segment2D> {
+        vec![
+            Segment2D { a: (0.0, 0.0), b: (side, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (side, 0.0), b: (side, side), kind: EdgeKind::Visible },
+            Segment2D { a: (side, side), b: (0.0, side), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, side), b: (0.0, 0.0), kind: EdgeKind::Visible },
+        ]
+    }
+
+    #[test]
+    fn project_drawing_happy_path_builds_four_views_and_overall() {
+        let segs = square_segments(20.0);
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+        ];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, warnings) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "widget".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("a non-empty projection succeeds");
+
+        assert_eq!(drawing.views.len(), 4, "four standard views");
+        assert_eq!(drawing.overall, Some((20.0, 20.0, 20.0)));
+        assert!(warnings.is_empty(), "no failed views ⇒ no warnings");
+
+        let svg = drawing.render_svg();
+        assert!(svg.starts_with("<?xml"), "well-formed SVG prologue");
+        assert!(svg.contains("<svg"), "has an <svg> root");
+        assert!(svg.contains("<line"), "has projected edges");
+        assert!(svg.ends_with("</svg>\n"), "newline-terminated, closed");
+        assert!(svg.contains("widget"), "title in the block");
+        assert!(svg.contains("20"), "overall dims show the 20mm extent");
+        for &dir in &PHASE1_VIEWS {
+            assert!(svg.contains(dir.label()), "view label {} present", dir.label());
+        }
+    }
+
+    #[test]
+    fn render_is_byte_identical_across_runs() {
+        // Determinism: rendering the SAME drawing twice yields byte-identical SVG (the
+        // bom.rs render byte-identity discipline, applied to the drawing writer).
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "widget".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+        let a = drawing.render_svg();
+        let b = drawing.render_svg();
+        assert_eq!(a, b, "the SVG must be byte-identical across runs");
+    }
+
+    #[test]
+    fn all_empty_views_is_the_e0470_hard_error() {
+        // Every view projects ZERO edges ⇒ degenerate ⇒ E0470, never a blank SVG.
+        let per_view = vec![
+            Ok(Vec::new()),
+            Ok(Vec::new()),
+            Ok(Vec::new()),
+            Ok(Vec::new()),
+        ];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let err = project_drawing(
+            &mut backend,
+            Handle(0),
+            "empty".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect_err("an all-empty projection is a hard error");
+        assert_eq!(err.code.as_deref(), Some("E0470"));
+    }
+
+    #[test]
+    fn one_nonempty_view_is_ok_with_a_warning_per_failed_view() {
+        // Front projects edges; the other three fail (Err) or are empty. The drawing is
+        // ALLOWED (partial), with NO E0470 and one warning per dropped view.
+        let per_view = vec![
+            Ok(square_segments(10.0)),
+            Err(GeometryError::new("kernel hiccup")),
+            Err(GeometryError::new("kernel hiccup")),
+            Ok(Vec::new()),
+        ];
+        let mut backend = MockBackend::new(per_view, Some(10.0));
+        let (drawing, warnings) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "partial".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("a partially-empty drawing is allowed");
+        assert_eq!(drawing.views.len(), 4);
+        // Two failed views ⇒ two warnings (empty-but-Ok views are not warned).
+        assert_eq!(warnings.len(), 2, "one warning per FAILED view");
+        assert!(warnings.iter().all(|w| w.contains("could not be projected")));
+        // It still renders a valid sheet (no E0470).
+        let svg = drawing.render_svg();
+        assert!(svg.contains("<svg") && svg.contains("<line"));
+    }
+
+    #[test]
+    fn overall_none_renders_an_em_dash_never_a_number() {
+        // bounding_extent errors ⇒ overall=None ⇒ the title block shows "—".
+        let per_view = vec![Ok(square_segments(5.0)), Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
+        let mut backend = MockBackend::new(per_view, None);
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "no-extent".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds even without a measurable extent");
+        assert_eq!(drawing.overall, None);
+        let svg = drawing.render_svg();
+        assert!(svg.contains("overall: —"), "unmeasurable dims render an em-dash");
+    }
+
+    #[test]
+    fn layout_has_four_view_sections_and_a_title_block_with_dims() {
+        // A known mock Drawing yields the fixed-order layout: one section per
+        // PHASE1_VIEWS view (4) then the title block (1), and the title block carries
+        // the overall-dims text row.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "widget".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+
+        let layout = drawing.layout();
+        assert_eq!(layout.sections.len(), 5, "4 views + 1 title block");
+        // The first four sections are the views, in PHASE1_VIEWS order.
+        for (sec, &dir) in layout.sections.iter().zip(PHASE1_VIEWS.iter()) {
+            assert_eq!(sec.kind, SectionKind::View(dir));
+            assert!(!sec.lines.is_empty(), "view {} has placed edges", dir.label());
+        }
+        // The last is the title block: the sheet border + the title-block strip frame +
+        // the dims text row.
+        let tb = &layout.sections[4];
+        assert_eq!(tb.kind, SectionKind::TitleBlock);
+        assert_eq!(tb.rects.len(), 2, "the sheet border + the title-block frame");
+        assert!(
+            tb.texts.iter().any(|t| t.content.contains("overall: 20")),
+            "the title block carries the dims text",
+        );
+    }
+
+    /// A square whose four edges are HIDDEN (an occluded feature) — to exercise the
+    /// dashed render path end-to-end.
+    fn hidden_square_segments(side: f64) -> Vec<Segment2D> {
+        vec![
+            Segment2D { a: (0.0, 0.0), b: (side, 0.0), kind: EdgeKind::Hidden },
+            Segment2D { a: (side, 0.0), b: (side, side), kind: EdgeKind::Hidden },
+            Segment2D { a: (side, side), b: (0.0, side), kind: EdgeKind::Hidden },
+            Segment2D { a: (0.0, side), b: (0.0, 0.0), kind: EdgeKind::Hidden },
+        ]
+    }
+
+    #[test]
+    fn layout_carries_segment_kind_into_line_kind() {
+        // A view whose first edge is Visible and whose second is Hidden must produce a
+        // layout where the matching LineP carries the SAME kind — the layout is the single
+        // source the three serializers read, so kind must round-trip through it.
+        let segs = vec![
+            Segment2D { a: (0.0, 0.0), b: (20.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D { a: (0.0, 5.0), b: (20.0, 5.0), kind: EdgeKind::Hidden },
+        ];
+        let per_view = vec![Ok(segs.clone()), Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "kinds".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+
+        let layout = drawing.layout();
+        let front = &layout.sections[0];
+        assert_eq!(front.kind, SectionKind::View(ViewDir::Front));
+        // The canonical order sorts by geometry; both edges survive, one of each kind.
+        assert_eq!(front.lines.len(), 2, "both edges placed");
+        assert!(
+            front.lines.iter().any(|l| l.kind == EdgeKind::Visible),
+            "a visible line is present",
+        );
+        assert!(
+            front.lines.iter().any(|l| l.kind == EdgeKind::Hidden),
+            "a hidden line is present",
+        );
+    }
+
+    #[test]
+    fn render_svg_emits_dasharray_iff_a_hidden_line_is_present() {
+        // All-visible: no `stroke-dasharray` anywhere.
+        let vis = square_segments(20.0);
+        let per_view = vec![Ok(vis.clone()), Ok(vis.clone()), Ok(vis.clone()), Ok(vis)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "all-visible".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+        let svg = drawing.render_svg();
+        assert!(
+            !svg.contains("stroke-dasharray"),
+            "an all-visible drawing has NO dashed lines",
+        );
+
+        // A view containing hidden edges: the SVG carries `stroke-dasharray` with the
+        // fixed dash length.
+        let hid = hidden_square_segments(20.0);
+        let per_view = vec![Ok(hid), Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "has-hidden".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+        let svg = drawing.render_svg();
+        assert!(
+            svg.contains(&format!(
+                r#"stroke-dasharray="{} {}""#,
+                format_value(HIDDEN_DASH_MM),
+                format_value(HIDDEN_DASH_MM),
+            )),
+            "a hidden line renders a fixed-length dash pattern",
+        );
+    }
+
+    #[test]
+    fn render_pdf_smoke_via_mock_backend() {
+        // The PDF path runs over the SAME layout as the SVG: a happy-path projection
+        // renders non-empty bytes with the PDF magic.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "widget".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+
+        let pdf = drawing.render_pdf();
+        assert!(pdf.starts_with(b"%PDF"), "PDF magic header");
+        assert!(!pdf.is_empty());
+    }
+
+    #[test]
+    fn render_png_smoke_via_mock_backend() {
+        // The PNG path runs over the SAME layout as the SVG/PDF: a happy-path projection
+        // renders non-empty bytes with the 8-byte PNG signature.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "widget".to_string(),
+            "0.7.0.0".to_string(),
+        )
+        .expect("projection succeeds");
+
+        let png = drawing.render_png();
+        assert_eq!(
+            &png[0..8],
+            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+            "PNG signature",
+        );
+        assert!(!png.is_empty());
+    }
+
+    #[test]
+    fn project_drawing_with_shaded_builds_rasters_and_placed_rects() {
+        // The `--color` happy path: a mock whose render_shaded returns a known buffer ⇒
+        // every view carries a shaded raster + a placed rect, and the layout's view sections
+        // carry the raster + placed.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "shaded".to_string(),
+            "0.7.3.0".to_string(),
+            true,
+        )
+        .expect("projection succeeds");
+
+        // Every view carries a shaded raster of its slot's pixel size (w*h*3 bytes).
+        assert!(
+            drawing.views.iter().all(|v| {
+                v.shaded
+                    .as_ref()
+                    .is_some_and(|r| r.rgb.len() == (r.w as usize) * (r.h as usize) * 3 && r.w > 0)
+            }),
+            "each view has a correctly-sized shaded raster",
+        );
+
+        let layout = drawing.layout();
+        // The view sections carry the raster + placed rect (the title block does not).
+        let shaded_views = layout
+            .sections
+            .iter()
+            .filter(|s| matches!(s.kind, SectionKind::View(_)))
+            .filter(|s| s.shaded.is_some() && s.placed.is_some())
+            .count();
+        assert!(shaded_views > 0, "the view sections carry the shaded raster + placed rect");
+        // The title block never carries a raster.
+        let tb = layout.sections.last().unwrap();
+        assert_eq!(tb.kind, SectionKind::TitleBlock);
+        assert!(tb.shaded.is_none(), "the title block carries no raster");
+    }
+
+    #[test]
+    fn project_drawing_with_false_leaves_shaded_none() {
+        // `shaded = false` (the default project_drawing path) ⇒ no render_shaded call ⇒
+        // every view's shaded is None ⇒ no raster in the layout (wireframe-only, unchanged).
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        // Even though the mock COULD render, shaded=false must not call it.
+        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "plain".to_string(),
+            "0.7.3.0".to_string(),
+            false,
+        )
+        .expect("projection succeeds");
+        assert!(drawing.views.iter().all(|v| v.shaded.is_none()), "no raster when shaded=false");
+        let layout = drawing.layout();
+        assert!(
+            layout.sections.iter().all(|s| s.shaded.is_none()),
+            "no raster anywhere when colors are off",
+        );
+    }
+
+    #[test]
+    fn shaded_all_views_fail_is_the_e0471_hard_error() {
+        // `--color` requested but render_shaded ALWAYS errs (no kernel/GL): not one view
+        // produces a raster ⇒ the hard error E0471, never a grayscale line drawing claiming
+        // success (the no-silent-failure invariant). The message carries the first
+        // shaded-render warning so the user sees WHY.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        // `new` ⇒ render disabled ⇒ render_shaded is always Err, while project_hlr succeeds.
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let err = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "no-gl".to_string(),
+            "0.7.3.0".to_string(),
+            true,
+        )
+        .expect_err("an all-shaded-fail --color render is a hard error");
+        assert_eq!(err.code.as_deref(), Some("E0471"));
+        assert!(
+            err.message.contains("could not be shaded-rendered"),
+            "the message carries the first shaded-render warning, got: {}",
+            err.message,
+        );
+
+        // The non-shaded (shaded=false) path is UNAFFECTED: the same backend renders a plain
+        // wireframe drawing with no error.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "no-gl".to_string(),
+            "0.7.3.0".to_string(),
+            false,
+        )
+        .expect("the no-color path is unaffected by the all-shaded-fail guard");
+        assert!(drawing.views.iter().all(|v| v.shaded.is_none()));
+    }
+
+    #[test]
+    fn render_svg_emits_image_iff_shaded() {
+        // SHADED: the SVG embeds a base64 PNG `<image … data:image/png;base64,` per view.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "shaded".to_string(),
+            "0.7.3.0".to_string(),
+            true,
+        )
+        .expect("projection succeeds");
+        let svg = drawing.render_svg();
+        assert!(svg.contains("<image "), "a shaded view embeds an <image>");
+        assert!(svg.contains("data:image/png;base64,"), "the image is a base64 PNG data URI");
+        // A shaded view draws the raster INSTEAD of wireframe lines.
+        assert!(!svg.contains("<line"), "a shaded view draws no wireframe lines");
+
+        // WITHOUT shaded (no-color path): no `<image>` anywhere — the wireframe-only SVG.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            "plain".to_string(),
+            "0.7.3.0".to_string(),
+        )
+        .expect("projection succeeds");
+        let svg = drawing.render_svg();
+        assert!(!svg.contains("<image"), "no shaded ⇒ no <image>");
+        assert!(svg.contains("<line"), "the no-color path draws wireframe lines");
+    }
+
+    #[test]
+    fn base64_encode_round_trips_known_vectors() {
+        // The tiny base64 encoder used for the SVG data URI — RFC 4648 standard alphabet,
+        // `=` padding. A few canonical vectors pin the alphabet + padding.
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        // The two non-alphanumeric alphabet chars (`+`, `/`) appear for the right bytes.
+        assert_eq!(base64_encode(&[0xFB, 0xFF]), "+/8=");
+    }
+
+    #[test]
+    fn escape_xml_escapes_the_xml_metacharacters_and_amp_first() {
+        // `&` is escaped FIRST so it is never double-escaped; `<`/`>`/`"` follow.
+        assert_eq!(escape_xml("a & b"), "a &amp; b");
+        assert_eq!(escape_xml("<part>"), "&lt;part&gt;");
+        assert_eq!(escape_xml("x\"y"), "x&quot;y");
+        // The amp introduced by a later replacement must not be re-escaped.
+        assert_eq!(escape_xml(r#"R&D <part> "x""#), "R&amp;D &lt;part&gt; &quot;x&quot;");
+        // No metacharacters ⇒ unchanged.
+        assert_eq!(escape_xml("plain title"), "plain title");
+    }
+
+    #[test]
+    fn render_svg_escapes_a_title_with_xml_metacharacters() {
+        // A title carrying `&`, `<`, `>`, `"` must be XML-escaped in the SVG: the escaped
+        // forms appear and the RAW `<part>` does NOT (which would corrupt the markup).
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::new(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing(
+            &mut backend,
+            Handle(0),
+            r#"R&D <part> "x""#.to_string(),
+            "0.7.3.0".to_string(),
+        )
+        .expect("projection succeeds");
+        let svg = drawing.render_svg();
+        assert!(
+            svg.contains("R&amp;D &lt;part&gt; &quot;x&quot;"),
+            "the title is XML-escaped in the SVG",
+        );
+        assert!(!svg.contains("<part>"), "the raw <part> must not appear (it would be malformed)");
+        // The dynamic title introduces no stray `&`: every `&` in the SVG begins a known
+        // entity (`&amp;`/`&lt;`/`&gt;`/`&quot;`), so the document stays well-formed.
+        for (i, _) in svg.match_indices('&') {
+            let tail = &svg[i..];
+            assert!(
+                tail.starts_with("&amp;")
+                    || tail.starts_with("&lt;")
+                    || tail.starts_with("&gt;")
+                    || tail.starts_with("&quot;"),
+                "every & must begin a known XML entity, found a bare & at byte {i}",
+            );
+        }
+    }
+
+    #[test]
+    fn shaded_png_is_rgb_and_renders_the_blit() {
+        // End-to-end shaded PNG: color_type 2 (RGB), and a pixel inside a placed view rect
+        // is the mock render color (the blit ran).
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "shaded".to_string(),
+            "0.7.3.0".to_string(),
+            true,
+        )
+        .expect("projection succeeds");
+        let png = drawing.render_png();
+        // color_type byte is at IHDR offset 9 (after the 8-byte sig + 4 len + 4 type + 8
+        // w/h + 1 depth). Locate the IHDR data start: sig(8)+len(4)+type(4) = 16, +9 = 25.
+        assert_eq!(png[25], 2, "a shaded drawing renders an RGB PNG (color_type 2)");
+        // Find a placed view rect (FRONT) and check a pixel near its center is the mock RGB.
+        let layout = drawing.layout();
+        let front = layout
+            .sections
+            .iter()
+            .find(|s| s.kind == SectionKind::View(ViewDir::Front))
+            .unwrap();
+        let (px, py, pw, ph) = front.placed.expect("front is placed");
+        let cx_mm = px + pw / 2.0;
+        let cy_mm = py + ph / 2.0;
+        let cx = (cx_mm * 4.0).round() as usize; // PX_PER_MM = 4
+        let cy = (cy_mm * 4.0).round() as usize;
+        let (w_px, _h_px, pixels) = decode_rgb_png(&png);
+        let base = (cy * w_px + cx) * 3;
+        assert_eq!(
+            (pixels[base], pixels[base + 1], pixels[base + 2]),
+            MOCK_RENDER_RGB,
+            "the placed view rect blits the mock render color",
+        );
+    }
+
+    #[test]
+    fn shaded_pdf_embeds_an_image_and_keeps_exact_xref() {
+        // End-to-end shaded PDF: an image XObject (`/Subtype /Image`), and the dynamic xref
+        // still has each entry pointing at its `N 0 obj` header.
+        let segs = square_segments(20.0);
+        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let (drawing, _w) = project_drawing_with(
+            &mut backend,
+            Handle(0),
+            "shaded".to_string(),
+            "0.7.3.0".to_string(),
+            true,
+        )
+        .expect("projection succeeds");
+        let pdf = drawing.render_pdf();
+        let find = |needle: &[u8]| {
+            (0..=pdf.len().saturating_sub(needle.len())).any(|i| &pdf[i..i + needle.len()] == needle)
+        };
+        assert!(find(b"/Subtype /Image"), "the shaded PDF embeds an image XObject");
+        // Parse the xref entry count + assert each offset points at its `N 0 obj` header.
+        let xref_kw = (0..pdf.len() - 7)
+            .find(|&i| &pdf[i..i + 7] == b"xref\n0 ")
+            .expect("xref subsection");
+        let count_start = xref_kw + 7;
+        let nl = count_start + pdf[count_start..].iter().position(|&b| b == b'\n').unwrap();
+        let n_entries: usize =
+            std::str::from_utf8(&pdf[count_start..nl]).unwrap().trim().parse().unwrap();
+        let entries_start = nl + 1;
+        for n in 1..n_entries {
+            let off = entries_start + n * 20;
+            let digits = std::str::from_utf8(&pdf[off..off + 10]).unwrap();
+            let obj_off: usize = digits.parse().unwrap();
+            let header = format!("{n} 0 obj");
+            assert_eq!(
+                &pdf[obj_off..obj_off + header.len()],
+                header.as_bytes(),
+                "shaded-PDF xref offset for object {n} still points at its header",
+            );
+        }
+    }
+
+    /// The placed (min_x, min_y, max_x, max_y) bbox of a section's LINES, NaN-safe. Used
+    /// by the third-angle alignment tests to read each view's actual sheet placement.
+    fn section_line_bbox(sec: &LayoutSection) -> Option<(f64, f64, f64, f64)> {
+        let mut acc: Option<(f64, f64, f64, f64)> = None;
+        for l in &sec.lines {
+            for &(x, y) in &[(l.x1, l.y1), (l.x2, l.y2)] {
+                acc = Some(match acc {
+                    None => (x, y, x, y),
+                    Some((lx, ly, hx, hy)) => (
+                        if x < lx { x } else { lx },
+                        if y < ly { y } else { ly },
+                        if x > hx { x } else { hx },
+                        if y > hy { y } else { hy },
+                    ),
+                });
+            }
+        }
+        acc
+    }
+
+    /// The View section for a given direction.
+    fn view_section(layout: &SheetLayout, dir: ViewDir) -> &LayoutSection {
+        layout
+            .sections
+            .iter()
+            .find(|s| s.kind == SectionKind::View(dir))
+            .expect("view section present")
+    }
+
+    /// A drawing whose four views have DISTINCT extents (so alignment/centering is a real
+    /// test, not a symmetric coincidence). Front/right are wider, top is taller, etc.
+    fn distinct_drawing() -> Drawing {
+        let per_view = vec![
+            Ok(square_segments(40.0)), // front
+            Ok(square_segments(30.0)), // top
+            Ok(square_segments(25.0)), // right
+            Ok(square_segments(20.0)), // iso
+        ];
+        let mut backend = MockBackend::new(per_view, Some(40.0));
+        project_drawing(
+            &mut backend,
+            Handle(0),
+            "distinct".to_string(),
+            "0.7.2.0".to_string(),
+        )
+        .expect("projection succeeds")
+        .0
+    }
+
+    #[test]
+    fn third_angle_front_and_top_share_center_x() {
+        // TOP sits directly ABOVE FRONT: their placed geometry shares a common center-x
+        // (vertical projection lines). Assert the centers match within a small tolerance.
+        let drawing = distinct_drawing();
+        let layout = drawing.layout();
+        let (fl, _, fh, _) = section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
+        let (tl, _, th, _) = section_line_bbox(view_section(&layout, ViewDir::Top)).unwrap();
+        let front_cx = (fl + fh) / 2.0;
+        let top_cx = (tl + th) / 2.0;
+        assert!(
+            (front_cx - top_cx).abs() < 0.01,
+            "FRONT center-x {front_cx} must align with TOP center-x {top_cx}",
+        );
+        // And TOP is genuinely ABOVE FRONT (smaller Y = higher on the sheet).
+        let (_, _, _, front_maxy) = section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
+        let (_, top_miny, _, _) = section_line_bbox(view_section(&layout, ViewDir::Top)).unwrap();
+        assert!(top_miny < front_maxy, "TOP sits above FRONT on the sheet");
+    }
+
+    #[test]
+    fn third_angle_front_and_right_share_center_y() {
+        // RIGHT sits directly BESIDE FRONT: their placed geometry shares a common center-y
+        // (horizontal projection lines). Assert the centers match within a small tolerance.
+        let drawing = distinct_drawing();
+        let layout = drawing.layout();
+        let (_, ft, _, fb) = section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
+        let (_, rt, _, rb) = section_line_bbox(view_section(&layout, ViewDir::Right)).unwrap();
+        let front_cy = (ft + fb) / 2.0;
+        let right_cy = (rt + rb) / 2.0;
+        assert!(
+            (front_cy - right_cy).abs() < 0.01,
+            "FRONT center-y {front_cy} must align with RIGHT center-y {right_cy}",
+        );
+        // And RIGHT is genuinely to the RIGHT of FRONT (larger X).
+        let (_, _, front_maxx, _) = section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
+        let (right_minx, _, _, _) = section_line_bbox(view_section(&layout, ViewDir::Right)).unwrap();
+        assert!(right_minx > front_maxx, "RIGHT sits to the right of FRONT");
+    }
+
+    #[test]
+    fn each_label_is_centered_under_its_view() {
+        // Each view's label's center-x ≈ its view's placed center-x, and its baseline is
+        // BELOW the view (labels-under-views, not stranded at a cell corner).
+        let drawing = distinct_drawing();
+        let layout = drawing.layout();
+        for &dir in &PHASE1_VIEWS {
+            let sec = view_section(&layout, dir);
+            let (lx, _ly, hx, hy) = section_line_bbox(sec).unwrap();
+            let view_cx = (lx + hx) / 2.0;
+            let label = &sec.texts[0];
+            // The label is a left-baseline anchor shifted left by half its width; recover
+            // its center the same way the layout placed it.
+            let half_text = 0.5 * label.content.chars().count() as f64 * 0.6 * label.size;
+            let label_cx = label.x + half_text;
+            assert!(
+                (label_cx - view_cx).abs() < 0.5,
+                "{} label center-x {label_cx} ≈ view center-x {view_cx}",
+                dir.label(),
+            );
+            assert!(label.y > hy, "{} label sits BELOW its view", dir.label());
+        }
+    }
+
+    #[test]
+    fn the_sheet_border_rect_exists() {
+        // The title-block section carries a BORDER rect inset MARGIN from the sheet edge
+        // (the classic drawing frame), in addition to the title-block strip frame.
+        let drawing = distinct_drawing();
+        let layout = drawing.layout();
+        let tb = layout.sections.last().unwrap();
+        assert_eq!(tb.kind, SectionKind::TitleBlock);
+        let border = tb.rects.iter().find(|r| {
+            (r.x - MARGIN).abs() < 1e-6
+                && (r.y - MARGIN).abs() < 1e-6
+                && (r.w - (SHEET_W - 2.0 * MARGIN)).abs() < 1e-6
+                && (r.h - (SHEET_H - 2.0 * MARGIN)).abs() < 1e-6
+        });
+        assert!(border.is_some(), "a sheet-border frame inset MARGIN exists");
+        // The SVG renders it (it's a RectP, drawn natively by the SVG path).
+        let svg = drawing.render_svg();
+        assert!(svg.contains("<rect"), "the border + frame render as <rect>");
+    }
+
+    #[test]
+    fn layout_is_deterministic_across_calls() {
+        // Two layout() calls on the same drawing are structurally equal (no HashMap, fixed
+        // consts, quantized coords).
+        let drawing = distinct_drawing();
+        let a = drawing.layout();
+        let b = drawing.layout();
+        assert_eq!(a, b, "two layouts of the same drawing are identical");
+    }
+
+    #[test]
+    fn render_svg_and_png_are_byte_identical_across_runs() {
+        // Determinism end-to-end: the SVG and PNG of the same drawing are byte-identical
+        // across runs (the new centered/aligned placement preserves it).
+        let drawing = distinct_drawing();
+        assert_eq!(drawing.render_svg(), drawing.render_svg(), "SVG byte-identical");
+        assert_eq!(drawing.render_png(), drawing.render_png(), "PNG byte-identical");
+    }
+
+    #[test]
+    fn views_fill_the_drawing_area() {
+        // FILL-to-sheet: the assembled block of placed views spans a large fraction of the
+        // BINDING dimension of the drawing area (proving the over-conservative 0.8×cell
+        // scaling is gone). One axis is maximized; the other is constrained by aspect
+        // ratio, so we require the union to fill ~FILL of whichever axis bound the scale.
+        let drawing = distinct_drawing();
+        let layout = drawing.layout();
+        let mut union: Option<(f64, f64, f64, f64)> = None;
+        for &dir in &PHASE1_VIEWS {
+            if let Some((lx, ly, hx, hy)) = section_line_bbox(view_section(&layout, dir)) {
+                union = Some(match union {
+                    None => (lx, ly, hx, hy),
+                    Some((ux, uy, uxx, uyy)) => {
+                        (ux.min(lx), uy.min(ly), uxx.max(hx), uyy.max(hy))
+                    }
+                });
+            }
+        }
+        let (ux, uy, uxx, uyy) = union.expect("some placed geometry");
+        let span_w = uxx - ux;
+        let span_h = uyy - uy;
+        let area_w = SHEET_W - 2.0 * MARGIN;
+        // The label-reduced view area height (mirrors `area_h_views` in `layout`).
+        let area_h = SHEET_H - 2.0 * MARGIN - TITLE_H;
+        let area_h_views = area_h - 2.0 * (LABEL_GAP + 4.0);
+        let frac_w = span_w / area_w;
+        let frac_h = span_h / area_h_views;
+        // At least one axis is filled near FILL (the other is aspect-constrained).
+        assert!(
+            frac_w > 0.75 || frac_h > 0.75,
+            "the views fill the sheet on the binding axis: frac_w {frac_w}, frac_h {frac_h}",
+        );
+    }
+
+    #[test]
+    fn view_dir_up_table_and_non_parallel_to_dir() {
+        // The page-UP vector per view (the third-angle alignment fix): the four fixed
+        // values, plus the invariant that `up` is never parallel to `dir` — otherwise the
+        // projector's page-X = up × dir would collapse to zero and the orientation would be
+        // undefined.
+        assert_eq!(ViewDir::Front.up(), (0.0, 0.0, 1.0));
+        assert_eq!(ViewDir::Right.up(), (0.0, 0.0, 1.0));
+        assert_eq!(ViewDir::Iso.up(), (0.0, 0.0, 1.0));
+        assert_eq!(ViewDir::Top.up(), (0.0, -1.0, 0.0));
+
+        // For every view, up × dir is non-zero (up not parallel to dir), so page-X is
+        // well-defined.
+        for &dir in &PHASE1_VIEWS {
+            let (dx, dy, dz) = dir.dir();
+            let (ux, uy, uz) = dir.up();
+            let cx = uy * dz - uz * dy;
+            let cy = uz * dx - ux * dz;
+            let cz = ux * dy - uy * dx;
+            let cross_mag2 = cx * cx + cy * cy + cz * cz;
+            assert!(
+                cross_mag2 > 1e-9,
+                "{}: up {:?} must not be parallel to dir {:?} (|up×dir|²={cross_mag2})",
+                dir.label(),
+                (ux, uy, uz),
+                (dx, dy, dz),
+            );
+        }
+    }
+}

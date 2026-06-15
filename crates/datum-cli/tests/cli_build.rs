@@ -1338,3 +1338,478 @@ fn verify_packaging_tray_hard_fails_with_a_too_tight_clearance() {
         "the failure must report a MEASURED clearance value; stdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
+
+// ---- M11 Phase 1: `datum draw` — deterministic SVG engineering drawings -----
+//
+// Each test uses a UNIQUE temp filename (the test name is in the path) to dodge the
+// known pre-existing shared-temp-file race; never reuse a shared path.
+
+#[test]
+fn draw_box_plate_to_svg_exits_zero_and_writes_structural_svg() {
+    // The straight-edged box, end to end through the CLI: `datum draw` must project the
+    // four standard views and write a structurally valid SVG (xml/svg header, at least
+    // one projected line, a closing tag), exiting 0.
+    let out = std::env::temp_dir().join("datum_cli_draw_box_plate.svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw of box_plate should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let svg = std::fs::read_to_string(&out).expect("svg written");
+    assert!(
+        svg.starts_with("<?xml") || svg.contains("<svg"),
+        "the drawing must be an SVG document:\n{svg}"
+    );
+    assert!(svg.contains("<line"), "the drawing must contain projected edges:\n{svg}");
+    assert!(svg.contains("</svg>"), "the SVG must be closed:\n{svg}");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_revolve_disc_to_svg_exits_zero_curved_edge_path() {
+    // A round part (the revolved disc) exercises the CURVED-edge tessellation path end
+    // to end through the CLI: it still projects non-empty views and writes a valid SVG,
+    // exiting 0.
+    let out = std::env::temp_dir().join("datum_cli_draw_revolve_disc.svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("revolve_disc.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw of revolve_disc (curved) should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let svg = std::fs::read_to_string(&out).expect("svg written");
+    assert!(
+        svg.starts_with("<?xml") || svg.contains("<svg"),
+        "the drawing must be an SVG document:\n{svg}"
+    );
+    assert!(svg.contains("<line"), "the curved part must still project edges:\n{svg}");
+    assert!(svg.contains("</svg>"), "the SVG must be closed:\n{svg}");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_missing_file_exits_two() {
+    // A missing input path is a usage / I/O error: exit 2, distinct from a compile
+    // rejection (exit 1).
+    let out = std::env::temp_dir().join("datum_cli_draw_missing.svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, _stdout, stderr) = run_code(&[
+        "draw",
+        &example("no_such_file_at_all_draw_99999.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "a missing input file must exit 2");
+    assert!(
+        stderr.contains("cannot read"),
+        "stderr must report the read failure:\n{stderr}"
+    );
+    assert!(!out.exists(), "no SVG must be written for a missing input");
+}
+
+#[test]
+fn draw_unsupported_output_extension_exits_two() {
+    // An unsupported output extension (`.dxf`, not one of svg/pdf/png) is a usage error
+    // (exit 2), rejected BEFORE compiling — and nothing is written.
+    let out = std::env::temp_dir().join("datum_cli_draw_unsupported_ext.dxf");
+    let _ = std::fs::remove_file(&out);
+    let (code, _stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "a `.dxf` (unsupported) output extension must exit 2");
+    assert!(
+        stderr.contains(".svg") && stderr.contains(".pdf") && stderr.contains(".png"),
+        "the usage error must list the supported extensions:\n{stderr}"
+    );
+    assert!(!out.exists(), "no file must be written for a bad output extension");
+}
+
+#[test]
+fn draw_output_is_byte_identical_across_two_runs() {
+    // Determinism: two `datum draw` runs of the SAME design to two UNIQUE files produce
+    // byte-identical SVGs (coords are quantized at 1e-4, so this holds per platform).
+    let out1 = std::env::temp_dir().join("datum_cli_draw_determ_1.svg");
+    let out2 = std::env::temp_dir().join("datum_cli_draw_determ_2.svg");
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+    let (c1, _s1, e1) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out1.to_str().unwrap(),
+    ]);
+    let (c2, _s2, e2) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out2.to_str().unwrap(),
+    ]);
+    assert_eq!(c1, Some(0), "first draw run must exit 0; stderr:\n{e1}");
+    assert_eq!(c2, Some(0), "second draw run must exit 0; stderr:\n{e2}");
+    let svg1 = std::fs::read(&out1).expect("svg 1 written");
+    let svg2 = std::fs::read(&out2).expect("svg 2 written");
+    assert_eq!(
+        svg1, svg2,
+        "the projected SVG must be byte-identical across two runs (deterministic)"
+    );
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+}
+
+// ---- M11 Phase 2a: `datum draw` — PDF (vector) + PNG (raster) by extension --
+//
+// Same UNIQUE-temp-filename convention as the Phase-1 tests (the test name is in the
+// path) to dodge the shared-temp-file race. The output format is chosen by the `-o`
+// extension; all three serialize the same projected drawing.
+
+/// The 8-byte PNG signature every PNG file begins with.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+#[test]
+fn draw_box_plate_to_pdf_exits_zero_and_writes_pdf_magic() {
+    // `.pdf` output selects the vector-PDF renderer: exit 0, and the file starts with
+    // the `%PDF` magic of a PDF document.
+    let out = std::env::temp_dir().join("datum_cli_draw_box_plate_pdf.pdf");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw of box_plate to .pdf should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let bytes = std::fs::read(&out).expect("pdf written");
+    assert!(
+        bytes.starts_with(b"%PDF"),
+        "the drawing must be a PDF document (starts with %PDF), got first bytes: {:?}",
+        &bytes[..bytes.len().min(8)]
+    );
+    assert!(
+        stdout.contains("(PDF,"),
+        "the success line must name the PDF format, got:\n{stdout}"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_box_plate_to_png_exits_zero_and_writes_png_signature() {
+    // `.png` output selects the raster-PNG renderer: exit 0, and the file starts with
+    // the 8-byte PNG signature.
+    let out = std::env::temp_dir().join("datum_cli_draw_box_plate_png.png");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw of box_plate to .png should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let bytes = std::fs::read(&out).expect("png written");
+    assert!(
+        bytes.starts_with(PNG_SIGNATURE),
+        "the drawing must be a PNG image (8-byte signature), got first bytes: {:?}",
+        &bytes[..bytes.len().min(8)]
+    );
+    assert!(
+        stdout.contains("(PNG,"),
+        "the success line must name the PNG format, got:\n{stdout}"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_box_plate_to_svg_still_exits_zero_regression() {
+    // Regression: `.svg` still works after the dispatch change — exit 0 and a structural
+    // SVG document.
+    let out = std::env::temp_dir().join("datum_cli_draw_box_plate_svg_regression.svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw of box_plate to .svg should still exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let svg = std::fs::read_to_string(&out).expect("svg written");
+    assert!(svg.contains("<svg"), "the drawing must still be an SVG document:\n{svg}");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_pdf_output_is_byte_identical_across_two_runs() {
+    // Determinism: two `.pdf` runs of the SAME design to two UNIQUE files are
+    // byte-identical (no timestamps / random IDs in the PDF).
+    let out1 = std::env::temp_dir().join("datum_cli_draw_pdf_determ_1.pdf");
+    let out2 = std::env::temp_dir().join("datum_cli_draw_pdf_determ_2.pdf");
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+    let (c1, _s1, e1) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out1.to_str().unwrap(),
+    ]);
+    let (c2, _s2, e2) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out2.to_str().unwrap(),
+    ]);
+    assert_eq!(c1, Some(0), "first pdf run must exit 0; stderr:\n{e1}");
+    assert_eq!(c2, Some(0), "second pdf run must exit 0; stderr:\n{e2}");
+    let pdf1 = std::fs::read(&out1).expect("pdf 1 written");
+    let pdf2 = std::fs::read(&out2).expect("pdf 2 written");
+    assert_eq!(
+        pdf1, pdf2,
+        "the projected PDF must be byte-identical across two runs (deterministic)"
+    );
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+}
+
+#[test]
+fn draw_png_output_is_byte_identical_across_two_runs() {
+    // Determinism: two `.png` runs of the SAME design to two UNIQUE files are
+    // byte-identical (fixed raster size, stored DEFLATE, fixed CRC/Adler).
+    let out1 = std::env::temp_dir().join("datum_cli_draw_png_determ_1.png");
+    let out2 = std::env::temp_dir().join("datum_cli_draw_png_determ_2.png");
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+    let (c1, _s1, e1) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out1.to_str().unwrap(),
+    ]);
+    let (c2, _s2, e2) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out2.to_str().unwrap(),
+    ]);
+    assert_eq!(c1, Some(0), "first png run must exit 0; stderr:\n{e1}");
+    assert_eq!(c2, Some(0), "second png run must exit 0; stderr:\n{e2}");
+    let png1 = std::fs::read(&out1).expect("png 1 written");
+    let png2 = std::fs::read(&out2).expect("png 2 written");
+    assert_eq!(
+        png1, png2,
+        "the projected PNG must be byte-identical across two runs (deterministic)"
+    );
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+}
+
+// ---- M11 colored surfaces: `datum draw --color` -----------------------------
+//
+// `--color` opts into the colored-surface fills: each view's front faces are
+// projected and filled (a `<polygon>` per face in SVG, an ` rg` fill op in PDF,
+// and an RGB raster in PNG). The default (no `--color`) stays a clean grayscale
+// line drawing with no fills — the regression guard below pins that contrast.
+//
+// The IHDR color-type byte sits at a FIXED PNG offset: 8-byte signature + 4 length
+// + 4 "IHDR" + 4 width + 4 height + 1 bit-depth = offset 25 is the color type
+// (0 = grayscale, 2 = RGB). Same UNIQUE-temp-filename convention as the tests above.
+
+/// The byte offset of the IHDR color-type field in a PNG: 8 (signature) + 4 (chunk
+/// length) + 4 ("IHDR") + 4 (width) + 4 (height) + 1 (bit depth) = 25.
+const PNG_COLORTYPE_OFFSET: usize = 25;
+
+#[test]
+fn draw_color_svg_embeds_a_raster_image() {
+    // `--color` is an OCCT SHADED render: the SVG embeds each view's raster as an
+    // `<image ... href="data:image/png;base64,...">`.
+    let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate.svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--color",
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw --color to .svg should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let svg = std::fs::read_to_string(&out).expect("svg written");
+    assert!(
+        svg.contains("<image") && svg.contains("data:image/png;base64,"),
+        "a shaded (--color) SVG must embed a raster <image>:\n{svg}"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_color_png_is_rgb_colortype_two() {
+    // `--color` switches the PNG to RGB: the IHDR color-type byte (offset 25) is 2.
+    let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate_png.png");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--color",
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw --color to .png should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let bytes = std::fs::read(&out).expect("png written");
+    assert!(
+        bytes.starts_with(PNG_SIGNATURE),
+        "the output must be a PNG (8-byte signature)"
+    );
+    assert!(
+        bytes.len() > PNG_COLORTYPE_OFFSET,
+        "the PNG must be long enough to hold an IHDR header"
+    );
+    assert_eq!(
+        bytes[PNG_COLORTYPE_OFFSET], 2,
+        "a colored PNG must use IHDR color type 2 (RGB), got {}",
+        bytes[PNG_COLORTYPE_OFFSET]
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_color_pdf_embeds_an_image_xobject() {
+    // `--color` is an OCCT SHADED render: the PDF embeds each view's raster as an
+    // image XObject (`/Subtype /Image`).
+    let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate_pdf.pdf");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--color",
+    ]);
+    assert_eq!(
+        code,
+        Some(0),
+        "datum draw --color to .pdf should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let bytes = std::fs::read(&out).expect("pdf written");
+    assert!(bytes.starts_with(b"%PDF"), "the output must be a PDF document");
+    // Decode latin1 (each byte is a code point) so we can substring-search the binary
+    // PDF for the image XObject subtype.
+    let text: String = bytes.iter().map(|&b| b as char).collect();
+    assert!(
+        text.contains("/Subtype /Image") || text.contains("/Subtype/Image"),
+        "a shaded (--color) PDF must embed an image XObject (/Subtype /Image)"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_without_color_stays_grayscale_line_drawing() {
+    // Regression guard: WITHOUT `--color`, the PNG stays grayscale (IHDR color type 0)
+    // and the SVG embeds NO raster `<image>` — the default is a clean line drawing.
+    let png = std::env::temp_dir().join("datum_cli_draw_default_gray_png.png");
+    let svg = std::env::temp_dir().join("datum_cli_draw_default_no_polygon.svg");
+    let _ = std::fs::remove_file(&png);
+    let _ = std::fs::remove_file(&svg);
+
+    let (pc, ps, pe) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        png.to_str().unwrap(),
+    ]);
+    assert_eq!(pc, Some(0), "default png draw must exit 0; stdout:\n{ps}\nstderr:\n{pe}");
+    let png_bytes = std::fs::read(&png).expect("png written");
+    assert!(png_bytes.starts_with(PNG_SIGNATURE), "must be a PNG");
+    assert_eq!(
+        png_bytes[PNG_COLORTYPE_OFFSET], 0,
+        "the default PNG must be grayscale (IHDR color type 0), got {}",
+        png_bytes[PNG_COLORTYPE_OFFSET]
+    );
+
+    let (sc, ss, se) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        svg.to_str().unwrap(),
+    ]);
+    assert_eq!(sc, Some(0), "default svg draw must exit 0; stdout:\n{ss}\nstderr:\n{se}");
+    let svg_text = std::fs::read_to_string(&svg).expect("svg written");
+    assert!(
+        !svg_text.contains("<image"),
+        "the default (no --color) SVG must embed NO raster <image>:\n{svg_text}"
+    );
+
+    let _ = std::fs::remove_file(&png);
+    let _ = std::fs::remove_file(&svg);
+}
+
+#[test]
+fn draw_color_png_is_a_valid_rgb_render() {
+    // `--color` is an OCCT GPU SHADED render: unlike the deterministic line drawing, the
+    // rendered raster is NOT part of the cross-platform byte guarantee, so this asserts
+    // STRUCTURE — a valid RGB PNG of the expected sheet size from two runs (each run a
+    // valid render), not byte-identity (a GL render can vary run-to-run / across drivers).
+    let out1 = std::env::temp_dir().join("datum_cli_draw_color_png_render_1.png");
+    let out2 = std::env::temp_dir().join("datum_cli_draw_color_png_render_2.png");
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+    let (c1, _s1, e1) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out1.to_str().unwrap(),
+        "--color",
+    ]);
+    let (c2, _s2, e2) = run_code(&[
+        "draw",
+        &example("box_plate.datum"),
+        "-o",
+        out2.to_str().unwrap(),
+        "--color",
+    ]);
+    assert_eq!(c1, Some(0), "first colored png run must exit 0; stderr:\n{e1}");
+    assert_eq!(c2, Some(0), "second colored png run must exit 0; stderr:\n{e2}");
+    let png1 = std::fs::read(&out1).expect("png 1 written");
+    let png2 = std::fs::read(&out2).expect("png 2 written");
+    for png in [&png1, &png2] {
+        assert!(png.starts_with(PNG_SIGNATURE), "each run must be a valid PNG");
+        assert_eq!(
+            png[PNG_COLORTYPE_OFFSET], 2,
+            "a shaded (--color) PNG must be RGB (IHDR color type 2)"
+        );
+    }
+    // Same sheet, same size — a sanity floor below full byte-identity.
+    assert_eq!(png1.len(), png2.len(), "both renders are the same fixed sheet size");
+    let _ = std::fs::remove_file(&out1);
+    let _ = std::fs::remove_file(&out2);
+}

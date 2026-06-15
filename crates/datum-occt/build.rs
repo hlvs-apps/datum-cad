@@ -26,6 +26,9 @@ const TK_LIBS: &[&str] = &[
     "TKBRep",
     "TKTopAlgo",
     "TKHLR", // HLRBRep_Algo (exact hidden-line silhouette for the swept-channel cutter)
+    "TKV3d",     // V3d_Viewer / V3d_View / AIS_InteractiveContext (offscreen shaded render)
+    "TKService", // Aspect_NeutralWindow / Aspect_DisplayConnection (the windowing service layer)
+    "TKOpenGl",  // OpenGl_GraphicDriver (the GL renderer backing V3d_View::ToPixMap)
     "TKPrim",
     "TKOffset", // BRepOffsetAPI_ThruSections (helical gear loft)
     "TKFillet", // BRepFilletAPI_MakeFillet (the `fillet` builder, round all edges)
@@ -104,6 +107,17 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib={tk}");
         }
     }
+    // The offscreen shaded render (TKOpenGl, used by `render_shaded`) needs the system
+    // GL stack. On macOS that is the OpenGL + Cocoa frameworks (OCCT's GL driver talks
+    // to the platform GL/windowing through them). Non-macOS GL linking (libGL / X11 /
+    // EGL) is future work — gate the frameworks on macOS so the link is correct here and
+    // the rest of the crate stays buildable on other platforms once their GL libs are
+    // wired.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-lib=framework=OpenGL");
+        println!("cargo:rustc-link-lib=framework=Cocoa");
+    }
+
     // So the binary finds the OCCT dylibs at runtime without DYLD_LIBRARY_PATH.
     println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
 

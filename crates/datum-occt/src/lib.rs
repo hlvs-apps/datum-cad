@@ -12,10 +12,14 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    EdgeKey, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle, MateMeasurement,
-    PathSpec, PathSpecKind,
+    canonicalize_segments, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
+    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D,
 };
 
+// `project_hlr` / `render_shaded` each take a handle + a view dir + a page-up (8+ args
+// once cxx adds the `self` receiver), one over clippy's default — the up vector is the
+// M11 view-orientation contract, not an accidental bloat. Allow it on the bridge module.
+#[allow(clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "datum_occt")]
 mod ffi {
     /// The result of importing a foreign B-rep (Pillar 5): the arena handle of the
@@ -95,7 +99,41 @@ mod ffi {
             length: f64,
             clearance: f64,
         ) -> Result<usize>;
+        // HLR-project solid `h` along `(dx,dy,dz)`, oriented so the page-UP is
+        // `(ux,uy,uz)` (consistent view orientation — third-angle alignment), and return
+        // its visible edges as a flat segment buffer [x1,y1,x2,y2, …]. A bridge MEMBER
+        // (Vec<f64> is a cxx built-in, so — unlike ImportResult/MateResult — it needs no
+        // free-function workaround). The wrapper canonicalizes the flat buffer into
+        // Segment2Ds.
+        fn project_hlr(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+            ux: f64,
+            uy: f64,
+            uz: f64,
+        ) -> Result<Vec<f64>>;
         fn offset_shape(self: Pin<&mut OcctCtx>, h: usize, dist: f64) -> Result<usize>;
+        // OFFSCREEN SHADED RENDER of solid `h` along `(dx,dy,dz)` with page-up
+        // `(ux,uy,uz)` into a `w` x `hgt` RGB raster (`w*hgt*3` bytes, row-major
+        // top-down). OCCT's real GL renderer (V3d_View::ToPixMap) — holes / shading /
+        // hidden-surface removal all correct in one pass. The shim serializes every
+        // render under a process-wide mutex (GL is not thread-safe). `Vec<u8>` is a cxx
+        // built-in, so this is a plain bridge MEMBER (no free-function workaround).
+        fn render_shaded(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+            ux: f64,
+            uy: f64,
+            uz: f64,
+            w: usize,
+            hgt: usize,
+        ) -> Result<Vec<u8>>;
         fn shell(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -323,6 +361,89 @@ impl GeometryBackend for OcctBackend {
             .swept_outline(h.0, dx, dy, dz, length, clearance)
             .map(Handle)
             .map_err(err)
+    }
+
+    fn project_hlr(
+        &mut self,
+        h: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        ux: f64,
+        uy: f64,
+        uz: f64,
+    ) -> GeometryResult<Vec<Segment2D>> {
+        // The shim returns the projected edges as a flat [x1,y1,x2,y2,kind, …] buffer
+        // in raw kernel order (kind 0.0 = Visible, else Hidden — the visible/hidden
+        // edge sets concatenated). The projector is oriented by the page-UP `(ux,uy,uz)`
+        // so views are consistently oriented. Reassemble it into Segment2Ds, then run it
+        // through `canonicalize_segments` (quantize + orient a<=b + total-order sort +
+        // dedup, visible-wins) — the single ordering authority, so the same solid yields
+        // the same Vec (and hence a byte-identical SVG) on a fixed platform.
+        let flat = self
+            .ctx
+            .pin_mut()
+            .project_hlr(h.0, dx, dy, dz, ux, uy, uz)
+            .map_err(err)?;
+        if flat.len() % 5 != 0 {
+            return Err(GeometryError::new("project_hlr: malformed segment buffer"));
+        }
+        let segs: Vec<Segment2D> = flat
+            .chunks_exact(5)
+            .map(|c| Segment2D {
+                a: (c[0], c[1]),
+                b: (c[2], c[3]),
+                kind: if c[4] == 0.0 {
+                    EdgeKind::Visible
+                } else {
+                    EdgeKind::Hidden
+                },
+            })
+            .collect();
+        Ok(canonicalize_segments(segs))
+    }
+
+    /// Offscreen SHADED RENDER of solid `h` along the view direction `(dx, dy, dz)`
+    /// with page-up `(ux, uy, uz)`, into a `w` x `hgt` RGB raster — the `--color` path
+    /// of `datum draw`. Returns `w * hgt * 3` bytes (row-major, top-down, R,G,B per
+    /// pixel) from OCCT's real GL renderer, so holes / shading / hidden-surface removal
+    /// are all correct in one pass (replacing the broken painter's-fill `project_faces`).
+    ///
+    /// Determinism caveat: a GPU render is per-machine reproducible, NOT byte-identical
+    /// across drivers/platforms — the SAME category the OCCT measurements already accept
+    /// (callers assert structure, never cross-platform bytes).
+    // handle + view dir (3) + page-up (3) + raster size (2): the M11 view-orientation
+    // contract, not accidental bloat — the same reason the ffi bridge module is allowed.
+    #[allow(clippy::too_many_arguments)]
+    fn render_shaded(
+        &mut self,
+        h: Handle,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        ux: f64,
+        uy: f64,
+        uz: f64,
+        w: u32,
+        hgt: u32,
+    ) -> GeometryResult<Vec<u8>> {
+        let rgb = self
+            .ctx
+            .pin_mut()
+            .render_shaded(
+                h.0, dx, dy, dz, ux, uy, uz, w as usize, hgt as usize,
+            )
+            .map_err(err)?;
+        // The shim contract is exactly w*hgt*3 RGB bytes; a short/over buffer is a bug,
+        // surfaced as a clean Err (never a silently-malformed raster downstream).
+        let expected = (w as usize) * (hgt as usize) * 3;
+        if rgb.len() != expected {
+            return Err(GeometryError::new(format!(
+                "render_shaded: expected {expected} RGB bytes for {w}x{hgt}, got {}",
+                rgb.len()
+            )));
+        }
+        Ok(rgb)
     }
 
     fn offset_shape(&mut self, h: Handle, dist: f64) -> GeometryResult<Handle> {
@@ -772,6 +893,82 @@ mod tests {
     fn out_of_range_handle_is_an_error() {
         let mut b = OcctBackend::new();
         assert!(b.cut(Handle(99), Handle(100)).is_err());
+    }
+
+    // ---- M11: render_shaded — the PROOF that offscreen GL runs under cargo test ----
+    //
+    // The critical step-1 gate: the OCCT shaded-render op (V3d_View::ToPixMap over an
+    // OpenGl_GraphicDriver) must link AND actually run a GL render INSIDE the parallel
+    // `cargo test` harness — not just in a standalone binary. Build a box with a
+    // through-bore, render it at an iso direction into a 200x150 RGB raster, and assert
+    // the render produced real, varied, deterministic content. If offscreen GL could not
+    // initialize in the harness this test would Err/panic loudly — exactly the signal
+    // the feature design needs before wiring the rest of the pipeline.
+    #[test]
+    fn render_shaded_runs_a_real_gl_render_under_cargo_test() {
+        // A 40x30x10 box with a Ø12 bore cut through it (the hole is the interesting
+        // case — a correct render shows it as a real hole, not a painted-over disc).
+        let mut b = OcctBackend::new();
+        let blank = b.box3(40.0, 30.0, 10.0).expect("box");
+        let bore = b.cylinder(12.0, 20.0).expect("bore cutter");
+        // Center the bore on the box top and overshoot through it.
+        let bore = b.translate(bore, 20.0, 15.0, -5.0).expect("place bore");
+        let part = b.cut(blank, bore).expect("cut the bore");
+
+        // Iso direction (+X, -Y, +Z) with page-up +Z — the standard iso the line drawing
+        // uses, so the shaded render reads the same way.
+        let (w, hgt) = (200u32, 150u32);
+        let rgb = b
+            .render_shaded(part, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, w, hgt)
+            .expect("render_shaded must run a real GL render under cargo test");
+
+        // (1) Exact RGB length.
+        let expected = (w as usize) * (hgt as usize) * 3;
+        assert_eq!(
+            rgb.len(),
+            expected,
+            "render_shaded must return exactly w*hgt*3 RGB bytes"
+        );
+
+        // (2) NON-BLANK: a real shaded render has variation (shading + edges + the white
+        // background), so the bytes are not all one value. An all-identical buffer would
+        // mean the GL render produced nothing.
+        let min = *rgb.iter().min().expect("non-empty raster");
+        let max = *rgb.iter().max().expect("non-empty raster");
+        assert!(
+            min != max,
+            "a real shaded render has pixel variation (min {min} != max {max}); \
+             an all-identical buffer means GL rendered nothing"
+        );
+
+        // (3) DETERMINISM on THIS machine: a second identical render yields the same
+        // bytes (same driver + same scene => same pixels). The determinism caveat is
+        // cross-PLATFORM, not same-machine; this asserts the per-machine guarantee.
+        let rgb2 = b
+            .render_shaded(part, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, w, hgt)
+            .expect("second render_shaded");
+        assert_eq!(
+            rgb, rgb2,
+            "the same scene + view must render bit-identically on this machine"
+        );
+
+        // (4) Guarded failures, never panics: a zero direction and a bad handle are clean
+        // Errs (the mutex + 3-arm catch keep GL faults out of the process).
+        assert!(
+            b.render_shaded(part, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, w, hgt)
+                .is_err(),
+            "a zero view direction is a clean Err, not a crash"
+        );
+        assert!(
+            b.render_shaded(Handle(9999), 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, w, hgt)
+                .is_err(),
+            "an out-of-range handle is a clean Err, not a crash"
+        );
+        assert!(
+            b.render_shaded(part, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, 0, hgt)
+                .is_err(),
+            "a zero-width raster is a clean Err, not a crash"
+        );
     }
 
     // ---- Pillar 5: import_step / import_stl round-trips --------------------
@@ -1959,4 +2156,182 @@ mod tests {
             report.channels[0].detail
         );
     }
+
+    // ---- M11 drawings: project_hlr HLR-projects a solid into 2D drawing segments ----
+    //
+    // HERMETIC: every solid is built directly via the backend (no STEP fixtures), so
+    // these run with nothing but the kernel. The Rust wrapper canonicalizes the segment
+    // order, so two projections of the same solid are EQUAL (determinism).
+
+    /// The 2D X-extent (max x − min x) of a projected segment list.
+    fn x_extent(segs: &[Segment2D]) -> f64 {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for s in segs {
+            for x in [s.a.0, s.b.0] {
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+        }
+        hi - lo
+    }
+
+    /// The 2D Y-extent (max y − min y) of a projected segment list.
+    fn y_extent(segs: &[Segment2D]) -> f64 {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for s in segs {
+            for y in [s.a.1, s.b.1] {
+                lo = lo.min(y);
+                hi = hi.max(y);
+            }
+        }
+        hi - lo
+    }
+
+    #[test]
+    fn project_hlr_front_view_of_a_cube_has_the_cube_extent() {
+        // The FRONT view (look along −Y) of a 20mm cube projects to a 20×20 square
+        // outline: non-empty, and the 2D X-extent is ~20mm. (Straight-edge path.) A
+        // face-on box occludes nothing, so EVERY projected edge is Visible — no hidden
+        // (dashed) edges in this view.
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
+        let segs = b
+            .project_hlr(cube, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("front view");
+        assert!(!segs.is_empty(), "the cube's front view has visible edges");
+        assert!(
+            segs.iter().all(|s| s.kind == EdgeKind::Visible),
+            "a face-on box has no hidden edges; every front-view segment is Visible"
+        );
+        // The up-oriented projector (page-up +Z) gives a face-on square: BOTH the X-extent
+        // and the Y-extent are ~20mm. (For a symmetric square the orientation rotation is
+        // moot; this guards against the up-oriented projector regressing/throwing.)
+        let ex = x_extent(&segs);
+        let ey = y_extent(&segs);
+        assert!(
+            (ex - 20.0).abs() < 1e-2,
+            "the front view's 2D X-extent should be ~20mm, got {ex}"
+        );
+        assert!(
+            (ey - 20.0).abs() < 1e-2,
+            "the front view's 2D Y-extent should be ~20mm, got {ey}"
+        );
+    }
+
+    #[test]
+    fn project_hlr_front_view_orients_x_horizontal_via_up_vector() {
+        // A NON-square box proves the page-UP `(0,0,1)` orients the FRONT view (dir
+        // `(0,-1,0)`) with world X HORIZONTAL and world Z VERTICAL. box3(30,20,10) is
+        // 30 along X, 10 along Z: the front view's 2D X-extent must be ~30 (X horizontal)
+        // and its Y-extent ~10 (Z vertical). Without the up vector OCCT's default
+        // x-reference would lay X out vertically and this would fail.
+        let mut b = OcctBackend::new();
+        let bx = b.box3(30.0, 20.0, 10.0).expect("box");
+        let segs = b
+            .project_hlr(bx, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("front view");
+        assert!(!segs.is_empty(), "the box's front view has visible edges");
+        let ex = x_extent(&segs);
+        let ey = y_extent(&segs);
+        assert!(
+            (ex - 30.0).abs() < 1e-2,
+            "with up (0,0,1) the FRONT view's X-extent is world X (~30mm horizontal), got {ex}"
+        );
+        assert!(
+            (ey - 10.0).abs() < 1e-2,
+            "with up (0,0,1) the FRONT view's Y-extent is world Z (~10mm vertical), got {ey}"
+        );
+    }
+
+    #[test]
+    fn project_hlr_iso_view_of_a_cube_has_visible_and_hidden_edges() {
+        // A solid box seen isometrically (look along the (1,1,1) diagonal) always has
+        // 3 HIDDEN back edges meeting at the rear corner, occluded behind the near
+        // faces. So the projection must carry BOTH at least one Visible edge AND at
+        // least one Hidden edge (HCompound / OutLineHCompound now feed the read-back),
+        // and the result is deterministic across two calls (canonicalize fixes order).
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
+        let segs = b.project_hlr(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0).expect("iso view");
+        assert!(
+            segs.iter().any(|s| s.kind == EdgeKind::Visible),
+            "the iso view of a box has visible edges"
+        );
+        assert!(
+            segs.iter().any(|s| s.kind == EdgeKind::Hidden),
+            "the iso view of a solid box has hidden back-corner edges (dashed)"
+        );
+        let segs2 = b
+            .project_hlr(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso view 2");
+        assert_eq!(
+            segs, segs2,
+            "the visible+hidden iso projection must be deterministic (canonical order)"
+        );
+    }
+
+    #[test]
+    fn project_hlr_iso_view_of_a_cube_is_deterministic() {
+        // The ISO (pictorial) view of a 20mm cube is non-empty, and two calls return
+        // the SAME Vec<Segment2D> — canonicalize_segments fixes the order, so the kernel's
+        // unstable TopExp order never leaks through.
+        let mut b = OcctBackend::new();
+        let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
+        let a = b
+            .project_hlr(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso view 1");
+        let c = b
+            .project_hlr(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso view 2");
+        assert!(!a.is_empty(), "the cube's iso view has visible edges");
+        assert_eq!(
+            a, c,
+            "two projections of the same solid must be byte-identical (canonical order)"
+        );
+    }
+
+    #[test]
+    fn project_hlr_of_a_cylinder_tessellates_its_curved_silhouette() {
+        // The FRONT view of a Ø12 × 10mm cylinder (axis +Z) has curved top/bottom rims
+        // whose projected silhouette is tessellated by the UniformAbscissa path —
+        // exercising the CURVED-edge branch. Non-empty is the assertion (the exact
+        // segment count is a tessellation detail).
+        let mut b = OcctBackend::new();
+        let cyl = b.cylinder(12.0, 10.0).expect("cylinder");
+        let segs = b
+            .project_hlr(cyl, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("front view");
+        assert!(
+            !segs.is_empty(),
+            "the cylinder's front view has visible (curved + straight) edges"
+        );
+        // Determinism holds for the curved path too.
+        let segs2 = b
+            .project_hlr(cyl, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("front view 2");
+        assert_eq!(segs, segs2, "the cylinder projection must be deterministic");
+    }
+
+    #[test]
+    fn project_hlr_guards_bad_inputs_with_clean_errors() {
+        // A zero/degenerate direction and an out-of-range handle are clean Errs, never
+        // a crash (mirrors swept_outline's guard tests).
+        let mut b = OcctBackend::new();
+        let cube = b.box3(10.0, 10.0, 10.0).expect("cube");
+        assert!(
+            b.project_hlr(cube, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0).is_err(),
+            "a zero view direction is a clean Err, not a crash"
+        );
+        assert!(
+            b.project_hlr(cube, f64::NAN, 0.0, 1.0, 0.0, 0.0, 1.0).is_err(),
+            "a non-finite view direction is a clean Err, not a crash"
+        );
+        assert!(
+            b.project_hlr(Handle(99), 0.0, -1.0, 0.0, 0.0, 0.0, 1.0).is_err(),
+            "an out-of-range handle is a clean Err, not a crash"
+        );
+    }
+
 }

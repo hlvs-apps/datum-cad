@@ -118,6 +118,142 @@
   _Source: codex adversarial review of the transform-aware-readers (`E0465`) change. Pre-existing;
   out of scope for that change (parameter positivity, not transform-awareness)._
 
+## Drawings (Pillar 1, Phase 2)
+
+These extend the M11 `datum draw` slice (deterministic 4 HLR views + title block). **Phase 2a
+shipped:** `datum draw -o out.{svg|pdf|png}` — PDF + PNG (image) export alongside SVG (one shared
+`SheetLayout`, all three byte-deterministic). **Phase 2 (cont.) shipped:** **hidden (dashed) lines**
+and an opt-in **OCCT shaded `--color` render** (real holes / shading / HSR). **Remaining Phase-2:** fit/GD&T callouts, the
+`drawing { view … }` grammar, per-feature dimension lines, and section/detail views. Each is derived
+from the drawings spec §7 (`.context/m11-drawings-spec.md`).
+
+- **[P2] Fit / GD&T tolerance callouts on the drawing, derived from `fit::classify_pair`**  
+  **Priority:** P2  
+  The differentiator: a drawing callout should be the **literal** thing the compiler verified, not a
+  hand-typed number. Phase 1 draws geometry only. Annotate toleranced features (a `pocket_to_fit`
+  pocket, a connected `H7/g6` bore/shaft, a press fit) with their fit band / GD&T frame computed by
+  the **same** `fit::classify_pair` the `check` phase already runs — so the drawing can never silently
+  disagree with the model. This is the highest-value Phase-2 item (it is what makes a datum drawing a
+  *toleranced* drawing).  
+  _Fix: walk the emitted deliverable's connectors / fit-carrying interfaces; for each, render the fit
+  band (`fit::classify_pair`) and a feature-control-frame callout near the projected feature in
+  `draw.rs`; deterministic placement (no iteration-order dependence)._  
+  _Effort: human ~1 wk → CC a focused session (the fit math + projection seam already exist; the work
+  is feature↔projected-edge association + deterministic callout layout)._  
+  _Source: M11 drawings spec §7 / §1._
+
+- **[P3] `drawing { view … }` declaration grammar (text-driven views)**  
+  **Priority:** P3  
+  Phase 1 hard-codes the four standard views. Phase 2 adds a front-end `drawing { view front; view
+  section A-A; … }` block so an author selects/labels views (and later, dimensions) in source. The
+  understanding doc maps the full front-end path (lexer token → parser block → typeck → an IR drawing
+  spec consumed by `draw.rs`), so this is mostly plumbing, not new geometry.  
+  _Fix: add the `drawing`/`view` keywords + a parsed `DrawingSpec` (reference the M11 understanding doc
+  for the mapped lexer/parser/typeck/IR path); `draw.rs` consumes the spec instead of `PHASE1_VIEWS`._  
+  _Effort: human ~1 wk → CC a session (front-end-only, no IR-geometry change; mirrors the M9 grammar work)._  
+  _Source: M11 drawings spec §7(a)._
+
+- **[DONE — Phase 2] Hidden-line (dashed) edges via `HCompound` / `OutLineHCompound`** — ✅ `1b1f822`  
+  Occluded edges now draw as **dashed** hidden lines (engineering convention) — a through-bore appears
+  in the views where it is hidden behind material (edge-on front/right, parts of the iso), not dropped.
+  `project_hlr` now also returns the `HCompound()`/`OutLineHCompound()` edges, tagged via a new
+  `EdgeKind {Visible, Hidden}` on every `Segment2D` (5-stride FFI buffer); `canonicalize_segments`
+  dedups **visible-over-hidden**; all three renderers dash hidden edges deterministically (a fixed dash
+  length — SVG `stroke-dasharray`, PDF dash pattern, PNG dashed Bresenham). Shipped alongside a one-char
+  fix for upside-down PNG text (the 5×7 font packs bit 0 = top row; `draw_text` read bit `6−r`).
+  _Source: M11 drawings spec §7(c) / `.context/m11-hidden-lines-spec.md`._
+
+- **[DONE — Phase 2] OCCT shaded render (`datum draw --color`)** — ✅ `64febc4` (superseded `1813a24`)  
+  Opt-in `--color` is now a real **OpenCascade shaded render** — not face fills. Each view is rendered
+  offscreen by the V3d / OpenGl engine (`V3d_View::ToPixMap`, orthographic, white bg) via the new
+  `render_shaded` op: real shading, correct **hidden-surface removal**, **real holes** (a bore is an
+  actual hole, not a black edge over a solid fill), crisp edges. Each SOLID is shaded in its own
+  per-part palette color (the two gears of a pair differ; surfaces *within* a part read by shading,
+  not per-face noise). All three formats embed the RGB raster — PNG blits it (8-bit RGB), SVG carries
+  `<image data:image/png;base64,…>`, PDF an image XObject. The default (no-`--color`) line drawing is
+  unchanged. This **replaced** the `1813a24` per-face painter's fill (every face a palette color = noise,
+  and only outer wires were projected so a bore filled solid and survived only as a black edge); the
+  whole painter's path was removed (`Face2D`, `FACE_PALETTE`, `canonicalize_faces`, scanline fills,
+  `project_faces`). Also fixed: `bounding_extent` now boxes the **exact geometry**
+  (`BRepBndLib::Add`, `useTriangulation=false`) — a shaded render meshes the shape, and the old default
+  boxed the coarse mesh and inflated the title-block dims (Ø20 read 20.0761 → clean 20 × 20 × 12).
+  **Determinism caveat:** the shaded render is a **GPU render** — deterministic per-machine but **not**
+  cross-platform byte-identical (its tests assert structure: embedded `<image>` / image XObject / RGB
+  PNG); the default line drawing keeps the full byte-identity guarantee. (An edge-on view of a
+  many-toothed gear is still a dense bar — a faithful render, not a bug.)
+  _Source: M11 drawings spec §7 / user request ("use OCCT rendering")._
+
+- **[P3] `--color` shaded-render hardening (pre-landing review follow-ups)**  
+  **Priority:** P3  
+  Non-blocking findings from the `/ship` adversarial review of the `render_shaded` (`--color`) path
+  (the default line drawing is clean). All on the GPU-render path:  
+  • **Honor `Image_PixMap::IsTopDown()`** — `render_shaded` reads `PixelColor(x,y)` top-down; if a
+  future OCCT hands back a bottom-up buffer the shaded view flips silently (visually upright today).
+  Assert/flip on the flag. _(shim.cpp `render_shaded` pixel readback.)_  
+  • **GL-context lifecycle** — a driver/viewer/view/context is created per view per call (relying on
+  `Handle` destruction). Fine for the CLI one-shot; confirm no leak / reuse the context if `draw
+  --color` is ever called in a long-lived/loop process. _(shim.cpp `render_shaded`.)_  
+  • **Dimension cap** — `render_shaded(w,hgt)` accepts arbitrary `u32`; `w*hgt*3` has no overflow
+  guard (the CLI only passes bounded A4 sizes). Reject sizes above a sane max. _(shim.cpp / the
+  OcctBackend wrapper.)_  
+  _Source: M11 `/ship` pre-landing review (Claude + Codex)._
+
+- **[P3] Non-macOS GL linking for `--color` / no-OCCT CLI E-code surfacing**  
+  **Priority:** P3  
+  Two portability/consistency gaps from the same review: (1) `build.rs` links `TKV3d`/`TKOpenGl`/
+  `TKService` + the `OpenGL`/`Cocoa` frameworks **macOS-only** — a Linux build of `--color` needs
+  libGL/EGL/X11 wired (the whole `datum-occt` crate is already macOS/brew-OCCT bound, so this is the
+  existing limitation, not a new regression). (2) The no-OCCT CLI `datum draw` prints an **uncoded**
+  "built without OCCT" error + exit 1, so the documented stub codes `E0414`/`E0416` are unreachable
+  via the CLI (they only fire when datum-core's StubBackend is driven directly). Align the docs or
+  surface the code from the CLI no-OCCT path.  
+  _Source: M11 `/ship` pre-landing review (Codex)._
+
+- **[P3] Per-feature dimension witness / extension lines**  
+  **Priority:** P3  
+  A drawing needs **dimensioned** features — witness/extension lines with measured values — not just
+  the projected outline. This pairs with the fit/GD&T callouts and the `drawing{}` grammar (which view
+  carries which dimension).  
+  _Fix: derive each measured dimension from the projected view's 2D bbox / named feature edges and
+  render extension + dimension lines deterministically in `draw.rs`._  
+  _Effort: human ~1 wk → CC a session (deterministic 2D dimension-line layout is the bulk of it)._  
+  _Source: M11 drawings spec §7(d)._
+
+- **[P3] Section / detail views**  
+  **Priority:** P3  
+  Phase 1 has the four orthographic/pictorial views only. Phase 2 adds **section** (cut-plane) and
+  **detail** (zoomed) views — each a new projection mode through the same `project_hlr` seam plus a
+  cut/clip step, surfaced via the `drawing{}` grammar.  
+  _Fix: add a section cut-plane (clip the solid against a plane before projecting) and a detail
+  (scaled sub-region) view kind; both flow through `project_hlr` + the view-declaration grammar._  
+  _Effort: human ~1-2 wk → CC a session (depends on the `drawing{}` grammar landing first)._  
+  _Source: M11 drawings spec §7(f)._
+
+- **[DONE — Phase 2a] PDF wrapper (vector PDF output)** — ✅ `a72a5a5`  
+  The Pillar 1 north star is a vector **PDF** drawing. Shipped: `datum draw -o out.pdf` writes a
+  deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14 Helvetica/WinAnsi) — the
+  same four views + title block, serialized from the shared `SheetLayout`. Hand-rolled (no converter,
+  no new crate), so it keeps the no-deps / byte-determinism invariants; structure validated with
+  `qpdf --check`. _Source: M11 drawings spec §7(e)._
+
+- **[DONE — Phase 2a] PNG (raster image) output** — ✅ `9c77a82`  
+  The Pillar-7 "the AI must *see* what it built" format (vision models consume raster, not SVG/PDF
+  markup). Shipped: `datum draw -o out.png` writes a deterministic, dependency-free **8-bit grayscale
+  raster** (1188×840 @ 4 px/mm) from the same `SheetLayout` — Bresenham lines + an embedded 5×7 bitmap
+  font, with hand-rolled CRC-32 / Adler-32 / stored-DEFLATE (no compression crate). Byte-identical per
+  platform. (`df980fd` wired the `.svg`/`.pdf`/`.png` CLI format dispatch.)
+
+- **[P4] Wire Cargo's package version to the `VERSION` file (`datum --version` reports `0.0.0`)**  
+  **Priority:** P4  
+  The workspace Cargo version is a `0.0.0` placeholder, so `datum --version` reports `0.0.0`. The
+  **real** version lives in the `VERSION` file (now embedded in the drawing title block via
+  `include_str!`, e.g. `datum cad v0.7.0.0`). The two should agree.  
+  _Fix: drive Cargo's `[package] version` (or a `clap` version string) from the `VERSION` file at
+  build time (a `build.rs` that re-exports it, or a workspace version sync) so `datum --version` and
+  the title block both read `VERSION`._  
+  _Effort: human ~1-2 hrs → CC a quick task (one `build.rs` / version-sync change)._  
+  _Source: noticed wiring the title-block version in the M11 `datum draw` build._
+
 ## Completed
 
 - **[P2] `bore_hole` cutter height fallback produced silent wrong geometry** — `lower_bore_hole`

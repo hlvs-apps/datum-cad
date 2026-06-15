@@ -1187,6 +1187,61 @@ Subcommands (each accepts a `.datum` file or a module directory):
 - `datum build FILE -o out.stl|.step` — compile, lower, export, discharge obligations.
 - `datum verify FILE` — compile + measure obligations (no export).
 - `datum assembly FILE` — solve the assembly and print derived member positions.
+- `datum draw FILE -o out.{svg|pdf|png}` — compile a part (the same path as `build`), select the
+  single emitted deliverable, and write a **deterministic 2D engineering drawing** (M11). The
+  emitted solid is HLR-projected from the OCCT B-rep into the **four** standard views —
+  **front, top, right, iso** — and laid out in a fixed 2×2 grid on a 297×210 (A4) sheet, with
+  view labels and a **title block** (part name, measured overall W×D×H mm, scale, units,
+  `datum cad v<VERSION>`, sheet 1/1). The **output format is chosen by the extension**:
+  - **`.svg`** — the Phase-1 deterministic SVG vector sheet.
+  - **`.pdf`** — a deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14
+    Helvetica) — the literal Pillar-1 "vector PDF drawing" (validated with `qpdf --check`).
+  - **`.png`** — a deterministic, dependency-free **8-bit grayscale raster** (1188×840 @ 4 px/mm) —
+    the AI-readback format (vision models consume raster, not SVG/PDF markup).
+
+  All three render the **same** projected drawing through one shared `SheetLayout`, so they can never
+  disagree; each is **deterministic** (two runs byte-identical on a fixed platform — coordinates
+  quantized to 1e-4 mm, segments canonical-sorted, floats via the same formatter the rest of the
+  compiler uses; the PDF/PNG writers are hand-rolled, no new dependencies). Like `build`, this verb
+  needs the **`occt` feature** (the default); a `--no-default-features` binary prints a clean
+  "built without OCCT" error. Exit codes follow the table below: **0** drawing written, **1**
+  rejected program or a degenerate solid that projects no visible edges (**`E0470`**), **2** usage /
+  I/O (missing file, an extension that is not `.svg`/`.pdf`/`.png`, or multiple emits + one `-o`).
+  A view that fails to project while ≥1 other view succeeds is **not** an error — the drawing is
+  still written and the dropped view is surfaced as a `note:` line, never silently.
+
+  **Hidden (dashed) lines.** A feature occluded behind material — e.g. a through-bore in an edge-on
+  (front/right) view, or where it is hidden in the iso — is drawn as **dashed** hidden lines, the
+  engineering convention (visible edges stay solid). All three formats dash them deterministically (a
+  fixed dash length); a segment visible in any view never also draws dashed.
+
+  **`--color` — OCCT shaded render.** Pass `--color` to render each view as a proper **shaded 3D
+  solid** through OpenCascade's actual renderer (the V3d / OpenGl engine, offscreen via
+  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. You get real
+  shading, correct **hidden-surface removal**, and **holes that are real holes** (a through-bore reads
+  as an actual hole, not a black edge over a solid fill). Each SOLID is drawn in its own per-part
+  palette color, so the two gears of a pair read as distinct parts while surfaces *within* a part read
+  by **shading**, not noise; visible edges stay crisp and black. This is **opt-in** — the default
+  output stays a clean black-on-white line drawing. All three formats **embed the RGB raster**: the
+  PNG blits it (8-bit RGB, the default PNG is grayscale), SVG carries it as
+  `<image href="data:image/png;base64,…">`, PDF as an image XObject.
+
+  Because this is a **GPU render**, its output is deterministic **per-machine** but is **not** part of
+  the cross-platform byte-identity guarantee (its tests assert *structure* — an embedded image / RGB
+  PNG — never bytes). The default line drawing keeps the full determinism guarantee. (An edge-on view
+  of a many-toothed gear is still a dense bar — a faithful render of a lot of coincident geometry, not
+  a bug.)
+
+  ```sh
+  datum draw examples/box_plate.datum -o /tmp/box_plate.svg
+  datum draw examples/box_plate.datum -o /tmp/box_plate.pdf
+  datum draw examples/box_plate.datum -o /tmp/box_plate.png
+  datum draw examples/bushing.datum   -o /tmp/bushing.png  --color   # RGB, OCCT shaded render
+  ```
+
+  **Phase 2 limits (see `VISION.md` / `TODOS.md`):** hidden (dashed) lines and colored surfaces now
+  ship, but there are still no fit/GD&T tolerance callouts, no per-feature dimension witness/extension
+  lines, no `drawing { view … }` declaration grammar, and no section/detail views.
 - `datum lex FILE` — token dump.
 
 Exit codes:

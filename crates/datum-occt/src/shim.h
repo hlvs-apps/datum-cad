@@ -119,6 +119,30 @@ struct OcctCtx {
   std::size_t swept_outline(std::size_t h, double dx, double dy, double dz,
                             double length, double clearance);
 
+  // HLR-project solid `h` along the view direction `(dx, dy, dz)`, oriented so the
+  // page-UP is `(ux, uy, uz)` (the projector's page-X = up × dir, so views are
+  // consistently oriented — third-angle alignment), and return its VISIBLE 2D edges as
+  // flat segments [x1,y1,x2,y2, …] (mm). A page-up ~parallel to the view direction (or a
+  // zero up) falls back to OCCT's default x-reference, never throwing. The headline of the M11
+  // drawings slice — the orthographic vector projection an AI reads back to verify
+  // intent. Method: EXACT HLR-project the solid along `d` (HLRBRep_Algo, the same
+  // machinery as `swept_outline`), then collect the visible edges from BOTH
+  // VCompound() (sharp) AND OutLineVCompound() (silhouette). HLRBRep_HLRToShape lays
+  // the projected edges out in the global XY plane with Z≈0, so each vertex's (X, Y)
+  // IS the 2D drawing coordinate — read directly, no re-projection. A straight edge
+  // becomes ONE segment (its two endpoints); a curved edge is tessellated into a
+  // FIXED point count (DRAW_ARC_POINTS, for cross-kernel-reproducible segment counts).
+  // The C++ side emits the segments in raw TopExp order — NO sort, NO rounding here;
+  // ALL canonicalization (quantize + orient + sort + dedup) happens in the Rust
+  // wrapper (datum_core::geom::canonicalize_segments), the single ordering authority.
+  // Guards: finite, non-zero direction; a non-null solid; the same process-wide HLR
+  // mutex `swept_outline` uses (HLRBRep_Algo touches OCCT process-global state and
+  // faults on parallel calls). An edge-free projection returns an EMPTY Vec (the
+  // all-views-empty case is handled upstream as E0470); a genuine OCCT failure throws
+  // (-> a Rust Err), never a crash. Hidden edges are NOT returned in Phase 1.
+  rust::Vec<double> project_hlr(std::size_t h, double dx, double dy, double dz,
+                                double ux, double uy, double uz);
+
   // Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the fit
   // clearance. Uses BRepOffsetAPI_MakeOffsetShape::PerformByJoin (OCCT 7.9 empty-ctor
   // form) with a positive (outward) offset, BRepOffset_Skin, GeomAbs_Arc joins. Guard
@@ -128,6 +152,26 @@ struct OcctCtx {
   // offset MUST add material, so a no-op/collapse is rejected (the geometry was too
   // complex to offset). Any failure throws (-> a Rust Err), never a crash.
   std::size_t offset_shape(std::size_t h, double dist);
+
+  // OFFSCREEN SHADED RENDER of solid `h` along the view direction `(dx, dy, dz)`,
+  // page-up `(ux, uy, uz)`, into a `w` x `hgt` RGB raster (`w*hgt*3` bytes, ROW-MAJOR
+  // top-down, exactly R,G,B per pixel). The `--color` path of `datum draw`: OCCT's REAL
+  // renderer (V3d_View::ToPixMap over an OpenGl_GraphicDriver), so holes, shading, and
+  // hidden-surface removal are all correct in ONE pass — replacing the broken
+  // painter's-fill `project_faces`. Each SOLID (TopExp_Explorer; the shape itself when it
+  // has none) is displayed as its own AIS_Shape in AIS_Shaded with a soft palette color
+  // (indexed by solid order, so a 2-gear compound shows 2 colors) and crisp BLACK
+  // face-boundary edges; the camera is orthographic on a WHITE background, framed by
+  // FitAll. Pixels are read format-agnostically via Image_PixMap::PixelColor (RGB vs
+  // RGBA is handled transparently) and emitted as RGB. GL / V3d is NOT thread-safe, so
+  // the whole body runs under a process-wide mutex (cargo test runs in parallel). Guards:
+  // finite non-zero direction; w > 0 && hgt > 0; a non-null solid. Any GL/OCCT failure
+  // throws (-> a Rust Err), never a crash. Determinism caveat: a GPU render is
+  // per-machine reproducible, NOT byte-identical across drivers — the SAME category the
+  // OCCT measurements already accept (tests assert structure, never cross-platform bytes).
+  rust::Vec<std::uint8_t> render_shaded(std::size_t h, double dx, double dy,
+                                        double dz, double ux, double uy, double uz,
+                                        std::size_t w, std::size_t hgt);
 
   // HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named by
   // `open_faces` so the cavity opens. `open_faces` is interleaved

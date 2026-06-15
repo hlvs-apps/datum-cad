@@ -871,3 +871,312 @@ cap on imported assets is a noted future E-code extension (the read is at lower 
 the evaluator regardless).
 
 **Nothing reverted.** Both shipped slices passed both gates on the first green and were committed.
+
+---
+
+## M11 Phase 1 — deterministic 2D engineering-drawing export (`datum draw`) ✅ — 2026-06-13
+
+**Status:** DONE, green, committed (5 commits). Both gates green; the `--no-default-features` (no-OCCT)
+build still green. Subagents did the editing; I integrated + gated.
+
+**CEO pick rationale.** With Pillar 5 (import + fit-to-foreign) shipped through M12.6, the next
+**unbuilt** pillar was Pillar 1 (toleranced drawings). The drawings layer is also **double leverage**:
+it is the cheapest path to **Pillar 7** ("the AI must see what it built") — an orthographic vector
+projection an AI can read back to verify intent, far cheaper than the M14 viewer. So Phase 1 is scoped
+as the *vertical slice* that unblocks both pillars: real HLR-projected views + a measured title block,
+deterministic, no grammar yet. (Office-hours-style framing: ship the wedge — the SVG views — not the
+full toleranced-PDF pillar in one night.)
+
+**Flow: understand → review → implement.** Two understanding workflows first (one mapping the existing
+HLR machinery — `swept_outline` — so we **generalize the one engine, don't duplicate it**; one mapping
+the full `drawing { view … }` front-end path so the deferred grammar is a known quantity, not a guess).
+Then a **3-lens adversarial review** of the contract (determinism / no-silent-failure / same-IR), whose
+binding amendments (spec §10) drove the final design. Then **3 implementation subagents** along the
+dependency DAG: (1) datum-core layer, (2) datum-occt `project_hlr` (the one C++ relink, serial), (3) the
+CLI verb.
+
+**Key decisions (logged):**
+- **Generalize the HLR engine, don't duplicate.** `project_hlr` reuses `swept_outline`'s direction
+  guards, the **mandatory** process-global `hlr_mutex` (HLRBRep_Algo is not thread-safe), and the HLR
+  setup; it diverges only in *what it collects* (visible `VCompound` + `OutLineVCompound` edges, not a
+  swept prism). The projected edges land in the global XY plane (Z≈0) so X,Y **are** the 2D page coords.
+- **No grammar in Phase 1.** A drawing is **derived metadata** — no new `ShapeKind`, no IR-geometry node,
+  no change to the lowering walk. `project_hlr` is a post-lower query like the discharge engine's
+  measurements. The four views are hard-coded (`PHASE1_VIEWS`); the `drawing{}` grammar is Phase 2.
+- **Determinism via quantize + canonical-sort-in-Rust.** The C++ shim emits raw segments in *any* order
+  (no sort/round in C++); **all** canonicalization lives in the Rust `OcctBackend` wrapper and is
+  unit-testable: quantize every coord to 1e-4 mm (`−0.0 → 0.0`), orient each segment `a ≤ b`, sort by
+  `f64::total_cmp`, dedup. Curves tessellate to a **fixed point count** (`DRAW_ARC_POINTS = 32`), not a
+  deflection, so the segment count is cross-kernel-stable. The writer is pure datum-core (Vec/BTreeMap,
+  floats via `ir::format_value`). A follow-up fix quantizes the measured title-block dims too (they
+  showed raw `bounding_extent` noise like `60.0000002`).
+- **Per-view resilient, never silently incomplete.** `project_drawing` returns `(Drawing, Vec<String>)`:
+  a view that fails to project becomes an empty view **plus a warning** the CLI prints as a `note:` line.
+  **All** views empty → the hard **`E0470`** (a blank SVG is never written). A partially-empty drawing
+  (≥1 view) is allowed by design.
+- **`E0470` / `E0414`.** `E0470` is the no-visible-edges guard (`project_drawing`). `E0414` is the
+  `StubBackend` `project_hlr` "unmeasurable without a real kernel" code — the next free code after the
+  `E0410`–`E0413` stub-measurement run; like its siblings it is an indeterminate build property, not a
+  source bug.
+
+**What shipped.** `datum draw <file.datum> -o out.svg`: compiles a part on the `build` path, selects the
+single emitted deliverable (reused `select_export_target`), lowers it, HLR-projects the four standard
+views (front/top/right/iso), and writes a deterministic SVG — projected visible edges in a fixed 2×2 A4
+(297×210) layout, view labels, and a title block (part name, measured overall W×D×H mm, scale, units,
+`datum cad v<VERSION>` via `include_str!` of the `VERSION` file, sheet 1/1). Non-`.svg` `-o` is a usage
+error (exit 2) before any build; the no-OCCT binary prints the same clean error as `export`.
+
+**Tests: +13.** datum-core +11 (`render` of a hand-built `Drawing` is a valid SVG with the part name +
+overall dims + view labels; **byte-identity across two `render` runs**; `overall = None` renders `—`,
+never a number; `project_drawing` with a mock backend builds the expected `Drawing`; an all-empty-views
+mock → `Err` **E0470**; a one-non-empty-view mock → `Ok` + a warning per empty view; `StubBackend`
+`project_hlr` → coded **E0414**; the `canonicalize_segments` quantize/orient/sort/dedup logic on an
+unsorted+duplicated buffer). datum-occt +4 (hermetic `box3` cube front-view extent ≈ 20 mm + non-empty;
+iso two-call determinism; the cylinder curved-edge path non-empty; degenerate/zero-direction → clean
+`Err`). datum-cli +5 cli_build (box_plate structural SVG; revolve_disc curved path; missing file → exit
+2; non-`.svg` → exit 2; two-run byte-identity — each a **unique** temp file to dodge the known shared-temp
+race).
+
+**Gates.** `cargo test --workspace` green; `cargo clippy --all-targets -- -D warnings` clean;
+`cargo build -p datum-core --no-default-features` green (the no-OCCT mirror). Real run verified:
+`box_plate` and `revolve_disc` both draw, two runs byte-identical.
+
+**Deferred to Phase 2 (→ `TODOS.md`):** the `drawing { view … }` declaration grammar (front-end path
+fully mapped), fit/GD&T tolerance callouts via `fit::classify_pair` (the differentiator — a callout that
+**is** the thing the compiler checked), hidden-line (dashed) edges via `HCompound`/`OutLineHCompound`,
+per-feature dimension witness/extension lines, section/detail views, and the vector **PDF** wrapper.
+Phase 1 is a vertical slice — the full toleranced-PDF Pillar 1 is still ahead.
+
+**Commits:** `d8b66bd` (datum-core drawings layer — `Segment2D`, the `project_hlr` trait seam, the
+deterministic SVG writer), `e18621b` (OCCT `project_hlr` HLR backend op), `6190b23` (quantize the
+measured title-block dims), `45c3e2d` (the `datum draw` CLI verb). VERSION `0.6.0.1 → 0.7.0.0`.
+
+---
+
+## M11 Phase 2a — PDF + PNG (image) export for `datum draw` ✅ — 2026-06-13
+
+**Status:** DONE, green, committed (3 commits). Both gates green; the `--no-default-features` (no-OCCT)
+build still green. Subagents did the editing; I integrated + gated. **No C++ relink** — both new
+renderers are pure `datum-core`.
+
+**Rationale.** The user asked for **image + PDF** output. Both land on the roadmap exactly: the **PDF**
+is the *literal* Pillar-1 deliverable (the vision is "export a proper engineering drawing as a PDF") —
+Phase 1 emitted SVG as the cheap deterministic stand-in, so this ticks the actual PDF box. The **PNG**
+is the **Pillar-7** "the AI must *see* what it built" format: vision models read **raster**, not SVG/PDF
+markup, so a PNG is the AI's eyes on its own geometry. Two formats, two pillars, one projection.
+
+**Approach: one layout → three renderers.** The crux is that SVG, PDF, and PNG must **never disagree**.
+So the first move was a refactor: extract the placement math (scale fold, 2×2 cell origins, per-view
+Y-flip, title-block rows) out of `render()` into a format-agnostic **`SheetLayout`** — `LineP` / `RectP`
+/ `TextP` in millimetres (top-left origin, Y-down). SVG was reimplemented over the layout (`render_svg`),
+and PDF/PNG are two more serializers of the *same* layout (same-IR / DRY — the view placement is computed
+**once**). Both new writers are **hand-rolled and dependency-free** (no new crates), preserving the
+no-deps + byte-determinism invariants a third-party converter/compressor would risk.
+
+**2-lens adversarial byte-format review (before building — caught real corruption).** The contract went
+through a byte-level review whose binding amendments (spec §10) drove the implementation and **caught
+bugs that would have shipped broken files**:
+- **PDF — the `String`-vs-`Vec<u8>` corruption.** Building the content stream as a Rust `String`
+  silently **re-encodes a raw `0xD7`** (the `×` WinAnsi byte) **to UTF-8**, corrupting the PDF. Fix: the
+  stream is a `Vec<u8>`; a **total** `winansi_byte(c)` maps every char (never `char as u8` on a
+  multibyte char — that was the second latent bug); rects draw as **four explicit edges** (no `re`
+  lower-left/top-left corner trap); xref offsets are byte-exact from the live write cursor.
+- **PNG — three byte bugs caught pre-build.** (N1) An **OOB panic at the sheet edge**: `x_mm=297 → px
+  1188 == w` is one past the last index — fixed by one `round().clamp(0, dim-1)` conversion **plus** a
+  per-pixel bounds guard in the Bresenham inner loop. (N2) **Adler-32 overflow**: deferring the `% 65521`
+  over the ~1 M-byte raster overflows `u32` — the mod must run **inside** the loop. (N3) **Stored-block
+  split**: blocks split by exhaustion with exactly one `BFINAL=1` final block (+ an empty-raster guard),
+  and `!len` taken as a **`u16`** (16-bit ones-complement), never on a `usize`. Plus panic-proof font
+  indexing with Unicode transliteration (N6). Endianness (BE CRC/Adler) locked with code comments (N7).
+
+**What shipped.** `datum draw <file.datum> -o out.{svg|pdf|png}` — the output **format is the extension**:
+- **`.pdf`** → a deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14
+  Helvetica/WinAnsi): the four views + title block as the PDF content stream, byte-exact xref, no
+  `/CreationDate` / `/ID` / timestamps.
+- **`.png`** → a deterministic, dependency-free **8-bit grayscale raster** (1188×840 @ 4 px/mm): crisp
+  1 px integer-Bresenham lines + an embedded **5×7 ASCII bitmap font**, encoded with hand-written
+  **CRC-32** (per chunk) + **Adler-32** (over the filtered scanlines) + **stored DEFLATE** (no
+  compressor → no nondeterminism).
+- CLI: `run_draw`'s extension guard now accepts `svg|pdf|png` (else **exit 2** before any build); the
+  `draw` verb dispatches to `render_svg`/`render_pdf`/`render_png` and writes text or bytes. The success
+  line reports the format label + byte size; the per-view `note:` warnings and the `E0470`
+  all-views-empty guard are unchanged (shared via `project_drawing`).
+
+**External validation.** On the real binary: **`qpdf --check`** passes the PDF (no syntax/stream errors,
+v1.4, 1 page); **`pdfinfo`** reports the A4 page; **`file`** reads the PNG as `PNG image data, 1188 x 840,
+8-bit grayscale`; **`sips`** + a **python `zlib`** roundtrip decompress the IDAT stream to 998 760
+filtered bytes (every chunk CRC valid, Adler valid); all-`0xFF` Adler == `0x32570e5a`. Two runs of each
+format `cmp` byte-identical.
+
+**Tests.** datum-core: `layout()` shape (4 views + title block), `winansi_byte` totality + a non-Latin1
+title (`é→°`) renders clean, PDF header/EOF/catalog/stream + xref offsets each land on `N 0 obj`
+(offset-drift guard) + two-run byte-identity; PNG chunk-CRC recompute, zlib stored-block + Adler
+roundtrip, all-`0xFF` Adler, empty-block, Unicode-font no-panic, two-run byte-identity. datum-cli: `.pdf`
+exits 0 + starts `%PDF`, `.png` exits 0 + PNG signature, `.svg` regression, `.dxf` → exit 2, two-run
+byte-identity for pdf + png (unique temp files per test).
+
+**Gates.** `cargo test --workspace` green; `cargo clippy --all-targets -- -D warnings` clean;
+`cargo build -p datum-core --no-default-features` green (the no-OCCT mirror). Real run verified:
+`box_plate` draws to all three formats, each two runs byte-identical.
+
+**Still deferred (→ `TODOS.md`).** This is **orthographic views + a title block in three formats** — not
+a full toleranced drawing. Remaining Phase 2: fit/GD&T tolerance callouts via `fit::classify_pair` (the
+differentiator), hidden-line (dashed) edges via `HCompound`/`OutLineHCompound`, the `drawing { view … }`
+declaration grammar, per-feature dimension witness/extension lines, and section/detail views. The full
+toleranced/GD&T Pillar 1 is still ahead.
+
+**Commits:** `a72a5a5` (shared `SheetLayout` refactor + the deterministic vector PDF renderer),
+`9c77a82` (the deterministic grayscale PNG raster renderer), `df980fd` (the `.pdf`/`.png` CLI format
+dispatch + tests). VERSION `0.7.0.0 → 0.7.1.0`.
+
+---
+
+## M11 Phase 2 — hidden lines + colored surfaces for `datum draw` ✅ — 2026-06-13
+
+**Trigger.** Two **user bug reports** + one **feature request**, all off the first render of
+`datum draw … -o test.png`:
+1. *"inner holes don't get displayed correctly."* A through-bore was shown only where it was directly
+   visible (face-on, iso) and **dropped** from the edge-on (front/right) views where it sits behind
+   material — there was no hidden geometry on the sheet at all.
+2. *"the png text rendering does not work."* The PNG title block + view labels came out **upside-down**.
+3. *"i want the possibility for colored surfaces so different surfaces can more easily be
+   differentiated."* The drawing was wireframe-only; in the iso view especially it was hard to tell one
+   face from another.
+
+**Root causes (both bugs, found by reading the source).**
+- **Visible-only HLR.** `project_hlr` collected only the **VISIBLE** edge compounds (`VCompound` +
+  `OutLineVCompound`). OCCT *already* computes the **HIDDEN** edges (`HCompound` + `OutLineHCompound`)
+  in the same HLR pass — the op simply never returned them, so a bore occluded behind material was
+  drawn nowhere. The engineering convention is to show occluded features as **dashed** lines.
+- **Font bit-row flip.** The 5×7 bitmap `FONT` packs each column **LSB = top** (bit 0 = top row), but
+  `draw_text` blitted row `r` from bit `6−r` (treating bit 6 as top), flipping **every** glyph
+  vertically. A one-character fix: read bit `r`. (SVG/PDF text was never affected — only the PNG
+  rasterizer.) A pixel-decoding test on an asymmetric glyph (`'L'`) now pins it upright.
+
+**Fix 1 — hidden (dashed) lines (`1b1f822`).** `project_hlr` now also collects the hidden pair the same
+way (same `TopExp` edge walk, same straight/curved tessellation) and tags each segment: the FFI buffer
+went to **5 doubles/segment** (`x1,y1,x2,y2,kind`, kind 0=Visible 1=Hidden); `Segment2D` carries a new
+`EdgeKind {Visible, Hidden}`; `canonicalize_segments` dedups **visible-over-hidden** (a segment visible
+in any edge set never *also* draws dashed). All three renderers dash hidden edges with a **fixed** dash
+constant (deterministic, not derived from anything variable) — SVG `stroke-dasharray`, PDF dash pattern,
+PNG dashed Bresenham (`DASH_PX` from the fixed mm constant). The bore now shows as dashed lines in its
+edge-on + iso views.
+
+**Fix 2 — colored surfaces (`1813a24`).** A new **opt-in** `datum draw --color`. Design:
+- A new OCCT op **`project_faces(shape, dx,dy,dz)`** projects each **front-facing** face to a 2D
+  polygon + a representative depth + a stable per-face index. Faces are iterated in a **stable order**
+  (`TopExp::MapShapes(…, TopAbs_FACE, map)` → the index is the color/sort key); the **back-face cull**
+  is a dot product `n·d` (outward normal vs view dir) whose sign was **pinned empirically by box
+  face-count tests** — a FRONT view of `box3(20,20,20)` keeps **exactly 1** face, an ISO view keeps
+  **exactly 3** (grazing/edge-on faces `|n·d|<eps` culled too). The outer wire is walked with the
+  2-arg `BRepTools_WireExplorer(wire, face)` and **every** sampled 3D point is run through
+  `projector.Transform` (the page X,Y + linear depth Z) — these are real 3D edges, not pre-projected.
+- datum-core: `Face2D` + a fixed `FACE_PALETTE` + `canonicalize_faces` (quantize, drop degenerate,
+  ring-rotate each polygon to its lex-min start so the stored order is wire-start-invariant, painter's
+  sort = depth so the **near face draws last**, total-order `f64::total_cmp` — never a
+  `partial_cmp().unwrap()`). The renderers fill the polygons **back-to-front UNDER** the wireframe
+  (SVG `<polygon>`, PDF `rg`/`f`, PNG scanline fill); the **PNG switches to 8-bit RGB** (`color_type 2`,
+  3 B/px) in color mode. Without `--color`, `fills` is empty → output is byte-for-byte the prior
+  grayscale/fill-free sheet (a regression guard).
+
+**Adversarial OCCT review *before* building (spec §8 amendments — caught the real traps).** An
+OCCT-specifics review of the colored-surfaces contract found and pre-empted the bugs most likely to
+ship:
+- **Cull + depth signs are ambiguous against OCCT's eye convention** — easy to get backwards. The
+  amendment forced the cull to be a `n·d` dot product whose sign is chosen by making **both** box
+  face-count tests pass (1 front / 3 iso), and pinned **larger projector-Z = nearer** so the painter's
+  sort draws the near face last. (Don't assume the sign — assert face counts.)
+- **The "Transform every sampled point" trap.** Unlike `project_hlr` (whose edges arrive
+  pre-projected from `HLRBRep_HLRToShape`), `project_faces` walks **real 3D** outer-wire edges — the
+  review flagged that forgetting `projector.Transform` on each sampled point (reading raw 3D X,Y) was
+  the single most likely bug, so it became a binding §8(D) item.
+- Plus: use the orientation-aware `BRepGProp_Face` normal (don't double-flip on `REVERSED`), no
+  `hlr_mutex` needed (re-entrant calls only), per-face 3-arm catch + `continue` (a bad face is skipped,
+  never fatal), null/degenerate guards (`OuterWire.IsNull`, zero normal, zero shoelace area).
+
+**Gates.** `cargo test --workspace` green; `cargo clippy --all-targets -- -D warnings` clean;
+`cargo build -p datum-core --no-default-features` green (the no-OCCT mirror — the StubBackend
+`project_faces` returns the new coded **`E0415`** "unmeasurable without a real kernel", mirroring
+`project_hlr`/`E0414`). Determinism preserved: fixed dash constants, stable face index → palette color,
+total-order sorts, no `HashMap` — two runs of every format (with and without `--color`) byte-identical.
+
+**Visual validation.** `bushing`/`gear_pair` re-rendered: PNG text **upright**; the bore shows as
+**dashed** lines in the edge-on + iso views; `--color` fills each surface with a distinct palette color
+under crisp black visible/dashed outlines; the non-`--color` output is unchanged (clean grayscale line
+drawing). On the real binary, `datum draw examples/bushing.datum -o c.png --color` exits 0 (RGB PNG,
+~3.0 MB vs ~1.0 MB grayscale), `-o c.svg --color` emits `<polygon …fill="#…">`, and the default sheet
+is byte-for-byte the prior behavior.
+
+**Still deferred (→ `TODOS.md`).** Hidden lines + colored surfaces now ship; remaining Phase 2 is the
+**fit/GD&T tolerance callouts** (the differentiator, via `fit::classify_pair`), the
+`drawing { view … }` declaration grammar, per-feature dimension witness/extension lines, and
+section/detail views — a full toleranced/GD&T Pillar-1 drawing is still ahead.
+
+**Note on painter's algorithm (logged, not a bug).** `--color` sorts **whole faces** by a
+representative depth with **no per-pixel depth test** — clean for convex parts (the bushing), but for a
+complex non-convex part where two faces interpenetrate in the view the fill order can be slightly off
+in the overlap region. It is meant to *differentiate surfaces*, not to render a shaded solid; the black
+wireframe on top is the precise geometry either way.
+
+**Commits:** `1b1f822` (hidden-line dashed edges + the upright-PNG-text font fix), `1813a24`
+(`datum draw --color` colored-surface fills — `project_faces` + painter's algorithm + RGB PNG).
+VERSION `0.7.1.0 → 0.7.2.0`.
+
+---
+
+## M11 Phase 2 — `datum draw --color` becomes a real OCCT SHADED render ✅ — 2026-06-14
+
+**User feedback on the shipped painter's `--color`.** Two complaints + a directive: (1) the per-face
+palette colored **every** face a different color — **noise**, not information (you couldn't read the
+form, you read a kaleidoscope); (2) **holes were not rendered** — only the outer wires were projected
+and filled solid, so a through-bore survived merely as the **black edge** drawn over a solid fill, never
+as an actual hole; (3) the directive: **"use OCCT rendering"** — stop hand-rolling a fake fill, hand the
+part to OpenCascade's actual renderer and get shading / hidden-surface removal / real holes for free.
+
+**Feasibility tested first.** Before committing to the rewrite I confirmed OCCT 7.9 can render
+**offscreen** with no on-screen window: `V3d_View::ToPixMap` over an `Aspect_NeutralWindow` on the
+OpenGl driver renders to an in-memory `Image_PixMap` (RGB bytes) headless. That made the pivot real, so
+I built it.
+
+**The pivot — `render_shaded` (`64febc4`).** A new OCCT op renders each view as a proper shaded 3D
+solid:
+- Offscreen `V3d_View::ToPixMap` (OpenGl driver, `Aspect_NeutralWindow`, **orthographic**, white bg).
+  Each SOLID is added shaded in a **per-part palette color** with black face-boundary edges, the camera
+  is set from the view dir/up (same convention as `project_hlr`), `FitAll`, then `ToPixMap` → **RGB
+  bytes**. So: real shading, correct **hidden-surface removal**, **real holes** (the bore is an actual
+  hole), crisp edges — all from the kernel, none hand-rolled.
+- **MANDATORY GL mutex.** `V3d` / the GL context are **not** thread-safe; a global mutex around the
+  whole render serializes it so it runs clean under parallel `cargo test`. `build.rs` links
+  `TKV3d`/`TKOpenGl`/`TKService` + the macOS `OpenGL`/`Cocoa` frameworks.
+- **datum-core:** a `render_shaded` trait method (default `Err`; the StubBackend returns the coded
+  **`E0416`** — "unrenderable without a real kernel" — on a no-OCCT build); a `RasterImage`; the
+  per-view shaded raster is carried on the layout with its placed sheet rect. The three renderers
+  **EMBED** it: PNG blits it (8-bit RGB, `color_type 2`), SVG `<image href="data:image/png;base64,…">`,
+  PDF an image XObject (dynamic object + xref). The whole **painter's path was removed** — `Face2D`,
+  `FACE_PALETTE`, `canonicalize_faces`, the scanline/polygon fills, the `project_faces` op. The default
+  line drawing is unchanged.
+- **Per-part colors + real holes + shading** are the whole point: the two gears of a pair read as
+  distinct parts (per-part color), but surfaces *within* a part now read by **shading**, not per-face
+  noise; and a bore is a hole you can see through, not a black edge over a fill.
+
+**The `bounding_extent` dims fix (same commit).** A shaded render **meshes** the shape, and the old
+`bounding_extent` default boxed that **coarse mesh** — inflating the title-block dims (a Ø20 bushing
+read **20.0761**, and the value drifted with render order). `bounding_extent` now boxes the **EXACT
+geometry** (`BRepBndLib::Add`, `useTriangulation=false`; STL export still falls back to the mesh). Dims
+are clean — **20 × 20 × 12** — and render-order-independent.
+
+**Determinism caveat (logged, important).** The shaded render is a **GPU render**: deterministic
+**per-machine** but **NOT** part of the cross-platform byte-identity guarantee — its tests assert
+**structure** (an embedded `<image>` / image XObject / RGB PNG), never bytes. The **default** line
+drawing keeps the **full** guarantee (byte-identical per platform, same geometry across kernels). The
+old `E0415` (`project_faces` stub) is **retired** with the op; the current no-OCCT stub codes are
+`E0410`–`E0414` + **`E0416`**.
+
+**Gates.** `cargo test --workspace` green; `cargo clippy --all-targets -- -D warnings` clean; the
+no-OCCT `datum-core` mirror green (StubBackend `render_shaded` → `E0416`). **Visual validation:**
+`bushing` + `gear_pair` ISO render as proper shaded 3D solids with **real bore holes** and **per-part
+colors**, clean dims. (An edge-on view of a many-toothed gear is still a dense bar — a faithful render
+of a lot of coincident geometry, not a bug.)
+
+**Commit:** `64febc4` (`datum draw --color` → OCCT shaded render via `render_shaded` + the
+`bounding_extent` exact-geometry dims fix; painter's path removed). VERSION `0.7.2.1 → 0.7.3.0`.
