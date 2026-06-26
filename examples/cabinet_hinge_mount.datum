@@ -39,7 +39,7 @@ fn main() {
         mouth_width:    8.0mm,  // gap between the lips (< bp_width so the lips capture)
         lip_thick:      1.5mm,  // overhang lip thickness (> fdm 1.2 mm min wall)
         slide_clear:    0.4mm,  // running clearance around the baseplate
-        back_stop:      5.0mm,  // solid back wall (-X); entry is the open +X end
+        back_stop:      0.0mm,  // channel runs all the way through — no end block
         screw_shaft_d:  4.0mm,  // clearance hole (sketch "hole 4mm")
         screw_head_d:   6.0mm,  // counterbore for a flush head (sketch "6mm")
         cb_depth:       1.5mm,  // counterbore depth (shallow — the wing is thin)
@@ -61,7 +61,7 @@ fn cabinet_hinge_mount(
     mouth_width:   Length =  8.0mm,
     lip_thick:     Length =  1.5mm,
     slide_clear:   Length =  0.4mm,
-    back_stop:     Length =  5.0mm,
+    back_stop:     Length =  0.0mm,
     screw_shaft_d: Length =  4.0mm,
     screw_head_d:  Length =  6.0mm,
     cb_depth:      Length =  1.5mm,
