@@ -487,17 +487,19 @@ pub enum ShapeKind {
     /// enables off-center holes, slots, and recesses. The result has LESS-OR-EQUAL
     /// volume than `base` (material is only removed). When the `tool` fully contains
     /// the `base` the difference is null/empty material, rejected at lowering
-    /// (E0467); a `tool` that misses the `base` removes nothing and warns (W0421).
+    /// (E0467); a `tool` that misses the `base` (or an operand OCCT silently no-ops
+    /// on, e.g. a compound) removes nothing and is the hard error E0468.
     Cut,
     /// `linear_pattern(solid, count, spacing, axis)` — a COMPOUND of `count`
     /// copies of the base solid (`inputs[0]`), copy `k` translated by `k*spacing`
-    /// along the pattern axis (`inputs[1]`, the `+Z` datum). Lowers to the same
-    /// `translate` + `compound` backend ops `union` uses (a compound, never a
-    /// boolean fuse — the copies are non-overlapping when `spacing` exceeds the
-    /// footprint, but a compound is robust even when they touch). `count` is a
-    /// `Count`; `spacing` is a `Length`. A non-positive `count`/`spacing` is
-    /// degenerate and rejected at lowering (E0423 / E0424), mirroring the box and
-    /// gear positivity guards.
+    /// along the pattern axis (`inputs[1]`, the `+Z` datum). Lowers to the
+    /// `translate` and `compound` backend ops (a compound, NOT a boolean fuse —
+    /// unlike `union`, which now fuses; the copies are non-overlapping when
+    /// `spacing` exceeds the footprint, and a compound is robust even when they
+    /// touch). Note a `cut` against a pattern is the no-op hard error E0468 (a
+    /// compound is not a single cuttable solid). `count` is a `Count`; `spacing`
+    /// is a `Length`. A non-positive `count`/`spacing` is degenerate and rejected
+    /// at lowering (E0423 / E0424), mirroring the box and gear positivity guards.
     LinearPattern { count: Quantity, spacing: Quantity },
     /// `circular_pattern(solid, count, radius, axis)` — a bolt circle: a COMPOUND
     /// of `count` copies of the base solid (`inputs[0]`) arranged evenly around a

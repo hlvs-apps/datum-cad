@@ -649,6 +649,7 @@ disambiguation.
 | E0461 | — | `insertion_channel`'s **base is not a box** (or the entry face is not an axis-aligned box face) — the v1 insertion axis is derived from a box face's outward normal only |
 | E0462 | — | `insertion_channel` **breaches the far wall** of the base (the seat depth ≥ the body extent along the entry normal) without `insertion_channel_through` |
 | E0463 | — | `insertion_channel`'s **insert is an STL mesh** (no reliable analytic offset/sweep — supply a STEP solid), or its `insertion_channel_fit` class has **no positive clearance** (an interference/transition fit — use a clearance shaft class g6/f7) |
+| E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -866,8 +867,19 @@ disambiguation.
   body with the real kernel and rejects a zero-volume result rather than emit a silent empty body (the
   no-silent-failures invariant — mirroring the shim's `BRepAlgoAPI_Cut` `IsDone()` guard). **Fix:** shrink
   the `tool`, or `move`/`rotate` it so it only overlaps the part of the `base` you mean to remove. (A `tool`
-  that **misses** the `base` entirely — a no-op cut — is not an error; it is the non-fatal warning `W0421`.)
+  that **misses** the `base` entirely — a no-op cut — is the hard error `E0468`, not `E0467`.)
   This guard needs a real kernel to measure, so it fires under the default `occt` build, not the stub.
+- **`E0468` (geom): cut removed NO material (no-op cut).** A `cut(base, tool)` that leaves the `base`
+  (within tolerance) unchanged — the result has the same volume as the base. `lower_cut` MEASURES it with
+  the real kernel and **rejects** it (a hard error, the no-silent-failures invariant), rather than reporting
+  success on a cut that did nothing. The dominant cause is an operand OCCT's boolean engine **silently
+  no-ops** on: a **compound** — a `union` of *disjoint* solids, or a *pattern* (`linear_pattern` /
+  `circular_pattern`), neither of which is a single solid. The other cause is a `tool` that simply **misses**
+  the `base` (a mis-`move`d/`rotate`d cutter). **Fix:** build the body so the pieces *overlap* into one
+  fused solid before cutting (a `union` of overlapping solids fuses into one cuttable body), or cut one solid
+  at a time; or `move`/`rotate` the tool so it actually overlaps the material you mean to remove. (A `tool`
+  that fully **contains** the base — an empty result — is `E0467`, not this.) This guard needs a real kernel
+  to measure, so it fires under the default `occt` build, not the stub.
 - **`E0470` (draw): drawing projection produced no visible edges.** Fired by `datum draw` (`project_drawing`)
   when the emitted deliverable HLR-projects **zero** visible edges in **every** one of the four standard
   views — a degenerate or empty solid. A no-silent-failure guard: a blank SVG is never written. (A drawing
@@ -931,16 +943,8 @@ interference-free; only the pose is bent. Message: `gear part #N is placed Xmm o
 **Fix (optional):** adjust tooth counts to avoid the even-driven phase tilt if a perfectly on-axis
 layout matters; otherwise it's safe to ship.
 
-### W0421 — cut removed no material (no-op cut, warning, non-fatal)
-A `cut(base, tool)` whose `tool` does **not intersect** the `base` removes nothing — the result is the
-`base` unchanged. This is the silent-wrong-geometry class the no-silent-failures invariant guards against
-(usually a mis-`move`d tool), so `lower_cut` measures it with the real kernel and flags it. **Fix
-(optional):** check the tool's `move`/`rotate` so it actually overlaps the material you mean to remove;
-if the no-op is intentional, it is safe to ship. (A tool that fully **contains** the base — an empty
-result — is the hard error `E0467`, not this warning.) _Implementation note: this warning is currently
-**detected and collected during lowering but not yet surfaced to the CLI** — surfacing it would require
-threading a warnings channel out of `lower` through every caller. A P4 TODO tracks the full surfacing; the
-gate-critical empty-result case (`E0467`) IS a hard error today._
+_(`W0421` was retired: a no-op cut — the tool removes no material — is now the hard error `E0468`, not a
+collected warning. See `E0468` above.)_
 
 ### D0001 / D0002 / D0003 — obligation discharge results (attached by the CLI)
 After geometry is built, the CLI measures each `obligation(...)` and attaches a discharge diagnostic:

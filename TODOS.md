@@ -309,14 +309,22 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   and the base boundary), reusing the backend measurement path._
   _Source: `cut` extension eng-review (NOT-in-scope)._
 
-- **[P4] No-op `cut` warning needs a lowering-time warnings channel**
-  **Priority:** P4
-  A2-a specified a non-fatal warning when a `cut` tool MISSES the base (nothing removed →
-  a silently feature-less part). The empty-result case (tool ⊇ base) is a hard error
-  (`E0467`), but the no-op WARNING needs a warnings sink in the `Lowerer` (lowering only
-  returns errors today; warnings come from the separate kernel-free `layout_warnings`
-  pass, which cannot measure overlap). Implemented as far as the contained `Lowerer.warnings`
-  plumbing allows; promote/expand if more lowering-time warnings appear.
-  _Fix: thread `Lowerer.warnings` through `lower_with_placements` to the CLI build/verify
-  diagnostic printer; emit `W04xx` when the cut result volume ≈ base volume._
-  _Source: `cut` extension eng-review (decision A2-a)._
+- **[P2] `datum draw` needs a SECTION (cut-plane) view**
+  **Priority:** P2
+  `datum draw` renders four fixed *outside* views (top/front/right/iso). Internal
+  features — a slide-channel undercut, a captured cavity, a counterbore floor — are
+  invisible or ambiguous in all of them. Designing the cabinet-hinge mount blind to its
+  own cross-section cost ~15 round-trips: I could not see that the lips/undercut were or
+  weren't forming, so I guessed. (Workaround used: `cut` the part with a knife box and
+  read the exposed face — but that's manual and fragile.)
+  _Fix: add `datum draw --section <plane>` (e.g. `--section x=30` or a named datum plane):
+  clip the solid against the plane before HLR projection, render the cut face hatched, and
+  dimension it. This is the Phase-2 section item already noted in the drawing TODO; promote
+  it — internal-feature verification is a prerequisite for AI one-shotting real parts._
+  _Source: cabinet-hinge-mount design marathon (designing-blind was the #2 time sink)._
+
+- **[RESOLVED] No-op `cut` is now a hard error (`E0468`)**
+  A no-op `cut` (the tool removes no material — a mis-positioned cutter, or a compound
+  operand OCCT silently no-ops on) is now the **hard error `E0468`**, not a collected
+  warning. This makes it a real compiler gate (the no-silent-failures invariant), so no
+  lowering-time warnings channel is needed — the `Lowerer.warnings` sink was removed.

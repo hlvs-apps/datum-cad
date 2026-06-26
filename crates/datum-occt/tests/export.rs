@@ -710,6 +710,95 @@ fn cut_whose_tool_contains_the_base_is_rejected_e0467_through_occt() {
 }
 
 #[test]
+fn union_fuses_into_one_cuttable_solid_through_occt() {
+    // Regression (Change A): `union` lowers to a real boolean FUSE, not a compound —
+    // so the unioned body is a single solid OCCT can boolean. Two OVERLAPPING boxes
+    // (A at [0,20], B moved +5mm to [5,25] on X) fuse into one connected solid; a
+    // 40³ tool box then cuts away the +X portion. The cut result must measure LESS
+    // volume than the union alone — proving the cut actually removed material, i.e.
+    // the unioned body was a single cuttable solid (a compound would silently no-op).
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let body = union(box(20.0mm, 20.0mm, 10.0mm), move(box(20.0mm, 20.0mm, 10.0mm), 5.0mm, 0.0mm, 0.0mm));
+            return cut(body, move(box(40.0mm, 40.0mm, 40.0mm), 10.0mm, -5.0mm, -5.0mm));
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of union+cut failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("union+cut produced IR");
+
+    // The deliverable (the cut body) lowers + measures.
+    let mut backend = OcctBackend::new();
+    let cut_handle = lower(design, &mut backend).expect("union body must be cuttable (a fused solid)");
+    let cut_vol = backend.volume(cut_handle).expect("OCCT measures the cut volume");
+
+    // Build the union body alone (the same two overlapping boxes, no cut) on a fresh
+    // backend so we have its pre-cut volume to compare against. Two overlapping
+    // 20x20x10 boxes fused span x in [0,25], y [0,20], z [0,10] => 25*20*10 = 5000 mm³
+    // (the overlap counted once, as a fuse does — not twice, as a compound would).
+    let mut ub = OcctBackend::new();
+    let a = ub.box3(20.0, 20.0, 10.0).expect("box A");
+    let b2 = ub.box3(20.0, 20.0, 10.0).expect("box B");
+    let b2 = ub.translate(b2, 5.0, 0.0, 0.0).expect("move B +5x");
+    let union_handle = ub.fuse(a, b2).expect("fuse the two overlapping boxes");
+    let union_vol = ub.volume(union_handle).expect("OCCT measures the union volume");
+
+    assert!(
+        union_vol.is_finite() && union_vol > 0.0,
+        "the fused union must have a positive finite volume, got {union_vol}"
+    );
+    assert!(
+        cut_vol.is_finite() && cut_vol > 0.0,
+        "the cut result must have a positive finite volume, got {cut_vol}"
+    );
+    assert!(
+        cut_vol < union_vol,
+        "the cut must remove material from the fused union (cut {cut_vol} < union {union_vol}); \
+         a no-op here would mean union built a non-cuttable compound"
+    );
+}
+
+#[test]
+fn cut_whose_tool_misses_the_base_is_rejected_e0468_through_occt() {
+    // Regression (Change B): a no-op `cut` — the tool entirely MISSES the base, so
+    // nothing is removed — is a HARD error (E0468), never a silent success reporting
+    // an unchanged body. The 5³ tool moved to (100,100,100) is nowhere near the 10³
+    // base at the origin. Needs the real kernel (the stub's volume() errors, skipping
+    // the guard), so it lives in the OCCT test suite.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let base = box(10.0mm, 10.0mm, 10.0mm);
+            let tool = move(box(5.0mm, 5.0mm, 5.0mm), 100.0mm, 100.0mm, 100.0mm);
+            return cut(base, tool);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "the no-op guard is at lowering, so the program compiles: {:?}",
+        result.diagnostics
+    );
+    let mut backend = OcctBackend::new();
+    let r = lower(result.design.as_ref().unwrap(), &mut backend);
+    assert!(
+        r.is_err(),
+        "a tool that misses the base must be a clean Err (no-op cut), not a silent unchanged solid"
+    );
+    let diags = r.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0468")),
+        "expected E0468 (no-op cut), got: {:?}",
+        diags
+    );
+}
+
+#[test]
 fn import_move_rotate_example_exports_valid_stl_and_step() {
     // The "re-frame imported geometry" showcase, end to end through the REAL kernel:
     // read the foreign cube.step, `rotate` + `move` it into a canonical pose, `union` it

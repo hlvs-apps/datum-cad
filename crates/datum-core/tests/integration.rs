@@ -2485,8 +2485,10 @@ mod import_geometry_phase2 {
         (design, leaf)
     }
 
-    // (2.1) BOOLEAN: union(box, imported) lowers + records a compound (the foreign solid
-    // is an ordinary operand; no special-casing).
+    // (2.1) BOOLEAN: union(box, imported) lowers + FUSES into one solid (the foreign solid
+    // is an ordinary operand; no special-casing). union is a boolean fuse, NOT a compound —
+    // a compound would be silently un-cuttable downstream (OCCT no-ops on a compound
+    // operand), so union builds one fused body (the documented contract).
     #[test]
     fn union_of_a_box_and_an_imported_solid_lowers() {
         let (mut design, imported) = design_with_imported(fixture_path());
@@ -2501,8 +2503,8 @@ mod import_geometry_phase2 {
         let mut backend = StubBackend::new();
         let root = lower(&design, &mut backend).expect("union(box, imported) must lower");
         assert!(
-            matches!(backend.node(root), Some(StubNode::Compound { .. })),
-            "union lowers to a compound over both operands, got {:?}",
+            matches!(backend.node(root), Some(StubNode::Fuse { .. })),
+            "union lowers to a boolean fuse of its operands (one solid, not a compound), got {:?}",
             backend.node(root)
         );
     }

@@ -827,9 +827,10 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   the `tool` may be **`move`d** or **`rotate`d** anywhere, so `cut` carves **off-center** holes, slots,
   and recesses — `cut(plate, move(cylinder(8.0mm, 10.0mm, datum_z()), 10.0mm, 10.0mm, 0mm))` drills a
   hole at `(10, 10)`, which `bore_hole` cannot do (an off-axis blank is `E0465`). The result has
-  **≤** the base's volume (material is only removed). A `tool` that fully **contains** the `base`
+  **<** the base's volume (it must remove material). A `tool` that fully **contains** the `base`
   removes everything, leaving a null body — a hard error `E0467` (never a silent empty solid); a `tool`
-  that **misses** the `base` removes nothing — the non-fatal warning `W0421`. Example:
+  that **misses** the `base`, or an operand that is a **compound** (a `union` of *disjoint* solids, or a
+  *pattern*) OCCT cannot boolean, removes nothing — a hard error `E0468` (never a silent no-op). Example:
   `cut(box(60.0mm, 40.0mm, 10.0mm), move(box(40.0mm, 12.0mm, 6.0mm), 10.0mm, 14.0mm, 4.0mm))` — a
   slotted plate (see `examples/cut_slot.datum`).
 

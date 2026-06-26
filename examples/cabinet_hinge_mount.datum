@@ -7,11 +7,12 @@
 // to the wall -> slide the baseplate in until it hits the stop -> open the door ->
 // tighten the hinge's own screws.
 //
-// BUILD NOTE (important): this part is built from `box` + `cut` ONLY. `union` in datum
-// returns a COMPOUND, and OCCT's boolean engine cannot cut a compound — every cut after
-// a union silently no-ops. So the body's thin wings are made by cutting a full-thickness
-// block down, NOT by unioning a plate to a rib, and each screw hole is two cylinder cuts
-// (not a unioned cutter).
+// BUILD NOTE: this part is built from `box` + `cut` ONLY — a clean, single-solid
+// subtractive model. (`union` now FUSES overlapping solids into one cuttable body, so a
+// plate-plus-rib union would also work; but the all-`cut` form is the simplest robust
+// way to carve the channel and lips, so the body's thin wings are made by cutting a
+// full-thickness block down and each screw hole is two cylinder cuts. A `union` of
+// DISJOINT solids still yields a compound OCCT cannot boolean — caught now by E0468.)
 //
 //   datum build examples/cabinet_hinge_mount.datum -o mount.stl
 //   datum draw  examples/cabinet_hinge_mount.datum -o mount.svg

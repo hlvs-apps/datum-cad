@@ -28,10 +28,11 @@
 //!  - `cylinder` -> [`GeometryBackend::cylinder`],
 //!  - `bore_hole(blank, d)` -> a coaxial [`GeometryBackend::cut`] of a smaller
 //!    cylinder out of the blank (`blank − bore`),
-//!  - `union` -> [`GeometryBackend::compound`] of its placed inputs (a compound
-//!    assembly exports validly even when the solids are merely tangent — the two
-//!    gear blanks at their mesh center distance touch but do not overlap, so a
-//!    boolean `fuse` there is fragile; a compound is correct and robust).
+//!  - `union` -> a pairwise [`GeometryBackend::fuse`] of its placed inputs, fused
+//!    into ONE solid (the documented contract). A compound would be silently
+//!    un-cuttable downstream (OCCT's boolean engine no-ops on a compound operand),
+//!    so union builds a real fused body; fusing disjoint solids still yields a
+//!    compound from BOP_Fuse, which is caught by `E0468` if later cut.
 //!  - Each union member's PLACEMENT is the connector-derived solve, not a local
 //!    heuristic: [`crate::assembly::build_graph`] + [`crate::assembly::solve`] are
 //!    the AUTHORITATIVE positioner. Every member's frame is DERIVED from the
@@ -2224,14 +2225,16 @@ fn z_rotation_angle(rot: &[[f64; 3]; 3]) -> Option<f64> {
 ///  - [`ShapeKind::BoreHole`] -> [`GeometryBackend::cut`] of a smaller coaxial
 ///    cylinder out of the blank (a tube). The cutter is as tall as the blank
 ///    plus a small margin so it punches cleanly through both faces.
-///  - [`ShapeKind::Union`] -> [`GeometryBackend::compound`] of its placed inputs.
-///    Each member is placed by the CONNECTOR-DERIVED solve
-///    ([`crate::assembly::build_graph`] + [`crate::assembly::solve`]) — the
-///    authoritative positioner — not a local heuristic: a gear-mesh union sits its
-///    mated gear at the derived `center_distance = module*(z1+z2)/2`, a bolted/face
-///    mate stacks the part flush along the shared axis, all read from the IR. A
-///    compound (not a boolean fuse) is used because tangent solids fuse fragilely
-///    but compound cleanly.
+///  - [`ShapeKind::Union`] -> a pairwise [`GeometryBackend::fuse`] of its placed
+///    inputs into ONE solid (the documented contract). Each member is placed by the
+///    CONNECTOR-DERIVED solve ([`crate::assembly::build_graph`] +
+///    [`crate::assembly::solve`]) — the authoritative positioner — not a local
+///    heuristic: a gear-mesh union sits its mated gear at the derived
+///    `center_distance = module*(z1+z2)/2`, a bolted/face mate stacks the part
+///    flush along the shared axis, all read from the IR. A real fused body (not a
+///    compound) is built so the result is cuttable downstream; a `union` of
+///    disjoint solids that BOP_Fuse leaves as a compound is caught by `E0468` if
+///    later cut.
 ///  - [`ShapeKind::Axis`] is a construction datum, not geometry — it lowers to
 ///    nothing (an axis handle is never produced).
 ///
@@ -2324,7 +2327,6 @@ pub fn build_channel(
         backend,
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
-        warnings: Vec::new(),
     };
     lowerer.channel_build(
         shape,
@@ -2419,7 +2421,6 @@ fn lower_root(
         // `cache[i]` is the lowered handle for shape `ShapeId(i)`, once built.
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
-        warnings: Vec::new(),
     };
     match lowerer.lower_shape(root) {
         Ok(Some(h)) => {
@@ -2603,17 +2604,6 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// The placed handle of each top-level union member, recorded as the union is
     /// lowered (see [`Placements`]). Empty for a design with no union root.
     placements: Placements,
-    /// Non-fatal diagnostics collected DURING lowering — diagnostics that need a
-    /// real kernel measurement to detect (e.g. a `cut` whose tool misses the base,
-    /// W0421), so they cannot be computed statically from the IR like the assembly
-    /// layout warnings are. Collected here; surfacing them to the CLI would require
-    /// threading a warnings channel out through `lower_root` and every
-    /// `lower_with_placements`/`lower_shape_to` caller (the analysis modules and the
-    /// CLI), which is far more than the contained change the brief permits — so for
-    /// now they are detected and collected but not yet surfaced (a P4 TODO tracks the
-    /// full no-op-warning surfacing). The gate-critical empty-result case is a HARD
-    /// error (E0467), not a collected warning.
-    warnings: Vec<Diagnostic>,
 }
 
 impl<B: GeometryBackend> Lowerer<'_, B> {
@@ -4683,8 +4673,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })
     }
 
-    /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
-    /// members, applying the CONNECTOR-DERIVED SOLVED transforms (Milestone 4).
+    /// Lower a `union(a, b, ...)` to a pairwise [`GeometryBackend::fuse`] of its
+    /// placed members (one fused solid, the documented contract), applying the
+    /// CONNECTOR-DERIVED SOLVED transforms (Milestone 4).
     ///
     /// This REPLACES the old `+X` placement heuristic: instead of guessing a
     /// running offset, we build the kernel-agnostic assembly graph
@@ -4752,9 +4743,18 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             // A single-member union is just that member.
             return Ok(placed[0]);
         }
-        self.backend
-            .compound(&placed)
-            .map_err(|e| e.into_diagnostic(span))
+        // Pairwise FUSE the placed members into a single solid (the documented
+        // contract: "union — fuse solids into one anonymous solid"). A compound
+        // would be silently un-cuttable downstream (OCCT's boolean engine no-ops
+        // on a compound operand), so we build a real fused body here. Fusing
+        // OVERLAPPING solids yields one connected solid; fusing DISJOINT solids
+        // still yields a compound from BOP_Fuse, which is caught by E0468 if that
+        // result is later cut.
+        let mut acc = placed[0];
+        for &h in &placed[1..] {
+            acc = self.backend.fuse(acc, h).map_err(|e| e.into_diagnostic(span))?;
+        }
+        Ok(acc)
     }
 
     /// Lower a `cut(base, tool)` to a [`GeometryBackend::cut`] (a `BRepAlgoAPI_Cut`
@@ -4773,9 +4773,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// guarded with `if let Ok`):
     ///  - tool ⊇ base (the cut removes ALL material, leaving a null/empty body)
     ///    => E0467, a HARD error rather than a silent empty solid.
-    ///  - tool misses base (the cut removes NOTHING, leaving the base unchanged)
-    ///    => W0421, collected as a warning (see [`Lowerer::warnings`]; not yet
-    ///    surfaced to the CLI — a P4 TODO tracks that).
+    ///  - tool misses base / an operand is a compound OCCT silently no-ops on (the
+    ///    cut removes NOTHING, leaving the base unchanged) => E0468, a HARD error
+    ///    rather than a silently-wrong result.
     fn lower_cut(
         &mut self,
         shape: &crate::ir::Shape,
@@ -4835,19 +4835,19 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 .with_code("E0467"));
             }
             // The tool missed the base: the cut removed nothing, so the result is
-            // (within tolerance) the base unchanged. Collected as a warning — the
+            // (within tolerance) the base unchanged. A HARD error — this is the
             // exact silent-wrong-geometry class the no-silent-failures invariant
-            // guards against — though not yet surfaced to the CLI (P4 TODO).
+            // guards against. The dominant cause is an operand that OCCT's boolean
+            // engine silently no-ops on (a compound: a `union` of DISJOINT solids,
+            // or a pattern), so the message names it.
             if let Ok(vb) = self.backend.volume(base) {
                 let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
                 if (vb - vr).abs() <= tol {
-                    self.warnings.push(
-                        Diagnostic::warning(
-                            "cut removed no material: the tool does not intersect the base",
-                            span,
-                        )
-                        .with_code("W0421"),
-                    );
+                    return Err(Diagnostic::error(
+                        "cut removed no material: an operand is a compound (a `union` of disjoint solids, \
+                         or a pattern) which OCCT cannot boolean, or the tool does not intersect the base. \
+                         Build the body so the pieces overlap into one solid, or cut one solid at a time.",
+                        span).with_code("E0468"));
                 }
             }
         }
@@ -6673,29 +6673,32 @@ mod tests {
     // ---- Lowering: gear_pair (placement at center distance) --------------
 
     #[test]
-    fn lowering_gear_pair_is_a_compound_of_two_placed_gears() {
+    fn lowering_gear_pair_is_a_fuse_of_two_placed_gears() {
         let design = design_of(GEAR_PAIR);
         let mut b = StubBackend::new();
         let root = lower(&design, &mut b).expect("gear_pair lowers");
 
-        // The assembly root is a compound of two members.
-        let Some(StubNode::Compound { parts }) = b.node(root) else {
-            panic!("gear_pair root should be a compound, got {:?}", b.node(root));
+        // The assembly root FUSES its two placed members into one solid (union
+        // lowers to a pairwise boolean fuse — never a compound, which OCCT would
+        // silently no-op on downstream). `a` is the first member at identity, `b`
+        // the second placed at the center distance.
+        let Some(StubNode::Fuse { a, b: second }) = b.node(root) else {
+            panic!("gear_pair root should be a fuse, got {:?}", b.node(root));
         };
-        assert_eq!(parts.len(), 2, "two gear blanks");
+        let (a, second) = (*a, *second);
 
         // First member at identity: a cut (the bored blank), not translated.
         assert!(
-            matches!(b.node(parts[0]), Some(StubNode::Cut { .. })),
+            matches!(b.node(a), Some(StubNode::Cut { .. })),
             "first gear at identity should be a cut, got {:?}",
-            b.node(parts[0])
+            b.node(a)
         );
 
         // Second member translated along +X by the center distance.
-        let Some(StubNode::Translate { inner, dx, dy, dz }) = b.node(parts[1]) else {
+        let Some(StubNode::Translate { inner, dx, dy, dz }) = b.node(second) else {
             panic!(
                 "second gear should be translated, got {:?}",
-                b.node(parts[1])
+                b.node(second)
             );
         };
         // module 2mm, z1 17 -> d1 34mm; z2 31 -> d2 62mm => center distance 48mm.
@@ -6713,7 +6716,8 @@ mod tests {
     fn lowering_gear_pair_calls_backend_ops_in_expected_order() {
         // The full call sequence lowering issues, in order. Each gear:
         //   cylinder(blank), cylinder(cutter), translate(cutter), cut.
-        // Then the pair: translate(gear2), compound.
+        // Then the pair: translate(gear2), fuse (union lowers to a boolean fuse,
+        // not a compound).
         let design = design_of(GEAR_PAIR);
         let mut b = StubBackend::new();
         lower(&design, &mut b).expect("gear_pair lowers");
@@ -6754,8 +6758,8 @@ mod tests {
                 "cylinder", "cylinder", "translate", "cut",
                 // gear 2
                 "cylinder", "cylinder", "translate", "cut",
-                // place gear 2, then assemble
-                "translate", "compound",
+                // place gear 2, then assemble (a boolean fuse, not a compound)
+                "translate", "fuse",
             ],
             "unexpected backend op order"
         );
