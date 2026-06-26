@@ -3,11 +3,10 @@
 //
 // WHY: a euro hinge baseplate screws to the wall with 2 screws. 2 screws into 4 mm
 // wood pull out. This adapter spreads the load across 8 perimeter screws, and lets
-// the hinge baseplate SLIDE IN from the open (+X) end and be captured under two
-// overhang lips ("uberhang"). A detent bump on the channel floor holds the baseplate
-// in place (you can still force it past). Mount workflow: screw the adapter to the
-// wall (8 screws) -> slide the baseplate in -> open the door -> tighten the baseplate
-// set screws.
+// the hinge baseplate SLIDE IN from either open end and be captured under two
+// overhang lips ("uberhang"). The channel is a clear through-tunnel — nothing in the
+// slide path. Mount workflow: screw the adapter to the wall (8 screws) -> slide the
+// baseplate in -> open the door -> tighten the baseplate set screws (which lock it).
 //
 // PROFILE: the screw wings are a THIN flat plate; only the central "U" rib that holds
 // the hinge is thick (it has to house the baseplate cavity + the overhang lips). The
@@ -44,9 +43,6 @@ fn main() {
         screw_head_d:   6.0mm,  // counterbore for a flush head (sketch "6mm")
         cb_depth:       1.5mm,  // counterbore depth (shallow — the wing is thin)
         edge_margin:    6.0mm,  // screw inset from the plate edges
-        detent_d:       4.0mm,  // detent knob diameter
-        detent_h:       1.0mm,  // the central knob — 1mm proud of the channel floor
-        detent_ramp:    0.2mm,  // chamfer on the knob so the baseplate rides over it
     );
 }
 
@@ -66,12 +62,7 @@ fn cabinet_hinge_mount(
     screw_head_d:  Length =  6.0mm,
     cb_depth:      Length =  1.5mm,
     edge_margin:   Length =  6.0mm,
-    detent_d:      Length =  4.0mm,
-    detent_h:      Length =  1.0mm,
-    detent_ramp:   Length =  0.2mm,
 ) -> Solid {
-    let z: Axis = datum_z();
-
     // ---- channel geometry (Y centred, X open at the +X entry) -------------------
     let cav_w: Length = bp_width + slide_clear;          // cavity width (the baseplate + clearance)
     let cav_h: Length = bp_thick + slide_clear;          // cavity height
@@ -123,10 +114,10 @@ fn cabinet_hinge_mount(
     ];
     let p3 = cut(p2, union(..holes));
 
-    // ---- 5. the detent knob on the cavity floor (chamfered so it rides over) -----
-    let knob = chamfer(cylinder(detent_d, detent_h, z), detent_ramp);
-    let detent = move(knob, plate_len / 2, plate_width / 2, cav_bot);
-    return union(p3, detent);
+    // The channel is a clear through-tunnel — nothing in the slide path. The hinge
+    // baseplate slides in from either end, captured under the lips; the screws
+    // (tightened after) lock it down.
+    return p3;
 }
 
 // A counterbored screw-hole cutter at (x, y) through a wing of thickness `t`: a
