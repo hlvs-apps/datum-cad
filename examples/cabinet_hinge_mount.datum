@@ -32,10 +32,10 @@ fn main() {
         plate_len:     60.0mm,  // longer than the 40 mm hinge so the baseplate slides in
         plate_width:   45.0mm,
         base_thick:     3.5mm,  // THIN screw wings (just enough to seat a screw into 4mm wood)
-        channel_thick:  6.0mm,  // THICK central "U" rib that houses the channel
+        channel_thick:  7.0mm,  // THICK central "U" rib (deep enough for a 3mm baseplate + floor)
         rib_width:     19.0mm,  // Y-width of the raised rib (cavity + side walls)
         bp_width:      13.0mm,  // hinge baseplate width (sketch "13mm")
-        bp_thick:       2.5mm,  // hinge baseplate thickness
+        bp_thick:       3.0mm,  // hinge baseplate thickness (the part that slides under the lips)
         mouth_width:    8.0mm,  // gap between the lips (< bp_width so the lips capture)
         lip_thick:      1.5mm,  // overhang lip thickness (> fdm 1.2 mm min wall)
         slide_clear:    0.4mm,  // running clearance around the baseplate
@@ -45,7 +45,7 @@ fn main() {
         cb_depth:       1.5mm,  // counterbore depth (shallow — the wing is thin)
         edge_margin:    6.0mm,  // screw inset from the plate edges
         detent_d:       4.0mm,  // detent knob diameter
-        detent_h:       0.6mm,  // detent height (> slide_clear, so it actually holds)
+        detent_h:       1.0mm,  // the central knob — 1mm proud of the channel floor
         detent_ramp:    0.2mm,  // chamfer on the knob so the baseplate rides over it
     );
 }
@@ -54,10 +54,10 @@ fn cabinet_hinge_mount(
     plate_len:     Length = 60.0mm,
     plate_width:   Length = 45.0mm,
     base_thick:    Length =  3.5mm,
-    channel_thick: Length =  6.0mm,
+    channel_thick: Length =  7.0mm,
     rib_width:     Length = 19.0mm,
     bp_width:      Length = 13.0mm,
-    bp_thick:      Length =  2.5mm,
+    bp_thick:      Length =  3.0mm,
     mouth_width:   Length =  8.0mm,
     lip_thick:     Length =  1.5mm,
     slide_clear:   Length =  0.4mm,
@@ -67,7 +67,7 @@ fn cabinet_hinge_mount(
     cb_depth:      Length =  1.5mm,
     edge_margin:   Length =  6.0mm,
     detent_d:      Length =  4.0mm,
-    detent_h:      Length =  0.6mm,
+    detent_h:      Length =  1.0mm,
     detent_ramp:   Length =  0.2mm,
 ) -> Solid {
     let z: Axis = datum_z();
