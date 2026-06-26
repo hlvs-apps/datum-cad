@@ -706,6 +706,7 @@ All take **positional arguments only**.
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
+| `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
 
 - `cylinder`'s first argument is a **diameter**, not a radius.
@@ -817,6 +818,20 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   `circular_pattern(boss, 6, 25.0mm, axis)`.
 - Both patterns cap the copy count at **10000** (`E0431`): the fuel limiter bounds evaluation
   steps, not the un-fuelled geometry lowering, so a runaway count is rejected before the loop.
+
+**Boolean composition.** `union` **fuses** solids; `cut` **subtracts** one from another.
+
+- `union(a, …)` (variadic, **min 1**) fuses 1+ `Solid`s into one anonymous `Solid`.
+- `cut(base, tool)` is the general **boolean difference** `base − tool`: the `Solid` `base` with the
+  `Solid` `tool` removed. Unlike `bore_hole` (a coaxial round hole on the `+Z` axis at the origin),
+  the `tool` may be **`move`d** or **`rotate`d** anywhere, so `cut` carves **off-center** holes, slots,
+  and recesses — `cut(plate, move(cylinder(8.0mm, 10.0mm, datum_z()), 10.0mm, 10.0mm, 0mm))` drills a
+  hole at `(10, 10)`, which `bore_hole` cannot do (an off-axis blank is `E0465`). The result has
+  **≤** the base's volume (material is only removed). A `tool` that fully **contains** the `base`
+  removes everything, leaving a null body — a hard error `E0467` (never a silent empty solid); a `tool`
+  that **misses** the `base` removes nothing — the non-fatal warning `W0421`. Example:
+  `cut(box(60.0mm, 40.0mm, 10.0mm), move(box(40.0mm, 12.0mm, 6.0mm), 10.0mm, 14.0mm, 4.0mm))` — a
+  slotted plate (see `examples/cut_slot.datum`).
 
 **Design-around-bought-parts (Pillar 5).** The next two builders size and ramp a pocket to an
 **imported** part's *measured* mate feature (§8.3, `.mate_*`) — you design *packaging* (a tray,

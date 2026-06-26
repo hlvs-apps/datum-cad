@@ -861,6 +861,13 @@ disambiguation.
   conservative). Replaces a former silent shallow / mispositioned pocket. **Fix:** bore a single heightable
   blank (you may `move` it along `+Z` and `rotate` it about `+Z`), or bore the plate **BEFORE** you
   `union`/`import` (drill the geometry whose height the IR knows, then fuse the foreign part onto it).
+- **`E0467` (geom): cut removed all material (empty result).** A `cut(base, tool)` whose `tool` **fully
+  contains** the `base` removes everything, leaving a null/empty solid. `lower_cut` MEASURES the finished
+  body with the real kernel and rejects a zero-volume result rather than emit a silent empty body (the
+  no-silent-failures invariant — mirroring the shim's `BRepAlgoAPI_Cut` `IsDone()` guard). **Fix:** shrink
+  the `tool`, or `move`/`rotate` it so it only overlaps the part of the `base` you mean to remove. (A `tool`
+  that **misses** the `base` entirely — a no-op cut — is not an error; it is the non-fatal warning `W0421`.)
+  This guard needs a real kernel to measure, so it fires under the default `occt` build, not the stub.
 - **`E0470` (draw): drawing projection produced no visible edges.** Fired by `datum draw` (`project_drawing`)
   when the emitted deliverable HLR-projects **zero** visible edges in **every** one of the four standard
   views — a degenerate or empty solid. A no-silent-failure guard: a blank SVG is never written. (A drawing
@@ -923,6 +930,17 @@ A solved gear member sits off the mesh axis (an even-tooth driven-gear phase til
 interference-free; only the pose is bent. Message: `gear part #N is placed Xmm off the mesh axis …`.
 **Fix (optional):** adjust tooth counts to avoid the even-driven phase tilt if a perfectly on-axis
 layout matters; otherwise it's safe to ship.
+
+### W0421 — cut removed no material (no-op cut, warning, non-fatal)
+A `cut(base, tool)` whose `tool` does **not intersect** the `base` removes nothing — the result is the
+`base` unchanged. This is the silent-wrong-geometry class the no-silent-failures invariant guards against
+(usually a mis-`move`d tool), so `lower_cut` measures it with the real kernel and flags it. **Fix
+(optional):** check the tool's `move`/`rotate` so it actually overlaps the material you mean to remove;
+if the no-op is intentional, it is safe to ship. (A tool that fully **contains** the base — an empty
+result — is the hard error `E0467`, not this warning.) _Implementation note: this warning is currently
+**detected and collected during lowering but not yet surfaced to the CLI** — surfacing it would require
+threading a warnings channel out of `lower` through every caller. A P4 TODO tracks the full surfacing; the
+gate-critical empty-result case (`E0467`) IS a hard error today._
 
 ### D0001 / D0002 / D0003 — obligation discharge results (attached by the CLI)
 After geometry is built, the CLI measures each `obligation(...)` and attaches a discharge diagnostic:

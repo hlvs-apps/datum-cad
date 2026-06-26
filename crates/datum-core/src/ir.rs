@@ -477,6 +477,18 @@ pub enum ShapeKind {
     },
     /// `union(a, b, ...)`.
     Union,
+    /// `cut(base, tool)` — general boolean DIFFERENCE `base − tool`: the solid
+    /// `base` (`inputs[0]`) with the solid `tool` (`inputs[1]`) removed. A
+    /// SINGLE-BODY op (like [`BoreHole`](ShapeKind::BoreHole)), NOT an assembly
+    /// composer like [`Union`](ShapeKind::Union): it lowers both operands and calls
+    /// [`crate::geom::GeometryBackend::cut`] (a `BRepAlgoAPI_Cut` in the OCCT
+    /// backend), returning one solid. Unlike `bore_hole` it has NO coaxial `+Z`
+    /// cutter-sizing restriction — a `move`d/`rotate`d `tool` works, which is what
+    /// enables off-center holes, slots, and recesses. The result has LESS-OR-EQUAL
+    /// volume than `base` (material is only removed). When the `tool` fully contains
+    /// the `base` the difference is null/empty material, rejected at lowering
+    /// (E0467); a `tool` that misses the `base` removes nothing and warns (W0421).
+    Cut,
     /// `linear_pattern(solid, count, spacing, axis)` — a COMPOUND of `count`
     /// copies of the base solid (`inputs[0]`), copy `k` translated by `k*spacing`
     /// along the pattern axis (`inputs[1]`, the `+Z` datum). Lowers to the same

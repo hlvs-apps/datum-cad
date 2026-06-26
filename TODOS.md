@@ -285,3 +285,38 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   now exit with a distinct code `3` for any `Indeterminate` obligation result, including the
   no-OCCT path (`crates/datum-cli/src/main.rs`). `0` = measured + passed, `1` = measured
   hard-FAIL / rejected, `2` = usage / I/O, `3` = unmeasured.
+
+## Deferred from the `cut` builtin (eng-review 2026-06-26, branch hlvs-apps/cabinet-hinge-mount)
+
+- **[P3] `sphere(diameter)` primitive for an ideal round detent**
+  **Priority:** P3
+  The cabinet-hinge mount's slide-in detent is currently a `chamfer`ed small cylinder
+  `union`'d onto the channel floor (a frustum bump that rides over). A true round dome
+  rides over more smoothly but needs a `sphere`/hemisphere primitive — `revolve` only
+  revolves a rectangle (disc/washer, never a dome). Defer: the chamfered-cylinder detent
+  is functionally adequate.
+  _Fix: add `sphere(d: Length) -> Solid` (`BRepPrimAPI_MakeSphere`, one shim include) on
+  the same 7-step vertical-slice pattern as box/revolve._
+  _Source: `cut` extension eng-review (NOT-in-scope)._
+
+- **[P3] DFM min-wall does not check `cut` walls / channel lips**
+  **Priority:** P3
+  `dfm.rs`'s `E0500` min-wall check fires only on `bore_hole(cylinder(...))`. A `cut`
+  that leaves a wall/lip thinner than the process `min_wall` (e.g. a 3mm channel lip under
+  `fdm` 1.2mm is fine, but a thinner one is not caught) ships unflagged. This is the
+  roadmap's "F (DFM)" follow-on, now that real subtractive geometry exists.
+  _Fix: extend the DFM measure to `Cut` results (min remaining wall between the cut tool
+  and the base boundary), reusing the backend measurement path._
+  _Source: `cut` extension eng-review (NOT-in-scope)._
+
+- **[P4] No-op `cut` warning needs a lowering-time warnings channel**
+  **Priority:** P4
+  A2-a specified a non-fatal warning when a `cut` tool MISSES the base (nothing removed →
+  a silently feature-less part). The empty-result case (tool ⊇ base) is a hard error
+  (`E0467`), but the no-op WARNING needs a warnings sink in the `Lowerer` (lowering only
+  returns errors today; warnings come from the separate kernel-free `layout_warnings`
+  pass, which cannot measure overlap). Implemented as far as the contained `Lowerer.warnings`
+  plumbing allows; promote/expand if more lowering-time warnings appear.
+  _Fix: thread `Lowerer.warnings` through `lower_with_placements` to the CLI build/verify
+  diagnostic printer; emit `W04xx` when the cut result volume ≈ base volume._
+  _Source: `cut` extension eng-review (decision A2-a)._

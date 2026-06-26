@@ -2037,6 +2037,17 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::union(&mut self.design, &ids, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `cut(base, tool)` builds the boolean DIFFERENCE `base − tool` — a
+            // single IR node like `bore_hole`, lowering to the OCCT
+            // `BRepAlgoAPI_Cut`. Unlike `bore_hole` the `tool` may be
+            // `move`d/`rotate`d (off-center holes, slots, recesses). A `tool` that
+            // fully contains `base` (empty result) is rejected at lowering (E0467).
+            "cut" => {
+                let base = self.arg_shape(name, argv, 0, span)?;
+                let tool = self.arg_shape(name, argv, 1, span)?;
+                let id = geom_stub::cut(&mut self.design, base, tool, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `linear_pattern(solid, count, spacing, axis)` builds a COMPOUND of
             // `count` copies of `solid`, copy `k` translated `k*spacing` along
             // `axis`. Pure reuse of existing primitives (translate + compound at
@@ -3630,6 +3641,7 @@ fn is_builtin(name: &str) -> bool {
             | "spur_gear"
             | "helical_gear"
             | "union"
+            | "cut"
             | "linear_pattern"
             | "circular_pattern"
             | "assembly"

@@ -2324,6 +2324,7 @@ pub fn build_channel(
         backend,
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
+        warnings: Vec::new(),
     };
     lowerer.channel_build(
         shape,
@@ -2418,6 +2419,7 @@ fn lower_root(
         // `cache[i]` is the lowered handle for shape `ShapeId(i)`, once built.
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
+        warnings: Vec::new(),
     };
     match lowerer.lower_shape(root) {
         Ok(Some(h)) => {
@@ -2601,6 +2603,17 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// The placed handle of each top-level union member, recorded as the union is
     /// lowered (see [`Placements`]). Empty for a design with no union root.
     placements: Placements,
+    /// Non-fatal diagnostics collected DURING lowering — diagnostics that need a
+    /// real kernel measurement to detect (e.g. a `cut` whose tool misses the base,
+    /// W0421), so they cannot be computed statically from the IR like the assembly
+    /// layout warnings are. Collected here; surfacing them to the CLI would require
+    /// threading a warnings channel out through `lower_root` and every
+    /// `lower_with_placements`/`lower_shape_to` caller (the analysis modules and the
+    /// CLI), which is far more than the contained change the brief permits — so for
+    /// now they are detected and collected but not yet surfaced (a P4 TODO tracks the
+    /// full no-op-warning surfacing). The gate-critical empty-result case is a HARD
+    /// error (E0467), not a collected warning.
+    warnings: Vec<Diagnostic>,
 }
 
 impl<B: GeometryBackend> Lowerer<'_, B> {
@@ -2767,6 +2780,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_loft(shape, profiles, height.value, span)?
             }
             ShapeKind::Union => self.lower_union(shape, span)?,
+            ShapeKind::Cut => self.lower_cut(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
             }
@@ -4741,6 +4755,104 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.backend
             .compound(&placed)
             .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `cut(base, tool)` to a [`GeometryBackend::cut`] (a `BRepAlgoAPI_Cut`
+    /// in the OCCT backend): the general boolean DIFFERENCE `base − tool`. A
+    /// SINGLE-BODY op (like [`lower_bore_hole`](Self::lower_bore_hole)), NOT an
+    /// assembly composer like [`lower_union`](Self::lower_union) — it lowers both
+    /// operands (which may be `move`d/`rotate`d, unlike `bore_hole`'s coaxial-`+Z`
+    /// cutter) and removes one from the other.
+    ///
+    /// Both operands are guaranteed `Solid` by type-check (`cut: (Solid, Solid) ->
+    /// Solid`), so a `None` (datum) operand here is an internal error, never user
+    /// input. The base is `inputs[0]`, the tool `inputs[1]`.
+    ///
+    /// No-silent-failures guard (only meaningful with a real kernel — the stub's
+    /// [`GeometryBackend::volume`] returns `Err(E0412)`, so each measurement is
+    /// guarded with `if let Ok`):
+    ///  - tool ⊇ base (the cut removes ALL material, leaving a null/empty body)
+    ///    => E0467, a HARD error rather than a silent empty solid.
+    ///  - tool misses base (the cut removes NOTHING, leaving the base unchanged)
+    ///    => W0421, collected as a warning (see [`Lowerer::warnings`]; not yet
+    ///    surfaced to the CLI — a P4 TODO tracks that).
+    fn lower_cut(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // The empty-result threshold: a finished body below this volume (mm³) is
+        // treated as null material. A tiny absolute epsilon — a real part is never
+        // a fraction of a cubic micron.
+        const EMPTY_EPS: f64 = 1e-6;
+        // The no-op threshold: if the cut shaved off less than this fraction of the
+        // base's volume (with a small absolute floor for a near-zero base), the
+        // tool effectively missed the base. A relative+absolute mix so it scales
+        // with part size without flagging a genuine tiny chamfer-sized removal.
+        const NOOP_REL: f64 = 1e-6;
+        const NOOP_ABS: f64 = 1e-6;
+
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("cut has no base solid to remove material from", span)
+                .with_code("E0467")
+        })?;
+        let tool_id = *shape.inputs.get(1).ok_or_else(|| {
+            Diagnostic::error("cut has no tool solid to remove", span).with_code("E0467")
+        })?;
+        // Both operands are Solid (type-check guarantees it); a datum here would be
+        // an internal error, not user input — surface it as one rather than panic.
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: cut's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let tool = self.lower_shape(tool_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: cut's tool is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+
+        let result = self
+            .backend
+            .cut(base, tool)
+            .map_err(|e| e.into_diagnostic(span))?;
+
+        // No-silent-failures: measure the finished body. Only a real kernel reports
+        // a volume (the stub returns Err(E0412)), so guard with `if let Ok`.
+        if let Ok(vr) = self.backend.volume(result) {
+            if vr <= EMPTY_EPS {
+                // The tool fully contained the base: the cut removed all material,
+                // leaving a null/empty body. A hard error — never a silent empty
+                // solid (the no-silent-failures invariant).
+                return Err(Diagnostic::error(
+                    "cut removed all material: the tool fully contains the base (empty result)",
+                    span,
+                )
+                .with_code("E0467"));
+            }
+            // The tool missed the base: the cut removed nothing, so the result is
+            // (within tolerance) the base unchanged. Collected as a warning — the
+            // exact silent-wrong-geometry class the no-silent-failures invariant
+            // guards against — though not yet surfaced to the CLI (P4 TODO).
+            if let Ok(vb) = self.backend.volume(base) {
+                let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
+                if (vb - vr).abs() <= tol {
+                    self.warnings.push(
+                        Diagnostic::warning(
+                            "cut removed no material: the tool does not intersect the base",
+                            span,
+                        )
+                        .with_code("W0421"),
+                    );
+                }
+            }
+        }
+
+        Ok(result)
     }
 
     /// Lower a `linear_pattern(solid, count, spacing, axis)` to a

@@ -3149,3 +3149,102 @@ mod import_geometry_phase3 {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// `cut(base, tool)` — general boolean subtraction (M10 keystone). These tests run
+// on the dependency-free StubBackend (no OCCT). The volume-based E0467 empty-result
+// guard needs a REAL kernel to measure, so it lives in the OCCT-gated
+// `datum-occt/tests/export.rs`; here we cover the front-end wiring: type-check
+// acceptance, stub lowering to a `Cut` node, and determinism of the IR graph.
+// ---------------------------------------------------------------------------
+mod cut_builtin {
+    use super::*;
+    use datum_core::geom::{lower, StubBackend, StubNode};
+    use datum_core::ir::ShapeKind;
+
+    // POSITIVE (datum-check level): a `cut(box, box)` program type-checks and is
+    // accepted (exit 0). The `(Solid, Solid)` signature is registered in typeck.
+    #[test]
+    fn cut_of_two_boxes_compiles() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let base = box(40.0mm, 40.0mm, 10.0mm);
+                let tool = move(box(20.0mm, 12.0mm, 6.0mm), 10.0mm, 14.0mm, 4.0mm);
+                return cut(base, tool);
+            }
+        "#;
+        let r = compile(src);
+        assert!(
+            r.accepted(),
+            "cut(box, box) must type-check and be accepted, got: {:?}",
+            error_messages(&r)
+        );
+        // The IR records a single Cut node carrying [base, tool] as its inputs.
+        let design = r.design.as_ref().expect("cut program produced IR");
+        assert!(
+            design
+                .shapes
+                .iter()
+                .any(|s| matches!(s.kind, ShapeKind::Cut) && s.inputs.len() == 2),
+            "the design must contain one Cut node over two operands"
+        );
+    }
+
+    // STUB LOWERING: `cut` lowers to a `StubNode::Cut` over both operands (the same
+    // BOP_Cut path `bore_hole`/`pocket_to_fit` already use). The stub's `volume()`
+    // returns Err, so the empty-result/no-op guards are skipped — lowering succeeds.
+    #[test]
+    fn cut_lowers_to_a_cut_node_on_the_stub() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let base = box(40.0mm, 40.0mm, 40.0mm);
+                let tool = move(box(20.0mm, 20.0mm, 30.0mm), 10.0mm, 10.0mm, 10.0mm);
+                return cut(base, tool);
+            }
+        "#;
+        let design = compile(src).design.expect("cut compiles to IR");
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("cut must lower on the stub");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Cut { .. })),
+            "cut lowers to a Cut node, got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // DETERMINISM: the SAME source compiled TWICE produces an IDENTICAL IR shape
+    // graph (the kind of every shape and its input edges, in order). Iteration is
+    // over `Vec`, never `HashMap`, so the graph is reproducible.
+    #[test]
+    fn cut_produces_an_identical_ir_graph_across_two_compiles() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let base = box(40.0mm, 40.0mm, 10.0mm);
+                let tool = move(cylinder(16.0mm, 10.0mm, datum_z()), 10.0mm, 10.0mm, 0.0mm);
+                return cut(base, tool);
+            }
+        "#;
+        let graph = || {
+            let design = compile(src).design.expect("cut compiles to IR");
+            design
+                .shapes
+                .iter()
+                .map(|s| (format!("{:?}", s.kind), s.inputs.clone()))
+                .collect::<Vec<_>>()
+        };
+        let a = graph();
+        let b = graph();
+        assert_eq!(
+            a, b,
+            "the same source must produce an identical IR shape graph (determinism)"
+        );
+        // Sanity: the graph actually contains the Cut keystone.
+        assert!(
+            a.iter().any(|(kind, inputs)| kind == "Cut" && inputs.len() == 2),
+            "the deterministic graph must contain the Cut node"
+        );
+    }
+}

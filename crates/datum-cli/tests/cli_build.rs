@@ -1813,3 +1813,34 @@ fn draw_color_png_is_a_valid_rgb_render() {
     let _ = std::fs::remove_file(&out1);
     let _ = std::fs::remove_file(&out2);
 }
+
+#[test]
+fn build_cut_slot_to_step_exits_zero_and_writes_valid_header() {
+    // The `cut` builtin, end to end through the CLI: the cut_slot example (a slotted
+    // plate with an off-center rectangular channel cut via `move`) must export a
+    // valid ISO-10303-21 STEP and exit 0. A UNIQUE output basename (pid + nanos)
+    // avoids the known shared-temp-file flake under parallel test execution.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let out = std::env::temp_dir().join(format!(
+        "datum_cli_cut_slot_{}_{}.step",
+        std::process::id(),
+        nanos
+    ));
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("cut_slot.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum");
+    assert!(status.success(), "datum build of cut_slot should exit 0");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
