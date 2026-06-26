@@ -9,6 +9,16 @@
 // wall (8 screws) -> slide the baseplate in -> open the door -> tighten the baseplate
 // set screws.
 //
+// PROFILE: the screw wings are a THIN flat plate; only the central "U" rib that holds
+// the hinge is thick (it has to house the baseplate cavity + the overhang lips). The
+// back face (against the wall) is flat; the rib rises on the front.
+//
+//        front ___________________            <- rib top (channel_thick)
+//             |   ____U____        |  lips
+//   wing _____|  |         |  _____|____ wing  <- base_thick (thin)
+//  (screws)   |__|  cavity |__|              |
+//        wall flat back face --------------- (z = 0)
+//
 // Built entirely from `box` + `cut` (boolean difference) + `union`. Every dimension is
 // a parameter with a default — tweak the call in `main` to fit your exact hinge.
 //
@@ -19,72 +29,82 @@
 fn main() {
     process fdm;
     emit cabinet_hinge_mount(
-        plate_len:   60.0mm,   // longer than the 40 mm hinge so the baseplate slides in
-        plate_width: 45.0mm,
-        plate_thick:  6.0mm,
-        bp_width:    13.0mm,   // hinge baseplate width (sketch "13mm")
-        bp_thick:     2.5mm,   // hinge baseplate thickness
-        mouth_width:  8.0mm,   // gap between the lips (< bp_width so the lips capture)
-        lip_thick:    1.5mm,   // overhang lip thickness (> fdm 1.2 mm min wall)
-        slide_clear:  0.4mm,   // running clearance around the baseplate
-        back_stop:    5.0mm,   // solid back wall (-X); entry is the open +X end
-        screw_shaft_d: 4.0mm,  // clearance hole (sketch "hole 4mm")
-        screw_head_d:  6.0mm,  // counterbore for a flush head (sketch "6mm")
-        cb_depth:      2.5mm,  // counterbore depth
-        edge_margin:   6.0mm,  // screw inset from the plate edges
-        detent_d:      4.0mm,  // detent knob diameter
-        detent_h:      0.6mm,  // detent height (> slide_clear, so it actually holds)
-        detent_ramp:   0.2mm,  // chamfer on the knob so the baseplate rides over it
+        plate_len:     60.0mm,  // longer than the 40 mm hinge so the baseplate slides in
+        plate_width:   45.0mm,
+        base_thick:     3.5mm,  // THIN screw wings (just enough to seat a screw into 4mm wood)
+        channel_thick:  6.0mm,  // THICK central "U" rib that houses the channel
+        rib_width:     19.0mm,  // Y-width of the raised rib (cavity + side walls)
+        bp_width:      13.0mm,  // hinge baseplate width (sketch "13mm")
+        bp_thick:       2.5mm,  // hinge baseplate thickness
+        mouth_width:    8.0mm,  // gap between the lips (< bp_width so the lips capture)
+        lip_thick:      1.5mm,  // overhang lip thickness (> fdm 1.2 mm min wall)
+        slide_clear:    0.4mm,  // running clearance around the baseplate
+        back_stop:      5.0mm,  // solid back wall (-X); entry is the open +X end
+        screw_shaft_d:  4.0mm,  // clearance hole (sketch "hole 4mm")
+        screw_head_d:   6.0mm,  // counterbore for a flush head (sketch "6mm")
+        cb_depth:       1.5mm,  // counterbore depth (shallow — the wing is thin)
+        edge_margin:    6.0mm,  // screw inset from the plate edges
+        detent_d:       4.0mm,  // detent knob diameter
+        detent_h:       0.6mm,  // detent height (> slide_clear, so it actually holds)
+        detent_ramp:    0.2mm,  // chamfer on the knob so the baseplate rides over it
     );
 }
 
 fn cabinet_hinge_mount(
-    plate_len:    Length = 60.0mm,
-    plate_width:  Length = 45.0mm,
-    plate_thick:  Length =  6.0mm,
-    bp_width:     Length = 13.0mm,
-    bp_thick:     Length =  2.5mm,
-    mouth_width:  Length =  8.0mm,
-    lip_thick:    Length =  1.5mm,
-    slide_clear:  Length =  0.4mm,
-    back_stop:    Length =  5.0mm,
-    screw_shaft_d: Length = 4.0mm,
-    screw_head_d:  Length = 6.0mm,
-    cb_depth:      Length = 2.5mm,
-    edge_margin:   Length = 6.0mm,
-    detent_d:      Length = 4.0mm,
-    detent_h:      Length = 0.6mm,
-    detent_ramp:   Length = 0.2mm,
+    plate_len:     Length = 60.0mm,
+    plate_width:   Length = 45.0mm,
+    base_thick:    Length =  3.5mm,
+    channel_thick: Length =  6.0mm,
+    rib_width:     Length = 19.0mm,
+    bp_width:      Length = 13.0mm,
+    bp_thick:      Length =  2.5mm,
+    mouth_width:   Length =  8.0mm,
+    lip_thick:     Length =  1.5mm,
+    slide_clear:   Length =  0.4mm,
+    back_stop:     Length =  5.0mm,
+    screw_shaft_d: Length =  4.0mm,
+    screw_head_d:  Length =  6.0mm,
+    cb_depth:      Length =  1.5mm,
+    edge_margin:   Length =  6.0mm,
+    detent_d:      Length =  4.0mm,
+    detent_h:      Length =  0.6mm,
+    detent_ramp:   Length =  0.2mm,
 ) -> Solid {
     let z: Axis = datum_z();
 
     // ---- channel geometry (Y centred, X open at the +X entry) -------------------
     let cav_w: Length = bp_width + slide_clear;          // cavity width (the baseplate + clearance)
     let cav_h: Length = bp_thick + slide_clear;          // cavity height
-    let cav_top: Length = plate_thick - lip_thick;       // cavity roof sits one lip below the front face
+    let cav_top: Length = channel_thick - lip_thick;     // cavity roof sits one lip below the rib top
     let cav_bot: Length = cav_top - cav_h;               // cavity floor
 
     require(mouth_width < bp_width);                      // the lips must overhang the baseplate
+    require(rib_width > cav_w);                           // the rib must contain the cavity
+    require(base_thick < channel_thick);                 // the rib is taller than the wings
     require(cav_bot > 0.0mm);                             // a real floor under the cavity
-    require(lip_thick < plate_thick);
+    require(lip_thick < channel_thick);
     require(back_stop < plate_len);
 
     let chan_len: Length = plate_len - back_stop + 1.0mm; // run past the +X edge so the end is open
 
-    // ---- 1. the plate, 2. the baseplate cavity, 3. the mouth slot ---------------
-    let plate = box(plate_len, plate_width, plate_thick);
+    // ---- 1. thin base plate + thick central rib (the "U"), flat backs fused ------
+    let base = box(plate_len, plate_width, base_thick);
+    let rib  = move(box(plate_len, rib_width, channel_thick),
+                    0.0mm, (plate_width - rib_width) / 2, 0.0mm);
+    let body = union(base, rib);
 
+    // ---- 2. the baseplate cavity, 3. the mouth slot, cut into the rib -----------
     let cavity = move(box(chan_len, cav_w, cav_h),
                       back_stop, (plate_width - cav_w) / 2, cav_bot);
-    let p1 = cut(plate, cavity);
+    let p1 = cut(body, cavity);
 
-    let mouth = move(box(chan_len, mouth_width, plate_thick - cav_top + 1.0mm),
+    let mouth = move(box(chan_len, mouth_width, channel_thick - cav_top + 1.0mm),
                      back_stop, (plate_width - mouth_width) / 2, cav_top);
     let p2 = cut(p1, mouth);
 
-    // ---- 4. eight perimeter counterbored screw holes (two rows, clear of the channel)
-    let row_f: Length = edge_margin;                     // front-Y row (below the channel)
-    let row_b: Length = plate_width - edge_margin;       // back-Y row  (above the channel)
+    // ---- 4. eight perimeter counterbored screw holes through the THIN wings ------
+    let row_f: Length = edge_margin;                     // front-Y row (below the rib)
+    let row_b: Length = plate_width - edge_margin;       // back-Y row  (above the rib)
     let span:  Length = plate_len - 2 * edge_margin;     // distance between the outer columns
     let cx0: Length = edge_margin;
     let cx1: Length = edge_margin + span / 3;
@@ -92,14 +112,14 @@ fn cabinet_hinge_mount(
     let cx3: Length = plate_len - edge_margin;
 
     let holes: [Solid] = [
-        screw_cutter(cx0, row_f, plate_thick, screw_shaft_d, screw_head_d, cb_depth),
-        screw_cutter(cx1, row_f, plate_thick, screw_shaft_d, screw_head_d, cb_depth),
-        screw_cutter(cx2, row_f, plate_thick, screw_shaft_d, screw_head_d, cb_depth),
-        screw_cutter(cx3, row_f, plate_thick, screw_shaft_d, screw_head_d, cb_depth),
-        screw_cutter(cx0, row_b, plate_thick, screw_shaft_d, screw_head_d, cb_depth),
-        screw_cutter(cx1, row_b, plate_thick, screw_shaft_d, screw_head_d, cb_depth),
-        screw_cutter(cx2, row_b, plate_thick, screw_shaft_d, screw_head_d, cb_depth),
-        screw_cutter(cx3, row_b, plate_thick, screw_shaft_d, screw_head_d, cb_depth),
+        screw_cutter(cx0, row_f, base_thick, screw_shaft_d, screw_head_d, cb_depth),
+        screw_cutter(cx1, row_f, base_thick, screw_shaft_d, screw_head_d, cb_depth),
+        screw_cutter(cx2, row_f, base_thick, screw_shaft_d, screw_head_d, cb_depth),
+        screw_cutter(cx3, row_f, base_thick, screw_shaft_d, screw_head_d, cb_depth),
+        screw_cutter(cx0, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth),
+        screw_cutter(cx1, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth),
+        screw_cutter(cx2, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth),
+        screw_cutter(cx3, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth),
     ];
     let p3 = cut(p2, union(..holes));
 
@@ -109,9 +129,9 @@ fn cabinet_hinge_mount(
     return union(p3, detent);
 }
 
-// A counterbored screw-hole cutter at (x, y): a shaft-diameter cylinder through the
-// full plate thickness, with a head-diameter counterbore sunk `cb_depth` from the
-// front face — so the screw head sits flush. `cut` it out of the plate.
+// A counterbored screw-hole cutter at (x, y) through a wing of thickness `t`: a
+// shaft-diameter cylinder through the full wing, with a head-diameter counterbore sunk
+// `cb_depth` from the front face — so the screw head sits flush. `cut` it out.
 fn screw_cutter(
     x: Length, y: Length, t: Length,
     shaft_d: Length, head_d: Length, cb_depth: Length,
