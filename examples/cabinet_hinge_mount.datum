@@ -21,13 +21,13 @@ fn main() {
     process fdm;
     emit cabinet_hinge_mount(
         plate_len:     60.0mm,  // longer than the 40 mm hinge so the baseplate slides in
-        plate_width:   45.0mm,
+        plate_width:   56.0mm,  // wide enough for the ~52mm baseplate + screw wings
         base_thick:     3.5mm,  // THIN screw wings (seat a screw into 4mm wood)
         channel_thick:  7.0mm,  // THICK central rib that houses the slide channel + lips
-        rib_width:     19.0mm,  // Y-width of the raised rib
-        bp_width:      13.0mm,  // hinge baseplate width
+        rib_width:     31.0mm,  // raised rib — fits the 25.5mm channel + side walls
+        bp_width:      25.1mm,  // baseplate width -> 25.5mm channel (cav_w = bp_width + clearance)
         bp_thick:       3.0mm,  // hinge baseplate thickness (slides under the lips)
-        mouth_width:    8.0mm,  // top slot gap (< bp_width so the lips overhang/capture)
+        mouth_width:   19.5mm,  // top slot gap (~3mm capture lip each side of the 25.5 channel)
         lip_thick:      1.5mm,  // overhang lip thickness
         slide_clear:    0.4mm,  // running clearance around the baseplate
         back_stop:      5.0mm,  // STOP at the far end; open entry at the near end
@@ -36,23 +36,23 @@ fn main() {
         cs_depth:       2.0mm,  // countersink cone depth (~90°: (head_d - screw_d)/2)
         edge_margin:    6.0mm,  // screw inset from the plate edges
         round_d:        0.6mm,  // FILLET radius on the outer edges (rounded; blends at corners)
-        end_notch_w:   10.0mm,  // central NOTCH in the end wall — narrow, so the lips/side walls stay
-        end_notch_h:    5.0mm,  // lower the MIDDLE of the end wall to this height so the rounded end clears
-        screw_spacing:  9.0mm,  // center-to-center of the baseplate's TWO screws (MEASURE yours)
-        slot_w:         5.0mm,  // each screw-slot width
-        slot_len:      20.0mm,  // each screw-slot LENGTH along the slide (long hole for positioning)
+        end_notch_w:   25.5mm,  // central end pocket width for the rounded blue tip (your 25.5mm)
+        end_notch_h:    5.0mm,  // lower the MIDDLE of the end wall to this height so the tip clears
+        screw_spacing: 16.0mm,  // center-to-center of the TWO screws (PLACEHOLDER — measure yours)
+        slot_w:         5.0mm,  // slot size ALONG the slide (screw clearance)
+        slot_len:       7.0mm,  // slot length ACROSS the slide (lateral adjustment, matches hinge slots)
     );
 }
 
 fn cabinet_hinge_mount(
     plate_len:     Length = 60.0mm,
-    plate_width:   Length = 45.0mm,
+    plate_width:   Length = 56.0mm,
     base_thick:    Length =  3.5mm,
     channel_thick: Length =  7.0mm,
-    rib_width:     Length = 19.0mm,
-    bp_width:      Length = 13.0mm,
+    rib_width:     Length = 31.0mm,
+    bp_width:      Length = 25.1mm,
     bp_thick:      Length =  3.0mm,
-    mouth_width:   Length =  8.0mm,
+    mouth_width:   Length = 19.5mm,
     lip_thick:     Length =  1.5mm,
     slide_clear:   Length =  0.4mm,
     back_stop:     Length =  5.0mm,
@@ -61,11 +61,11 @@ fn cabinet_hinge_mount(
     cs_depth:      Length =  2.0mm,
     edge_margin:   Length =  6.0mm,
     round_d:       Length =  0.6mm,
-    end_notch_w:   Length = 10.0mm,
+    end_notch_w:   Length = 25.5mm,
     end_notch_h:   Length =  5.0mm,
-    screw_spacing: Length = 22.0mm,
+    screw_spacing: Length = 16.0mm,
     slot_w:        Length =  5.0mm,
-    slot_len:      Length = 20.0mm,
+    slot_len:      Length =  7.0mm,
 ) -> Solid {
     let cav_w:   Length = bp_width + slide_clear;        // cavity width = baseplate + clearance
     let cav_h:   Length = bp_thick + slide_clear;        // cavity height
@@ -82,8 +82,8 @@ fn cabinet_hinge_mount(
     require(back_stop < plate_len);
     require(end_notch_h < channel_thick);                // the notch is lower than the rib top
     require(end_notch_w < rib_width);                    // the notch leaves side wall + lips for stability
-    require(screw_spacing + slot_w < plate_width);       // both screw slots fit across the plate
-    require(slot_len < plate_len);
+    require(screw_spacing + slot_len < plate_width);     // both across-slide slots fit across the plate
+    require(slot_w < plate_len);
 
     let z: Axis = datum_z();
     let chan_len: Length = plate_len - back_stop + 1.0mm; // run past the entry edge so it's open
@@ -131,15 +131,15 @@ fn cabinet_hinge_mount(
     let notch = cut(d8, move(box(back_stop, end_notch_w, channel_thick - end_notch_h + 1.0mm),
                              0.0mm, (plate_width - end_notch_w) / 2, end_notch_h));
 
-    // 6. SCREW SLOTS: the hinge is SLID in, so its TWO screws travel along the slide. Two
-    //    through-slots, `screw_spacing` apart across the channel and LONG along the slide,
-    //    let each screw reach its seated position and be driven through into the wall.
-    //    (Replaces the single central slot + the knob.)
-    let sl_x: Length = plate_len / 2 - slot_len / 2;
-    let sy1: Length = plate_width / 2 - screw_spacing / 2 - slot_w / 2;
-    let sy2: Length = plate_width / 2 + screw_spacing / 2 - slot_w / 2;
-    let s1 = cut(notch, move(box(slot_len, slot_w, base_thick + 1.0mm), sl_x, sy1, -0.5mm));
-    return cut(s1, move(box(slot_len, slot_w, base_thick + 1.0mm), sl_x, sy2, -0.5mm));
+    // 6. SCREW SLOTS: TWO through-slots for the baseplate's two screws, `screw_spacing`
+    //    apart across the channel, each LONG ACROSS the slide (Y) to match the hinge's own
+    //    slotted holes (lateral adjustment). hole_x is the lengthwise position of the
+    //    screws when seated (PLACEHOLDER — at the channel middle).
+    let hole_x: Length = plate_len / 2 - slot_w / 2;
+    let sy1: Length = plate_width / 2 - screw_spacing / 2 - slot_len / 2;
+    let sy2: Length = plate_width / 2 + screw_spacing / 2 - slot_len / 2;
+    let s1 = cut(notch, move(box(slot_w, slot_len, base_thick + 1.0mm), hole_x, sy1, -0.5mm));
+    return cut(s1, move(box(slot_w, slot_len, base_thick + 1.0mm), hole_x, sy2, -0.5mm));
 }
 
 // Drill ONE COUNTERSUNK wood-screw hole at (x, y): a shank/pilot cylinder through the
