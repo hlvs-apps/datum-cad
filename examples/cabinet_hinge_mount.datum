@@ -35,6 +35,10 @@ fn main() {
         screw_head_d:   6.0mm,  // counterbore for a flush head
         cb_depth:       1.5mm,  // counterbore depth
         edge_margin:    6.0mm,  // screw inset from the plate edges
+        knob_len:       2.0mm,  // LINE knob: its thickness along the slide direction
+        knob_h:         0.5mm,  // LINE knob height (ride-over detent; raise for a firmer hold)
+        stop_height:    5.0mm,  // the end stop is 5mm tall (open above it to clear the hinge arm)
+        lip_retract:    3.0mm,  // the überhang lips stop 3mm short of the closed end
     );
 }
 
@@ -54,6 +58,10 @@ fn cabinet_hinge_mount(
     screw_head_d:  Length =  6.0mm,
     cb_depth:      Length =  1.5mm,
     edge_margin:   Length =  6.0mm,
+    knob_len:      Length =  2.0mm,
+    knob_h:        Length =  0.5mm,
+    stop_height:   Length =  5.0mm,
+    lip_retract:   Length =  3.0mm,
 ) -> Solid {
     let cav_w:   Length = bp_width + slide_clear;        // cavity width = baseplate + clearance
     let cav_h:   Length = bp_thick + slide_clear;        // cavity height
@@ -68,6 +76,8 @@ fn cabinet_hinge_mount(
     require(cav_bot > 0.0mm);                             // a real floor under the cavity
     require(lip_thick < channel_thick);
     require(back_stop < plate_len);
+    require(stop_height < channel_thick);                // the end stop is lower than the rib top
+    require(lip_retract < plate_len - back_stop);         // the retraction fits inside the channel
 
     let z: Axis = datum_z();
     let chan_len: Length = plate_len - back_stop + 1.0mm; // run past the entry edge so it's open
@@ -102,7 +112,20 @@ fn cabinet_hinge_mount(
     let d6 = drill(d5, cx1, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth);
     let d7 = drill(d6, cx2, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth);
     let d8 = drill(d7, cx3, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth);
-    return d8;
+
+    // 5. END DETAIL: lower the closed-end stop to `stop_height` (open above it so the
+    //    hinge arm clears), and RETRACT the overhang lips `lip_retract` back from that end.
+    let e1 = cut(d8, move(box(back_stop, rib_width, channel_thick - stop_height + 1.0mm),
+                          0.0mm, (plate_width - rib_width) / 2, stop_height));
+    let e2 = cut(e1, move(box(lip_retract, cav_w, channel_thick - cav_top + 1.0mm),
+                          back_stop, (plate_width - cav_w) / 2, cav_top));
+
+    // 6. LINE KNOB: a thin ridge ACROSS the channel floor (a line, not a dot) — a detent
+    //    the baseplate rides over to hold position. `union` FUSES and the ridge overlaps
+    //    the floor, so the result is one solid.
+    let knob = move(box(knob_len, cav_w, knob_h + 0.5mm),
+                    plate_len / 2 - knob_len / 2, (plate_width - cav_w) / 2, cav_bot - 0.5mm);
+    return union(e2, knob);
 }
 
 // Drill ONE counterbored hole at (x, y): a shaft-Ø cylinder cut through the full wing,
