@@ -35,7 +35,7 @@ fn main() {
         head_d:         8.0mm,  // countersink top Ø — the conical wood-screw head sits flush
         cs_depth:       2.0mm,  // countersink cone depth (~90°: (head_d - screw_d)/2)
         edge_margin:    6.0mm,  // screw inset from the plate edges
-        chamfer_d:      0.6mm,  // chamfer on all edges (deburr + screw/slide lead-in)
+        round_d:        0.6mm,  // FILLET radius on the outer edges (rounded; blends at corners)
         knob_len:       2.0mm,  // LINE knob: its thickness along the slide direction
         knob_h:         0.5mm,  // LINE knob height (ride-over detent; raise for a firmer hold)
         stop_height:    5.0mm,  // the end stop is 5mm tall (open above it to clear the hinge arm)
@@ -59,7 +59,7 @@ fn cabinet_hinge_mount(
     head_d:        Length =  8.0mm,
     cs_depth:      Length =  2.0mm,
     edge_margin:   Length =  6.0mm,
-    chamfer_d:     Length =  0.6mm,
+    round_d:       Length =  0.6mm,
     knob_len:      Length =  2.0mm,
     knob_h:        Length =  0.5mm,
     stop_height:   Length =  5.0mm,
@@ -89,10 +89,11 @@ fn cabinet_hinge_mount(
     let b0 = box(plate_len, plate_width, channel_thick);
     let b1 = cut(b0, move(box(plate_len, wing_w, wing_h), 0.0mm, 0.0mm, base_thick));
     let b2 = cut(b1, move(box(plate_len, wing_w, wing_h), 0.0mm, plate_width - wing_w, base_thick));
-    // CHAMFER the outer/structural edges of the clean stepped block HERE. Chamfering the
-    // finished part fails (the channel + lip-retract cuts leave un-chamferable slivers),
-    // but the block's perimeter/wing/rib edges — the ones you see and handle — chamfer fine.
-    let body = chamfer(b2, chamfer_d);
+    // FILLET (round) the outer/structural edges of the clean stepped block HERE. Fillets
+    // round the edges AND blend roundly where they meet — chamfers leave flat, faceted
+    // corners. Done on the clean block; filleting the finished part fails on the
+    // channel/lip-retract slivers, so the channel + hole edges stay sharp.
+    let body = fillet(b2, round_d);
 
     // 2. CAVITY (baseplate pocket) + 3. MOUTH (narrower top slot) -> the lips between
     //    them are the UNDERCUT that holds the baseplate down.
@@ -141,6 +142,6 @@ fn drill(plate: Solid, x: Length, y: Length, t: Length,
          shank_d: Length, head_d: Length, cs_depth: Length) -> Solid {
     let z: Axis = datum_z();
     let pilot = cut(plate, move(cylinder(shank_d, t, z), x, y, 0.0mm));
-    let cone = loft([circle_profile(shank_d), circle_profile(head_d)], cs_depth, z);
-    return cut(pilot, move(cone, x, y, t - cs_depth));
+    let cs = cone(shank_d, head_d, cs_depth, z);   // analytic frustum: shank Ø -> head Ø (smooth)
+    return cut(pilot, move(cs, x, y, t - cs_depth));
 }
