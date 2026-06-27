@@ -36,10 +36,10 @@ fn main() {
         cs_depth:       2.0mm,  // countersink cone depth (~90°: (head_d - screw_d)/2)
         edge_margin:    6.0mm,  // screw inset from the plate edges
         round_d:        0.6mm,  // FILLET radius on the outer edges (rounded; blends at corners)
-        knob_len:       2.0mm,  // LINE knob: its thickness along the slide direction
-        knob_h:         0.5mm,  // LINE knob height (ride-over detent; raise for a firmer hold)
-        stop_height:    5.0mm,  // the end stop is 5mm tall (open above it to clear the hinge arm)
-        lip_retract:    3.0mm,  // the überhang lips stop 3mm short of the closed end
+        end_notch_w:   14.0mm,  // central NOTCH in the end wall — width (full-height lips stay on the sides)
+        end_notch_h:    5.0mm,  // lower the MIDDLE of the end wall to this height so the rounded end clears
+        slot_w:         6.0mm,  // screw SLOT width (clearance for the hinge screws)
+        slot_len:      30.0mm,  // screw slot LENGTH along the slide (a long hole — covers the slide range)
     );
 }
 
@@ -60,10 +60,10 @@ fn cabinet_hinge_mount(
     cs_depth:      Length =  2.0mm,
     edge_margin:   Length =  6.0mm,
     round_d:       Length =  0.6mm,
-    knob_len:      Length =  2.0mm,
-    knob_h:        Length =  0.5mm,
-    stop_height:   Length =  5.0mm,
-    lip_retract:   Length =  3.0mm,
+    end_notch_w:   Length = 14.0mm,
+    end_notch_h:   Length =  5.0mm,
+    slot_w:        Length =  6.0mm,
+    slot_len:      Length = 30.0mm,
 ) -> Solid {
     let cav_w:   Length = bp_width + slide_clear;        // cavity width = baseplate + clearance
     let cav_h:   Length = bp_thick + slide_clear;        // cavity height
@@ -78,8 +78,10 @@ fn cabinet_hinge_mount(
     require(cav_bot > 0.0mm);                             // a real floor under the cavity
     require(lip_thick < channel_thick);
     require(back_stop < plate_len);
-    require(stop_height < channel_thick);                // the end stop is lower than the rib top
-    require(lip_retract < plate_len - back_stop);         // the retraction fits inside the channel
+    require(end_notch_h < channel_thick);                // the notch is lower than the rib top
+    require(end_notch_w < rib_width);                    // the notch leaves side wall + lips for stability
+    require(slot_w < cav_w);                             // the screw slot fits within the channel
+    require(slot_len < plate_len);
 
     let z: Axis = datum_z();
     let chan_len: Length = plate_len - back_stop + 1.0mm; // run past the entry edge so it's open
@@ -120,24 +122,23 @@ fn cabinet_hinge_mount(
     let d7 = drill(d6, cx2, row_b, base_thick, screw_d, head_d, cs_depth);
     let d8 = drill(d7, cx3, row_b, base_thick, screw_d, head_d, cs_depth);
 
-    // 5. END DETAIL: lower the closed-end stop to `stop_height` (open above it so the
-    //    hinge arm clears), and RETRACT the overhang lips `lip_retract` back from that end.
-    let e1 = cut(d8, move(box(back_stop, rib_width, channel_thick - stop_height + 1.0mm),
-                          0.0mm, (plate_width - rib_width) / 2, stop_height));
-    let e2 = cut(e1, move(box(lip_retract, cav_w, channel_thick - cav_top + 1.0mm),
-                          back_stop, (plate_width - cav_w) / 2, cav_top));
+    // 5. END NOTCH: keep the full-height end stop AND the overhang lips (stability), but
+    //    lower the MIDDLE of the end wall a little so the baseplate's rounded leading end
+    //    clears. The lips run the full channel length (no retract); only the central end
+    //    wall (x < back_stop) is notched down.
+    let notch = cut(d8, move(box(back_stop, end_notch_w, channel_thick - end_notch_h + 1.0mm),
+                             0.0mm, (plate_width - end_notch_w) / 2, end_notch_h));
 
-    // 6. LINE KNOB: a thin ridge ACROSS the channel floor (a line, not a dot) — a detent
-    //    the baseplate rides over to hold position. `union` FUSES and the ridge overlaps
-    //    the floor, so the result is one solid.
-    let knob = move(box(knob_len, cav_w, knob_h + 0.5mm),
-                    plate_len / 2 - knob_len / 2, (plate_width - cav_w) / 2, cav_bot - 0.5mm);
-    return union(e2, knob);
+    // 6. SCREW SLOT: a long through-slot down the channel centerline (replaces the knob) —
+    //    clearance + access for the hinge's screws, driven into the wall at any slide
+    //    position. A "long hole" so the baseplate can be positioned before tightening.
+    return cut(notch, move(box(slot_len, slot_w, cav_bot + 2.0mm),
+                           plate_len / 2 - slot_len / 2, plate_width / 2 - slot_w / 2, -1.0mm));
 }
 
 // Drill ONE COUNTERSUNK wood-screw hole at (x, y): a shank/pilot cylinder through the
-// wing, plus a CONE at the front face so the tapered wood-screw head sits flush. datum
-// has no cone primitive, so the cone is a `loft` from the shank Ø up to the head Ø.
+// wing, plus an analytic `cone` (shank Ø -> head Ø) at the front face so the tapered
+// wood-screw head sits flush.
 fn drill(plate: Solid, x: Length, y: Length, t: Length,
          shank_d: Length, head_d: Length, cs_depth: Length) -> Solid {
     let z: Axis = datum_z();
