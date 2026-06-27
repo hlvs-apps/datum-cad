@@ -31,10 +31,9 @@ fn main() {
         lip_thick:      1.5mm,  // overhang lip thickness
         slide_clear:    0.4mm,  // running clearance around the baseplate
         back_stop:      5.0mm,  // STOP at the far end; open entry at the near end
-        screw_shaft_d:  4.0mm,  // clearance hole
-        screw_head_d:   6.0mm,  // counterbore for a flush head
-        cb_depth:       1.5mm,  // counterbore depth
+        screw_d:        4.0mm,  // plain CYLINDRICAL wood-screw hole (no counterbore)
         edge_margin:    6.0mm,  // screw inset from the plate edges
+        chamfer_d:      0.6mm,  // chamfer on all edges (deburr + screw/slide lead-in)
         knob_len:       2.0mm,  // LINE knob: its thickness along the slide direction
         knob_h:         0.5mm,  // LINE knob height (ride-over detent; raise for a firmer hold)
         stop_height:    5.0mm,  // the end stop is 5mm tall (open above it to clear the hinge arm)
@@ -54,10 +53,9 @@ fn cabinet_hinge_mount(
     lip_thick:     Length =  1.5mm,
     slide_clear:   Length =  0.4mm,
     back_stop:     Length =  5.0mm,
-    screw_shaft_d: Length =  4.0mm,
-    screw_head_d:  Length =  6.0mm,
-    cb_depth:      Length =  1.5mm,
+    screw_d:       Length =  4.0mm,
     edge_margin:   Length =  6.0mm,
+    chamfer_d:     Length =  0.6mm,
     knob_len:      Length =  2.0mm,
     knob_h:        Length =  0.5mm,
     stop_height:   Length =  5.0mm,
@@ -86,7 +84,11 @@ fn cabinet_hinge_mount(
     //    (box + cut only — no union, see the build note above.)
     let b0 = box(plate_len, plate_width, channel_thick);
     let b1 = cut(b0, move(box(plate_len, wing_w, wing_h), 0.0mm, 0.0mm, base_thick));
-    let body = cut(b1, move(box(plate_len, wing_w, wing_h), 0.0mm, plate_width - wing_w, base_thick));
+    let b2 = cut(b1, move(box(plate_len, wing_w, wing_h), 0.0mm, plate_width - wing_w, base_thick));
+    // CHAMFER the outer/structural edges of the clean stepped block HERE. Chamfering the
+    // finished part fails (the channel + lip-retract cuts leave un-chamferable slivers),
+    // but the block's perimeter/wing/rib edges — the ones you see and handle — chamfer fine.
+    let body = chamfer(b2, chamfer_d);
 
     // 2. CAVITY (baseplate pocket) + 3. MOUTH (narrower top slot) -> the lips between
     //    them are the UNDERCUT that holds the baseplate down.
@@ -104,14 +106,14 @@ fn cabinet_hinge_mount(
     let cx2: Length = edge_margin + 2 * span / 3;
     let cx3: Length = plate_len - edge_margin;
 
-    let d1 = drill(c2, cx0, row_f, base_thick, screw_shaft_d, screw_head_d, cb_depth);
-    let d2 = drill(d1, cx1, row_f, base_thick, screw_shaft_d, screw_head_d, cb_depth);
-    let d3 = drill(d2, cx2, row_f, base_thick, screw_shaft_d, screw_head_d, cb_depth);
-    let d4 = drill(d3, cx3, row_f, base_thick, screw_shaft_d, screw_head_d, cb_depth);
-    let d5 = drill(d4, cx0, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth);
-    let d6 = drill(d5, cx1, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth);
-    let d7 = drill(d6, cx2, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth);
-    let d8 = drill(d7, cx3, row_b, base_thick, screw_shaft_d, screw_head_d, cb_depth);
+    let d1 = drill(c2, cx0, row_f, base_thick, screw_d);
+    let d2 = drill(d1, cx1, row_f, base_thick, screw_d);
+    let d3 = drill(d2, cx2, row_f, base_thick, screw_d);
+    let d4 = drill(d3, cx3, row_f, base_thick, screw_d);
+    let d5 = drill(d4, cx0, row_b, base_thick, screw_d);
+    let d6 = drill(d5, cx1, row_b, base_thick, screw_d);
+    let d7 = drill(d6, cx2, row_b, base_thick, screw_d);
+    let d8 = drill(d7, cx3, row_b, base_thick, screw_d);
 
     // 5. END DETAIL: lower the closed-end stop to `stop_height` (open above it so the
     //    hinge arm clears), and RETRACT the overhang lips `lip_retract` back from that end.
@@ -128,11 +130,9 @@ fn cabinet_hinge_mount(
     return union(e2, knob);
 }
 
-// Drill ONE counterbored hole at (x, y): a shaft-Ø cylinder cut through the full wing,
-// then a head-Ø counterbore from the front. Two single-cylinder cuts — no union.
-fn drill(plate: Solid, x: Length, y: Length, t: Length,
-         shaft_d: Length, head_d: Length, cb: Length) -> Solid {
+// Drill ONE plain CYLINDRICAL hole at (x, y) of diameter `d` through a wing of
+// thickness `t` — a clearance hole for a wood screw (no counterbore).
+fn drill(plate: Solid, x: Length, y: Length, t: Length, d: Length) -> Solid {
     let z: Axis = datum_z();
-    let s = cut(plate, move(cylinder(shaft_d, t, z), x, y, 0.0mm));
-    return cut(s, move(cylinder(head_d, cb, z), x, y, t - cb));
+    return cut(plate, move(cylinder(d, t, z), x, y, 0.0mm));
 }
