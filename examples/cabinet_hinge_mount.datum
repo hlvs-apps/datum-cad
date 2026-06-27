@@ -31,7 +31,9 @@ fn main() {
         lip_thick:      1.5mm,  // overhang lip thickness
         slide_clear:    0.4mm,  // running clearance around the baseplate
         back_stop:      5.0mm,  // STOP at the far end; open entry at the near end
-        screw_d:        4.0mm,  // plain CYLINDRICAL wood-screw hole (no counterbore)
+        screw_d:        4.0mm,  // wood-screw shank/pilot hole (the small end of the cone)
+        head_d:         8.0mm,  // countersink top Ø — the conical wood-screw head sits flush
+        cs_depth:       2.0mm,  // countersink cone depth (~90°: (head_d - screw_d)/2)
         edge_margin:    6.0mm,  // screw inset from the plate edges
         chamfer_d:      0.6mm,  // chamfer on all edges (deburr + screw/slide lead-in)
         knob_len:       2.0mm,  // LINE knob: its thickness along the slide direction
@@ -54,6 +56,8 @@ fn cabinet_hinge_mount(
     slide_clear:   Length =  0.4mm,
     back_stop:     Length =  5.0mm,
     screw_d:       Length =  4.0mm,
+    head_d:        Length =  8.0mm,
+    cs_depth:      Length =  2.0mm,
     edge_margin:   Length =  6.0mm,
     chamfer_d:     Length =  0.6mm,
     knob_len:      Length =  2.0mm,
@@ -97,7 +101,7 @@ fn cabinet_hinge_mount(
     let c2 = cut(c1, move(box(chan_len, mouth_width, channel_thick - cav_top + 1.0mm),
                           back_stop, (plate_width - mouth_width) / 2, cav_top));
 
-    // 4. EIGHT counterbored screw holes through the thin wings (two cylinder cuts each).
+    // 4. EIGHT COUNTERSUNK wood-screw holes through the thin wings (pilot cylinder + cone).
     let row_f: Length = edge_margin;
     let row_b: Length = plate_width - edge_margin;
     let span:  Length = plate_len - 2 * edge_margin;
@@ -106,14 +110,14 @@ fn cabinet_hinge_mount(
     let cx2: Length = edge_margin + 2 * span / 3;
     let cx3: Length = plate_len - edge_margin;
 
-    let d1 = drill(c2, cx0, row_f, base_thick, screw_d);
-    let d2 = drill(d1, cx1, row_f, base_thick, screw_d);
-    let d3 = drill(d2, cx2, row_f, base_thick, screw_d);
-    let d4 = drill(d3, cx3, row_f, base_thick, screw_d);
-    let d5 = drill(d4, cx0, row_b, base_thick, screw_d);
-    let d6 = drill(d5, cx1, row_b, base_thick, screw_d);
-    let d7 = drill(d6, cx2, row_b, base_thick, screw_d);
-    let d8 = drill(d7, cx3, row_b, base_thick, screw_d);
+    let d1 = drill(c2, cx0, row_f, base_thick, screw_d, head_d, cs_depth);
+    let d2 = drill(d1, cx1, row_f, base_thick, screw_d, head_d, cs_depth);
+    let d3 = drill(d2, cx2, row_f, base_thick, screw_d, head_d, cs_depth);
+    let d4 = drill(d3, cx3, row_f, base_thick, screw_d, head_d, cs_depth);
+    let d5 = drill(d4, cx0, row_b, base_thick, screw_d, head_d, cs_depth);
+    let d6 = drill(d5, cx1, row_b, base_thick, screw_d, head_d, cs_depth);
+    let d7 = drill(d6, cx2, row_b, base_thick, screw_d, head_d, cs_depth);
+    let d8 = drill(d7, cx3, row_b, base_thick, screw_d, head_d, cs_depth);
 
     // 5. END DETAIL: lower the closed-end stop to `stop_height` (open above it so the
     //    hinge arm clears), and RETRACT the overhang lips `lip_retract` back from that end.
@@ -130,9 +134,13 @@ fn cabinet_hinge_mount(
     return union(e2, knob);
 }
 
-// Drill ONE plain CYLINDRICAL hole at (x, y) of diameter `d` through a wing of
-// thickness `t` — a clearance hole for a wood screw (no counterbore).
-fn drill(plate: Solid, x: Length, y: Length, t: Length, d: Length) -> Solid {
+// Drill ONE COUNTERSUNK wood-screw hole at (x, y): a shank/pilot cylinder through the
+// wing, plus a CONE at the front face so the tapered wood-screw head sits flush. datum
+// has no cone primitive, so the cone is a `loft` from the shank Ø up to the head Ø.
+fn drill(plate: Solid, x: Length, y: Length, t: Length,
+         shank_d: Length, head_d: Length, cs_depth: Length) -> Solid {
     let z: Axis = datum_z();
-    return cut(plate, move(cylinder(d, t, z), x, y, 0.0mm));
+    let pilot = cut(plate, move(cylinder(shank_d, t, z), x, y, 0.0mm));
+    let cone = loft([circle_profile(shank_d), circle_profile(head_d)], cs_depth, z);
+    return cut(pilot, move(cone, x, y, t - cs_depth));
 }

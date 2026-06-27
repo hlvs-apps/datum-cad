@@ -309,6 +309,22 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   and the base boundary), reusing the backend measurement path._
   _Source: `cut` extension eng-review (NOT-in-scope)._
 
+- **[P2] No selective chamfer/fillet on the edges of a post-boolean (cut/union) solid**
+  **Priority:** P2
+  `chamfer(solid, d)` / `fillet(solid, d)` are ALL-edges only, and on a finished part
+  (many cuts) the all-edges op fails at ANY size (`E0433`) because cut/lip-retract slivers
+  leave un-chamferable edges. The SELECTIVE `chamfer_edges`/`fillet_edges` only resolve
+  `.edge_*` tags / `edge_between` on a PRIMITIVE `box` (Phase 2), NOT on a cut/union
+  result. So you cannot chamfer e.g. the screw-hole rims (a lead-in) or the channel mouth
+  of a real part — only the outer block edges, by chamfering BEFORE the cuts (which is the
+  workaround used in `examples/cabinet_hinge_mount.datum`).
+  _Fix: extend the deterministic `.edge_*` / `edge_between` tag resolution to post-boolean
+  solids — track edges through `cut`/`union`/`loft` via the construction history (the same
+  canonical, OCCT-version-stable rule the box tags use) so `chamfer_edges`/`fillet_edges`
+  can select specific edges of a finished part. This is the missing-feature the
+  cabinet-hinge mount hit twice (couldn't bevel hole rims or the channel)._
+  _Source: cabinet-hinge-mount — user-requested; the edges are a real ergonomic gap._
+
 - **[P2] `datum draw` needs a SECTION (cut-plane) view**
   **Priority:** P2
   `datum draw` renders four fixed *outside* views (top/front/right/iso). Internal
