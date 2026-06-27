@@ -43,6 +43,36 @@ pub fn cylinder(
     design.add_shape(ShapeKind::Cylinder { diameter, height }, span, vec![axis])
 }
 
+/// Build a symbolic ANALYTIC cone/frustum: `base_diameter` at the base,
+/// `top_diameter` at the top, over `height`, about an `axis`. Returns the new
+/// shape's id, linked to the axis datum (`inputs[0]`, the same single-axis input
+/// shape `cylinder` uses). Records its parametric dimensions for lowering, like
+/// `cylinder`.
+///
+/// Degenerate dimensions (equal or both-zero diameters, a non-positive height)
+/// are validated at geometry lowering (E0469), mirroring the cylinder
+/// finite-check and the box (E0422) positivity guard: the builder records the
+/// parameters; the kernel boundary rejects a degenerate cone before any geometry
+/// is built.
+pub fn cone(
+    design: &mut Design,
+    base_diameter: Quantity,
+    top_diameter: Quantity,
+    height: Quantity,
+    axis: ShapeId,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::Cone {
+            base_diameter,
+            top_diameter,
+            height,
+        },
+        span,
+        vec![axis],
+    )
+}
+
 /// Drill a symbolic bore of the given diameter through `blank` about an axis.
 /// Returns the new shape's id. The result is construction-history-linked to the
 /// blank it was drilled into (so `.inner`/`.axis` faces resolve through it).
@@ -626,6 +656,11 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // outer size is a freeform read the gear-mesh accessor deliberately does
             // not infer.
             ShapeKind::Box { .. }
+            // A cone/frustum is an analytic primitive but NOT a meshing one, and
+            // its base/top diameters differ — there is no single (pitch) diameter
+            // to report, so like a box/revolve it contributes nothing to a gear
+            // center-distance read.
+            | ShapeKind::Cone { .. }
             | ShapeKind::Revolve { .. }
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }

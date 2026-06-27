@@ -173,6 +173,41 @@ fn revolve_full_turn_volume_is_the_analytic_disc() {
 }
 
 #[test]
+fn cone_frustum_volume_is_the_analytic_frustum() {
+    // `cone(base_diameter, top_diameter, height, axis)` lowers to OCCT
+    // `BRepPrimAPI_MakeCone` — a TRUE analytic frustum. Its volume is the analytic
+    // π·h/3·(R1² + R1·R2 + R2²) (within meshing/float tolerance — an analytic
+    // surface gives an exact b-rep measure). This is the M1 "real geometry, not a
+    // stub" check for cone. base Ø 4mm (R1 = 2), top Ø 8mm (R2 = 4), h = 3mm =>
+    // π·3/3·(2² + 2·4 + 4²) = π·28 ≈ 87.96 mm³.
+    let src = r#"
+        fn main() { process fdm; emit c(); }
+        fn c() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(4.0mm, 8.0mm, 3.0mm, axis);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of cone volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("cone program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("cone should lower");
+    let vol = backend.volume(handle).expect("OCCT measures cone volume");
+    // π·h/3·(R1² + R1·R2 + R2²), R1 = 2, R2 = 4, h = 3 => π·28.
+    let (r1, r2, h) = (2.0_f64, 4.0_f64, 3.0_f64);
+    let expected = std::f64::consts::PI * h / 3.0 * (r1 * r1 + r1 * r2 + r2 * r2);
+    assert!(
+        (vol - expected).abs() < expected * 1e-3,
+        "cone frustum volume {vol} should equal the analytic frustum {expected}"
+    );
+}
+
+#[test]
 fn revolve_partial_angle_is_proportionally_smaller_and_positive() {
     // A partial sweep is a wedge of the full disc: a quarter turn (90deg) of the
     // SAME section has exactly a quarter of the full-turn volume (a revolve scales

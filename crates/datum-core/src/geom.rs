@@ -50,7 +50,7 @@
 
 use crate::diag::Diagnostic;
 use crate::ir::{
-    Design, Envelope, Profile, ProfileId, ShapeId, ShapeKind, StandardPart, SubShapeKind,
+    Design, Envelope, Profile, ProfileId, Quantity, ShapeId, ShapeKind, StandardPart, SubShapeKind,
     SubShapeRef,
 };
 use crate::span::Span;
@@ -400,6 +400,21 @@ pub trait GeometryBackend {
     /// A solid right circular cylinder of the given `diameter` and `height`
     /// (both in mm), its axis along `+Z`, its base on the `Z = 0` plane.
     fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle>;
+
+    /// A solid right circular cone/frustum: `base_diameter` at the `Z = 0` base,
+    /// `top_diameter` at `Z = height` (all in mm), its axis along `+Z`. An
+    /// ANALYTIC primitive (the OCCT backend lowers it to `BRepPrimAPI_MakeCone`),
+    /// so its tapered side is a true smooth surface, not a faceted loft — the
+    /// lean analog of [`cylinder`](Self::cylinder) for countersinks/tapers. One
+    /// diameter may be `0` (a point-tipped cone) but not both, and the two
+    /// diameters must differ (equal diameters is a cylinder); the lowerer rejects
+    /// the degenerate cases (E0469) before this is called.
+    fn cone(
+        &mut self,
+        base_diameter: f64,
+        top_diameter: f64,
+        height: f64,
+    ) -> GeometryResult<Handle>;
 
     /// A solid axis-aligned box of the given extents (mm) with one corner at the
     /// origin. (Not used by the M1 examples, but part of the frozen surface so
@@ -928,6 +943,12 @@ pub trait GeometryBackend {
 pub enum StubNode {
     /// `cylinder(diameter, height)`.
     Cylinder { diameter: f64, height: f64 },
+    /// `cone(base_diameter, top_diameter, height)` — an analytic frustum.
+    Cone {
+        base_diameter: f64,
+        top_diameter: f64,
+        height: f64,
+    },
     /// `box3(dx, dy, dz)`.
     Box { dx: f64, dy: f64, dz: f64 },
     /// `revolve(width, height, angle)` — a rectangular section revolved about `+Z`.
@@ -1107,6 +1128,19 @@ impl StubBackend {
 impl GeometryBackend for StubBackend {
     fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
         Ok(self.push(StubNode::Cylinder { diameter, height }))
+    }
+
+    fn cone(
+        &mut self,
+        base_diameter: f64,
+        top_diameter: f64,
+        height: f64,
+    ) -> GeometryResult<Handle> {
+        Ok(self.push(StubNode::Cone {
+            base_diameter,
+            top_diameter,
+            height,
+        }))
     }
 
     fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
@@ -2635,6 +2669,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .cylinder(diameter.value, height.value)
                     .map_err(|e| e.into_diagnostic(span))?
             }
+            ShapeKind::Cone {
+                base_diameter,
+                top_diameter,
+                height,
+            } => self.lower_cone(*base_diameter, *top_diameter, *height, span)?,
             ShapeKind::Box { dx, dy, dz } => {
                 finite_param(dx.value, "box x extent", span)?;
                 finite_param(dy.value, "box y extent", span)?;
@@ -2824,6 +2863,60 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             *slot = Some(handle);
         }
         Ok(Some(handle))
+    }
+
+    /// Lower a `cone(base_diameter, top_diameter, height, axis)` to the analytic
+    /// [`GeometryBackend::cone`] primitive (`BRepPrimAPI_MakeCone`). Mirrors the
+    /// inline cylinder lowering (finite-check via [`finite_param`] => E0408), then
+    /// adds the cone-specific positivity guards (E0469), mirroring the cylinder /
+    /// revolve positivity guards:
+    ///  - `height` must be positive,
+    ///  - both diameters must be non-negative (`>= 0`),
+    ///  - they must NOT both be zero (a zero-radius "cone" is a line, no volume),
+    ///  - the two diameters must DIFFER — an equal-diameter cone IS a cylinder, so
+    ///    it is rejected so authors reach for `cylinder` instead.
+    ///
+    /// A point-tipped cone (exactly one diameter `0`) is VALID — that is a true
+    /// cone (e.g. a 90° countersink tip).
+    fn lower_cone(
+        &mut self,
+        base_diameter: Quantity,
+        top_diameter: Quantity,
+        height: Quantity,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(base_diameter.value, "cone base diameter", span)?;
+        finite_param(top_diameter.value, "cone top diameter", span)?;
+        finite_param(height.value, "cone height", span)?;
+        if height.value <= 0.0 {
+            return Err(
+                Diagnostic::error("a cone's height must be positive", span).with_code("E0469"),
+            );
+        }
+        if base_diameter.value < 0.0 || top_diameter.value < 0.0 {
+            return Err(Diagnostic::error(
+                "a cone's base and top diameters must both be non-negative",
+                span,
+            )
+            .with_code("E0469"));
+        }
+        if base_diameter.value == 0.0 && top_diameter.value == 0.0 {
+            return Err(Diagnostic::error(
+                "a cone's base and top diameters cannot both be zero (it would have no volume)",
+                span,
+            )
+            .with_code("E0469"));
+        }
+        if base_diameter.value == top_diameter.value {
+            return Err(Diagnostic::error(
+                "a cone with equal base and top diameters is a cylinder — use `cylinder` instead",
+                span,
+            )
+            .with_code("E0469"));
+        }
+        self.backend
+            .cone(base_diameter.value, top_diameter.value, height.value)
+            .map_err(|e| e.into_diagnostic(span))
     }
 
     /// Lower a `bore_hole(blank, bore, axis)` to `cut(blank, cutter)`, where the
@@ -6727,6 +6820,7 @@ mod tests {
             .iter()
             .map(|n| match n {
                 StubNode::Cylinder { .. } => "cylinder",
+                StubNode::Cone { .. } => "cone",
                 StubNode::Box { .. } => "box",
                 StubNode::Revolve { .. } => "revolve",
                 StubNode::Cut { .. } => "cut",

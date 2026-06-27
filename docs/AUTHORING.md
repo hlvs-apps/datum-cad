@@ -294,6 +294,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 |---|---|---|
 | `datum_z() ` | `Axis` | `let axis: Axis = datum_z();` — the reference axis for every builder |
 | `cylinder(diameter: Length, height: Length, axis: Axis)` | `Solid` | `cylinder(20.0mm, 12.0mm, datum_z())` — note **diameter**, not radius |
+| `cone(base_diameter: Length, top_diameter: Length, height: Length, axis: Axis)` | `Solid` | `cone(8.0mm, 4.0mm, 3.0mm, datum_z())` — an **analytic** right-circular cone/frustum (smooth side, lean export — *not* a faceted loft): **base Ø** at the axis origin (`Z = 0`), **top Ø** at `height`. For a countersink use **base = shank Ø, top = head Ø**. One Ø may be `0` (a point-tipped cone) but not both, and the two Ø must **differ** (equal Ø is a cylinder — use `cylinder`); a degenerate case → `E0469` |
 | `box(x: Length, y: Length, z: Length)` | `Solid` | `box(60.0mm, 40.0mm, 5.0mm)` — axis-aligned block, one corner at the origin (all extents **positive**, else `E0422`) |
 | `revolve(width: Length, height: Length, angle: Angle, axis: Axis)` | `Solid` | `revolve(20.0mm, 6.0mm, 360deg, axis)` — a **shaft/disc/cone**: a `width`x`height` rectangular section (inner edge on the axis) revolved by `angle` about `axis` (`+Z`). A full `360deg` is a solid disc of radius `width`, height `height`. width/height **positive** else `E0427`; angle in `(0, 2π]` else `E0428` |
 | `bore_hole(blank: Solid, bore_diameter: Length, axis: Axis)` | `Solid` | `bore_hole(blank, 8.0mm, axis)` — drill a coaxial through-hole |

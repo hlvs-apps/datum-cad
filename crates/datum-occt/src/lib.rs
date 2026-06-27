@@ -48,6 +48,12 @@ mod ffi {
         fn new_ctx() -> UniquePtr<OcctCtx>;
 
         fn cylinder(self: Pin<&mut OcctCtx>, diameter: f64, height: f64) -> Result<usize>;
+        fn cone(
+            self: Pin<&mut OcctCtx>,
+            base_r: f64,
+            top_r: f64,
+            height: f64,
+        ) -> Result<usize>;
         fn box3(self: Pin<&mut OcctCtx>, dx: f64, dy: f64, dz: f64) -> Result<usize>;
         fn revolve(
             self: Pin<&mut OcctCtx>,
@@ -246,6 +252,21 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .cylinder(diameter, height)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn cone(
+        &mut self,
+        base_diameter: f64,
+        top_diameter: f64,
+        height: f64,
+    ) -> GeometryResult<Handle> {
+        // The analytic cone is built on +Z then placed, exactly as `cylinder` is:
+        // radii are the diameters halved.
+        self.ctx
+            .pin_mut()
+            .cone(base_diameter / 2.0, top_diameter / 2.0, height)
             .map(Handle)
             .map_err(err)
     }

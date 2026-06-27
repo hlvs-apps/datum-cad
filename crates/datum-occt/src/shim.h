@@ -31,6 +31,13 @@ struct OcctCtx {
 
   // Primitives.
   std::size_t cylinder(double diameter, double height);
+  // A solid right circular cone/frustum: base radius `base_r`, top radius
+  // `top_r`, `height` along +Z, base on the Z = 0 plane. An ANALYTIC primitive
+  // (BRepPrimAPI_MakeCone) — smooth side, not a faceted loft. One radius may be
+  // ZERO (a true point-tip cone), but not both, and `base_r != top_r` (an
+  // equal-radii cone is a cylinder; the lowerer rejects it with E0469). The
+  // analog of `cylinder` for tapers/countersinks.
+  std::size_t cone(double base_r, double top_r, double height);
   std::size_t box3(double dx, double dy, double dz);
   // Revolve a `width` x `height` rectangular section about the global Z axis by
   // `angle` radians. The section lies in the X-Z half-plane with its inner edge on

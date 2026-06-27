@@ -300,6 +300,21 @@ pub enum ShapeKind {
         diameter: Quantity,
         height: Quantity,
     },
+    /// `cone(base_diameter, top_diameter, height, axis)` — an ANALYTIC right
+    /// circular cone/frustum about the pattern axis (`inputs[0]`, the `+Z`
+    /// datum): `base_diameter` at the base (`Z = 0`), `top_diameter` at the top
+    /// (`Z = height`). Lowers to [`crate::geom::GeometryBackend::cone`]
+    /// (`BRepPrimAPI_MakeCone`), so the taper is a TRUE smooth surface — the lean
+    /// analog of [`ShapeKind::Cylinder`] for a countersink (base = shank Ø, top =
+    /// head Ø). One diameter may be `0` (a point-tipped cone) but not both, and
+    /// the diameters must differ (equal diameters is a cylinder); a degenerate
+    /// case is rejected at lowering (E0469), mirroring the cylinder finite-check
+    /// and the box (E0422) positivity guard.
+    Cone {
+        base_diameter: Quantity,
+        top_diameter: Quantity,
+        height: Quantity,
+    },
     /// `box(x, y, z)` — an axis-aligned rectangular solid with one corner at the
     /// origin, extents along `+X`/`+Y`/`+Z`. Lowers to [`crate::geom::GeometryBackend::box3`].
     Box {

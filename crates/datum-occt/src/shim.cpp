@@ -50,6 +50,7 @@
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Builder.hxx>
@@ -146,6 +147,37 @@ std::size_t OcctCtx::cylinder(double diameter, double height) {
                              e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT cylinder: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::cone(double base_r, double top_r, double height) {
+  try {
+    // As in cylinder(): require finiteness so +Infinity cannot slip past a bare
+    // `> 0` guard and build a degenerate, kernel-hanging solid. A radius may be
+    // ZERO (one end of the frustum tapers to a point — a true cone), but not
+    // both (a zero-radius zero-radius "cone" is a line); the lowerer (E0469)
+    // already rejects equal/both-zero radii, but the boundary re-guards so a
+    // direct caller cannot build a degenerate solid / FAULT the kernel.
+    if (!std::isfinite(base_r) || !std::isfinite(top_r) ||
+        !std::isfinite(height) || base_r < 0.0 || top_r < 0.0 || height <= 0.0 ||
+        (base_r == 0.0 && top_r == 0.0)) {
+      throw std::runtime_error(
+          "cone: radii must be non-negative and finite (not both zero) and "
+          "height must be positive and finite");
+    }
+    gp_Ax2 axis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
+    TopoDS_Shape s =
+        BRepPrimAPI_MakeCone(axis, base_r, top_r, height).Shape();
+    shapes.push_back(s);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT cone: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve cone's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("cone: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT cone: unknown C++ exception");
   }
 }
 

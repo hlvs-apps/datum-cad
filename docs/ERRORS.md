@@ -650,6 +650,7 @@ disambiguation.
 | E0462 | — | `insertion_channel` **breaches the far wall** of the base (the seat depth ≥ the body extent along the entry normal) without `insertion_channel_through` |
 | E0463 | — | `insertion_channel`'s **insert is an STL mesh** (no reliable analytic offset/sweep — supply a STEP solid), or its `insertion_channel_fit` class has **no positive clearance** (an interference/transition fit — use a clearance shaft class g6/f7) |
 | E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
+| E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -880,6 +881,14 @@ disambiguation.
   at a time; or `move`/`rotate` the tool so it actually overlaps the material you mean to remove. (A `tool`
   that fully **contains** the base — an empty result — is `E0467`, not this.) This guard needs a real kernel
   to measure, so it fires under the default `occt` build, not the stub.
+- **`E0469` (geom): degenerate cone.** A `cone(base_diameter, top_diameter, height, axis)` whose dimensions
+  cannot build a valid frustum. `lower_cone` rejects, before any geometry is built (the no-silent-failures
+  invariant), any of: a non-positive `height`; a **negative** diameter; **both** diameters zero (a
+  zero-radius "cone" is a line with no volume); or the two diameters **equal** — an equal-Ø cone is just a
+  cylinder, so it is rejected so authors reach for `cylinder` instead. Exactly **one** diameter `0` is
+  **valid** — that is a true point-tipped cone (e.g. a 90° countersink tip). **Fix:** make the two diameters
+  differ and positive (or set exactly one to `0`), and give a positive `height`; for a straight bore use
+  `cylinder`. Fires under both the stub and `occt` builds (a pure lowering guard).
 - **`E0470` (draw): drawing projection produced no visible edges.** Fired by `datum draw` (`project_drawing`)
   when the emitted deliverable HLR-projects **zero** visible edges in **every** one of the four standard
   views — a degenerate or empty solid. A no-silent-failure guard: a blank SVG is never written. (A drawing

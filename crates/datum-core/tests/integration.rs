@@ -895,6 +895,118 @@ fn box_with_zero_extent_is_rejected_e0422() {
 }
 
 #[test]
+fn cone_frustum_typechecks_and_lowers_through_the_stub() {
+    // A well-formed `cone(base_diameter, top_diameter, height, axis)` type-checks
+    // (three Lengths + an Axis -> Solid) AND lowers cleanly through the
+    // dependency-free StubBackend (datum-core builds + tests with NO OCCT) — the
+    // positivity guard accepts a proper frustum (base Ø != top Ø, both positive).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit c(); }
+        fn c() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(4.0mm, 8.0mm, 3.0mm, axis);
+        }
+    "#;
+    let r = compile(src);
+    assert!(
+        r.accepted(),
+        "a well-formed cone must type-check, got: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("cone program produced IR");
+    let mut backend = StubBackend::new();
+    assert!(
+        lower(&design, &mut backend).is_ok(),
+        "a proper frustum must lower through the stub"
+    );
+}
+
+#[test]
+fn cone_point_tip_is_accepted_through_the_stub() {
+    // Exactly ONE zero diameter is a VALID true cone (a point-tipped cone, e.g. a
+    // countersink tip) — the E0469 guard must NOT reject it.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit c(); }
+        fn c() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(8.0mm, 0.0mm, 4.0mm, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = r.design.expect("point-tip cone produces IR");
+    let mut backend = StubBackend::new();
+    assert!(
+        lower(&design, &mut backend).is_ok(),
+        "a point-tipped cone (one zero diameter) must be accepted"
+    );
+}
+
+#[test]
+fn cone_with_equal_diameters_is_rejected_e0469() {
+    // E0469 fires in `lower()`, not `compile()`: a cone with EQUAL base and top
+    // diameters is just a cylinder, so the lowering pass rejects it (so authors
+    // reach for `cylinder`), mirroring the box (E0422) positivity guard.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(5.0mm, 5.0mm, 3.0mm, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(
+        result.is_err(),
+        "lower() must reject an equal-diameter cone (it is a cylinder)"
+    );
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0469") || d.message.contains("cylinder")),
+        "expected E0469 or a 'cylinder' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn cone_with_zero_height_is_rejected_e0469() {
+    // The same E0469 guard rejects a non-positive height (a zero-volume disc).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(4.0mm, 8.0mm, 0.0mm, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-height cone");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0469") || d.message.contains("positive")),
+        "expected E0469 or a 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
 fn box_with_negative_extent_is_rejected_e0422() {
     // The same positivity guard rejects a negative extent (an inverted solid).
     use datum_core::geom::{lower, StubBackend};

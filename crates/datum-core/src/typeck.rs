@@ -1845,6 +1845,15 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::length(), Type::Axis],
             Type::Solid,
         ),
+        // `cone(base_diameter, top_diameter, height, axis)` -> an ANALYTIC frustum
+        // Solid: three Lengths + the `+Z` datum (the cylinder axis convention).
+        // A degenerate case (equal/both-zero diameters, non-positive height) is
+        // rejected at geometry lowering with E0469, mirroring the box (E0422)
+        // positivity guard.
+        "cone" => b(
+            vec![Type::length(), Type::length(), Type::length(), Type::Axis],
+            Type::Solid,
+        ),
         // `box(x, y, z)` — three Length extents -> an axis-aligned rectangular Solid.
         // Positivity (a non-positive extent is degenerate) is enforced at geometry
         // lowering with E0422, mirroring the gear positivity guards (E0404).

@@ -676,6 +676,7 @@ All take **positional arguments only**.
 |---|---|---|
 | `datum_z()` | `()` | `Axis` |
 | `cylinder(diameter, height, axis)` | `(Length, Length, Axis)` | `Solid` |
+| `cone(base_diameter, top_diameter, height, axis)` | `(Length, Length, Length, Axis)` | `Solid` |
 | `box(x, y, z)` | `(Length, Length, Length)` | `Solid` |
 | `revolve(width, height, angle, axis)` | `(Length, Length, Angle, Axis)` | `Solid` |
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
@@ -710,6 +711,14 @@ All take **positional arguments only**.
 | `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
 
 - `cylinder`'s first argument is a **diameter**, not a radius.
+- `cone(base_diameter, top_diameter, height, axis)` builds an **analytic** right-circular
+  cone/frustum about `axis` (`+Z`): **base Ø** at the axis origin (`Z = 0`), **top Ø** at
+  `height`. Being analytic (it lowers to OCCT's `BRepPrimAPI_MakeCone`), its tapered side is a
+  true smooth surface, so it renders smooth and exports lean — the analog of `cylinder` for a
+  countersink (use **base = shank Ø, top = head Ø**). One Ø may be `0` (a point-tipped cone) but
+  not both, `height` must be **positive**, and the two Ø must **differ** — an equal-Ø cone is a
+  cylinder, so use `cylinder` instead; any degenerate case is `E0469`. Example:
+  `cone(8.0mm, 4.0mm, 3.0mm, datum_z())`.
 - `box(x, y, z)` is an axis-aligned block with one corner at the origin; every extent must be
   **positive** (else `E0422`). Example: `box(60.0mm, 40.0mm, 5.0mm)` — a rectangular plate.
 - `revolve(width, height, angle, axis)` spins a `width`×`height` rectangular section (inner edge

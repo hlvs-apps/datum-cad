@@ -1656,6 +1656,18 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::cylinder(&mut self.design, dia, h, axis, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `cone(base_diameter, top_diameter, height, axis)` builds an ANALYTIC
+            // frustum about `axis` — a single IR node like `cylinder`. A degenerate
+            // case (equal/both-zero diameters, non-positive height) is rejected at
+            // lowering with E0469.
+            "cone" => {
+                let base = self.arg_number(name, argv, 0, span)?;
+                let top = self.arg_number(name, argv, 1, span)?;
+                let h = self.arg_number(name, argv, 2, span)?;
+                let axis = self.arg_shape(name, argv, 3, span)?;
+                let id = geom_stub::cone(&mut self.design, base, top, h, axis, span);
+                Ok(Some(Value::Shape(id)))
+            }
             "box" => {
                 let x = self.arg_number(name, argv, 0, span)?;
                 let y = self.arg_number(name, argv, 1, span)?;
@@ -3613,6 +3625,7 @@ fn is_builtin(name: &str) -> bool {
         name,
         "datum_z"
             | "cylinder"
+            | "cone"
             | "box"
             | "revolve"
             | "bore_hole"
