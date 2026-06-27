@@ -36,8 +36,6 @@ fn main() {
         cs_depth:       2.0mm,  // countersink cone depth (~90°: (head_d - screw_d)/2)
         edge_margin:    6.0mm,  // screw inset from the plate edges
         round_d:        0.6mm,  // FILLET radius on the outer edges (rounded; blends at corners)
-        end_recess_w:  25.5mm,  // central FLOOR recess at the stop end — width (your 25.5mm)
-        end_recess_len:10.0mm,  // how far the floor recess reaches in from the stop (tip length — PLACEHOLDER)
         screw_spacing: 16.0mm,  // center-to-center of the TWO screws (PLACEHOLDER — measure yours)
         slot_w:         5.0mm,  // slot size ALONG the slide (screw clearance)
         slot_len:       7.0mm,  // slot length ACROSS the slide (lateral adjustment, matches hinge slots)
@@ -61,8 +59,6 @@ fn cabinet_hinge_mount(
     cs_depth:      Length =  2.0mm,
     edge_margin:   Length =  6.0mm,
     round_d:       Length =  0.6mm,
-    end_recess_w:  Length = 25.5mm,
-    end_recess_len: Length = 10.0mm,
     screw_spacing: Length = 16.0mm,
     slot_w:        Length =  5.0mm,
     slot_len:      Length =  7.0mm,
@@ -80,8 +76,6 @@ fn cabinet_hinge_mount(
     require(cav_bot > 0.0mm);                             // a real floor under the cavity
     require(lip_thick < channel_thick);
     require(back_stop < plate_len);
-    require(end_recess_w < rib_width);                   // the floor recess fits within the rib
-    require(end_recess_len < plate_len - back_stop);     // the recess fits inside the channel
     require(screw_spacing + slot_len < plate_width);     // both across-slide slots fit across the plate
     require(slot_w < plate_len);
 
@@ -124,20 +118,15 @@ fn cabinet_hinge_mount(
     let d7 = drill(d6, cx2, row_b, base_thick, screw_d, head_d, cs_depth);
     let d8 = drill(d7, cx3, row_b, base_thick, screw_d, head_d, cs_depth);
 
-    // 5. END: the channel + capture lips run the FULL length to the closed-end stop, so the
-    //    baseplate's leading end is held down too (robust). A central FLOOR RECESS at the
-    //    stop end clears the baseplate's tip, which protrudes DOWN there.
-    let recess = cut(d8, move(box(end_recess_len, end_recess_w, cav_bot + 1.0mm),
-                              back_stop, (plate_width - end_recess_w) / 2, -0.5mm));
-
-    // 6. SCREW SLOTS: TWO through-slots for the baseplate's two screws, `screw_spacing`
-    //    apart across the channel, each LONG ACROSS the slide (Y) to match the hinge's own
-    //    slotted holes (lateral adjustment). hole_x = lengthwise position when seated:
-    //    ~middle of the 40mm baseplate (PLACEHOLDER until measured).
+    // 5. The channel + capture lips run the FULL length, so the baseplate is held down
+    //    along its whole length (no end recess — the channel just runs clean, per the
+    //    reference model). TWO screw slots in the channel floor for the baseplate's two
+    //    screws: `screw_spacing` apart, LONG across the slide (matching the hinge's own
+    //    slotted holes). Positions are PLACEHOLDERS pending measurement.
     let hole_x: Length = back_stop + 20.0mm - slot_w / 2;
     let sy1: Length = plate_width / 2 - screw_spacing / 2 - slot_len / 2;
     let sy2: Length = plate_width / 2 + screw_spacing / 2 - slot_len / 2;
-    let s1 = cut(recess, move(box(slot_w, slot_len, base_thick + 1.0mm), hole_x, sy1, -0.5mm));
+    let s1 = cut(d8, move(box(slot_w, slot_len, base_thick + 1.0mm), hole_x, sy1, -0.5mm));
     return cut(s1, move(box(slot_w, slot_len, base_thick + 1.0mm), hole_x, sy2, -0.5mm));
 }
 
