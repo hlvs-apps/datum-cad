@@ -1536,6 +1536,35 @@ impl CompareOp {
     }
 }
 
+/// Provenance of a single dimensional value: which tunable `datum configure`
+/// argument(s), if any, produced it. Populated ONLY on the configure path (the
+/// evaluator's `prov_active` flag); empty / absent on every ordinary compile. A
+/// consumer that ignores it (assembly, discharge, optimize, geom, the backend)
+/// behaves byte-identically whether or not it is present — the same-IR invariant.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Provenance {
+    /// The value is EXACTLY one tunable arg, unmodified — its dimension is
+    /// editable in place; `param` is the top-level fn parameter name.
+    Direct { param: String },
+    /// The value is COMPUTED from one-or-more tunable args (labeled, but read-only
+    /// on the plan — tune the underlying args). `reads` is sorted-unique.
+    Derived { reads: Vec<String> },
+    /// No tunable-arg dependency (a literal/constant/untracked value).
+    None,
+}
+
+/// One `(shape, dim_index) -> provenance` entry, recorded as a parallel sidecar on
+/// [`Design::dim_provenance`]. `dim_index` follows the fixed per-`ShapeKind`
+/// dimensional ordering used by the `datum configure` GUI (Box 0/1/2 = dx/dy/dz,
+/// Cylinder 0/1 = diameter/height, Cone 0/1/2, Revolve 0/1/2, Translate 0/1/2,
+/// LinearPattern 0/1 = count/spacing, CircularPattern 0/1 = count/radius).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DimProvenance {
+    pub shape: ShapeId,
+    pub dim_index: usize,
+    pub provenance: Provenance,
+}
+
 /// The fully-normalized design graph for one compilation. Produced by the
 /// evaluator; consumed by the checker. Everything is insertion-ordered or
 /// key-ordered for determinism.
@@ -1585,6 +1614,11 @@ pub struct Design {
     pub standard_parts: Vec<StandardPart>,
     /// Declared process targets, by name (e.g. "fdm" -> its parameters).
     pub targets: BTreeMap<String, TargetInfo>,
+    /// Arg -> dimension provenance for the `datum configure` GUI, pushed in
+    /// evaluation order (deterministic; never a `HashMap`). EMPTY on every
+    /// ordinary compile; populated only when the evaluator runs in configure mode.
+    /// No other pass reads this — adding it must not change any existing behavior.
+    pub dim_provenance: Vec<DimProvenance>,
 }
 
 impl Design {

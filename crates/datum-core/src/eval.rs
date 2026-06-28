@@ -173,6 +173,38 @@ pub fn evaluate_with(
     }
 }
 
+/// The result of a `datum configure` evaluation: the design (now carrying
+/// `dim_provenance`), the deliverable root shape, and any diagnostics.
+pub struct ConfigureEval {
+    pub design: Design,
+    pub root: Option<ShapeId>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Evaluate one part FUNCTION directly with the GUI's pinned argument values,
+/// capturing argument→dimension provenance (the `datum configure` entry point).
+/// Unlike [`evaluate`], this does NOT run `fn main`: it invokes `fn_name` with the
+/// `pinned` values (falling back to a parameter's default when a value is absent)
+/// and seeds each parameter as its own `Direct` provenance, so a dimension built
+/// straight from an argument is editable in place and a computed one is `Derived`.
+/// The chosen function must exist and take only number-valued parameters — the CLI
+/// validates that before calling this.
+pub fn evaluate_for_configure(
+    program: &Program,
+    fn_name: &str,
+    pinned: &BTreeMap<String, Quantity>,
+) -> ConfigureEval {
+    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+    ev.prov_active = true;
+    ev.seed_imports();
+    let root = ev.run_configure(fn_name, pinned);
+    ConfigureEval {
+        design: ev.design,
+        root,
+        diagnostics: ev.diagnostics,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Runtime values
 // ---------------------------------------------------------------------------
@@ -330,6 +362,11 @@ struct Evaluator<'a> {
     require_entry_main: bool,
     /// Set once a fatal evaluation error is hit.
     aborted: bool,
+    /// When `true`, the evaluator is running in `datum configure` mode: it tracks
+    /// each dimensional value's source-argument provenance (by expression identity)
+    /// and records it into [`Design::dim_provenance`]. `false` (the default) on
+    /// every ordinary compile ⇒ ZERO IR change, ZERO overhead.
+    prov_active: bool,
 }
 
 /// A non-recoverable evaluation failure (the carried diagnostic was already
@@ -379,6 +416,7 @@ impl<'a> Evaluator<'a> {
             block_nesting: 0,
             require_entry_main: false,
             aborted: false,
+            prov_active: false,
         }
     }
 
@@ -553,8 +591,16 @@ impl<'a> Evaluator<'a> {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let { name, value, .. } => {
-                    let v = self.eval_expr(value, scope)?;
-                    scope.bind(name.node.clone(), v);
+                    if self.prov_active {
+                        // Classify BEFORE evaluating (reads scope tags only), then bind
+                        // the value with its provenance tag so later uses propagate it.
+                        let prov = self.classify_prov(value, scope);
+                        let v = self.eval_expr(value, scope)?;
+                        scope.bind_prov(name.node.clone(), v, prov);
+                    } else {
+                        let v = self.eval_expr(value, scope)?;
+                        scope.bind(name.node.clone(), v);
+                    }
                 }
                 Stmt::LetTuple {
                     names,
@@ -1570,8 +1616,11 @@ impl<'a> Evaluator<'a> {
         // Built-in library builders / accessors win over a same-named user fn (as
         // in v1), and take POSITIONAL args only — evaluate the args, then dispatch.
         if is_builtin(&name) {
+            // Capture per-arg provenance BEFORE evaluation (configure mode only); it
+            // reads scope tags and is index-aligned with the evaluated `argv`.
+            let argprov = self.classify_builtin_args(args, scope);
             let argv = self.eval_positional_args(&name, args, scope)?;
-            if let Some(v) = self.eval_builtin(&name, &argv, span)? {
+            if let Some(v) = self.eval_builtin(&name, &argv, &argprov, span)? {
                 return Ok(v);
             }
         }
@@ -1636,12 +1685,116 @@ impl<'a> Evaluator<'a> {
         Ok(argv)
     }
 
+    /// Per-argument provenance for a builtin call, index-aligned with the evaluated
+    /// `argv` (configure mode only). Empty if provenance is inactive or any argument
+    /// is a spread (spreads flatten and break index alignment — no core dimensional
+    /// builtin spreads).
+    fn classify_builtin_args(&self, args: &[Arg], scope: &Scope) -> Vec<crate::ir::Provenance> {
+        if !self.prov_active || args.iter().any(|a| matches!(a.value, Expr::Spread { .. })) {
+            return Vec::new();
+        }
+        args.iter()
+            .map(|a| self.classify_prov(&a.value, scope))
+            .collect()
+    }
+
+    /// Classify an argument expression's provenance for `datum configure`: which
+    /// tunable top-level arg(s) it reads. A bare identifier bound to a tunable arg is
+    /// `Direct`; any computed expression over tunable args is `Derived`; a literal or
+    /// untracked value is `None`. Pure: reads scope tags, evaluates nothing.
+    fn classify_prov(&self, expr: &Expr, scope: &Scope) -> crate::ir::Provenance {
+        use crate::ir::Provenance;
+        match expr {
+            Expr::Ident { name, .. } => {
+                scope.lookup_prov(name).cloned().unwrap_or(Provenance::None)
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                prov_join(self.classify_prov(lhs, scope), self.classify_prov(rhs, scope))
+            }
+            // A negation modifies a tracked value: it is no longer directly editable,
+            // so demote `Direct` to `Derived` while keeping the reads.
+            Expr::Unary { operand, .. } => match self.classify_prov(operand, scope) {
+                Provenance::None => Provenance::None,
+                other => prov_join(other, Provenance::None),
+            },
+            // Literals, paths, calls, field/index access, lists/tuples, spreads carry
+            // no directly-traceable single-arg provenance.
+            _ => Provenance::None,
+        }
+    }
+
+    /// Record `(dim_index -> argprov[arg_index])` provenance for `shape`'s
+    /// dimensional fields. `dims` maps each fixed dim index to the builtin argument
+    /// index that supplied it. No-op unless configure mode captured provenance.
+    fn record_dim_prov(
+        &mut self,
+        shape: ShapeId,
+        argprov: &[crate::ir::Provenance],
+        dims: &[(usize, usize)],
+    ) {
+        if !self.prov_active || argprov.is_empty() {
+            return;
+        }
+        for &(dim_index, arg_index) in dims {
+            if let Some(p) = argprov.get(arg_index) {
+                self.design.dim_provenance.push(crate::ir::DimProvenance {
+                    shape,
+                    dim_index,
+                    provenance: p.clone(),
+                });
+            }
+        }
+    }
+
+    /// Invoke a chosen part function directly with pinned argument values, seeding
+    /// each parameter's provenance as `Direct` (the configure driver). Returns the
+    /// deliverable root shape id (the function's returned solid/part), or `None` if
+    /// the function is absent, returns a non-shape, or evaluation aborts.
+    fn run_configure(
+        &mut self,
+        fn_name: &str,
+        pinned: &BTreeMap<String, Quantity>,
+    ) -> Option<ShapeId> {
+        let f = self.fns.get(fn_name).copied()?;
+        let mut scope = Scope::new();
+        for p in &f.params {
+            let q = match pinned.get(&p.name.node).copied() {
+                Some(q) => q,
+                // Fall back to the parameter's default when the GUI omits a value.
+                None => match &p.default {
+                    Some(default) => {
+                        let mut empty = Scope::new();
+                        match self.eval_expr(default, &mut empty) {
+                            Ok(Value::Number(q)) => q,
+                            _ => continue,
+                        }
+                    }
+                    None => continue,
+                },
+            };
+            scope.bind_prov(
+                p.name.node.clone(),
+                Value::Number(q),
+                crate::ir::Provenance::Direct {
+                    param: p.name.node.clone(),
+                },
+            );
+        }
+        match self.eval_block(&f.body, &mut scope) {
+            Ok(BlockOutcome::Returned(v)) => v.as_shape(),
+            Ok(BlockOutcome::Fell) => None,
+            Err(Abort) => None,
+        }
+    }
+
     /// Dispatch a built-in library function. Returns `Ok(Some(v))` if `name` is a
-    /// builtin (with its result), `Ok(None)` otherwise.
+    /// builtin (with its result), `Ok(None)` otherwise. `argprov` is the per-argument
+    /// provenance (configure mode; empty otherwise), index-aligned with `argv`.
     fn eval_builtin(
         &mut self,
         name: &str,
         argv: &[(Value, Span)],
+        argprov: &[crate::ir::Provenance],
         span: Span,
     ) -> EvalOut<Option<Value>> {
         match name {
@@ -1654,6 +1807,8 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::cylinder(&mut self.design, dia, h, axis, span);
+                // dim 0=diameter (arg 0), 1=height (arg 1); arg 2 is the axis.
+                self.record_dim_prov(id, argprov, &[(0, 0), (1, 1)]);
                 Ok(Some(Value::Shape(id)))
             }
             // `cone(base_diameter, top_diameter, height, axis)` builds an ANALYTIC
@@ -1666,6 +1821,8 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 2, span)?;
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id = geom_stub::cone(&mut self.design, base, top, h, axis, span);
+                // dim 0=base_diameter, 1=top_diameter, 2=height; arg 3 is the axis.
+                self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
             }
             "box" => {
@@ -1673,6 +1830,8 @@ impl<'a> Evaluator<'a> {
                 let y = self.arg_number(name, argv, 1, span)?;
                 let z = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::box3(&mut self.design, x, y, z, span);
+                // dim 0=dx, 1=dy, 2=dz (args 0,1,2).
+                self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
             }
             // `revolve(width, height, angle, axis)` revolves a WxH rectangular
@@ -1686,6 +1845,8 @@ impl<'a> Evaluator<'a> {
                 let angle = self.arg_number(name, argv, 2, span)?;
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id = geom_stub::revolve(&mut self.design, width, height, angle, axis, span);
+                // dim 0=width, 1=height, 2=angle; arg 3 is the axis.
+                self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
             }
             "bore_hole" => {
@@ -1728,6 +1889,8 @@ impl<'a> Evaluator<'a> {
                 let dy = self.arg_number(name, argv, 2, span)?;
                 let dz = self.arg_number(name, argv, 3, span)?;
                 let id = geom_stub::translate_shape(&mut self.design, solid, dx, dy, dz, span);
+                // dim 0=dx, 1=dy, 2=dz come from args 1,2,3 (arg 0 is the solid).
+                self.record_dim_prov(id, argprov, &[(0, 1), (1, 2), (2, 3)]);
                 Ok(Some(Value::Shape(id)))
             }
             // `rotate(solid, ax, ay, az, angle)` rigidly ROTATES `solid` about the
@@ -2072,6 +2235,8 @@ impl<'a> Evaluator<'a> {
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id =
                     geom_stub::linear_pattern(&mut self.design, solid, count, spacing, axis, span);
+                // dim 0=count, 1=spacing from args 1,2 (arg 0 solid, arg 3 axis).
+                self.record_dim_prov(id, argprov, &[(0, 1), (1, 2)]);
                 Ok(Some(Value::Shape(id)))
             }
             // `circular_pattern(solid, count, radius, axis)` builds a bolt circle: a
@@ -2087,6 +2252,8 @@ impl<'a> Evaluator<'a> {
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id =
                     geom_stub::circular_pattern(&mut self.design, solid, count, radius, axis, span);
+                // dim 0=count, 1=radius from args 1,2 (arg 0 solid, arg 3 axis).
+                self.record_dim_prov(id, argprov, &[(0, 1), (1, 2)]);
                 Ok(Some(Value::Shape(id)))
             }
             // `assembly(a, b, ...)` composes its members into a real PART: a
@@ -2401,15 +2568,31 @@ impl<'a> Evaluator<'a> {
 
         let mut callee_scope = Scope::new();
         for (param_name, src) in sources {
-            let v = match src {
-                Source::Caller(expr) => self.eval_expr(expr, scope)?,
+            let (v, prov) = match src {
+                Source::Caller(expr) => {
+                    // Classify the caller's arg expression in the CALLER's scope so a
+                    // param bound to a tunable arg inherits its provenance (multi-hop).
+                    let p = if self.prov_active {
+                        self.classify_prov(expr, scope)
+                    } else {
+                        crate::ir::Provenance::None
+                    };
+                    (self.eval_expr(expr, scope)?, p)
+                }
                 Source::Default(expr) => {
                     let mut empty = Scope::new();
-                    self.eval_expr(expr, &mut empty)?
+                    (
+                        self.eval_expr(expr, &mut empty)?,
+                        crate::ir::Provenance::None,
+                    )
                 }
-                Source::Override(q) => Value::Number(q),
+                Source::Override(q) => (Value::Number(q), crate::ir::Provenance::None),
             };
-            callee_scope.bind(param_name, v);
+            if self.prov_active {
+                callee_scope.bind_prov(param_name, v, prov);
+            } else {
+                callee_scope.bind(param_name, v);
+            }
         }
 
         self.depth += 1;
@@ -3582,17 +3765,37 @@ impl<'a> Evaluator<'a> {
 /// A flat local scope: a `Vec` of bindings searched most-recent-first.
 struct Scope {
     bindings: Vec<(String, Value)>,
+    /// Parallel argument-provenance tags, keyed by binding name. Populated ONLY in
+    /// `datum configure` mode (otherwise stays empty). A name with no tag here is
+    /// treated as [`crate::ir::Provenance::None`].
+    prov: Vec<(String, crate::ir::Provenance)>,
 }
 
 impl Scope {
     fn new() -> Self {
         Scope {
             bindings: Vec::new(),
+            prov: Vec::new(),
         }
     }
 
     fn bind(&mut self, name: String, value: Value) {
         self.bindings.push((name, value));
+    }
+
+    /// Bind a value AND its argument-provenance tag (configure mode).
+    fn bind_prov(&mut self, name: String, value: Value, prov: crate::ir::Provenance) {
+        self.prov.push((name.clone(), prov));
+        self.bindings.push((name, value));
+    }
+
+    /// The most-recent provenance tag for `name`, if any was recorded.
+    fn lookup_prov(&self, name: &str) -> Option<&crate::ir::Provenance> {
+        self.prov
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, p)| p)
     }
 
     fn lookup(&self, name: &str) -> Option<&Value> {
@@ -3616,6 +3819,33 @@ impl Scope {
 // ---------------------------------------------------------------------------
 // Free helpers
 // ---------------------------------------------------------------------------
+
+/// The sorted-unique top-level argument names a provenance reads.
+fn prov_reads(p: &crate::ir::Provenance) -> Vec<String> {
+    use crate::ir::Provenance;
+    match p {
+        Provenance::Direct { param } => vec![param.clone()],
+        Provenance::Derived { reads } => reads.clone(),
+        Provenance::None => Vec::new(),
+    }
+}
+
+/// Combine two operands' provenance into the provenance of a COMPUTED expression
+/// over them: the union of their reads as a `Derived` (or `None` if neither reads a
+/// tunable arg). A computed expression is never `Direct` — only a bare identifier
+/// bound to a single tunable arg is.
+fn prov_join(a: crate::ir::Provenance, b: crate::ir::Provenance) -> crate::ir::Provenance {
+    use crate::ir::Provenance;
+    let mut reads = prov_reads(&a);
+    reads.extend(prov_reads(&b));
+    reads.sort();
+    reads.dedup();
+    if reads.is_empty() {
+        Provenance::None
+    } else {
+        Provenance::Derived { reads }
+    }
+}
 
 /// Whether `name` is a built-in library function (geometry builder or measurement
 /// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
@@ -3845,6 +4075,170 @@ mod tests {
             "reference program should evaluate cleanly, got: {:?}",
             r.diagnostics
         );
+    }
+
+    // --- `datum configure` argument→dimension provenance --------------------
+
+    /// Parse `src` and evaluate `fn_name` in configure mode with `pinned` values.
+    fn configure(src: &str, fn_name: &str, pinned: &[(&str, Quantity)]) -> ConfigureEval {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        let map: BTreeMap<String, Quantity> =
+            pinned.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        let c = evaluate_for_configure(&parsed.program, fn_name, &map);
+        assert!(
+            c.diagnostics
+                .iter()
+                .all(|d| d.severity != crate::diag::Severity::Error),
+            "configure eval errors: {:?}",
+            c.diagnostics
+        );
+        c
+    }
+
+    /// The provenance recorded for `shape`'s `dim_index`, if any.
+    fn prov_of(
+        d: &Design,
+        shape: ShapeId,
+        dim_index: usize,
+    ) -> Option<&crate::ir::Provenance> {
+        d.dim_provenance
+            .iter()
+            .find(|e| e.shape == shape && e.dim_index == dim_index)
+            .map(|e| &e.provenance)
+    }
+
+    fn direct(param: &str) -> crate::ir::Provenance {
+        crate::ir::Provenance::Direct {
+            param: param.to_string(),
+        }
+    }
+
+    #[test]
+    fn provenance_box_direct_derived_literal() {
+        // `box(a, a + b, 5.0mm)` ⇒ [Direct{a}, Derived{a,b}, None].
+        let src = r#"
+            fn part(a: Length = 10.0mm, b: Length = 4.0mm) -> Solid {
+                return box(a, a + b, 5.0mm);
+            }
+        "#;
+        let c = configure(
+            src,
+            "part",
+            &[("a", Quantity::mm(10.0)), ("b", Quantity::mm(4.0))],
+        );
+        let root = c.root.expect("a deliverable root");
+        assert_eq!(prov_of(&c.design, root, 0), Some(&direct("a")));
+        assert_eq!(
+            prov_of(&c.design, root, 1),
+            Some(&crate::ir::Provenance::Derived {
+                reads: vec!["a".to_string(), "b".to_string()],
+            })
+        );
+        assert_eq!(prov_of(&c.design, root, 2), Some(&crate::ir::Provenance::None));
+    }
+
+    #[test]
+    fn provenance_through_let_binding() {
+        // A let-derived dimension reports the args its expression reads.
+        let src = r#"
+            fn part(pw: Length = 20.0mm, rw: Length = 6.0mm) -> Solid {
+                let wing: Length = (pw - rw) / 2;
+                return box(pw, wing, 3.0mm);
+            }
+        "#;
+        let c = configure(
+            src,
+            "part",
+            &[("pw", Quantity::mm(20.0)), ("rw", Quantity::mm(6.0))],
+        );
+        let root = c.root.unwrap();
+        assert_eq!(prov_of(&c.design, root, 0), Some(&direct("pw")));
+        assert_eq!(
+            prov_of(&c.design, root, 1),
+            Some(&crate::ir::Provenance::Derived {
+                reads: vec!["pw".to_string(), "rw".to_string()],
+            })
+        );
+    }
+
+    #[test]
+    fn provenance_multi_hop_through_user_fn() {
+        // A tunable arg threaded through a nested user fn still resolves to the
+        // top-level parameter name (the `drill(...)` case in the hinge).
+        let src = r#"
+            fn inner(x: Length = 1.0mm) -> Solid {
+                let z: Axis = datum_z();
+                return cylinder(x, 3.0mm, z);
+            }
+            fn part(width: Length = 10.0mm) -> Solid {
+                return inner(width);
+            }
+        "#;
+        let c = configure(src, "part", &[("width", Quantity::mm(10.0))]);
+        let cyl = c
+            .design
+            .shapes
+            .iter()
+            .find(|s| matches!(s.kind, crate::ir::ShapeKind::Cylinder { .. }))
+            .expect("a cylinder")
+            .id;
+        assert_eq!(prov_of(&c.design, cyl, 0), Some(&direct("width")));
+        assert_eq!(prov_of(&c.design, cyl, 1), Some(&crate::ir::Provenance::None));
+    }
+
+    #[test]
+    fn provenance_move_offsets() {
+        // `move(solid, dx, dy, dz)` records dx/dy/dz provenance at dims 0/1/2.
+        let src = r#"
+            fn part(off: Length = 7.0mm) -> Solid {
+                let z: Axis = datum_z();
+                return move(box(2.0mm, 2.0mm, 2.0mm), off, 0.0mm, off + 1.0mm);
+            }
+        "#;
+        let c = configure(src, "part", &[("off", Quantity::mm(7.0))]);
+        let mv = c
+            .design
+            .shapes
+            .iter()
+            .find(|s| matches!(s.kind, crate::ir::ShapeKind::Translate { .. }))
+            .expect("a translate")
+            .id;
+        assert_eq!(prov_of(&c.design, mv, 0), Some(&direct("off")));
+        assert_eq!(prov_of(&c.design, mv, 1), Some(&crate::ir::Provenance::None));
+        assert_eq!(
+            prov_of(&c.design, mv, 2),
+            Some(&crate::ir::Provenance::Derived {
+                reads: vec!["off".to_string()],
+            })
+        );
+    }
+
+    #[test]
+    fn normal_compile_records_no_provenance() {
+        // Same-IR invariant: an ordinary evaluation never populates dim_provenance.
+        let r = eval(REFERENCE);
+        assert!(
+            r.design.dim_provenance.is_empty(),
+            "ordinary compile must not record provenance, got {:?}",
+            r.design.dim_provenance
+        );
+    }
+
+    #[test]
+    fn configure_is_deterministic() {
+        // Same (source, fn, pinned) ⇒ identical provenance sidecar, every run.
+        let src = r#"
+            fn part(a: Length = 10.0mm, b: Length = 4.0mm) -> Solid {
+                return box(a, a + b, b);
+            }
+        "#;
+        let pin = [("a", Quantity::mm(10.0)), ("b", Quantity::mm(4.0))];
+        let c1 = configure(src, "part", &pin);
+        let c2 = configure(src, "part", &pin);
+        assert_eq!(c1.design.dim_provenance, c2.design.dim_provenance);
     }
 
     #[test]
