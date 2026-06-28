@@ -140,6 +140,25 @@ pub struct MateMeasurement {
     pub depth: f64,
 }
 
+/// A triangulated surface mesh of a built solid, for in-process 3D preview.
+/// Positions are in mm; `tris` indexes into `positions` (3 indices per triangle).
+///
+/// This is "Lane A" of the `datum configure` GUI: the viewport renders the built
+/// solid directly from this mesh instead of round-tripping through an STL file on
+/// disk. It is a plain data type — `datum-core` stays OCCT-free — produced by
+/// [`GeometryBackend::triangulate`], which meshes the shape with the SAME
+/// deflection-based tessellation as [`GeometryBackend::write_stl`] (so the preview
+/// matches the export). The vertex/triangle ordering is deterministic for a given
+/// deflection (faces and per-face triangulation are walked in kernel index order).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TriMesh {
+    /// The mesh vertices, each `[x, y, z]` in mm.
+    pub positions: Vec<[f64; 3]>,
+    /// The triangles, each a triple of indices into `positions` (counter-clockwise
+    /// when viewed from outside, after applying face orientation).
+    pub tris: Vec<[u32; 3]>,
+}
+
 /// Whether a projected drawing edge is directly VISIBLE or HIDDEN behind material.
 /// Hidden edges (a through-bore seen edge-on, the back corners of an iso box) are drawn
 /// DASHED — the engineering convention — so an occluded feature is shown, never dropped.
@@ -681,6 +700,26 @@ pub trait GeometryBackend {
     ) -> GeometryResult<Vec<u8>> {
         Err(GeometryError::new(
             "this backend does not render shaded images (render_shaded unimplemented)",
+        ))
+    }
+
+    /// Triangulate solid `h` into a [`TriMesh`] for in-process 3D preview ("Lane A" of
+    /// the `datum configure` GUI) — the built solid as a triangle mesh the viewport
+    /// renders directly, WITHOUT round-tripping through an STL file on disk. The mesh
+    /// uses the SAME deflection-based tessellation as
+    /// [`write_stl`](GeometryBackend::write_stl) (`deflection` mm, smaller is finer), so
+    /// the preview matches the export. Vertex/triangle ordering is deterministic for a
+    /// given deflection (faces and per-face triangulation are walked in kernel index
+    /// order, never a hash map).
+    ///
+    /// The real OCCT backend implements it (meshing the shape and assembling the
+    /// triangles as data instead of writing an STL); the [`StubBackend`] has no real
+    /// kernel and the default errors so focused test mocks need not implement it,
+    /// mirroring [`project_hlr`](GeometryBackend::project_hlr) /
+    /// [`render_shaded`](GeometryBackend::render_shaded).
+    fn triangulate(&mut self, _h: Handle, _deflection: f64) -> GeometryResult<TriMesh> {
+        Err(GeometryError::new(
+            "this backend does not triangulate solids (triangulate unimplemented)",
         ))
     }
 
