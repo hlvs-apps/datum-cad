@@ -1,0 +1,12 @@
+[package]
+name = "datum-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "datum configure — native parametric GUI (egui) for tuning a part's function arguments"
+
+[dependencies]
+datum-core = { path = "../datum-core" }
+datum-occt = { path = "../datum-occt" }
+# eframe/egui are added once the headless render pipeline (session.rs) is verified.
