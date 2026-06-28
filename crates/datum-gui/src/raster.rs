@@ -106,6 +106,21 @@ impl Image {
     fn text_w(text: &str, s: i64) -> i64 {
         text.chars().count() as i64 * (5 + 1) * s.max(1)
     }
+
+    /// Draw a technical-drawing arrowhead whose tip is at `tip`, pointing AWAY from
+    /// `from` (the other end of the dimension line) — the `◄`/`►` in `|◄──►|`.
+    fn arrow(&mut self, tip: (f64, f64), from: (f64, f64), size: f64, c: Rgb) {
+        let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
+        let n = (dx * dx + dy * dy).sqrt().max(1e-9);
+        let (ux, uy) = (dx / n, dy / n); // unit vector pointing outward to the tip
+        let a = 0.40_f64; // ~23° barbs
+        let (sa, ca) = (a.sin(), a.cos());
+        let back = (-ux, -uy);
+        let b1 = (back.0 * ca - back.1 * sa, back.0 * sa + back.1 * ca);
+        let b2 = (back.0 * ca + back.1 * sa, -back.0 * sa + back.1 * ca);
+        self.line(tip, (tip.0 + b1.0 * size, tip.1 + b1.1 * size), c);
+        self.line(tip, (tip.0 + b2.0 * size, tip.1 + b2.1 * size), c);
+    }
 }
 
 fn x_col(pen: i64, col: usize, s: i64) -> i64 {
@@ -290,10 +305,16 @@ pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
     // line, and the (argument-named) label.
     let s = 2;
     for d in &placed {
-        img.line(fit.map(d.fa), fit.map(d.la), (165, 165, 165));
-        img.line(fit.map(d.fb), fit.map(d.lb), (165, 165, 165));
+        let la = fit.map(d.la);
+        let lb = fit.map(d.lb);
+        // Extension lines from the feature out to the dimension line.
+        img.line(fit.map(d.fa), la, (165, 165, 165));
+        img.line(fit.map(d.fb), lb, (165, 165, 165));
+        // The dimension line with an arrowhead at each end (|◄──►|).
         let col = if d.editable { (0, 110, 190) } else { (120, 120, 120) };
-        img.line(fit.map(d.la), fit.map(d.lb), col);
+        img.line(la, lb, col);
+        img.arrow(la, lb, 7.0, col);
+        img.arrow(lb, la, 7.0, col);
         let lp = fit.map(d.label);
         let lw = Image::text_w(&d.text, s);
         let tcol = if d.editable { (0, 80, 150) } else { (110, 110, 110) };

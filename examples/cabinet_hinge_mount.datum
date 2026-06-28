@@ -25,11 +25,12 @@ fn main() {
         base_thick:     3.5mm,  // THIN screw wings (seat a screw into 4mm wood)
         channel_thick:  7.0mm,  // THICK central rib that houses the slide channel + lips
         rib_width:     31.0mm,  // raised rib — fits the 25.5mm channel + side walls
-        bp_width:      25.1mm,  // baseplate width -> 25.5mm channel (cav_w = bp_width + clearance)
+        bp_width:      25.1mm,  // baseplate width (the hinge part that slides in)
         bp_thick:       3.0mm,  // hinge baseplate thickness (slides under the lips)
-        mouth_width:   19.5mm,  // top slot gap (~3mm capture lip each side of the 25.5 channel)
+        mouth_width:   19.5mm,  // top slot gap (~3mm capture lip each side of the channel)
         lip_thick:      1.5mm,  // overhang lip thickness
-        slide_clear:    0.4mm,  // running clearance around the baseplate
+        cav_w:         25.5mm,  // CHANNEL WIDTH the baseplate slides into (set this directly;
+                                // running clearance = cav_w - bp_width derives from it)
         back_stop:      5.0mm,  // STOP at the far end; open entry at the near end
         screw_d:        4.0mm,  // wood-screw shank/pilot hole (the small end of the cone)
         head_d:         8.0mm,  // countersink top Ø — the conical wood-screw head sits flush
@@ -52,7 +53,7 @@ fn cabinet_hinge_mount(
     bp_thick:      Length =  3.0mm,
     mouth_width:   Length = 19.5mm,
     lip_thick:     Length =  1.5mm,
-    slide_clear:   Length =  0.4mm,
+    cav_w:         Length = 25.5mm,
     back_stop:     Length =  5.0mm,
     screw_d:       Length =  4.0mm,
     head_d:        Length =  8.0mm,
@@ -63,13 +64,16 @@ fn cabinet_hinge_mount(
     slot_w:        Length =  5.0mm,
     slot_len:      Length =  7.0mm,
 ) -> Solid {
-    let cav_w:   Length = bp_width + slide_clear;        // cavity width = baseplate + clearance
+    // The CHANNEL WIDTH `cav_w` is now a direct input (the most important fit
+    // dimension); the running clearance derives from it and the measured baseplate.
+    let slide_clear: Length = cav_w - bp_width;          // running clearance = channel − baseplate
     let cav_h:   Length = bp_thick + slide_clear;        // cavity height
     let cav_top: Length = channel_thick - lip_thick;     // cavity roof = one lip below the rib top
     let cav_bot: Length = cav_top - cav_h;               // cavity floor
     let wing_w:  Length = (plate_width - rib_width) / 2;  // Y-width of each thin wing
     let wing_h:  Length = channel_thick - base_thick;    // how much to shave off each wing top
 
+    require(cav_w > bp_width);                            // channel wider than baseplate (positive clearance)
     require(mouth_width < bp_width);                      // lips must overhang the baseplate
     require(rib_width > cav_w);                           // rib must contain the cavity
     require(base_thick < channel_thick);                 // rib taller than the wings

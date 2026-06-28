@@ -25,6 +25,20 @@ impl Fit {
     }
 }
 
+/// A technical-drawing arrowhead with tip at `tip`, pointing away from `from`.
+fn arrow(painter: &Painter, tip: Pos2, from: Pos2, size: f32, stroke: Stroke) {
+    let d = tip - from;
+    let n = d.length().max(1e-6);
+    let (ux, uy) = (d.x / n, d.y / n);
+    let a = 0.40_f32;
+    let (sa, ca) = (a.sin(), a.cos());
+    let (bx, by) = (-ux, -uy);
+    let b1 = egui::vec2(bx * ca - by * sa, bx * sa + by * ca);
+    let b2 = egui::vec2(bx * ca + by * sa, -bx * sa + by * ca);
+    painter.line_segment([tip, tip + b1 * size], stroke);
+    painter.line_segment([tip, tip + b2 * size], stroke);
+}
+
 pub fn paint_plan(painter: &Painter, rect: Rect, vr: &ViewRender) {
     painter.rect_filled(rect, 4.0, Color32::from_gray(250));
     let placed = placed_dims(vr);
@@ -92,7 +106,10 @@ pub fn paint_plan(painter: &Painter, rect: Rect, vr: &ViewRender) {
                 Color32::from_gray(110),
             )
         };
-        painter.line_segment([fit.map(d.la), fit.map(d.lb)], line);
+        let (la, lb) = (fit.map(d.la), fit.map(d.lb));
+        painter.line_segment([la, lb], line);
+        arrow(painter, la, lb, 7.0, line);
+        arrow(painter, lb, la, 7.0, line);
         painter.text(
             fit.map(d.label),
             Align2::CENTER_CENTER,
