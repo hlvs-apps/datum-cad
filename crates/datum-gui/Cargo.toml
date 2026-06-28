@@ -9,4 +9,5 @@ description = "datum configure — native parametric GUI (egui) for tuning a par
 [dependencies]
 datum-core = { path = "../datum-core" }
 datum-occt = { path = "../datum-occt" }
-# eframe/egui are added once the headless render pipeline (session.rs) is verified.
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.29"

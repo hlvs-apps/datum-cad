@@ -250,6 +250,10 @@ enum Command {
         /// Repeatable; overrides the argument's default.
         #[arg(long = "set")]
         set: Vec<String>,
+
+        /// Skip the window: generate the wrapper headlessly from defaults + `--set`.
+        #[arg(long)]
+        headless: bool,
     },
 
     /// Print the token stream for a source file (front-end debugging).
@@ -300,7 +304,8 @@ fn main() -> ExitCode {
             fn_name,
             output,
             set,
-        } => run_configure(&file, fn_name.as_deref(), &output, &set),
+            headless,
+        } => run_configure(&file, fn_name.as_deref(), &output, &set, headless),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -475,7 +480,13 @@ fn run_compile(file: &Path) -> ExitCode {
 /// non-dimensional parameter) → pin each to its default overridden by `--set`
 /// (E0477 on a bad spec) → render the wrapper → COMPILE-CHECK it against the
 /// original (E0476 if it cannot resolve the part) → write `-o`.
-fn run_configure(file: &Path, fn_name: Option<&str>, output: &Path, sets: &[String]) -> ExitCode {
+fn run_configure(
+    file: &Path,
+    fn_name: Option<&str>,
+    output: &Path,
+    sets: &[String],
+    headless: bool,
+) -> ExitCode {
     use datum_core::configure::{default_emit_target, discover_args, render_wrapper};
 
     if let Some(code) = missing_file_guard(file) {
@@ -517,6 +528,12 @@ fn run_configure(file: &Path, fn_name: Option<&str>, output: &Path, sets: &[Stri
             return ExitCode::from(2);
         }
     };
+
+    // Default: open the interactive window. `--headless` falls through to the
+    // wrapper generation below (used by CI / tests / no-display machines).
+    if !headless {
+        return launch_configure_gui(program, chosen, model, output);
+    }
 
     // Pin every argument: its literal default, overridden by `--set name=value`.
     let mut pinned = std::collections::BTreeMap::new();
@@ -564,6 +581,38 @@ fn run_configure(file: &Path, fn_name: Option<&str>, output: &Path, sets: &[Stri
         model.rows.len()
     );
     ExitCode::SUCCESS
+}
+
+/// Open the interactive configure window for an already-validated part (OCCT build).
+#[cfg(feature = "occt")]
+fn launch_configure_gui(
+    program: datum_core::ast::Program,
+    fn_name: String,
+    model: datum_core::configure::ArgModel,
+    output: &Path,
+) -> ExitCode {
+    match datum_gui::launch(program, fn_name, model, output.to_path_buf()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: configure GUI failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Without the OCCT backend there is no geometry to preview, so the window cannot run.
+#[cfg(not(feature = "occt"))]
+fn launch_configure_gui(
+    _program: datum_core::ast::Program,
+    _fn_name: String,
+    _model: datum_core::configure::ArgModel,
+    _output: &Path,
+) -> ExitCode {
+    eprintln!(
+        "error: the configure GUI needs the `occt` build; re-run with `--headless` to \
+         generate the wrapper without a window"
+    );
+    ExitCode::from(2)
 }
 
 /// Parse one `--set name=value` override against the discovered model. The value's

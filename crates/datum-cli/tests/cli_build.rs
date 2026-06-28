@@ -1854,6 +1854,7 @@ fn configure_writes_go_style_wrapper_and_exits_zero() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "configure",
+            "--headless",
             &example("cabinet_hinge_mount.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -1886,6 +1887,7 @@ fn configure_wrapper_builds_when_placed_in_its_own_module_dir() {
     let gen = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "configure",
+            "--headless",
             dir.join("part.datum").to_str().unwrap(),
             "-o",
             wrapper.to_str().unwrap(),
