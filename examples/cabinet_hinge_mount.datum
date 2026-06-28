@@ -29,8 +29,8 @@ fn main() {
         bp_thick:       3.0mm,  // hinge baseplate thickness (slides under the lips)
         mouth_width:   19.5mm,  // top slot gap (~3mm capture lip each side of the channel)
         lip_thick:      1.5mm,  // overhang lip thickness
-        cav_w:         25.5mm,  // CHANNEL WIDTH the baseplate slides into (set this directly;
-                                // running clearance = cav_w - bp_width derives from it)
+        cav_w:         25.5mm,  // CHANNEL WIDTH the baseplate slides into (set this directly)
+        slide_clear:    0.4mm,  // seat clearance for the baseplate THICKNESS (cavity height)
         back_stop:      5.0mm,  // STOP at the far end; open entry at the near end
         screw_d:        4.0mm,  // wood-screw shank/pilot hole (the small end of the cone)
         head_d:         8.0mm,  // countersink top Ø — the conical wood-screw head sits flush
@@ -54,6 +54,7 @@ fn cabinet_hinge_mount(
     mouth_width:   Length = 19.5mm,
     lip_thick:     Length =  1.5mm,
     cav_w:         Length = 25.5mm,
+    slide_clear:   Length =  0.4mm,
     back_stop:     Length =  5.0mm,
     screw_d:       Length =  4.0mm,
     head_d:        Length =  8.0mm,
@@ -64,9 +65,9 @@ fn cabinet_hinge_mount(
     slot_w:        Length =  5.0mm,
     slot_len:      Length =  7.0mm,
 ) -> Solid {
-    // The CHANNEL WIDTH `cav_w` is now a direct input (the most important fit
-    // dimension); the running clearance derives from it and the measured baseplate.
-    let slide_clear: Length = cav_w - bp_width;          // running clearance = channel − baseplate
+    // The CHANNEL WIDTH `cav_w` is a direct input (the key fit dimension). It is
+    // INDEPENDENT of `slide_clear` (the baseplate THICKNESS clearance, which only sets
+    // the cavity height) — coupling them made cav_w trip `cav_bot > 0` almost at once.
     let cav_h:   Length = bp_thick + slide_clear;        // cavity height
     let cav_top: Length = channel_thick - lip_thick;     // cavity roof = one lip below the rib top
     let cav_bot: Length = cav_top - cav_h;               // cavity floor

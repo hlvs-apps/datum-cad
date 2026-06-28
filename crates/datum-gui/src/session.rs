@@ -192,6 +192,20 @@ pub fn build_render(
     })?;
     let design = ev.design;
 
+    // Enforce the part's `require(...)` constraints (the evaluator records whether each
+    // holds, but the configure path skips the check phase). An out-of-range value would
+    // otherwise lower to broken geometry — reject it cleanly so the UI keeps the last
+    // good view and shows why, instead of "bugging around".
+    let failed: Vec<Diagnostic> = design
+        .requirements
+        .iter()
+        .filter(|r| !r.holds)
+        .map(|r| Diagnostic::error(format!("requirement does not hold: {}", r.description), r.span))
+        .collect();
+    if !failed.is_empty() {
+        return Err(failed);
+    }
+
     let mut backend = OcctBackend::new();
     let (handle, _placements) = lower_shape_to(&design, &mut backend, root)?;
 
