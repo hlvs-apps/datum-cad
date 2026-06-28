@@ -39,7 +39,10 @@ fn arrow(painter: &Painter, tip: Pos2, from: Pos2, size: f32, stroke: Stroke) {
     painter.line_segment([tip, tip + b2 * size], stroke);
 }
 
-pub fn paint_plan(painter: &Painter, rect: Rect, vr: &ViewRender) {
+/// Paint the plan and hit-test its editable dimension labels. Returns the argument a
+/// label was clicked for (if any) — the caller opens the inline editor for it.
+pub fn paint_plan(ui: &mut egui::Ui, rect: Rect, vr: &ViewRender) -> Option<String> {
+    let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, Color32::from_gray(250));
     let placed = placed_dims(vr);
 
@@ -90,9 +93,11 @@ pub fn paint_plan(painter: &Painter, rect: Rect, vr: &ViewRender) {
         painter.line_segment([fit.map(s.a), fit.map(s.b)], stroke);
     }
 
-    // Laddered dimensions: witness lines, dimension line, argument-named label.
+    // Laddered dimensions: witness lines, dimension line, label — and a click target
+    // over each editable label so a dimension can be edited right on the drawing.
     let witness = Stroke::new(0.7, Color32::from_gray(165));
-    for d in &placed {
+    let mut clicked: Option<String> = None;
+    for (i, d) in placed.iter().enumerate() {
         painter.line_segment([fit.map(d.fa), fit.map(d.la)], witness);
         painter.line_segment([fit.map(d.fb), fit.map(d.lb)], witness);
         let (line, text) = if d.editable {
@@ -108,15 +113,33 @@ pub fn paint_plan(painter: &Painter, rect: Rect, vr: &ViewRender) {
         };
         let (la, lb) = (fit.map(d.la), fit.map(d.lb));
         painter.line_segment([la, lb], line);
-        arrow(painter, la, lb, 7.0, line);
-        arrow(painter, lb, la, 7.0, line);
-        painter.text(
-            fit.map(d.label),
-            Align2::CENTER_CENTER,
-            &d.text,
-            FontId::proportional(12.0),
-            text,
-        );
+        arrow(&painter, la, lb, 7.0, line);
+        arrow(&painter, lb, la, 7.0, line);
+        let lc = fit.map(d.label);
+        painter.text(lc, Align2::CENTER_CENTER, &d.text, FontId::proportional(12.0), text);
+
+        if d.editable {
+            if let Some(param) = &d.param {
+                let w = d.text.chars().count() as f32 * 7.5 + 10.0;
+                let hit = Rect::from_center_size(lc, egui::vec2(w, 18.0));
+                let resp = ui.interact(
+                    hit,
+                    egui::Id::new(("dim-edit", format!("{:?}", vr.view), i)),
+                    egui::Sense::click(),
+                );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    painter.rect_stroke(
+                        hit,
+                        2.0,
+                        Stroke::new(1.0, Color32::from_rgb(0, 140, 220)),
+                    );
+                }
+                if resp.clicked() {
+                    clicked = Some(param.clone());
+                }
+            }
+        }
     }
 
     painter.text(
@@ -126,4 +149,5 @@ pub fn paint_plan(painter: &Painter, rect: Rect, vr: &ViewRender) {
         FontId::proportional(11.0),
         Color32::from_gray(150),
     );
+    clicked
 }

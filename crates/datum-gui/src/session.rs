@@ -73,6 +73,8 @@ pub struct PlacedDim {
     pub label: (f64, f64),
     pub text: String,
     pub editable: bool,
+    /// The tunable argument this dimension drives (for click-to-edit on the plan).
+    pub param: Option<String>,
 }
 
 /// The human-readable label for a dimension (`name=value` for a tunable arg).
@@ -126,6 +128,10 @@ pub fn placed_dims(vr: &ViewRender) -> Vec<PlacedDim> {
     let mut out = Vec::with_capacity(cleaned.len());
     let (mut h_i, mut v_i) = (0.0f64, 0.0f64);
     for d in &cleaned {
+        let param = match &d.provenance {
+            datum_core::ir::Provenance::Direct { param } => Some(param.clone()),
+            _ => None,
+        };
         let dx = d.b2.0 - d.a2.0;
         let dy = d.b2.1 - d.a2.1;
         if dx.abs() >= dy.abs() {
@@ -140,6 +146,7 @@ pub fn placed_dims(vr: &ViewRender) -> Vec<PlacedDim> {
                 label: ((d.a2.0 + d.b2.0) * 0.5, y - step * 0.45),
                 text: dim_label(d),
                 editable: d.editable,
+                param: param.clone(),
             });
         } else {
             // Vertical dimension → ladder to the LEFT of the part. Labels are wide; to
@@ -157,6 +164,7 @@ pub fn placed_dims(vr: &ViewRender) -> Vec<PlacedDim> {
                 label: (x, hi.1 + step * (1.0 + level)),
                 text: dim_label(d),
                 editable: d.editable,
+                param,
             });
         }
     }

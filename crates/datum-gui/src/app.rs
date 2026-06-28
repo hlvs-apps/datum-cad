@@ -39,6 +39,8 @@ pub struct ConfigureApp {
     /// The cached 3D texture + whether it must be re-rasterized (camera/mesh changed).
     tex3d: Option<egui::TextureHandle>,
     dirty3d: bool,
+    /// The argument currently being edited via a clicked plan dimension, if any.
+    editing: Option<String>,
 
     tx: Sender<RebuildMsg>,
     rx: Receiver<RebuildMsg>,
@@ -70,6 +72,7 @@ impl ConfigureApp {
             cam: Camera::default(),
             tex3d: None,
             dirty3d: true,
+            editing: None,
             tx,
             rx,
             generation: 0,
@@ -270,8 +273,10 @@ impl eframe::App for ConfigureApp {
             }
 
             ui.add_space(4.0);
-            // The three feature plans, side by side.
-            if let Some(rd) = &self.last_good {
+            // The three feature plans, side by side. A clicked dimension label returns
+            // its argument, which opens the inline editor.
+            let mut plan_click: Option<String> = None;
+            if let Some(rd) = self.last_good.as_ref() {
                 let n = rd.views.len().max(1);
                 let gap = 6.0;
                 let pw = (ui.available_width() - gap * (n as f32 - 1.0)) / n as f32;
@@ -279,11 +284,50 @@ impl eframe::App for ConfigureApp {
                 ui.horizontal(|ui| {
                     for v in &rd.views {
                         let (_id, r) = ui.allocate_space(egui::vec2(pw, ph));
-                        paint_plan(ui.painter(), r, v);
+                        if let Some(p) = paint_plan(ui, r, v) {
+                            plan_click = Some(p);
+                        }
                     }
                 });
             }
+            if plan_click.is_some() {
+                self.editing = plan_click;
+            }
         });
+
+        // Inline editor for a dimension clicked on a plan: a floating field for that
+        // argument (the same value the side table edits), so you tune it on the drawing.
+        if let Some(param) = self.editing.clone() {
+            match self.model.rows.iter().position(|r| r.name == param) {
+                Some(i) => {
+                    let dim = self.model.rows[i].dim;
+                    let mut open = true;
+                    let mut done = false;
+                    egui::Window::new(format!("edit  {param}"))
+                        .collapsible(false)
+                        .resizable(false)
+                        .open(&mut open)
+                        .show(ctx, |ui| {
+                            let resp = ui.add(
+                                egui::DragValue::new(&mut self.display[i])
+                                    .speed(unit_speed(dim))
+                                    .suffix(unit_suffix(dim)),
+                            );
+                            if resp.changed() {
+                                self.dirty = true;
+                                self.last_edit = Instant::now();
+                            }
+                            if ui.button("done").clicked() {
+                                done = true;
+                            }
+                        });
+                    if done || !open {
+                        self.editing = None;
+                    }
+                }
+                None => self.editing = None,
+            }
+        }
     }
 }
 
