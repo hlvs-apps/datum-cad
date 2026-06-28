@@ -85,6 +85,7 @@ pub mod standard;
 
 // Later phases (typeck, eval, static composition checks).
 pub mod check;
+pub mod configure;
 pub mod eval;
 pub mod fit;
 
