@@ -902,6 +902,18 @@ disambiguation.
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
   views surface as `note:` lines.) **Fix:** run where an OCCT/GL context is available, or drop `--color` to
   emit the wireframe line drawing.
+- **`E0473`/`E0475`/`E0476`/`E0477` (configure): usage errors of `datum configure` (exit `2`).** These are
+  CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
+  evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
+  determined — pass `--fn <name>`, or ensure `fn main` emits exactly one user function. **`E0475`**: the
+  chosen function has a parameter that is not `Length`/`Angle`/`Count` (a `Solid`/`Profile`/`Axis` arg the
+  GUI cannot tune) — `configure` pins **every** argument to a value, so a geometry-typed parameter makes the
+  function non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
+  Go-style private sibling needs the part to live in a clean **single-module directory** so sibling
+  visibility resolves it; move the part into its own folder. **`E0477`**: a malformed `--set name=value`
+  override (unknown argument, or a value whose unit does not match the argument's dimension). **Fix:** correct
+  the invocation; none of these is a source bug. (A generated wrapper that fails to *recompile* for a genuine
+  source reason surfaces the normal source E-code, exit `1`, with the file kept.)
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
