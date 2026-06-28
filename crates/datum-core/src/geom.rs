@@ -5053,7 +5053,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             if k == 0 {
                 placed.push(base);
             } else {
-                let dz = (k as f64) * spacing;
+                // The per-copy offset is defined ONCE in `crate::placement` so the
+                // dimensioning walk (`crate::dimension`) and this kernel lowering
+                // place copy `k` identically — a pure extraction, same value.
+                let [_, _, dz] = crate::placement::linear_pattern_offset(k as i64, spacing);
                 finite_param(dz, "linear_pattern offset", span)?;
                 let copy = self
                     .backend
@@ -5129,9 +5132,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // Every copy sits on the circle: translate the base OUT by `radius` along +X
         // once; that radial-arm handle is the angle-0 copy and the thing each later
         // copy rotates. Built once, reused for all copies.
+        // The radial arm `(radius, 0, 0)` is defined ONCE in `crate::placement`
+        // (shared with the dimensioning walk) — a pure extraction, same value.
+        let [arm_x, arm_y, arm_z] = crate::placement::circular_pattern_arm(radius);
         let arm = self
             .backend
-            .translate(base, radius, 0.0, 0.0)
+            .translate(base, arm_x, arm_y, arm_z)
             .map_err(|e| e.into_diagnostic(span))?;
 
         // A single copy is just that radial placement (no rotate, no compound) — the
@@ -5140,13 +5146,15 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             return Ok(arm);
         }
 
-        let step = std::f64::consts::TAU / (n as f64);
         let mut placed: Vec<Handle> = Vec::with_capacity(n as usize);
         for k in 0..n {
             if k == 0 {
                 placed.push(arm);
             } else {
-                let theta = (k as f64) * step;
+                // The per-copy angle `k * 2π/count` is defined ONCE in
+                // `crate::placement` (shared with the dimensioning walk) — a pure
+                // extraction, same value.
+                let theta = crate::placement::circular_pattern_angle(k as i64, n as i64);
                 finite_param(theta, "circular_pattern angle", span)?;
                 let copy = self
                     .backend

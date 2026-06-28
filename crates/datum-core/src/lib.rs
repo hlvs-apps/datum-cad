@@ -89,6 +89,15 @@ pub mod configure;
 pub mod eval;
 pub mod fit;
 
+// `datum configure` GUI backend: driven 2D dimensioning. `placement` is the tiny,
+// pure affine-transform helper shared with the kernel's pattern lowering (so the
+// dimensioning walk and the geometry build place every copy identically);
+// `dimension` walks the construction tree, emits one driven dimension per core
+// primitive / pattern field anchored in world space, and orthographically projects
+// them into a drawing view. Both are OCCT-free (std + crate types only).
+pub mod dimension;
+pub mod placement;
+
 // Buildability pillar (VISION.md Pillar 6): design-for-manufacture (DFM) checks.
 // Kernel-agnostic — measures a manufacturability obligation (v1: minimum wall of a
 // bored cylinder) directly off the evaluated symbolic IR and REJECTS a part its
