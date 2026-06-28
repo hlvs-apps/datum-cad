@@ -1,0 +1,323 @@
+//! A small CPU software rasterizer with a per-pixel z-buffer. It renders the same
+//! scene the window shows into a plain RGB image — so the *live* 3D view is gap-free
+//! (a z-buffer, not a painter's-algorithm sort) and a headless `--render` can write
+//! the exact same pixels to PNG (via the datum-core encoder) for inspection.
+
+use crate::session::{placed_dims, ViewRender};
+use datum_core::draw_png::{encode_rgb_png, font_glyph};
+use datum_core::geom::{EdgeKind, TriMesh};
+
+type Rgb = (u8, u8, u8);
+
+/// Orbit camera state for the 3D view (yaw/pitch radians, zoom factor).
+#[derive(Clone, Copy)]
+pub struct Camera {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Camera {
+            yaw: 0.7,
+            pitch: 0.5,
+            zoom: 1.0,
+        }
+    }
+}
+
+/// An RGB pixel buffer (`rgb` is `w*h*3`, row-major top-down).
+pub struct Image {
+    pub w: u32,
+    pub h: u32,
+    pub rgb: Vec<u8>,
+}
+
+impl Image {
+    fn new(w: u32, h: u32, bg: Rgb) -> Self {
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..(w * h) {
+            rgb.push(bg.0);
+            rgb.push(bg.1);
+            rgb.push(bg.2);
+        }
+        Image { w, h, rgb }
+    }
+
+    fn plot(&mut self, x: i64, y: i64, c: Rgb) {
+        if x < 0 || y < 0 || x >= self.w as i64 || y >= self.h as i64 {
+            return;
+        }
+        let i = ((y as u32 * self.w + x as u32) * 3) as usize;
+        self.rgb[i] = c.0;
+        self.rgb[i + 1] = c.1;
+        self.rgb[i + 2] = c.2;
+    }
+
+    /// A Bresenham line between two real points (rounded to pixels).
+    fn line(&mut self, a: (f64, f64), b: (f64, f64), c: Rgb) {
+        let (mut x0, mut y0) = (a.0.round() as i64, a.1.round() as i64);
+        let (x1, y1) = (b.0.round() as i64, b.1.round() as i64);
+        let dx = (x1 - x0).abs();
+        let dy = -(y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        loop {
+            self.plot(x0, y0, c);
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x0 += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y0 += sy;
+            }
+        }
+    }
+
+    /// Draw `text` with the shared 5×7 font, top-left at `(x, y)`, each font pixel an
+    /// `s × s` block. The pen advances `(5 + 1) * s` px per char.
+    fn text(&mut self, x: i64, y: i64, s: i64, text: &str, c: Rgb) {
+        let s = s.max(1);
+        let mut pen = x;
+        for ch in text.chars() {
+            let glyph = font_glyph(ch);
+            for (col, &bits) in glyph.iter().enumerate() {
+                for r in 0..7i64 {
+                    if (bits >> r) & 1 == 1 {
+                        for ddy in 0..s {
+                            for ddx in 0..s {
+                                self.plot(x_col(pen, col, s) + ddx, y + r * s + ddy, c);
+                            }
+                        }
+                    }
+                }
+            }
+            pen += (5 + 1) * s;
+        }
+    }
+
+    fn text_w(text: &str, s: i64) -> i64 {
+        text.chars().count() as i64 * (5 + 1) * s.max(1)
+    }
+}
+
+fn x_col(pen: i64, col: usize, s: i64) -> i64 {
+    pen + col as i64 * s
+}
+
+fn rotate(p: [f64; 3], cam: &Camera) -> [f64; 3] {
+    let (sy, cy) = ((cam.yaw as f64).sin(), (cam.yaw as f64).cos());
+    let x1 = p[0] * cy - p[1] * sy;
+    let y1 = p[0] * sy + p[1] * cy;
+    let z1 = p[2];
+    let (sp, cp) = ((cam.pitch as f64).sin(), (cam.pitch as f64).cos());
+    [x1, y1 * cp - z1 * sp, y1 * sp + z1 * cp] // (right, depth, up)
+}
+
+/// Render `mesh` with the orbit camera into a gap-free z-buffered image.
+pub fn render_mesh(mesh: &TriMesh, cam: &Camera, w: u32, h: u32) -> Image {
+    let mut img = Image::new(w, h, (236, 237, 240));
+    if mesh.positions.is_empty() || mesh.tris.is_empty() {
+        return img;
+    }
+
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for p in &mesh.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let center = [
+        (lo[0] + hi[0]) * 0.5,
+        (lo[1] + hi[1]) * 0.5,
+        (lo[2] + hi[2]) * 0.5,
+    ];
+    let radius = (0.5
+        * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt())
+    .max(1e-6);
+    let scale = (w.min(h) as f64) / (2.4 * radius) * (cam.zoom as f64);
+    let (cx, cy) = (w as f64 * 0.5, h as f64 * 0.5);
+
+    // Rotated (right, depth, up) + screen (x, y) per vertex.
+    let rot: Vec<[f64; 3]> = mesh
+        .positions
+        .iter()
+        .map(|p| rotate([p[0] - center[0], p[1] - center[1], p[2] - center[2]], cam))
+        .collect();
+    let scr: Vec<(f64, f64)> = rot
+        .iter()
+        .map(|r| (cx + r[0] * scale, cy - r[2] * scale))
+        .collect();
+
+    let light = {
+        let l = [-0.35f64, -0.55, 0.75];
+        let n = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
+        [l[0] / n, l[1] / n, l[2] / n]
+    };
+    let base = (150.0f64, 162.0, 198.0);
+
+    let mut zbuf = vec![f64::INFINITY; (w * h) as usize];
+    let edge = |a: (f64, f64), b: (f64, f64), px: f64, py: f64| {
+        (b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0)
+    };
+
+    for t in &mesh.tris {
+        let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        let (a, b, c) = (scr[i0], scr[i1], scr[i2]);
+        let area = edge(a, b, c.0, c.1);
+        if area.abs() < 1e-9 {
+            continue;
+        }
+        // Flat shade from the rotated face normal (|n·light| so both sides read).
+        let (ra, rb, rc) = (rot[i0], rot[i1], rot[i2]);
+        let u = [rb[0] - ra[0], rb[1] - ra[1], rb[2] - ra[2]];
+        let v = [rc[0] - ra[0], rc[1] - ra[1], rc[2] - ra[2]];
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-12);
+        let ndl = ((n[0] * light[0] + n[1] * light[1] + n[2] * light[2]) / nl).abs();
+        let shade = 0.32 + 0.68 * ndl;
+        let col = (
+            (base.0 * shade) as u8,
+            (base.1 * shade) as u8,
+            (base.2 * shade) as u8,
+        );
+        let (d0, d1, d2) = (ra[1], rb[1], rc[1]); // depth = basis Y (grows away)
+
+        let minx = a.0.min(b.0).min(c.0).floor().max(0.0) as i64;
+        let maxx = (a.0.max(b.0).max(c.0).ceil() as i64).min(w as i64 - 1);
+        let miny = a.1.min(b.1).min(c.1).floor().max(0.0) as i64;
+        let maxy = (a.1.max(b.1).max(c.1).ceil() as i64).min(h as i64 - 1);
+        for py in miny..=maxy {
+            for px in minx..=maxx {
+                let (fx, fy) = (px as f64 + 0.5, py as f64 + 0.5);
+                let w0 = edge(b, c, fx, fy) / area;
+                let w1 = edge(c, a, fx, fy) / area;
+                let w2 = edge(a, b, fx, fy) / area;
+                if w0 >= -1e-9 && w1 >= -1e-9 && w2 >= -1e-9 {
+                    let depth = w0 * d0 + w1 * d1 + w2 * d2;
+                    let idx = (py as u32 * w + px as u32) as usize;
+                    if depth < zbuf[idx] {
+                        zbuf[idx] = depth;
+                        img.plot(px, py, col);
+                    }
+                }
+            }
+        }
+    }
+    img
+}
+
+/// A page→pixel fit for a 2D plan (decluttered dims + edges), Y-flipped.
+struct Fit {
+    ox: f64,
+    oy: f64,
+    scale: f64,
+    cx: f64,
+    cy: f64,
+}
+impl Fit {
+    fn map(&self, p: (f64, f64)) -> (f64, f64) {
+        (self.cx + (p.0 - self.ox) * self.scale, self.cy - (p.1 - self.oy) * self.scale)
+    }
+}
+
+/// Render one feature plan: HLR edges + the decluttered, argument-named dimensions.
+pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
+    let mut img = Image::new(w, h, (252, 252, 252));
+    let placed = placed_dims(vr);
+
+    // Fit over the outline edges AND the placed dimension ladder, so nothing clips.
+    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    let mut grow = |p: (f64, f64)| {
+        lo.0 = lo.0.min(p.0);
+        lo.1 = lo.1.min(p.1);
+        hi.0 = hi.0.max(p.0);
+        hi.1 = hi.1.max(p.1);
+    };
+    for s in &vr.edges {
+        grow(s.a);
+        grow(s.b);
+    }
+    for d in &placed {
+        grow(d.la);
+        grow(d.lb);
+        grow(d.label);
+    }
+    if lo.0 > hi.0 {
+        lo = (0.0, 0.0);
+        hi = (1.0, 1.0);
+    }
+    // Reserve room for label text (it extends left of the vertical-ladder anchor
+    // points and above/below the part) so wide labels are not clipped at the edge.
+    let pad = (hi.0 - lo.0).max(hi.1 - lo.1) * 0.16;
+    lo.0 -= pad;
+    lo.1 -= pad * 0.4;
+    hi.1 += pad * 0.4;
+    let span_w = (hi.0 - lo.0).max(1e-6);
+    let span_h = (hi.1 - lo.1).max(1e-6);
+    let margin = 0.92;
+    let scale = ((w as f64) / span_w).min((h as f64) / span_h) * margin;
+    let fit = Fit {
+        ox: (lo.0 + hi.0) * 0.5,
+        oy: (lo.1 + hi.1) * 0.5,
+        scale,
+        cx: w as f64 * 0.5,
+        cy: h as f64 * 0.5,
+    };
+
+    // Edges.
+    for s in &vr.edges {
+        let c = match s.kind {
+            EdgeKind::Visible => (40, 40, 40),
+            EdgeKind::Hidden => (175, 175, 175),
+        };
+        img.line(fit.map(s.a), fit.map(s.b), c);
+    }
+
+    // Dimensions: witness lines from the feature to the ladder line, the dimension
+    // line, and the (argument-named) label.
+    let s = 2;
+    for d in &placed {
+        img.line(fit.map(d.fa), fit.map(d.la), (165, 165, 165));
+        img.line(fit.map(d.fb), fit.map(d.lb), (165, 165, 165));
+        let col = if d.editable { (0, 110, 190) } else { (120, 120, 120) };
+        img.line(fit.map(d.la), fit.map(d.lb), col);
+        let lp = fit.map(d.label);
+        let lw = Image::text_w(&d.text, s);
+        let tcol = if d.editable { (0, 80, 150) } else { (110, 110, 110) };
+        img.text(
+            lp.0.round() as i64 - lw / 2,
+            lp.1.round() as i64 - 7 * s / 2,
+            s,
+            &d.text,
+            tcol,
+        );
+    }
+
+    img.text(6, 6, 2, &format!("{:?}", vr.view), (150, 150, 150));
+    img
+}
+
+/// PNG bytes of the 3D view.
+pub fn mesh_png(mesh: &TriMesh, cam: &Camera, w: u32, h: u32) -> Vec<u8> {
+    let img = render_mesh(mesh, cam, w, h);
+    encode_rgb_png(w, h, &img.rgb)
+}
+
+/// PNG bytes of one feature plan.
+pub fn plan_png(vr: &ViewRender, w: u32, h: u32) -> Vec<u8> {
+    let img = render_plan(vr, w, h);
+    encode_rgb_png(w, h, &img.rgb)
+}

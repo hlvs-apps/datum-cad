@@ -34,6 +34,135 @@ pub struct RenderData {
     pub views: Vec<ViewRender>,
 }
 
+/// Declutter a view's dimensions down to the readable set: only `Direct` (tunable,
+/// argument-named) dimensions, deduped by argument name, keeping the longest projected
+/// segment per name. The construction tree emits a dimension for every internal
+/// feature (every drill, cut tool, slot) — dozens, all overlapping — but only the
+/// argument-named ones are meaningful to tune, and an argument reused across N features
+/// (e.g. `screw_d` on eight holes) should label ONE clean dimension, not eight.
+pub fn clean_dims(dims: &[ProjectedDim]) -> Vec<ProjectedDim> {
+    use datum_core::ir::Provenance;
+    use std::collections::BTreeMap;
+
+    let seg_len = |d: &ProjectedDim| {
+        let dx = d.b2.0 - d.a2.0;
+        let dy = d.b2.1 - d.a2.1;
+        (dx * dx + dy * dy).sqrt()
+    };
+    let mut best: BTreeMap<String, ProjectedDim> = BTreeMap::new();
+    for d in dims {
+        if let Provenance::Direct { param } = &d.provenance {
+            match best.get(param) {
+                Some(existing) if seg_len(existing) >= seg_len(d) => {}
+                _ => {
+                    best.insert(param.clone(), d.clone());
+                }
+            }
+        }
+    }
+    best.into_values().collect()
+}
+
+/// A dimension placed for drawing: the feature endpoints (witness origins), the
+/// offset dimension-line endpoints, and the label + position, all in page mm.
+pub struct PlacedDim {
+    pub fa: (f64, f64),
+    pub fb: (f64, f64),
+    pub la: (f64, f64),
+    pub lb: (f64, f64),
+    pub label: (f64, f64),
+    pub text: String,
+    pub editable: bool,
+}
+
+/// The human-readable label for a dimension (`name=value` for a tunable arg).
+pub fn dim_label(d: &ProjectedDim) -> String {
+    use datum_core::dimension::DimKind;
+    use datum_core::ir::format_quantity;
+    let v = format_quantity(&d.value);
+    let m = match d.kind {
+        DimKind::Diameter => format!("D{v}"),
+        DimKind::Radius => format!("R{v}"),
+        DimKind::Count => format!("x{v}"),
+        DimKind::Linear | DimKind::Angular => v,
+    };
+    match &d.provenance {
+        datum_core::ir::Provenance::Direct { param } => format!("{param}={m}"),
+        _ => m,
+    }
+}
+
+/// Lay out a view's decluttered dimensions as a readable ladder: horizontal
+/// dimensions stack BELOW the part and vertical ones stack to its LEFT, each at an
+/// increasing offset, so parallel dimensions never overlap (the naive fixed-offset
+/// placement piled them on top of each other). Coordinates are page mm; the renderer
+/// maps them to pixels. Returns the placed dims in draw order.
+pub fn placed_dims(vr: &ViewRender) -> Vec<PlacedDim> {
+    let cleaned = clean_dims(&vr.dims);
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+
+    // Part bounding box (from the outline edges, falling back to the dims).
+    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    let mut grow = |p: (f64, f64)| {
+        lo.0 = lo.0.min(p.0);
+        lo.1 = lo.1.min(p.1);
+        hi.0 = hi.0.max(p.0);
+        hi.1 = hi.1.max(p.1);
+    };
+    for s in &vr.edges {
+        grow(s.a);
+        grow(s.b);
+    }
+    for d in &cleaned {
+        grow(d.a2);
+        grow(d.b2);
+    }
+    let span = (hi.0 - lo.0).max(hi.1 - lo.1).max(1.0);
+    let base = span * 0.10;
+    let step = span * 0.085;
+
+    let mut out = Vec::with_capacity(cleaned.len());
+    let (mut h_i, mut v_i) = (0.0f64, 0.0f64);
+    for d in &cleaned {
+        let dx = d.b2.0 - d.a2.0;
+        let dy = d.b2.1 - d.a2.1;
+        if dx.abs() >= dy.abs() {
+            // Horizontal dimension → ladder BELOW the part (page +Y is up).
+            let y = lo.1 - (base + h_i * step);
+            h_i += 1.0;
+            out.push(PlacedDim {
+                fa: d.a2,
+                fb: d.b2,
+                la: (d.a2.0, y),
+                lb: (d.b2.0, y),
+                label: ((d.a2.0 + d.b2.0) * 0.5, y - step * 0.45),
+                text: dim_label(d),
+                editable: d.editable,
+            });
+        } else {
+            // Vertical dimension → ladder to the LEFT of the part. Labels are wide; to
+            // guarantee no overlap (thin views pack many thickness dims at similar
+            // heights), place each label in a staircase ABOVE the part keyed purely on
+            // ladder level — never on the feature's own height (which can coincide).
+            let level = v_i;
+            v_i += 1.0;
+            let x = lo.0 - (base + level * step);
+            out.push(PlacedDim {
+                fa: d.a2,
+                fb: d.b2,
+                la: (x, d.a2.1),
+                lb: (x, d.b2.1),
+                label: (x, hi.1 + step * (1.0 + level)),
+                text: dim_label(d),
+                editable: d.editable,
+            });
+        }
+    }
+    out
+}
+
 /// Evaluate `fn_name` with `pinned`, lower the deliverable, and produce the 3D mesh
 /// plus each view's (edges + driven dimensions). On a compile error, an absent
 /// deliverable, or an OCCT failure, returns the diagnostics for the UI to show.

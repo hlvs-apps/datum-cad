@@ -1,9 +1,10 @@
 //! The eframe application: a side table of every tunable argument, a 3D orbit view,
 //! and the three 2D feature plans — live-rebuilt on a background thread as you tune.
 
+use crate::raster::Camera;
 use crate::session::{build_render, RenderData};
 use crate::view2d::paint_plan;
-use crate::view3d::{paint_mesh, Camera};
+use crate::view3d;
 use datum_core::ast::Program;
 use datum_core::configure::{render_wrapper, ArgModel};
 use datum_core::diag::{Diagnostic, Severity};
@@ -35,6 +36,9 @@ pub struct ConfigureApp {
     status: String,
     errors: Vec<String>,
     cam: Camera,
+    /// The cached 3D texture + whether it must be re-rasterized (camera/mesh changed).
+    tex3d: Option<egui::TextureHandle>,
+    dirty3d: bool,
 
     tx: Sender<RebuildMsg>,
     rx: Receiver<RebuildMsg>,
@@ -64,6 +68,8 @@ impl ConfigureApp {
             status: "building…".to_string(),
             errors: Vec::new(),
             cam: Camera::default(),
+            tex3d: None,
+            dirty3d: true,
             tx,
             rx,
             generation: 0,
@@ -114,6 +120,7 @@ impl ConfigureApp {
                     self.last_good = Some(rd);
                     self.errors.clear();
                     self.status = "up to date".to_string();
+                    self.dirty3d = true; // a new mesh — re-rasterize the 3D view
                 }
                 Err(diags) => {
                     self.errors = diags
@@ -228,18 +235,28 @@ impl eframe::App for ConfigureApp {
             let full = ui.available_size();
             let h3d = full.y * 0.56;
 
-            // 3D viewport (orbit on drag, zoom on scroll).
+            // 3D viewport (orbit on drag, zoom on scroll), z-buffer-rasterized to a
+            // texture so the surface is gap-free.
             let (resp, painter) =
                 ui.allocate_painter(egui::vec2(full.x, h3d), egui::Sense::drag());
             let drag = resp.drag_delta();
-            self.cam.yaw += drag.x * 0.01;
-            self.cam.pitch = (self.cam.pitch + drag.y * 0.01).clamp(-1.5, 1.5);
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                self.cam.zoom = (self.cam.zoom * (1.0 + scroll * 0.001)).clamp(0.1, 10.0);
+            if drag.x != 0.0 || drag.y != 0.0 {
+                self.cam.yaw += drag.x * 0.01;
+                self.cam.pitch = (self.cam.pitch + drag.y * 0.01).clamp(-1.5, 1.5);
+                self.dirty3d = true;
             }
-            match &self.last_good {
-                Some(rd) => paint_mesh(&painter, resp.rect, &rd.mesh, &self.cam),
+            if resp.hovered() {
+                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll != 0.0 {
+                    self.cam.zoom = (self.cam.zoom * (1.0 + scroll * 0.001)).clamp(0.1, 10.0);
+                    self.dirty3d = true;
+                }
+            }
+            match self.last_good.as_ref() {
+                Some(rd) => {
+                    view3d::show(ui, resp.rect, &rd.mesh, &self.cam, &mut self.tex3d, self.dirty3d);
+                    self.dirty3d = false;
+                }
                 None => {
                     painter.rect_filled(resp.rect, 4.0, egui::Color32::from_gray(238));
                     painter.text(

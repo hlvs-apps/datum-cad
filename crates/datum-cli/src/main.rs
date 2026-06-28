@@ -254,6 +254,11 @@ enum Command {
         /// Skip the window: generate the wrapper headlessly from defaults + `--set`.
         #[arg(long)]
         headless: bool,
+
+        /// Headless render: write PNGs (3D view + each feature plan) to this dir and
+        /// exit — for inspecting the output without a display.
+        #[arg(long)]
+        render: Option<PathBuf>,
     },
 
     /// Print the token stream for a source file (front-end debugging).
@@ -305,7 +310,15 @@ fn main() -> ExitCode {
             output,
             set,
             headless,
-        } => run_configure(&file, fn_name.as_deref(), &output, &set, headless),
+            render,
+        } => run_configure(
+            &file,
+            fn_name.as_deref(),
+            &output,
+            &set,
+            headless,
+            render.as_deref(),
+        ),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -486,6 +499,7 @@ fn run_configure(
     output: &Path,
     sets: &[String],
     headless: bool,
+    render: Option<&Path>,
 ) -> ExitCode {
     use datum_core::configure::{default_emit_target, discover_args, render_wrapper};
 
@@ -529,12 +543,6 @@ fn run_configure(
         }
     };
 
-    // Default: open the interactive window. `--headless` falls through to the
-    // wrapper generation below (used by CI / tests / no-display machines).
-    if !headless {
-        return launch_configure_gui(program, chosen, model, output);
-    }
-
     // Pin every argument: its literal default, overridden by `--set name=value`.
     let mut pinned = std::collections::BTreeMap::new();
     for row in &model.rows {
@@ -552,6 +560,16 @@ fn run_configure(
                 return ExitCode::from(2);
             }
         }
+    }
+
+    // `--render <dir>`: write PNGs of the views and exit (no window, no wrapper).
+    if let Some(dir) = render {
+        return run_configure_render(&program, &chosen, &pinned, dir);
+    }
+
+    // Default: open the interactive window. `--headless` generates the wrapper below.
+    if !headless {
+        return launch_configure_gui(program, chosen, model, output);
     }
 
     let text = render_wrapper(&model, &pinned);
@@ -612,6 +630,42 @@ fn launch_configure_gui(
         "error: the configure GUI needs the `occt` build; re-run with `--headless` to \
          generate the wrapper without a window"
     );
+    ExitCode::from(2)
+}
+
+/// Headless render: write PNGs of the 3D view + feature plans to `dir` (OCCT build).
+#[cfg(feature = "occt")]
+fn run_configure_render(
+    program: &datum_core::ast::Program,
+    fn_name: &str,
+    pinned: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
+    dir: &Path,
+) -> ExitCode {
+    match datum_gui::render_to_dir(program, fn_name, pinned, dir) {
+        Ok(paths) => {
+            for p in &paths {
+                println!("wrote {}", p.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(diags) => {
+            for d in &diags {
+                eprintln!("error: {}", d.message);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Without the OCCT backend there is no geometry to render.
+#[cfg(not(feature = "occt"))]
+fn run_configure_render(
+    _program: &datum_core::ast::Program,
+    _fn_name: &str,
+    _pinned: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
+    _dir: &Path,
+) -> ExitCode {
+    eprintln!("error: `--render` needs the `occt` build");
     ExitCode::from(2)
 }
 

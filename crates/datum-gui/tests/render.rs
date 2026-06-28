@@ -50,3 +50,31 @@ fn build_render_meshes_and_dimensions_the_hinge() {
         "at least one Direct (editable) driven dimension reaches a feature plan"
     );
 }
+
+#[test]
+fn render_to_dir_writes_valid_pngs() {
+    let src = std::fs::read_to_string(example("cabinet_hinge_mount.datum")).expect("read hinge");
+    let parsed = parse_source(&src);
+    let model = discover_args(&parsed.program, "cabinet_hinge_mount").expect("configurable");
+    let mut pinned = BTreeMap::new();
+    for row in &model.rows {
+        if let Some(d) = row.default {
+            pinned.insert(row.name.clone(), d);
+        }
+    }
+
+    let dir = std::env::temp_dir().join("datum_gui_render_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    let paths = datum_gui::render_to_dir(&parsed.program, "cabinet_hinge_mount", &pinned, &dir)
+        .expect("render writes pngs");
+    assert_eq!(paths.len(), 4, "view3d + front/top/right");
+    for p in &paths {
+        let bytes = std::fs::read(p).expect("png readable");
+        assert!(
+            bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]),
+            "{} is a valid PNG",
+            p.display()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
