@@ -1844,3 +1844,101 @@ fn build_cut_slot_to_step_exits_zero_and_writes_valid_header() {
     assert!(text.contains("ISO-10303-21"));
     let _ = std::fs::remove_file(&out);
 }
+
+// --- `datum configure` (Go-style wrapper generation) -----------------------
+
+#[test]
+fn configure_writes_go_style_wrapper_and_exits_zero() {
+    let out = std::env::temp_dir().join("datum_cli_hinge_tuned.gen.datum");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "configure",
+            &example("cabinet_hinge_mount.datum"),
+            "-o",
+            out.to_str().unwrap(),
+            "--set",
+            "plate_len=72mm",
+        ])
+        .status()
+        .expect("run datum configure");
+    assert!(status.success(), "datum configure should exit 0");
+    let text = std::fs::read_to_string(&out).expect("wrapper written");
+    assert!(text.contains("fn cabinet_hinge_mount_configured() -> Solid"));
+    assert!(text.contains("plate_len: 72mm,"), "the --set override is pinned");
+    // Go-style sibling: no pub / import / second fn main.
+    assert!(!text.contains("pub "));
+    assert!(!text.contains("import "));
+    assert!(!text.contains("fn main"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn configure_wrapper_builds_when_placed_in_its_own_module_dir() {
+    // The generated wrapper is a private sibling: dropped beside the part in a clean
+    // single-module directory, the module compiles (Go-style visibility resolves it).
+    let dir = std::env::temp_dir().join("datum_cli_hinge_mod");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(example("cabinet_hinge_mount.datum"), dir.join("part.datum")).unwrap();
+    let wrapper = dir.join("tuned.gen.datum");
+
+    let gen = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "configure",
+            dir.join("part.datum").to_str().unwrap(),
+            "-o",
+            wrapper.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum configure");
+    assert!(gen.success(), "configure should exit 0");
+
+    let check = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["check", dir.to_str().unwrap()])
+        .status()
+        .expect("run datum check");
+    assert!(
+        check.success(),
+        "the module dir (part + generated sibling) should check clean"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn configure_unknown_fn_is_usage_error() {
+    let out = std::env::temp_dir().join("datum_cli_cfg_badfn.datum");
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "configure",
+            &example("cabinet_hinge_mount.datum"),
+            "--fn",
+            "does_not_exist",
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum configure");
+    assert_eq!(status.code(), Some(2), "unknown fn is a usage error (exit 2)");
+}
+
+#[test]
+fn configure_non_dimensional_param_is_usage_error() {
+    let out = std::env::temp_dir().join("datum_cli_cfg_nontunable.datum");
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "configure",
+            &example("cabinet_hinge_mount.datum"),
+            "--fn",
+            "drill", // takes a `plate: Solid` parameter
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run datum configure");
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "a non-dimensional parameter is a usage error (exit 2)"
+    );
+}

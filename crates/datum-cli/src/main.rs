@@ -223,6 +223,35 @@ enum Command {
         color: bool,
     },
 
+    /// Generate a configured wrapper for a part function's arguments.
+    ///
+    /// Discovers the tunable (Length/Angle/Count) arguments of a part function,
+    /// pins each to a value (its default, overridden by `--set name=value`), and
+    /// writes a Go-style private-sibling wrapper `fn <part>_configured()` to `-o`
+    /// — no `pub`, no `import`, no `fn main`, so other files in the same module
+    /// folder call it directly. The generated file is compile-checked; a function
+    /// the wrapper cannot resolve in its folder is the usage error E0476.
+    ///
+    /// (The interactive 3D/2D configure GUI launches from this command in an
+    /// OCCT-enabled build; this headless form drives the same wrapper generation.)
+    Configure {
+        /// The .datum source file containing the part function.
+        file: PathBuf,
+
+        /// The part function to configure. Defaults to the function `fn main` emits.
+        #[arg(long = "fn")]
+        fn_name: Option<String>,
+
+        /// Output wrapper file (REQUIRED), e.g. `tuned.gen.datum`.
+        #[arg(short, long)]
+        output: PathBuf,
+
+        /// Pin an argument: `--set name=value` (e.g. `--set plate_len=62.5mm`).
+        /// Repeatable; overrides the argument's default.
+        #[arg(long = "set")]
+        set: Vec<String>,
+    },
+
     /// Print the token stream for a source file (front-end debugging).
     Lex {
         /// The .datum source file to tokenize.
@@ -266,6 +295,12 @@ fn main() -> ExitCode {
             output,
             color,
         } => run_draw(&file, &output, color),
+        Command::Configure {
+            file,
+            fn_name,
+            output,
+            set,
+        } => run_configure(&file, fn_name.as_deref(), &output, &set),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -431,6 +466,146 @@ fn run_compile(file: &Path) -> ExitCode {
         );
         ExitCode::FAILURE
     }
+}
+
+/// Generate a Go-style configured wrapper for a part function's arguments.
+///
+/// Pipeline: parse the entry file → resolve the part function (`--fn` or the
+/// `fn main` emit target, else E0473) → discover its tunable args (E0475 on a
+/// non-dimensional parameter) → pin each to its default overridden by `--set`
+/// (E0477 on a bad spec) → render the wrapper → COMPILE-CHECK it against the
+/// original (E0476 if it cannot resolve the part) → write `-o`.
+fn run_configure(file: &Path, fn_name: Option<&str>, output: &Path, sets: &[String]) -> ExitCode {
+    use datum_core::configure::{default_emit_target, discover_args, render_wrapper};
+
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
+    let filename = file.display().to_string();
+    let src = match read_source(file) {
+        Ok(s) => s,
+        Err(c) => return c,
+    };
+
+    let parsed = datum_core::parser::parse_source(&src);
+    if !parsed.errors.is_empty() {
+        eprint!("{}", render_all(&parsed.errors, &filename, &src));
+        eprintln!("error: `{}` rejected at parse time", filename);
+        return ExitCode::FAILURE;
+    }
+    let program = parsed.program;
+
+    // Resolve the part function: `--fn`, else the single `fn main` emit target.
+    let chosen = match fn_name {
+        Some(n) => n.to_string(),
+        None => match default_emit_target(&program) {
+            Some(n) => n,
+            None => {
+                eprintln!(
+                    "error: [E0473] no `--fn <name>` given and `fn main` does not emit \
+                     a single user function to configure"
+                );
+                return ExitCode::from(2);
+            }
+        }
+    };
+
+    let model = match discover_args(&program, &chosen) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: [{}] {}", e.code(), e.message());
+            return ExitCode::from(2);
+        }
+    };
+
+    // Pin every argument: its literal default, overridden by `--set name=value`.
+    let mut pinned = std::collections::BTreeMap::new();
+    for row in &model.rows {
+        if let Some(d) = row.default {
+            pinned.insert(row.name.clone(), d);
+        }
+    }
+    for spec in sets {
+        match parse_set(spec, &model) {
+            Ok((name, q)) => {
+                pinned.insert(name, q);
+            }
+            Err(msg) => {
+                eprintln!("error: [E0477] {msg}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let text = render_wrapper(&model, &pinned);
+
+    // Compile-check the wrapper as a same-module sibling of the original (simulates
+    // the Go-style folder). A wrapper that cannot resolve the part is E0476.
+    let combined = format!("{src}\n{text}");
+    let check = datum_core::pipeline::compile(&combined);
+    if !check.accepted() {
+        eprint!("{}", render_all(&check.diagnostics, &filename, &check.source));
+        eprintln!(
+            "error: [E0476] the generated wrapper does not compile against `{}` — put \
+             the part in its own single-module directory so the Go-style sibling resolves it",
+            filename
+        );
+        return ExitCode::FAILURE;
+    }
+
+    if let Err(e) = std::fs::write(output, &text) {
+        eprintln!("error: cannot write `{}`: {}", output.display(), e);
+        return ExitCode::from(2);
+    }
+    println!(
+        "OK: wrote {} — fn {}_configured() pins {} argument(s)",
+        output.display(),
+        model.fn_name,
+        model.rows.len()
+    );
+    ExitCode::SUCCESS
+}
+
+/// Parse one `--set name=value` override against the discovered model. The value's
+/// unit must match the argument's dimension (Length→mm, Angle→deg/rad, Count→bare).
+fn parse_set(
+    spec: &str,
+    model: &datum_core::configure::ArgModel,
+) -> Result<(String, datum_core::units::Quantity), String> {
+    use datum_core::units::{Dimension, Quantity};
+
+    let (name, valstr) = spec
+        .split_once('=')
+        .ok_or_else(|| format!("`--set {spec}` must be `name=value`"))?;
+    let row = model
+        .rows
+        .iter()
+        .find(|r| r.name == name)
+        .ok_or_else(|| format!("`{name}` is not a tunable argument of `{}`", model.fn_name))?;
+    let (num, unit) = datum_core::units::split_unit(valstr);
+    let value: f64 = num
+        .parse()
+        .map_err(|_| format!("`{valstr}` is not a number"))?;
+    let q = match row.dim {
+        Dimension::Length => {
+            if !unit.is_empty() && unit != "mm" {
+                return Err(format!("`{name}` is a Length — use mm (got `{unit}`)"));
+            }
+            Quantity::mm(value)
+        }
+        Dimension::Angle => match unit {
+            "deg" => Quantity::rad(value * std::f64::consts::PI / 180.0),
+            "rad" => Quantity::rad(value),
+            _ => return Err(format!("`{name}` is an Angle — use deg or rad")),
+        },
+        Dimension::Count | Dimension::Dimensionless => {
+            if !unit.is_empty() {
+                return Err(format!("`{name}` is a Count — use a bare number"));
+            }
+            Quantity::count(value)
+        }
+    };
+    Ok((name.to_string(), q))
 }
 
 /// Compile, then (when `-o` is given) lower the IR to geometry and export it.
