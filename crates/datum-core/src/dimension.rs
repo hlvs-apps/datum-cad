@@ -85,16 +85,28 @@ const MAX_PATTERN_WALK: i64 = 64;
 /// distinct frame), so the visited key includes the frame's translation.
 pub fn driven_dimensions(design: &Design, root: ShapeId) -> Vec<DrivenDim> {
     let mut out = Vec::new();
-    let mut visited: Vec<(usize, [i64; 3])> = Vec::new();
+    let mut visited: Vec<(usize, [i64; 3], [i64; 9])> = Vec::new();
     walk(design, root, Xform::identity(), &mut out, &mut visited);
     out
 }
 
-/// Quantize a frame's translation so the visited-set key is a stable, hashable
-/// fingerprint (floats can't be `Eq`). 1e-4 mm matches the drawing quantum.
-fn frame_key(shape: ShapeId, frame: &Xform) -> (usize, [i64; 3]) {
+/// Quantize a frame into a stable, hashable fingerprint (floats can't be `Eq`) — the
+/// shape id, the translation, AND the full 3×3 rotation, all quantized at 1e-4 (the
+/// drawing quantum). Including the rotation is what lets the SAME shape reached under
+/// two DIFFERENT rotations about the same point (identical translation) emit both
+/// copies' dims instead of collapsing the second into the first.
+fn frame_key(shape: ShapeId, frame: &Xform) -> (usize, [i64; 3], [i64; 9]) {
     let q = |v: f64| (v * 1.0e4).round() as i64;
-    (shape.0, [q(frame.t[0]), q(frame.t[1]), q(frame.t[2])])
+    let r = &frame.r;
+    (
+        shape.0,
+        [q(frame.t[0]), q(frame.t[1]), q(frame.t[2])],
+        [
+            q(r[0][0]), q(r[0][1]), q(r[0][2]),
+            q(r[1][0]), q(r[1][1]), q(r[1][2]),
+            q(r[2][0]), q(r[2][1]), q(r[2][2]),
+        ],
+    )
 }
 
 fn walk(
@@ -102,7 +114,7 @@ fn walk(
     id: ShapeId,
     frame: Xform,
     out: &mut Vec<DrivenDim>,
-    visited: &mut Vec<(usize, [i64; 3])>,
+    visited: &mut Vec<(usize, [i64; 3], [i64; 9])>,
 ) {
     let Some(shape) = design.shapes.get(id.0) else {
         return;
@@ -120,13 +132,17 @@ fn walk(
     match &shape.kind {
         // --- Transforms: compose into the frame, recurse into the base. ---------
         ShapeKind::Translate { dx, dy, dz } => {
-            let f = frame.then_translate(dx.value, dy.value, dz.value);
+            // Kernel `lower_translate` is `frame ∘ T` (translate in the base's LOCAL
+            // frame). `compose(&inner)` is `self ∘ inner`, so compose on the RIGHT.
+            let f = frame.compose(&Xform::translation(dx.value, dy.value, dz.value));
             if let Some(&base) = shape.inputs.first() {
                 walk(design, base, f, out, visited);
             }
         }
         ShapeKind::Rotate { ax, ay, az, angle } => {
-            let f = frame.then_rotate(ax.value, ay.value, az.value, angle.value);
+            // Kernel `lower_rotate` is `frame ∘ R` (rotate about the axis through the
+            // base's LOCAL origin) — compose the rotation on the RIGHT.
+            let f = frame.compose(&Xform::rotation(ax.value, ay.value, az.value, angle.value));
             if let Some(&base) = shape.inputs.first() {
                 walk(design, base, f, out, visited);
             }
@@ -139,8 +155,9 @@ fn walk(
             if let Some(&base) = shape.inputs.first() {
                 let copies = pattern_copies(count.value);
                 for k in 0..copies {
+                    // Kernel per-copy: `frame ∘ T(off)`.
                     let off = crate::placement::linear_pattern_offset(k, spacing.value);
-                    let f = frame.then_translate(off[0], off[1], off[2]);
+                    let f = frame.compose(&Xform::translation(off[0], off[1], off[2]));
                     walk(design, base, f, out, visited);
                 }
             }
@@ -153,11 +170,13 @@ fn walk(
                 let copies = pattern_copies(count.value);
                 let arm = crate::placement::circular_pattern_arm(radius.value);
                 for k in 0..copies {
-                    // Match the kernel: translate out by the arm, then rotate.
+                    // Match the kernel `lower_circular_pattern`: each copy is
+                    // `rotate_z(translate(base, arm), theta)`, i.e. world =
+                    // `frame ∘ Rz(theta) ∘ T(arm)`. Compose right-to-left.
                     let theta = crate::placement::circular_pattern_angle(k, n);
                     let f = frame
-                        .then_translate(arm[0], arm[1], arm[2])
-                        .then_rotate_z(theta);
+                        .compose(&Xform::rotation(0.0, 0.0, 1.0, theta))
+                        .compose(&Xform::translation(arm[0], arm[1], arm[2]));
                     walk(design, base, f, out, visited);
                 }
             }
@@ -848,5 +867,103 @@ mod tests {
         let a = driven_dimensions(&design, root);
         let b = driven_dimensions(&design, root);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn rotate_of_move_box_anchor_matches_kernel() {
+        // rotate(move(box, 7, 0, 0), +Z, 90°): the moved box origin is at world
+        // (7,0,0) BEFORE rotation; +90° about +Z sends it to (0,7,0). The kernel
+        // order is `frame ∘ R ∘ T` — the box dx-dim must anchor at the same place.
+        let src = r#"
+            fn part() -> Solid {
+                return rotate(move(box(2.0mm, 2.0mm, 2.0mm), 7.0mm, 0.0mm, 0.0mm),
+                              0.0, 0.0, 1.0, 90deg);
+            }
+        "#;
+        let (design, root) = configure(src, "part", &[]);
+        let dims = driven_dimensions(&design, root);
+        let dx = find(&dims, 0, DimKind::Linear);
+        // a = R(T(0,0,0)) = R(7,0,0) = (0,7,0); b = R(9,0,0) = (0,9,0).
+        assert!(close3(dx.a, [0.0, 7.0, 0.0]), "got a={:?}", dx.a);
+        assert!(close3(dx.b, [0.0, 9.0, 0.0]), "got b={:?}", dx.b);
+    }
+
+    #[test]
+    fn move_of_rotate_box_anchor_matches_kernel() {
+        // move(rotate(box, +Z, 90°), 5, 0, 0): rotate FIRST in the local frame, then
+        // translate in world — kernel order `frame ∘ T ∘ R`. The box dx-dim's local
+        // +X (2,0,0) rotates to (0,2,0), then translates to (5,2,0); the origin
+        // rotates to itself and translates to (5,0,0).
+        let src = r#"
+            fn part() -> Solid {
+                return move(rotate(box(2.0mm, 2.0mm, 2.0mm), 0.0, 0.0, 1.0, 90deg),
+                            5.0mm, 0.0mm, 0.0mm);
+            }
+        "#;
+        let (design, root) = configure(src, "part", &[]);
+        let dims = driven_dimensions(&design, root);
+        let dx = find(&dims, 0, DimKind::Linear);
+        assert!(close3(dx.a, [5.0, 0.0, 0.0]), "got a={:?}", dx.a);
+        assert!(close3(dx.b, [5.0, 2.0, 0.0]), "got b={:?}", dx.b);
+    }
+
+    #[test]
+    fn pattern_under_rotate_per_copy_anchors() {
+        // A linear pattern (copies march along +Z) nested under a +90° rotation about
+        // +X: +Z maps to -Y, so copy k's origin lands at (0, -5k, 0). Proves per-copy
+        // frames compose in kernel order (`frame ∘ T(off)`).
+        let src = r#"
+            fn part() -> Solid {
+                let z: Axis = datum_z();
+                return rotate(linear_pattern(box(2.0mm, 2.0mm, 2.0mm), 3, 5.0mm, z),
+                              1.0, 0.0, 0.0, 90deg);
+            }
+        "#;
+        let (design, root) = configure(src, "part", &[]);
+        let dims = driven_dimensions(&design, root);
+        // Box dx-dims are re-emitted per copy (value 2.0). Copy 1 origin ⇒ (0,-5,0).
+        let box_dx: Vec<&DrivenDim> = dims
+            .iter()
+            .filter(|d| d.dim_index == 0 && d.kind == DimKind::Linear && d.value.value == 2.0)
+            .collect();
+        assert!(
+            box_dx.iter().any(|d| close3(d.a, [0.0, -5.0, 0.0])),
+            "expected a copy anchored at (0,-5,0), got {:?}",
+            box_dx.iter().map(|d| d.a).collect::<Vec<_>>()
+        );
+        assert!(
+            box_dx.iter().any(|d| close3(d.a, [0.0, -10.0, 0.0])),
+            "expected a copy anchored at (0,-10,0)"
+        );
+    }
+
+    #[test]
+    fn reused_shape_under_two_rotations_emits_both() {
+        // The SAME box shape is reached twice — once un-rotated, once rotated +90°
+        // about +Z. Both frames have the identical (zero) translation, so keying the
+        // visited-set on translation alone would drop the second copy's dims. With the
+        // rotation in the key, BOTH box dx-dims are emitted.
+        let src = r#"
+            fn part() -> Solid {
+                let b: Solid = box(2.0mm, 2.0mm, 2.0mm);
+                return union(b, rotate(b, 0.0, 0.0, 1.0, 90deg));
+            }
+        "#;
+        let (design, root) = configure(src, "part", &[]);
+        let dims = driven_dimensions(&design, root);
+        let box_dx: Vec<&DrivenDim> = dims
+            .iter()
+            .filter(|d| d.dim_index == 0 && d.kind == DimKind::Linear && d.value.value == 2.0)
+            .collect();
+        assert_eq!(box_dx.len(), 2, "both copies emit a box dx-dim: {box_dx:?}");
+        // The un-rotated copy spans +X to (2,0,0); the rotated one to (0,2,0).
+        assert!(
+            box_dx.iter().any(|d| close3(d.b, [2.0, 0.0, 0.0])),
+            "un-rotated copy present"
+        );
+        assert!(
+            box_dx.iter().any(|d| close3(d.b, [0.0, 2.0, 0.0])),
+            "rotated copy present"
+        );
     }
 }

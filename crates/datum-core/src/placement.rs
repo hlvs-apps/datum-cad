@@ -75,30 +75,32 @@ impl Xform {
         Xform { r, t }
     }
 
-    /// Compose a pure translation AFTER this transform: the result first applies
-    /// `self`, then shifts by `(dx, dy, dz)` in WORLD space. Because a translate's
-    /// rotation is the identity, this just adds to `t`.
-    pub fn then_translate(&self, dx: f64, dy: f64, dz: f64) -> Self {
+    /// A pure translation `Xform`: identity rotation, `t = [dx, dy, dz]`. Composing
+    /// it on the RIGHT of a frame (`frame.compose(&translation(..))`) reproduces the
+    /// kernel's `lower_translate` — a translate applied in the base's LOCAL frame
+    /// (`frame ∘ T`), which is what a dimension anchor must follow.
+    pub fn translation(dx: f64, dy: f64, dz: f64) -> Self {
         Xform {
-            r: self.r,
-            t: [self.t[0] + dx, self.t[1] + dy, self.t[2] + dz],
+            r: [
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            t: [dx, dy, dz],
         }
     }
 
-    /// Compose a rotation about the WORLD `+Z` axis (through the origin) AFTER this
-    /// transform. `angle` is in radians, counter-clockwise looking down `-Z`.
-    pub fn then_rotate_z(&self, angle: f64) -> Self {
-        self.then_rotate(0.0, 0.0, 1.0, angle)
-    }
-
-    /// Compose a general axis-angle rotation about the WORLD direction
-    /// `(ax, ay, az)` (through the origin) AFTER this transform. The direction need
-    /// not be unit length — it is normalized here. A zero-length direction has no
-    /// rotation axis and is treated as the identity rotation (the geometry kernel
-    /// rejects that case at lowering with E0464; the dimensioning walk simply does
-    /// not move the anchor rather than producing NaNs).
-    pub fn then_rotate(&self, ax: f64, ay: f64, az: f64, angle: f64) -> Self {
-        rotation_matrix(ax, ay, az, angle).compose(self)
+    /// A pure axis-angle rotation `Xform` (zero translation) about the direction
+    /// `(ax, ay, az)` through the origin. The direction need not be unit length — it
+    /// is normalized. A zero-length direction has no rotation axis and yields the
+    /// identity (the geometry kernel rejects that case at lowering with E0464; the
+    /// dimensioning walk simply does not move the anchor rather than producing NaNs).
+    ///
+    /// Composed on the RIGHT of a frame (`frame.compose(&rotation(..))`) it
+    /// reproduces the kernel's `lower_rotate` — a rotation about the axis through the
+    /// base's LOCAL origin (`frame ∘ R`).
+    pub fn rotation(ax: f64, ay: f64, az: f64, angle: f64) -> Self {
+        rotation_matrix(ax, ay, az, angle)
     }
 }
 
@@ -168,7 +170,7 @@ mod tests {
 
     #[test]
     fn translate_then_apply() {
-        let x = Xform::identity().then_translate(7.0, 0.0, 2.0);
+        let x = Xform::translation(7.0, 0.0, 2.0);
         assert!(close(x.apply([1.0, 1.0, 1.0]), [8.0, 1.0, 3.0]));
         // A point at the origin lands exactly on the translation.
         assert!(close(x.apply([0.0, 0.0, 0.0]), [7.0, 0.0, 2.0]));
@@ -177,7 +179,7 @@ mod tests {
     #[test]
     fn rotate_z_quarter_turn() {
         // +90° about +Z sends +X -> +Y.
-        let x = Xform::identity().then_rotate_z(std::f64::consts::FRAC_PI_2);
+        let x = Xform::rotation(0.0, 0.0, 1.0, std::f64::consts::FRAC_PI_2);
         assert!(close(x.apply([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]));
         // +Y -> -X.
         assert!(close(x.apply([0.0, 1.0, 0.0]), [-1.0, 0.0, 0.0]));
@@ -187,28 +189,28 @@ mod tests {
 
     #[test]
     fn rotate_then_translate_order() {
-        // Rotate +90° about +Z, THEN translate +X by 5. A point at +X (1,0,0)
-        // rotates to (0,1,0), then translates to (5,1,0).
-        let x = Xform::identity()
-            .then_rotate_z(std::f64::consts::FRAC_PI_2)
-            .then_translate(5.0, 0.0, 0.0);
+        // Rotate +90° about +Z, THEN translate +X by 5 (translate applied in WORLD,
+        // i.e. AFTER the rotation): T ∘ R. A point at +X (1,0,0) rotates to (0,1,0),
+        // then translates to (5,1,0).
+        let x = Xform::translation(5.0, 0.0, 0.0)
+            .compose(&Xform::rotation(0.0, 0.0, 1.0, std::f64::consts::FRAC_PI_2));
         assert!(close(x.apply([1.0, 0.0, 0.0]), [5.0, 1.0, 0.0]));
     }
 
     #[test]
     fn translate_then_rotate_order() {
-        // Translate +X by 1, THEN rotate +90° about +Z. The origin (0,0,0) first
-        // moves to (1,0,0), then rotates to (0,1,0).
-        let x = Xform::identity()
-            .then_translate(1.0, 0.0, 0.0)
-            .then_rotate_z(std::f64::consts::FRAC_PI_2);
+        // Translate +X by 1, THEN rotate +90° about +Z (rotation applied AFTER the
+        // translate): R ∘ T. The origin (0,0,0) first moves to (1,0,0), then rotates
+        // to (0,1,0).
+        let x = Xform::rotation(0.0, 0.0, 1.0, std::f64::consts::FRAC_PI_2)
+            .compose(&Xform::translation(1.0, 0.0, 0.0));
         assert!(close(x.apply([0.0, 0.0, 0.0]), [0.0, 1.0, 0.0]));
     }
 
     #[test]
     fn compose_is_outer_then_inner() {
-        let inner = Xform::identity().then_translate(1.0, 0.0, 0.0);
-        let outer = Xform::identity().then_rotate_z(std::f64::consts::FRAC_PI_2);
+        let inner = Xform::translation(1.0, 0.0, 0.0);
+        let outer = Xform::rotation(0.0, 0.0, 1.0, std::f64::consts::FRAC_PI_2);
         // (outer ∘ inner)(0,0,0) = outer(inner(0,0,0)) = outer(1,0,0) = (0,1,0).
         let c = outer.compose(&inner);
         assert!(close(c.apply([0.0, 0.0, 0.0]), [0.0, 1.0, 0.0]));
@@ -217,21 +219,21 @@ mod tests {
     #[test]
     fn general_rotate_about_x() {
         // +90° about +X sends +Y -> +Z.
-        let x = Xform::identity().then_rotate(1.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2);
+        let x = Xform::rotation(1.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2);
         assert!(close(x.apply([0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]));
     }
 
     #[test]
     fn general_rotate_normalizes_axis() {
         // A non-unit +Z axis (0,0,3) rotates identically to the unit one.
-        let a = Xform::identity().then_rotate(0.0, 0.0, 3.0, std::f64::consts::FRAC_PI_2);
-        let b = Xform::identity().then_rotate_z(std::f64::consts::FRAC_PI_2);
+        let a = Xform::rotation(0.0, 0.0, 3.0, std::f64::consts::FRAC_PI_2);
+        let b = Xform::rotation(0.0, 0.0, 1.0, std::f64::consts::FRAC_PI_2);
         assert!(close(a.apply([1.0, 0.0, 0.0]), b.apply([1.0, 0.0, 0.0])));
     }
 
     #[test]
     fn zero_axis_is_identity() {
-        let x = Xform::identity().then_rotate(0.0, 0.0, 0.0, 1.0);
+        let x = Xform::rotation(0.0, 0.0, 0.0, 1.0);
         assert_eq!(x, Xform::identity());
     }
 

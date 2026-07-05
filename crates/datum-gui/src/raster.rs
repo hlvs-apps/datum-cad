@@ -3,7 +3,7 @@
 //! (a z-buffer, not a painter's-algorithm sort) and a headless `--render` can write
 //! the exact same pixels to PNG (via the datum-core encoder) for inspection.
 
-use crate::session::{placed_dims, ViewRender};
+use crate::session::{fit_page, gap_points, placed_dims, ViewRender};
 use datum_core::draw_png::{encode_rgb_png, font_glyph};
 use datum_core::geom::{EdgeKind, TriMesh};
 
@@ -251,9 +251,12 @@ impl Fit {
 /// Render one feature plan: HLR edges + the decluttered, argument-named dimensions.
 pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
     let mut img = Image::new(w, h, (252, 252, 252));
-    let placed = placed_dims(vr);
+    let viewport = (w as f64, h as f64);
+    let placed = placed_dims(vr, viewport);
 
-    // Fit over the outline edges AND the placed dimension ladder, so nothing clips.
+    // Fit over the outline edges AND the placed dimension ladder (witness origins,
+    // ladder lines, labels) — the SAME bbox `placed_dims` solved its step against, so
+    // the headless PNG and the live view map page mm to pixels identically.
     let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
     let mut grow = |p: (f64, f64)| {
         lo.0 = lo.0.min(p.0);
@@ -266,6 +269,8 @@ pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
         grow(s.b);
     }
     for d in &placed {
+        grow(d.fa);
+        grow(d.fb);
         grow(d.la);
         grow(d.lb);
         grow(d.label);
@@ -274,22 +279,13 @@ pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
         lo = (0.0, 0.0);
         hi = (1.0, 1.0);
     }
-    // Reserve room for label text (it extends left of the vertical-ladder anchor
-    // points and above/below the part) so wide labels are not clipped at the edge.
-    let pad = (hi.0 - lo.0).max(hi.1 - lo.1) * 0.16;
-    lo.0 -= pad;
-    lo.1 -= pad * 0.4;
-    hi.1 += pad * 0.4;
-    let span_w = (hi.0 - lo.0).max(1e-6);
-    let span_h = (hi.1 - lo.1).max(1e-6);
-    let margin = 0.92;
-    let scale = ((w as f64) / span_w).min((h as f64) / span_h) * margin;
+    let f = fit_page(lo, hi, viewport);
     let fit = Fit {
-        ox: (lo.0 + hi.0) * 0.5,
-        oy: (lo.1 + hi.1) * 0.5,
-        scale,
-        cx: w as f64 * 0.5,
-        cy: h as f64 * 0.5,
+        ox: f.ox,
+        oy: f.oy,
+        scale: f.scale,
+        cx: f.cx,
+        cy: f.cy,
     };
 
     // Edges.
@@ -301,23 +297,31 @@ pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
         img.line(fit.map(s.a), fit.map(s.b), c);
     }
 
-    // Dimensions: witness lines from the feature to the ladder line, the dimension
-    // line, and the (argument-named) label.
+    // Dimensions: witness lines, a TWO-segment dimension line leaving a gap for the
+    // label centered ON it, and arrowheads at each end. Degenerate dims render as plain
+    // note rows below the view (no witness/line/arrows).
     let s = 2;
     for d in &placed {
+        let tcol = if d.editable { (0, 80, 150) } else { (110, 110, 110) };
+        let lp = fit.map(d.label);
+        let lw = Image::text_w(&d.text, s);
+        if d.is_note {
+            // Note row: left-anchored `name = value` text, no geometry.
+            img.text(lp.0.round() as i64, lp.1.round() as i64 - 7 * s / 2, s, &d.text, tcol);
+            continue;
+        }
         let la = fit.map(d.la);
         let lb = fit.map(d.lb);
         // Extension lines from the feature out to the dimension line.
         img.line(fit.map(d.fa), la, (165, 165, 165));
         img.line(fit.map(d.fb), lb, (165, 165, 165));
-        // The dimension line with an arrowhead at each end (|◄──►|).
+        // The dimension line as two segments leaving a gap for the label (|◄─  ─►|).
         let col = if d.editable { (0, 110, 190) } else { (120, 120, 120) };
-        img.line(la, lb, col);
+        let (g1, g2) = gap_points(d.la, d.lb, d.label, d.gap_half);
+        img.line(la, fit.map(g1), col);
+        img.line(fit.map(g2), lb, col);
         img.arrow(la, lb, 7.0, col);
         img.arrow(lb, la, 7.0, col);
-        let lp = fit.map(d.label);
-        let lw = Image::text_w(&d.text, s);
-        let tcol = if d.editable { (0, 80, 150) } else { (110, 110, 110) };
         img.text(
             lp.0.round() as i64 - lw / 2,
             lp.1.round() as i64 - 7 * s / 2,

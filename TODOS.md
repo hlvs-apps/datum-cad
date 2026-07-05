@@ -344,3 +344,43 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   operand OCCT silently no-ops on) is now the **hard error `E0468`**, not a collected
   warning. This makes it a real compiler gate (the no-silent-failures invariant), so no
   lowering-time warnings channel is needed — the `Lowerer.warnings` sink was removed.
+
+## Deferred from the configure dims/viewer/derived-params eng-review (2026-07-02, branch hlvs-apps/cabinet-hinge-mount)
+
+- **[P3] `clean_dims` cannot prefer the *visible* instance of a reused arg**
+  **Priority:** P3
+  `clean_dims` (datum-gui `session.rs`) dedupes one drawn dimension per arg name by
+  "longest projected segment, deterministic tie-break". When an arg is reused verbatim on
+  several primitives (`screw_d` on 8 pilot cylinders AND 8 countersink cone bases — all
+  ties), the pick is arbitrary-but-deterministic, and can label a feature that is hidden
+  in that view. Choosing the *visible* instance needs per-view visibility data (HLR
+  visible/hidden classification per anchor) that the layout layer doesn't have. Related:
+  dims anchored on cut TOOLS inherit the tool's overshoot extents (e.g. `chan_len + 1mm`)
+  — same future fix: snap witness endpoints to visible projected edges.
+  _Fix: thread the HLR visible-segment set into `clean_dims` scoring (prefer instances
+  whose projected anchors lie on visible edges), or snap dim endpoints to the nearest
+  visible edge within tolerance._
+  _Source: dims/viewer/derived-params eng-review (outside-voice V8, NOT-in-scope)._
+
+- **[P3] Two-sided dimension ladders + rotated label text**
+  **Priority:** P3
+  The reworked layout attaches labels to their dimension lines with a per-level stagger
+  (fixes the screenshot overlap). Classic drafting also splits ladders across both sides
+  (vertical left/right, horizontal below/above), halving ladder depth, and rotates
+  vertical-dim text along the line. Both were demoted to stretch: stagger alone should
+  carry the hinge; rotated text needs per-backend support (egui galley rotation + a
+  rotated 5×7 raster blit).
+  _Fix: side-assignment by feature-midpoint proximity in `placed_dims` (both callers
+  shared); rotated text as a separate rendering capability._
+  _Source: dims/viewer/derived-params eng-review (V11, stretch)._
+
+- **[P3] B2 progressive rebuild (Stage1 mesh / Stage2 plans) — only if release timing misses**
+  **Priority:** P3
+  The two-stage rebuild split (3D updates after triangulate, plans after 3× HLR) was
+  deferred pending a release-build `DATUM_GUI_TIMING=1` measurement: debug full pipeline
+  is ~2.65 s on the hinge; release is expected to land inside the 1.5 s edit→3D target
+  unsplit. If it misses: implement per the plan's B2 spec INCLUDING the
+  superseded-flag Stage2 skip (releases `in_flight` early — the piece that actually
+  helps consecutive edits), the staleness affordance, and serial HLR (static mutex).
+  _Fix: `.context/plans/hinge-dims-viewer-derived-params-plan.md` §B2 has the full spec._
+  _Source: dims/viewer/derived-params eng-review (V1 — codex + panel cross-model consensus)._

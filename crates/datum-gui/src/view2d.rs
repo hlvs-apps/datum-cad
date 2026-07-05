@@ -2,7 +2,7 @@
 //! with egui's `Painter`. Shares [`crate::session::placed_dims`] with the headless
 //! rasterizer, so the live view and a `--render` PNG lay dimensions out identically.
 
-use crate::session::{placed_dims, ViewRender};
+use crate::session::{fit_page, gap_points, placed_dims, ViewRender};
 use datum_core::geom::EdgeKind;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke};
 
@@ -44,9 +44,12 @@ fn arrow(painter: &Painter, tip: Pos2, from: Pos2, size: f32, stroke: Stroke) {
 pub fn paint_plan(ui: &mut egui::Ui, rect: Rect, vr: &ViewRender) -> Option<String> {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, Color32::from_gray(250));
-    let placed = placed_dims(vr);
+    let viewport = (rect.width() as f64, rect.height() as f64);
+    let placed = placed_dims(vr, viewport);
 
-    // Fit over the outline edges AND the dimension ladder.
+    // Fit over the outline edges AND the placed dimension ladder (witness origins,
+    // ladder lines, labels) — the SAME bbox `placed_dims` solved its step against, so
+    // the live view and the headless raster map page mm to pixels identically.
     let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
     let mut grow = |p: (f64, f64)| {
         lo.0 = lo.0.min(p.0);
@@ -59,6 +62,8 @@ pub fn paint_plan(ui: &mut egui::Ui, rect: Rect, vr: &ViewRender) -> Option<Stri
         grow(s.b);
     }
     for d in &placed {
+        grow(d.fa);
+        grow(d.fb);
         grow(d.la);
         grow(d.lb);
         grow(d.label);
@@ -67,21 +72,15 @@ pub fn paint_plan(ui: &mut egui::Ui, rect: Rect, vr: &ViewRender) -> Option<Stri
         lo = (0.0, 0.0);
         hi = (1.0, 1.0);
     }
-    // Reserve room for label text (extends left of the vertical-ladder anchors and
-    // above/below the part) so wide labels are not clipped at the panel edge.
-    let pad = (hi.0 - lo.0).max(hi.1 - lo.1) * 0.16;
-    lo.0 -= pad;
-    lo.1 -= pad * 0.4;
-    hi.1 += pad * 0.4;
-    let span_w = (hi.0 - lo.0).max(1e-6);
-    let span_h = (hi.1 - lo.1).max(1e-6);
-    let scale = ((rect.width() as f64) / span_w).min((rect.height() as f64) / span_h) * 0.92;
+    let f = fit_page(lo, hi, viewport);
     let fit = Fit {
-        ox: (lo.0 + hi.0) * 0.5,
-        oy: (lo.1 + hi.1) * 0.5,
-        scale,
-        cx: rect.center().x as f64,
-        cy: rect.center().y as f64,
+        ox: f.ox,
+        oy: f.oy,
+        scale: f.scale,
+        // fit_page's cx/cy are the viewport center in LOCAL pixels; offset by the
+        // sub-rectangle's origin to get absolute screen coordinates.
+        cx: rect.min.x as f64 + f.cx,
+        cy: rect.min.y as f64 + f.cy,
     };
 
     // Edges.
@@ -93,13 +92,12 @@ pub fn paint_plan(ui: &mut egui::Ui, rect: Rect, vr: &ViewRender) -> Option<Stri
         painter.line_segment([fit.map(s.a), fit.map(s.b)], stroke);
     }
 
-    // Laddered dimensions: witness lines, dimension line, label — and a click target
-    // over each editable label so a dimension can be edited right on the drawing.
+    // Laddered dimensions: witness lines, a TWO-segment dimension line leaving a gap for
+    // the label centered ON it, and a click target over each editable label so a
+    // dimension can be edited right on the drawing. Degenerate dims render as note rows.
     let witness = Stroke::new(0.7, Color32::from_gray(165));
     let mut clicked: Option<String> = None;
     for (i, d) in placed.iter().enumerate() {
-        painter.line_segment([fit.map(d.fa), fit.map(d.la)], witness);
-        painter.line_segment([fit.map(d.fb), fit.map(d.lb)], witness);
         let (line, text) = if d.editable {
             (
                 Stroke::new(1.6, Color32::from_rgb(0, 110, 190)),
@@ -111,17 +109,33 @@ pub fn paint_plan(ui: &mut egui::Ui, rect: Rect, vr: &ViewRender) -> Option<Stri
                 Color32::from_gray(110),
             )
         };
-        let (la, lb) = (fit.map(d.la), fit.map(d.lb));
-        painter.line_segment([la, lb], line);
-        arrow(&painter, la, lb, 7.0, line);
-        arrow(&painter, lb, la, 7.0, line);
         let lc = fit.map(d.label);
-        painter.text(lc, Align2::CENTER_CENTER, &d.text, FontId::proportional(12.0), text);
+        if d.is_note {
+            // A note row: just the `name = value` text, left-anchored, no geometry.
+            painter.text(lc, Align2::LEFT_CENTER, &d.text, FontId::proportional(12.0), text);
+        } else {
+            painter.line_segment([fit.map(d.fa), fit.map(d.la)], witness);
+            painter.line_segment([fit.map(d.fb), fit.map(d.lb)], witness);
+            let (la, lb) = (fit.map(d.la), fit.map(d.lb));
+            // Two segments leaving a gap around the label (page-space dir · gap_half).
+            let (g1, g2) = gap_points(d.la, d.lb, d.label, d.gap_half);
+            painter.line_segment([la, fit.map(g1)], line);
+            painter.line_segment([fit.map(g2), lb], line);
+            arrow(&painter, la, lb, 7.0, line);
+            arrow(&painter, lb, la, 7.0, line);
+            painter.text(lc, Align2::CENTER_CENTER, &d.text, FontId::proportional(12.0), text);
+        }
 
         if d.editable {
             if let Some(param) = &d.param {
-                let w = d.text.chars().count() as f32 * 7.5 + 10.0;
-                let hit = Rect::from_center_size(lc, egui::vec2(w, 18.0));
+                let w = (2.0 * d.half_w * fit.scale) as f32 + 10.0;
+                let h = (2.0 * d.half_h * fit.scale) as f32 + 6.0;
+                let anchor = if d.is_note {
+                    lc + egui::vec2(w * 0.5 - 5.0, 0.0)
+                } else {
+                    lc
+                };
+                let hit = Rect::from_center_size(anchor, egui::vec2(w, h));
                 let resp = ui.interact(
                     hit,
                     egui::Id::new(("dim-edit", format!("{:?}", vr.view), i)),
