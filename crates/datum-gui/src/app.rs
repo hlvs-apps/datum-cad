@@ -2,7 +2,7 @@
 //! and the three 2D feature plans — live-rebuilt on a background thread as you tune.
 
 use crate::raster::Camera;
-use crate::session::{build_render, RenderData};
+use crate::session::{build_render, placed_dims, PlacedDim, RenderData};
 use crate::view2d::paint_plan;
 use crate::view3d;
 use datum_core::ast::Program;
@@ -23,6 +23,33 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 
 type RebuildMsg = (u64, Result<RenderData, Vec<Diagnostic>>);
 
+/// A single-entry cache of the heavy per-frame plan layout — the placed dimensions for
+/// each view plus the on-plan param set — keyed on the applied build generation and the
+/// integer-px plan-panel size. `placed_dims` (a fixed-point step solve, heavier since
+/// Lane A) and `on_plan()` are otherwise recomputed every egui frame (clones + BTreeMaps).
+/// Refilled lazily on a miss in the paint path: a window resize changes the viewport with
+/// NO rebuild message, so paint — the only place the panel size is known — is the correct
+/// fill site.
+struct PlanCache {
+    key: (u64, (u32, u32)),
+    /// Placed dims per view, aligned with the applied build's `RenderData::views`.
+    placed: Vec<Vec<PlacedDim>>,
+    on_plan: BTreeSet<String>,
+}
+
+/// The set of arg names that drive a `Direct` (editable) dimension on any plan.
+fn compute_on_plan(rd: &RenderData) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    for v in &rd.views {
+        for d in &v.dims {
+            if let Provenance::Direct { param } = &d.provenance {
+                set.insert(param.clone());
+            }
+        }
+    }
+    set
+}
+
 pub struct ConfigureApp {
     program: Arc<Program>,
     fn_name: String,
@@ -39,6 +66,11 @@ pub struct ConfigureApp {
     /// The cached 3D texture + whether it must be re-rasterized (camera/mesh changed).
     tex3d: Option<egui::TextureHandle>,
     dirty3d: bool,
+    /// Whether the 3D view was being orbited/zoomed on the previous frame — so the
+    /// interacting→idle transition can force one full-res re-raster (drag-tier B1).
+    was_interacting3d: bool,
+    /// Per-(generation, viewport) cache of the plan layout + on-plan set (B3).
+    plan_cache: Option<PlanCache>,
     /// The argument currently being edited via a clicked plan dimension, if any.
     editing: Option<String>,
 
@@ -72,6 +104,8 @@ impl ConfigureApp {
             cam: Camera::default(),
             tex3d: None,
             dirty3d: true,
+            was_interacting3d: false,
+            plan_cache: None,
             editing: None,
             tx,
             rx,
@@ -140,19 +174,13 @@ impl ConfigureApp {
         }
     }
 
-    /// The set of arg names that drive a `Direct` (editable) dimension on a plan.
+    /// The set of arg names that drive a `Direct` (editable) dimension on a plan, from
+    /// the current last-good build (used when the layout cache is cold or stale).
     fn on_plan(&self) -> BTreeSet<String> {
-        let mut set = BTreeSet::new();
-        if let Some(rd) = &self.last_good {
-            for v in &rd.views {
-                for d in &v.dims {
-                    if let Provenance::Direct { param } = &d.provenance {
-                        set.insert(param.clone());
-                    }
-                }
-            }
+        match &self.last_good {
+            Some(rd) => compute_on_plan(rd),
+            None => BTreeSet::new(),
         }
-        set
     }
 
     fn save(&mut self) {
@@ -176,7 +204,13 @@ impl eframe::App for ConfigureApp {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
 
-        let on_plan = self.on_plan();
+        // The side-table ● tags read the on-plan set from the layout cache when it
+        // matches the applied build (filled in the paint path below); a direct scan runs
+        // only on a cold/just-applied frame.
+        let on_plan: BTreeSet<String> = match &self.plan_cache {
+            Some(c) if c.key.0 == self.applied => c.on_plan.clone(),
+            _ => self.on_plan(),
+        };
 
         egui::SidePanel::right("configure_table")
             .default_width(320.0)
@@ -248,16 +282,37 @@ impl eframe::App for ConfigureApp {
                 self.cam.pitch = (self.cam.pitch + drag.y * 0.01).clamp(-1.5, 1.5);
                 self.dirty3d = true;
             }
+            let mut scrolled = false;
             if resp.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                 if scroll != 0.0 {
                     self.cam.zoom = (self.cam.zoom * (1.0 + scroll * 0.001)).clamp(0.1, 10.0);
                     self.dirty3d = true;
+                    scrolled = true;
                 }
+            }
+            // Actively manipulating the 3D view this frame ⇒ render the reduced drag tier.
+            let interacting3d = resp.dragged() || scrolled;
+            // On the interacting→idle transition, force exactly one full-res re-raster.
+            if self.was_interacting3d && !interacting3d {
+                self.dirty3d = true;
+            }
+            self.was_interacting3d = interacting3d;
+            // Keep the frame loop alive while interacting so the release re-raster lands.
+            if interacting3d {
+                ctx.request_repaint();
             }
             match self.last_good.as_ref() {
                 Some(rd) => {
-                    view3d::show(ui, resp.rect, &rd.mesh, &self.cam, &mut self.tex3d, self.dirty3d);
+                    view3d::show(
+                        ui,
+                        resp.rect,
+                        &rd.mesh,
+                        &self.cam,
+                        &mut self.tex3d,
+                        self.dirty3d,
+                        interacting3d,
+                    );
                     self.dirty3d = false;
                 }
                 None => {
@@ -281,10 +336,26 @@ impl eframe::App for ConfigureApp {
                 let gap = 6.0;
                 let pw = (ui.available_width() - gap * (n as f32 - 1.0)) / n as f32;
                 let ph = ui.available_height();
+                // Refill the layout cache on a (generation, size) miss — a resize changes
+                // the viewport with no rebuild message, so this paint-path fill is the
+                // only correct site. The heavy `placed_dims` then runs once per key.
+                let key = (self.applied, (pw.round().max(0.0) as u32, ph.round().max(0.0) as u32));
+                if self.plan_cache.as_ref().map(|c| c.key) != Some(key) {
+                    let vp = (pw as f64, ph as f64);
+                    let placed: Vec<Vec<PlacedDim>> =
+                        rd.views.iter().map(|v| placed_dims(v, vp)).collect();
+                    let on_plan = compute_on_plan(rd);
+                    self.plan_cache = Some(PlanCache {
+                        key,
+                        placed,
+                        on_plan,
+                    });
+                }
+                let cache = self.plan_cache.as_ref().expect("cache filled on miss above");
                 ui.horizontal(|ui| {
-                    for v in &rd.views {
+                    for (v, placed) in rd.views.iter().zip(&cache.placed) {
                         let (_id, r) = ui.allocate_space(egui::vec2(pw, ph));
-                        if let Some(p) = paint_plan(ui, r, v) {
+                        if let Some(p) = paint_plan(ui, r, v, placed) {
                             plan_click = Some(p);
                         }
                     }

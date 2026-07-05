@@ -2,7 +2,7 @@
 //! with egui's `Painter`. Shares [`crate::session::placed_dims`] with the headless
 //! rasterizer, so the live view and a `--render` PNG lay dimensions out identically.
 
-use crate::session::{fit_page, gap_points, placed_dims, ViewRender};
+use crate::session::{fit_page, gap_points, PlacedDim, ViewRender};
 use datum_core::geom::EdgeKind;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke};
 
@@ -41,11 +41,19 @@ fn arrow(painter: &Painter, tip: Pos2, from: Pos2, size: f32, stroke: Stroke) {
 
 /// Paint the plan and hit-test its editable dimension labels. Returns the argument a
 /// label was clicked for (if any) — the caller opens the inline editor for it.
-pub fn paint_plan(ui: &mut egui::Ui, rect: Rect, vr: &ViewRender) -> Option<String> {
+///
+/// `placed` is the laddered dimension layout for this view, precomputed and cached by
+/// the caller (`app`) keyed on `(generation, viewport_px)` — see `session::placed_dims`.
+/// Consuming it here keeps the heavy layout off the per-frame paint path.
+pub fn paint_plan(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    vr: &ViewRender,
+    placed: &[PlacedDim],
+) -> Option<String> {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, Color32::from_gray(250));
     let viewport = (rect.width() as f64, rect.height() as f64);
-    let placed = placed_dims(vr, viewport);
 
     // Fit over the outline edges AND the placed dimension ladder (witness origins,
     // ladder lines, labels) — the SAME bbox `placed_dims` solved its step against, so
@@ -61,7 +69,7 @@ pub fn paint_plan(ui: &mut egui::Ui, rect: Rect, vr: &ViewRender) -> Option<Stri
         grow(s.a);
         grow(s.b);
     }
-    for d in &placed {
+    for d in placed {
         grow(d.fa);
         grow(d.fb);
         grow(d.la);

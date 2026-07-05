@@ -136,6 +136,28 @@ fn rotate(p: [f64; 3], cam: &Camera) -> [f64; 3] {
     [x1, y1 * cp - z1 * sp, y1 * sp + z1 * cp] // (right, depth, up)
 }
 
+/// The pixel budget for the drag/zoom raster tier: while the 3D view is being actively
+/// orbited or zoomed it renders under this cap and the `LINEAR` texture bilinear-upscales
+/// to the viewport, then a full-res re-raster lands on release.
+pub const MAX_DRAG_PX: u64 = 130_000;
+
+/// The SMALLEST integer divisor `d >= 2` such that `(w/d) * (h/d) <= MAX_DRAG_PX` — the
+/// drag-tier downscale factor (the mesh renders at `w/d × h/d`). Zero-guarded (a `0`
+/// dimension is treated as `1`) and always terminating: once `d` exceeds both `w` and
+/// `h` the clamped product is `1 <= MAX_DRAG_PX`. For 950×430 this is `d = 2`.
+pub fn drag_divisor(w: u32, h: u32) -> u32 {
+    let w = w.max(1) as u64;
+    let h = h.max(1) as u64;
+    let mut d: u32 = 2;
+    loop {
+        let px = (w / d as u64).max(1) * (h / d as u64).max(1);
+        if px <= MAX_DRAG_PX {
+            return d;
+        }
+        d += 1;
+    }
+}
+
 /// Render `mesh` with the orbit camera into a gap-free z-buffered image.
 pub fn render_mesh(mesh: &TriMesh, cam: &Camera, w: u32, h: u32) -> Image {
     let mut img = Image::new(w, h, (236, 237, 240));
@@ -345,4 +367,61 @@ pub fn mesh_png(mesh: &TriMesh, cam: &Camera, w: u32, h: u32) -> Vec<u8> {
 pub fn plan_png(vr: &ViewRender, w: u32, h: u32) -> Vec<u8> {
     let img = render_plan(vr, w, h);
     encode_rgb_png(w, h, &img.rgb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drag_divisor, MAX_DRAG_PX};
+
+    fn tier_px(w: u32, h: u32, d: u32) -> u64 {
+        (w / d).max(1) as u64 * (h / d).max(1) as u64
+    }
+
+    #[test]
+    fn drag_divisor_hinge_viewport_is_two() {
+        // 950×430 ÷2 = 475×215 ≈ 102k px, under the 130k cap.
+        assert_eq!(drag_divisor(950, 430), 2);
+    }
+
+    #[test]
+    fn drag_divisor_always_under_cap_and_at_least_two() {
+        for &(w, h) in &[
+            (950u32, 430u32),
+            (1, 1),
+            (0, 0),
+            (16, 16),
+            (1920, 1080),
+            (2000, 2000),
+            (4000, 3000),
+            (10000, 10000),
+        ] {
+            let d = drag_divisor(w, h);
+            assert!(d >= 2, "d={d} for {w}x{h} must be >= 2");
+            assert!(
+                tier_px(w, h, d) <= MAX_DRAG_PX,
+                "{w}x{h} /{d} = {} px exceeds {MAX_DRAG_PX}",
+                tier_px(w, h, d)
+            );
+        }
+    }
+
+    #[test]
+    fn drag_divisor_tiny_viewport_still_at_least_two() {
+        assert!(drag_divisor(4, 4) >= 2);
+        assert!(drag_divisor(1, 1) >= 2);
+    }
+
+    #[test]
+    fn drag_divisor_huge_viewport_is_minimal() {
+        // A viewport far over the cap needs d > 2, and the returned d is the SMALLEST
+        // that fits: d-1 must still exceed the cap.
+        let (w, h) = (12000u32, 9000u32);
+        let d = drag_divisor(w, h);
+        assert!(d > 2, "huge viewport should need a divisor > 2, got {d}");
+        assert!(tier_px(w, h, d) <= MAX_DRAG_PX);
+        assert!(
+            tier_px(w, h, d - 1) > MAX_DRAG_PX,
+            "d={d} is not minimal — d-1 also fits under the cap"
+        );
+    }
 }

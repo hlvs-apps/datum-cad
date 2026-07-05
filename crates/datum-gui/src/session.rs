@@ -15,6 +15,16 @@ use datum_core::span::Span;
 use datum_core::units::Quantity;
 use datum_occt::OcctBackend;
 use std::collections::BTreeMap;
+use std::time::Instant;
+
+/// Whether `DATUM_GUI_TIMING` is set to a truthy value (present, non-empty, not `0`/
+/// `false`). Gates the per-stage timing line in [`build_render`]; zero output otherwise.
+fn timing_enabled() -> bool {
+    match std::env::var("DATUM_GUI_TIMING") {
+        Ok(v) => !v.is_empty() && v != "0" && v != "false",
+        Err(_) => false,
+    }
+}
 
 /// The three orthographic plans the configure window shows. (Iso is omitted — its
 /// dimensions foreshorten and it is not a measured feature plan.)
@@ -513,7 +523,12 @@ pub fn build_render(
     pinned: &BTreeMap<String, Quantity>,
     deflection: f64,
 ) -> Result<RenderData, Vec<Diagnostic>> {
+    let timing = timing_enabled();
+    let t_start = Instant::now();
+
+    let t_eval0 = Instant::now();
     let ev = evaluate_for_configure(program, fn_name, pinned);
+    let d_eval = t_eval0.elapsed();
     if ev.diagnostics.iter().any(|d| d.severity == Severity::Error) {
         return Err(ev.diagnostics);
     }
@@ -540,14 +555,19 @@ pub fn build_render(
     }
 
     let mut backend = OcctBackend::new();
+    let t_lower0 = Instant::now();
     let (handle, _placements) = lower_shape_to(&design, &mut backend, root)?;
+    let d_lower = t_lower0.elapsed();
 
+    let t_tri0 = Instant::now();
     let mesh = backend
         .triangulate(handle, deflection)
         .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+    let d_tri = t_tri0.elapsed();
 
     let dims = driven_dimensions(&design, root);
     let mut views = Vec::with_capacity(PREVIEW_VIEWS.len());
+    let t_hlr0 = Instant::now();
     for &view in &PREVIEW_VIEWS {
         let (dx, dy, dz) = view.dir();
         let (ux, uy, uz) = view.up();
@@ -559,6 +579,16 @@ pub fn build_render(
             edges,
             dims: project_dims(&dims, view),
         });
+    }
+    let d_hlr = t_hlr0.elapsed();
+
+    if timing {
+        // One greppable line: edit→3D is eval+lower+triangulate; hlr is the 3× HLR loop.
+        eprintln!(
+            "DATUM_GUI_TIMING eval={d_eval:.3?} lower={d_lower:.3?} \
+             triangulate={d_tri:.3?} hlr={d_hlr:.3?} total={:.3?}",
+            t_start.elapsed()
+        );
     }
 
     Ok(RenderData { mesh, views })
