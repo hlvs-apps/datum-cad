@@ -7,6 +7,23 @@
 // to the wall -> slide the baseplate in until it hits the stop -> open the door ->
 // tighten the hinge's own screws.
 //
+// DERIVED WIDTH CHAIN: the five widths are no longer independent literals — each is a
+// parameter DEFAULT that references an EARLIER parameter, so tuning one driver ripples
+// through the rest (edit a driver -> its dependents follow):
+//
+//   bp_width --(+side_clear)--> cav_w --(-2*lip_over)--> mouth_width
+//                                     \--(+2*side_wall)-> rib_width --(+2*wing_width)-> plate_width
+//   head_d  --(-screw_d)/2 --> cs_depth
+//
+// You caliper the physical baseplate (`bp_width`), pick the lateral running clearance
+// (`side_clear`), and the channel width `cav_w` — "the bottom part" the baseplate slides
+// into — follows, dragging the mouth gap, the rib, and the plate with it. In `datum
+// configure` the derived rows show live and read-only until you PIN one. `slide_clear`
+// (the baseplate THICKNESS clearance, which sets the cavity HEIGHT) stays INDEPENDENT of
+// the width chain — coupling height to width made cav_w trip `cav_bot > 0` at once
+// (f561fb2). The derived defaults evaluate to the old literals (cav_w 25.5, mouth_width
+// 19.5, rib_width 31.0, plate_width 56.0, cs_depth 2.0), so the geometry is unchanged.
+//
 // BUILD NOTE: this part is built from `box` + `cut` ONLY — a clean, single-solid
 // subtractive model. (`union` now FUSES overlapping solids into one cuttable body, so a
 // plate-plus-rib union would also work; but the all-`cut` form is the simplest robust
@@ -14,58 +31,43 @@
 // full-thickness block down and each screw hole is two cylinder cuts. A `union` of
 // DISJOINT solids still yields a compound OCCT cannot boolean — caught now by E0468.)
 //
-//   datum build examples/cabinet_hinge_mount.datum -o mount.stl
-//   datum draw  examples/cabinet_hinge_mount.datum -o mount.svg
+//   datum build     examples/cabinet_hinge_mount.datum -o mount.stl
+//   datum draw      examples/cabinet_hinge_mount.datum -o mount.svg
+//   datum configure examples/cabinet_hinge_mount.datum   # edit a driver, the rest follows
 
 fn main() {
     process fdm;
-    emit cabinet_hinge_mount(
-        plate_len:     60.0mm,  // longer than the 40 mm hinge so the baseplate slides in
-        plate_width:   56.0mm,  // wide enough for the ~52mm baseplate + screw wings
-        base_thick:     3.5mm,  // THIN screw wings (seat a screw into 4mm wood)
-        channel_thick:  7.0mm,  // THICK central rib that houses the slide channel + lips
-        rib_width:     31.0mm,  // raised rib — fits the 25.5mm channel + side walls
-        bp_width:      25.1mm,  // baseplate width (the hinge part that slides in)
-        bp_thick:       3.0mm,  // hinge baseplate thickness (slides under the lips)
-        mouth_width:   19.5mm,  // top slot gap (~3mm capture lip each side of the channel)
-        lip_thick:      1.5mm,  // overhang lip thickness
-        cav_w:         25.5mm,  // CHANNEL WIDTH the baseplate slides into (set this directly)
-        slide_clear:    0.4mm,  // seat clearance for the baseplate THICKNESS (cavity height)
-        back_stop:      5.0mm,  // STOP at the far end; open entry at the near end
-        screw_d:        4.0mm,  // wood-screw shank/pilot hole (the small end of the cone)
-        head_d:         8.0mm,  // countersink top Ø — the conical wood-screw head sits flush
-        cs_depth:       2.0mm,  // countersink cone depth (~90°: (head_d - screw_d)/2)
-        edge_margin:    6.0mm,  // screw inset from the plate edges
-        round_d:        0.6mm,  // FILLET radius on the outer edges (rounded; blends at corners)
-        screw_spacing: 16.0mm,  // center-to-center of the TWO screws (PLACEHOLDER — measure yours)
-        slot_w:         5.0mm,  // slot size ALONG the slide (screw clearance)
-        slot_len:       7.0mm,  // slot length ACROSS the slide (lateral adjustment, matches hinge slots)
-    );
+    emit cabinet_hinge_mount();
 }
 
 fn cabinet_hinge_mount(
     plate_len:     Length = 60.0mm,
-    plate_width:   Length = 56.0mm,
     base_thick:    Length =  3.5mm,
     channel_thick: Length =  7.0mm,
-    rib_width:     Length = 31.0mm,
-    bp_width:      Length = 25.1mm,
+    bp_width:      Length = 25.1mm,                     // measured hinge baseplate
+    side_clear:    Length =  0.4mm,                     // lateral running clearance
+    cav_w:         Length = bp_width + side_clear,      // ≈ 25.5 — "the bottom part" (channel width)
+    lip_over:      Length =  3.0mm,                     // capture-lip overhang per side
+    mouth_width:   Length = cav_w - 2 * lip_over,       // ≈ 19.5 — gap between the lips
+    side_wall:     Length =  2.75mm,                    // channel side wall
+    rib_width:     Length = cav_w + 2 * side_wall,      // ≈ 31.0
+    wing_width:    Length = 12.5mm,                     // screw wing per side
+    plate_width:   Length = rib_width + 2 * wing_width, // ≈ 56.0
     bp_thick:      Length =  3.0mm,
-    mouth_width:   Length = 19.5mm,
     lip_thick:     Length =  1.5mm,
-    cav_w:         Length = 25.5mm,
-    slide_clear:   Length =  0.4mm,
+    slide_clear:   Length =  0.4mm,                     // HEIGHT clearance — stays INDEPENDENT (f561fb2)
     back_stop:     Length =  5.0mm,
     screw_d:       Length =  4.0mm,
     head_d:        Length =  8.0mm,
-    cs_depth:      Length =  2.0mm,
+    cs_depth:      Length = (head_d - screw_d) / 2,     // = 2.0
     edge_margin:   Length =  6.0mm,
     round_d:       Length =  0.6mm,
     screw_spacing: Length = 16.0mm,
     slot_w:        Length =  5.0mm,
     slot_len:      Length =  7.0mm,
 ) -> Solid {
-    // The CHANNEL WIDTH `cav_w` is a direct input (the key fit dimension). It is
+    // The CHANNEL WIDTH `cav_w` is DERIVED (`bp_width + side_clear`) — edit the
+    // measured baseplate width or the lateral clearance and it follows. It stays
     // INDEPENDENT of `slide_clear` (the baseplate THICKNESS clearance, which only sets
     // the cavity height) — coupling them made cav_w trip `cav_bot > 0` almost at once.
     let cav_h:   Length = bp_thick + slide_clear;        // cavity height
@@ -76,7 +78,9 @@ fn cabinet_hinge_mount(
 
     require(cav_w > bp_width);                            // channel wider than baseplate (positive clearance)
     require(mouth_width < bp_width);                      // lips must overhang the baseplate
+    require(mouth_width < cav_w);                         // the mouth is narrower than the channel below it
     require(rib_width > cav_w);                           // rib must contain the cavity
+    require(plate_width > rib_width);                     // the wings extend the rib outward
     require(base_thick < channel_thick);                 // rib taller than the wings
     require(cav_bot > 0.0mm);                             // a real floor under the cavity
     require(lip_thick < channel_thick);

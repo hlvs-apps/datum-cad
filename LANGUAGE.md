@@ -301,6 +301,21 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> So
 
 - A parameter may have a **default** (`= expr`); it may then be omitted at the call site. The
   default must be assignable to the parameter's type.
+- A default **may reference any parameter declared _before_ it** in the same signature. Defaults
+  evaluate at call-bind time, left-to-right, in the fueled evaluator; an explicit call argument
+  **overrides** the default, and a later default sees the **final** value (passed or defaulted) of an
+  earlier parameter. A **forward or self reference** is rejected as an unknown name (`E0100`). This is
+  how one driver ripples through dependent dimensions:
+  ```datum
+  fn channel(bp_width: Length = 25.1mm,
+             clear:    Length = 0.4mm,
+             cav_w:    Length = bp_width + clear,   // ≈ 25.5 — follows bp_width + clear
+             wall:     Length = 2.75mm,
+             rib_w:    Length = cav_w + 2 * wall) -> Solid {   // ≈ 31.0 — follows cav_w
+      // channel(bp_width: 26mm) => cav_w = 26.4, rib_w = 31.9, all recomputed.
+      ...
+  }
+  ```
 - **There is no "defaults last" rule** — because calls accept named arguments, a defaulted
   parameter may precede a required one (as `pa` precedes `bore` above).
 - The return type is optional; absence means **unit**. It is a single named/list type **or** a

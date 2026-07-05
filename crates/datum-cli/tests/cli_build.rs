@@ -1867,10 +1867,48 @@ fn configure_writes_go_style_wrapper_and_exits_zero() {
     let text = std::fs::read_to_string(&out).expect("wrapper written");
     assert!(text.contains("fn cabinet_hinge_mount_configured() -> Solid"));
     assert!(text.contains("plate_len: 72mm,"), "the --set override is pinned");
+    // PINNED-ONLY (V6): free rows are seeded/pinned (present) but the DERIVED width
+    // rows are omitted, so editing a driver keeps them following their formulas.
+    assert!(text.contains("        bp_width: 25.1mm,"), "a free driver row is present");
+    for derived in ["cav_w", "mouth_width", "rib_width", "plate_width", "cs_depth"] {
+        assert!(
+            !text.contains(&format!("        {derived}:")),
+            "the unpinned derived row `{derived}` must be omitted"
+        );
+    }
     // Go-style sibling: no pub / import / second fn main.
     assert!(!text.contains("pub "));
     assert!(!text.contains("import "));
     assert!(!text.contains("fn main"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn configure_pinning_a_driver_keeps_dependents_following() {
+    // `--set cav_w=26.5mm` pins the channel width itself; the wrapper writes cav_w
+    // (now a pinned row) but still OMITS mouth_width/rib_width/plate_width so they
+    // keep following their formulas off the pinned cav_w. Exit 0.
+    let out = std::env::temp_dir().join("datum_cli_hinge_pindriver.gen.datum");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "configure",
+            "--headless",
+            &example("cabinet_hinge_mount.datum"),
+            "-o",
+            out.to_str().unwrap(),
+            "--set",
+            "cav_w=26.5mm",
+        ])
+        .status()
+        .expect("run datum configure");
+    assert!(status.success(), "pinning a derived driver should exit 0");
+    let text = std::fs::read_to_string(&out).expect("wrapper written");
+    assert!(text.contains("        cav_w: 26.5mm,"), "the pinned driver is written");
+    assert!(
+        !text.contains("        mouth_width:"),
+        "a dependent derived row stays unpinned (follows the formula)"
+    );
     let _ = std::fs::remove_file(&out);
 }
 
@@ -1904,6 +1942,62 @@ fn configure_wrapper_builds_when_placed_in_its_own_module_dir() {
         check.success(),
         "the module dir (part + generated sibling) should check clean"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn configure_required_param_without_a_value_is_e0478() {
+    // A part with a REQUIRED (no-default) tunable param. Headless with NO --set has
+    // no value to write for it → E0478 (exit 2). Supplying `--set` for it → exit 0.
+    let dir = std::env::temp_dir().join("datum_cli_required_param");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("part.datum");
+    std::fs::write(
+        &part,
+        "fn main() { process fdm; emit tiny(w: 5.0mm); }\n\
+         fn tiny(w: Length) -> Solid { return box(w, w, w); }\n",
+    )
+    .unwrap();
+    let out = dir.join("tuned.gen.datum");
+
+    // No --set: the required `w` is unset → E0478, exit 2.
+    let missing = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "configure",
+            "--headless",
+            part.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run datum configure");
+    assert_eq!(
+        missing.status.code(),
+        Some(2),
+        "a required param with no value is a usage error (E0478, exit 2)"
+    );
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("E0478"),
+        "the error must be E0478"
+    );
+
+    // With --set w=5mm the required param is satisfied → exit 0, wrapper written.
+    let ok = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "configure",
+            "--headless",
+            part.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--set",
+            "w=5mm",
+        ])
+        .status()
+        .expect("run datum configure");
+    assert!(ok.success(), "supplying the required value should exit 0");
+    let text = std::fs::read_to_string(&out).expect("wrapper written");
+    assert!(text.contains("        w: 5mm,"), "the required value is pinned");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

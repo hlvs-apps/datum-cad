@@ -14,7 +14,7 @@
 //! visibility to resolve, the original part must live in a clean single-module
 //! directory; the CLI compile-checks the result and reports E0476 otherwise.
 
-use crate::ast::{Expr, FnDecl, Item, Program, Stmt, TypeExpr};
+use crate::ast::{BinOp, Expr, FnDecl, Item, Program, Stmt, TypeExpr, UnOp};
 use crate::units::{quantity_from_literal, Dimension, Quantity};
 use std::collections::BTreeMap;
 
@@ -23,10 +23,29 @@ use std::collections::BTreeMap;
 pub struct ArgRow {
     pub name: String,
     pub dim: Dimension,
-    /// The default value when the parameter's default is a plain numeric literal
-    /// (the common case — every hinge default is `60.0mm` etc.). `None` for no
-    /// default, or a computed-expression default this pure step does not evaluate.
+    /// The const-evaluated default value — for BOTH a plain literal default
+    /// (`60.0mm`) AND a computed one (`bp_width + side_clear`), when it reduces to
+    /// a constant against the already-resolved earlier params. `None` when there is
+    /// no default at all (a REQUIRED param) OR the default is not purely
+    /// const-evaluable.
     pub default: Option<Quantity>,
+    /// Whether the parameter's default is a COMPUTED expression (a formula), not a
+    /// plain numeric literal — a DERIVED row the GUI shows live/read-only until the
+    /// user pins it. `false` for a literal default or no default at all.
+    pub derived: bool,
+    /// The pretty-printed default formula, `Some` iff `derived` (`cav_w + 2 *
+    /// side_wall`), for the configure-table tooltip. `None` for a literal / no
+    /// default.
+    pub formula: Option<String>,
+}
+
+impl ArgRow {
+    /// A REQUIRED parameter — no default expression at all, so the user MUST supply
+    /// a value (`--set name=value` or the GUI). Distinct from a derived default that
+    /// failed pure const-eval (which has a `formula` and is NOT required).
+    pub fn is_required(&self) -> bool {
+        !self.derived && self.default.is_none()
+    }
 }
 
 /// The tunable-argument model of one part function: its name, written return type,
@@ -64,7 +83,7 @@ impl ConfigureError {
         match self {
             ConfigureError::FnNotFound { name } => format!(
                 "no configurable function `{name}` (pass `--fn <name>`, or ensure \
-                 `fn main` emits exactly one user function)"
+                 the FIRST `emit` in `fn main` names a user function)"
             ),
             ConfigureError::NonTunableParam { param, ty } => format!(
                 "parameter `{param}: {ty}` is not tunable — `datum configure` tunes \
@@ -87,12 +106,107 @@ fn tunable_dim(ty: &TypeExpr) -> Option<Dimension> {
     }
 }
 
-/// Extract a parameter's default value when it is a plain numeric literal.
-fn literal_default(expr: &Expr) -> Option<Quantity> {
+/// Whether a default expression is a plain numeric literal (`60.0mm`, `4`).
+fn is_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Number { .. } | Expr::Int { .. })
+}
+
+/// PURELY const-evaluate a default expression against the already-resolved earlier
+/// params (`resolved`): numeric literals, `-x`, `+`/`-`/`*`/`/` over [`Quantity`],
+/// and `Ident` lookups into `resolved`. Returns `None` if it references an
+/// unresolved name or does not reduce.
+///
+/// This mirrors the eval-side `const_quantity_pure` extended with the PROGRESSIVE
+/// `Ident` lookup — a deliberate, sound SUBSET of the fueled evaluator that covers
+/// every real default (the hinge chain + tests) while keeping `configure.rs` pure
+/// and decoupled from the geometry evaluator.
+fn const_eval_default(expr: &Expr, resolved: &BTreeMap<String, Quantity>) -> Option<Quantity> {
     match expr {
         Expr::Number { value, unit, .. } => quantity_from_literal(*value, unit).ok(),
         Expr::Int { value, .. } => Some(Quantity::count(*value as f64)),
+        Expr::Ident { name, .. } => resolved.get(name).copied(),
+        Expr::Unary {
+            op: UnOp::Neg,
+            operand,
+            ..
+        } => {
+            let q = const_eval_default(operand, resolved)?;
+            Some(Quantity::new(-q.value, q.dim))
+        }
+        Expr::Binary { op, lhs, rhs, .. } => {
+            let l = const_eval_default(lhs, resolved)?;
+            let r = const_eval_default(rhs, resolved)?;
+            match op {
+                BinOp::Add => l.checked_add(r).ok(),
+                BinOp::Sub => l.checked_sub(r).ok(),
+                BinOp::Mul => l.checked_mul(r).ok(),
+                BinOp::Div => l.checked_div(r).ok(),
+                BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
+            }
+        }
         _ => None,
+    }
+}
+
+/// The binding precedence of an arithmetic operator (higher binds tighter): used by
+/// [`format_expr`] to parenthesize only where required.
+fn bin_prec(op: &BinOp) -> u8 {
+    match op {
+        BinOp::Mul | BinOp::Div => 2,
+        BinOp::Add | BinOp::Sub => 1,
+        // Comparisons never appear in a numeric default; lowest precedence.
+        _ => 0,
+    }
+}
+
+/// The source spelling of a binary operator.
+fn bin_op_str(op: &BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Eq => "==",
+    }
+}
+
+/// Pretty-print a derived-default expression for the configure-table formula
+/// tooltip (`cav_w + 2 * side_wall`). Numeric literals keep their unit suffix;
+/// binary sub-expressions are parenthesized only where precedence requires it. Pure.
+fn format_expr(expr: &Expr) -> String {
+    format_expr_prec(expr, 0)
+}
+
+fn format_expr_prec(expr: &Expr, parent_prec: u8) -> String {
+    match expr {
+        Expr::Number { value, unit, .. } => format!("{value}{unit}"),
+        Expr::Int { value, .. } => value.to_string(),
+        Expr::Ident { name, .. } => name.clone(),
+        Expr::Unary {
+            op: UnOp::Neg,
+            operand,
+            ..
+        } => format!("-{}", format_expr_prec(operand, 3)),
+        Expr::Binary { op, lhs, rhs, .. } => {
+            let p = bin_prec(op);
+            let inner = format!(
+                "{} {} {}",
+                format_expr_prec(lhs, p),
+                bin_op_str(op),
+                format_expr_prec(rhs, p + 1),
+            );
+            if p < parent_prec {
+                format!("({inner})")
+            } else {
+                inner
+            }
+        }
+        // No other expr shape is valid in a numeric default; a readable fallback.
+        other => format!("{other:?}"),
     }
 }
 
@@ -134,15 +248,42 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
     })?;
 
     let mut rows = Vec::with_capacity(f.params.len());
+    // The progressively-resolved default values, in declaration order, so a DERIVED
+    // default (`cav_w + 2 * side_wall`) can const-evaluate against its earlier
+    // params exactly as the fueled evaluator binds them left-to-right.
+    let mut resolved: BTreeMap<String, Quantity> = BTreeMap::new();
     for p in &f.params {
         let dim = tunable_dim(&p.ty).ok_or_else(|| ConfigureError::NonTunableParam {
             param: p.name.node.clone(),
             ty: p.ty.name().to_string(),
         })?;
+        let (derived, default, formula) = match &p.default {
+            // No default expression at all: a REQUIRED parameter.
+            None => (false, None, None),
+            Some(expr) if is_literal(expr) => {
+                // A plain literal default (the free-driver common case).
+                let lit = const_eval_default(expr, &resolved);
+                if let Some(q) = lit {
+                    resolved.insert(p.name.node.clone(), q);
+                }
+                (false, lit, None)
+            }
+            Some(expr) => {
+                // A computed (derived) default: const-eval it against the earlier
+                // resolved params; keep a pretty formula for the tooltip either way.
+                let val = const_eval_default(expr, &resolved);
+                if let Some(q) = val {
+                    resolved.insert(p.name.node.clone(), q);
+                }
+                (true, val, Some(format_expr(expr)))
+            }
+        };
         rows.push(ArgRow {
             name: p.name.node.clone(),
             dim,
-            default: p.default.as_ref().and_then(literal_default),
+            default,
+            derived,
+            formula,
         });
     }
 
@@ -158,7 +299,13 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
 }
 
 /// Render the Go-style private-sibling wrapper `.datum` text for `model`, pinning
-/// each argument to `pinned[name]` (falling back to the row's literal default).
+/// EXACTLY the arguments present in `pinned` (in declaration order).
+///
+/// Pinned-only by design: a free row is pinned by the CLI/GUI (its literal default
+/// seeds the pin set), so today's all-literal parts keep today's output; a DERIVED
+/// row is OMITTED unless the user pinned it, so it keeps following its formula when
+/// a driving param is edited later. There is no `.or(default)` fallback and no
+/// benign-zero arm — a wrapper never freezes a value the user did not pin.
 ///
 /// The output is a plain private function in the SAME module — no `pub`, no
 /// `import`, no `fn main` (Go-style sibling visibility). The text is deterministic:
@@ -167,18 +314,13 @@ pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> 
     // The pinned argument lines, shared between the unit- and value-return forms.
     let mut args = String::new();
     for row in &model.rows {
-        let q = pinned.get(&row.name).copied().or(row.default);
-        let val = match q {
-            Some(q) => crate::ir::format_quantity(&q),
-            // The GUI always supplies a value; a literal-less default falls back to
-            // a benign zero so the file still parses (and the user sees it explicitly).
-            None => match row.dim {
-                Dimension::Length => "0mm".to_string(),
-                Dimension::Angle => "0deg".to_string(),
-                Dimension::Count | Dimension::Dimensionless => "0".to_string(),
-            },
-        };
-        args.push_str(&format!("        {}: {},\n", row.name, val));
+        if let Some(q) = pinned.get(&row.name) {
+            args.push_str(&format!(
+                "        {}: {},\n",
+                row.name,
+                crate::ir::format_quantity(q)
+            ));
+        }
     }
 
     let mut s = String::new();
@@ -235,9 +377,88 @@ mod tests {
         assert_eq!(m.rows[0].name, "w");
         assert_eq!(m.rows[0].dim, Dimension::Length);
         assert_eq!(m.rows[0].default, Some(Quantity::mm(60.0)));
+        // Every default here is a plain LITERAL: none is derived, none has a formula.
+        assert!(!m.rows[0].derived);
+        assert_eq!(m.rows[0].formula, None);
+        assert!(!m.rows[0].is_required());
         assert_eq!(m.rows[2].dim, Dimension::Count);
         assert_eq!(m.rows[2].default, Some(Quantity::count(4.0)));
         assert_eq!(m.rows[3].dim, Dimension::Angle);
+    }
+
+    #[test]
+    fn discovers_a_derived_default_with_value_and_formula() {
+        // A synthetic backward-referencing chain: `b = a + 2mm`.
+        let p = program_of(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part(a: Length = 10.0mm, b: Length = a + 2.0mm) -> Solid {
+                return box(a, b, 5.0mm);
+            }
+        "#,
+        );
+        let m = discover_args(&p, "part").expect("configurable");
+        // `a` is a free literal row.
+        assert!(!m.rows[0].derived);
+        assert_eq!(m.rows[0].default, Some(Quantity::mm(10.0)));
+        assert_eq!(m.rows[0].formula, None);
+        // `b` is DERIVED: const-evaluated to 12mm, with a formula, not required.
+        assert!(m.rows[1].derived, "b's default is a formula");
+        let bd = m.rows[1].default.expect("b const-evaluates");
+        assert!(crate::units::approx_eq(bd.value, 12.0, 1e-9), "b = 12mm, got {}", bd.value);
+        assert_eq!(m.rows[1].formula.as_deref(), Some("a + 2mm"));
+        assert!(!m.rows[1].is_required());
+    }
+
+    #[test]
+    fn discovers_the_hinge_width_chain_derived_rows() {
+        // A faithful slice of the rewritten hinge width chain.
+        let p = program_of(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part(
+                plate_len:   Length = 60.0mm,
+                bp_width:    Length = 25.1mm,
+                side_clear:  Length = 0.4mm,
+                cav_w:       Length = bp_width + side_clear,
+                side_wall:   Length = 2.75mm,
+                rib_width:   Length = cav_w + 2 * side_wall,
+            ) -> Solid {
+                return box(plate_len, plate_len, 5.0mm);
+            }
+        "#,
+        );
+        let m = discover_args(&p, "part").expect("configurable");
+        let row = |n: &str| m.rows.iter().find(|r| r.name == n).unwrap();
+        // A free driver row.
+        assert!(!row("plate_len").derived);
+        assert_eq!(row("plate_len").formula, None);
+        assert_eq!(row("plate_len").default, Some(Quantity::mm(60.0)));
+        // The derived channel width ≈ 25.5, with a formula naming its driver.
+        let cav = row("cav_w");
+        assert!(cav.derived);
+        let cd = cav.default.expect("cav_w const-evaluates");
+        assert!(crate::units::approx_eq(cd.value, 25.5, 1e-9), "cav_w ≈ 25.5, got {}", cd.value);
+        assert!(cav.formula.as_deref().unwrap().contains("bp_width"));
+        // The next hop chains off cav_w → 25.5 + 2*2.75 = 31.0.
+        let rib = row("rib_width");
+        assert!(rib.derived);
+        assert!(crate::units::approx_eq(rib.default.unwrap().value, 31.0, 1e-9));
+    }
+
+    #[test]
+    fn a_param_with_no_default_is_required() {
+        let p = program_of(
+            r#"
+            fn main() { process fdm; emit part(w: 5.0mm); }
+            fn part(w: Length) -> Solid { return box(w, w, w); }
+        "#,
+        );
+        let m = discover_args(&p, "part").expect("configurable");
+        assert!(m.rows[0].is_required(), "a no-default param is required");
+        assert!(!m.rows[0].derived);
+        assert_eq!(m.rows[0].default, None);
+        assert_eq!(m.rows[0].formula, None);
     }
 
     #[test]
@@ -305,11 +526,55 @@ fn part_configured() -> Solid {
     }
 
     #[test]
-    fn wrapper_falls_back_to_defaults_when_unpinned() {
+    fn wrapper_writes_only_pinned_rows_not_defaults() {
+        // PINNED-ONLY (V6): the wrapper writes EXACTLY the pinned set. An unpinned
+        // row is ABSENT — no `.or(default)` fallback, no benign-zero arm. (This was
+        // the old literal-default fallback test.)
         let p = program_of(HINGEY);
         let m = discover_args(&p, "part").unwrap();
-        let text = render_wrapper(&m, &BTreeMap::new());
-        assert!(text.contains("w: 60mm,"));
-        assert!(text.contains("h: 40mm,"));
+        // Pin only `w`; leave `h`, `n`, `a` unpinned.
+        let mut pinned = BTreeMap::new();
+        pinned.insert("w".to_string(), Quantity::mm(62.5));
+        let text = render_wrapper(&m, &pinned);
+        assert!(text.contains("        w: 62.5mm,"), "the pinned row is present");
+        // Unpinned rows are absent — match the indented ARG line, not the header
+        // comment `// Source fn: part` (which contains the substring "n: p").
+        assert!(!text.contains("        h:"), "an unpinned row is absent (no default fallback)");
+        assert!(!text.contains("        n:"), "an unpinned row is absent");
+        assert!(!text.contains("        a:"), "an unpinned row is absent");
+        // An empty pin set yields an argument-less call (nothing frozen).
+        let empty = render_wrapper(&m, &BTreeMap::new());
+        assert!(!empty.contains("        w:"));
+        assert!(!empty.contains("        h:"));
+    }
+
+    #[test]
+    fn wrapper_omits_unpinned_derived_rows_but_keeps_pinned_free_rows() {
+        // The pinned-only golden on a hinge-like derived chain: free rows pinned
+        // (present), derived rows unpinned (absent, so they follow their formulas).
+        let p = program_of(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part(
+                plate_len:  Length = 60.0mm,
+                bp_width:   Length = 25.1mm,
+                side_clear: Length = 0.4mm,
+                cav_w:      Length = bp_width + side_clear,
+            ) -> Solid {
+                return box(plate_len, cav_w, 5.0mm);
+            }
+        "#,
+        );
+        let m = discover_args(&p, "part").unwrap();
+        // Pin the three free rows (as the CLI seeds them); leave cav_w derived.
+        let mut pinned = BTreeMap::new();
+        pinned.insert("plate_len".to_string(), Quantity::mm(60.0));
+        pinned.insert("bp_width".to_string(), Quantity::mm(25.1));
+        pinned.insert("side_clear".to_string(), Quantity::mm(0.4));
+        let text = render_wrapper(&m, &pinned);
+        assert!(text.contains("plate_len: 60mm,"));
+        assert!(text.contains("bp_width: 25.1mm,"));
+        assert!(text.contains("side_clear: 0.4mm,"));
+        assert!(!text.contains("cav_w:"), "the unpinned derived row is omitted");
     }
 }

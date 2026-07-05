@@ -527,8 +527,8 @@ fn run_configure(
             Some(n) => n,
             None => {
                 eprintln!(
-                    "error: [E0473] no `--fn <name>` given and `fn main` does not emit \
-                     a single user function to configure"
+                    "error: [E0473] no `--fn <name>` given and the first `emit` in \
+                     `fn main` does not name a user function to configure"
                 );
                 return ExitCode::from(2);
             }
@@ -543,11 +543,15 @@ fn run_configure(
         }
     };
 
-    // Pin every argument: its literal default, overridden by `--set name=value`.
+    // Seed pins from the FREE (non-derived) rows' defaults only — a DERIVED row
+    // stays live (unpinned) so it follows its formula off its drivers. `--set` then
+    // pins any row (free or derived).
     let mut pinned = std::collections::BTreeMap::new();
     for row in &model.rows {
-        if let Some(d) = row.default {
-            pinned.insert(row.name.clone(), d);
+        if !row.derived {
+            if let Some(d) = row.default {
+                pinned.insert(row.name.clone(), d);
+            }
         }
     }
     for spec in sets {
@@ -570,6 +574,39 @@ fn run_configure(
     // Default: open the interactive window. `--headless` generates the wrapper below.
     if !headless {
         return launch_configure_gui(program, chosen, model, output);
+    }
+
+    // E0478: a REQUIRED parameter (no default at all, not derived) with no pinned
+    // value has nothing to write — the old silent-0mm hole. Fail loudly (exit 2).
+    for row in &model.rows {
+        if row.is_required() && !pinned.contains_key(&row.name) {
+            eprintln!(
+                "error: [E0478] required parameter `{}` of `{}` has no value — pass \
+                 `--set {}=<value>` or set it in the GUI",
+                row.name, model.fn_name, row.name
+            );
+            return ExitCode::from(2);
+        }
+    }
+
+    // V5: a default that FAILS to evaluate (divide-by-zero, unit mismatch, …) is a
+    // SOURCE error (exit 1) with its real span — what `datum build` would say — not
+    // a usage code. Validate the pinned + derived resolution BEFORE the E0476
+    // wrapper compile-check. `evaluate_for_configure` is pure datum-core (no OCCT).
+    let cfg = datum_core::eval::evaluate_for_configure(&program, &chosen, &pinned);
+    let cfg_errors: Vec<datum_core::Diagnostic> = cfg
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == datum_core::Severity::Error)
+        .cloned()
+        .collect();
+    if !cfg_errors.is_empty() {
+        eprint!("{}", render_all(&cfg_errors, &filename, &src));
+        eprintln!(
+            "error: `{}` rejected — a parameter default failed to evaluate",
+            filename
+        );
+        return ExitCode::FAILURE;
     }
 
     let text = render_wrapper(&model, &pinned);
@@ -596,7 +633,7 @@ fn run_configure(
         "OK: wrote {} — fn {}_configured() pins {} argument(s)",
         output.display(),
         model.fn_name,
-        model.rows.len()
+        pinned.len()
     );
     ExitCode::SUCCESS
 }

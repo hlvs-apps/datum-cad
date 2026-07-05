@@ -519,6 +519,42 @@ fn spacer(outer_d: Length = 20.0mm, bore_d: Length = 8.0mm, height: Length = 10.
 }
 ```
 
+### 6.1a Derived defaults — one driver, dependents follow
+
+A parameter default may reference any parameter declared **before** it, so a single measured driver
+computes the rest of a dimension chain (§3.3 of `LANGUAGE.md`). This is the `cabinet_hinge_mount`
+width chain: you caliper the physical baseplate (`bp_width`), pick the running clearance, and the
+channel width — "the bottom part" the baseplate slides into — plus the mouth gap, the rib, and the
+plate all follow. Edit a driver and its dependents recompute; passing an explicit argument (or `datum
+configure --set`) pins that node and cuts its incoming edge.
+
+```datum
+fn main() { process cnc_mill; emit channel(); }      // defaults drive the whole chain
+
+fn channel(
+    bp_width:   Length = 25.1mm,                     // measured — the physical baseplate
+    side_clear: Length =  0.4mm,                     // lateral running clearance
+    cav_w:      Length = bp_width + side_clear,      // ≈ 25.5 — the channel width
+    lip_over:   Length =  3.0mm,                     // capture-lip overhang per side
+    mouth_w:    Length = cav_w - 2 * lip_over,       // ≈ 19.5 — the gap between the lips
+    side_wall:  Length =  2.75mm,
+    rib_w:      Length = cav_w + 2 * side_wall,      // ≈ 31.0 — the rib containing the cavity
+    wing:       Length = 12.5mm,
+    plate_w:    Length = rib_w + 2 * wing,           // ≈ 56.0 — the full plate
+) -> Solid {
+    require(mouth_w < cav_w);                         // the mouth is narrower than the channel
+    require(rib_w   > cav_w);                         // the rib contains the cavity
+    require(plate_w > rib_w);                         // the wings extend the rib outward
+    let axis: Axis = datum_z();
+    return box(plate_w, plate_w, rib_w);             // (illustrative — real chain carves lips)
+}
+```
+
+Keep the `require`s: a derived default is only as sound as its driver, and the guards still fire on a
+pinned override that would break the geometry. Couple only what physically couples — in the hinge the
+widths chain to widths, while `slide_clear` (the baseplate THICKNESS clearance, which sets cavity
+HEIGHT) stays an independent driver.
+
 ### 6.2 A bored part exposing a provided interface
 
 ```datum

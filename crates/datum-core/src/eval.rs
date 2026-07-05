@@ -179,6 +179,11 @@ pub struct ConfigureEval {
     pub design: Design,
     pub root: Option<ShapeId>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The final bound value of every parameter of the configured function (V13):
+    /// a param resolved via its (possibly DERIVED) default appears here with its
+    /// computed value. This is the map the GUI shows for unpinned derived rows.
+    /// Key-ordered by parameter name for determinism.
+    pub resolved_args: BTreeMap<String, Quantity>,
 }
 
 /// Evaluate one part FUNCTION directly with the GUI's pinned argument values,
@@ -202,6 +207,7 @@ pub fn evaluate_for_configure(
         design: ev.design,
         root,
         diagnostics: ev.diagnostics,
+        resolved_args: ev.resolved_args,
     }
 }
 
@@ -367,6 +373,11 @@ struct Evaluator<'a> {
     /// and records it into [`Design::dim_provenance`]. `false` (the default) on
     /// every ordinary compile ⇒ ZERO IR change, ZERO overhead.
     prov_active: bool,
+    /// During `datum configure` ([`Evaluator::run_configure`]), the final bound
+    /// value of each parameter of the configured function (V13) — including a param
+    /// resolved via its DERIVED default. Read into [`ConfigureEval::resolved_args`].
+    /// Empty on every ordinary compile.
+    resolved_args: BTreeMap<String, Quantity>,
 }
 
 /// A non-recoverable evaluation failure (the carried diagnostic was already
@@ -417,6 +428,7 @@ impl<'a> Evaluator<'a> {
             require_entry_main: false,
             aborted: false,
             prov_active: false,
+            resolved_args: BTreeMap::new(),
         }
     }
 
@@ -1760,18 +1772,23 @@ impl<'a> Evaluator<'a> {
         for p in &f.params {
             let q = match pinned.get(&p.name.node).copied() {
                 Some(q) => q,
-                // Fall back to the parameter's default when the GUI omits a value.
+                // Fall back to the parameter's default. Evaluate it against the
+                // PROGRESSIVELY-built scope (params 0..i already bound above), so a
+                // DERIVED default may reference any EARLIER parameter — reading its
+                // FINAL pinned-or-defaulted value. Left-to-right, in the fueled
+                // evaluator (so a runaway default is E0300, never a hang).
                 None => match &p.default {
-                    Some(default) => {
-                        let mut empty = Scope::new();
-                        match self.eval_expr(default, &mut empty) {
-                            Ok(Value::Number(q)) => q,
-                            _ => continue,
-                        }
-                    }
+                    Some(default) => match self.eval_expr(default, &mut scope) {
+                        Ok(Value::Number(q)) => q,
+                        _ => continue,
+                    },
                     None => continue,
                 },
             };
+            // Record the resolved value for the GUI's unpinned-derived display (V13).
+            self.resolved_args.insert(p.name.node.clone(), q);
+            // A param resolved via its default keeps its own `Direct` provenance
+            // (it IS that param), so a derived param's dimension stays editable.
             scope.bind_prov(
                 p.name.node.clone(),
                 Value::Number(q),
@@ -2537,7 +2554,7 @@ impl<'a> Evaluator<'a> {
             if apply_overrides {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
                     let reference = self
-                        .param_reference_quantity(slot[i], p.default.as_ref());
+                        .param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
                     match self.validate_override(&p.name.node, q, reference, span) {
                         Ok(qq) => {
                             self.overrides_applied.insert(p.name.node.clone());
@@ -2580,9 +2597,13 @@ impl<'a> Evaluator<'a> {
                     (self.eval_expr(expr, scope)?, p)
                 }
                 Source::Default(expr) => {
-                    let mut empty = Scope::new();
+                    // A default may reference any parameter declared BEFORE it in
+                    // this signature: evaluate it against the PROGRESSIVELY-built
+                    // `callee_scope` (params 0..i already bound below in this loop),
+                    // left-to-right. Provenance stays `None` — the default's reads do
+                    // not leak into dim provenance.
                     (
-                        self.eval_expr(expr, &mut empty)?,
+                        self.eval_expr(expr, &mut callee_scope)?,
                         crate::ir::Provenance::None,
                     )
                 }
@@ -2614,16 +2635,24 @@ impl<'a> Evaluator<'a> {
 
     /// The reference [`Quantity`] an override is validated against (for the
     /// dimension/finiteness check): the dimension of the bound argument expression
-    /// or the default. We evaluate it side-effect-free in an empty scope; if it is
-    /// not a constant number we fall back to `None` (the override's own dimension
-    /// is then accepted as-is, finiteness still checked).
+    /// or the default. We const-evaluate it side-effect-free; if it is not a pure
+    /// constant number (e.g. a DERIVED default that references an earlier param), we
+    /// fall back to the parameter's DECLARED dimension so the E0362 check still
+    /// fires (V14). Only `.dim` is read by [`Self::validate_override`], so the
+    /// placeholder value is irrelevant. A non-dimensional declared type yields
+    /// `None` (the override's own dimension is then accepted, finiteness checked).
     fn param_reference_quantity(
         &self,
         bound: Option<&Expr>,
         default: Option<&Expr>,
+        ty: &crate::ast::TypeExpr,
     ) -> Option<Quantity> {
-        let expr = bound.or(default)?;
-        const_quantity_pure(expr)
+        if let Some(expr) = bound.or(default) {
+            if let Some(q) = const_quantity_pure(expr) {
+                return Some(q);
+            }
+        }
+        dimension_of_type(ty).map(|dim| Quantity::new(0.0, dim))
     }
 
     /// Validate an override value against the dimension of what it replaces. A
@@ -3896,6 +3925,23 @@ fn is_builtin(name: &str) -> bool {
     )
 }
 
+/// The tunable DIMENSION of a declared parameter type (`Length`/`Angle`/`Count`),
+/// or `None` for a non-dimensional (geometry / list / tuple) type. Used to recover
+/// an override's reference dimension when the default is a DERIVED (non-const)
+/// expression (V14).
+fn dimension_of_type(ty: &crate::ast::TypeExpr) -> Option<crate::units::Dimension> {
+    use crate::units::Dimension;
+    match ty {
+        crate::ast::TypeExpr::Named { name, .. } => match name.as_str() {
+            "Length" => Some(Dimension::Length),
+            "Angle" => Some(Dimension::Angle),
+            "Count" => Some(Dimension::Count),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Evaluate an expression to a constant [`Quantity`] purely (no scope, no
 /// diagnostics): used to read the DIMENSION of a literal default for an override
 /// check. Only literal / unary / binary arithmetic over literals reduces; anything
@@ -4608,6 +4654,170 @@ mod tests {
         assert!(crate::units::approx_eq(h, 6.0, 1e-9), "default height 6mm, got {h}");
     }
 
+    // -- C2: parameter defaults that reference EARLIER parameters ----------
+
+    /// The diameter of the first cylinder in a design — the default-chain tests
+    /// drive a cylinder's diameter off the resolved parameter to observe its value.
+    fn first_cyl_dia(r: &EvalResult) -> f64 {
+        r.design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
+                _ => None,
+            })
+            .expect("a cylinder")
+    }
+
+    const DERIVED_SRC: &str = r#"
+        fn part(a: Length = 10.0mm, b: Length = a + 2.0mm) -> Solid {
+            let axis: Axis = datum_z();
+            return cylinder(b, 5.0mm, axis);
+        }
+        fn main() { emit part(); }
+    "#;
+
+    #[test]
+    fn a_default_referencing_an_earlier_passed_arg_sees_the_passed_value() {
+        // `a` passed explicitly as 30mm; `b`'s default `a + 2mm` must read 30.
+        let src = r#"
+            fn part(a: Length = 10.0mm, b: Length = a + 2.0mm) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(b, 5.0mm, axis);
+            }
+            fn main() { emit part(a: 30.0mm); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "eval: {:?}", r.diagnostics);
+        assert!(
+            crate::units::approx_eq(first_cyl_dia(&r), 32.0, 1e-9),
+            "b = a(30) + 2 = 32, got {}",
+            first_cyl_dia(&r)
+        );
+    }
+
+    #[test]
+    fn a_default_referencing_an_earlier_default_sees_the_default_value() {
+        // Neither passed: `a` defaults to 10mm, `b`'s default sees a's default.
+        let r = eval(DERIVED_SRC);
+        assert!(!r.has_errors(), "eval: {:?}", r.diagnostics);
+        assert!(
+            crate::units::approx_eq(first_cyl_dia(&r), 12.0, 1e-9),
+            "b = a(10) + 2 = 12, got {}",
+            first_cyl_dia(&r)
+        );
+    }
+
+    #[test]
+    fn a_default_sees_the_final_overridden_value_of_an_earlier_param() {
+        // `--set a=50mm` overrides main's direct call; b's default must see the
+        // FINAL (overridden) value of a — not the literal default 10mm.
+        let mut overrides = BTreeMap::new();
+        overrides.insert("a".to_string(), Quantity::mm(50.0));
+        let r = eval_overrides(DERIVED_SRC, &overrides);
+        assert!(!r.has_errors(), "eval: {:?}", r.diagnostics);
+        assert!(
+            crate::units::approx_eq(first_cyl_dia(&r), 52.0, 1e-9),
+            "b = a(50) + 2 = 52, got {}",
+            first_cyl_dia(&r)
+        );
+    }
+
+    #[test]
+    fn a_chain_of_defaults_evaluates_left_to_right_and_midchain_override_rebinds_downstream() {
+        // Mirror the hinge width chain: w0 -> w1 -> w2 -> w3, each +1mm.
+        let src = r#"
+            fn widths(
+                w0: Length = 25.0mm,
+                w1: Length = w0 + 1.0mm,
+                w2: Length = w1 + 1.0mm,
+                w3: Length = w2 + 1.0mm,
+            ) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(w3, 5.0mm, axis);
+            }
+            fn main() { emit widths(); }
+        "#;
+        // All defaulted: w3 = 25 + 1 + 1 + 1 = 28.
+        let r = eval(src);
+        assert!(!r.has_errors(), "eval: {:?}", r.diagnostics);
+        assert!(crate::units::approx_eq(first_cyl_dia(&r), 28.0, 1e-9));
+        // Override the MIDDLE param w1 = 100mm; everything downstream rebinds
+        // (w2 = 101, w3 = 102), the upstream w0 is untouched.
+        let mut overrides = BTreeMap::new();
+        overrides.insert("w1".to_string(), Quantity::mm(100.0));
+        let r2 = eval_overrides(src, &overrides);
+        assert!(!r2.has_errors(), "eval: {:?}", r2.diagnostics);
+        assert!(
+            crate::units::approx_eq(first_cyl_dia(&r2), 102.0, 1e-9),
+            "w3 = w1(100) + 1 + 1 = 102, got {}",
+            first_cyl_dia(&r2)
+        );
+    }
+
+    #[test]
+    fn a_deep_default_chain_is_fuel_bounded_and_e0300s_never_hangs() {
+        // Each default references the previous, tripling the operation count; with
+        // tiny fuel the evaluator must abort with E0300 — the fuel guard covers
+        // default evaluation, so a pathological default chain can never hang.
+        let src = r#"
+            fn part(
+                a: Length = 1.0mm,
+                b: Length = a + a + a,
+                c: Length = b + b + b,
+                d: Length = c + c + c,
+            ) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, 5.0mm, axis);
+            }
+            fn main() { emit part(); }
+        "#;
+        let r = eval_fuel(src, 4);
+        assert!(r.has_errors(), "tiny fuel must abort: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0300"),
+            "expected E0300 fuel exhaustion, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_forward_referencing_default_is_rejected_by_typeck_e0100() {
+        // A default may only reference EARLIER params: `a = b + 1mm` references a
+        // LATER param `b`, so typeck rejects it as an unknown name (E0100). This
+        // pins the regression — eval never runs the forward reference.
+        let src = r#"
+            fn part(a: Length = b + 1.0mm, b: Length = 2.0mm) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(a, 5.0mm, axis);
+            }
+            fn main() { emit part(); }
+        "#;
+        let result = crate::pipeline::compile(src);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0100")),
+            "forward-referencing default must be E0100, got: {:?}",
+            result.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_normal_compile_leaves_dim_provenance_empty_same_ir() {
+        // Same-IR regression: a NORMAL (non-configure) compile of a part that uses
+        // derived defaults must record ZERO dim-provenance — provenance is a
+        // configure-only side-table, never in the shipped IR.
+        let r = eval(DERIVED_SRC);
+        assert!(!r.has_errors(), "eval: {:?}", r.diagnostics);
+        assert!(
+            r.design.dim_provenance.is_empty(),
+            "a normal compile must not populate dim_provenance, got {} entries",
+            r.design.dim_provenance.len()
+        );
+    }
+
     #[test]
     fn a_missing_required_arg_is_a_clean_error() {
         let src = r#"
@@ -5298,6 +5508,30 @@ mod tests {
         assert!(
             r.diagnostics.iter().any(|d| d.message.contains("dimension")),
             "expected a dimension error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn override_with_wrong_dimension_on_a_derived_default_param_still_fires_e0362() {
+        // V14: `b`'s default `a + 2mm` is not a pure constant (it references `a`), so
+        // the reference dimension is recovered from the DECLARED type (Length). An
+        // Angle override of a Length param must still fire E0362 — a derived default
+        // does not create a hole in the dimension check.
+        let src = r#"
+            fn part(a: Length = 10.0mm, b: Length = a + 2.0mm) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(b, 5.0mm, axis);
+            }
+            fn main() { emit part(); }
+        "#;
+        let mut overrides = BTreeMap::new();
+        overrides.insert("b".to_string(), Quantity::rad(1.0)); // Angle override of Length
+        let r = eval_overrides(src, &overrides);
+        assert!(r.has_errors(), "wrong-dimension override must be rejected");
+        assert!(
+            has_code(&r, "E0362"),
+            "expected E0362 dimension mismatch, got: {:?}",
             r.diagnostics
         );
     }

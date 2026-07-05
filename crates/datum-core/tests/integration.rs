@@ -3362,3 +3362,51 @@ mod cut_builtin {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Lane C — the hinge's DERIVED width chain resolves to the old literals (V17)
+// ---------------------------------------------------------------------------
+
+/// The rewritten `cabinet_hinge_mount` encodes its five width/countersink params as
+/// backward-referencing DERIVED defaults. Evaluating the part with NO pins must
+/// resolve each derived param to the value the old all-literal signature pinned —
+/// within 1e-9 (`25.1mm + 0.4mm` is not bit-identical to the literal `25.5mm` in
+/// f64). This pins the equivalence in CI and exercises the C2 default-scope fix.
+#[test]
+fn the_hinge_derived_defaults_resolve_to_the_old_literals() {
+    use datum_core::eval::evaluate_for_configure;
+    use std::collections::BTreeMap;
+
+    let src = example("cabinet_hinge_mount.datum");
+    let program = datum_core::parser::parse_source(&src).program;
+    let cfg = evaluate_for_configure(&program, "cabinet_hinge_mount", &BTreeMap::new());
+    assert!(
+        cfg.diagnostics.iter().all(|d| d.severity != Severity::Error),
+        "the hinge must evaluate cleanly in configure mode: {:?}",
+        cfg.diagnostics
+    );
+
+    let got = |name: &str| -> f64 {
+        cfg.resolved_args
+            .get(name)
+            .unwrap_or_else(|| panic!("resolved_args is missing `{name}`: {:?}", cfg.resolved_args))
+            .value
+    };
+    // (name, expected mm) — the derived chain against its old literal values.
+    for (name, want) in [
+        ("cav_w", 25.5),
+        ("mouth_width", 19.5),
+        ("rib_width", 31.0),
+        ("plate_width", 56.0),
+        ("cs_depth", 2.0),
+    ] {
+        assert!(
+            datum_core::units::approx_eq(got(name), want, 1e-9),
+            "derived `{name}` = {} should equal the old literal {want} (±1e-9)",
+            got(name)
+        );
+    }
+    // A free driver row keeps its literal default in the resolved map, too.
+    assert!(datum_core::units::approx_eq(got("plate_len"), 60.0, 1e-9));
+    assert!(datum_core::units::approx_eq(got("bp_width"), 25.1, 1e-9));
+}

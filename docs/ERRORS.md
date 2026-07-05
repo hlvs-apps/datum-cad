@@ -120,6 +120,7 @@ Message varies by site. High-frequency cases you will hit, each verified to fire
 | `x.inner` where `x: Length` | `` cannot access a field of `Length` `` | Only a `Solid`/`Part`/`StandardPart` has fields. |
 | `emit`/`process` inside `if`/`for` | `` `emit`/`process` may only declare a deliverable inside `fn main` `` | `emit` and `process` are **only** valid at the top level of `fn main` — not inside any `for` or `if` block, and not in other functions. Move them out. |
 | user `fn` arg type/arity/name wrong | `` `f` takes N argument(s)… `` / `` `f` has no parameter `x` `` / type-mismatch text | Match the declared signature; use named args to disambiguate. |
+| `fn part(a: Length = b + 1mm, b: Length = 2mm)` | `` unknown name `b` `` | A parameter default may only reference parameters declared **before** it. Reorder so `b` precedes `a`. |
 
 Example (dimension mismatch):
 ```
@@ -902,18 +903,25 @@ disambiguation.
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
   views surface as `note:` lines.) **Fix:** run where an OCCT/GL context is available, or drop `--color` to
   emit the wireframe line drawing.
-- **`E0473`/`E0475`/`E0476`/`E0477` (configure): usage errors of `datum configure` (exit `2`).** These are
-  CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
+- **`E0473`/`E0475`/`E0476`/`E0477`/`E0478` (configure): usage errors of `datum configure` (exit `2`).** These
+  are CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
-  determined — pass `--fn <name>`, or ensure `fn main` emits exactly one user function. **`E0475`**: the
-  chosen function has a parameter that is not `Length`/`Angle`/`Count` (a `Solid`/`Profile`/`Axis` arg the
+  determined — pass `--fn <name>`, or ensure the **first** `emit` in `fn main` names a user function. **`E0475`**:
+  the chosen function has a parameter that is not `Length`/`Angle`/`Count` (a `Solid`/`Profile`/`Axis` arg the
   GUI cannot tune) — `configure` pins **every** argument to a value, so a geometry-typed parameter makes the
   function non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
   Go-style private sibling needs the part to live in a clean **single-module directory** so sibling
   visibility resolves it; move the part into its own folder. **`E0477`**: a malformed `--set name=value`
-  override (unknown argument, or a value whose unit does not match the argument's dimension). **Fix:** correct
-  the invocation; none of these is a source bug. (A generated wrapper that fails to *recompile* for a genuine
-  source reason surfaces the normal source E-code, exit `1`, with the file kept.)
+  override (unknown argument, or a value whose unit does not match the argument's dimension). **`E0478`**: a
+  **required** parameter (one with **no default** at all — not a derived default, which computes itself) has no
+  value at generate time, so the wrapper would have nothing to write for it (the old silent-`0mm` hole).
+  **Fix:** pass `--set <name>=<value>` or set it in the GUI. For example, a part `fn tiny(w: Length) -> Solid`
+  with no default for `w`, run headless with no `--set`, reports
+  `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the GUI`.
+  **Fix (all):** correct the invocation; none of these is a source bug. (A generated wrapper that fails to
+  *recompile* for a genuine source reason surfaces the normal source E-code, exit `1`, with the file kept. In
+  particular a parameter **default that fails to evaluate** — a divide-by-zero or unit mismatch inside a
+  derived default — is that source case: it surfaces its real spanned E-code at exit `1`, not a usage code.)
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
@@ -1020,6 +1028,14 @@ measured failure — not a false alarm.
   is indeterminate; **0** only when fully measured and all-clear.
 - **`datum optimize …`** — **2** on argument-spec errors; otherwise success/failure per the search
   outcome.
+- **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
+  part function, discover its tunable args, and (headless) write a Go-style pinned wrapper.
+  **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0476` the wrapper does not
+  compile against the original, `E0477` a bad `--set`, `E0478` a **required** param with no value);
+  **1** if the source is rejected or a parameter **default fails to evaluate** (its real spanned E-code);
+  **0** on a written wrapper. A **derived** default (one that references an earlier param) is left
+  live/unpinned in the wrapper unless the user pins it via `--set`, so editing a driver keeps its
+  dependents following.
 
 ### Key invariant for the repair loop
 
