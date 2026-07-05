@@ -42,6 +42,11 @@ pub struct ViewRender {
 pub struct RenderData {
     pub mesh: TriMesh,
     pub views: Vec<ViewRender>,
+    /// The final resolved value of EVERY parameter after progressive default
+    /// evaluation (a pinned param's pinned value; a derived one its live computed
+    /// value). The GUI refreshes each UNPINNED row's display from this so a derived
+    /// row shows the value its formula currently yields. Key-ordered for determinism.
+    pub resolved_args: BTreeMap<String, Quantity>,
 }
 
 /// Declutter a view's dimensions down to the readable set: only `Direct` (tunable,
@@ -539,6 +544,9 @@ pub fn build_render(
         )]
     })?;
     let design = ev.design;
+    // The final resolved value of every parameter — threaded out so the GUI can
+    // refresh each unpinned (derived) row to its live computed value.
+    let resolved_args = ev.resolved_args;
 
     // Enforce the part's `require(...)` constraints (the evaluator records whether each
     // holds, but the configure path skips the check phase). An out-of-range value would
@@ -591,7 +599,11 @@ pub fn build_render(
         );
     }
 
-    Ok(RenderData { mesh, views })
+    Ok(RenderData {
+        mesh,
+        views,
+        resolved_args,
+    })
 }
 
 #[cfg(test)]

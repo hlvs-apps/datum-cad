@@ -554,9 +554,13 @@ fn run_configure(
             }
         }
     }
+    // The explicit `--set` overrides, kept separately so they can layer on top of an
+    // existing wrapper's re-seeded pins when opening the GUI (C7).
+    let mut set_pins = std::collections::BTreeMap::new();
     for spec in sets {
         match parse_set(spec, &model) {
             Ok((name, q)) => {
+                set_pins.insert(name.clone(), q);
                 pinned.insert(name, q);
             }
             Err(msg) => {
@@ -573,7 +577,37 @@ fn run_configure(
 
     // Default: open the interactive window. `--headless` generates the wrapper below.
     if !headless {
-        return launch_configure_gui(program, chosen, model, output);
+        // C7 — Wrapper round-trip: an existing `-o` is the SOLE record of the user's
+        // pin set (the wrapper is pinned-only). Re-seed the GUI from it so a returning
+        // user's tuned values (and pin choices) survive, overlaid with any `--set`.
+        // A `-o` that is NOT one of our generated wrappers is a hand-written user file
+        // — REFUSE to overwrite it (E0479) rather than clobber it on the next Save.
+        let mut seed = std::collections::BTreeMap::new();
+        let mut have_seed = false;
+        if let Ok(existing) = std::fs::read_to_string(output) {
+            match datum_core::configure::parse_generated_wrapper(&existing, &model) {
+                Some(map) => {
+                    seed.extend(map);
+                    have_seed = true;
+                }
+                None => {
+                    eprintln!(
+                        "error: [E0479] `{}` already exists and is not a `datum configure` \
+                         generated wrapper — refusing to overwrite a hand-written file; \
+                         choose a different `-o`",
+                        output.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        // `--set` overrides layer on top of the re-seeded pins (each pins its row).
+        if !set_pins.is_empty() {
+            seed.extend(set_pins);
+            have_seed = true;
+        }
+        let seed = have_seed.then_some(seed);
+        return launch_configure_gui(program, chosen, model, output, seed);
     }
 
     // E0478: a REQUIRED parameter (no default at all, not derived) with no pinned
@@ -645,8 +679,9 @@ fn launch_configure_gui(
     fn_name: String,
     model: datum_core::configure::ArgModel,
     output: &Path,
+    seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
 ) -> ExitCode {
-    match datum_gui::launch(program, fn_name, model, output.to_path_buf()) {
+    match datum_gui::launch(program, fn_name, model, output.to_path_buf(), seed) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: configure GUI failed: {e}");
@@ -662,6 +697,7 @@ fn launch_configure_gui(
     _fn_name: String,
     _model: datum_core::configure::ArgModel,
     _output: &Path,
+    _seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
 ) -> ExitCode {
     eprintln!(
         "error: the configure GUI needs the `occt` build; re-run with `--headless` to \

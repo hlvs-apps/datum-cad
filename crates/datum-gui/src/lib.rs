@@ -27,13 +27,19 @@ use std::sync::Arc;
 /// Open the configure window for an already-validated part function. The caller (the
 /// CLI) has parsed the source and discovered `model`, so this only builds the app and
 /// runs the native event loop.
+///
+/// `seed` is the pinned name→value map to pre-load — the re-parsed pins of an existing
+/// generated wrapper at `-o` (plus any `--set` overrides), or `None` for a fresh open.
+/// A seeded row opens pinned at its value; unseeded rows fall back to the default
+/// free-pinned / derived-live pattern.
 pub fn launch(
     program: Program,
     fn_name: String,
     model: ArgModel,
     output: PathBuf,
+    seed: Option<BTreeMap<String, Quantity>>,
 ) -> eframe::Result<()> {
-    let app = app::ConfigureApp::new(Arc::new(program), fn_name, output, model);
+    let app = app::ConfigureApp::new(Arc::new(program), fn_name, output, model, seed);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])

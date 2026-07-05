@@ -6,7 +6,7 @@ use crate::session::{build_render, placed_dims, PlacedDim, RenderData};
 use crate::view2d::paint_plan;
 use crate::view3d;
 use datum_core::ast::Program;
-use datum_core::configure::{render_wrapper, ArgModel};
+use datum_core::configure::{render_wrapper, ArgModel, ArgRow};
 use datum_core::diag::{Diagnostic, Severity};
 use datum_core::ir::Provenance;
 use datum_core::units::{Dimension, Quantity};
@@ -58,6 +58,16 @@ pub struct ConfigureApp {
     /// Current value per row (display units: Length=mm, Angle=deg, Count=count),
     /// aligned with `model.rows`.
     display: Vec<f64>,
+    /// Whether each row is PINNED (its value is frozen and written to the wrapper),
+    /// aligned with `model.rows`. An unpinned DERIVED row follows its formula live —
+    /// it is omitted from [`Self::pinned_args`] so its default drives — and its
+    /// display refreshes from the build's `resolved_args` each rebuild.
+    pinned: Vec<bool>,
+    /// The `generation` at which the user last touched (edited/pinned) each row —
+    /// the edit-race guard (V16). A build only refreshes `display[i]` from
+    /// `resolved_args` when `edit_stamp[i] <= (that build's generation)`, so a value
+    /// the user changed WHILE the build was in flight is never clobbered by it.
+    edit_stamp: Vec<u64>,
 
     last_good: Option<RenderData>,
     status: String,
@@ -84,13 +94,35 @@ pub struct ConfigureApp {
 }
 
 impl ConfigureApp {
-    pub fn new(program: Arc<Program>, fn_name: String, output: PathBuf, model: ArgModel) -> Self {
-        // Seed each row's display value from its default (or 0 when none).
-        let display = model
-            .rows
-            .iter()
-            .map(|r| r.default.map(|q| to_display(q, r.dim)).unwrap_or(0.0))
-            .collect();
+    pub fn new(
+        program: Arc<Program>,
+        fn_name: String,
+        output: PathBuf,
+        model: ArgModel,
+        seed: Option<BTreeMap<String, Quantity>>,
+    ) -> Self {
+        // Seed each row from an existing wrapper's pins when present, else the free/
+        // derived/required default pattern:
+        //  - a SEEDED row → pinned at its saved value;
+        //  - a free row (`!derived && default.is_some()`) → pinned at its default;
+        //  - a derived row → unpinned/live (follows its formula);
+        //  - a required row (no default) → unpinned, seeded to 0 and badge-flagged.
+        let seed = seed.unwrap_or_default();
+        let mut display = Vec::with_capacity(model.rows.len());
+        let mut pinned = Vec::with_capacity(model.rows.len());
+        for row in &model.rows {
+            match seed.get(&row.name) {
+                Some(q) => {
+                    display.push(to_display(*q, row.dim));
+                    pinned.push(true);
+                }
+                None => {
+                    display.push(row.default.map(|q| to_display(q, row.dim)).unwrap_or(0.0));
+                    pinned.push(initial_pin(row));
+                }
+            }
+        }
+        let edit_stamp = vec![0u64; model.rows.len()];
         let (tx, rx) = channel();
         let mut app = ConfigureApp {
             program,
@@ -98,6 +130,8 @@ impl ConfigureApp {
             output,
             model,
             display,
+            pinned,
+            edit_stamp,
             last_good: None,
             status: "building…".to_string(),
             errors: Vec::new(),
@@ -119,14 +153,12 @@ impl ConfigureApp {
         app
     }
 
-    /// The pinned argument map from the current display values.
-    fn pinned(&self) -> BTreeMap<String, Quantity> {
-        self.model
-            .rows
-            .iter()
-            .zip(&self.display)
-            .map(|(r, &v)| (r.name.clone(), from_display(v, r.dim)))
-            .collect()
+    /// The argument map sent to `build_render` (and written by [`Self::save`]):
+    /// ONLY the pinned rows. An unpinned derived row is OMITTED so its default (the
+    /// formula) drives — this is what makes "edit the lips distance, the rest follows"
+    /// work. A pure function of `(rows, display, pinned)` so it is unit-testable.
+    fn pinned_args(&self) -> BTreeMap<String, Quantity> {
+        pinned_args(&self.model, &self.display, &self.pinned)
     }
 
     fn spawn_rebuild(&mut self) {
@@ -134,7 +166,7 @@ impl ConfigureApp {
         let generation = self.generation;
         let program = self.program.clone();
         let fn_name = self.fn_name.clone();
-        let pinned = self.pinned();
+        let pinned = self.pinned_args();
         let tx = self.tx.clone();
         self.in_flight = true;
         std::thread::spawn(move || {
@@ -154,6 +186,21 @@ impl ConfigureApp {
             }
             match result {
                 Ok(rd) => {
+                    // Refresh each UNPINNED row's display to the value its formula
+                    // now yields (`resolved_args`), so a derived row shows live. The
+                    // edit-race guard (V16): skip a row the user touched AFTER this
+                    // build was spawned (`edit_stamp > generation`), so an in-flight
+                    // build never clobbers a fresher edit.
+                    for i in 0..self.model.rows.len() {
+                        if !should_refresh(self.pinned[i], self.edit_stamp[i], generation) {
+                            continue;
+                        }
+                        let name = &self.model.rows[i].name;
+                        let dim = self.model.rows[i].dim;
+                        if let Some(q) = rd.resolved_args.get(name) {
+                            self.display[i] = to_display(*q, dim);
+                        }
+                    }
                     self.last_good = Some(rd);
                     self.errors.clear();
                     self.status = "up to date".to_string();
@@ -184,7 +231,7 @@ impl ConfigureApp {
     }
 
     fn save(&mut self) {
-        let text = render_wrapper(&self.model, &self.pinned());
+        let text = render_wrapper(&self.model, &self.pinned_args());
         match std::fs::write(&self.output, &text) {
             Ok(()) => self.status = format!("saved {}", self.output.display()),
             Err(e) => self.status = format!("save failed: {e}"),
@@ -219,47 +266,117 @@ impl eframe::App for ConfigureApp {
                 ui.label("Tune any argument — the views rebuild live.");
                 ui.separator();
 
-                let mut changed = false;
+                let mut dirtied = false;
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     egui::Grid::new("args")
                         .num_columns(3)
                         .striped(true)
                         .show(ui, |ui| {
-                            for (i, row) in self.model.rows.iter().enumerate() {
-                                let tag = if on_plan.contains(&row.name) { "●" } else { " " };
-                                ui.label(tag);
-                                ui.label(&row.name);
-                                let resp = ui.add(
-                                    egui::DragValue::new(&mut self.display[i])
-                                        .speed(unit_speed(row.dim))
-                                        .suffix(unit_suffix(row.dim)),
+                            for i in 0..self.model.rows.len() {
+                                // Row facts into locals so the mutable field edits
+                                // below do not fight the `self.model` borrow.
+                                let name = self.model.rows[i].name.clone();
+                                let dim = self.model.rows[i].dim;
+                                let derived = self.model.rows[i].derived;
+                                let required = self.model.rows[i].is_required();
+                                let formula = self.model.rows[i].formula.clone();
+
+                                // Pin toggle: ON freezes the current value into the
+                                // wrapper; OFF reverts a derived row to live (it
+                                // refreshes from `resolved_args` on the next rebuild).
+                                let mut pin = self.pinned[i];
+                                let pin_resp = ui.checkbox(&mut pin, "").on_hover_text(
+                                    if pin { "pinned" } else { "live — follows its default" },
                                 );
+                                if pin_resp.changed() {
+                                    self.pinned[i] = pin;
+                                    self.edit_stamp[i] = self.generation;
+                                    dirtied = true;
+                                }
+
+                                // Name, with the on-plan ● tag and a `required` badge
+                                // while an unset required row still needs a value.
+                                ui.horizontal(|ui| {
+                                    let tag = if on_plan.contains(&name) { "●" } else { " " };
+                                    ui.label(tag);
+                                    ui.label(&name);
+                                    if required && !self.pinned[i] {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(200, 60, 50),
+                                            "required",
+                                        );
+                                    }
+                                });
+
+                                // Value: an unpinned DERIVED row is DIMMED (muted text)
+                                // with its formula as a hover tooltip; editing it takes
+                                // control (pins the row).
+                                let dimmed = derived && !self.pinned[i];
+                                let resp = ui
+                                    .scope(|ui| {
+                                        if dimmed {
+                                            let muted = ui.visuals().weak_text_color();
+                                            ui.visuals_mut().override_text_color = Some(muted);
+                                        }
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.display[i])
+                                                .speed(unit_speed(dim))
+                                                .suffix(unit_suffix(dim)),
+                                        )
+                                    })
+                                    .inner;
+                                let resp = match &formula {
+                                    Some(f) => resp.on_hover_text(f),
+                                    None => resp,
+                                };
                                 if resp.changed() {
-                                    changed = true;
+                                    self.pinned[i] = true;
+                                    self.edit_stamp[i] = self.generation;
+                                    dirtied = true;
                                 }
                                 ui.end_row();
                             }
                         });
                 });
-                if changed {
+                if dirtied {
                     self.dirty = true;
                     self.last_edit = Instant::now();
                 }
 
                 ui.separator();
+                // Save is BLOCKED while any required row is unset (unpinned): the
+                // wrapper would omit it and the part could not build.
+                let unset_required: Vec<String> = (0..self.model.rows.len())
+                    .filter(|&i| self.model.rows[i].is_required() && !self.pinned[i])
+                    .map(|i| self.model.rows[i].name.clone())
+                    .collect();
+                let can_save = unset_required.is_empty();
                 ui.horizontal(|ui| {
-                    if ui.button("Save wrapper").clicked() {
+                    if ui
+                        .add_enabled(can_save, egui::Button::new("Save wrapper"))
+                        .clicked()
+                    {
                         self.save();
                     }
                     if ui.button("Reset defaults").clicked() {
-                        for (i, row) in self.model.rows.iter().enumerate() {
-                            self.display[i] =
-                                row.default.map(|q| to_display(q, row.dim)).unwrap_or(0.0);
+                        for i in 0..self.model.rows.len() {
+                            self.display[i] = self.model.rows[i]
+                                .default
+                                .map(|q| to_display(q, self.model.rows[i].dim))
+                                .unwrap_or(0.0);
+                            self.pinned[i] = initial_pin(&self.model.rows[i]);
+                            self.edit_stamp[i] = self.generation;
                         }
                         self.dirty = true;
                         self.last_edit = Instant::now();
                     }
                 });
+                if !can_save {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(200, 60, 50),
+                        format!("set required before saving: {}", unset_required.join(", ")),
+                    );
+                }
                 ui.label(format!("→ {}", self.output.display()));
                 ui.separator();
                 ui.label(&self.status);
@@ -385,6 +502,11 @@ impl eframe::App for ConfigureApp {
                                     .suffix(unit_suffix(dim)),
                             );
                             if resp.changed() {
+                                // Tuning a clicked plan dimension pins that row — the
+                                // only way click-to-edit on a mid-chain (derived) value
+                                // is meaningful (it would otherwise snap back to live).
+                                self.pinned[i] = true;
+                                self.edit_stamp[i] = self.generation;
                                 self.dirty = true;
                                 self.last_edit = Instant::now();
                             }
@@ -430,5 +552,104 @@ fn unit_speed(dim: Dimension) -> f64 {
         Dimension::Length => 0.1,
         Dimension::Angle => 0.5,
         Dimension::Count | Dimension::Dimensionless => 1.0,
+    }
+}
+
+/// The pinned-only argument map: EXACTLY the rows whose `pinned` flag is set, from
+/// the current `display` values. An unpinned derived row is OMITTED so its default
+/// (the formula) drives on the next rebuild — "edit the lips distance, the rest
+/// follows". Extracted from [`ConfigureApp::pinned_args`] so it is unit-testable.
+fn pinned_args(model: &ArgModel, display: &[f64], pinned: &[bool]) -> BTreeMap<String, Quantity> {
+    let mut out = BTreeMap::new();
+    for (i, row) in model.rows.iter().enumerate() {
+        if pinned[i] {
+            out.insert(row.name.clone(), from_display(display[i], row.dim));
+        }
+    }
+    out
+}
+
+/// The initial pin state for a row on a FRESH open (no wrapper seed): a FREE row (a
+/// literal default) opens pinned; a DERIVED row opens live (unpinned) to follow its
+/// formula; a REQUIRED row (no default) opens unpinned so its `required` badge shows
+/// until the user sets it.
+fn initial_pin(row: &ArgRow) -> bool {
+    !row.derived && row.default.is_some()
+}
+
+/// Whether a build of generation `applied_gen` may refresh row `i`'s display from its
+/// `resolved_args` value: only UNPINNED rows the user did NOT touch after this build
+/// was spawned (`edit_stamp <= applied_gen`). This is the edit-race guard (V16) — an
+/// in-flight build never clobbers a fresher edit.
+fn should_refresh(pinned: bool, edit_stamp: u64, applied_gen: u64) -> bool {
+    !pinned && edit_stamp <= applied_gen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model() -> ArgModel {
+        ArgModel {
+            fn_name: "part".into(),
+            ret: Some("Solid".into()),
+            rows: vec![
+                ArgRow {
+                    name: "w".into(),
+                    dim: Dimension::Length,
+                    default: Some(Quantity::mm(60.0)),
+                    derived: false,
+                    formula: None,
+                },
+                ArgRow {
+                    name: "cav_w".into(),
+                    dim: Dimension::Length,
+                    default: Some(Quantity::mm(25.5)),
+                    derived: true,
+                    formula: Some("bp_width + side_clear".into()),
+                },
+                ArgRow {
+                    name: "req".into(),
+                    dim: Dimension::Length,
+                    default: None,
+                    derived: false,
+                    formula: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn initial_pin_pins_free_rows_only() {
+        let m = model();
+        assert!(initial_pin(&m.rows[0]), "a free literal row opens pinned");
+        assert!(!initial_pin(&m.rows[1]), "a derived row opens live");
+        assert!(!initial_pin(&m.rows[2]), "a required row opens unpinned");
+    }
+
+    #[test]
+    fn pinned_args_omits_unpinned_rows() {
+        let m = model();
+        let display = vec![62.5, 26.5, 0.0];
+        // Only `w` pinned → only `w` is written; derived + required omitted.
+        let args = pinned_args(&m, &display, &[true, false, false]);
+        assert_eq!(args.len(), 1);
+        assert_eq!(args.get("w"), Some(&Quantity::mm(62.5)));
+        assert!(!args.contains_key("cav_w"));
+        assert!(!args.contains_key("req"));
+        // Pinning the derived row too writes it at its current display value.
+        let args2 = pinned_args(&m, &display, &[true, true, false]);
+        assert_eq!(args2.get("cav_w"), Some(&Quantity::mm(26.5)));
+    }
+
+    #[test]
+    fn should_refresh_guards_pins_and_in_flight_edits() {
+        // Unpinned + untouched since this build's spawn → refresh.
+        assert!(should_refresh(false, 3, 5));
+        assert!(should_refresh(false, 5, 5));
+        // Pinned → never refreshed (the user owns the value).
+        assert!(!should_refresh(true, 0, 5));
+        // Touched AFTER the build was spawned (edit_stamp > gen) → not clobbered.
+        assert!(!should_refresh(false, 6, 5));
     }
 }
