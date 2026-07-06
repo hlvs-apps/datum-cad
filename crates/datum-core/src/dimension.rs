@@ -85,10 +85,20 @@ const MAX_PATTERN_WALK: i64 = 64;
 /// distinct frame), so the visited key includes the frame's translation.
 pub fn driven_dimensions(design: &Design, root: ShapeId) -> Vec<DrivenDim> {
     let mut out = Vec::new();
-    let mut visited: Vec<(usize, [i64; 3], [i64; 9])> = Vec::new();
+    let mut visited: std::collections::BTreeSet<(usize, [i64; 3], [i64; 9])> =
+        std::collections::BTreeSet::new();
     walk(design, root, Xform::identity(), &mut out, &mut visited);
     out
 }
+
+/// A global ceiling on distinct (shape, frame) nodes the walk visits. Patterns take
+/// and return a `Solid`, so `linear_pattern(linear_pattern(…))` fans out ~64^depth
+/// distinct frames — a runaway that would hang this GUI helper (it is NOT the
+/// fuel-bounded sandbox evaluator, so nothing else caps it). Bail once exceeded: the
+/// emitted dim set truncates at a deterministic point (the walk order is fixed) rather
+/// than the tool hanging. No real part approaches this — a 1000-copy pattern re-walks
+/// its base at most [`MAX_PATTERN_WALK`] times per level.
+const MAX_WALK_FRAMES: usize = 200_000;
 
 /// Quantize a frame into a stable, hashable fingerprint (floats can't be `Eq`) — the
 /// shape id, the translation, AND the full 3×3 rotation, all quantized at 1e-4 (the
@@ -114,8 +124,15 @@ fn walk(
     id: ShapeId,
     frame: Xform,
     out: &mut Vec<DrivenDim>,
-    visited: &mut Vec<(usize, [i64; 3], [i64; 9])>,
+    visited: &mut std::collections::BTreeSet<(usize, [i64; 3], [i64; 9])>,
 ) {
+    // Runaway guard: once the walk has visited MAX_WALK_FRAMES distinct frames, stop.
+    // This bounds pathologically nested patterns (~64^depth frames) to a finite,
+    // deterministic amount of work instead of hanging the configure GUI.
+    if visited.len() >= MAX_WALK_FRAMES {
+        return;
+    }
+
     let Some(shape) = design.shapes.get(id.0) else {
         return;
     };
@@ -124,10 +141,9 @@ fn walk(
     // sub-graph reachable by two pass-through parents). A pattern's per-copy walk
     // uses distinct frames, so each copy still gets its own dimensions.
     let key = frame_key(id, &frame);
-    if visited.contains(&key) {
+    if !visited.insert(key) {
         return;
     }
-    visited.push(key);
 
     match &shape.kind {
         // --- Transforms: compose into the frame, recurse into the base. ---------
