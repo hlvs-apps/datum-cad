@@ -137,6 +137,29 @@ pub struct ReferenceMarker {
     pub axis_len_mm: f64,
 }
 
+/// A two-jaw parallel-gripper overlay, in the part's OWN 3D frame (mm) — the `datum
+/// robot-plan` "how to grab" annotation. It draws a schematic standard gripper straddling
+/// the grasp: TWO rectangular finger outlines offset `±(jaw_width/2 + clearance)` along
+/// [`close_axis`](GripperOverlay::close_axis), each extending back along
+/// [`approach`](GripperOverlay::approach) (the direction the gripper comes IN from), joined
+/// by a back-bar body. Projected into EACH view by [`Drawing::layout`] (the same HLR frame
+/// the segments use) and drawn in a DISTINCT color ([`GRIPPER_COLOR`], strong teal —
+/// separate from the red grip crosshair and the orange datum marker). Purely additive: an
+/// empty [`Drawing::grippers`] leaves every render byte-for-byte the un-annotated drawing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GripperOverlay {
+    /// The grasp point (AABB center), in the part's own frame (mm) — where the jaws close.
+    pub position: [f64; 3],
+    /// The unit axis the jaws CLOSE along (the two fingers straddle the part along this).
+    pub close_axis: [f64; 3],
+    /// The unit APPROACH axis the gripper comes in along (the fingers + body extend along
+    /// `+approach`, away from the part toward the wrist). Perpendicular to `close_axis`.
+    pub approach: [f64; 3],
+    /// The jaw opening (mm) — the extent the jaws close across; the fingers sit just outside
+    /// it (`± (jaw_width/2 + clearance)`).
+    pub jaw_width_mm: f64,
+}
+
 /// A placed overlay line (mm, top-left origin, Y-down) with an explicit RGB `color`, drawn
 /// ON TOP of a view's wireframe OR shaded raster (unlike a [`LineP`], which a shaded view
 /// replaces with its raster). Carries the grip crosshair + jaw-close arrows so they stay
@@ -200,6 +223,11 @@ pub struct Drawing {
     /// -state images). Projected into every view by [`Drawing::layout`] in [`REF_MARKER_COLOR`].
     /// Empty by default (every non-assembly caller), so the render is byte-for-byte unchanged.
     pub reference_markers: Vec<ReferenceMarker>,
+    /// Two-jaw gripper overlays, in the part's OWN 3D frame — the `datum robot-plan` "how to
+    /// grab" annotation. Projected into every view by [`Drawing::layout`] in
+    /// [`GRIPPER_COLOR`]. Empty by default (every non-grab caller), so the render is
+    /// byte-for-byte unchanged.
+    pub grippers: Vec<GripperOverlay>,
 }
 
 /// Project the four Phase-1 views of `root` and measure its overall extents, returning
@@ -305,6 +333,7 @@ pub fn project_drawing_with(
             // segments); overlays never affect placement, so leave them empty here.
             overlays: Vec::new(),
             reference_markers: Vec::new(),
+            grippers: Vec::new(),
         };
         let provisional_layout = provisional.layout();
         for view in views.iter_mut() {
@@ -394,6 +423,9 @@ pub fn project_drawing_with(
         // Reference markers are attached by the caller (the robot-plan assembly-state path)
         // after projection; the default drawing has none.
         reference_markers: Vec::new(),
+        // Gripper overlays are attached by the caller (the robot-plan grab-sheet path) after
+        // projection; the default drawing has none.
+        grippers: Vec::new(),
     };
     Ok((drawing, warnings))
 }
@@ -582,6 +614,25 @@ const REF_MARKER_COLOR: [u8; 3] = [255, 140, 0];
 /// The reference-marker crosshair arm half-length (mm, on the sheet) — a touch larger than the
 /// grip cross so the datum reads as a distinct annotation.
 const REF_MARKER_CROSS_MM: f64 = 4.0;
+/// The two-jaw gripper overlay color (R, G, B) — a strong TEAL, DISTINCT from the red grip
+/// crosshair ([`OVERLAY_COLOR`]), the orange datum marker ([`REF_MARKER_COLOR`]), and the
+/// shaded part fills, so the "how to grab" gripper reads unmistakably.
+const GRIPPER_COLOR: [u8; 3] = [0, 168, 168];
+/// The gripper overlay stroke width (mm) — matches the grip overlay so the annotation reads
+/// clearly over a shaded render.
+const GRIPPER_WIDTH: f64 = OVERLAY_WIDTH;
+/// The gripper finger LENGTH (mm, own frame) — how far each jaw extends back along the
+/// approach axis (the visible finger reach).
+const GRIPPER_FINGER_LEN_MM: f64 = 12.0;
+/// The gripper finger WIDTH (mm, own frame) — the thin cross-section of each rectangular jaw
+/// along the close axis.
+const GRIPPER_FINGER_W_MM: f64 = 2.5;
+/// The jaw side CLEARANCE (mm, own frame) — the gap between the part's grasp extent and the
+/// inner face of each finger, so the fingers straddle (not overlap) the part.
+const GRIPPER_CLEARANCE_MM: f64 = 1.5;
+/// The gripper BODY height (mm, own frame) — the thickness of the back bar joining the two
+/// fingers, drawn beyond the finger tops along the approach axis.
+const GRIPPER_BODY_H_MM: f64 = 3.0;
 /// The grip crosshair arm half-length (mm, on the sheet).
 const OVERLAY_CROSS_MM: f64 = 3.0;
 /// The jaw-close arrowhead barb length + half-width (mm, on the sheet).
@@ -722,6 +773,48 @@ fn push_ref_marker(out: &mut Vec<OverlayLine>, ox: f64, oy: f64, axes: [(f64, f6
             color: REF_MARKER_COLOR,
         });
     }
+}
+
+/// The 3D edge segments (own frame, mm) of a schematic two-jaw parallel gripper straddling
+/// `g`'s grasp: two rectangular finger outlines offset `±(jaw_width/2 + clearance)` along the
+/// close axis — each extending `GRIPPER_FINGER_LEN_MM` back along `+approach` — plus a back-bar
+/// body joining their tops. Pure (no projection/placement): the caller projects each returned
+/// segment into a view. `close_axis`/`approach` are normalized defensively (a degenerate zero
+/// axis collapses that direction, never a NaN). Deterministic — a fixed `Vec` of 12 segments.
+fn gripper_segments_3d(g: &GripperOverlay) -> Vec<[[f64; 3]; 2]> {
+    let c = normalize3(g.close_axis);
+    let a = normalize3(g.approach);
+    let p = g.position;
+    // The fingers sit just OUTSIDE the grasp extent (half the jaw span + a side clearance).
+    let half_open = g.jaw_width_mm * 0.5 + GRIPPER_CLEARANCE_MM;
+    let fl = GRIPPER_FINGER_LEN_MM;
+    let fw = GRIPPER_FINGER_W_MM;
+    let bh = GRIPPER_BODY_H_MM;
+    // A point offset `cs` along the close axis and `ac` along the approach axis from the grasp.
+    let pt = |cs: f64, ac: f64| {
+        [
+            p[0] + c[0] * cs + a[0] * ac,
+            p[1] + c[1] * cs + a[1] * ac,
+            p[2] + c[2] * cs + a[2] * ac,
+        ]
+    };
+    // The four edges of the (close, approach)-plane rectangle spanning `[c_lo,c_hi]×[a_lo,a_hi]`.
+    let rect = |c_lo: f64, a_lo: f64, c_hi: f64, a_hi: f64| -> [[[f64; 3]; 2]; 4] {
+        let bl = pt(c_lo, a_lo);
+        let br = pt(c_hi, a_lo);
+        let tr = pt(c_hi, a_hi);
+        let tl = pt(c_lo, a_hi);
+        [[bl, br], [br, tr], [tr, tl], [tl, bl]]
+    };
+    let mut segs: Vec<[[f64; 3]; 2]> = Vec::with_capacity(12);
+    // Two fingers, straddling the part at ±half_open, each reaching from the grasp (0) back
+    // along +approach to the finger length.
+    for &s in &[-half_open, half_open] {
+        segs.extend_from_slice(&rect(s - fw * 0.5, 0.0, s + fw * 0.5, fl));
+    }
+    // The back-bar body joins the finger tops, spanning the full outer width beyond them.
+    segs.extend_from_slice(&rect(-half_open - fw * 0.5, fl, half_open + fw * 0.5, fl + bh));
+    segs
 }
 
 /// Escape a string for inclusion in SVG/XML text content and double-quoted attribute
@@ -975,6 +1068,26 @@ impl Drawing {
                         *ep = place(egx, egy);
                     }
                     push_ref_marker(&mut overlay, ox, oy, axes);
+                }
+
+                // Project each two-jaw gripper into THIS view (the same HLR page frame as the
+                // segments) then place it, so the finger outlines + back-bar body land
+                // consistently across the four views, in their own distinct color.
+                for gr in &self.grippers {
+                    for seg in gripper_segments_3d(gr) {
+                        let (g0x, g0y) = project_to_page(dir, seg[0]);
+                        let (g1x, g1y) = project_to_page(dir, seg[1]);
+                        let (a0x, a0y) = place(g0x, g0y);
+                        let (a1x, a1y) = place(g1x, g1y);
+                        overlay.push(OverlayLine {
+                            x1: a0x,
+                            y1: a0y,
+                            x2: a1x,
+                            y2: a1y,
+                            width: GRIPPER_WIDTH,
+                            color: GRIPPER_COLOR,
+                        });
+                    }
                 }
             }
 

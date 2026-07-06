@@ -1261,7 +1261,7 @@ fn robot_plan(
     output: &Path,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_core::assembly::{build_graph, solve};
-    use datum_core::draw::{project_drawing_with, GripOverlay, ReferenceMarker};
+    use datum_core::draw::{project_drawing_with, GripOverlay, GripperOverlay, ReferenceMarker};
     use datum_core::geom::{lower_shape_to, GeometryBackend, Handle};
     use datum_core::robot_plan::{build_manifest, MotionStep};
     use datum_core::{Diagnostic, Span};
@@ -1324,6 +1324,25 @@ fn robot_plan(
         let path = output.join(&plan.image);
         std::fs::write(&path, &png)
             .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))?;
+
+        // The "how to grab" sheet: the SAME own-frame shaded part, but with a two-jaw parallel
+        // gripper drawn straddling the measured grasp (fingers offset along the close axis,
+        // approaching along the grip's approach axis), in a distinct color. The plain
+        // `part-N.png` above stays clean (crosshair + jaw span only); this adds the gripper.
+        drawing.grippers = plan
+            .grip
+            .iter()
+            .map(|g| GripperOverlay {
+                position: g.position,
+                close_axis: g.close_axis,
+                approach: g.approach,
+                jaw_width_mm: g.jaw_width_mm,
+            })
+            .collect();
+        let grab_png = drawing.render_png();
+        let grab_path = output.join(&plan.grab_image);
+        std::fs::write(&grab_path, &grab_png)
+            .map_err(|e| io_err(format!("could not write {}: {e}", grab_path.display())))?;
     }
 
     // --- Whole-assembly BUILD-SEQUENCE images: start + one after each motion step ---
@@ -1427,8 +1446,10 @@ fn robot_plan(
     let n = manifest.parts.len();
     let s = manifest.steps.len();
     Ok(format!(
-        "OK: wrote robot plan to {} ({} part{}: plan.json + {} sheet{} + start.png + {} step image{})",
+        "OK: wrote robot plan to {} ({} part{}: plan.json + {} sheet{} + {} grab sheet{} + start.png + {} step image{})",
         output.display(),
+        n,
+        if n == 1 { "" } else { "s" },
         n,
         if n == 1 { "" } else { "s" },
         n,

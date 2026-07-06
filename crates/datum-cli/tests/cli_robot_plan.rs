@@ -93,6 +93,38 @@ fn robot_plan_bayonet_writes_manifest_and_two_part_sheets() {
 }
 
 #[test]
+fn robot_plan_writes_a_grab_sheet_per_part_with_a_gripper() {
+    // Each part gets a `grab-<part>.png` "how to grab" sheet (the own-frame shaded part plus a
+    // two-jaw gripper straddling the measured grasp), separate from its plain `part-N.png`.
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/bayonet_mount.datum");
+    let out = unique_dir();
+
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["robot-plan", file.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .status()
+        .expect("run datum robot-plan");
+    assert!(status.success(), "robot-plan should exit 0");
+
+    let bytes = std::fs::read(out.join("plan.json")).expect("plan.json written");
+    let plan: serde_json::Value = serde_json::from_slice(&bytes).expect("plan.json parses");
+    let parts = plan["parts"].as_array().expect("parts is an array");
+    assert_eq!(parts.len(), 2, "two sub-parts");
+
+    for part in parts {
+        // plan.json carries a grab_image distinct from the plain image.
+        let grab = part["grab_image"].as_str().expect("grab_image filename");
+        let img = part["image"].as_str().expect("image filename");
+        assert_ne!(grab, img, "the grab sheet is separate from the plain part sheet");
+        assert!(grab.starts_with("grab-"), "grab image named grab-<part>.png: {grab}");
+        // The grab sheet is written and non-empty (shaded GPU render — not byte-gated).
+        let png = std::fs::read(out.join(grab)).expect("grab sheet written");
+        assert!(!png.is_empty(), "grab sheet {grab} is non-empty");
+    }
+
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
 fn robot_plan_writes_the_build_sequence_images_start_then_insert_then_twist() {
     // The whole-assembly build sequence: `start.png` (retracted) + one image after each motion
     // step. The two-part bayonet's plug animates Insert then Twist ⇒ exactly two step images,

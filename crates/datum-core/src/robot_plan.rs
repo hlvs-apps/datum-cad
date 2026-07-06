@@ -146,6 +146,10 @@ pub struct PartPlan {
     pub name: String,
     /// The image filename the CLI renders for this part (e.g. `part-0.png`).
     pub image: String,
+    /// The "how to grab" image filename (e.g. `grab-part-0.png`): the own-frame shaded part
+    /// with a two-jaw parallel gripper drawn straddling the measured grasp, in a distinct
+    /// color. The CLI renders this alongside [`image`](PartPlan::image).
+    pub grab_image: String,
     /// The start pose: the seat translated `+Z` by [`START_STANDOFF_MM`], identity
     /// rotation — where the part is held just above its seat before the insert.
     pub start_pose: Pose,
@@ -278,9 +282,11 @@ where
 
         let name = format!("part-{}", part.index);
         let image = format!("{name}.png");
+        let grab_image = format!("grab-{name}.png");
         let plan = PartPlan {
             name,
             image,
+            grab_image,
             start_pose,
             seat,
             grip: vec![grip],
@@ -789,6 +795,21 @@ mod tests {
         assert_eq!(m.steps[1].index, 2);
         assert_eq!(m.steps[1].motion, "twist", "the sequence ends on the locking twist");
         assert_eq!(m.steps[1].image, "step-02-part-1-twist.png");
+    }
+
+    #[test]
+    fn each_part_carries_a_grab_image_named_after_it() {
+        let (d, g, s) = solved(BAYONET);
+        let m = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(small_box()))
+            .expect("graspable");
+        // Every part gets a distinct `grab-<part>.png` (the two-jaw "how to grab" sheet),
+        // separate from its plain `part-N.png`.
+        assert_eq!(m.parts[0].grab_image, "grab-part-0.png");
+        assert_eq!(m.parts[1].grab_image, "grab-part-1.png");
+        assert_ne!(m.parts[0].grab_image, m.parts[0].image);
+        // It serializes into plan.json.
+        let json = serde_json::to_string_pretty(&m).expect("serializes");
+        assert!(json.contains("\"grab_image\""), "json was: {json}");
     }
 
     #[test]
