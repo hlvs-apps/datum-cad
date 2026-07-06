@@ -2798,6 +2798,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_loft(shape, profiles, height.value, span)?
             }
             ShapeKind::Union => self.lower_union(shape, span)?,
+            ShapeKind::Fuse => self.lower_fuse(shape, span)?,
             ShapeKind::Cut => self.lower_cut(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
@@ -4841,6 +4842,72 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.backend
             .compound(&placed)
             .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `fuse(a, b, ...)` to ONE welded solid: the boolean UNION of its input
+    /// solids FOLDED with [`GeometryBackend::fuse`] (`acc = fuse(acc, next)`). Unlike
+    /// [`lower_union`](Self::lower_union) — which lowers to a
+    /// [`GeometryBackend::compound`] of SEPARABLE members (a part built from `union`
+    /// renders as many bodies / many colors) — `fuse` welds its inputs into a single
+    /// connected body (one solid, one color). Members are placed by the SAME solved
+    /// connector transforms `union` uses, so a fuse of connector-placed geometry still
+    /// seats correctly.
+    ///
+    /// A degenerate fuse is rejected HERE, at the kernel boundary, mirroring the cut
+    /// (E0468) degeneracy guard:
+    ///  - fewer than two real solids to fuse => E0469 (a weld needs two bodies),
+    ///  - a boolean result that measures empty (the fold collapsed to nothing) => E0469.
+    fn lower_fuse(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // Build + solve the assembly graph ONCE (member index == position in
+        // `shape.inputs`), exactly as `lower_union` does, so a fuse of connector-placed
+        // members seats each member before welding.
+        let graph = crate::assembly::build_graph(self.design);
+        let solved = crate::assembly::solve(self.design, &graph);
+
+        let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
+        for &input in &shape.inputs {
+            let member = self.lower_shape(input)?.ok_or_else(|| {
+                Diagnostic::error("fuse member is a construction datum, not a solid", span)
+                    .with_code("E0407")
+            })?;
+            let tf = self
+                .member_transform(&graph, &solved, input)
+                .unwrap_or(crate::assembly::Transform::IDENTITY);
+            let placed_member = self.apply_transform(member, &tf, span)?;
+            placed.push(placed_member);
+            self.placements.push((input, placed_member));
+        }
+        if placed.len() < 2 {
+            return Err(Diagnostic::error(
+                "fuse needs at least two solids to weld into one body — a fuse of a \
+                 single solid is meaningless. Pass 2+ overlapping solids, or use the \
+                 solid directly.",
+                span,
+            )
+            .with_code("E0469"));
+        }
+        // Fold with the boolean fuse: acc = fuse(acc, next). One welded body results.
+        let mut acc = placed[0];
+        for &next in &placed[1..] {
+            acc = self.backend.fuse(acc, next).map_err(|e| e.into_diagnostic(span))?;
+        }
+        // A fuse that measures empty collapsed to nothing — a degenerate weld. On the
+        // OCCT-free stub `volume` is unmeasurable (`Err`), so the guard is skipped.
+        if let Ok(vol) = self.backend.volume(acc) {
+            if vol <= 0.0 {
+                return Err(Diagnostic::error(
+                    "fuse produced an empty solid — the boolean union collapsed to \
+                     nothing. Check the operands are non-degenerate solids.",
+                    span,
+                )
+                .with_code("E0469"));
+            }
+        }
+        Ok(acc)
     }
 
     /// Lower a `linear_pattern(solid, count, spacing, axis)` to a

@@ -544,7 +544,7 @@ spread := '..' expr        ; ONLY inside a call's argument list
 ```
 
 `..xs` flattens a list's elements into a **variadic** builtin's argument vector, in order. The
-only variadic builtins are `union` (over `Solid`) and `assembly` (over `Part`).
+variadic builtins are `union` and `fuse` (over `Solid`) and `assembly` (over `Part`).
 
 ```datum
 return union(..solids);      // solids : [Solid]
@@ -707,6 +707,7 @@ All take **positional arguments only**.
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
+| `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
 | `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
 
 - `cylinder`'s first argument is a **diameter**, not a radius.
@@ -733,6 +734,14 @@ All take **positional arguments only**.
   the boolean engine silently no-ops on) or **everything** (the tool swallows the base) is degenerate
   and rejected with `E0468`. Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))`
   notches a 10×10 corner column out of the block.
+- `fuse(a, b, …)` is the **boolean-weld** counterpart of `union`: it fuses 2+ overlapping solids into
+  **ONE connected body** (a single welded solid), where `union` keeps its members as **separable**
+  geometry in a **compound**. The distinction is real: a part built with `union` renders as *many*
+  bodies (many colors on a shaded sheet); the same part built with `fuse` renders as *one* body (one
+  color) and is a single solid for export. Reach for `fuse` when the pieces are meant to be one
+  physical part (a shaft + lugs + head); reach for `union` (or `assembly`) when the pieces stay
+  distinct. A fuse of fewer than two solids, or one whose boolean result collapses to nothing, is
+  rejected with `E0469`. Example: `fuse(cylinder(24.0mm, 22.0mm, datum_z()), box(10.0mm, 6.0mm, 5.0mm))`.
 
 **Rigid-body transforms (re-frame an imported solid).** `move` and `rotate` apply a **rigid motion**
 to a `Solid` — a translation or a rotation that preserves its volume and shape exactly, changing only
@@ -900,12 +909,14 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
   is what `center_distance`/`mesh` read.
-- **`union` fuses** solids into one anonymous `Solid`. **`assembly` composes** members into a
-  hierarchical `Part` whose member positions are **derived from the connector graph**
-  (`connect`/`bolt`/`mesh` declared in the same scope), never written as coordinates. Members
-  stay distinct (not fused). A purchased `StandardPart` joins via `bolt`/`connect`, not as a
-  direct `assembly` member (a direct `StandardPart` member is `E0314`).
-- Both `union` and `assembly` accept the `..list` spread for their variadic slot.
+- **`union` combines** solids into one anonymous `Solid` as a **compound** of separable members
+  (they stay distinct — many bodies, many colors); **`fuse` welds** solids into ONE connected body
+  (one solid, one color). **`assembly` composes** members into a hierarchical `Part` whose member
+  positions are **derived from the connector graph** (`connect`/`bolt`/`mesh` declared in the same
+  scope), never written as coordinates. Members of an `assembly` stay distinct. A purchased
+  `StandardPart` joins via `bolt`/`connect`, not as a direct `assembly` member (a direct
+  `StandardPart` member is `E0314`).
+- `union`, `fuse`, and `assembly` all accept the `..list` spread for their variadic slot.
 
 ### 8.2 Measurement / interface accessors
 

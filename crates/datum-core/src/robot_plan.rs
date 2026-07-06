@@ -3,27 +3,27 @@
 //! Given a compiled [`Design`], its synthesized [`AssemblyGraph`], and the
 //! connector-derived [`SolveResult`], this module produces a [`Manifest`]: a
 //! deterministic, serializable description of HOW A ROBOT ASSEMBLES THE DESIGN —
-//! one [`PartPlan`] per sub-part, in solved order, carrying a pick pose, a seat
-//! pose, a measured grasp, and a pick→seat motion path. It is PURE symbolic
+//! one [`PartPlan`] per sub-part, in solved order, carrying a start pose, a seat
+//! pose, a measured grasp, and a start→seat motion path. It is PURE symbolic
 //! planning: NO rendering, NO I/O (that is the CLI's job); the one geometry
 //! measurement it needs — the own-frame grasp bounding box — is supplied by the
 //! caller (the OCCT-backed CLI) or, in [`build_manifest`], measured via the
 //! [`GeometryBackend`] the rest of the compiler already uses.
 //!
-//! ## The feeder / pick-pose assumption (declared, not inferred)
+//! ## The start pose (a `+Z` standoff above the seat)
 //!
-//! `pick_pose` is a DECLARED FEEDER ASSUMPTION, not a solved quantity: the default
-//! is IDENTITY — the part is presented in its own CAD frame at the feeder origin.
-//! The two poses compose the whole robot task:
+//! `start_pose` is the seat lifted `+Z` by [`START_STANDOFF_MM`] with identity
+//! rotation — where the part is held just above its seat, ready to insert straight
+//! down. The pose and the grasp compose the robot task:
 //!
 //! ```text
-//!   pick_pose ∘ grip   → the WORLD grab   (where the gripper closes, in world space)
-//!   pick_pose → seat   → the ASSEMBLY path (feeder pose to solved seat pose)
+//!   start_pose ∘ grip   → the WORLD grab   (where the gripper closes, in world space)
+//!   start_pose → seat   → the ASSEMBLY path (standoff down to the solved seat)
 //! ```
 //!
-//! The [`Grip`] is expressed in the part's OWN frame, so `pick_pose ∘ grip` maps it
+//! The [`Grip`] is expressed in the part's OWN frame, so `start_pose ∘ grip` maps it
 //! into world space; the motion [`path`](PartPlan::path) carries the part from its
-//! feeder `pick_pose` to its solved `seat`.
+//! `start_pose` down onto its solved `seat`.
 //!
 //! ## Grasp (rule a)
 //!
@@ -54,9 +54,10 @@ use crate::span::Span;
 /// this cannot be grasped across any axis and is [`ungraspable`](fn@build_manifest).
 pub const DEFAULT_JAW_MAX_MM: f64 = 80.0;
 
-/// How far (mm) the gripper stands off along the `+Z` insertion axis at the
-/// pre-insert pose — the retract distance `R` of the [`MotionStep::Approach`] step.
-const APPROACH_RETRACT_MM: f64 = 20.0;
+/// How far (mm) above its solved seat a part starts — the `+Z` standoff of the
+/// [`PartPlan::start_pose`]. The single [`MotionStep::Insert`] then travels this same
+/// distance back down (`−Z`) to land the part exactly on the seat.
+const START_STANDOFF_MM: f64 = 25.0;
 
 /// Grab depth below the part's top face for a top-down pick — the grip sits this far
 /// under the highest point (clamped to half-height for short parts), so the jaws grab
@@ -64,7 +65,7 @@ const APPROACH_RETRACT_MM: f64 = 20.0;
 const GRIP_TOP_DEPTH_MM: f64 = 6.0;
 
 /// A rigid pose: a translation (mm) plus a row-major 3×3 rotation matrix. The
-/// serialized carrier for a part's feeder `pick_pose` and its solved `seat`.
+/// serialized carrier for a part's `start_pose` and its solved `seat`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Pose {
     /// Translation (mm).
@@ -91,24 +92,18 @@ pub struct Grip {
     pub jaw_width_mm: f64,
 }
 
-/// One step of a part's pick→seat motion path. Serialized as an internally-tagged
-/// enum (`{"type": "Approach", ...}`).
+/// One step of a part's start→seat motion path. Serialized as an internally-tagged
+/// enum (`{"type": "Insert", ...}`).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type")]
 pub enum MotionStep {
-    /// Move to the pre-insert pose: retract `distance_mm` along `axis` (`+Z`).
-    Approach {
-        /// The unit insertion axis (`+Z`).
-        axis: [f64; 3],
-        /// The retract standoff (mm).
-        distance_mm: f64,
-    },
-    /// Seat the part: translate `distance_mm` along `axis` (`-Z`), reversing the
-    /// Approach retraction so the part lands exactly on the seat.
+    /// Seat the part: translate `distance_mm` along `axis` (`-Z`) from the
+    /// [`start_pose`](PartPlan::start_pose) standoff so the part lands exactly on the
+    /// seat.
     Insert {
         /// The unit insertion direction (`-Z`).
         axis: [f64; 3],
-        /// The seating travel (mm) — equal to the Approach retract standoff.
+        /// The seating travel (mm) — equal to the start-pose `+Z` standoff.
         distance_mm: f64,
     },
     /// Lock a bayonet: twist `angle_deg` about `axis` through `center`.
@@ -123,21 +118,22 @@ pub enum MotionStep {
 }
 
 /// The plan for ONE sub-part: its stable name, the image the CLI renders for it, its
-/// declared feeder `pick_pose`, its solved `seat`, the measured `grip`(s), and the
-/// pick→seat motion `path`.
+/// `start_pose` (a `+Z` standoff above the seat), its solved `seat`, the measured
+/// `grip`(s), and the start→seat motion `path`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PartPlan {
     /// A stable part name (e.g. `part-0`), deterministic in solved member order.
     pub name: String,
     /// The image filename the CLI renders for this part (e.g. `part-0.png`).
     pub image: String,
-    /// The declared feeder pose (default IDENTITY — part presented in its CAD frame).
-    pub pick_pose: Pose,
+    /// The start pose: the seat translated `+Z` by [`START_STANDOFF_MM`], identity
+    /// rotation — where the part is held just above its seat before the insert.
+    pub start_pose: Pose,
     /// The solved seat pose (the part's connector-derived placement).
     pub seat: Pose,
     /// The measured grasp(s), in the part's own frame.
     pub grip: Vec<Grip>,
-    /// The pick→seat motion path (Approach, Insert, and — for a bayonet — Twist).
+    /// The start→seat motion path (Insert, and — for a bayonet — Twist).
     pub path: Vec<MotionStep>,
 }
 
@@ -236,12 +232,22 @@ where
             translation: seat_tf.trans,
             rotation: seat_tf.rot,
         };
+        // (b) start pose: the seat lifted `+Z` by the standoff, identity rotation — the
+        // part is held just above its seat, ready to insert straight down.
+        let start_pose = Pose {
+            translation: [
+                seat_tf.trans[0],
+                seat_tf.trans[1],
+                seat_tf.trans[2] + START_STANDOFF_MM,
+            ],
+            rotation: Transform::IDENTITY.rot,
+        };
 
         // (a) grasp measured on the OWN-FRAME box.
         let bbox = own_frame_bbox(i)?;
         let grip = compute_grip(&bbox, jaw_max_mm, part.index, span)?;
 
-        // (d) motion path pick → seat.
+        // (d) motion path start → seat.
         let path = motion_path(design, graph, parent, &seat_tf);
 
         let name = format!("part-{}", part.index);
@@ -249,7 +255,7 @@ where
         let plan = PartPlan {
             name,
             image,
-            pick_pose: identity_pose(), // (b) declared feeder assumption: IDENTITY.
+            start_pose,
             seat,
             grip: vec![grip],
             path,
@@ -267,14 +273,6 @@ where
         order,
         parts,
     })
-}
-
-/// The identity feeder pose (rule b): the part presented in its own CAD frame.
-fn identity_pose() -> Pose {
-    Pose {
-        translation: Transform::IDENTITY.trans,
-        rotation: Transform::IDENTITY.rot,
-    }
 }
 
 /// The source span of member `i`'s shape (for localized errors); a fallback span if
@@ -373,8 +371,8 @@ fn perpendicular_prefer_z(axis: usize) -> [f64; 3] {
     [0.0, 0.0, 1.0]
 }
 
-/// The pick→seat motion path (rule d): Approach (+Z retract) → Insert (−Z to the seat
-/// depth) → and, IF the part's connector to its already-placed parent is a bayonet, a
+/// The start→seat motion path (rule d): Insert (−Z from the start-pose standoff down to
+/// the seat) → and, IF the part's connector to its already-placed parent is a bayonet, a
 /// Twist locking through the `lock_angle`.
 fn motion_path(
     design: &Design,
@@ -384,21 +382,15 @@ fn motion_path(
 ) -> Vec<MotionStep> {
     let z = [0.0, 0.0, 1.0];
     let seat_depth = seat.trans[2];
-    let mut steps = vec![
-        MotionStep::Approach {
-            axis: z,
-            distance_mm: APPROACH_RETRACT_MM,
-        },
-        // Insert seats the part by REVERSING the approach retraction: Approach lifts the
-        // part `APPROACH_RETRACT_MM` above the seat, so Insert travels that same distance
-        // back down (−Z) to land exactly on the seat. This is the retract round-trip, NOT
-        // the seat's absolute Z (which is 0 whenever the connector seats parts at the
-        // shared origin datum — the common case, since positions derive from connectors).
-        MotionStep::Insert {
-            axis: [0.0, 0.0, -1.0],
-            distance_mm: APPROACH_RETRACT_MM,
-        },
-    ];
+    // Insert seats the part from its `start_pose`: the part is held `START_STANDOFF_MM`
+    // above the seat (+Z), so Insert travels that same distance back down (−Z) to land
+    // exactly on the seat. This is the standoff round-trip, NOT the seat's absolute Z
+    // (which is 0 whenever the connector seats parts at the shared origin datum — the
+    // common case, since positions derive from connectors).
+    let mut steps = vec![MotionStep::Insert {
+        axis: [0.0, 0.0, -1.0],
+        distance_mm: START_STANDOFF_MM,
+    }];
     // A bayonet parent adds the locking twist about the insertion axis at the seat.
     if let Some(ConnectorKind::Bayonet { lock_angle }) = parent_edge
         .and_then(|ei| graph.edges.get(ei))
@@ -460,7 +452,7 @@ fn finite_gate(plan: &PartPlan, span: Span) -> Result<(), Diagnostic> {
     let mut ok = true;
     let mut check = |v: f64| ok &= v.is_finite();
 
-    for pose in [&plan.pick_pose, &plan.seat] {
+    for pose in [&plan.start_pose, &plan.seat] {
         for &t in &pose.translation {
             check(t);
         }
@@ -484,8 +476,7 @@ fn finite_gate(plan: &PartPlan, span: Span) -> Result<(), Diagnostic> {
     }
     for step in &plan.path {
         match step {
-            MotionStep::Approach { axis, distance_mm }
-            | MotionStep::Insert { axis, distance_mm } => {
+            MotionStep::Insert { axis, distance_mm } => {
                 for &a in axis {
                     check(a);
                 }
@@ -577,39 +568,49 @@ mod tests {
     }
 
     #[test]
-    fn bayonet_plug_path_is_approach_insert_twist_socket_is_approach_insert() {
+    fn bayonet_plug_path_is_insert_twist_socket_is_insert() {
         let (d, g, s) = solved(BAYONET);
         let m = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(small_box()))
             .expect("a graspable two-part bayonet plans cleanly");
         assert_eq!(m.parts.len(), 2, "two sub-parts");
 
-        // Socket = ground (member 0): Approach + Insert, no twist.
+        // Socket = ground (member 0): a single Insert, no twist.
         let socket = &m.parts[0];
-        assert_eq!(socket.path.len(), 2, "socket path is Approach+Insert");
-        assert!(matches!(socket.path[0], MotionStep::Approach { .. }));
-        assert!(matches!(socket.path[1], MotionStep::Insert { .. }));
+        assert_eq!(socket.path.len(), 1, "socket path is a single Insert");
+        assert!(matches!(socket.path[0], MotionStep::Insert { .. }));
+        // The start pose lifts the seat by the standoff along +Z (identity rotation).
+        assert_eq!(
+            socket.start_pose.translation,
+            [
+                socket.seat.translation[0],
+                socket.seat.translation[1],
+                socket.seat.translation[2] + START_STANDOFF_MM,
+            ],
+            "start pose is the seat lifted +Z by the standoff"
+        );
+        assert_eq!(
+            socket.start_pose.rotation,
+            Transform::IDENTITY.rot,
+            "start pose has identity rotation"
+        );
 
-        // Plug = member 1, joined by the bayonet: Approach + Insert + Twist.
+        // Plug = member 1, joined by the bayonet: Insert + Twist.
         let plug = &m.parts[1];
-        assert_eq!(plug.path.len(), 3, "plug path is Approach+Insert+Twist");
-        // Approach lifts the part off the seat, Insert reverses that SAME travel back
-        // down to seat — the Insert must NOT be the seat's absolute Z (which is 0 when
-        // the connector seats parts at the shared origin). Regression guard.
-        match (&plug.path[0], &plug.path[1]) {
-            (
-                MotionStep::Approach { distance_mm: up, .. },
-                MotionStep::Insert { distance_mm: down, axis },
-            ) => {
-                assert!(*up > 0.0, "approach retracts a positive standoff");
+        assert_eq!(plug.path.len(), 2, "plug path is Insert+Twist");
+        // Insert travels the +Z standoff back down (−Z) to seat — it must NOT be the
+        // seat's absolute Z (which is 0 when the connector seats parts at the shared
+        // origin). Regression guard.
+        match &plug.path[0] {
+            MotionStep::Insert { distance_mm: down, axis } => {
                 assert!(
-                    (up - down).abs() < 1e-9,
-                    "insert travels the retraction distance back to seat: up={up} down={down}"
+                    (down - START_STANDOFF_MM).abs() < 1e-9,
+                    "insert travels the start standoff back to seat: down={down}"
                 );
                 assert_eq!(*axis, [0.0, 0.0, -1.0], "insert seats along −Z");
             }
-            _ => panic!("plug path must start Approach then Insert"),
+            other => panic!("plug path must start with Insert, got {other:?}"),
         }
-        match plug.path[2] {
+        match plug.path[1] {
             MotionStep::Twist {
                 angle_deg, axis, ..
             } => {

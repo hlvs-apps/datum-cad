@@ -104,9 +104,11 @@ fn plug(shaft_d: Length = 24.0mm, height: Length = 22.0mm) -> Solid {
     // robot closes its jaws top-down across the 30mm Y faces (the widest graspable
     // feature — see the grip sheet).
     let head = move(box(20.0mm, 30.0mm, 12.0mm), 0.0mm - 10.0mm, 0.0mm - 15.0mm, height);
-    // Fuse shaft + lugs + head into ONE body, then wrap in an identity `move` so the
-    // plug is a single assembly LEAF (a bare top-level `union` is flattened per input).
-    let body = move(union(shaft, l1, l2, head), 0.0mm, 0.0mm, 0.0mm);
+    // WELD shaft + lugs + head into ONE solid with `fuse` (a boolean union into a
+    // single connected body — NOT `union`, which keeps separable members that render
+    // as many colors). One welded body ⇒ the plug is a single assembly LEAF, and the
+    // grip sheet renders it as ONE part in ONE color.
+    let body = fuse(shaft, l1, l2, head);
     provide(body.seat, Shaft { d: shaft_d, fit: g6 });
     return body;
 }

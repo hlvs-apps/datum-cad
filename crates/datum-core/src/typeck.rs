@@ -2024,6 +2024,17 @@ fn builtin(name: &str) -> Option<Builtin> {
             ret: Type::Solid,
             variadic_min: Some(1),
         },
+        // `fuse(a, b, ...)` -> a Solid: the boolean UNION of its operands WELDED into
+        // ONE solid (a single connected body), distinct from `union` which keeps its
+        // members as SEPARABLE geometry in a COMPOUND. Variadic over 2+ Solids (a fuse
+        // of a single body is meaningless — the geometry lowering rejects it, E0469),
+        // mirroring `union`'s variadic Builtin shape but with `variadic_min` at 2. A
+        // degenerate fuse (a null boolean result) is rejected at lowering (E0469).
+        "fuse" => Builtin {
+            params: vec![Type::Solid],
+            ret: Type::Solid,
+            variadic_min: Some(2),
+        },
         // `linear_pattern(solid, count, spacing, axis)` -> a Solid COMPOUND of
         // `count` copies of `solid` spaced `spacing` apart along `axis`. `count` is
         // a Count, `spacing` a Length, `axis` the `+Z` datum (matching the
@@ -2191,6 +2202,44 @@ mod tests {
             error_messages(&r).is_empty(),
             "a [Solid, Part] list should join to [Part], got: {:?}",
             error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn fuse_is_a_variadic_solid_builtin_over_two_or_more_solids() {
+        // `fuse(a, b, ...)` welds 2+ Solids into ONE Solid — a variadic builtin like
+        // `union`, but with a minimum arity of two (a weld needs two bodies).
+        let ok = r#"
+            fn f() -> Solid {
+                let a: Axis = datum_z();
+                let s1 = cylinder(4.0mm, 6.0mm, a);
+                let s2 = box(3.0mm, 3.0mm, 8.0mm);
+                let s3 = box(2.0mm, 2.0mm, 2.0mm);
+                return fuse(s1, s2, s3);
+            }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "fuse of 2+ solids should type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn fuse_of_a_single_solid_is_an_arity_error() {
+        // A fuse needs at least two bodies to weld — one argument is below the
+        // variadic minimum and is rejected statically (an arity error).
+        let bad = r#"
+            fn f() -> Solid {
+                let a: Axis = datum_z();
+                return fuse(cylinder(4.0mm, 6.0mm, a));
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "fuse(single) must be rejected (needs 2+ solids), but type-checked clean"
         );
     }
 

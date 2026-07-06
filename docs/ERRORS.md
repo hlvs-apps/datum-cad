@@ -903,6 +903,13 @@ disambiguation.
   it actually intersects the region you mean to remove, size it to overlap only that region (not the whole
   base), and cut a **SOLID** — never a `union` of disjoint solids or an imported compound (extract/`move`
   the solid first, or build the body from `box`/`cylinder` + `cut` so the pieces overlap into ONE solid).
+- **`E0469` (geom): a `fuse` was degenerate (fewer than two solids, or an empty weld).** `fuse(a, b, …)`
+  boolean-welds 2+ solids into ONE connected body. The lowering rejects it when there are **fewer than two**
+  real solids to weld (a fuse of a single body is meaningless), or when the boolean union **collapses to an
+  empty solid**. A no-silent-failure guard, mirroring the degenerate-`cut` guard (`E0468`). **Fix:** pass two
+  or more **non-degenerate** solids that overlap (or touch) so the weld produces a single connected body; if
+  you only have one body, use it directly (no `fuse`). To keep the pieces SEPARABLE instead of welded, use
+  `union` (a compound) rather than `fuse`.
 - **`E0470` (draw): drawing projection produced no visible edges.** Fired by `datum draw` (`project_drawing`)
   when the emitted deliverable HLR-projects **zero** visible edges in **every** one of the four standard
   views — a degenerate or empty solid. A no-silent-failure guard: a blank SVG is never written. (A drawing

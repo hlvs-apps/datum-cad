@@ -196,6 +196,42 @@ fn degenerate_cut_that_removes_nothing_is_e0468() {
 }
 
 #[test]
+fn fuse_volume_equals_combined_minus_overlap() {
+    // `fuse(a, b)` lowers to the OCCT boolean UNION welded into ONE solid. Two
+    // 20x20x20 boxes (8_000 mm^3 each) overlapping by a 10x20x20 = 4_000 mm^3 column
+    // (box B moved +10 in X) weld into a single body of 8_000 + 8_000 − 4_000 =
+    // 12_000 mm^3. A `union`/compound of the same pair would DOUBLE-COUNT the overlap
+    // (16_000 mm^3), so this volume proves the fuse WELDED (one solid), not compounded.
+    let src = r#"
+        fn main() { process fdm; emit welded(); }
+        fn welded() -> Solid {
+            let a = box(20.0mm, 20.0mm, 20.0mm);
+            let b = move(box(20.0mm, 20.0mm, 20.0mm), 10.0mm, 0.0mm, 0.0mm);
+            return fuse(a, b);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of fuse volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("fuse program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("fuse should lower");
+    let vol = backend.volume(handle).expect("OCCT measures fuse volume");
+    let box_volume = 20.0 * 20.0 * 20.0; // 8_000 mm^3 each
+    let overlap_volume = 10.0 * 20.0 * 20.0; // 4_000 mm^3 (a ∩ b)
+    let expected = 2.0 * box_volume - overlap_volume; // 12_000 mm^3 (welded, overlap once)
+    assert!(
+        (vol - expected).abs() < expected * 1e-6,
+        "fuse volume {vol} should equal combined − overlap {expected} (a welded single \
+         solid, NOT a compound that double-counts the overlap)"
+    );
+}
+
+#[test]
 fn revolve_disc_example_exports_valid_stl_and_step() {
     // The `revolve` builder, end to end: the disc example exports a valid solid of
     // revolution as STL/STEP.

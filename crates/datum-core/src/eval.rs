@@ -2038,6 +2038,19 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::union(&mut self.design, &ids, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `fuse(a, b, ...)` builds the boolean UNION of its operands WELDED into
+            // ONE solid — a single IR node (`ShapeKind::Fuse`) over the solid operands,
+            // like `union`. Unlike `union` (a separable COMPOUND), lowering folds the
+            // inputs with the backend `fuse` primitive; a degenerate fuse (fewer than
+            // two solids / a null result) is rejected there (E0470).
+            "fuse" => {
+                let mut ids = Vec::with_capacity(argv.len());
+                for i in 0..argv.len() {
+                    ids.push(self.arg_shape(name, argv, i, span)?);
+                }
+                let id = geom_stub::fuse(&mut self.design, &ids, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `cut(base, tool)` builds the boolean DIFFERENCE `base − tool` — a
             // single IR node (`ShapeKind::Cut`) over the two solid operands, like
             // `union`. Pure reuse of the existing kernel `cut` op at lowering; a
@@ -3710,6 +3723,7 @@ fn is_builtin(name: &str) -> bool {
             | "spur_gear"
             | "helical_gear"
             | "union"
+            | "fuse"
             | "linear_pattern"
             | "circular_pattern"
             | "assembly"

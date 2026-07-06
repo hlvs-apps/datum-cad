@@ -486,6 +486,15 @@ pub enum ShapeKind {
     /// swallows the base, leaving an empty solid) is degenerate and rejected at
     /// lowering (E0468), mirroring the box (E0422) positivity guard.
     Cut,
+    /// `fuse(a, b, ...)` — the boolean UNION of its input solids (`inputs`) WELDED
+    /// into ONE connected solid. Unlike [`ShapeKind::Union`], which lowers to a
+    /// [`crate::geom::GeometryBackend::compound`] of SEPARABLE members (a part built
+    /// from `union` renders as many bodies / many colors), `fuse` FOLDS its inputs
+    /// with the boolean [`crate::geom::GeometryBackend::fuse`] primitive into a single
+    /// welded body (one solid, one color). A degenerate fuse (fewer than two real
+    /// solids, or a null boolean result) is rejected at lowering (E0469), mirroring
+    /// the cut (E0468) degeneracy guard.
+    Fuse,
     /// `linear_pattern(solid, count, spacing, axis)` — a COMPOUND of `count`
     /// copies of the base solid (`inputs[0]`), copy `k` translated by `k*spacing`
     /// along the pattern axis (`inputs[1]`, the `+Z` datum). Lowers to the same

@@ -317,15 +317,18 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `edge_between(a: FaceSet, b: FaceSet)` | `EdgeSet` | `edge_between(b.face_top, b.face_xmin)` — the single edge **shared by two adjacent faces** (Approach C). The two faces must be **adjacent** and on the **same** solid (else `E0444`); pass the result to `fillet_edges`/`chamfer_edges` |
 | `spur_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length)` | `Solid` | `spur_gear(2.0mm, 17, 20deg, 6.0mm)` — real involute teeth |
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle)` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)` |
-| `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **fuse** solids into one anonymous solid |
+| `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **compound** of separable solids (many bodies, many colors) |
+| `fuse(a: Solid, b: Solid, …)` (variadic, min 2) | `Solid` | `fuse(shaft, lug, head)` — **weld** 2+ overlapping solids into ONE connected body (one solid, one color); degenerate/empty → `E0469` |
 | `linear_pattern(solid: Solid, count: Count, spacing: Length, axis: Axis)` | `Solid` | `linear_pattern(peg, 5, 10.0mm, axis)` — a **compound** of `count` copies spaced `spacing` apart along `axis` (`+Z`); `count >= 1` else `E0423`, spacing **positive** else `E0424` |
 | `circular_pattern(solid: Solid, count: Count, radius: Length, axis: Axis)` | `Solid` | `circular_pattern(boss, 6, 25.0mm, axis)` — a **bolt circle**: a compound of `count` copies evenly spaced around a full circle of `radius` centred on `axis` (`+Z`); `count >= 1` else `E0425`, radius **positive** else `E0426` |
 | `assembly(a: Part, …)` (variadic, min 1) | `Part` | `assembly(g1, g2)` — **compose** placed sub-parts (positions from connectors) |
 
-`union` vs `assembly`: use `union` to fuse one body; use `assembly` to keep distinct
+`union` vs `fuse` vs `assembly`: use `fuse` to WELD overlapping pieces into ONE solid
+(a single physical part — one body, one color); use `union` to combine solids that stay
+SEPARABLE (a compound — many bodies, many colors); use `assembly` to keep distinct
 sub-parts joined by connectors. `assembly` rejects a bare `StandardPart` member
 (`E0314`) — a purchased part joins via `bolt`/`connect`, not as a direct member.
-Both accept the `..list` spread in their variadic slot (§7).
+All three accept the `..list` spread in their variadic slot (§7).
 
 ### 4.2 Accessors (read the parametric model)
 
