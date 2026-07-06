@@ -121,6 +121,22 @@ pub struct GripOverlay {
     pub half_len_mm: f64,
 }
 
+/// A world-reference marker — the datum origin annotation drawn onto an ASSEMBLY-STATE
+/// render (`datum robot-plan` step images). It marks a world point (typically the origin
+/// `(0,0,0)`) with a crosshair plus three short `+X/+Y/+Z` axis stubs, so an AI reading the
+/// build-progress images can locate the world datum every part is placed against. Projected
+/// into EACH view by [`Drawing::layout`] (the same HLR frame the segments use) and drawn in a
+/// DISTINCT color ([`REF_MARKER_COLOR`], strong orange — separate from the red grip overlay
+/// and from part fills). Purely additive: an empty [`Drawing::reference_markers`] leaves every
+/// render byte-for-byte the un-marked drawing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReferenceMarker {
+    /// The world point to mark (mm) — the datum reference, typically `(0,0,0)`.
+    pub position: [f64; 3],
+    /// The length (mm) of each `+X/+Y/+Z` axis stub drawn out of the marked point.
+    pub axis_len_mm: f64,
+}
+
 /// A placed overlay line (mm, top-left origin, Y-down) with an explicit RGB `color`, drawn
 /// ON TOP of a view's wireframe OR shaded raster (unlike a [`LineP`], which a shaded view
 /// replaces with its raster). Carries the grip crosshair + jaw-close arrows so they stay
@@ -180,6 +196,10 @@ pub struct Drawing {
     /// annotation. Projected into every view by [`Drawing::layout`]. Empty by default
     /// (every non-robot-plan caller), so the render is byte-for-byte unchanged.
     pub overlays: Vec<GripOverlay>,
+    /// World-reference markers (the datum-origin annotation for `datum robot-plan` assembly
+    /// -state images). Projected into every view by [`Drawing::layout`] in [`REF_MARKER_COLOR`].
+    /// Empty by default (every non-assembly caller), so the render is byte-for-byte unchanged.
+    pub reference_markers: Vec<ReferenceMarker>,
 }
 
 /// Project the four Phase-1 views of `root` and measure its overall extents, returning
@@ -284,6 +304,7 @@ pub fn project_drawing_with(
             // The provisional layout only reads each view's placed slot rect (sized by the
             // segments); overlays never affect placement, so leave them empty here.
             overlays: Vec::new(),
+            reference_markers: Vec::new(),
         };
         let provisional_layout = provisional.layout();
         for view in views.iter_mut() {
@@ -370,6 +391,9 @@ pub fn project_drawing_with(
         // Overlays are attached by the caller (the robot-plan CLI) after projection; the
         // default drawing has none, so its render is byte-for-byte the un-annotated sheet.
         overlays: Vec::new(),
+        // Reference markers are attached by the caller (the robot-plan assembly-state path)
+        // after projection; the default drawing has none.
+        reference_markers: Vec::new(),
     };
     Ok((drawing, warnings))
 }
@@ -551,6 +575,13 @@ const OVERLAY_WIDTH: f64 = 0.6;
 /// The overlay stroke color (R, G, B) — a saturated red, distinct from the black edges /
 /// shaded surfaces so the grip is unmistakable.
 const OVERLAY_COLOR: [u8; 3] = [220, 20, 20];
+/// The world-reference (datum-origin) marker color (R, G, B) — a strong orange, DISTINCT
+/// from the red grip overlay ([`OVERLAY_COLOR`]) and from the shaded part fills, so the datum
+/// point an assembly-state image is built against is unmistakable.
+const REF_MARKER_COLOR: [u8; 3] = [255, 140, 0];
+/// The reference-marker crosshair arm half-length (mm, on the sheet) — a touch larger than the
+/// grip cross so the datum reads as a distinct annotation.
+const REF_MARKER_CROSS_MM: f64 = 4.0;
 /// The grip crosshair arm half-length (mm, on the sheet).
 const OVERLAY_CROSS_MM: f64 = 3.0;
 /// The jaw-close arrowhead barb length + half-width (mm, on the sheet).
@@ -653,6 +684,44 @@ fn push_jaw_span(out: &mut Vec<OverlayLine>, ax: f64, ay: f64, bx: f64, by: f64)
     };
     barb(ax, ay, ux, uy);
     barb(bx, by, -ux, -uy);
+}
+
+/// Push a world-reference (datum-origin) marker in [`REF_MARKER_COLOR`]: a crosshair (`+`) at
+/// the placed origin `(ox, oy)` plus one stub line to each of the three placed `+X/+Y/+Z` axis
+/// endpoints `axes` (already projected + placed by the caller, in view/sheet space). All-sheet
+/// -space, quantized, deterministic — distinct from the red grip crosshair so an assembly-state
+/// image plainly shows the datum every part is built against.
+fn push_ref_marker(out: &mut Vec<OverlayLine>, ox: f64, oy: f64, axes: [(f64, f64); 3]) {
+    let q = crate::geom::quantize;
+    let a = REF_MARKER_CROSS_MM;
+    out.push(OverlayLine {
+        x1: q(ox - a),
+        y1: q(oy),
+        x2: q(ox + a),
+        y2: q(oy),
+        width: OVERLAY_WIDTH,
+        color: REF_MARKER_COLOR,
+    });
+    out.push(OverlayLine {
+        x1: q(ox),
+        y1: q(oy - a),
+        x2: q(ox),
+        y2: q(oy + a),
+        width: OVERLAY_WIDTH,
+        color: REF_MARKER_COLOR,
+    });
+    // A stub out to each projected axis endpoint (a degenerate stub seen end-on collapses to a
+    // point — harmless, still deterministic).
+    for (ex, ey) in axes {
+        out.push(OverlayLine {
+            x1: q(ox),
+            y1: q(oy),
+            x2: q(ex),
+            y2: q(ey),
+            width: OVERLAY_WIDTH,
+            color: REF_MARKER_COLOR,
+        });
+    }
 }
 
 /// Escape a string for inclusion in SVG/XML text content and double-quoted attribute
@@ -888,6 +957,24 @@ impl Drawing {
                     let (a0x, a0y) = place(p0x, p0y);
                     let (a1x, a1y) = place(p1x, p1y);
                     push_jaw_span(&mut overlay, a0x, a0y, a1x, a1y);
+                }
+
+                // Project each world-reference (datum-origin) marker into THIS view (the same
+                // HLR page frame as the segments) then place it, so the datum crosshair + its
+                // +X/+Y/+Z axis stubs land consistently across the four views, in their own
+                // distinct color.
+                for rm in &self.reference_markers {
+                    let (ogx, ogy) = project_to_page(dir, rm.position);
+                    let (ox, oy) = place(ogx, ogy);
+                    let len = rm.axis_len_mm;
+                    let mut axes = [(0.0, 0.0); 3];
+                    for (k, ep) in axes.iter_mut().enumerate() {
+                        let mut end = rm.position;
+                        end[k] += len;
+                        let (egx, egy) = project_to_page(dir, end);
+                        *ep = place(egx, egy);
+                    }
+                    push_ref_marker(&mut overlay, ox, oy, axes);
                 }
             }
 

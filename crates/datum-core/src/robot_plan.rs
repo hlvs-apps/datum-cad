@@ -117,6 +117,26 @@ pub enum MotionStep {
     },
 }
 
+/// One entry in the whole-assembly BUILD SEQUENCE (`datum robot-plan` step images). Each
+/// [`MotionStep`] of each mated (non-ground) part, in solved order, becomes one step: the
+/// robot applies `motion` to `part`, and the CLI renders the WHOLE assembly at the resulting
+/// configuration to [`image`](AssemblyStep::image). A reader replays the build by viewing
+/// `start_image` then each step image in `index` order. Carries no floats — nothing to gate.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AssemblyStep {
+    /// The 1-based step number in the build sequence (the final step is the locked assembly).
+    pub index: usize,
+    /// The name of the part this step moves (a [`PartPlan::name`], e.g. `part-1`).
+    pub part: String,
+    /// The motion kind applied this step: `"insert"` (seat along −Z) or `"twist"` (bayonet lock).
+    pub motion: String,
+    /// A short human-readable description of what this step does.
+    pub description: String,
+    /// The image filename the CLI renders for the assembly AFTER this step (e.g.
+    /// `step-01-part-1-insert.png`).
+    pub image: String,
+}
+
 /// The plan for ONE sub-part: its stable name, the image the CLI renders for it, its
 /// `start_pose` (a `+Z` standoff above the seat), its solved `seat`, the measured
 /// `grip`(s), and the start→seat motion `path`.
@@ -150,6 +170,12 @@ pub struct Manifest {
     pub order: Vec<String>,
     /// One plan per sub-part, in the same order as [`Manifest::order`].
     pub parts: Vec<PartPlan>,
+    /// The image filename of the assembly at its START configuration (ground seated, every
+    /// mated part held at its `start_pose` standoff). The CLI renders this to `start.png`.
+    pub start_image: String,
+    /// The whole-assembly BUILD SEQUENCE: one [`AssemblyStep`] per motion of each mated part,
+    /// in solved order (the last step is the fully-locked assembly). Deterministic (`Vec`).
+    pub steps: Vec<AssemblyStep>,
 }
 
 /// Build the robot-assembly [`Manifest`], measuring each part's OWN-FRAME grasp
@@ -267,12 +293,50 @@ where
     }
 
     let order = parts.iter().map(|p| p.name.clone()).collect();
+    let steps = build_steps(&parts);
     Ok(Manifest {
         units_length: "mm".to_string(),
         units_angle: "deg".to_string(),
         order,
         parts,
+        start_image: "start.png".to_string(),
+        steps,
     })
+}
+
+/// The whole-assembly BUILD SEQUENCE (rule C): walk the solved parts in order, and for EVERY
+/// mated (non-ground) part expand each of its [`MotionStep`]s into an [`AssemblyStep`]. The
+/// ground part (`parts[0]`, member 0) just sits at its seat — it contributes no step. Steps are
+/// numbered 1-based in the order they are applied; the last is the fully-locked assembly.
+/// Deterministic (`Vec` iteration, solved order), never a `HashMap`.
+fn build_steps(parts: &[PartPlan]) -> Vec<AssemblyStep> {
+    let mut steps: Vec<AssemblyStep> = Vec::new();
+    // The ground (first) part is seated from the start and does not animate; every LATER part
+    // is mated in via its motion path.
+    for plan in parts.iter().skip(1) {
+        for step in &plan.path {
+            let (motion, description) = match step {
+                MotionStep::Insert { distance_mm, .. } => (
+                    "insert",
+                    format!("seat `{}` along −Z by {distance_mm} mm onto its bore", plan.name),
+                ),
+                MotionStep::Twist { angle_deg, .. } => (
+                    "twist",
+                    format!("twist `{}` {angle_deg}° about +Z to lock the bayonet", plan.name),
+                ),
+            };
+            let index = steps.len() + 1;
+            let image = format!("step-{index:02}-{}-{motion}.png", plan.name);
+            steps.push(AssemblyStep {
+                index,
+                part: plan.name.clone(),
+                motion: motion.to_string(),
+                description,
+                image,
+            });
+        }
+    }
+    steps
 }
 
 /// The source span of member `i`'s shape (for localized errors); a fallback span if
@@ -707,6 +771,24 @@ mod tests {
         })
         .expect_err("a measurement failure propagates");
         assert_eq!(err.code.as_deref(), Some("E0602"));
+    }
+
+    #[test]
+    fn build_sequence_skips_ground_and_ends_on_the_twist() {
+        let (d, g, s) = solved(BAYONET);
+        let m = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(small_box()))
+            .expect("graspable");
+        // The ground part (part-0) is seated from the start and contributes no step; only the
+        // plug (part-1) animates: Insert then Twist ⇒ exactly two steps, twist last.
+        assert_eq!(m.steps.len(), 2, "two build steps for the two-part bayonet");
+        assert_eq!(m.start_image, "start.png");
+        assert_eq!(m.steps[0].index, 1);
+        assert_eq!(m.steps[0].part, "part-1");
+        assert_eq!(m.steps[0].motion, "insert");
+        assert_eq!(m.steps[0].image, "step-01-part-1-insert.png");
+        assert_eq!(m.steps[1].index, 2);
+        assert_eq!(m.steps[1].motion, "twist", "the sequence ends on the locking twist");
+        assert_eq!(m.steps[1].image, "step-02-part-1-twist.png");
     }
 
     #[test]

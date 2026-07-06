@@ -93,6 +93,44 @@ fn robot_plan_bayonet_writes_manifest_and_two_part_sheets() {
 }
 
 #[test]
+fn robot_plan_writes_the_build_sequence_images_start_then_insert_then_twist() {
+    // The whole-assembly build sequence: `start.png` (retracted) + one image after each motion
+    // step. The two-part bayonet's plug animates Insert then Twist ⇒ exactly two step images,
+    // with the locking twist LAST; the socket (ground) contributes none.
+    let (src_dir, file) = write_source();
+    let out = unique_dir();
+
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["robot-plan", file.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .status()
+        .expect("run datum robot-plan");
+    assert!(status.success(), "robot-plan should exit 0");
+
+    let bytes = std::fs::read(out.join("plan.json")).expect("plan.json written");
+    let plan: serde_json::Value = serde_json::from_slice(&bytes).expect("plan.json parses");
+
+    // The manifest declares a start image + exactly two build steps, twist last.
+    assert_eq!(plan["start_image"], "start.png");
+    let steps = plan["steps"].as_array().expect("steps is an array");
+    assert_eq!(steps.len(), 2, "the plug's Insert + Twist are two steps");
+    assert_eq!(steps[0]["motion"], "insert", "first step seats the plug");
+    assert_eq!(steps[1]["motion"], "twist", "the sequence ends on the locking twist");
+
+    // start.png and every declared step image are written and non-empty (shaded GPU renders,
+    // so NOT byte-gated — only existence + non-emptiness).
+    let start = std::fs::read(out.join("start.png")).expect("start.png written");
+    assert!(!start.is_empty(), "start.png is non-empty");
+    for step in steps {
+        let img = step["image"].as_str().expect("step image filename");
+        let png = std::fs::read(out.join(img)).expect("step image written");
+        assert!(!png.is_empty(), "step image {img} is non-empty");
+    }
+
+    let _ = std::fs::remove_dir_all(&src_dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
 fn robot_plan_on_the_shipped_bayonet_mount_example_writes_a_two_part_twist_manifest() {
     // Drive the SHIPPED `examples/bayonet_mount.datum` (a socket cut with entry slots +
     // a plug with circular_pattern lugs, joined by a bayonet) end to end — the real

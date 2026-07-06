@@ -1261,9 +1261,9 @@ fn robot_plan(
     output: &Path,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_core::assembly::{build_graph, solve};
-    use datum_core::draw::{project_drawing_with, GripOverlay};
-    use datum_core::geom::lower_shape_to;
-    use datum_core::robot_plan::build_manifest;
+    use datum_core::draw::{project_drawing_with, GripOverlay, ReferenceMarker};
+    use datum_core::geom::{lower_shape_to, GeometryBackend, Handle};
+    use datum_core::robot_plan::{build_manifest, MotionStep};
     use datum_core::{Diagnostic, Span};
     use datum_occt::OcctBackend;
 
@@ -1326,6 +1326,97 @@ fn robot_plan(
             .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))?;
     }
 
+    // --- Whole-assembly BUILD-SEQUENCE images: start + one after each motion step ---
+    //
+    // So an AI can watch the build progress: `start.png` shows the ground part seated with each
+    // mated part held at its `start_pose` standoff; then one image after every motion step
+    // (Insert seats along −Z, Twist locks about +Z). Each image marks the WORLD ORIGIN (the
+    // datum reference every part is placed against) in a distinct colour.
+    //
+    // Lower each member ONCE in its own frame; the base handle is reused (transformed) at every
+    // configuration — `translate`/`rotate_z` return FRESH handles, so the base stays valid.
+    let mut base_handles: Vec<Handle> = Vec::with_capacity(graph.parts.len());
+    for part in &graph.parts {
+        let (h, _placements) = lower_shape_to(design, &mut backend, part.shape)?;
+        base_handles.push(h);
+    }
+
+    // The current world pose of each member: a translation plus an accumulated +Z twist (poses
+    // are Rz + translation only). The ground (member 0) seats from the start; every mated part
+    // is held at its `start_pose` (+Z standoff, identity rotation), ready to insert.
+    let mut trans: Vec<[f64; 3]> = Vec::with_capacity(manifest.parts.len());
+    let mut twist: Vec<f64> = Vec::with_capacity(manifest.parts.len());
+    for (i, plan) in manifest.parts.iter().enumerate() {
+        trans.push(if i == 0 { plan.seat.translation } else { plan.start_pose.translation });
+        twist.push(0.0);
+    }
+
+    // The datum-reference marker: the world origin plus short +X/+Y/+Z axis stubs, drawn on
+    // every assembly-state image in its own colour.
+    let ref_marker = ReferenceMarker { position: [0.0, 0.0, 0.0], axis_len_mm: 12.0 };
+
+    // Render the assembly at the CURRENT pose set: place each member (rotate_z twist, then
+    // translate), compound, shaded-project, mark the datum origin, and write `filename`.
+    let render_state = |backend: &mut OcctBackend,
+                        trans: &[[f64; 3]],
+                        twist: &[f64],
+                        filename: &str|
+     -> Result<(), Vec<Diagnostic>> {
+        let mut handles: Vec<Handle> = Vec::with_capacity(base_handles.len());
+        for (i, &base) in base_handles.iter().enumerate() {
+            let rotated = backend
+                .rotate_z(base, twist[i])
+                .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+            let placed = backend
+                .translate(rotated, trans[i][0], trans[i][1], trans[i][2])
+                .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+            handles.push(placed);
+        }
+        let root = backend
+            .compound(&handles)
+            .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+        let (mut drawing, warnings) = project_drawing_with(
+            backend,
+            root,
+            "assembly".to_string(),
+            version.clone(),
+            /*shaded=*/ true,
+        )
+        .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+        for w in &warnings {
+            println!("note: {w}");
+        }
+        drawing.reference_markers = vec![ref_marker];
+        let png = drawing.render_png();
+        let path = output.join(filename);
+        std::fs::write(&path, &png)
+            .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))
+    };
+
+    // start.png — the retracted, aligned start configuration.
+    render_state(&mut backend, &trans, &twist, &manifest.start_image)?;
+
+    // Walk the mated parts' motion paths in the SAME order the manifest built its `steps`,
+    // applying each step to its part's current pose, then rendering the resulting state.
+    let mut step_idx = 0usize;
+    for (i, plan) in manifest.parts.iter().enumerate().skip(1) {
+        for step in &plan.path {
+            match step {
+                MotionStep::Insert { axis, distance_mm } => {
+                    trans[i][0] += axis[0] * distance_mm;
+                    trans[i][1] += axis[1] * distance_mm;
+                    trans[i][2] += axis[2] * distance_mm;
+                }
+                MotionStep::Twist { angle_deg, .. } => {
+                    twist[i] += angle_deg.to_radians();
+                }
+            }
+            let image = manifest.steps[step_idx].image.clone();
+            render_state(&mut backend, &trans, &twist, &image)?;
+            step_idx += 1;
+        }
+    }
+
     // plan.json — pretty, deterministic (the manifest is `Vec`-ordered + finiteness-gated).
     let json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| io_err(format!("could not serialize the robot plan: {e}")))?;
@@ -1334,13 +1425,16 @@ fn robot_plan(
         .map_err(|e| io_err(format!("could not write {}: {e}", plan_path.display())))?;
 
     let n = manifest.parts.len();
+    let s = manifest.steps.len();
     Ok(format!(
-        "OK: wrote robot plan to {} ({} part{}: plan.json + {} sheet{})",
+        "OK: wrote robot plan to {} ({} part{}: plan.json + {} sheet{} + start.png + {} step image{})",
         output.display(),
         n,
         if n == 1 { "" } else { "s" },
         n,
         if n == 1 { "" } else { "s" },
+        s,
+        if s == 1 { "" } else { "s" },
     ))
 }
 
