@@ -81,8 +81,6 @@ pub struct ConfigureApp {
     was_interacting3d: bool,
     /// Per-(generation, viewport) cache of the plan layout + on-plan set (B3).
     plan_cache: Option<PlanCache>,
-    /// The argument currently being edited via a clicked plan dimension, if any.
-    editing: Option<String>,
 
     tx: Sender<RebuildMsg>,
     rx: Receiver<RebuildMsg>,
@@ -140,7 +138,6 @@ impl ConfigureApp {
             dirty3d: true,
             was_interacting3d: false,
             plan_cache: None,
-            editing: None,
             tx,
             rx,
             generation: 0,
@@ -445,10 +442,19 @@ impl eframe::App for ConfigureApp {
             }
 
             ui.add_space(4.0);
-            // The three feature plans, side by side. A clicked dimension label returns
-            // its argument, which opens the inline editor.
-            let mut plan_click: Option<String> = None;
+            // The three feature plans, side by side. An editable dimension label is a
+            // scrub-to-edit control; the drag delta it returns is applied LIVE below.
+            let mut plan_scrub: Option<(String, f32)> = None;
             if let Some(rd) = self.last_good.as_ref() {
+                // Current per-parameter display values, so an editable plan label shows
+                // its LIVE number the instant it is scrubbed (before the rebuild lands).
+                let live: BTreeMap<String, Quantity> = self
+                    .model
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| (row.name.clone(), from_display(self.display[i], row.dim)))
+                    .collect();
                 let n = rd.views.len().max(1);
                 let gap = 6.0;
                 let pw = (ui.available_width() - gap * (n as f32 - 1.0)) / n as f32;
@@ -472,55 +478,29 @@ impl eframe::App for ConfigureApp {
                 ui.horizontal(|ui| {
                     for (v, placed) in rd.views.iter().zip(&cache.placed) {
                         let (_id, r) = ui.allocate_space(egui::vec2(pw, ph));
-                        if let Some(p) = paint_plan(ui, r, v, placed) {
-                            plan_click = Some(p);
+                        if let Some(s) = paint_plan(ui, r, v, placed, &live) {
+                            plan_scrub = Some(s);
                         }
                     }
                 });
             }
-            if plan_click.is_some() {
-                self.editing = plan_click;
+            // Apply a plan-dimension scrub LIVE: convert the pixel drag to a value delta
+            // with the SAME per-dimension speed the side-table DragValue uses, nudge the
+            // row, and pin it (so scrubbing a derived/mid-chain value is meaningful — it
+            // would otherwise snap back to live). The debounced rebuild then follows, so
+            // the geometry updates promptly with NO OK button — it applies like the zoom.
+            if let Some((param, dx)) = plan_scrub {
+                if let Some(i) = self.model.rows.iter().position(|r| r.name == param) {
+                    let dim = self.model.rows[i].dim;
+                    self.display[i] += dx as f64 * unit_speed(dim);
+                    self.pinned[i] = true;
+                    self.edit_stamp[i] = self.generation;
+                    self.dirty = true;
+                    self.last_edit = Instant::now();
+                    ctx.request_repaint();
+                }
             }
         });
-
-        // Inline editor for a dimension clicked on a plan: a floating field for that
-        // argument (the same value the side table edits), so you tune it on the drawing.
-        if let Some(param) = self.editing.clone() {
-            match self.model.rows.iter().position(|r| r.name == param) {
-                Some(i) => {
-                    let dim = self.model.rows[i].dim;
-                    let mut open = true;
-                    let mut done = false;
-                    egui::Window::new(format!("edit  {param}"))
-                        .collapsible(false)
-                        .resizable(false)
-                        .open(&mut open)
-                        .show(ctx, |ui| {
-                            let resp = ui.add(
-                                egui::DragValue::new(&mut self.display[i])
-                                    .speed(unit_speed(dim))
-                                    .suffix(unit_suffix(dim)),
-                            );
-                            if resp.changed() {
-                                // Tuning a clicked plan dimension pins that row — the
-                                // only way click-to-edit on a mid-chain (derived) value
-                                // is meaningful (it would otherwise snap back to live).
-                                self.pinned[i] = true;
-                                self.edit_stamp[i] = self.generation;
-                                self.dirty = true;
-                                self.last_edit = Instant::now();
-                            }
-                            if ui.button("done").clicked() {
-                                done = true;
-                            }
-                        });
-                    if done || !open {
-                        self.editing = None;
-                    }
-                }
-                None => self.editing = None,
-            }
-        }
     }
 }
 

@@ -3,7 +3,7 @@
 //! (a z-buffer, not a painter's-algorithm sort) and a headless `--render` can write
 //! the exact same pixels to PNG (via the datum-core encoder) for inspection.
 
-use crate::session::{fit_page, gap_points, placed_dims, ViewRender};
+use crate::session::{fit_page, gap_points, placed_dims, plan_bbox, ViewRender};
 use datum_core::draw_png::{encode_rgb_png, font_glyph};
 use datum_core::geom::{EdgeKind, TriMesh};
 
@@ -276,31 +276,11 @@ pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
     let viewport = (w as f64, h as f64);
     let placed = placed_dims(vr, viewport);
 
-    // Fit over the outline edges AND the placed dimension ladder (witness origins,
-    // ladder lines, labels) — the SAME bbox `placed_dims` solved its step against, so
-    // the headless PNG and the live view map page mm to pixels identically.
-    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-    let mut grow = |p: (f64, f64)| {
-        lo.0 = lo.0.min(p.0);
-        lo.1 = lo.1.min(p.1);
-        hi.0 = hi.0.max(p.0);
-        hi.1 = hi.1.max(p.1);
-    };
-    for s in &vr.edges {
-        grow(s.a);
-        grow(s.b);
-    }
-    for d in &placed {
-        grow(d.fa);
-        grow(d.fb);
-        grow(d.la);
-        grow(d.lb);
-        grow(d.label);
-    }
-    if lo.0 > hi.0 {
-        lo = (0.0, 0.0);
-        hi = (1.0, 1.0);
-    }
+    // Fit over the outline edges AND the placed dimension layout (witness origins,
+    // ladder lines, full label boxes incl. the leader column) — the SAME bbox
+    // `placed_dims` iterated its scale against (`plan_bbox`), so the headless PNG and the
+    // live view map page mm to pixels identically.
+    let (lo, hi) = plan_bbox(&vr.edges, &placed);
     let f = fit_page(lo, hi, viewport);
     let fit = Fit {
         ox: f.ox,
@@ -319,9 +299,9 @@ pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
         img.line(fit.map(s.a), fit.map(s.b), c);
     }
 
-    // Dimensions: witness lines, a TWO-segment dimension line leaving a gap for the
-    // label centered ON it, and arrowheads at each end. Degenerate dims render as plain
-    // note rows below the view (no witness/line/arrows).
+    // Dimensions: witness lines, the dimension line + arrowheads, and the value label —
+    // either ON the line (two-segment gap) or decluttered into the leader column (full
+    // line + a thin leader to its midpoint). Degenerate dims render as plain note rows.
     let s = 2;
     for d in &placed {
         let tcol = if d.editable { (0, 80, 150) } else { (110, 110, 110) };
@@ -337,11 +317,22 @@ pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
         // Extension lines from the feature out to the dimension line.
         img.line(fit.map(d.fa), la, (165, 165, 165));
         img.line(fit.map(d.fb), lb, (165, 165, 165));
-        // The dimension line as two segments leaving a gap for the label (|◄─  ─►|).
         let col = if d.editable { (0, 110, 190) } else { (120, 120, 120) };
-        let (g1, g2) = gap_points(d.la, d.lb, d.label, d.gap_half);
-        img.line(la, fit.map(g1), col);
-        img.line(fit.map(g2), lb, col);
+        match d.leader {
+            Some(anchor) => {
+                // Decluttered: full dimension line + a thin leader from the label's edge
+                // out to the line midpoint, so the moved-off value stays unambiguous.
+                img.line(la, lb, col);
+                let start = (lp.0 + lw as f64 / 2.0 + 3.0, lp.1);
+                img.line(start, fit.map(anchor), (150, 150, 150));
+            }
+            None => {
+                // On-line: two segments leaving a gap for the centered label (|◄─  ─►|).
+                let (g1, g2) = gap_points(d.la, d.lb, d.label, d.gap_half);
+                img.line(la, fit.map(g1), col);
+                img.line(fit.map(g2), lb, col);
+            }
+        }
         img.arrow(la, lb, 7.0, col);
         img.arrow(lb, la, 7.0, col);
         img.text(

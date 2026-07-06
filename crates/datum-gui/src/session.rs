@@ -112,21 +112,28 @@ fn kind_ord(k: DimKind) -> u8 {
 }
 
 /// A dimension placed for drawing: the feature endpoints (witness origins), the
-/// offset dimension-line endpoints, and the label centered ON that line, all in page
-/// mm. Both renderers (live egui + headless raster) consume this identically.
+/// offset dimension-line endpoints, and the label, all in page mm. Both renderers
+/// (live egui + headless raster) consume this identically.
+///
+/// A crowded view's vertical-dimension labels are DECLUTTERED off their lines into a
+/// tidy column and connected back by a [leader](Self::leader); an uncrowded label
+/// sits ON its line (a two-segment [gap](Self::gap_half), no leader). Either way no
+/// two label boxes overlap — the guaranteed-readable layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedDim {
     pub fa: (f64, f64),
     pub fb: (f64, f64),
     pub la: (f64, f64),
     pub lb: (f64, f64),
-    /// The label center. For a normal dim it sits ON the segment `la→lb` (per-level
-    /// stagger keeps concentric dims apart); for a note row it is the row anchor.
+    /// The label center. For an on-line dim it sits ON the segment `la→lb`; for a
+    /// decluttered dim it is the column slot (with a [leader](Self::leader) back to the
+    /// line); for a note row it is the row anchor.
     pub label: (f64, f64),
     /// Half the text gap reserved IN the dimension line, in page mm ALONG the line
     /// direction (text width for a horizontal line, height for a vertical one). The
     /// renderers draw `la → label − dir·gap_half` and `label + dir·gap_half → lb`,
-    /// leaving the middle clear for the text. `0` ⇒ draw the line whole (short line).
+    /// leaving the middle clear for the text. `0` ⇒ draw the line whole (a decluttered
+    /// label carried off to a leader, or a line too short to host the gap).
     pub gap_half: f64,
     /// Half the label text box in page mm — for the click hit-target and layout tests.
     pub half_w: f64,
@@ -136,8 +143,15 @@ pub struct PlacedDim {
     /// A degenerate (zero-length) dimension shown as a plain note row below the view:
     /// no witness lines / dimension line / arrows, just the `name = value` text.
     pub is_note: bool,
-    /// The tunable argument this dimension drives (for click-to-edit on the plan).
+    /// The tunable argument this dimension drives (for scrub-to-edit on the plan).
     pub param: Option<String>,
+    /// When the label was decluttered off its line, the anchor point ON the dimension
+    /// line (its midpoint) to draw a thin leader line to; `None` ⇒ the label sits on
+    /// its line (or is a note) and no leader is drawn.
+    pub leader: Option<(f64, f64)>,
+    /// What the dimension measures — so a renderer can reformat the label from a LIVE
+    /// value (`D…`/`R…`/`name=…`) while it is being scrubbed, before the rebuild lands.
+    pub kind: DimKind,
 }
 
 /// A page→viewport fit shared by [`placed_dims`] (for its scale-aware ladder step) and
@@ -182,37 +196,62 @@ const MIN_STEP_PX: f64 = 22.0;
 const LABEL_CW_PX: f64 = 12.0;
 const LABEL_CH_PX: f64 = 14.0;
 
+/// The pixel clearance between a decluttered vertical-label column and the outermost
+/// vertical ladder line — the gap the leader lines cross.
+const LEADER_GAP_PX: f64 = 12.0;
+
 /// The human-readable label for a dimension (`name=value` for a tunable arg).
 pub fn dim_label(d: &ProjectedDim) -> String {
-    use datum_core::dimension::DimKind;
+    let param = match &d.provenance {
+        datum_core::ir::Provenance::Direct { param } => Some(param.as_str()),
+        _ => None,
+    };
+    dim_label_value(d.kind, param, &d.value)
+}
+
+/// Format a dimension label from a `kind` + optional driving `param` + a `value`
+/// Quantity — the single source of truth for `D…`/`R…`/`x…`/`name=…` formatting, so a
+/// LIVE (mid-scrub) label reads identically to the built one. See [`dim_label`].
+pub fn dim_label_value(kind: DimKind, param: Option<&str>, value: &Quantity) -> String {
     use datum_core::ir::format_quantity;
-    let v = format_quantity(&d.value);
-    let m = match d.kind {
+    let v = format_quantity(value);
+    let m = match kind {
         DimKind::Diameter => format!("D{v}"),
         DimKind::Radius => format!("R{v}"),
         DimKind::Count => format!("x{v}"),
         DimKind::Linear | DimKind::Angular => v,
     };
-    match &d.provenance {
-        datum_core::ir::Provenance::Direct { param } => format!("{param}={m}"),
-        _ => m,
+    match param {
+        Some(p) => format!("{p}={m}"),
+        None => m,
     }
 }
 
-/// Lay out a view's decluttered dimensions as a readable, single-sided ladder:
-/// horizontal dimensions stack BELOW the part, vertical ones to its LEFT, each at a
-/// scale-aware offset that grows by ladder level. Within a ladder the SHORTEST span is
-/// innermost (spatial nesting). Each label sits ON its own dimension line, with a
-/// per-level stagger so concentric dims (which share a midpoint) cannot collide.
-/// Degenerate (zero-length) dims become plain note rows below the view.
+/// Lay out a view's decluttered dimensions so NO two labels overlap and each label is
+/// unambiguously connected to what it measures. Horizontal dimensions stack BELOW the
+/// part (labels ON their lines — distinct ladder levels are already a clear step apart);
+/// vertical dimensions stack to the LEFT, but their (wide, horizontal) labels are
+/// DECLUTTERED into a tidy column clear of the ladder, ordered spatially by line height
+/// and set at a fixed non-colliding pitch, each tied back to its line's midpoint by a
+/// thin leader. Degenerate (zero-length) dims become plain note rows below the view.
 ///
-/// `viewport = (w_px, h_px)` is the pixel size the caller will map into; it is needed
-/// so the on-screen ladder step meets [`MIN_STEP_PX`] and the label metrics resolve to
-/// page mm. Coordinates are page mm; the renderer maps them to pixels via [`fit_page`].
+/// `viewport = (w_px, h_px)` is the pixel size the caller will map into. The step and
+/// fit scale are solved together (a bounded fixed point) so the ladder meets
+/// [`MIN_STEP_PX`] AND the full label boxes fit at the SAME scale both renderers
+/// recompute via [`plan_bbox`] — page-mm disjointness then holds in pixels (a uniform
+/// map preserves it). Coordinates are page mm; the renderer maps them via [`fit_page`].
 pub fn placed_dims(vr: &ViewRender, viewport: (f64, f64)) -> Vec<PlacedDim> {
+    layout(vr, viewport).map(|(_, _, placed)| placed).unwrap_or_default()
+}
+
+/// The solved ladder `step` + fit `scale` + placed dimensions for `vr`, or `None` when
+/// the view has no decluttered dimensions. The step/scale fixed point folds in the
+/// decluttered label boxes so the on-screen result is collision-free at the scale the
+/// renderers reproduce; [`placed_dims`] and [`ladder_metrics`] both read it.
+fn layout(vr: &ViewRender, viewport: (f64, f64)) -> Option<(f64, f64, Vec<PlacedDim>)> {
     let cleaned = clean_dims(&vr.dims);
     if cleaned.is_empty() {
-        return Vec::new();
+        return None;
     }
 
     // Part bounding box in page mm (outline edges + dimension endpoints).
@@ -228,24 +267,127 @@ pub fn placed_dims(vr: &ViewRender, viewport: (f64, f64)) -> Vec<PlacedDim> {
     sort_ladder(&mut vert, false);
     let (n_h, n_v, n_notes) = (horiz.len(), vert.len(), notes.len());
 
-    // Scale-aware ladder step + the resulting fit scale (from the fully-extended bbox).
-    let (step, scale) = solve_step_scale(lo, hi, n_h, n_v, n_notes, viewport);
-    let page_per_px = 1.0 / scale;
-    // Per-level stagger along the line — strictly greater than a label's height so
-    // adjacent-level labels never overlap in the cross-line axis.
-    let adv = LABEL_CH_PX * 1.6 * page_per_px;
+    // Fixed point: place the labels at the current scale, refit over the FULL result
+    // (the leader column can push the bbox out past the ladder), and repeat until the
+    // scale settles. Growing the bbox only shrinks the scale, so this contracts; the
+    // cap keeps it total. `step` is regrown to hold MIN_STEP_PX at the settled scale.
+    let mut step = solve_step(lo, hi, n_h, n_v, n_notes, viewport);
+    let (elo, ehi) = extend_bbox(lo, hi, n_h, n_v, n_notes, step);
+    let mut scale = fit_page(elo, ehi, viewport).scale.max(1e-9);
+    let mut placed = Vec::new();
+    for _ in 0..96 {
+        // Keep adjacent ladder LINES at least MIN_STEP_PX apart at the current scale.
+        let mut guard = 0;
+        while step * scale < MIN_STEP_PX && guard < 64 {
+            step *= 1.15;
+            guard += 1;
+        }
+        placed = place_all(&horiz, &vert, &notes, lo, step, 1.0 / scale);
+        let (blo, bhi) = plan_bbox(&vr.edges, &placed);
+        let ns = fit_page(blo, bhi, viewport).scale.max(1e-9);
+        if (ns - scale).abs() <= scale * 1.0e-3 {
+            break;
+        }
+        scale = ns;
+    }
+    Some((step, scale, placed))
+}
 
-    let mut out = Vec::with_capacity(cleaned.len());
-    // Horizontal ladder BELOW the part (page +Y is up ⇒ smaller Y is lower).
+/// Place every dimension in page mm at ladder `step` and `page_per_px` (= 1/scale):
+/// horizontal labels ON their lines, vertical labels decluttered into a left column
+/// with leaders, notes stacked below. The result's label boxes are pairwise disjoint.
+fn place_all(
+    horiz: &[&ProjectedDim],
+    vert: &[&ProjectedDim],
+    notes: &[&ProjectedDim],
+    lo: (f64, f64),
+    step: f64,
+    page_per_px: f64,
+) -> Vec<PlacedDim> {
+    let n_h = horiz.len();
+    let n_v = vert.len();
+    let mut out = Vec::with_capacity(n_h + n_v + notes.len());
+
+    // Horizontal ladder BELOW the part (page +Y is up ⇒ smaller Y is lower). Each dim
+    // owns a distinct level a full `step` apart, so labels centered ON the lines never
+    // collide (step · scale ≥ MIN_STEP_PX > a label's height).
     for (level, d) in horiz.iter().enumerate() {
         let y = lo.1 - (level as f64 + 1.0) * step;
-        out.push(place_on_line(d, (d.a2.0, y), (d.b2.0, y), level, adv, page_per_px));
+        out.push(place_on_line(d, (d.a2.0, y), (d.b2.0, y), page_per_px));
     }
-    // Vertical ladder to the LEFT of the part.
-    for (level, d) in vert.iter().enumerate() {
-        let x = lo.0 - (level as f64 + 1.0) * step;
-        out.push(place_on_line(d, (x, d.a2.1), (x, d.b2.1), level, adv, page_per_px));
+
+    // Vertical ladder to the LEFT: draw the witness/dimension lines nested by span, but
+    // carry the wide horizontal labels off into a column clear of the outermost line.
+    if n_v > 0 {
+        // Column geometry: widest label sets the clearance; all labels share `col_x`.
+        let mut max_half_w = 0.0f64;
+        for d in vert.iter() {
+            let (hw, _) = label_half_extents(&dim_label(d), page_per_px);
+            max_half_w = max_half_w.max(hw);
+        }
+        let lead_gap = LEADER_GAP_PX * page_per_px;
+        let col_x = lo.0 - (n_v as f64) * step - lead_gap - max_half_w;
+
+        // Each vertical dim's ladder line (nested by span) + its leader anchor (the
+        // line midpoint). `target` is where the label WANTS to sit (level with the line).
+        struct Vline {
+            la: (f64, f64),
+            lb: (f64, f64),
+            anchor: (f64, f64),
+            target: f64,
+        }
+        let mut lines: Vec<Vline> = Vec::with_capacity(n_v);
+        for (level, d) in vert.iter().enumerate() {
+            let x = lo.0 - (level as f64 + 1.0) * step;
+            let mid_y = (d.a2.1 + d.b2.1) * 0.5;
+            lines.push(Vline {
+                la: (x, d.a2.1),
+                lb: (x, d.b2.1),
+                anchor: (x, mid_y),
+                target: mid_y,
+            });
+        }
+
+        // Spread the labels down a column at a fixed pitch, ordered TOP→BOTTOM by their
+        // target height (deterministic tie-break) so a crowded cluster fans out cleanly.
+        let pitch = LABEL_CH_PX * 1.6 * page_per_px;
+        let mut order: Vec<usize> = (0..n_v).collect();
+        order.sort_by(|&i, &j| {
+            q(lines[j].target)
+                .cmp(&q(lines[i].target))
+                .then_with(|| q(lines[i].anchor.0).cmp(&q(lines[j].anchor.0)))
+                .then_with(|| dim_label(vert[i]).cmp(&dim_label(vert[j])))
+        });
+        let mut col_y = vec![0.0f64; n_v];
+        let mut cursor = f64::INFINITY;
+        for &i in &order {
+            let y = lines[i].target.min(cursor - pitch);
+            col_y[i] = y;
+            cursor = y;
+        }
+
+        for (i, d) in vert.iter().enumerate() {
+            let text = dim_label(d);
+            let (half_w, half_h) = label_half_extents(&text, page_per_px);
+            out.push(PlacedDim {
+                fa: d.a2,
+                fb: d.b2,
+                la: lines[i].la,
+                lb: lines[i].lb,
+                label: (col_x, col_y[i]),
+                gap_half: 0.0,
+                half_w,
+                half_h,
+                text,
+                editable: d.editable,
+                is_note: false,
+                param: param_of(d),
+                leader: Some(lines[i].anchor),
+                kind: d.kind,
+            });
+        }
     }
+
     // Note rows: plain `name = value` text stacked below the horizontal ladder.
     for (i, d) in notes.iter().enumerate() {
         let y = lo.1 - (n_h as f64 + i as f64 + 1.0) * step;
@@ -265,39 +407,26 @@ pub fn placed_dims(vr: &ViewRender, viewport: (f64, f64)) -> Vec<PlacedDim> {
             editable: d.editable,
             is_note: true,
             param: param_of(d),
+            leader: None,
+            kind: d.kind,
         });
     }
     out
 }
 
-/// Place one dimension's label ON its ladder line `la→lb`, staggered by `level` so
-/// concentric dims (shared midpoint) land at distinct positions, with the text-gap
-/// reserved in the line. `adv`/`page_per_px` come from the shared fit scale.
-fn place_on_line(
-    d: &ProjectedDim,
-    la: (f64, f64),
-    lb: (f64, f64),
-    level: usize,
-    adv: f64,
-    page_per_px: f64,
-) -> PlacedDim {
+/// Place one horizontal dimension's label ON its line `la→lb`, centered, with the
+/// text-gap reserved in the line. Distinct ladder levels are a full `step` apart, so
+/// on-line horizontal labels never collide.
+fn place_on_line(d: &ProjectedDim, la: (f64, f64), lb: (f64, f64), page_per_px: f64) -> PlacedDim {
     let text = dim_label(d);
     let (half_w, half_h) = label_half_extents(&text, page_per_px);
     let dv = (lb.0 - la.0, lb.1 - la.1);
     let len = (dv.0 * dv.0 + dv.1 * dv.1).sqrt().max(1e-9);
     let dir = (dv.0 / len, dv.1 / len);
-    // Gap reserved in the line, along the line direction (width if horizontal, height
-    // if vertical). Axis-aligned ladders ⇒ one term dominates.
+    // Gap reserved in the line, along the line direction (width for a horizontal line).
     let want_gap = dir.0.abs() * half_w + dir.1.abs() * half_h;
-    // Per-level stagger ALONG the line: level 0 at midpoint, then ±adv, ±2·adv, …
-    let t0 = len * 0.5 + stagger(level) * adv;
-    let (t, gap_half) = if len > 2.0 * want_gap {
-        (t0.clamp(want_gap, len - want_gap), want_gap)
-    } else {
-        // Line too short to host the text gap: keep the label centered, draw whole.
-        (len * 0.5, 0.0)
-    };
-    let label = (la.0 + dir.0 * t, la.1 + dir.1 * t);
+    let gap_half = if len > 2.0 * want_gap { want_gap } else { 0.0 };
+    let label = (la.0 + dir.0 * len * 0.5, la.1 + dir.1 * len * 0.5);
     PlacedDim {
         fa: d.a2,
         fb: d.b2,
@@ -311,7 +440,40 @@ fn place_on_line(
         editable: d.editable,
         is_note: false,
         param: param_of(d),
+        leader: None,
+        kind: d.kind,
     }
+}
+
+/// The page-mm bbox both renderers fit a plan into: the outline edges, every witness/
+/// dimension-line endpoint, and every full label BOX (center ± half extents, so a
+/// decluttered leader column is never clipped). The SAME computation `layout` iterates
+/// against — so the live view and a `--render` PNG map page mm to pixels identically.
+pub fn plan_bbox(edges: &[Segment2D], placed: &[PlacedDim]) -> ((f64, f64), (f64, f64)) {
+    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    let mut grow = |p: (f64, f64)| {
+        lo.0 = lo.0.min(p.0);
+        lo.1 = lo.1.min(p.1);
+        hi.0 = hi.0.max(p.0);
+        hi.1 = hi.1.max(p.1);
+    };
+    for s in edges {
+        grow(s.a);
+        grow(s.b);
+    }
+    for d in placed {
+        grow(d.fa);
+        grow(d.fb);
+        grow(d.la);
+        grow(d.lb);
+        grow((d.label.0 - d.half_w, d.label.1 - d.half_h));
+        grow((d.label.0 + d.half_w, d.label.1 + d.half_h));
+    }
+    if lo.0 > hi.0 {
+        lo = (0.0, 0.0);
+        hi = (1.0, 1.0);
+    }
+    (lo, hi)
 }
 
 /// The two inner endpoints of the text gap in a dimension line, in page mm: the line
@@ -334,20 +496,6 @@ pub fn gap_points(
         (label.0 - dir.0 * gap_half, label.1 - dir.1 * gap_half),
         (label.0 + dir.0 * gap_half, label.1 + dir.1 * gap_half),
     )
-}
-
-/// The signed per-level stagger multiplier: level 0 → 0, then +1, −1, +2, −2, … so
-/// every level maps to a DISTINCT offset (concentric dims cannot coincide).
-fn stagger(level: usize) -> f64 {
-    if level == 0 {
-        return 0.0;
-    }
-    let m = level.div_ceil(2) as f64;
-    if level % 2 == 1 {
-        m
-    } else {
-        -m
-    }
 }
 
 /// Half the label text box in page mm (char-count width × [`LABEL_CW_PX`], one line of
@@ -434,22 +582,6 @@ fn solve_step(
     step
 }
 
-/// The solved ladder `step` (page mm) and the resulting fit `scale` from the
-/// fully-extended bbox — the two numbers `placed_dims` and the renderers all key on.
-fn solve_step_scale(
-    lo: (f64, f64),
-    hi: (f64, f64),
-    n_h: usize,
-    n_v: usize,
-    n_notes: usize,
-    viewport: (f64, f64),
-) -> (f64, f64) {
-    let step = solve_step(lo, hi, n_h, n_v, n_notes, viewport);
-    let (elo, ehi) = extend_bbox(lo, hi, n_h, n_v, n_notes, step);
-    let scale = fit_page(elo, ehi, viewport).scale.max(1e-9);
-    (step, scale)
-}
-
 /// The projected span length (page mm) of a dimension.
 fn span_len(d: &ProjectedDim) -> f64 {
     let dx = d.b2.0 - d.a2.0;
@@ -470,15 +602,6 @@ fn is_horizontal(d: &ProjectedDim) -> bool {
 /// A dimension that reads vertically (stacks in the LEFT ladder).
 fn is_vertical(d: &ProjectedDim) -> bool {
     !is_note(d) && (d.b2.0 - d.a2.0).abs() < (d.b2.1 - d.a2.1).abs()
-}
-
-/// The count of below-ladder, left-ladder, and note-row dims in `cleaned`.
-fn partition_counts(cleaned: &[ProjectedDim]) -> (usize, usize, usize) {
-    (
-        cleaned.iter().filter(|d| is_horizontal(d)).count(),
-        cleaned.iter().filter(|d| is_vertical(d)).count(),
-        cleaned.iter().filter(|d| is_note(d)).count(),
-    )
 }
 
 /// The part bounding box in page mm: outline edges plus every (decluttered) dimension
@@ -510,13 +633,7 @@ fn part_bbox(vr: &ViewRender, cleaned: &[ProjectedDim]) -> ((f64, f64), (f64, f6
 /// `None` when the view has no decluttered dimensions. Exposed so callers (and the
 /// layout tests) can assert the on-screen ladder spacing `step · scale ≥ MIN_STEP_PX`.
 pub fn ladder_metrics(vr: &ViewRender, viewport: (f64, f64)) -> Option<(f64, f64)> {
-    let cleaned = clean_dims(&vr.dims);
-    if cleaned.is_empty() {
-        return None;
-    }
-    let (lo, hi) = part_bbox(vr, &cleaned);
-    let (n_h, n_v, n_notes) = partition_counts(&cleaned);
-    Some(solve_step_scale(lo, hi, n_h, n_v, n_notes, viewport))
+    layout(vr, viewport).map(|(step, scale, _)| (step, scale))
 }
 
 /// Evaluate `fn_name` with `pinned`, lower the deliverable, and produce the 3D mesh
@@ -696,25 +813,26 @@ mod tests {
             || (a.label.1 - b.label.1).abs() > a.half_h + b.half_h
     }
 
-    /// The label point lies on the segment `la→lb` (within it) — "attached", not detached.
-    fn label_on_line(d: &PlacedDim) -> bool {
-        let ab = (d.lb.0 - d.la.0, d.lb.1 - d.la.1);
+    /// A point lies on the segment `la→lb` (within it) — a label/leader is "attached".
+    fn point_on_line(p: (f64, f64), la: (f64, f64), lb: (f64, f64)) -> bool {
+        let ab = (lb.0 - la.0, lb.1 - la.1);
         let len = (ab.0 * ab.0 + ab.1 * ab.1).sqrt();
         if len < 1e-9 {
             return true;
         }
         let dir = (ab.0 / len, ab.1 / len);
-        let ap = (d.label.0 - d.la.0, d.label.1 - d.la.1);
+        let ap = (p.0 - la.0, p.1 - la.1);
         let t = ap.0 * dir.0 + ap.1 * dir.1;
-        let proj = (d.la.0 + dir.0 * t, d.la.1 + dir.1 * t);
-        let off = ((d.label.0 - proj.0).powi(2) + (d.label.1 - proj.1).powi(2)).sqrt();
+        let proj = (la.0 + dir.0 * t, la.1 + dir.1 * t);
+        let off = ((p.0 - proj.0).powi(2) + (p.1 - proj.1).powi(2)).sqrt();
         off < 1e-6 && t >= -1e-6 && t <= len + 1e-6
     }
 
     #[test]
     fn labels_attach_to_their_dimension_line() {
-        // A mix of horizontal + vertical dims (some concentric). Every non-note label
-        // sits ON its own dimension line — no detached staircase.
+        // A mix of horizontal + vertical dims (some concentric). Every non-note label is
+        // attached: a horizontal one sits ON its line; a decluttered vertical one carries
+        // a leader anchored ON its line — never a detached, unexplained number.
         let dims = vec![
             pd("plate_len", (0.0, 0.0), (60.0, 0.0)),
             pd("slot_w", (10.0, 20.0), (30.0, 20.0)),
@@ -725,20 +843,51 @@ mod tests {
         let placed = placed_dims(&view_with(dims), (760.0, 560.0));
         assert!(!placed.is_empty());
         for d in placed.iter().filter(|d| !d.is_note) {
-            assert!(
-                label_on_line(d),
-                "label {:?} is not on its line {:?}->{:?}",
-                d.label,
-                d.la,
-                d.lb
-            );
+            match d.leader {
+                None => assert!(
+                    point_on_line(d.label, d.la, d.lb),
+                    "on-line label {:?} is not on its line {:?}->{:?}",
+                    d.label,
+                    d.la,
+                    d.lb
+                ),
+                Some(anchor) => assert!(
+                    point_on_line(anchor, d.la, d.lb),
+                    "leader anchor {anchor:?} is not on its line {:?}->{:?}",
+                    d.la,
+                    d.lb
+                ),
+            }
         }
     }
 
     #[test]
-    fn concentric_dims_stagger_apart_on_the_hinge_top() {
+    fn all_labels_disjoint_in_every_hinge_view() {
+        // The user's core complaint: crowded views (Front/Right thin-Z stack, Top's
+        // concentric widths) piled labels into unreadable clusters. The decluttered
+        // layout must leave EVERY pair of labels — across all three plans — disjoint at
+        // the render viewport. This is the regression guard for the overlap fix.
+        for v in hinge_views() {
+            let placed = placed_dims(&v, (760.0, 560.0));
+            for i in 0..placed.len() {
+                for j in (i + 1)..placed.len() {
+                    assert!(
+                        rects_disjoint(&placed[i], &placed[j]),
+                        "{:?}: labels {:?} and {:?} overlap",
+                        v.view,
+                        placed[i].text,
+                        placed[j].text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn concentric_dims_declutter_apart_on_the_hinge_top() {
         // plate_width / cav_w / mouth_width share a page-Y midpoint in TOP — the
-        // constructed collision case. The per-level stagger must pull their labels apart.
+        // constructed collision case. The decluttered column must pull their labels
+        // apart and each must carry a leader back to its dimension line.
         let views = hinge_views();
         let top = views
             .iter()
@@ -751,6 +900,13 @@ mod tests {
         assert!(rects_disjoint(pw, cw), "plate_width vs cav_w overlap");
         assert!(rects_disjoint(pw, mw), "plate_width vs mouth_width overlap");
         assert!(rects_disjoint(cw, mw), "cav_w vs mouth_width overlap");
+        for d in [pw, cw, mw] {
+            assert!(
+                d.leader.is_some(),
+                "vertical dim {:?} should be decluttered with a leader",
+                d.text
+            );
+        }
     }
 
     #[test]
