@@ -98,11 +98,12 @@ pub enum MotionStep {
         /// The retract standoff (mm).
         distance_mm: f64,
     },
-    /// Seat the part: translate `distance_mm` along `axis` (`-Z`) to the seat depth.
+    /// Seat the part: translate `distance_mm` along `axis` (`-Z`), reversing the
+    /// Approach retraction so the part lands exactly on the seat.
     Insert {
         /// The unit insertion direction (`-Z`).
         axis: [f64; 3],
-        /// The seat depth (mm) — the `z` of the solved seat translation.
+        /// The seating travel (mm) — equal to the Approach retract standoff.
         distance_mm: f64,
     },
     /// Lock a bayonet: twist `angle_deg` about `axis` through `center`.
@@ -377,9 +378,14 @@ fn motion_path(
             axis: z,
             distance_mm: APPROACH_RETRACT_MM,
         },
+        // Insert seats the part by REVERSING the approach retraction: Approach lifts the
+        // part `APPROACH_RETRACT_MM` above the seat, so Insert travels that same distance
+        // back down (−Z) to land exactly on the seat. This is the retract round-trip, NOT
+        // the seat's absolute Z (which is 0 whenever the connector seats parts at the
+        // shared origin datum — the common case, since positions derive from connectors).
         MotionStep::Insert {
             axis: [0.0, 0.0, -1.0],
-            distance_mm: seat_depth,
+            distance_mm: APPROACH_RETRACT_MM,
         },
     ];
     // A bayonet parent adds the locking twist about the insertion axis at the seat.
@@ -575,8 +581,23 @@ mod tests {
         // Plug = member 1, joined by the bayonet: Approach + Insert + Twist.
         let plug = &m.parts[1];
         assert_eq!(plug.path.len(), 3, "plug path is Approach+Insert+Twist");
-        assert!(matches!(plug.path[0], MotionStep::Approach { .. }));
-        assert!(matches!(plug.path[1], MotionStep::Insert { .. }));
+        // Approach lifts the part off the seat, Insert reverses that SAME travel back
+        // down to seat — the Insert must NOT be the seat's absolute Z (which is 0 when
+        // the connector seats parts at the shared origin). Regression guard.
+        match (&plug.path[0], &plug.path[1]) {
+            (
+                MotionStep::Approach { distance_mm: up, .. },
+                MotionStep::Insert { distance_mm: down, axis },
+            ) => {
+                assert!(*up > 0.0, "approach retracts a positive standoff");
+                assert!(
+                    (up - down).abs() < 1e-9,
+                    "insert travels the retraction distance back to seat: up={up} down={down}"
+                );
+                assert_eq!(*axis, [0.0, 0.0, -1.0], "insert seats along −Z");
+            }
+            _ => panic!("plug path must start Approach then Insert"),
+        }
         match plug.path[2] {
             MotionStep::Twist {
                 angle_deg, axis, ..
