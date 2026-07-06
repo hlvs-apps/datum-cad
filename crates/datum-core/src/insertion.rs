@@ -298,9 +298,27 @@ pub fn solve_order(
     }
 
     // The retracted start offset (mm) along +Z: the whole assembly's axial extent
-    // plus a margin, so a part begins fully clear of every placed part. Finite by
-    // construction (a sum of finite IR heights + a finite margin).
-    let retraction = retraction_offset(design, graph, solved);
+    // plus a margin, so a part begins fully clear of every placed part. Each member's
+    // height is the exact IR height (on-axis primitive) or a MEASURED bounding-box span
+    // (imported B-rep). If a member's height is genuinely unknowable (no IR height AND
+    // unmeasurable — e.g. no kernel), the standoff cannot be established safely, so the
+    // order is `Indeterminate` — NEVER a silent 0.0 under-count (the UNSAFE direction: a
+    // too-low retracted start can report a colliding pull as clear).
+    let retraction = match retraction_offset(design, graph, solved, &placements, backend) {
+        Some(r) => r,
+        None => {
+            return InsertionOrder {
+                outcome: OrderOutcome::Indeterminate,
+                order: Vec::new(),
+                blocked: (0..n).collect(),
+                detail: "insertion order is indeterminate: an imported member's axial height \
+                         could not be measured (no kernel, no placed handle, or a non-finite \
+                         bounding box), so the retracted start cannot be established safely; \
+                         not silently reported as assemblable"
+                    .to_string(),
+            };
+        }
+    };
 
     // The sample count for this sweep: at least INSERTION_SAMPLES, raised so the
     // inter-sample step is bounded (closing the non-prismatic between-samples blind
@@ -712,13 +730,63 @@ fn translate_sample(
         .map_err(|_| ())
 }
 
+/// The intrinsic axial (`+Z`) height (mm) of an assembly member, for the retraction
+/// standoff — SAFE against the imported-solid under-count.
+///
+/// Prefers the exact IR height ([`crate::history::shape_height`]): for an on-axis
+/// primitive (`Cylinder`/`Gear`/`Box`/`BoreHole`) it is cheap, deterministic, and the
+/// numeric path is unchanged (so every IR-primitive insertion-order test stays
+/// bit-identical). For a member with NO IR-readable height — an imported B-rep
+/// ([`crate::ir::ShapeKind::ImportedSolid`]/`ImportedAssembly`) or a `union` — it MEASURES
+/// the placed solid's `+Z` extent via [`GeometryBackend::bounding_extent`] (the same
+/// bounding-box span `build` / discharge measure) instead of the old silent
+/// `unwrap_or(0.0)`, which UNDER-counted the retraction (the UNSAFE direction: a
+/// too-low retracted start can report a colliding pull as clear).
+///
+/// A genuinely-unknowable height — no placed handle, no kernel, or a non-finite /
+/// negative measurement — returns `None`, which the caller routes to `Indeterminate`,
+/// NEVER a fabricated `0.0`. Deterministic: one IR-height read or one bounding-box span.
+fn member_axial_height(
+    design: &Design,
+    placements: &Placements,
+    backend: &mut impl GeometryBackend,
+    shape: crate::ir::ShapeId,
+) -> Option<f64> {
+    // Exact IR height for an on-axis primitive: cheap, deterministic, unchanged path.
+    if let Some(h) = crate::history::shape_height(design, shape) {
+        return if h.is_finite() && h >= 0.0 { Some(h) } else { None };
+    }
+    // No IR-readable height (imported B-rep / union): MEASURE the placed solid's
+    // `+Z` extent rather than under-count it as 0.0. A missing placed handle, no
+    // kernel, or a non-finite / negative span is genuinely unknowable => None (=>
+    // Indeterminate at the caller), never a fabricated 0.0.
+    let handle = placement_of(placements, shape)?;
+    match backend.bounding_extent(handle, 0.0, 0.0, 1.0) {
+        Ok(h) if h.is_finite() && h >= 0.0 => Some(h),
+        _ => None,
+    }
+}
+
 /// The retracted-start offset (mm): the assembly's top `+Z` extent (the highest
 /// solved member top) PLUS the tallest member's own height PLUS
 /// [`RETRACTION_MARGIN_MM`]. Adding the tallest height guarantees a retracted part's
 /// own body — translated up by this offset — starts FULLY above the assembly's
 /// `+Z` extent (its base clears the stack top, and even its full height clears it by
-/// the margin), so sample `0` is genuinely clear. Always finite and positive.
-fn retraction_offset(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> f64 {
+/// the margin), so sample `0` is genuinely clear.
+///
+/// Each member's height comes from [`member_axial_height`]: the exact IR height for an
+/// on-axis primitive, else a MEASURED bounding-box span for an imported B-rep. A member
+/// whose height is genuinely unknowable (no IR height AND unmeasurable) yields `None` —
+/// the whole offset is then unknowable, so we return `None` and the caller routes the
+/// insertion order to `Indeterminate` rather than silently under-counting the standoff.
+/// A defined result is always finite and positive.
+fn retraction_offset(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    placements: &Placements,
+    backend: &mut impl GeometryBackend,
+) -> Option<f64> {
     let mut extent = 0.0_f64;
     let mut max_height = 0.0_f64;
     for (member, part) in graph.parts.iter().enumerate() {
@@ -726,8 +794,11 @@ fn retraction_offset(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
             .placement(member)
             .map(|tf: Transform| tf.trans[2])
             .unwrap_or(0.0);
-        let height = crate::history::shape_height(design, part.shape).unwrap_or(0.0);
-        if height.is_finite() && height > max_height {
+        // The member's intrinsic +Z height: exact IR height, else a MEASURED extent
+        // (imported B-rep). A genuinely-unknowable height => the whole offset is
+        // unknowable => Indeterminate, never a silent 0.0 under-count.
+        let height = member_axial_height(design, placements, backend, part.shape)?;
+        if height > max_height {
             max_height = height;
         }
         let top = base + height;
@@ -736,11 +807,11 @@ fn retraction_offset(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
         }
     }
     let r = extent + max_height + RETRACTION_MARGIN_MM;
-    if r.is_finite() && r > 0.0 {
+    Some(if r.is_finite() && r > 0.0 {
         r
     } else {
         RETRACTION_MARGIN_MM
-    }
+    })
 }
 
 /// Whether `member` is eligible for the connector-consistent greedy frontier: it
@@ -1261,6 +1332,143 @@ mod tests {
         }
     }
 
+    /// A backend that MEASURES a fixed `bounding_extent` (a scripted span) for any
+    /// handle, delegating everything else to the stub — models a real kernel that CAN
+    /// measure an imported solid's axial extent, so the retraction fix can read a
+    /// member height that has no IR value. `common_volume` stays clear (0.0).
+    struct ExtentBackend {
+        inner: StubBackend,
+        extent: f64,
+    }
+    impl ExtentBackend {
+        fn new(extent: f64) -> Self {
+            ExtentBackend {
+                inner: StubBackend::new(),
+                extent,
+            }
+        }
+    }
+    impl GeometryBackend for ExtentBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, _h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<f64> {
+            // A real kernel CAN measure the span — return the scripted extent regardless
+            // of direction (the retraction reads the +Z span).
+            Ok(self.extent)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    /// A one-member graph + solved pose + placements whose single part is an IMPORTED
+    /// solid ([`crate::ir::ShapeKind::ImportedSolid`], so `shape_height` is `None`),
+    /// seated at the origin. The scaffolding the two retraction-fix tests share: it
+    /// isolates [`retraction_offset`]'s imported-member path (an on-axis primitive would
+    /// never reach the measured-extent fallback). The placed handle is a stub box so a
+    /// measuring backend has something to resolve.
+    fn imported_member_scaffold(
+        backend: &mut impl GeometryBackend,
+    ) -> (Design, AssemblyGraph, SolveResult, Placements) {
+        let mut d = Design::default();
+        let span = crate::span::Span::new(0, 0);
+        let imported = d.add_shape(
+            crate::ir::ShapeKind::ImportedSolid {
+                asset: crate::ir::AssetId(0),
+            },
+            span,
+            Vec::new(),
+        );
+        let graph = AssemblyGraph {
+            parts: vec![crate::assembly::SubPart {
+                shape: imported,
+                index: 0,
+            }],
+            edges: Vec::new(),
+            dangling: Vec::new(),
+        };
+        let solved = SolveResult {
+            placements: vec![Some(crate::assembly::Transform {
+                rot: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                trans: [0.0, 0.0, 0.0],
+            })],
+            ..SolveResult::default()
+        };
+        // A concrete placed handle for the imported member (a stub box the measuring
+        // backend resolves; its identity is irrelevant to the scripted span).
+        let handle = backend.box3(1.0, 1.0, 1.0).expect("stub builds a box");
+        let placements: Placements = vec![(imported, handle)];
+        (d, graph, solved, placements)
+    }
+
+    #[test]
+    fn imported_member_retraction_uses_a_measured_extent_not_zero() {
+        // An imported member has NO IR-readable height (shape_height -> None). Before the
+        // fix its height was silently under-counted as 0.0, so the retracted start could
+        // sit too low (the UNSAFE direction). Now the standoff is driven by the MEASURED
+        // bounding extent: for a member of measured height H seated at z=0 the offset is
+        // extent(=H) + tallest_height(=H) + margin = 2H + margin — strictly larger than
+        // the old margin-only value.
+        let measured_h = 30.0;
+        let mut b = ExtentBackend::new(measured_h);
+        let (d, g, s, placements) = imported_member_scaffold(&mut b);
+        let r = retraction_offset(&d, &g, &s, &placements, &mut b)
+            .expect("a measurable imported member has a defined retraction");
+        let expected = 2.0 * measured_h + RETRACTION_MARGIN_MM;
+        assert!(
+            (r - expected).abs() < 1e-9,
+            "retraction must use the measured extent: got {r}, expected {expected}"
+        );
+        // And it is strictly greater than the old silent-0.0 under-count (margin only).
+        assert!(
+            r > RETRACTION_MARGIN_MM,
+            "the measured standoff must exceed the margin-only under-count"
+        );
+    }
+
+    #[test]
+    fn an_unmeasurable_imported_member_height_is_indeterminate_not_zero() {
+        // Same imported member, but the backend CANNOT measure (the dependency-free stub
+        // errors on bounding_extent). A genuinely-unknowable height must route to None
+        // (=> the caller's Indeterminate), NEVER a fabricated 0.0 that would under-count
+        // the retraction and risk a false "clear".
+        let mut b = StubBackend::new();
+        let (d, g, s, placements) = imported_member_scaffold(&mut b);
+        let r = retraction_offset(&d, &g, &s, &placements, &mut b);
+        assert!(
+            r.is_none(),
+            "an unmeasurable imported-member height must be Indeterminate, not 0.0: {r:?}"
+        );
+    }
+
     /// Run the full insertion-order search on `src` with `backend`.
     fn order(src: &str, backend: &mut impl GeometryBackend) -> InsertionOrder {
         let d = design_of(src);
@@ -1633,7 +1841,14 @@ mod tests {
         let d = design_of(BOLTED);
         let g = build_graph(&d);
         let s = solve(&d, &g);
-        let retraction = retraction_offset(&d, &g, &s);
+        // Every BOLTED member is an on-axis primitive (shape_height is exact), so the
+        // measured-extent fallback is never exercised and the offset is numerically the
+        // same as before the imported-part fix; lower once to supply the placements/backend.
+        let mut b0 = FakeBackend::with_common_volume(0.0);
+        let (_root, placements) =
+            lower_with_placements(&d, &mut b0).expect("BOLTED lowers on the stub");
+        let retraction = retraction_offset(&d, &g, &s, &placements, &mut b0)
+            .expect("every BOLTED member has an exact IR height");
         // The coarse (fixed 8-sample) step exceeds the band width; the bounded step
         // does not — so this band exercises exactly the closed blind spot.
         let coarse_step = retraction / (INSERTION_SAMPLES - 1) as f64;
