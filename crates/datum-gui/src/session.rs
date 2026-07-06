@@ -200,6 +200,24 @@ const LABEL_CH_PX: f64 = 14.0;
 /// vertical ladder line — the gap the leader lines cross.
 const LEADER_GAP_PX: f64 = 12.0;
 
+/// The fraction of the viewport the PART outline fills (in its tighter dimension) once
+/// [`fit_plan`] switches to the floor regime — the size the part is pinned to on a narrow
+/// panel, where the decluttered vertical labels (a FIXED-pixel-width left column) would
+/// otherwise collapse it to a few pixels. Derived from the part edges alone (scale
+/// INDEPENDENT), which pins the scale and keeps the [`layout`] fixed point stable (a
+/// core-derived floor spirals).
+const FLOOR_PART_FRAC: f64 = 0.45;
+
+/// While the plain full fit (all labels shown) keeps the part filling at least this
+/// fraction, [`fit_plan`] stays in the full-fit regime — so every label is fully drawn and
+/// the plan is byte-identical to before. Only once the part would drop BELOW this do we
+/// floor it (to [`FLOOR_PART_FRAC`]) and let the far-left labels clip.
+///
+/// Kept below the ~0.42 the hinge's thinnest views already reach at `--render` width, so
+/// those `--render` plans keep their full, tidy leader columns; a ~305 px live panel (part
+/// ~0.23 under the full fit) drops well below it and floors instead.
+const FULL_FIT_KEEP_FRAC: f64 = 0.40;
+
 /// The human-readable label for a dimension (`name=value` for a tunable arg).
 pub fn dim_label(d: &ProjectedDim) -> String {
     let param = match &d.provenance {
@@ -283,8 +301,7 @@ fn layout(vr: &ViewRender, viewport: (f64, f64)) -> Option<(f64, f64, Vec<Placed
             guard += 1;
         }
         placed = place_all(&horiz, &vert, &notes, lo, step, 1.0 / scale);
-        let (blo, bhi) = plan_bbox(&vr.edges, &placed);
-        let ns = fit_page(blo, bhi, viewport).scale.max(1e-9);
+        let ns = fit_plan(&vr.edges, &placed, viewport).scale.max(1e-9);
         if (ns - scale).abs() <= scale * 1.0e-3 {
             break;
         }
@@ -445,10 +462,11 @@ fn place_on_line(d: &ProjectedDim, la: (f64, f64), lb: (f64, f64), page_per_px: 
     }
 }
 
-/// The page-mm bbox both renderers fit a plan into: the outline edges, every witness/
-/// dimension-line endpoint, and every full label BOX (center ± half extents, so a
-/// decluttered leader column is never clipped). The SAME computation `layout` iterates
-/// against — so the live view and a `--render` PNG map page mm to pixels identically.
+/// The page-mm bbox both renderers fit a plan into (in the full-fit regime): the outline
+/// edges, every witness/dimension-line endpoint, and every full label BOX (center ± half
+/// extents, so a decluttered leader column is never clipped). The SAME computation `layout`
+/// iterates against — so the live view and a `--render` PNG map page mm to pixels
+/// identically. See [`frame_bbox`] for the narrow-panel (floor-regime) bbox.
 pub fn plan_bbox(edges: &[Segment2D], placed: &[PlacedDim]) -> ((f64, f64), (f64, f64)) {
     let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
     let mut grow = |p: (f64, f64)| {
@@ -474,6 +492,101 @@ pub fn plan_bbox(edges: &[Segment2D], placed: &[PlacedDim]) -> ((f64, f64), (f64
         hi = (1.0, 1.0);
     }
     (lo, hi)
+}
+
+/// The page-mm bbox of the plan's LINES — the part edges plus every witness / ladder /
+/// dimension-line endpoint — but NONE of the label text boxes. This is the geometry that
+/// must stay on-screen; in the floor regime [`fit_plan`] fits and centers on it so a wide
+/// label (the far-left column, or an over-wide on-line label) clips at the margin instead
+/// of shrinking the part.
+fn frame_bbox(edges: &[Segment2D], placed: &[PlacedDim]) -> ((f64, f64), (f64, f64)) {
+    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    let mut grow = |p: (f64, f64)| {
+        lo.0 = lo.0.min(p.0);
+        lo.1 = lo.1.min(p.1);
+        hi.0 = hi.0.max(p.0);
+        hi.1 = hi.1.max(p.1);
+    };
+    for s in edges {
+        grow(s.a);
+        grow(s.b);
+    }
+    for d in placed {
+        grow(d.fa);
+        grow(d.fb);
+        grow(d.la);
+        grow(d.lb);
+    }
+    if lo.0 > hi.0 {
+        lo = (0.0, 0.0);
+        hi = (1.0, 1.0);
+    }
+    (lo, hi)
+}
+
+/// The page-mm bbox of just the PART outline edges (the geometry that must stay
+/// prominent), with a unit fallback for an edgeless view.
+fn edges_bbox(edges: &[Segment2D]) -> ((f64, f64), (f64, f64)) {
+    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    for s in edges {
+        for p in [s.a, s.b] {
+            lo.0 = lo.0.min(p.0);
+            lo.1 = lo.1.min(p.1);
+            hi.0 = hi.0.max(p.0);
+            hi.1 = hi.1.max(p.1);
+        }
+    }
+    if lo.0 > hi.0 {
+        lo = (0.0, 0.0);
+        hi = (1.0, 1.0);
+    }
+    (lo, hi)
+}
+
+/// Fit a plan into `viewport`, keeping the PART prominent. The single fit both renderers
+/// and [`layout`]'s fixed point use, so the live view, a `--render` PNG, and the solved
+/// scale agree pixel-for-pixel.
+///
+/// Normally this fits the FULL bbox (part outline plus every label box, incl. the
+/// decluttered left column) exactly as before — on a wide panel there is room and nothing
+/// clips. But that column is a FIXED-pixel-width band, so on a narrow panel fitting the
+/// full bbox shrinks the part to nothing. So once the full fit would drop the part below
+/// [`FULL_FIT_KEEP_FRAC`] of the viewport, we switch to the floor regime: pin the part to
+/// [`FLOOR_PART_FRAC`] and fit/centre on the [`frame_bbox`] (part outline plus the
+/// dimension/witness/ladder lines, no label text), so the geometry stays fully visible
+/// while the far-left column and any over-wide labels extend into / clip at the margin.
+///
+/// The floor is derived from the part edges alone (scale-independent), which pins the
+/// scale so the [`layout`] fixed point stays stable; the large seed scale disambiguates
+/// the regime (full-fit on a wide panel, floor on a narrow one).
+pub fn fit_plan(edges: &[Segment2D], placed: &[PlacedDim], viewport: (f64, f64)) -> Fit {
+    let (flo, fhi) = plan_bbox(edges, placed);
+    let fit_full = fit_page(flo, fhi, viewport);
+    let (elo, ehi) = edges_bbox(edges);
+    let pw = ehi.0 - elo.0;
+    let ph = ehi.1 - elo.1;
+    if edges.is_empty() || pw <= 1e-6 || ph <= 1e-6 {
+        return fit_full; // no part outline to floor against
+    }
+    // The scale that fills the part to a given fraction of the viewport (tighter axis).
+    let part_fit = (viewport.0 / pw).min(viewport.1 / ph);
+    if fit_full.scale >= FULL_FIT_KEEP_FRAC * part_fit {
+        return fit_full; // full labels still leave the part prominent — unchanged behavior
+    }
+    let floor = FLOOR_PART_FRAC * part_fit;
+    // Floor regime: keep the part prominent. Fit and center on the FRAME (part + all
+    // dimension/witness/ladder LINES, no label text) so the drawing's geometry stays fully
+    // visible while wide labels (the far-left column, over-wide on-line labels) clip at the
+    // margin. Cap the scale so the frame itself fits; otherwise take the part floor.
+    let (glo, ghi) = frame_bbox(edges, placed);
+    let scale = fit_page(glo, ghi, viewport).scale.min(floor).max(1e-9);
+    Fit {
+        ox: (glo.0 + ghi.0) * 0.5,
+        oy: (glo.1 + ghi.1) * 0.5,
+        scale,
+        cx: viewport.0 * 0.5,
+        cy: viewport.1 * 0.5,
+    }
 }
 
 /// The two inner endpoints of the text gap in a dimension line, in page mm: the line
@@ -865,21 +978,71 @@ mod tests {
     fn all_labels_disjoint_in_every_hinge_view() {
         // The user's core complaint: crowded views (Front/Right thin-Z stack, Top's
         // concentric widths) piled labels into unreadable clusters. The decluttered
-        // layout must leave EVERY pair of labels — across all three plans — disjoint at
-        // the render viewport. This is the regression guard for the overlap fix.
-        for v in hinge_views() {
-            let placed = placed_dims(&v, (760.0, 560.0));
-            for i in 0..placed.len() {
-                for j in (i + 1)..placed.len() {
-                    assert!(
-                        rects_disjoint(&placed[i], &placed[j]),
-                        "{:?}: labels {:?} and {:?} overlap",
-                        v.view,
-                        placed[i].text,
-                        placed[j].text
-                    );
+        // layout must leave EVERY pair of labels — across all three plans — disjoint. This
+        // is the regression guard for the overlap fix; it must hold at BOTH the wide
+        // `--render` viewport and the ~305 px live plan panel (the label pitch is a fixed
+        // pixel size, so a uniform page→pixel map preserves disjointness at either scale).
+        for viewport in [(760.0, 560.0), (305.0, 330.0)] {
+            for v in hinge_views() {
+                let placed = placed_dims(&v, viewport);
+                for i in 0..placed.len() {
+                    for j in (i + 1)..placed.len() {
+                        assert!(
+                            rects_disjoint(&placed[i], &placed[j]),
+                            "{viewport:?} {:?}: labels {:?} and {:?} overlap",
+                            v.view,
+                            placed[i].text,
+                            placed[j].text
+                        );
+                    }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn part_stays_prominent_on_a_narrow_live_panel() {
+        // The bug: in the live window each plan panel is only ~305 px wide, and the
+        // decluttered vertical-label column (a fixed-pixel-width band) shrank the part
+        // outline to a few pixels — the user saw only floating labels. `fit_plan` must
+        // FLOOR the part: at the narrow live size every hinge view's part outline must
+        // still fill a substantial fraction of the panel (never collapse).
+        let viewport = (305.0, 330.0);
+        for v in hinge_views() {
+            let placed = placed_dims(&v, viewport);
+            let f = fit_plan(&v.edges, &placed, viewport);
+            let (elo, ehi) = edges_bbox(&v.edges);
+            let (pw, ph) = (ehi.0 - elo.0, ehi.1 - elo.1);
+            // The part fills this fraction of the viewport in its tighter axis.
+            let frac = f.scale / (viewport.0 / pw).min(viewport.1 / ph);
+            assert!(
+                frac >= FLOOR_PART_FRAC - 0.02,
+                "{:?}: part fills only {:.3} of the narrow panel (floor {:.2})",
+                v.view,
+                frac,
+                FLOOR_PART_FRAC
+            );
+        }
+    }
+
+    #[test]
+    fn wide_render_stays_in_the_full_fit_regime() {
+        // The `--render` width is wide enough to show every label in full, so the fix must
+        // NOT touch it: each hinge view must stay in the full-fit regime there (its fit is
+        // exactly the full-bbox fit — byte-identical to before the floor was added).
+        let viewport = (760.0, 560.0);
+        for v in hinge_views() {
+            let placed = placed_dims(&v, viewport);
+            let f = fit_plan(&v.edges, &placed, viewport);
+            let (flo, fhi) = plan_bbox(&v.edges, &placed);
+            let full = fit_page(flo, fhi, viewport);
+            assert!(
+                (f.scale - full.scale).abs() <= full.scale * 1e-9,
+                "{:?}: wide fit {} != full-bbox fit {} (floor regime leaked into --render)",
+                v.view,
+                f.scale,
+                full.scale
+            );
         }
     }
 

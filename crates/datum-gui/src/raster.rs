@@ -3,7 +3,7 @@
 //! (a z-buffer, not a painter's-algorithm sort) and a headless `--render` can write
 //! the exact same pixels to PNG (via the datum-core encoder) for inspection.
 
-use crate::session::{fit_page, gap_points, placed_dims, plan_bbox, ViewRender};
+use crate::session::{fit_plan, gap_points, placed_dims, ViewRender};
 use datum_core::draw_png::{encode_rgb_png, font_glyph};
 use datum_core::geom::{EdgeKind, TriMesh};
 
@@ -276,12 +276,12 @@ pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
     let viewport = (w as f64, h as f64);
     let placed = placed_dims(vr, viewport);
 
-    // Fit over the outline edges AND the placed dimension layout (witness origins,
-    // ladder lines, full label boxes incl. the leader column) — the SAME bbox
-    // `placed_dims` iterated its scale against (`plan_bbox`), so the headless PNG and the
-    // live view map page mm to pixels identically.
-    let (lo, hi) = plan_bbox(&vr.edges, &placed);
-    let f = fit_page(lo, hi, viewport);
+    // Fit over the outline edges AND the placed dimension layout, keeping the part
+    // prominent (the shared `fit_plan` floors the part on a narrow panel and clips the
+    // far-left label column). The SAME fit `placed_dims` iterated its scale against and
+    // the live view uses, so the headless PNG and the window map page mm to pixels
+    // identically.
+    let f = fit_plan(&vr.edges, &placed, viewport);
     let fit = Fit {
         ox: f.ox,
         oy: f.oy,

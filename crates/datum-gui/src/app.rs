@@ -2,10 +2,11 @@
 //! and the three 2D feature plans — live-rebuilt on a background thread as you tune.
 
 use crate::raster::Camera;
-use crate::session::{build_render, placed_dims, PlacedDim, RenderData};
+use crate::session::{build_render, placed_dims, PlacedDim, RenderData, PREVIEW_VIEWS};
 use crate::view2d::paint_plan;
 use crate::view3d;
 use datum_core::ast::Program;
+use datum_core::draw::ViewDir;
 use datum_core::configure::{render_wrapper, ArgModel, ArgRow};
 use datum_core::diag::{Diagnostic, Severity};
 use datum_core::ir::Provenance;
@@ -24,16 +25,18 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 type RebuildMsg = (u64, Result<RenderData, Vec<Diagnostic>>);
 
 /// A single-entry cache of the heavy per-frame plan layout — the placed dimensions for
-/// each view plus the on-plan param set — keyed on the applied build generation and the
-/// integer-px plan-panel size. `placed_dims` (a fixed-point step solve, heavier since
-/// Lane A) and `on_plan()` are otherwise recomputed every egui frame (clones + BTreeMaps).
-/// Refilled lazily on a miss in the paint path: a window resize changes the viewport with
-/// NO rebuild message, so paint — the only place the panel size is known — is the correct
-/// fill site.
+/// the SELECTED view plus the on-plan param set — keyed on the applied build generation,
+/// the selected view index, and the integer-px plan-panel size. `placed_dims` (a
+/// fixed-point step solve, heavier since Lane A) and `on_plan()` are otherwise recomputed
+/// every egui frame (clones + BTreeMaps). Refilled lazily on a miss in the paint path: a
+/// window resize OR a view switch changes what is drawn with NO rebuild message, so paint
+/// — the only place the panel size + selection are known — is the correct fill site.
 struct PlanCache {
-    key: (u64, (u32, u32)),
-    /// Placed dims per view, aligned with the applied build's `RenderData::views`.
-    placed: Vec<Vec<PlacedDim>>,
+    key: (u64, usize, (u32, u32)),
+    /// Placed dims for the selected view (`RenderData::views[selected_view]`).
+    placed: Vec<PlacedDim>,
+    /// On-plan param set — view-INDEPENDENT (computed over all views), so it stays valid
+    /// across a view switch and only the `(applied, view, size)` key gates a refill.
     on_plan: BTreeSet<String>,
 }
 
@@ -79,8 +82,13 @@ pub struct ConfigureApp {
     /// Whether the 3D view was being orbited/zoomed on the previous frame — so the
     /// interacting→idle transition can force one full-res re-raster (drag-tier B1).
     was_interacting3d: bool,
-    /// Per-(generation, viewport) cache of the plan layout + on-plan set (B3).
+    /// Per-(generation, view, viewport) cache of the plan layout + on-plan set (B3).
     plan_cache: Option<PlanCache>,
+    /// Which of the three plans (`PREVIEW_VIEWS` / `RenderData::views` — Front/Top/Right)
+    /// the 2D area shows. ONE plan at a time, at the full central width, so a dimensioned
+    /// plan has room for the part outline AND its vertical-label column (three side-by-side
+    /// plans never did). A Front/Top/Right selector row above the plan drives it.
+    selected_view: usize,
 
     tx: Sender<RebuildMsg>,
     rx: Receiver<RebuildMsg>,
@@ -138,6 +146,12 @@ impl ConfigureApp {
             dirty3d: true,
             was_interacting3d: false,
             plan_cache: None,
+            // Open on TOP — the plan whose concentric widths the user tunes most; falls
+            // back to the first view if PREVIEW_VIEWS is ever reordered.
+            selected_view: PREVIEW_VIEWS
+                .iter()
+                .position(|v| *v == ViewDir::Top)
+                .unwrap_or(0),
             tx,
             rx,
             generation: 0,
@@ -386,7 +400,9 @@ impl eframe::App for ConfigureApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             let full = ui.available_size();
-            let h3d = full.y * 0.56;
+            // Give the 2D plan a comfortable share (it now shows ONE plan full-width, so
+            // it can use the room): an even split with the 3D orbit view.
+            let h3d = full.y * 0.50;
 
             // 3D viewport (orbit on drag, zoom on scroll), z-buffer-rasterized to a
             // texture so the surface is gap-free.
@@ -444,47 +460,72 @@ impl eframe::App for ConfigureApp {
             }
 
             ui.add_space(4.0);
-            // The three feature plans, side by side. An editable dimension label is a
-            // scrub-to-edit control; the drag delta it returns is applied LIVE below.
+            // ONE feature plan at the FULL central width, chosen by a Front/Top/Right
+            // selector — a dimensioned plan needs room for the part outline AND its
+            // vertical-label column, which three side-by-side plans (~305 px each) never
+            // had. At the full width (~700–950 px) the fit stays in the full-fit regime so
+            // both fit un-clipped. An editable dimension label is a scrub-to-edit control;
+            // the drag delta it returns is applied LIVE below.
             let mut plan_scrub: Option<(String, f32)> = None;
             if let Some(rd) = self.last_good.as_ref() {
-                // Current per-parameter display values, so an editable plan label shows
-                // its LIVE number the instant it is scrubbed (before the rebuild lands).
-                let live: BTreeMap<String, Quantity> = self
-                    .model
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .map(|(i, row)| (row.name.clone(), from_display(self.display[i], row.dim)))
-                    .collect();
-                let n = rd.views.len().max(1);
-                let gap = 6.0;
-                let pw = (ui.available_width() - gap * (n as f32 - 1.0)) / n as f32;
-                let ph = ui.available_height();
-                // Refill the layout cache on a (generation, size) miss — a resize changes
-                // the viewport with no rebuild message, so this paint-path fill is the
-                // only correct site. The heavy `placed_dims` then runs once per key.
-                let key = (self.applied, (pw.round().max(0.0) as u32, ph.round().max(0.0) as u32));
-                if self.plan_cache.as_ref().map(|c| c.key) != Some(key) {
-                    let vp = (pw as f64, ph as f64);
-                    let placed: Vec<Vec<PlacedDim>> =
-                        rd.views.iter().map(|v| placed_dims(v, vp)).collect();
-                    let on_plan = compute_on_plan(rd);
-                    self.plan_cache = Some(PlanCache {
-                        key,
-                        placed,
-                        on_plan,
-                    });
-                }
-                let cache = self.plan_cache.as_ref().expect("cache filled on miss above");
-                ui.horizontal(|ui| {
-                    for (v, placed) in rd.views.iter().zip(&cache.placed) {
-                        let (_id, r) = ui.allocate_space(egui::vec2(pw, ph));
-                        if let Some(s) = paint_plan(ui, r, v, placed, &live) {
-                            plan_scrub = Some(s);
+                if !rd.views.is_empty() {
+                    // Keep the selection in range (rd.views is always the 3 PREVIEW_VIEWS).
+                    let sel = self.selected_view.min(rd.views.len() - 1);
+
+                    // Selector row: highlight the shown plan; a click switches it (the new
+                    // plan renders next frame — egui repaints on the interaction).
+                    ui.horizontal(|ui| {
+                        ui.label("Plan:");
+                        for (i, v) in rd.views.iter().enumerate() {
+                            if ui
+                                .selectable_label(sel == i, format!("{:?}", v.view))
+                                .clicked()
+                            {
+                                self.selected_view = i;
+                            }
                         }
+                    });
+
+                    // Current per-parameter display values, so an editable plan label shows
+                    // its LIVE number the instant it is scrubbed (before the rebuild lands).
+                    let live: BTreeMap<String, Quantity> = self
+                        .model
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, row)| {
+                            (row.name.clone(), from_display(self.display[i], row.dim))
+                        })
+                        .collect();
+
+                    // The single selected plan fills the full remaining central area.
+                    let pw = ui.available_width();
+                    let ph = ui.available_height();
+                    // Refill the layout cache on a (generation, view, size) miss — a resize
+                    // OR a view switch changes what must be drawn with no rebuild message, so
+                    // this paint-path fill is the only correct site. The heavy `placed_dims`
+                    // then runs once per key. `on_plan` is view-independent (over all views).
+                    let key = (
+                        self.applied,
+                        sel,
+                        (pw.round().max(0.0) as u32, ph.round().max(0.0) as u32),
+                    );
+                    if self.plan_cache.as_ref().map(|c| c.key) != Some(key) {
+                        let vp = (pw as f64, ph as f64);
+                        let placed: Vec<PlacedDim> = placed_dims(&rd.views[sel], vp);
+                        let on_plan = compute_on_plan(rd);
+                        self.plan_cache = Some(PlanCache {
+                            key,
+                            placed,
+                            on_plan,
+                        });
                     }
-                });
+                    let cache = self.plan_cache.as_ref().expect("cache filled on miss above");
+                    let (_id, r) = ui.allocate_space(egui::vec2(pw, ph));
+                    if let Some(s) = paint_plan(ui, r, &rd.views[sel], &cache.placed, &live) {
+                        plan_scrub = Some(s);
+                    }
+                }
             }
             // Apply a plan-dimension scrub LIVE: convert the pixel drag to a value delta
             // with the SAME per-dimension speed the side-table DragValue uses, nudge the

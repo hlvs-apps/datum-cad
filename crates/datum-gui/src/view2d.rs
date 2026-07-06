@@ -3,7 +3,7 @@
 //! with the headless rasterizer, so the live view and a `--render` PNG lay dimensions
 //! out identically. Editable dimensions are scrub-to-edit controls right on the drawing.
 
-use crate::session::{dim_label_value, fit_page, gap_points, plan_bbox, PlacedDim, ViewRender};
+use crate::session::{dim_label_value, fit_plan, gap_points, PlacedDim, ViewRender};
 use datum_core::geom::EdgeKind;
 use datum_core::units::Quantity;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke};
@@ -63,17 +63,17 @@ pub fn paint_plan(
     painter.rect_filled(rect, 4.0, Color32::from_gray(250));
     let viewport = (rect.width() as f64, rect.height() as f64);
 
-    // Fit over the outline edges AND the placed dimension layout (witness origins,
-    // ladder lines, full label boxes incl. the leader column) — the SAME bbox
-    // `placed_dims` iterated its scale against (`plan_bbox`), so the live view and the
-    // headless raster map page mm to pixels identically.
-    let (lo, hi) = plan_bbox(&vr.edges, placed);
-    let f = fit_page(lo, hi, viewport);
+    // Fit over the outline edges AND the placed dimension layout, keeping the part
+    // prominent (the shared `fit_plan` floors the part on a narrow panel and clips the
+    // far-left label column). The SAME fit `placed_dims` iterated its scale against and
+    // the headless raster uses, so the live view and a `--render` PNG map page mm to
+    // pixels identically.
+    let f = fit_plan(&vr.edges, placed, viewport);
     let fit = Fit {
         ox: f.ox,
         oy: f.oy,
         scale: f.scale,
-        // fit_page's cx/cy are the viewport center in LOCAL pixels; offset by the
+        // fit_plan's cx/cy are the viewport center in LOCAL pixels; offset by the
         // sub-rectangle's origin to get absolute screen coordinates.
         cx: rect.min.x as f64 + f.cx,
         cy: rect.min.y as f64 + f.cy,
