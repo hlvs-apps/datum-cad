@@ -1,45 +1,40 @@
 // bayonet_mount.datum — TWO distinct parts joined by the `bayonet(...)` connector.
 //
-// This is the robot-assembly test case: a robot aligns a plug with a socket, drops
-// it in along the bore axis, then TWISTS it to lock. The `bayonet(a, b, angle)`
-// connector seats the plug coaxially AND turns it by the lock angle, removing all 6
-// DOF (a single bayonet fully constrains its part — unlike a single bolt).
+// This is the robot-assembly test case: a robot grabs the plug by its HEAD, aligns it
+// with the socket, drops it in along the bore axis, then TWISTS it to lock. The
+// `bayonet(a, b, angle)` connector seats the plug coaxially AND turns it by the lock
+// angle, removing all 6 DOF (a single bayonet fully constrains its part).
 //
-// A REAL bayonet needs three features, all modelled here:
-//   1. ENTRY SLOT   — an axial channel through the socket wall so a lug drops in.
-//   2. LOCK GROOVE  — a circumferential arc pocket at the bottom of the entry that
-//                     the lug rotates INTO as the plug twists.
-//   3. ROOF (undercut) — wall material left ABOVE the groove everywhere except the
-//                     entry slot. When the lug turns under it, the roof blocks the
-//                     lug from lifting back out. This is what makes the plug LOCK.
+// A REAL bayonet needs three socket features, all modelled here:
+//   1. ENTRY SLOT   — an axial channel through the wall so a lug drops in.
+//   2. LOCK GROOVE  — a circumferential arc pocket at the bottom of the entry that the
+//                     lug rotates INTO as the plug twists. Cut clean THROUGH the wall.
+//   3. ROOF (undercut) — wall left ABOVE the groove everywhere except the entry slot.
+//                     When the lug turns under it, the roof blocks it from lifting back
+//                     out. This is what makes the plug LOCK.
 //
-//   SOCKET (ground): a bored tube. For each of two lugs (180° apart) the wall gets an
-//   axial ENTRY SLOT (a box `cut`) plus a LOCK GROOVE — a pie-wedge from `revolve`,
-//   `cut` at the lug height and swept through the lock angle, leaving the wall above
-//   it as the retaining roof.
-//
-//   PLUG (mated): a shaft with two radial LUGS whose tips reach past the bore into the
-//   wall so they ride the slots down and turn under the roof to lock.
-//
-// Positions are DERIVED from the bayonet connector; a Part never carries absolute
-// coordinates and never casts back to Solid (`assembly` composes placed Parts).
+// Entry slot and lock groove share ONE floor level (no functionless step). The plug
+// shaft is flush with the socket top; a rectangular HEAD stands above it as the robot
+// grab feature.
 //
 //   datum check      examples/bayonet_mount.datum        # composes, exit 0
 //   datum assembly   examples/bayonet_mount.datum        # +Z insertion order is
 //                                                        # INDETERMINATE (a straight
-//                                                        # drop cannot express the
-//                                                        # lock twist) — EXPECTED.
+//                                                        # drop cannot express the lock
+//                                                        # twist) — EXPECTED.
 //   datum robot-plan examples/bayonet_mount.datum -o out # plan.json (plug path carries
-//                                                        # the Twist) + a grip sheet.
+//                                                        # the Twist; grip is on the
+//                                                        # head) + a grip sheet.
 
 struct Bore  { d: Length, fit: FitClass }   // the socket mouth (an H7 datum hole)
 struct Shaft { d: Length, fit: FitClass }   // the plug seat   (a g6 running shaft)
 
-// Shared axial layout (mm), so the socket groove and the plug lug meet at the seat.
+// Shared axial layout (mm) — socket groove and plug lug meet at the seat, one level:
 //   ROOF   z 15..22  (intact wall — traps the lug)
-//   GROOVE z  7..15  (arc pocket the lug rotates into)
+//   GROOVE z  8..15  (arc pocket, cut THROUGH the wall, the lug rotates into)
 //   LUG    z  9..14  (on the plug; sits inside the groove after insertion)
-//   FLOOR  z  0..7   (intact wall below the groove)
+//   FLOOR  z  0.. 8  (intact wall below the groove; the entry slot shares this floor)
+//   HEAD   z 22..34  (rectangular grab block above the flush shaft)
 
 fn main() {
     process cnc_mill;
@@ -58,8 +53,8 @@ fn bayonet_mount() -> Part {
 }
 
 // ---------------------------------------------------------------------------
-// SOCKET — a bored tube; each lug gets an axial entry slot AND a lock groove
-// with an intact roof above it (the undercut that captures the turned lug).
+// SOCKET — a bored tube; each lug gets an axial entry slot AND a through-wall
+// lock groove with an intact roof above it (the undercut that captures the lug).
 // ---------------------------------------------------------------------------
 
 fn socket(outer_d: Length = 40.0mm, bore_d: Length = 26.0mm, height: Length = 22.0mm) -> Solid {
@@ -76,41 +71,48 @@ fn socket(outer_d: Length = 40.0mm, bore_d: Length = 26.0mm, height: Length = 22
     return body;
 }
 
-// ENTRY SLOT: a bar through the wall on +X, open at the top face, down to the groove.
-// Spans radius 11..21 (through the 13..20 wall), ±4.5mm in Y, z = 6..top.
+// ENTRY SLOT: a bar clean THROUGH the wall on +X, open at the top face, bottoming out
+// at the groove floor (z 8) — one level, no functionless step. Spans radius 11..21,
+// ±4.5mm in Y.
 fn entry_cutter(height: Length) -> Solid {
-    return move(box(10.0mm, 9.0mm, height - 6.0mm), 11.0mm, 0.0mm - 4.5mm, 6.0mm);
+    return move(box(10.0mm, 9.0mm, height - 8.0mm), 11.0mm, 0.0mm - 4.5mm, 8.0mm);
 }
 
-// LOCK GROOVE: a pie-wedge (revolve) from the axis out to R16.5, height 8mm, swept 50°
-// CCW from +X. `cut` at z = 7..15 it removes the INNER wall (13..16.5) over the arc,
-// leaving the wall at z = 15..22 intact as the ROOF. The lug turns in under that roof.
-// The sweep (50°) fully clears the ~25°-wide lug when it is centred at the 30° lock.
+// LOCK GROOVE: a pie-wedge (revolve) from the axis out to R21 — past the Ø40 OD, so it
+// cuts clean THROUGH the wall — height 7mm, swept 50° CCW from +X. `cut` at z = 8..15 it
+// removes the wall over the arc, leaving z = 15..22 intact as the ROOF the lug turns
+// under. The 50° sweep fully clears the ~25°-wide lug at the 30° lock.
 fn lock_groove() -> Solid {
     let axis: Axis = datum_z();
-    return move(revolve(16.5mm, 8.0mm, 50deg, axis), 0.0mm, 0.0mm, 7.0mm);
+    return move(revolve(21.0mm, 7.0mm, 50deg, axis), 0.0mm, 0.0mm, 8.0mm);
 }
 
 // ---------------------------------------------------------------------------
-// PLUG — a shaft with two radial lugs whose tips reach into the socket wall.
+// PLUG — a shaft (flush with the socket top) carrying two radial lugs that reach
+// THROUGH the wall, plus a rectangular HEAD above for the robot to grab.
 // ---------------------------------------------------------------------------
 
-fn plug(shaft_d: Length = 24.0mm, height: Length = 26.0mm) -> Solid {
+fn plug(shaft_d: Length = 24.0mm, height: Length = 22.0mm) -> Solid {
     require(shaft_d > 4.0mm);
     let axis: Axis = datum_z();
     let shaft = cylinder(shaft_d, height, axis);
-    // Two lugs 180° apart. Each spans radius 12..16 (tip past the Ø26 bore into the
-    // wall groove) at z = 9..14, so after the drop + 30° turn it sits under the roof.
+    // Two lugs 180° apart, each rooted 2mm INSIDE the shaft (solid union, no thin
+    // tangent seam) and reaching radius 20 — through the Ø26 bore into the wall groove.
     let l1 = lug();
     let l2 = rotate(lug(), 0, 0, 1, 180deg);
-    // Fuse shaft + lugs into ONE body, then wrap in an identity `move` so the plug is a
-    // single assembly LEAF (a bare top-level `union` is flattened one member per input).
-    let body = move(union(shaft, l1, l2), 0.0mm, 0.0mm, 0.0mm);
+    // A rectangular grab head above the flush shaft: 20 (X) x 30 (Y) x 12 (Z), so the
+    // robot closes its jaws top-down across the 30mm Y faces (the widest graspable
+    // feature — see the grip sheet).
+    let head = move(box(20.0mm, 30.0mm, 12.0mm), 0.0mm - 10.0mm, 0.0mm - 15.0mm, height);
+    // Fuse shaft + lugs + head into ONE body, then wrap in an identity `move` so the
+    // plug is a single assembly LEAF (a bare top-level `union` is flattened per input).
+    let body = move(union(shaft, l1, l2, head), 0.0mm, 0.0mm, 0.0mm);
     provide(body.seat, Shaft { d: shaft_d, fit: g6 });
     return body;
 }
 
-// One radial lug on +X: a 4mm-thick tab spanning radius 12..16, ±3mm in Y, z = 9..14.
+// One radial lug on +X: a 4mm-thick tab spanning radius 10..20 (rooted inside the R12
+// shaft, tip at the OD), ±3mm in Y, z = 9..14.
 fn lug() -> Solid {
-    return move(box(4.0mm, 6.0mm, 5.0mm), 12.0mm, 0.0mm - 3.0mm, 9.0mm);
+    return move(box(10.0mm, 6.0mm, 5.0mm), 10.0mm, 0.0mm - 3.0mm, 9.0mm);
 }

@@ -58,6 +58,11 @@ pub const DEFAULT_JAW_MAX_MM: f64 = 80.0;
 /// pre-insert pose — the retract distance `R` of the [`MotionStep::Approach`] step.
 const APPROACH_RETRACT_MM: f64 = 20.0;
 
+/// Grab depth below the part's top face for a top-down pick — the grip sits this far
+/// under the highest point (clamped to half-height for short parts), so the jaws grab
+/// the uppermost accessible feature (a grab head) rather than a buried centre.
+const GRIP_TOP_DEPTH_MM: f64 = 6.0;
+
 /// A rigid pose: a translation (mm) plus a row-major 3×3 rotation matrix. The
 /// serialized carrier for a part's feeder `pick_pose` and its solved `seat`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -320,10 +325,16 @@ fn compute_grip(
         .with_code("E0600"));
     }
 
+    // Grip near the TOP of the part, not its vertical centre. A top-down robot pick
+    // grabs the uppermost accessible feature (e.g. a plug's grab head); the part's
+    // centre is frequently buried in a fixture/socket the jaws cannot reach. Bias the
+    // grip Z up by a shallow grab depth, clamped to half-height so a short/flat part
+    // still grips at its centre (X/Y stay at the footprint centre).
+    let grip_z = bbox.max[2] - GRIP_TOP_DEPTH_MM.min((bbox.max[2] - bbox.min[2]) * 0.5);
     let position = [
         (bbox.min[0] + bbox.max[0]) * 0.5,
         (bbox.min[1] + bbox.max[1]) * 0.5,
-        (bbox.min[2] + bbox.max[2]) * 0.5,
+        grip_z,
     ];
     Ok(Grip {
         position,
@@ -628,8 +639,9 @@ mod tests {
         assert_eq!(grip.approach, [0.0, 0.0, 1.0]);
         // The jaw-close axis is the smallest-extent axis (X) — perpendicular to approach.
         assert_eq!(grip.close_axis, [1.0, 0.0, 0.0]);
-        // Grasp point is the AABB center, in the own frame.
-        assert_eq!(grip.position, [5.0, 10.0, 20.0]);
+        // Grasp point: centred in X/Y, biased toward the TOP in Z (a top-down pick
+        // grabs the uppermost feature). Box is 10×20×40, so Z = 40 − 6 grab depth = 34.
+        assert_eq!(grip.position, [5.0, 10.0, 34.0]);
     }
 
     #[test]
