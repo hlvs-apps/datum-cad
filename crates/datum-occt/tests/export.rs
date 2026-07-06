@@ -130,6 +130,72 @@ fn box_volume_equals_extent_product() {
 }
 
 #[test]
+fn cut_volume_equals_base_minus_overlap() {
+    // `cut(base, tool)` lowers to the OCCT boolean DIFFERENCE. A 20x20x20 base
+    // (8_000 mm^3) with a 10x10x30 tool sharing the origin corner removes exactly
+    // the overlap column (10x10x20 = 2_000 mm^3; the tool's z 20..30 is outside the
+    // base), so the carved solid is 8_000 - 2_000 = 6_000 mm^3. This is the M1
+    // "real boolean, not a stub" check for the general subtraction primitive.
+    let src = r#"
+        fn main() { process fdm; emit carved(); }
+        fn carved() -> Solid {
+            let base = box(20.0mm, 20.0mm, 20.0mm);
+            let tool = box(10.0mm, 10.0mm, 30.0mm);
+            return cut(base, tool);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of cut volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("cut program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("cut should lower");
+    let vol = backend.volume(handle).expect("OCCT measures cut volume");
+    let base_volume = 20.0 * 20.0 * 20.0; // 8_000 mm^3
+    let overlap_volume = 10.0 * 10.0 * 20.0; // 2_000 mm^3 (tool ∩ base)
+    let expected = base_volume - overlap_volume; // 6_000 mm^3
+    assert!(
+        (vol - expected).abs() < expected * 1e-6,
+        "cut volume {vol} should equal base − overlap {expected}"
+    );
+}
+
+#[test]
+fn degenerate_cut_that_removes_nothing_is_e0468() {
+    // A `cut` whose tool MISSES the base removes no material — a degenerate, silent
+    // no-op that must be a LOUD localized diagnostic (E0468), never an unchanged
+    // solid the author believes was carved. The tool box is `move`d 50mm away in +X
+    // so it never overlaps the 20mm base.
+    let src = r#"
+        fn main() { process fdm; emit carved(); }
+        fn carved() -> Solid {
+            let base = box(20.0mm, 20.0mm, 20.0mm);
+            let tool = move(box(10.0mm, 10.0mm, 10.0mm), 50.0mm, 0.0mm, 0.0mm);
+            return cut(base, tool);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "the program itself type-checks; the degenerate cut is a LOWERING error: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("cut program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let err = lower(design, &mut backend).expect_err("a no-op cut must fail to lower");
+    assert!(
+        err.iter().any(|d| d.code.as_deref() == Some("E0468")),
+        "expected E0468 for a cut that removes nothing, got: {:?}",
+        err.iter().map(|d| &d.code).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn revolve_disc_example_exports_valid_stl_and_step() {
     // The `revolve` builder, end to end: the disc example exports a valid solid of
     // revolution as STL/STEP.

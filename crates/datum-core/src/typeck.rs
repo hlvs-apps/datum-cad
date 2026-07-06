@@ -1863,6 +1863,14 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Solid,
         ),
         "bore_hole" => b(vec![Type::Solid, Type::length(), Type::Axis], Type::Solid),
+        // `cut(base, tool)` -> a Solid: the boolean DIFFERENCE `base − tool` (the
+        // `tool` solid carved out of `base`). The general subtraction primitive
+        // (`bore_hole` is coaxial-cylinder-only) — it lowers to the SAME
+        // `GeometryBackend::cut` kernel op `bore_hole` drives. A cut that removes
+        // nothing (the tool misses the base) or everything (the tool swallows it)
+        // is degenerate and rejected at geometry lowering with E0468, mirroring the
+        // box (E0422) positivity guard.
+        "cut" => b(vec![Type::Solid, Type::Solid], Type::Solid),
         // `fillet(solid, radius)` -> a Solid with ALL edges rounded at `radius`.
         // `radius` is a Length. A non-positive radius (E0429), or a radius too large
         // for the smallest edge (E0430), is rejected/failed at geometry lowering,

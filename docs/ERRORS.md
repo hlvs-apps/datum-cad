@@ -861,6 +861,15 @@ disambiguation.
   conservative). Replaces a former silent shallow / mispositioned pocket. **Fix:** bore a single heightable
   blank (you may `move` it along `+Z` and `rotate` it about `+Z`), or bore the plate **BEFORE** you
   `union`/`import` (drill the geometry whose height the IR knows, then fuse the foreign part onto it).
+- **`E0468` (geom): a `cut` removed nothing or everything (degenerate boolean difference).** `cut(base,
+  tool)` subtracts the `tool` solid from `base`. The lowering measures the result and rejects it when the
+  boolean did NOT carve as intended: the tool removed **no material** (it does not overlap the base — or is
+  a `union`/import **compound**, which OCCT's boolean engine silently no-ops on, so the result equals the
+  base), or the tool removed **everything** (it swallows the base, leaving an empty solid). Replaces a
+  silent, unchanged / vanished result the author believed was carved. **Fix:** `move`/`rotate` the tool so
+  it actually intersects the region you mean to remove, size it to overlap only that region (not the whole
+  base), and cut a **SOLID** — never a `union` of disjoint solids or an imported compound (extract/`move`
+  the solid first, or build the body from `box`/`cylinder` + `cut` so the pieces overlap into ONE solid).
 - **`E0470` (draw): drawing projection produced no visible edges.** Fired by `datum draw` (`project_drawing`)
   when the emitted deliverable HLR-projects **zero** visible edges in **every** one of the four standard
   views — a degenerate or empty solid. A no-silent-failure guard: a blank SVG is never written. (A drawing

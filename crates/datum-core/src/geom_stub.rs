@@ -444,6 +444,14 @@ pub fn union(design: &mut Design, inputs: &[ShapeId], span: Span) -> ShapeId {
     design.add_shape(ShapeKind::Union, span, inputs.to_vec())
 }
 
+/// Symbolically cut (boolean-subtract) `tool` out of `base`: the difference
+/// `base − tool`. Returns the new shape's id, construction-history-linked to the
+/// base (`inputs[0]`) and the tool (`inputs[1]`). A degenerate cut (removes
+/// nothing / everything) is rejected at geometry lowering (E0468).
+pub fn cut(design: &mut Design, base: ShapeId, tool: ShapeId, span: Span) -> ShapeId {
+    design.add_shape(ShapeKind::Cut, span, vec![base, tool])
+}
+
 /// Build a symbolic linear pattern of `count` copies of `solid`, each translated
 /// by `k*spacing` along `axis` (k = 0..count-1). Returns the new shape's id,
 /// construction-history-linked to the base solid (`inputs[0]`) and the axis
@@ -567,6 +575,10 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                 });
             }
             ShapeKind::BoreHole { .. }
+            // A general `cut(base, tool)` follows the base solid (`inputs[0]`) for
+            // the outer size — subtracting the tool only removes material, so the
+            // (pitch) diameter the shape presents is at most the base's, like a bore.
+            | ShapeKind::Cut
             | ShapeKind::Fillet { .. }
             | ShapeKind::Chamfer { .. }
             // A rigid `move`/`rotate` follows the base solid (`inputs[0]`) for the

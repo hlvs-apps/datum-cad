@@ -477,6 +477,15 @@ pub enum ShapeKind {
     },
     /// `union(a, b, ...)`.
     Union,
+    /// `cut(base, tool)` — the boolean DIFFERENCE `base − tool`: the `tool` solid
+    /// (`inputs[1]`) carved out of the `base` solid (`inputs[0]`). The general
+    /// subtraction primitive (unlike [`ShapeKind::BoreHole`], which is a coaxial
+    /// cylindrical cutter only): it has NO new kernel op — it lowers directly to the
+    /// EXISTING [`crate::geom::GeometryBackend::cut`] the way `bore_hole` does. A cut
+    /// that removes nothing (the tool misses the base) or everything (the tool
+    /// swallows the base, leaving an empty solid) is degenerate and rejected at
+    /// lowering (E0468), mirroring the box (E0422) positivity guard.
+    Cut,
     /// `linear_pattern(solid, count, spacing, axis)` — a COMPOUND of `count`
     /// copies of the base solid (`inputs[0]`), copy `k` translated by `k*spacing`
     /// along the pattern axis (`inputs[1]`, the `+Z` datum). Lowers to the same

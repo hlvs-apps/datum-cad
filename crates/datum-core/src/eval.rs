@@ -2037,6 +2037,16 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::union(&mut self.design, &ids, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `cut(base, tool)` builds the boolean DIFFERENCE `base − tool` — a
+            // single IR node (`ShapeKind::Cut`) over the two solid operands, like
+            // `union`. Pure reuse of the existing kernel `cut` op at lowering; a
+            // degenerate cut (removes nothing / everything) is rejected there (E0468).
+            "cut" => {
+                let base = self.arg_shape(name, argv, 0, span)?;
+                let tool = self.arg_shape(name, argv, 1, span)?;
+                let id = geom_stub::cut(&mut self.design, base, tool, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `linear_pattern(solid, count, spacing, axis)` builds a COMPOUND of
             // `count` copies of `solid`, copy `k` translated `k*spacing` along
             // `axis`. Pure reuse of existing primitives (translate + compound at
@@ -3605,6 +3615,7 @@ fn is_builtin(name: &str) -> bool {
             | "box"
             | "revolve"
             | "bore_hole"
+            | "cut"
             | "fillet"
             | "chamfer"
             | "move"
@@ -4339,6 +4350,34 @@ mod tests {
         assert!(
             r.emits[0].part.is_none(),
             "a union deliverable is a Solid, not a composite part"
+        );
+    }
+
+    #[test]
+    fn cut_lowers_to_a_binary_difference_solid() {
+        // `cut(base, tool)` type-checks (Solid, Solid) -> Solid and lowers to a
+        // single `ShapeKind::Cut` IR node over its two solid operands (base first,
+        // tool second) — the general subtraction primitive, like `union` fusion.
+        let src = r#"
+            fn main() { process fdm; emit carved(); }
+            fn carved() -> Solid {
+                let base = box(20.0mm, 20.0mm, 20.0mm);
+                let tool = box(10.0mm, 10.0mm, 30.0mm);
+                return cut(base, tool);
+            }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "cut compiles: {:?}", r.diagnostics);
+        let cut = r
+            .design
+            .shapes
+            .iter()
+            .find(|s| matches!(s.kind, crate::ir::ShapeKind::Cut))
+            .expect("a Cut shape node");
+        assert_eq!(cut.inputs.len(), 2, "cut is a binary difference (base, tool)");
+        assert!(
+            r.design.parts.is_empty(),
+            "a cut deliverable is a Solid, not a composite part"
         );
     }
 

@@ -2224,6 +2224,9 @@ fn z_rotation_angle(rot: &[[f64; 3]; 3]) -> Option<f64> {
 ///  - [`ShapeKind::BoreHole`] -> [`GeometryBackend::cut`] of a smaller coaxial
 ///    cylinder out of the blank (a tube). The cutter is as tall as the blank
 ///    plus a small margin so it punches cleanly through both faces.
+///  - [`ShapeKind::Cut`] -> [`GeometryBackend::cut`] (`base − tool`): the tool
+///    solid (`inputs[1]`) subtracted from the base solid (`inputs[0]`), the same
+///    kernel op `bore_hole` drives. A cut that removes nothing/everything is E0468.
 ///  - [`ShapeKind::Union`] -> [`GeometryBackend::compound`] of its placed inputs.
 ///    Each member is placed by the CONNECTOR-DERIVED solve
 ///    ([`crate::assembly::build_graph`] + [`crate::assembly::solve`]) — the
@@ -2767,6 +2770,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_loft(shape, profiles, height.value, span)?
             }
             ShapeKind::Union => self.lower_union(shape, span)?,
+            ShapeKind::Cut => self.lower_cut(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
             }
@@ -2878,6 +2882,74 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.backend
             .cut(blank, cutter)
             .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `cut(base, tool)` to a real boolean DIFFERENCE `base − tool` via the
+    /// EXISTING [`GeometryBackend::cut`] (the same `BRepAlgoAPI_Cut` `bore_hole`
+    /// drives). `inputs[0]` is the base solid to carve; `inputs[1]` is the tool
+    /// solid removed from it. Both are built first, then subtracted — no new kernel
+    /// op (same-IR: general subtraction is pure front-end wiring over the primitive).
+    ///
+    /// A degenerate cut is rejected HERE, at the kernel boundary, with **E0468** —
+    /// never a silent, unchanged / vanished solid:
+    ///  - the tool removes NOTHING (it misses the base, or is a compound the OCCT
+    ///    boolean engine silently no-ops on) — the result equals the base, or
+    ///  - the tool removes EVERYTHING (it swallows the base) — the result is empty.
+    ///
+    /// The guard compares the MEASURED volumes; when the backend cannot measure (the
+    /// OCCT-free stub reports volume unmeasurable), it is skipped — there is no
+    /// geometry to verify, exactly like the optimizer treats an unmeasurable mass as
+    /// indeterminate rather than fabricating a number.
+    fn lower_cut(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("cut has no base solid to carve", span).with_code("E0406")
+        })?;
+        let tool_id = *shape.inputs.get(1).ok_or_else(|| {
+            Diagnostic::error("cut has no tool solid to subtract", span).with_code("E0406")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("cut's base is a construction datum, not a solid", span)
+                .with_code("E0407")
+        })?;
+        let tool = self.lower_shape(tool_id)?.ok_or_else(|| {
+            Diagnostic::error("cut's tool is a construction datum, not a solid", span)
+                .with_code("E0407")
+        })?;
+        // Measure the base BEFORE the cut so a no-op is caught by comparison. On the
+        // OCCT-free stub `volume` is unmeasurable (`Err`) — then the guard is skipped.
+        let base_vol = self.backend.volume(base).ok();
+        let result = self
+            .backend
+            .cut(base, tool)
+            .map_err(|e| e.into_diagnostic(span))?;
+        if let (Some(base_vol), Ok(result_vol)) = (base_vol, self.backend.volume(result)) {
+            // Relative tolerance keyed off the base volume: a legitimate overlapping
+            // cut removes a MEANINGFUL fraction, far above this noise floor.
+            let eps = base_vol.abs() * 1e-9;
+            if result_vol <= eps {
+                return Err(Diagnostic::error(
+                    "cut removed the entire base solid — the tool swallows the base, leaving \
+                     nothing. Shrink the tool or reposition it so it overlaps only the region \
+                     you mean to carve.",
+                    span,
+                )
+                .with_code("E0468"));
+            }
+            if (base_vol - result_vol).abs() <= eps {
+                return Err(Diagnostic::error(
+                    "cut removed no material — the tool does not overlap the base (or is a \
+                     compound the boolean engine no-ops on). `move`/`rotate` the tool so it \
+                     intersects the base, and cut a SOLID (not a `union`/import compound).",
+                    span,
+                )
+                .with_code("E0468"));
+            }
+        }
+        Ok(result)
     }
 
     /// Lower a `fillet(solid, radius)` to a [`GeometryBackend::fillet`] that rounds

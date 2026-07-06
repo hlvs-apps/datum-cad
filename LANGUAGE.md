@@ -679,6 +679,7 @@ All take **positional arguments only**.
 | `box(x, y, z)` | `(Length, Length, Length)` | `Solid` |
 | `revolve(width, height, angle, axis)` | `(Length, Length, Angle, Axis)` | `Solid` |
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
+| `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `fillet(solid, radius)` | `(Solid, Length)` | `Solid` |
 | `chamfer(solid, distance)` | `(Solid, Length)` | `Solid` |
 | `move(solid, dx, dy, dz)` | `(Solid, Length, Length, Length)` | `Solid` |
@@ -725,6 +726,13 @@ All take **positional arguments only**.
   removed). distance must be **positive** (`E0432`); a distance too large for the smallest edge fails
   the kernel chamfer and is reported as `E0433`. Example:
   `chamfer(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)`.
+- `cut(base, tool)` is the **general boolean subtraction** `base − tool`: the `tool` solid carved
+  out of `base` (unlike `bore_hole`, which is a coaxial cylinder only). Use it for off-centre holes,
+  channels, counterbores, and pockets — build overlapping `box`/`cylinder` tools and subtract them.
+  A cut that removes **nothing** (the tool misses the base — or is a `union`/import **compound**, which
+  the boolean engine silently no-ops on) or **everything** (the tool swallows the base) is degenerate
+  and rejected with `E0468`. Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))`
+  notches a 10×10 corner column out of the block.
 
 **Rigid-body transforms (re-frame an imported solid).** `move` and `rotate` apply a **rigid motion**
 to a `Solid` — a translation or a rotation that preserves its volume and shape exactly, changing only
