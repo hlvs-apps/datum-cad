@@ -2038,3 +2038,58 @@ fn configure_non_dimensional_param_is_usage_error() {
         "a non-dimensional parameter is a usage error (exit 2)"
     );
 }
+
+#[test]
+fn configure_set_non_finite_value_is_e0477() {
+    // `--set x=inf` / `x=nan` must be rejected as a usage error (E0477, exit 2), not
+    // written into the wrapper as literal `infmm`/`NaNmm` (which lexes as an
+    // identifier and later mis-reports as a compile failure).
+    for bad in ["plate_len=inf", "plate_len=nan", "plate_len=-inf"] {
+        let out = std::env::temp_dir().join("datum_cli_cfg_nonfinite.gen.datum");
+        let _ = std::fs::remove_file(&out);
+        let (code, _stdout, stderr) = run_full(&[
+            "configure",
+            "--headless",
+            &example("cabinet_hinge_mount.datum"),
+            "-o",
+            out.to_str().unwrap(),
+            "--set",
+            bad,
+        ]);
+        assert_eq!(code, Some(2), "`--set {bad}` must be a usage error (exit 2)");
+        assert!(
+            stderr.contains("E0477"),
+            "`--set {bad}` must carry the E0477 code:\n{stderr}"
+        );
+        assert!(!out.exists(), "no wrapper is written when `--set {bad}` is rejected");
+    }
+}
+
+#[test]
+fn configure_headless_refuses_to_overwrite_the_source_file() {
+    // `configure part.datum --headless -o part.datum` must NOT clobber the source with
+    // the wrapper text (data loss): the `-o` target already exists and is not one of
+    // our generated wrappers, so refuse with E0479 (exit 2) and leave the file intact.
+    let dir = std::env::temp_dir().join("datum_cli_cfg_no_clobber");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("part.datum");
+    std::fs::copy(example("cabinet_hinge_mount.datum"), &part).unwrap();
+    let before = std::fs::read_to_string(&part).unwrap();
+
+    let (code, _stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        part.to_str().unwrap(),
+        "-o",
+        part.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "overwriting the source must be a usage error (exit 2)");
+    assert!(
+        stderr.contains("E0479"),
+        "refusing to clobber the source must carry E0479:\n{stderr}"
+    );
+    let after = std::fs::read_to_string(&part).unwrap();
+    assert_eq!(before, after, "the source file must be untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}

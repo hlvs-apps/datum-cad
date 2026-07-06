@@ -659,6 +659,22 @@ fn run_configure(
         return ExitCode::FAILURE;
     }
 
+    // Same guard as the interactive path (above): a `-o` that already exists and is
+    // NOT one of our generated wrappers is a hand-written user file (or the input
+    // source itself — `configure part.datum --headless -o part.datum`). REFUSE to
+    // clobber it (E0479) rather than destroy source with the wrapper text.
+    if let Ok(existing) = std::fs::read_to_string(output) {
+        if datum_core::configure::parse_generated_wrapper(&existing, &model).is_none() {
+            eprintln!(
+                "error: [E0479] `{}` already exists and is not a `datum configure` \
+                 generated wrapper — refusing to overwrite a hand-written file; \
+                 choose a different `-o`",
+                output.display()
+            );
+            return ExitCode::from(2);
+        }
+    }
+
     if let Err(e) = std::fs::write(output, &text) {
         eprintln!("error: cannot write `{}`: {}", output.display(), e);
         return ExitCode::from(2);
@@ -723,7 +739,12 @@ fn run_configure_render(
         }
         Err(diags) => {
             for d in &diags {
-                eprintln!("error: {}", d.message);
+                // Keep the localized `[Exxxx]` code, like every other configure path
+                // (E0473/E0475/E0476/…) — a bare message drops the diagnostic code.
+                match &d.code {
+                    Some(c) => eprintln!("error: [{c}] {}", d.message),
+                    None => eprintln!("error: {}", d.message),
+                }
             }
             ExitCode::FAILURE
         }
@@ -762,6 +783,13 @@ fn parse_set(
     let value: f64 = num
         .parse()
         .map_err(|_| format!("`{valstr}` is not a number"))?;
+    // A non-finite pin (`NaN`, `inf`, `-inf`) must not enter the pinned map: it would
+    // render into the wrapper as literal `NaNmm`/`infmm` (an identifier, not a number)
+    // and surface later as a misleading compile error instead of a localized usage
+    // rejection. Reject it here so `--set` fails loudly with E0477.
+    if !value.is_finite() {
+        return Err(format!("`{valstr}` is not a finite number"));
+    }
     let q = match row.dim {
         Dimension::Length => {
             if !unit.is_empty() && unit != "mm" {
