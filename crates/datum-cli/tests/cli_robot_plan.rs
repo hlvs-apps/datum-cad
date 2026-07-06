@@ -93,6 +93,38 @@ fn robot_plan_bayonet_writes_manifest_and_two_part_sheets() {
 }
 
 #[test]
+fn robot_plan_on_the_shipped_bayonet_mount_example_writes_a_two_part_twist_manifest() {
+    // Drive the SHIPPED `examples/bayonet_mount.datum` (a socket cut with entry slots +
+    // a plug with circular_pattern lugs, joined by a bayonet) end to end — the real
+    // hackathon deliverable, not the inline minimal source above.
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/bayonet_mount.datum");
+    let out = unique_dir();
+
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["robot-plan", file.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .status()
+        .expect("run datum robot-plan on the shipped example");
+    assert!(status.success(), "robot-plan on bayonet_mount.datum should exit 0");
+
+    let bytes = std::fs::read(out.join("plan.json")).expect("plan.json written");
+    let plan: serde_json::Value = serde_json::from_slice(&bytes).expect("plan.json parses");
+    let parts = plan["parts"].as_array().expect("parts is an array");
+    assert_eq!(parts.len(), 2, "the socket + plug are two sub-parts");
+
+    // The socket (member 0, ground) has no twist; the plug (member 1, bayonet) locks
+    // with a Twist. One shaded grip sheet per part is written and non-empty.
+    assert!(!has_twist(&parts[0]), "the socket path has no Twist");
+    assert!(has_twist(&parts[1]), "the plug path has the bayonet-lock Twist");
+    for part in parts {
+        let img = part["image"].as_str().expect("image filename");
+        let png = std::fs::read(out.join(img)).expect("part sheet written");
+        assert!(!png.is_empty(), "part sheet {img} is non-empty");
+    }
+
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
 fn robot_plan_manifest_is_byte_identical_across_two_runs() {
     let (src_dir, file) = write_source();
     let out1 = unique_dir();

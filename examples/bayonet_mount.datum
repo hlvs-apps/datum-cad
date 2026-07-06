@@ -1,0 +1,104 @@
+// bayonet_mount.datum — TWO distinct parts joined by the `bayonet(...)` connector.
+//
+// This is the robot-assembly test case: a robot aligns a plug with a socket, drops
+// it in along the bore axis, then TWISTS it to lock. The `bayonet(a, b, angle)`
+// connector seats the plug coaxially AND turns it by the lock angle, removing all 6
+// DOF (a single bayonet fully constrains its part — unlike a single bolt).
+//
+//   SOCKET (ground): a bored tube whose wall carries two axial ENTRY SLOTS milled
+//   from the top face with the general `cut(...)` boolean — the lead-in channels the
+//   plug's lugs drop through before the twist locks them.
+//
+//   PLUG (mated): a shaft carrying two radial LUGS produced by `circular_pattern`
+//   — the tabs that ride the socket slots down the bore and turn to lock.
+//
+// Positions are DERIVED from the bayonet connector; a Part never carries absolute
+// coordinates and never casts back to Solid (`assembly` composes placed Parts).
+//
+//   datum check    examples/bayonet_mount.datum          # composes, exit 0
+//   datum assembly examples/bayonet_mount.datum          # places both parts; the
+//                                                        # insert-then-twist motion
+//                                                        # makes the +Z insertion
+//                                                        # order INDETERMINATE (a
+//                                                        # straight drop cannot
+//                                                        # express the lock) — that
+//                                                        # is EXPECTED for a bayonet.
+//   datum robot-plan examples/bayonet_mount.datum -o out # plan.json (2 parts, the
+//                                                        # plug path carries a Twist)
+//                                                        # + one grip sheet per part.
+
+struct Bore  { d: Length, fit: FitClass }   // the socket mouth (an H7 datum hole)
+struct Shaft { d: Length, fit: FitClass }   // the plug seat   (a g6 running shaft)
+
+fn main() {
+    process cnc_mill;
+    emit bayonet_mount();
+}
+
+// The assembly: the plug is located RELATIVE to the socket through the bayonet.
+fn bayonet_mount() -> Part {
+    let sock = socket();                     // GROUND (identity frame)
+    let plg  = plug();                       // placed by the bayonet, off the socket
+    sock.process = cnc_mill;                 // the socket is machined
+    plg.process  = fdm;                      // the plug is 3D-printed
+    // Seat the plug into the socket mouth and lock it with a 30° twist:
+    bayonet(sock.mouth, plg.seat, 30deg);
+    return assembly(sock, plg);
+}
+
+// ---------------------------------------------------------------------------
+// SOCKET — a bored tube with two axial entry slots cut through the wall.
+// ---------------------------------------------------------------------------
+
+fn socket(outer_d: Length = 40.0mm, bore_d: Length = 26.0mm, height: Length = 22.0mm) -> Solid {
+    require(bore_d < outer_d);               // a tube, not a ring of air
+    let axis: Axis = datum_z();
+    let tube = bore_hole(cylinder(outer_d, height, axis), bore_d, axis);
+    // Two entry slots milled from the top face, 180° apart, so the plug's two lugs
+    // drop straight in before the twist. The second cutter is the first rotated 180°
+    // about the bore axis (through the origin).
+    let cutter = slot_cutter(bore_d, height);
+    let slot_a = cut(tube,   cutter);
+    let body   = cut(slot_a, rotate(cutter, 0, 0, 1, 180deg));
+    provide(body.mouth, Bore { d: bore_d, fit: H7 });
+    return body;
+}
+
+// One entry-slot cutter: a bar straddling the tube wall on +X, open at the top face.
+fn slot_cutter(bore_d: Length, height: Length) -> Solid {
+    let slot_w:   Length = 8.0mm;            // circumferential slot width
+    let slot_len: Length = 12.0mm;           // axial length, down from the top
+    let radial:   Length = 10.0mm;           // spans across the wall thickness
+    let bar = box(radial, slot_w, slot_len);
+    // Start the bar just inside the bore, span the wall on +X, centre it in Y, and
+    // sink it from the top face.
+    return move(bar, bore_d / 2 - 1.0mm, 0.0mm - slot_w / 2, height - slot_len);
+}
+
+// ---------------------------------------------------------------------------
+// PLUG — a shaft with two radial lugs (circular_pattern) that ride the slots.
+// ---------------------------------------------------------------------------
+
+fn plug(shaft_d: Length = 16.0mm, height: Length = 26.0mm) -> Solid {
+    require(shaft_d > 4.0mm);
+    let axis: Axis = datum_z();
+    let shaft = cylinder(shaft_d, height, axis);
+    // Two lugs 180° apart, swung out to overlap the shaft rim and protrude past the
+    // OD (into the bore clearance) so they ride the slots. `circular_pattern` builds
+    // the pair from one base lug.
+    let lugs = circular_pattern(lug(), 2, shaft_d / 2 - 1.5mm, axis);
+    // Fuse shaft + lugs into ONE body, then wrap in an identity `move` so the plug is
+    // a single assembly LEAF (a bare top-level `union` is flattened into one member
+    // per input by the assembly solver — the wrap keeps the fused plug intact).
+    let body = move(union(shaft, lugs), 0.0mm, 0.0mm, 0.0mm);
+    // The nominal fit size is Ø18 (the shared datum); the g6 shaft turns in the H7
+    // socket mouth. `d` is the nominal, not the machined shaft Ø.
+    provide(body.seat, Shaft { d: 18.0mm, fit: g6 });
+    return body;
+}
+
+// One radial lug, centred in Y about the origin so circular_pattern swings it clean.
+fn lug() -> Solid {
+    let bar = box(6.0mm, 4.0mm, 5.0mm);
+    return move(bar, 0.0mm, 0.0mm - 2.0mm, 0.0mm);
+}

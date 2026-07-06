@@ -1888,6 +1888,38 @@ fn bolt_circle_connector_count_scales_with_holes() {
 }
 
 #[test]
+fn bayonet_mount_example_composes_two_parts_via_one_bayonet() {
+    // The shipped hackathon test case: a socket (a bored tube slotted with `cut`) and a
+    // plug (a shaft with `circular_pattern` lugs), joined by ONE `bayonet(...)`. It must
+    // compose clean (static — no kernel), emit a single 2-member assembly, and carry
+    // exactly one connector whose kind is `Bayonet` with the authored 30° lock angle.
+    use datum_core::ir::ConnectorKind;
+
+    let r = compile_example("bayonet_mount.datum");
+    assert!(
+        r.accepted(),
+        "bayonet_mount.datum must compose clean, got errors: {:?}",
+        error_messages(&r)
+    );
+    assert_eq!(r.emits.len(), 1, "bayonet_mount emits exactly one deliverable");
+    assert_eq!(r.part_name(), Some("bayonet_mount"));
+
+    let design = r.design.expect("bayonet_mount lowers to IR");
+    assert_eq!(
+        design.connectors.len(),
+        1,
+        "the plug is located by exactly one bayonet connector"
+    );
+    match design.connectors[0].kind {
+        ConnectorKind::Bayonet { lock_angle } => assert!(
+            (lock_angle - std::f64::consts::FRAC_PI_6).abs() < 1e-9,
+            "the lock angle is the authored 30° (π/6 rad), got {lock_angle}"
+        ),
+        ref other => panic!("the joint must be a bayonet, got {other:?}"),
+    }
+}
+
+#[test]
 fn gear_chain_compiles_and_emits() {
     // The list + loop + spread gear chain compiles, type-checks, and emits one Part.
     let r = compile_example("gear_chain.datum");
