@@ -2042,7 +2042,7 @@ impl<'a> Evaluator<'a> {
             // ONE solid — a single IR node (`ShapeKind::Fuse`) over the solid operands,
             // like `union`. Unlike `union` (a separable COMPOUND), lowering folds the
             // inputs with the backend `fuse` primitive; a degenerate fuse (fewer than
-            // two solids / a null result) is rejected there (E0470).
+            // two solids / a null result) is rejected there (E0469).
             "fuse" => {
                 let mut ids = Vec::with_capacity(argv.len());
                 for i in 0..argv.len() {
