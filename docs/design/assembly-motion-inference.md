@@ -96,3 +96,74 @@ Two Explore passes (2026-07-06) mapped the assembly/insertion internals in depth
 `insertion.rs`, `assembly.rs`, `accessibility.rs`, `robot_plan.rs`, and the `datum-occt`
 measure FFI before starting. The declared-path shipped this session (commits for `fuse()`,
 the authored `bayonet_mount.datum`, `datum robot-plan` with grasp + step + grab images).
+
+---
+
+## Approved implementation plan (`/plan-eng-review` + codex outside voice, 2026-07-07)
+
+Full scope (M0→M4), 2-body slip/bayonet vertical slice first. Everything experimental; N-body
+sequencing, full swept-solid clearance, and threaded/snap joints are deferred (see `TODOS.md`).
+
+### Locked decisions
+
+1. **Multi-body import = measure-time expansion.** New `import_assembly` language item lowering to
+   one opaque `ImportedAssembly { asset }` IR leaf. The evaluator does no I/O, so the solid COUNT is
+   unknown until the kernel opens the file; at measure/lower time it explodes into N **distinct,
+   non-fused** solids (`TopExp_Explorer(shape, TopAbs_SOLID)` — reuse the existing explode loop at
+   `shim.cpp:1283`/`:633` via a shared `explode_solids` helper). NOT a boolean `union` (that would
+   weld the parts and destroy the clearance gap). The static `datum check` path treats arity as
+   unknown ⇒ `robot-plan --infer` without OCCT is Indeterminate (exit 3). FFI returns `rust::Vec<u64>`
+   handles + hash (a bridge fn may return a Vec; the shared struct may not).
+2. **Part identity = canonical geometric sort** (centroid, then volume tie-break), NOT raw kernel
+   explorer order — stable across OCCT versions / re-exports, mirroring `measure_mate`'s canonical
+   discipline. The sort **admits ties**: an equal-key pair (symmetric twins) → localized ambiguity
+   E-code, never arbitrary order.
+3. **Axis detection = widen the existing `measure_mate`.** It already finds the dominant cylindrical
+   face (`BRepAdaptor_Surface` → `gp_Cylinder`) with a deterministic max-area pick, ε-band canonical
+   tie-break, and ambiguity guard (E0451) — and throws the axis away. Add `axis_dir[3]` + `axis_loc[3]`
+   from `gp_Cylinder::Axis()` to `MateResult`; reuse E0448/E0450/E0451. **The dominant cylinder is
+   only ACCEPTED as the mating axis if the separation actually occurs along it** (else Indeterminate —
+   don't trust "biggest cylinder"). **Axis SIGN is canonicalized from geometry** (moving-part centroid
+   projected on the axis relative to the static) so `+θ`/`−θ` is physical, not kernel-convention.
+4. **Invocation = explicit `datum robot-plan <file> -o <dir> --infer`.** Never automatic — a genuinely
+   disconnected assembly must not be silently reinterpreted as an inference target.
+5. **Emit reuses the shipped path.** The inference reduces to a canonical +Z frame (`align_z_to` the
+   inferred axis; it already handles the antiparallel case, add a norm-too-small → Indeterminate
+   guard) and feeds a raw `Vec<MotionStep>` into `build_manifest_with`/`build_steps` — which are
+   already decoupled from connectors. The shipped +Z `robot_plan` pose/standoff/grip code is unchanged.
+
+### Soundness bar (codex outside voice — the heuristic must be honest, never confidently wrong)
+
+- **Prove MOTION, not just poses.** Clearance uses **conservative sampling**: the interval step is
+  bounded by the measured clearance/feature size (not a flat 2 mm), the **intermediate twist
+  rotations** from the mounted pose to θ are sampled (not just the final rotated pose — a lug that
+  clears at θ but jams mid-twist must be caught), and any un-establishable safe step or near-contact
+  sample → **Indeterminate**, never Pass. (Full swept-solid clearance is deferred — `TODOS.md`.)
+- **Validate the START.** If the as-imported "mounted" pose already interpenetrates beyond tolerance
+  → hard fail / Indeterminate (an impossible assembly must not yield a plan).
+- **θ is proved SEMANTICALLY, not by angle equality.** The recovered twist is correct iff: after
+  twisting by θ the part extracts cleanly along the axis AND the reverse motion reaches the mounted
+  pose within tolerance. The clear set can be a wide/multi-interval; "recovered θ ≈ authored
+  lock_angle" is only a **soft** secondary sanity check, not the assertion.
+- **Multiple valid unlock angles** (symmetric bayonets) → ambiguity, not silent "first-clear-wins".
+- **Bundled fix (required):** `retraction_offset` (`insertion.rs:729`) reads `shape_height → None →
+  unwrap_or(0.0)` for imported solids, under-counting retraction — the UNSAFE direction. Thread the
+  existing `bounding_extent` measurement into the imported-part height; route a genuinely-unknowable
+  height to Indeterminate, not 0.0 (closes two `TODOS.md` P3 items).
+
+### Revised milestones
+
+- **M0** `import_assembly` item + measure-time compound explode + canonical sort (+ ambiguity E-code).
+  Self-validating round-trip: author bayonet → `build -o fixture.step` (verify a 2-solid compound,
+  not a fused shape) → `import_assembly` → 2 members.
+- **M1** widen `measure_mate` to return the axis; canonicalize sign; coaxial + contact; axis-explains-
+  motion gate; mounted-pose interpenetration guard.
+- **M2** reverse the (now clearance-bounded) `straight_path_is_clear` along the axis → slip → `[Insert]`.
+- **M3** bounded angular search: intermediate-twist collision samples + post-twist straight pull;
+  first semantically-valid θ (with ambiguity handling) → `[Insert, Twist(θ)]`; none → Indeterminate
+  (E06xx with the part's source span). New fn alongside — the `insertion.rs:282` +Z guard is untouched.
+- **M4** inject the `Vec<MotionStep>` into `build_manifest_with` (canonical-frame reduction) → same
+  `plan.json` + step images as the declared path.
+
+Two mandatory regressions (IRON RULE): the declared bayonet `robot-plan` output is unchanged after
+the `MateResult` widening, and the existing +Z insertion-order tests stay green.
