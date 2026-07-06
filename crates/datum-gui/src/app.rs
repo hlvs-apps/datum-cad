@@ -195,7 +195,9 @@ impl ConfigureApp {
                         let name = &self.model.rows[i].name;
                         let dim = self.model.rows[i].dim;
                         if let Some(q) = rd.resolved_args.get(name) {
-                            self.display[i] = to_display(*q, dim);
+                            // Round to a clean drawing precision so f64 arithmetic
+                            // noise (e.g. 25.1 + 0.4) never renders as a 17-digit label.
+                            self.display[i] = snap_display(to_display(*q, dim), dim);
                         }
                     }
                     self.last_good = Some(rd);
@@ -492,7 +494,11 @@ impl eframe::App for ConfigureApp {
             if let Some((param, dx)) = plan_scrub {
                 if let Some(i) = self.model.rows.iter().position(|r| r.name == param) {
                     let dim = self.model.rows[i].dim;
-                    self.display[i] += dx as f64 * unit_speed(dim);
+                    // Snap the pixel-accumulated value to a clean precision — otherwise
+                    // the scrub stores an ugly float (57.49978027343751mm) that both
+                    // reads badly and, being ~30 chars, blows up the plan's fit box so
+                    // the part shrinks to nothing. Mirrors egui DragValue's own rounding.
+                    self.display[i] = snap_display(self.display[i] + dx as f64 * unit_speed(dim), dim);
                     self.pinned[i] = true;
                     self.edit_stamp[i] = self.generation;
                     self.dirty = true;
@@ -509,6 +515,19 @@ fn to_display(q: Quantity, dim: Dimension) -> f64 {
         Dimension::Angle => q.value * 180.0 / std::f64::consts::PI,
         _ => q.value,
     }
+}
+
+/// Round a display value to a clean drawing precision so a label never renders as a
+/// 17-digit f64 (from pixel-accumulated scrubbing or arithmetic noise). Length keeps
+/// 0.001 mm, Angle 0.01°, Count is integral — fine enough for a real part, always
+/// short. Shared by the scrub-apply and the derived-row refresh.
+fn snap_display(v: f64, dim: Dimension) -> f64 {
+    let q = match dim {
+        Dimension::Length => 1000.0,
+        Dimension::Angle => 100.0,
+        Dimension::Count | Dimension::Dimensionless => 1.0,
+    };
+    (v * q).round() / q
 }
 
 fn from_display(v: f64, dim: Dimension) -> Quantity {
@@ -620,6 +639,21 @@ mod tests {
         // Pinning the derived row too writes it at its current display value.
         let args2 = pinned_args(&m, &display, &[true, true, false]);
         assert_eq!(args2.get("cav_w"), Some(&Quantity::mm(26.5)));
+    }
+
+    #[test]
+    fn snap_display_shortens_scrubbed_and_noisy_values() {
+        // The pixel-accumulated scrub value that broke the render: snapped to a short,
+        // clean number (its shortest f64 repr is now "57.5", not 17 digits).
+        let v = snap_display(57.49978027343751, Dimension::Length);
+        assert_eq!(v, 57.5);
+        assert!(format!("{v}").len() <= 5, "got {v}");
+        // f64 arithmetic noise collapses to the intended value.
+        assert_eq!(snap_display(25.1 + 0.4, Dimension::Length), 25.5);
+        // Legitimate sub-mm precision (0.001) is preserved.
+        assert_eq!(snap_display(2.015, Dimension::Length), 2.015);
+        // Count snaps to an integer.
+        assert_eq!(snap_display(4.4, Dimension::Count), 4.0);
     }
 
     #[test]
