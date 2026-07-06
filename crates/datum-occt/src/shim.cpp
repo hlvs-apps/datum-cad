@@ -366,11 +366,28 @@ std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
 
 std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
   try {
-    TopoDS_Shape s = BRepAlgoAPI_Fuse(at(a), at(b)).Shape();
+    // As in cut(): REQUIRE the boolean union to report success before reading the
+    // result. A bare `.Shape()` on a failed/invalid BRepAlgoAPI_Fuse hands back a
+    // null or half-built shape that a later export/volume/cut silently consumes and
+    // then FAULTs far from the source span (a no-silent-failure violation). Surface
+    // a failed/null fuse as a clean Err instead.
+    BRepAlgoAPI_Fuse op(at(a), at(b));
+    op.Build();
+    if (!op.IsDone()) {
+      throw std::runtime_error("fuse: the boolean union failed");
+    }
+    TopoDS_Shape s = op.Shape();
+    if (s.IsNull()) {
+      throw std::runtime_error("fuse: produced a null shape");
+    }
     shapes.push_back(s);
     return shapes.size() - 1;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve fuse's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("fuse: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT fuse: unknown C++ exception");
   }
