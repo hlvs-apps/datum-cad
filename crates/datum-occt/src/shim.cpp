@@ -112,6 +112,7 @@
 #include <gp_Ax3.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
@@ -2168,7 +2169,9 @@ struct MateCandidate {
   double diameter;
   double depth;
   double area;
-  double cx, cy, cz; // centroid, the canonical tie-break key
+  double cx, cy, cz;             // centroid, the canonical tie-break key
+  double adx, ady, adz;          // mate AXIS unit direction (assembly-motion M1)
+  double apx, apy, apz;          // a point ON the mate axis line
 };
 
 // A strict canonical ordering of two within-ε-area candidates by centroid (z, then y,
@@ -2215,6 +2218,12 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
         const double diameter = 2.0 * cyl.Radius();
         // The cylinder's axial extent (depth) from the face's parametric V-range.
         const double depth = std::fabs(surf.LastVParameter() - surf.FirstVParameter());
+        // The mate AXIS (assembly-motion M1): the cylinder's `gp_Ax1` — a unit direction
+        // plus a point on the line. UNORIENTED (the kernel's convention); the sign is
+        // canonicalized from geometry downstream, never trusted here.
+        const gp_Ax1 axis = cyl.Axis();
+        const gp_Dir ad = axis.Direction();
+        const gp_Pnt ap = axis.Location();
         // Outer vs bore: a cylindrical face's surface normal points OUTWARD from the
         // material on an outer boss and INWARD on a bore. Use the face orientation: a
         // FORWARD cylinder is convex/outer, a REVERSED one is concave/inner. (We keep
@@ -2222,7 +2231,8 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
         const bool is_outer = (face.Orientation() == TopAbs_FORWARD);
         const bool want_outer = (mate_code == 0);
         if (is_outer == want_outer) {
-          candidates.push_back({diameter, depth, area, c.X(), c.Y(), c.Z()});
+          candidates.push_back({diameter, depth, area, c.X(), c.Y(), c.Z(),
+                                ad.X(), ad.Y(), ad.Z(), ap.X(), ap.Y(), ap.Z()});
         }
       } else if (mate_code == 2 && st == GeomAbs_Plane) {
         // A planar seating face: its characteristic "diameter" is the inscribed-circle
@@ -2231,7 +2241,14 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
         const double du = std::fabs(surf.LastUParameter() - surf.FirstUParameter());
         const double dv = std::fabs(surf.LastVParameter() - surf.FirstVParameter());
         const double diameter = std::min(du, dv);
-        candidates.push_back({diameter, 0.0, area, c.X(), c.Y(), c.Z()});
+        // The mate AXIS of a planar seating face is its NORMAL (the insertion direction is
+        // perpendicular to the seat), through the plane's location point.
+        const gp_Pln pln = surf.Plane();
+        const gp_Ax1 axis = pln.Axis();
+        const gp_Dir ad = axis.Direction();
+        const gp_Pnt ap = axis.Location();
+        candidates.push_back({diameter, 0.0, area, c.X(), c.Y(), c.Z(),
+                              ad.X(), ad.Y(), ad.Z(), ap.X(), ap.Y(), ap.Z()});
       }
     }
     if (candidates.empty()) {
@@ -2295,6 +2312,12 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
     MateResult r;
     r.diameter = candidates[best].diameter;
     r.depth = candidates[best].depth;
+    r.axis_dir_x = candidates[best].adx;
+    r.axis_dir_y = candidates[best].ady;
+    r.axis_dir_z = candidates[best].adz;
+    r.axis_loc_x = candidates[best].apx;
+    r.axis_loc_y = candidates[best].apy;
+    r.axis_loc_z = candidates[best].apz;
     if (!std::isfinite(r.diameter) || r.diameter <= 0.0) {
       throw std::runtime_error(
           "E0450: the resolved mate feature has no positive measurable diameter");

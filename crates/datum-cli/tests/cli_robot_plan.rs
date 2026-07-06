@@ -195,6 +195,51 @@ fn robot_plan_on_the_shipped_bayonet_mount_example_writes_a_two_part_twist_manif
 }
 
 #[test]
+fn robot_plan_shipped_bayonet_declared_motion_is_unchanged() {
+    // REGRESSION (assembly-motion inference M1): widening `measure_mate` to also return the
+    // mating AXIS must NOT change the DECLARED bayonet's `robot-plan` output — the declared
+    // path derives the motion from the connector, not from `measure_mate`. Pin the shipped
+    // example's declared motion manifest (insert distance, lock angle, socket-has-no-twist)
+    // so a regression in the widening (or anything that perturbs the declared plan) is caught.
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/bayonet_mount.datum");
+    let out = unique_dir();
+
+    let status = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["robot-plan", file.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .status()
+        .expect("run datum robot-plan on the shipped example");
+    assert!(status.success(), "robot-plan on bayonet_mount.datum should exit 0");
+
+    let bytes = std::fs::read(out.join("plan.json")).expect("plan.json written");
+    let plan: serde_json::Value = serde_json::from_slice(&bytes).expect("plan.json parses");
+    assert_eq!(plan["order"], serde_json::json!(["part-0", "part-1"]), "solved order");
+
+    let parts = plan["parts"].as_array().expect("parts is an array");
+    assert_eq!(parts.len(), 2, "socket + plug");
+
+    // Socket (member 0, ground): a single straight −Z Insert of 25 mm, no twist.
+    let socket = &parts[0]["path"].as_array().expect("socket path");
+    assert_eq!(socket.len(), 1, "socket path is a single Insert");
+    assert_eq!(socket[0]["type"], "Insert");
+    assert_eq!(socket[0]["axis"], serde_json::json!([0.0, 0.0, -1.0]));
+    assert_eq!(socket[0]["distance_mm"], 25.0);
+
+    // Plug (member 1, bayonet): Insert 25 mm, then the locking Twist of the declared 30° about
+    // +Z through the origin — the ground-truth motion the future INFERENCE must reproduce.
+    let plug = &parts[1]["path"].as_array().expect("plug path");
+    assert_eq!(plug.len(), 2, "plug path is Insert then Twist");
+    assert_eq!(plug[0]["type"], "Insert");
+    assert_eq!(plug[0]["distance_mm"], 25.0);
+    assert_eq!(plug[1]["type"], "Twist");
+    assert_eq!(plug[1]["axis"], serde_json::json!([0.0, 0.0, 1.0]));
+    assert_eq!(plug[1]["center"], serde_json::json!([0.0, 0.0, 0.0]));
+    let angle = plug[1]["angle_deg"].as_f64().expect("twist angle");
+    assert!((angle - 30.0).abs() < 1e-6, "the declared bayonet lock is 30°, got {angle}");
+
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
 fn robot_plan_manifest_is_byte_identical_across_two_runs() {
     let (src_dir, file) = write_source();
     let out1 = unique_dir();

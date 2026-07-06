@@ -905,6 +905,17 @@ disambiguation.
   the two bodies are geometrically indistinguishable at the same location — give them a distinguishing feature,
   separate their positions, or model the assembly so each member has a unique centroid/volume; a genuinely
   symmetric pair has no canonical "first", so the ambiguity is a real modeling decision, not a tool bug.
+- **`E0467` (geom): a mounted part pair has no single mating axis (assembly-motion inference M1).** When
+  `robot-plan --infer` recovers the assembly MOTION from mounted geometry, a part PAIR mates only if their
+  dominant-cylinder axes are **coaxial** (colinear within tolerance) AND the parts are **in contact** AND the
+  extraction sign is **decidable** (the two centroids have an axial offset to orient it). This fires when none
+  of those hold: the axes are offset-parallel/skew (the biggest cylinder is a housing/roundover, not the mate),
+  a measurable clearance gap separates the parts (no mate to reverse), or the centroids project to the same
+  point on the axis (an undecidable `+θ`/`−θ`). An **honest Indeterminate**, never a confident wrong axis. (No
+  dominant cylinder at all, or an ambiguous one, is caught earlier as `E0450`/`E0451`.) **Fix:** this is not a
+  source bug in the datum sense — the imported bodies simply do not present a single recognizable coaxial mate;
+  give the parts a clear shared mating cylinder in contact, or declare the connector explicitly (the authored
+  `bayonet`/`connect` path) instead of inferring it.
 - **`E0468` (geom): a `cut` removed nothing or everything (degenerate boolean difference).** `cut(base,
   tool)` subtracts the `tool` solid from `base`. The lowering measures the result and rejects it when the
   boolean did NOT carve as intended: the tool removed **no material** (it does not overlap the base — or is
@@ -934,6 +945,13 @@ disambiguation.
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
   views surface as `note:` lines.) **Fix:** run where an OCCT/GL context is available, or drop `--color` to
   emit the wireframe line drawing.
+- **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
+  Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
+  checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in
+  the supposedly-assembled state, which is physically impossible — so it is a **hard rejection of the input**,
+  never a plan built on an impossible pose (distinct from the unmeasurable `E0467` Indeterminate). **Fix:** the
+  imported bodies are modeled overlapping — separate them into their true mounted (touching, not overlapping)
+  poses before inferring, or fix the source geometry so the assembled state has only surface contact.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**

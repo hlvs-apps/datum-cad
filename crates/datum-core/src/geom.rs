@@ -137,6 +137,17 @@ pub struct MateMeasurement {
     /// to (a cylinder's height; a planar face's `0`). Used to bound the lead-in (E0453:
     /// the lead-in may not exceed the engagement depth).
     pub depth: f64,
+    /// The mate AXIS DIRECTION (unit vector): the cylinder's axis for a
+    /// `mate_outer`/`mate_bore`, the plane NORMAL for a `mate_face`. It is UNORIENTED as
+    /// the kernel returns it — the sign has no physical meaning until it is pinned from
+    /// geometry (see [`crate::motion_infer::canonicalize_axis_sign`], which orients it
+    /// static→moving for assembly-motion inference). `[0, 0, 0]` only if the backend has
+    /// no real axis (the dependency-free stub's placeholder).
+    pub axis_dir: [f64; 3],
+    /// A point ON the mate axis (mm) — a location the axis line passes through (the
+    /// cylinder-axis / plane location). Together with [`Self::axis_dir`] this fixes the
+    /// mate axis as a LINE, which the coaxiality test compares between two parts.
+    pub axis_loc: [f64; 3],
 }
 
 /// The axis-aligned bounding box (mm) of a solid — its `min` and `max` corners in
@@ -1492,6 +1503,12 @@ impl GeometryBackend for StubBackend {
             // A deterministic engagement depth proportional to the diameter (a plug is
             // roughly as deep as it is wide); zero for a planar seating face.
             depth: if mate_code == 2 { 0.0 } else { diameter * 1.5 },
+            // A PLACEHOLDER axis: the dependency-free stub has no real B-rep to resolve a
+            // cylinder axis on, so it reports a canonical +Z axis through the origin. This
+            // never feeds a real inference — the no-OCCT motion path is Indeterminate (the
+            // stub cannot measure `distance`/`common_volume` either).
+            axis_dir: [0.0, 0.0, 1.0],
+            axis_loc: [0.0, 0.0, 0.0],
         })
     }
 

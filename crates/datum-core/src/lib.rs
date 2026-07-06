@@ -138,6 +138,17 @@ pub mod insertion;
 // Indeterminate — never a silent pass on an unmeasured carve).
 pub mod channel;
 
+// ASSEMBLY-MOTION INFERENCE (M1): recover the mating AXIS of a part PAIR from measured
+// geometry and classify their contact — honestly (Indeterminate/Impossible over a
+// confident wrong answer). `motion_infer` is the feature-recognition front of the
+// disassembly planner (docs/design/assembly-motion-inference.md): it consumes the
+// backend's mate-axis measurement + part centroids + `common_volume`/`distance` and
+// produces a canonically sign-oriented mating axis, gated on coaxiality + contact + a
+// mounted-pose interpenetration guard. The MOTION SEARCH (M2/M3) is separate. The
+// classification math is pure (no kernel), so it unit-tests with no OCCT; the OCCT tests
+// feed it real measurements.
+pub mod motion_infer;
+
 // The SYMBOLIC ROBOT-ASSEMBLY plan builder. `robot_plan` turns a solved assembly
 // (`assembly::build_graph` + `assembly::solve`) into a deterministic, serializable
 // `Manifest`: per-part start/seat poses, an own-frame measured grasp, and a start→seat

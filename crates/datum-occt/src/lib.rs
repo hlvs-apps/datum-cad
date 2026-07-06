@@ -32,12 +32,23 @@ mod ffi {
     }
 
     /// The MEASURED characteristic of a foreign part's resolved MATE feature (Pillar 5
-    /// Phase 3): the feature's diameter (mm) and axial depth (mm). A cxx SHARED struct
-    /// so both sides see the same definition. Mirrors
-    /// `datum_core::geom::MateMeasurement`.
+    /// Phase 3): the feature's diameter (mm), axial depth (mm), and the resolved mate
+    /// AXIS — a unit direction `axis_dir_*` plus a point on the line `axis_loc_*` (mm),
+    /// from `gp_Cylinder::Axis()` for a cylindrical mate or the plane normal for a
+    /// planar one. The axis feeds assembly-motion inference (M1); it is UNORIENTED as
+    /// the kernel returns it (the sign is canonicalized downstream from geometry). Six
+    /// scalars rather than two `[f64; 3]`s because cxx shared structs do not carry
+    /// fixed-size arrays. A cxx SHARED struct so both sides see the same definition.
+    /// Mirrors `datum_core::geom::MateMeasurement`.
     struct MateResult {
         diameter: f64,
         depth: f64,
+        axis_dir_x: f64,
+        axis_dir_y: f64,
+        axis_dir_z: f64,
+        axis_loc_x: f64,
+        axis_loc_y: f64,
+        axis_loc_z: f64,
     }
 
     /// The MEASURED axis-aligned bounding box of a solid: its `min`/`max` corners (mm)
@@ -645,6 +656,8 @@ impl GeometryBackend for OcctBackend {
         Ok(MateMeasurement {
             diameter: r.diameter,
             depth: r.depth,
+            axis_dir: [r.axis_dir_x, r.axis_dir_y, r.axis_dir_z],
+            axis_loc: [r.axis_loc_x, r.axis_loc_y, r.axis_loc_z],
         })
     }
 
