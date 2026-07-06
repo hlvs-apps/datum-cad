@@ -24,6 +24,7 @@ namespace datum_occt {
 // the complete definition is included where they are defined / called).
 struct ImportResult;
 struct MateResult;
+struct BBoxResult;
 
 struct OcctCtx {
   // The shape arena. A handle is an index into this vector.
@@ -284,5 +285,12 @@ ImportResult import_stl(OcctCtx& ctx, rust::Str path);
 // cylinder/plane at all (an STL mesh) throws "E0448: …". The Rust side maps each tag to
 // its localized E-code.
 MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code);
+
+// Measure a solid's AXIS-ALIGNED BOUNDING BOX (mm). A FREE function (returns the
+// shared `BBoxResult` struct, like the importers / `measure_mate`). Builds the
+// exact-geometry box (Bnd_Box + BRepBndLib::Add, like `bounding_extent`, falling back
+// to the triangulation for a mesh-only STL) and returns its {min,max} corners. A null /
+// void-box shape throws (-> a Rust Err), never a fabricated box.
+BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h);
 
 } // namespace datum_occt

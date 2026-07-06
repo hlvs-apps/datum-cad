@@ -10,3 +10,5 @@ description = "datum cad — compiler front-end, type checker, evaluator and obl
 logos.workspace = true
 chumsky.workspace = true
 ariadne.workspace = true
+serde.workspace = true
+serde_json.workspace = true

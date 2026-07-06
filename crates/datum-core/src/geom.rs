@@ -139,6 +139,20 @@ pub struct MateMeasurement {
     pub depth: f64,
 }
 
+/// The axis-aligned bounding box (mm) of a solid — its `min` and `max` corners in
+/// world coordinates. The OCCT backend measures it with `Bnd_Box` +
+/// `BRepBndLib::Add` (the same exact-geometry box `bounding_extent` uses). Holds
+/// `f64` corners, so it matches the [`MateMeasurement`] derive set (`PartialEq`, NOT
+/// `Eq`/`Hash`). A backend that cannot measure returns an `Err`, never a fabricated
+/// box.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BBox {
+    /// The corner with the minimum `(x, y, z)`.
+    pub min: [f64; 3],
+    /// The corner with the maximum `(x, y, z)`.
+    pub max: [f64; 3],
+}
+
 /// Whether a projected drawing edge is directly VISIBLE or HIDDEN behind material.
 /// Hidden edges (a through-bore seen edge-on, the back corners of an iso box) are drawn
 /// DASHED — the engineering convention — so an occluded feature is shown, never dropped.
@@ -902,6 +916,20 @@ pub trait GeometryBackend {
     /// cannot measure (the dependency-free [`StubBackend`]) returns an `Err`, never a
     /// fabricated number. The returned value is guaranteed finite and non-negative.
     fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64>;
+
+    /// The axis-aligned bounding box (mm) of solid `h`. The OCCT backend builds the
+    /// exact-geometry box (`Bnd_Box` + `BRepBndLib::Add`, like
+    /// [`GeometryBackend::bounding_extent`]) and returns its `min`/`max` corners.
+    ///
+    /// The default errors so a backend that measures no boxes need not provide it — an
+    /// unmeasurable `measure_bbox` surfaces as a clean `Err` (mapped to *indeterminate*
+    /// by the caller), never a fabricated box. Only the OCCT backend implements it; the
+    /// dependency-free [`StubBackend`] inherits this `Err`.
+    fn measure_bbox(&mut self, _h: Handle) -> GeometryResult<BBox> {
+        Err(GeometryError::new(
+            "this backend does not support bounding-box measurement (measure_bbox unimplemented)",
+        ))
+    }
 
     /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
@@ -5172,6 +5200,9 @@ mod tests {
         let d = b.cylinder(10.0, 5.0).unwrap();
         assert!(b.distance(c, d).is_err());
         assert!(b.common_volume(c, d).is_err());
+        // measure_bbox has no StubBackend override: it inherits the trait default Err,
+        // so the stub surfaces an indeterminate box, never a fabricated one.
+        assert!(b.measure_bbox(c).is_err());
         // Bad handles are still errors, not panics.
         assert!(b.distance(c, Handle(99)).is_err());
         assert!(b.common_volume(Handle(99), c).is_err());

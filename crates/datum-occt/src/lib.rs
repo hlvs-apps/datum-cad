@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    canonicalize_segments, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
+    canonicalize_segments, BBox, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
     GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D,
 };
 
@@ -38,6 +38,19 @@ mod ffi {
     struct MateResult {
         diameter: f64,
         depth: f64,
+    }
+
+    /// The MEASURED axis-aligned bounding box of a solid: its `min`/`max` corners (mm)
+    /// as six flat `f64`s. A cxx SHARED struct so both sides see the same definition;
+    /// the wrapper packs it into `datum_core::geom::BBox`. (Six scalars rather than two
+    /// `[f64; 3]`s because cxx shared structs do not carry fixed-size arrays.)
+    struct BBoxResult {
+        min_x: f64,
+        min_y: f64,
+        min_z: f64,
+        max_x: f64,
+        max_y: f64,
+        max_z: f64,
     }
 
     unsafe extern "C++" {
@@ -185,6 +198,10 @@ mod ffi {
         // `datum_core::ir::MateKind::code`. Zero-match -> Err (E0450 upstream); ambiguous
         // -> Err (E0451); no analytic cylinder/face (the STL case) -> Err (E0448).
         fn measure_mate(ctx: Pin<&mut OcctCtx>, h: usize, mate_code: u8) -> Result<MateResult>;
+        // Measure a solid's axis-aligned bounding box. A FREE function (like the
+        // importers / `measure_mate`) because it returns the shared `BBoxResult` struct.
+        // A null / void-box shape -> Err.
+        fn measure_bbox(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<BBoxResult>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
         fn write_stl(
             self: Pin<&mut OcctCtx>,
@@ -582,6 +599,14 @@ impl GeometryBackend for OcctBackend {
         Ok(MateMeasurement {
             diameter: r.diameter,
             depth: r.depth,
+        })
+    }
+
+    fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
+        let r = ffi::measure_bbox(self.ctx.pin_mut(), h.0).map_err(err)?;
+        Ok(BBox {
+            min: [r.min_x, r.min_y, r.min_z],
+            max: [r.max_x, r.max_y, r.max_z],
         })
     }
 
@@ -1253,6 +1278,38 @@ mod tests {
         );
         assert!(
             b.bounding_extent(Handle(99), 1.0, 0.0, 0.0).is_err(),
+            "an out-of-range handle is a clean Err, not a crash"
+        );
+    }
+
+    #[test]
+    fn measure_bbox_returns_the_exact_corners_of_a_known_box() {
+        // A 10x20x5 box built at the origin spans [0,0,0]..[10,20,5]; translating it
+        // to a known position shifts both corners rigidly. The exact-geometry box is
+        // tight within OCCT's tiny fixed Bnd_Box enlargement (~1e-7), well under 1e-6.
+        let mut b = OcctBackend::new();
+        let bx = b.box3(10.0, 20.0, 5.0).expect("box");
+        let moved = b.translate(bx, 3.0, 4.0, 5.0).expect("translate");
+        let bb = b.measure_bbox(moved).expect("bbox of a solid");
+        let expect_min = [3.0, 4.0, 5.0];
+        let expect_max = [13.0, 24.0, 10.0];
+        for i in 0..3 {
+            assert!(
+                (bb.min[i] - expect_min[i]).abs() < 1e-6,
+                "min[{i}] should be {}, got {}",
+                expect_min[i],
+                bb.min[i]
+            );
+            assert!(
+                (bb.max[i] - expect_max[i]).abs() < 1e-6,
+                "max[{i}] should be {}, got {}",
+                expect_max[i],
+                bb.max[i]
+            );
+        }
+        // An out-of-range handle is a clean Err, never a panic.
+        assert!(
+            b.measure_bbox(Handle(99)).is_err(),
             "an out-of-range handle is a clean Err, not a crash"
         );
     }

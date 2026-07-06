@@ -2182,6 +2182,51 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
   }
 }
 
+BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h) {
+  try {
+    const TopoDS_Shape& shape = ctx.at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("measure_bbox: shape is null");
+    }
+    Bnd_Box box;
+    // Use the EXACT geometry (useTriangulation = false), NOT any cached triangulation —
+    // exactly like `bounding_extent`: a shaded render leaves a coarse mesh on the shared
+    // B-rep that would inflate a triangulation-based box. A mesh-only shape (an imported
+    // STL has no analytic surfaces) yields a void exact box; fall back to the
+    // triangulation there so STL still measures.
+    BRepBndLib::Add(shape, box, Standard_False);
+    if (box.IsVoid()) {
+      BRepBndLib::Add(shape, box, Standard_True);
+    }
+    if (box.IsVoid()) {
+      throw std::runtime_error("measure_bbox: the shape has an empty bounding box");
+    }
+    Standard_Real xmin, ymin, zmin, xmax, ymax, zmax;
+    box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+    if (!std::isfinite(xmin) || !std::isfinite(ymin) || !std::isfinite(zmin) ||
+        !std::isfinite(xmax) || !std::isfinite(ymax) || !std::isfinite(zmax)) {
+      throw std::runtime_error("measure_bbox: measured a non-finite corner");
+    }
+    BBoxResult r;
+    r.min_x = xmin;
+    r.min_y = ymin;
+    r.min_z = zmin;
+    r.max_x = xmax;
+    r.max_y = ymax;
+    r.max_z = zmax;
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT measure_bbox: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve measure_bbox's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("measure_bbox: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT measure_bbox: unknown C++ exception");
+  }
+}
+
 void OcctCtx::write_step(std::size_t h, rust::Str path) {
   try {
     STEPControl_Writer writer;
