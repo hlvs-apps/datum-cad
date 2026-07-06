@@ -202,6 +202,12 @@ mod ffi {
         // importers / `measure_mate`) because it returns the shared `BBoxResult` struct.
         // A null / void-box shape -> Err.
         fn measure_bbox(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<BBoxResult>;
+        // Explode a foreign MULTI-BODY STEP into its N distinct, non-fused solids
+        // (assembly-motion inference M0), returning their arena handles in canonical order
+        // (centroid, then volume). A member method (returns a `rust::Vec`, not the shared
+        // `ImportResult` struct). 0 separable solids -> Err (E0448); symmetric twins that
+        // cannot be ordered -> Err (E0466); a malformed read -> Err.
+        fn import_assembly(self: Pin<&mut OcctCtx>, path: &str) -> Result<Vec<usize>>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
         fn write_stl(
             self: Pin<&mut OcctCtx>,
@@ -245,6 +251,21 @@ fn err(e: cxx::Exception) -> GeometryError {
 fn mate_err(e: cxx::Exception) -> GeometryError {
     let msg = e.what();
     for code in ["E0450", "E0451", "E0448"] {
+        if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
+            return GeometryError::new(rest.trim()).with_code(code);
+        }
+    }
+    GeometryError::new(msg)
+}
+
+/// Map an `import_assembly` shim exception to a [`GeometryError`], extracting the E-code the
+/// shim encoded as a leading `E0448:` (no separable solid to explode) / `E0466:` (symmetric
+/// twins that cannot be canonically ordered) tag. The lowerer surfaces the carried code as
+/// the localized diagnostic; an untagged message (a plain malformed read) defaults to no
+/// code (the lowerer falls back to E0446, the read-failure class).
+fn assembly_err(e: cxx::Exception) -> GeometryError {
+    let msg = e.what();
+    for code in ["E0448", "E0466"] {
         if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
             return GeometryError::new(rest.trim()).with_code(code);
         }
@@ -592,6 +613,31 @@ impl GeometryBackend for OcctBackend {
         let p = path_str(path)?;
         let r = ffi::import_stl(self.ctx.pin_mut(), p).map_err(err)?;
         Ok((Handle(r.handle), r.hash))
+    }
+
+    fn import_assembly(&mut self, path: &Path) -> GeometryResult<(Vec<Handle>, String)> {
+        let p = path_str(path)?;
+        // Explode the multi-body STEP into canonically-ordered member handles (E0448 on no
+        // separable solid, E0466 on un-orderable symmetric twins — surfaced by
+        // `assembly_err`).
+        let handles = self
+            .ctx
+            .pin_mut()
+            .import_assembly(p)
+            .map_err(assembly_err)?;
+        // The per-build content hash (§4.2) is the FNV-1a of the file BYTES — identical to
+        // the C++ `hash_file_bytes` `import_step` computes (same offset/prime/format), so
+        // the recorded hash is stable across both readers. Computed Rust-side (a member
+        // method returning a Vec cannot also return the shared struct that carries a
+        // String); the caller has already gated the file's existence (E0445) + sandbox
+        // (E0458), so the read succeeds.
+        let bytes = std::fs::read(path).map_err(|e| {
+            GeometryError::new(format!(
+                "could not read imported assembly bytes for the content hash: {e}"
+            ))
+        })?;
+        let hash = datum_core::geom::fnv1a_hex(&bytes);
+        Ok((handles.into_iter().map(Handle).collect(), hash))
     }
 
     fn measure_mate(&mut self, h: Handle, mate_code: u8) -> GeometryResult<MateMeasurement> {

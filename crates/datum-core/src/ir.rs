@@ -527,6 +527,20 @@ pub enum ShapeKind {
     /// E0445, a malformed/empty read is E0446, an unsupported extension is E0447,
     /// and an un-hashable asset is E0457 — each a localized diagnostic, never a panic.
     ImportedSolid { asset: AssetId },
+    /// A FOREIGN, already-assembled MULTI-BODY B-rep brought in by `import_assembly`
+    /// (assembly-motion inference M0). An IMMUTABLE, OPAQUE LEAF (no solid inputs, like
+    /// [`ShapeKind::ImportedSolid`]) whose member COUNT is UNKNOWN in the fuel-limited
+    /// evaluator — the evaluator does no I/O, so the arity is not known until the kernel
+    /// opens the file at LOWER time. The `asset` indexes the same [`ImportedAsset`]
+    /// descriptor arena as [`ShapeKind::ImportedSolid`]. At lower time the asset's STEP is
+    /// exploded into its N distinct `TopAbs_SOLID`s (canonically sorted by centroid, then
+    /// volume) via [`crate::geom::GeometryBackend::import_assembly`] and grouped into a
+    /// COMPOUND (a non-fused grouping — the inter-part clearance gap must survive; NEVER a
+    /// boolean `fuse`/weld). A missing/unreadable file is E0445, a malformed read E0446, a
+    /// STEP with no separable solids (or an STL mesh) E0448, an un-orderable symmetric-twin
+    /// pair E0466, an un-hashable asset E0457, a TOCTOU escape E0458 — each localized,
+    /// never a panic.
+    ImportedAssembly { asset: AssetId },
     /// `pocket_to_fit(base, mate, fit)` — size a pocket in the `base` solid to accept
     /// a foreign part's measured MATE feature with the `fit`'s clearance band (Pillar 5
     /// Phase 3). SAME-IR: it has NO new kernel op — it lowers to the EXISTING

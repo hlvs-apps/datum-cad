@@ -413,18 +413,28 @@ impl<'a> Evaluator<'a> {
     /// lower-time E-code.
     fn seed_imports(&mut self) {
         for item in self.program {
-            let Item::ImportGeometry(d) = item else {
-                continue;
+            // Both foreign-asset items seed the same way (path → descriptor → opaque leaf →
+            // module-scoped binding); only the leaf KIND differs: `import_geometry` binds
+            // ONE `ImportedSolid`, `import_assembly` binds one OPAQUE `ImportedAssembly`
+            // (arity unknown until the kernel opens the file at lower time). Normalize both
+            // to (name, path, root, span, keyword, is_assembly) and share the rest.
+            let (name, path, root, span, keyword, is_assembly) = match item {
+                Item::ImportGeometry(d) => {
+                    (&d.name.node, &d.path.node, &d.root, d.span, "import_geometry", false)
+                }
+                Item::ImportAssembly(d) => {
+                    (&d.name.node, &d.path.node, &d.root, d.span, "import_assembly", true)
+                }
+                _ => continue,
             };
-            let Some(format) = crate::ir::AssetFormat::from_path(&d.path.node) else {
+            let Some(format) = crate::ir::AssetFormat::from_path(path) else {
                 self.diagnostics.push(
                     Diagnostic::error(
                         format!(
-                            "import_geometry asset `{}` has an unsupported format: only \
-                             `.step`/`.stp` (STEP) and `.stl` (STL) assets are supported",
-                            d.path.node
+                            "{keyword} asset `{path}` has an unsupported format: only \
+                             `.step`/`.stp` (STEP) and `.stl` (STL) assets are supported"
                         ),
-                        d.span,
+                        span,
                     )
                     .with_code("E0447"),
                 );
@@ -433,24 +443,27 @@ impl<'a> Evaluator<'a> {
             // Record the asset descriptor (path + format + span); the content hash is
             // filled at LOWER time (the evaluator never reads the file).
             let asset = self.design.add_imported_asset(crate::ir::ImportedAsset {
-                path: d.path.node.clone(),
+                path: path.clone(),
                 format,
                 content_hash: None,
                 // Carry the load-time project root onto the descriptor so the lowerer
                 // can re-validate the asset path against it at the build-time read
                 // (E0458, the TOCTOU sandbox guard).
-                root: d.root.clone(),
-                span: d.span,
+                root: root.clone(),
+                span,
             });
-            // The immutable LEAF solid (no solid inputs — like a `box`).
-            let shape = self.design.add_shape(
-                crate::ir::ShapeKind::ImportedSolid { asset },
-                d.span,
-                Vec::new(),
-            );
+            // The immutable OPAQUE LEAF (no solid inputs — like a `box`). An assembly
+            // import's member arity is UNKNOWN here (no I/O in eval); it is separated at
+            // lower time.
+            let kind = if is_assembly {
+                crate::ir::ShapeKind::ImportedAssembly { asset }
+            } else {
+                crate::ir::ShapeKind::ImportedSolid { asset }
+            };
+            let shape = self.design.add_shape(kind, span, Vec::new());
             // Bind the name at module scope (last write wins; a duplicate name was
             // already rejected by the module loader's E0383).
-            self.imports.insert(d.name.node.clone(), shape);
+            self.imports.insert(name.clone(), shape);
         }
     }
 

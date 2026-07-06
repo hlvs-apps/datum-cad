@@ -843,6 +843,32 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Read a foreign MULTI-BODY STEP from `path` (assembly-motion inference M0) and
+    /// EXPLODE it into its N DISTINCT, NON-FUSED solids, returning each solid's [`Handle`]
+    /// in a STABLE CANONICAL order (sorted by centroid, then volume as tie-break — never
+    /// the kernel's `TopExp` order, so the SAME file yields the SAME order across OCCT
+    /// versions / re-exports) PLUS a deterministic content hash of the file BYTES (§4.2).
+    /// This is the inverse of the compound export: `assembly(...)`/`import_assembly` group
+    /// separable members, so re-importing that STEP recovers exactly those members with
+    /// the inter-part clearance gap intact.
+    ///
+    /// A STEP that reads but contains NO separable `TopAbs_SOLID` (or an STL mesh) is an
+    /// `Err` with code `E0448`; a pair of symmetric twins that share an equal canonical key
+    /// (so they cannot be deterministically ordered) is `E0466`; a malformed read is
+    /// E0446 upstream. The lowerer maps each to its localized diagnostic.
+    ///
+    /// The default errors so a backend that imports nothing need not provide it. The real
+    /// backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn import_assembly(
+        &mut self,
+        _path: &std::path::Path,
+    ) -> GeometryResult<(Vec<Handle>, String)> {
+        Err(GeometryError::new(
+            "this backend does not support importing a multi-body assembly \
+             (import_assembly unimplemented)",
+        ))
+    }
+
     /// Resolve + MEASURE the dominant MATE feature of imported solid `h` (Pillar 5
     /// Phase 3). `mate_code` selects which feature (0 = `mate_outer`, the largest
     /// analytic OUTER cylinder; 1 = `mate_bore`, the dominant INNER cylinder; 2 =
@@ -1416,6 +1442,16 @@ impl GeometryBackend for StubBackend {
         Ok(self.import_stub(path))
     }
 
+    fn import_assembly(&mut self, path: &std::path::Path) -> GeometryResult<(Vec<Handle>, String)> {
+        // The dependency-free stub does NO file read, so it cannot know the assembly's
+        // member arity (the count is a kernel measurement). It records ONE opaque
+        // placeholder member so the no-OCCT `build` path still lowers to *a* handle
+        // without crashing; anything that needs the REAL member count (the M1+ inference)
+        // is Indeterminate on the no-OCCT path. The real OCCT backend explodes the STEP.
+        let (h, hash) = self.import_stub(path);
+        Ok((vec![h], hash))
+    }
+
     fn measure_mate(&mut self, h: Handle, mate_code: u8) -> GeometryResult<MateMeasurement> {
         // The dependency-free stub has no real geometry to resolve a mate feature on,
         // so it synthesizes a DETERMINISTIC placeholder measurement from the imported
@@ -1644,6 +1680,21 @@ fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
         )
         .with_code("E0408"))
     }
+}
+
+/// The E0457 content-hash determinism-guard diagnostic, shared by the imported-solid and
+/// imported-assembly lowerings (§4.2): a hash that cannot be taken means the asset's bytes
+/// are not reproducibly pinned, so the build is not deterministic — a hard error, never a
+/// silent skip.
+fn hash_guard_diag(desc_path: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(
+        format!(
+            "could not compute a content hash for imported geometry `{desc_path}`: the asset's \
+             bytes are not reproducibly pinned, so the build is not deterministic"
+        ),
+        span,
+    )
+    .with_code("E0457")
 }
 
 /// The hard ceiling on how many copies a single pattern builder
@@ -2807,6 +2858,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_circular_pattern(shape, count.value, radius.value, span)?
             }
             ShapeKind::ImportedSolid { asset } => self.lower_imported_solid(*asset, span)?,
+            ShapeKind::ImportedAssembly { asset } => self.lower_imported_assembly(*asset, span)?,
             ShapeKind::PocketToFit { mate, fit } => {
                 self.lower_pocket_to_fit(shape, *mate, fit.clone(), span)?
             }
@@ -3062,6 +3114,51 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         asset: crate::ir::AssetId,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
+        // Resolve the descriptor + run the build-time read gate (E0402/E0445/E0458) shared
+        // with `lower_imported_assembly`.
+        let (path, format, desc_path) = self.asset_read_path(asset, span)?;
+        // Read the B-rep via the format-appropriate backend reader. A present file
+        // that the reader rejects (malformed STEP / empty STL / no solid) is E0446.
+        let result = match format {
+            crate::ir::AssetFormat::Step => self.backend.import_step(&path),
+            crate::ir::AssetFormat::Stl => self.backend.import_stl(&path),
+        };
+        let (handle, hash) = result.map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not read imported geometry `{}`: the file is malformed or contains no \
+                     solid (kernel: {})",
+                    desc_path, e.message
+                ),
+                span,
+            )
+            .with_code("E0446")
+        })?;
+        // The content hash is the per-build DETERMINISM GUARD (§4.2): the bytes are
+        // re-read and re-hashed every build, and a hash that cannot be taken is a hard
+        // E0457 (below), never a silent skip. The hash itself is otherwise advisory at
+        // this slice — a persisted cross-run build-fingerprint that records it to reject
+        // a stale build is future work (the Approach-C manifest, §6 Phase 4), so the
+        // value is consumed for the E0457 check, not stored back on the IR node.
+        if hash.is_empty() {
+            return Err(hash_guard_diag(&desc_path, span));
+        }
+        Ok(handle)
+    }
+
+    /// The build-time asset-read GATE shared by `lower_imported_solid` and
+    /// `lower_imported_assembly` (assembly-motion inference M0): resolve the descriptor
+    /// (E0402 on a dangling id), confirm the file EXISTS at build time (E0445), and
+    /// RE-VALIDATE its now-existing real path against the load-time project root (E0458,
+    /// the TOCTOU guard) BEFORE any read. Returns the read path, the asset format, and the
+    /// descriptor's recorded path string (for diagnostics). Every failure is a localized
+    /// diagnostic, never a panic.
+    fn asset_read_path(
+        &self,
+        asset: crate::ir::AssetId,
+        span: Span,
+    ) -> Result<(std::path::PathBuf, crate::ir::AssetFormat, String), Diagnostic> {
         let desc = self.design.imported_assets.get(asset.0).ok_or_else(|| {
             Diagnostic::error(
                 format!("internal error: dangling imported-asset id {}", asset.0),
@@ -3085,7 +3182,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .with_code("E0445"));
         }
         // SECURITY (E0458, TOCTOU guard): the asset path was sandbox-validated (E0389)
-        // at module-LOAD time, but the file is only READ here at BUILD time (the
+        // at module-LOAD time, but the file is only READ at BUILD time (the
         // no-I/O-in-eval rule), so the filesystem may have changed in between. A
         // missing in-tree intermediate directory present at check time can be replaced
         // by a SYMLINK pointing OUTSIDE the project root before the build — the
@@ -3119,43 +3216,88 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 .with_code("E0458"));
             }
         }
-        // Read the B-rep via the format-appropriate backend reader. A present file
-        // that the reader rejects (malformed STEP / empty STL / no solid) is E0446.
-        let format = desc.format;
-        let result = match format {
-            crate::ir::AssetFormat::Step => self.backend.import_step(path),
-            crate::ir::AssetFormat::Stl => self.backend.import_stl(path),
-        };
-        let (handle, hash) = result.map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            Diagnostic::error(
-                format!(
-                    "could not read imported geometry `{}`: the file is malformed or contains no \
-                     solid (kernel: {})",
-                    desc.path, e.message
-                ),
-                span,
-            )
-            .with_code("E0446")
-        })?;
-        // The content hash is the per-build DETERMINISM GUARD (§4.2): the bytes are
-        // re-read and re-hashed every build, and a hash that cannot be taken is a hard
-        // E0457 (below), never a silent skip. The hash itself is otherwise advisory at
-        // this slice — a persisted cross-run build-fingerprint that records it to reject
-        // a stale build is future work (the Approach-C manifest, §6 Phase 4), so the
-        // value is consumed for the E0457 check, not stored back on the IR node.
-        if hash.is_empty() {
+        Ok((path.to_path_buf(), desc.format, desc.path.clone()))
+    }
+
+    /// Lower a [`crate::ir::ShapeKind::ImportedAssembly`] (assembly-motion inference M0):
+    /// EXPLODE a foreign MULTI-BODY STEP into its N DISTINCT, NON-FUSED solids and group
+    /// them into a COMPOUND — the inverse of the compound export. This is the ONLY place
+    /// the asset file is touched (never the fuel-limited evaluator: the no-I/O-in-eval
+    /// rule). Reuses the SAME build-time read gate as [`Self::lower_imported_solid`]
+    /// (E0402/E0445/E0458), then:
+    ///  - a STEP asset is exploded by [`GeometryBackend::import_assembly`] into canonically
+    ///    ordered member handles (sorted by centroid, then volume — never `TopExp` order);
+    ///  - an STL asset is a facet mesh with NO separable analytic solids => E0448 (there is
+    ///    nothing to explode into distinct members);
+    ///  - a STEP that reads but yields no separable solid => E0448; a symmetric-twin pair
+    ///    that cannot be canonically ordered => E0466 (both surfaced by the backend);
+    ///  - an un-hashable asset => E0457 (the determinism guard).
+    ///
+    /// The members are grouped with [`GeometryBackend::compound`] — a NON-fused grouping,
+    /// exactly as `union`/`assembly` lower, so the inter-part clearance gap survives. NEVER
+    /// a boolean fuse (that would weld the parts into one body). A lone member (N == 1) is
+    /// returned directly (a compound of one is that one), matching `lower_union`.
+    fn lower_imported_assembly(
+        &mut self,
+        asset: crate::ir::AssetId,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let (path, format, desc_path) = self.asset_read_path(asset, span)?;
+        // Only a STEP carries separable analytic solids. An STL is a triangle mesh — a
+        // single facet shell with no `TopAbs_SOLID` to name — so it has no distinct
+        // members to explode (E0448, the same "no clean analytic feature" class the mate
+        // resolver uses for a mesh).
+        if format == crate::ir::AssetFormat::Stl {
             return Err(Diagnostic::error(
                 format!(
-                    "could not compute a content hash for imported geometry `{}`: the asset's \
-                     bytes are not reproducibly pinned, so the build is not deterministic",
-                    desc.path
+                    "cannot explode imported assembly `{}`: an STL mesh has no separable analytic \
+                     solids to split into distinct assembly members (supply a multi-body STEP)",
+                    desc_path
                 ),
                 span,
             )
-            .with_code("E0457"));
+            .with_code("E0448"));
         }
-        Ok(handle)
+        let (handles, hash) = self.backend.import_assembly(&path).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            // The backend tags a no-separable-solid explode with E0448 and an
+            // un-orderable symmetric-twin pair with E0466; a plain malformed read has no
+            // code and falls back to E0446 (the read-failure class).
+            let code = e.code.clone().unwrap_or_else(|| "E0446".to_string());
+            Diagnostic::error(
+                format!(
+                    "could not explode imported assembly `{}` into distinct members (kernel: {})",
+                    desc_path, e.message
+                ),
+                span,
+            )
+            .with_code(code)
+        })?;
+        // The per-build DETERMINISM GUARD (§4.2), identical to `lower_imported_solid`.
+        if hash.is_empty() {
+            return Err(hash_guard_diag(&desc_path, span));
+        }
+        // Defensive: the backend throws E0448 on an empty explode, but never trust a hollow
+        // Ok — an empty member set has nothing to build.
+        if handles.is_empty() {
+            return Err(Diagnostic::error(
+                format!(
+                    "imported assembly `{}` exploded to no members — nothing to build",
+                    desc_path
+                ),
+                span,
+            )
+            .with_code("E0448"));
+        }
+        // A lone member is itself the deliverable (a compound of one is that one).
+        if handles.len() == 1 {
+            return Ok(handles[0]);
+        }
+        // Group the N distinct members into a COMPOUND — a non-fused grouping (the
+        // clearance gap survives), exactly as `lower_union` does. NEVER a boolean fuse.
+        self.backend
+            .compound(&handles)
+            .map_err(|e| e.into_diagnostic(span))
     }
 
     /// Lower a `chamfer(solid, distance)` to a [`GeometryBackend::chamfer`] that

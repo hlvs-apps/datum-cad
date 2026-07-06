@@ -12,6 +12,7 @@
 // struct's definition is visible to their implementations below.
 #include "datum-occt/src/lib.rs.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -2029,6 +2030,133 @@ ImportResult import_stl(OcctCtx& ctx, rust::Str path) {
     throw;
   } catch (...) {
     throw std::runtime_error("OCCT STL import: unknown C++ exception");
+  }
+}
+
+// Collect every `TopAbs_SOLID` sub-shape of `shape` into a flat vector — the shared
+// explode helper for the multi-body assembly import (assembly-motion inference M0). A STEP
+// `OneShape` is typically a `TopoDS_Compound` of the file's solids; a single-solid file may
+// hand back the solid directly (no explorer hit for a bare `TopAbs_SOLID` root), so the
+// fallback pushes the shape itself when it IS a solid. Mirrors the empty-shape fallback the
+// shaded-render solid collection uses (shim.cpp render loop). Order here is raw `TopExp`;
+// the caller CANONICALIZES it (never trusting kernel order).
+static std::vector<TopoDS_Shape> explode_solids(const TopoDS_Shape& shape) {
+  std::vector<TopoDS_Shape> solids;
+  for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+    solids.push_back(ex.Current());
+  }
+  if (solids.empty() && shape.ShapeType() == TopAbs_SOLID) {
+    solids.push_back(shape);
+  }
+  return solids;
+}
+
+// A canonical sort/dedup key for one exploded assembly member: its centroid (mm) and
+// volume (mm^3). Two members are canonically INDISTINGUISHABLE when BOTH the centroid (all
+// three axes) AND the volume agree within tolerance — genuine symmetric twins the sort
+// cannot deterministically order (the E0466 ambiguity case).
+struct SolidKey {
+  std::size_t orig;  // original explode index, so a sorted key pairs back to its shape
+  double cx, cy, cz; // centroid
+  double vol;        // volume (the tie-break after centroid)
+};
+
+// A strict canonical ordering by centroid (z, then y, then x), with volume as the final
+// tie-break — mirroring datum-core's §3 discipline and `measure_mate`'s `canonical_before`.
+// Returns true if `a` sorts BEFORE `b`.
+static bool solid_before(const SolidKey& a, const SolidKey& b) {
+  if (a.cz != b.cz) return a.cz < b.cz;
+  if (a.cy != b.cy) return a.cy < b.cy;
+  if (a.cx != b.cx) return a.cx < b.cx;
+  return a.vol < b.vol;
+}
+
+// Whether two members share an equal canonical key WITHIN TOLERANCE (symmetric twins): the
+// centroids coincide on all three axes AND the volumes match. Absolute 1e-6 mm on each
+// centroid axis (well above STEP round-trip jitter, far below a real offset) and a relative
+// 1e-6 band on volume. Unlike `measure_mate`'s exact `==`, this tolerant test is robust to
+// the tiny FP noise a STEP re-export introduces while still catching genuine twins.
+static bool solid_key_equal(const SolidKey& a, const SolidKey& b) {
+  const double ctol = 1e-6;
+  const double vtol = 1e-6 * std::max(std::fabs(a.vol), std::fabs(b.vol));
+  return std::fabs(a.cx - b.cx) <= ctol && std::fabs(a.cy - b.cy) <= ctol &&
+         std::fabs(a.cz - b.cz) <= ctol && std::fabs(a.vol - b.vol) <= vtol;
+}
+
+rust::Vec<std::size_t> OcctCtx::import_assembly(rust::Str path) {
+  try {
+    const std::string p = to_std(path);
+    STEPControl_Reader reader;
+    // Read + gate exactly like `import_step`: a missing/unreadable/malformed STEP never
+    // proceeds (throws -> a Rust Err), never a half/null shape.
+    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
+      throw std::runtime_error("STEP read failed (file missing or malformed)");
+    }
+    if (reader.TransferRoots() < 1) {
+      throw std::runtime_error("STEP transfer produced no solid");
+    }
+    TopoDS_Shape shape = reader.OneShape();
+    if (shape.IsNull()) {
+      throw std::runtime_error("STEP read produced a null shape");
+    }
+    // EXPLODE into distinct solids. Zero separable solids (a surface/shell-only STEP, or a
+    // mesh) is E0448 — nothing to split into assembly members.
+    std::vector<TopoDS_Shape> solids = explode_solids(shape);
+    if (solids.empty()) {
+      throw std::runtime_error(
+          "E0448: the imported STEP has no separable solids to explode into distinct "
+          "assembly members");
+    }
+    // Compute the canonical sort/dedup key (centroid + volume) for each solid.
+    std::vector<SolidKey> keys;
+    keys.reserve(solids.size());
+    std::vector<TopoDS_Shape> shapes_by_key;
+    shapes_by_key.reserve(solids.size());
+    for (const TopoDS_Shape& s : solids) {
+      GProp_GProps props;
+      BRepGProp::VolumeProperties(s, props);
+      const gp_Pnt c = props.CentreOfMass();
+      const double vol = props.Mass();
+      SolidKey k;
+      // Pair the key with its shape by parallel index so the sort reorders both together.
+      k.orig = shapes_by_key.size();
+      k.cx = c.X();
+      k.cy = c.Y();
+      k.cz = c.Z();
+      k.vol = vol;
+      shapes_by_key.push_back(s);
+      keys.push_back(k);
+    }
+    // Sort by the canonical key (stable strict order); the paired shape follows via the
+    // key's recorded original index.
+    std::stable_sort(keys.begin(), keys.end(), solid_before);
+    // AMBIGUITY (E0466): any adjacent pair in canonical order whose keys agree within
+    // tolerance (symmetric twins) cannot be deterministically ordered — refuse rather than
+    // pick arbitrarily. Indistinguishable members are adjacent after the sort, so an
+    // adjacent scan suffices.
+    for (std::size_t i = 1; i < keys.size(); ++i) {
+      if (solid_key_equal(keys[i - 1], keys[i])) {
+        throw std::runtime_error(
+            "E0466: the imported assembly has two members with an equal canonical key "
+            "(centroid and volume) — symmetric twins that cannot be deterministically "
+            "ordered into distinct members");
+      }
+    }
+    // Push each solid into the arena in canonical order, collecting the handles.
+    rust::Vec<std::size_t> handles;
+    for (const SolidKey& k : keys) {
+      const std::size_t h = shapes.size();
+      shapes.push_back(shapes_by_key[k.orig]);
+      handles.push_back(h);
+    }
+    return handles;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT STEP assembly import: ") +
+                             e.GetMessageString());
+  } catch (const std::exception&) {
+    throw; // already a std::runtime_error with a clear (possibly E-code-tagged) message
+  } catch (...) {
+    throw std::runtime_error("OCCT STEP assembly import: unknown C++ exception");
   }
 }
 

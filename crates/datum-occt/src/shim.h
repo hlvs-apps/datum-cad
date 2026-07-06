@@ -234,6 +234,21 @@ struct OcctCtx {
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
 
+  // Read a foreign MULTI-BODY STEP from `path` and EXPLODE it into its N DISTINCT,
+  // NON-FUSED solids (assembly-motion inference M0), pushing each into the arena and
+  // returning their handles in a STABLE CANONICAL order — sorted by centroid (z, then
+  // y, then x), with volume as the tie-break — NEVER the kernel's `TopExp` order, so the
+  // SAME file yields the SAME order across OCCT versions / re-exports (mirroring
+  // `measure_mate`'s canonical discipline). Reads via STEPControl_Reader (gated on
+  // IFSelect_RetDone + a non-null OneShape), then collects every `TopAbs_SOLID`
+  // (`explode_solids`). A STEP that reads but has NO separable solid throws "E0448: …"
+  // (nothing to explode); a pair of solids whose canonical keys (centroid AND volume)
+  // agree within tolerance — symmetric twins that cannot be deterministically ordered —
+  // throws "E0466: …" rather than an arbitrary order. A missing/malformed file throws
+  // (-> a Rust Err), never a crash. Returns the member handles (a `rust::Vec`, which a
+  // member method may return); the content hash is computed Rust-side.
+  rust::Vec<std::size_t> import_assembly(rust::Str path);
+
   // Measurement (M2 detail checkers).
   // Minimal distance between two solids (0 when touching/overlapping).
   double distance(std::size_t a, std::size_t b);

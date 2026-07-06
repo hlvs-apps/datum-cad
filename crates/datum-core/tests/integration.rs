@@ -2263,6 +2263,60 @@ mod import_geometry {
         );
     }
 
+    // `import_assembly` seeds ONE OPAQUE `ImportedAssembly` leaf (assembly-motion inference
+    // M0) with arity UNKNOWN at eval time — the evaluator does NO I/O, so `check` accepts a
+    // missing-but-in-tree asset and never reads it. The member count is separated only at
+    // lower time.
+    #[test]
+    fn import_assembly_seeds_one_opaque_leaf_no_io() {
+        let r = compile(
+            r#"
+            import_assembly asm "vendor/this_assembly_does_not_exist.step";
+            fn main() { process fdm; emit asm; }
+            "#,
+        );
+        assert!(
+            r.accepted(),
+            "static check must NOT read the asset (a missing asset still checks), got: {:?}",
+            error_messages(&r)
+        );
+        let design = r.design.as_ref().expect("IR");
+        let imported: Vec<_> = design
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.kind, ShapeKind::ImportedAssembly { .. }))
+            .collect();
+        assert_eq!(imported.len(), 1, "exactly one ImportedAssembly leaf");
+        assert!(
+            imported[0].inputs.is_empty(),
+            "an ImportedAssembly is an OPAQUE LEAF — no solid inputs (arity unknown in eval)"
+        );
+        assert_eq!(design.imported_assets.len(), 1, "one asset descriptor");
+        assert_eq!(design.imported_assets[0].format, AssetFormat::Step);
+    }
+
+    // Lower-time E-codes reuse the SAME build-time read gate as `import_geometry`: an
+    // `ImportedAssembly` leaf whose asset path is MISSING fails to LOWER with E0445 (through
+    // the StubBackend, no OCCT).
+    #[test]
+    fn lowering_a_missing_assembly_asset_is_e0445() {
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: "/this/path/does/not/exist/assembly.step".to_string(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: Span::new(0, 0),
+        });
+        design.add_shape(ShapeKind::ImportedAssembly { asset }, Span::new(0, 0), Vec::new());
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a missing asset must not lower");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0445")),
+            "a missing assembly asset must be E0445 at lower, got: {err:?}"
+        );
+    }
+
     // The committed example compiles through the module-aware path (sandbox OK).
     #[test]
     fn import_demo_example_compiles() {

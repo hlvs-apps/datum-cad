@@ -129,6 +129,10 @@ struct Checker {
     /// Names bound by `import_geometry <name> "path";` (Pillar 5) — module-scoped,
     /// immutable `Solid`s. A free identifier matching one types as `Type::Solid`.
     module_solids: BTreeSet<String>,
+    /// Names bound by `import_assembly <name> "path";` (assembly-motion inference M0) —
+    /// module-scoped, immutable multi-member `Part`s. A free identifier matching one types
+    /// as `Type::Part` (it is many bodies, so it never casts back to a single `Solid`).
+    module_parts: BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
     /// Current expression-nesting depth (for the stack-overflow guard).
     expr_depth: usize,
@@ -144,6 +148,7 @@ impl Checker {
             fns: BTreeMap::new(),
             imports: BTreeSet::new(),
             module_solids: BTreeSet::new(),
+            module_parts: BTreeSet::new(),
             diagnostics: Vec::new(),
             expr_depth: 0,
             depth_exceeded: false,
@@ -186,6 +191,12 @@ impl Checker {
                     // immutable `Solid`. Record the name so a free identifier
                     // referencing it types as `Solid` (Pillar 5).
                     self.module_solids.insert(d.name.node.clone());
+                }
+                Item::ImportAssembly(d) => {
+                    // `import_assembly <name> "path";` binds a module-scoped, immutable
+                    // multi-member `Part` (assembly-motion inference M0). Record the name
+                    // so a free identifier referencing it types as `Part`.
+                    self.module_parts.insert(d.name.node.clone());
                 }
             }
         }
@@ -284,7 +295,10 @@ impl Checker {
                 // import_geometry bind nothing further checkable here (the asset
                 // path is sandbox-validated by the loader, the name is collected as
                 // a module Solid above).
-                Item::Struct(_) | Item::Import(_) | Item::ImportGeometry(_) => {}
+                Item::Struct(_)
+                | Item::Import(_)
+                | Item::ImportGeometry(_)
+                | Item::ImportAssembly(_) => {}
             }
         }
     }
@@ -827,6 +841,12 @@ impl Checker {
         // when not in the local `scope`.
         if self.module_solids.contains(name) {
             return Type::Solid;
+        }
+        // A module-scoped `import_assembly` binding is an immutable multi-member `Part`
+        // (assembly-motion inference M0). Module-global like a fn name, so it resolves
+        // here even when not in the local `scope`.
+        if self.module_parts.contains(name) {
+            return Type::Part;
         }
         // A built-in process ident (`fdm`, `cnc_mill`, ...) is an obligation
         // target — the v2 replacement for v1's `target` decls.
@@ -3619,6 +3639,37 @@ mod tests {
             !r.has_errors(),
             "import_geometry must bind a Solid, got: {:?}",
             error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn import_assembly_binds_a_module_scoped_part() {
+        // The bound name types as `Part` at module scope (a multi-member assembly, visible
+        // to any fn like a fn name) — assigning it to a `Part` let and emitting it check.
+        let ok = r#"
+            import_assembly asm "vendor/asm.step";
+            fn main() { process fdm; let p: Part = asm; emit p; }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            !r.has_errors(),
+            "import_assembly must bind a Part, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn imported_assembly_part_does_not_cast_to_solid() {
+        // An imported assembly is MANY bodies, so it types as `Part` and must NOT cast back
+        // to a single `Solid` (the language's Part-does-not-cast-to-Solid rule).
+        let bad = r#"
+            import_assembly asm "vendor/asm.step";
+            fn main() { process fdm; let s: Solid = asm; emit s; }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            r.has_errors(),
+            "binding an imported assembly Part to a Solid must be a type error"
         );
     }
 

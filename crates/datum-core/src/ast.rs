@@ -58,6 +58,11 @@ pub enum Item {
     /// `import_geometry <name> "relative/path";` — bind a module-scoped, immutable
     /// foreign B-rep (a `Solid`) from an external STEP/STL asset (Pillar 5).
     ImportGeometry(ImportGeometryDecl),
+    /// `import_assembly <name> "relative/path.step";` — bind a module-scoped, immutable
+    /// MULTI-BODY foreign B-rep (a `Part`) from an external STEP asset, exploded at
+    /// measure/lower time into N distinct, non-fused members (assembly-motion inference
+    /// M0). The sibling of [`Item::ImportGeometry`]: one solid vs many.
+    ImportAssembly(ImportAssemblyDecl),
     /// `pub? struct Name { field: Type, ... }`
     Struct(StructDecl),
     /// `pub? fn name(args) -> Ret { body }`
@@ -70,6 +75,7 @@ impl Item {
         match self {
             Item::Import(d) => d.span,
             Item::ImportGeometry(d) => d.span,
+            Item::ImportAssembly(d) => d.span,
             Item::Struct(d) => d.span,
             Item::Fn(d) => d.span,
         }
@@ -81,6 +87,7 @@ impl Item {
         match self {
             Item::Import(_) => None,
             Item::ImportGeometry(d) => Some(&d.name.node),
+            Item::ImportAssembly(d) => Some(&d.name.node),
             Item::Struct(d) => Some(&d.name.node),
             Item::Fn(d) => Some(&d.name.node),
         }
@@ -91,7 +98,9 @@ impl Item {
     /// fixed local asset, like a private `let`, not an exported symbol).
     pub fn visibility(&self) -> Visibility {
         match self {
-            Item::Import(_) | Item::ImportGeometry(_) => Visibility::Private,
+            Item::Import(_) | Item::ImportGeometry(_) | Item::ImportAssembly(_) => {
+                Visibility::Private
+            }
             Item::Struct(d) => d.vis,
             Item::Fn(d) => d.vis,
         }
@@ -138,6 +147,30 @@ pub struct ImportGeometryDecl {
     /// intermediate directory is swapped for an out-of-tree symlink between check and
     /// build (E0458). `None` only for a not-yet-rooted loader (which bounds nothing);
     /// the loader always sets the root before any item is rewritten.
+    pub root: Option<String>,
+    pub span: Span,
+}
+
+/// `import_assembly <name> "relative/path.step";`
+///
+/// Reference an externally-supplied MULTI-BODY B-rep (a STEP with several solids) as an
+/// IMMUTABLE, module-scoped reference `Part` (assembly-motion inference M0). The path
+/// reuses the same [`Token::Str`] and passes through the same E0389 project-root sandbox
+/// as `import`/`import_geometry`; the bound `name` is a first-class `Part` whose distinct,
+/// NON-FUSED members are separated at MEASURE/LOWER time by exploding the STEP's
+/// `TopAbs_SOLID`s (never in the evaluator — the no-I/O-in-eval rule; the evaluator only
+/// records the sandbox-validated path on ONE opaque leaf, arity UNKNOWN until the kernel
+/// opens the file). Field layout mirrors [`ImportGeometryDecl`] exactly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportAssemblyDecl {
+    /// The module-scoped name the imported assembly binds to.
+    pub name: Spanned<String>,
+    /// The asset path. As parsed it is the raw project-relative path; the module loader
+    /// REWRITES it in place to the sandbox-validated canonical (absolute) path.
+    pub path: Spanned<String>,
+    /// The PROJECT ROOT (canonical, absolute) the asset must stay inside, captured at
+    /// module-load time for the build-time TOCTOU re-validation (E0458). `None` only for a
+    /// not-yet-rooted loader.
     pub root: Option<String>,
     pub span: Span,
 }

@@ -797,11 +797,13 @@ disambiguation.
   `.step`/`.stp` (STEP) or `.stl` (STL). This is caught in the evaluator (a pure path-string check, no file
   read), so even `datum check` reports it. **Fix:** export the part as STEP (preferred — a true B-rep with
   nameable features) or STL (a mesh; measure/boolean only), and give the file the matching extension.
-- **`E0448` (geom): no clean analytic mate feature (an STL mesh).** A `.mate_outer`/`.mate_bore` was used on
-  an imported solid that has **no analytic cylindrical face** to name — chiefly an **STL** mesh, which is a
-  triangle soup of facet planes with no clean cylinder (Pillar 5 §2.2). **Fix:** import the part as **STEP**
-  (a true B-rep whose cylindrical mating envelopes the rule can resolve) when you need a named mate feature;
-  STL is import + measure + boolean only.
+- **`E0448` (geom): no clean analytic feature to separate (an STL mesh / a solid-free STEP).** Two cases,
+  same root cause — a facet mesh has no analytic geometry to name. (1) A `.mate_outer`/`.mate_bore` was used
+  on an imported solid that has **no analytic cylindrical face** — chiefly an **STL** mesh, a triangle soup
+  of facet planes with no clean cylinder (Pillar 5 §2.2). (2) `import_assembly` (assembly-motion inference
+  M0) was pointed at an **STL** mesh (no separable `TopAbs_SOLID`s to explode into distinct members) or at a
+  STEP that reads but contains **no solid**. **Fix:** import the part as a **STEP** B-rep (with real solids)
+  when you need a named mate feature or separable assembly members; STL is import + measure + boolean only.
 - **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
   already-manufactured B-rep** with no construction history, so you cannot edit it in place — a `shell` or a
   **selective** `fillet_edges`/`chamfer_edges` that references a named construction tag (`.face_top`,
@@ -894,6 +896,15 @@ disambiguation.
   conservative). Replaces a former silent shallow / mispositioned pocket. **Fix:** bore a single heightable
   blank (you may `move` it along `+Z` and `rotate` it about `+Z`), or bore the plate **BEFORE** you
   `union`/`import` (drill the geometry whose height the IR knows, then fuse the foreign part onto it).
+- **`E0466` (geom): an imported assembly has un-orderable symmetric twins.** `import_assembly` (assembly-motion
+  inference M0) separates a multi-body STEP into distinct members in a **stable canonical order** — sorted by
+  centroid, then volume as the tie-break — so the SAME file yields the SAME member order across OCCT versions
+  and re-exports (never the kernel's `TopExp` order). Two members whose canonical keys (**both** centroid AND
+  volume) coincide within tolerance are **symmetric twins** the sort cannot deterministically distinguish, so
+  it refuses rather than pick an arbitrary order (mirroring the `.mate_*` ambiguity guard `E0451`). **Fix:**
+  the two bodies are geometrically indistinguishable at the same location — give them a distinguishing feature,
+  separate their positions, or model the assembly so each member has a unique centroid/volume; a genuinely
+  symmetric pair has no canonical "first", so the ambiguity is a real modeling decision, not a tool bug.
 - **`E0468` (geom): a `cut` removed nothing or everything (degenerate boolean difference).** `cut(base,
   tool)` subtracts the `tool` solid from `base`. The lowering measures the result and rejects it when the
   boolean did NOT carve as intended: the tool removed **no material** (it does not overlap the base — or is

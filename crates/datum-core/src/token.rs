@@ -38,6 +38,14 @@ pub enum Token {
     // `_geometry` ident.
     #[token("import_geometry")]
     ImportGeometry,
+    // `import_assembly <name> "path.step";` — reference a MULTI-BODY external B-rep
+    // and explode it into N distinct, non-fused assembly members (assembly-motion
+    // inference M0). An EXPLICIT token (longer than `import`); logos prefers the
+    // longest match, so `import_assembly` lexes here, never as `import` + an
+    // `_assembly` ident. The sibling of `import_geometry` (one solid) — this brings
+    // in an assembly (many solids) as a `Part`.
+    #[token("import_assembly")]
+    ImportAssembly,
     #[token("pub")]
     Pub,
     #[token("struct")]
@@ -168,6 +176,7 @@ impl Token {
         match self {
             Token::Import => "`import`",
             Token::ImportGeometry => "`import_geometry`",
+            Token::ImportAssembly => "`import_assembly`",
             Token::Pub => "`pub`",
             Token::Struct => "`struct`",
             Token::Fn => "`fn`",
