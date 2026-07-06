@@ -173,6 +173,44 @@ pub fn evaluate_with(
     }
 }
 
+/// The result of a `datum configure` evaluation: the design (now carrying
+/// `dim_provenance`), the deliverable root shape, and any diagnostics.
+pub struct ConfigureEval {
+    pub design: Design,
+    pub root: Option<ShapeId>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// The final bound value of every parameter of the configured function (V13):
+    /// a param resolved via its (possibly DERIVED) default appears here with its
+    /// computed value. This is the map the GUI shows for unpinned derived rows.
+    /// Key-ordered by parameter name for determinism.
+    pub resolved_args: BTreeMap<String, Quantity>,
+}
+
+/// Evaluate one part FUNCTION directly with the GUI's pinned argument values,
+/// capturing argument→dimension provenance (the `datum configure` entry point).
+/// Unlike [`evaluate`], this does NOT run `fn main`: it invokes `fn_name` with the
+/// `pinned` values (falling back to a parameter's default when a value is absent)
+/// and seeds each parameter as its own `Direct` provenance, so a dimension built
+/// straight from an argument is editable in place and a computed one is `Derived`.
+/// The chosen function must exist and take only number-valued parameters — the CLI
+/// validates that before calling this.
+pub fn evaluate_for_configure(
+    program: &Program,
+    fn_name: &str,
+    pinned: &BTreeMap<String, Quantity>,
+) -> ConfigureEval {
+    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+    ev.prov_active = true;
+    ev.seed_imports();
+    let root = ev.run_configure(fn_name, pinned);
+    ConfigureEval {
+        design: ev.design,
+        root,
+        diagnostics: ev.diagnostics,
+        resolved_args: ev.resolved_args,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Runtime values
 // ---------------------------------------------------------------------------
@@ -330,6 +368,16 @@ struct Evaluator<'a> {
     require_entry_main: bool,
     /// Set once a fatal evaluation error is hit.
     aborted: bool,
+    /// When `true`, the evaluator is running in `datum configure` mode: it tracks
+    /// each dimensional value's source-argument provenance (by expression identity)
+    /// and records it into [`Design::dim_provenance`]. `false` (the default) on
+    /// every ordinary compile ⇒ ZERO IR change, ZERO overhead.
+    prov_active: bool,
+    /// During `datum configure` ([`Evaluator::run_configure`]), the final bound
+    /// value of each parameter of the configured function (V13) — including a param
+    /// resolved via its DERIVED default. Read into [`ConfigureEval::resolved_args`].
+    /// Empty on every ordinary compile.
+    resolved_args: BTreeMap<String, Quantity>,
 }
 
 /// A non-recoverable evaluation failure (the carried diagnostic was already
@@ -379,6 +427,8 @@ impl<'a> Evaluator<'a> {
             block_nesting: 0,
             require_entry_main: false,
             aborted: false,
+            prov_active: false,
+            resolved_args: BTreeMap::new(),
         }
     }
 
@@ -553,8 +603,16 @@ impl<'a> Evaluator<'a> {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let { name, value, .. } => {
-                    let v = self.eval_expr(value, scope)?;
-                    scope.bind(name.node.clone(), v);
+                    if self.prov_active {
+                        // Classify BEFORE evaluating (reads scope tags only), then bind
+                        // the value with its provenance tag so later uses propagate it.
+                        let prov = self.classify_prov(value, scope);
+                        let v = self.eval_expr(value, scope)?;
+                        scope.bind_prov(name.node.clone(), v, prov);
+                    } else {
+                        let v = self.eval_expr(value, scope)?;
+                        scope.bind(name.node.clone(), v);
+                    }
                 }
                 Stmt::LetTuple {
                     names,
@@ -1570,8 +1628,11 @@ impl<'a> Evaluator<'a> {
         // Built-in library builders / accessors win over a same-named user fn (as
         // in v1), and take POSITIONAL args only — evaluate the args, then dispatch.
         if is_builtin(&name) {
+            // Capture per-arg provenance BEFORE evaluation (configure mode only); it
+            // reads scope tags and is index-aligned with the evaluated `argv`.
+            let argprov = self.classify_builtin_args(args, scope);
             let argv = self.eval_positional_args(&name, args, scope)?;
-            if let Some(v) = self.eval_builtin(&name, &argv, span)? {
+            if let Some(v) = self.eval_builtin(&name, &argv, &argprov, span)? {
                 return Ok(v);
             }
         }
@@ -1636,12 +1697,121 @@ impl<'a> Evaluator<'a> {
         Ok(argv)
     }
 
+    /// Per-argument provenance for a builtin call, index-aligned with the evaluated
+    /// `argv` (configure mode only). Empty if provenance is inactive or any argument
+    /// is a spread (spreads flatten and break index alignment — no core dimensional
+    /// builtin spreads).
+    fn classify_builtin_args(&self, args: &[Arg], scope: &Scope) -> Vec<crate::ir::Provenance> {
+        if !self.prov_active || args.iter().any(|a| matches!(a.value, Expr::Spread { .. })) {
+            return Vec::new();
+        }
+        args.iter()
+            .map(|a| self.classify_prov(&a.value, scope))
+            .collect()
+    }
+
+    /// Classify an argument expression's provenance for `datum configure`: which
+    /// tunable top-level arg(s) it reads. A bare identifier bound to a tunable arg is
+    /// `Direct`; any computed expression over tunable args is `Derived`; a literal or
+    /// untracked value is `None`. Pure: reads scope tags, evaluates nothing.
+    fn classify_prov(&self, expr: &Expr, scope: &Scope) -> crate::ir::Provenance {
+        use crate::ir::Provenance;
+        match expr {
+            Expr::Ident { name, .. } => {
+                scope.lookup_prov(name).cloned().unwrap_or(Provenance::None)
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                prov_join(self.classify_prov(lhs, scope), self.classify_prov(rhs, scope))
+            }
+            // A negation modifies a tracked value: it is no longer directly editable,
+            // so demote `Direct` to `Derived` while keeping the reads.
+            Expr::Unary { operand, .. } => match self.classify_prov(operand, scope) {
+                Provenance::None => Provenance::None,
+                other => prov_join(other, Provenance::None),
+            },
+            // Literals, paths, calls, field/index access, lists/tuples, spreads carry
+            // no directly-traceable single-arg provenance.
+            _ => Provenance::None,
+        }
+    }
+
+    /// Record `(dim_index -> argprov[arg_index])` provenance for `shape`'s
+    /// dimensional fields. `dims` maps each fixed dim index to the builtin argument
+    /// index that supplied it. No-op unless configure mode captured provenance.
+    fn record_dim_prov(
+        &mut self,
+        shape: ShapeId,
+        argprov: &[crate::ir::Provenance],
+        dims: &[(usize, usize)],
+    ) {
+        if !self.prov_active || argprov.is_empty() {
+            return;
+        }
+        for &(dim_index, arg_index) in dims {
+            if let Some(p) = argprov.get(arg_index) {
+                self.design.dim_provenance.push(crate::ir::DimProvenance {
+                    shape,
+                    dim_index,
+                    provenance: p.clone(),
+                });
+            }
+        }
+    }
+
+    /// Invoke a chosen part function directly with pinned argument values, seeding
+    /// each parameter's provenance as `Direct` (the configure driver). Returns the
+    /// deliverable root shape id (the function's returned solid/part), or `None` if
+    /// the function is absent, returns a non-shape, or evaluation aborts.
+    fn run_configure(
+        &mut self,
+        fn_name: &str,
+        pinned: &BTreeMap<String, Quantity>,
+    ) -> Option<ShapeId> {
+        let f = self.fns.get(fn_name).copied()?;
+        let mut scope = Scope::new();
+        for p in &f.params {
+            let q = match pinned.get(&p.name.node).copied() {
+                Some(q) => q,
+                // Fall back to the parameter's default. Evaluate it against the
+                // PROGRESSIVELY-built scope (params 0..i already bound above), so a
+                // DERIVED default may reference any EARLIER parameter — reading its
+                // FINAL pinned-or-defaulted value. Left-to-right, in the fueled
+                // evaluator (so a runaway default is E0300, never a hang).
+                None => match &p.default {
+                    Some(default) => match self.eval_expr(default, &mut scope) {
+                        Ok(Value::Number(q)) => q,
+                        _ => continue,
+                    },
+                    None => continue,
+                },
+            };
+            // Record the resolved value for the GUI's unpinned-derived display (V13).
+            self.resolved_args.insert(p.name.node.clone(), q);
+            // A param resolved via its default keeps its own `Direct` provenance
+            // (it IS that param), so a derived param's dimension stays editable.
+            scope.bind_prov(
+                p.name.node.clone(),
+                Value::Number(q),
+                crate::ir::Provenance::Direct {
+                    param: p.name.node.clone(),
+                },
+            );
+        }
+        match self.eval_block(&f.body, &mut scope) {
+            Ok(BlockOutcome::Returned(v)) => v.as_shape(),
+            Ok(BlockOutcome::Fell) => None,
+            Err(Abort) => None,
+        }
+    }
+
     /// Dispatch a built-in library function. Returns `Ok(Some(v))` if `name` is a
-    /// builtin (with its result), `Ok(None)` otherwise.
+    /// builtin (with its result), `Ok(None)` otherwise. `argprov` is the per-argument
+    /// provenance (configure mode; empty otherwise), index-aligned with `argv`.
     fn eval_builtin(
         &mut self,
         name: &str,
         argv: &[(Value, Span)],
+        argprov: &[crate::ir::Provenance],
         span: Span,
     ) -> EvalOut<Option<Value>> {
         match name {
@@ -1654,6 +1824,22 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::cylinder(&mut self.design, dia, h, axis, span);
+                // dim 0=diameter (arg 0), 1=height (arg 1); arg 2 is the axis.
+                self.record_dim_prov(id, argprov, &[(0, 0), (1, 1)]);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `cone(base_diameter, top_diameter, height, axis)` builds an ANALYTIC
+            // frustum about `axis` — a single IR node like `cylinder`. A degenerate
+            // case (equal/both-zero diameters, non-positive height) is rejected at
+            // lowering with E0469.
+            "cone" => {
+                let base = self.arg_number(name, argv, 0, span)?;
+                let top = self.arg_number(name, argv, 1, span)?;
+                let h = self.arg_number(name, argv, 2, span)?;
+                let axis = self.arg_shape(name, argv, 3, span)?;
+                let id = geom_stub::cone(&mut self.design, base, top, h, axis, span);
+                // dim 0=base_diameter, 1=top_diameter, 2=height; arg 3 is the axis.
+                self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
             }
             "box" => {
@@ -1661,6 +1847,8 @@ impl<'a> Evaluator<'a> {
                 let y = self.arg_number(name, argv, 1, span)?;
                 let z = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::box3(&mut self.design, x, y, z, span);
+                // dim 0=dx, 1=dy, 2=dz (args 0,1,2).
+                self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
             }
             // `revolve(width, height, angle, axis)` revolves a WxH rectangular
@@ -1674,6 +1862,8 @@ impl<'a> Evaluator<'a> {
                 let angle = self.arg_number(name, argv, 2, span)?;
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id = geom_stub::revolve(&mut self.design, width, height, angle, axis, span);
+                // dim 0=width, 1=height, 2=angle; arg 3 is the axis.
+                self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
             }
             "bore_hole" => {
@@ -1716,6 +1906,8 @@ impl<'a> Evaluator<'a> {
                 let dy = self.arg_number(name, argv, 2, span)?;
                 let dz = self.arg_number(name, argv, 3, span)?;
                 let id = geom_stub::translate_shape(&mut self.design, solid, dx, dy, dz, span);
+                // dim 0=dx, 1=dy, 2=dz come from args 1,2,3 (arg 0 is the solid).
+                self.record_dim_prov(id, argprov, &[(0, 1), (1, 2), (2, 3)]);
                 Ok(Some(Value::Shape(id)))
             }
             // `rotate(solid, ax, ay, az, angle)` rigidly ROTATES `solid` about the
@@ -2037,6 +2229,17 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::union(&mut self.design, &ids, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `cut(base, tool)` builds the boolean DIFFERENCE `base − tool` — a
+            // single IR node like `bore_hole`, lowering to the OCCT
+            // `BRepAlgoAPI_Cut`. Unlike `bore_hole` the `tool` may be
+            // `move`d/`rotate`d (off-center holes, slots, recesses). A `tool` that
+            // fully contains `base` (empty result) is rejected at lowering (E0467).
+            "cut" => {
+                let base = self.arg_shape(name, argv, 0, span)?;
+                let tool = self.arg_shape(name, argv, 1, span)?;
+                let id = geom_stub::cut(&mut self.design, base, tool, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `linear_pattern(solid, count, spacing, axis)` builds a COMPOUND of
             // `count` copies of `solid`, copy `k` translated `k*spacing` along
             // `axis`. Pure reuse of existing primitives (translate + compound at
@@ -2049,6 +2252,8 @@ impl<'a> Evaluator<'a> {
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id =
                     geom_stub::linear_pattern(&mut self.design, solid, count, spacing, axis, span);
+                // dim 0=count, 1=spacing from args 1,2 (arg 0 solid, arg 3 axis).
+                self.record_dim_prov(id, argprov, &[(0, 1), (1, 2)]);
                 Ok(Some(Value::Shape(id)))
             }
             // `circular_pattern(solid, count, radius, axis)` builds a bolt circle: a
@@ -2064,6 +2269,8 @@ impl<'a> Evaluator<'a> {
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id =
                     geom_stub::circular_pattern(&mut self.design, solid, count, radius, axis, span);
+                // dim 0=count, 1=radius from args 1,2 (arg 0 solid, arg 3 axis).
+                self.record_dim_prov(id, argprov, &[(0, 1), (1, 2)]);
                 Ok(Some(Value::Shape(id)))
             }
             // `assembly(a, b, ...)` composes its members into a real PART: a
@@ -2347,7 +2554,7 @@ impl<'a> Evaluator<'a> {
             if apply_overrides {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
                     let reference = self
-                        .param_reference_quantity(slot[i], p.default.as_ref());
+                        .param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
                     match self.validate_override(&p.name.node, q, reference, span) {
                         Ok(qq) => {
                             self.overrides_applied.insert(p.name.node.clone());
@@ -2378,15 +2585,35 @@ impl<'a> Evaluator<'a> {
 
         let mut callee_scope = Scope::new();
         for (param_name, src) in sources {
-            let v = match src {
-                Source::Caller(expr) => self.eval_expr(expr, scope)?,
-                Source::Default(expr) => {
-                    let mut empty = Scope::new();
-                    self.eval_expr(expr, &mut empty)?
+            let (v, prov) = match src {
+                Source::Caller(expr) => {
+                    // Classify the caller's arg expression in the CALLER's scope so a
+                    // param bound to a tunable arg inherits its provenance (multi-hop).
+                    let p = if self.prov_active {
+                        self.classify_prov(expr, scope)
+                    } else {
+                        crate::ir::Provenance::None
+                    };
+                    (self.eval_expr(expr, scope)?, p)
                 }
-                Source::Override(q) => Value::Number(q),
+                Source::Default(expr) => {
+                    // A default may reference any parameter declared BEFORE it in
+                    // this signature: evaluate it against the PROGRESSIVELY-built
+                    // `callee_scope` (params 0..i already bound below in this loop),
+                    // left-to-right. Provenance stays `None` — the default's reads do
+                    // not leak into dim provenance.
+                    (
+                        self.eval_expr(expr, &mut callee_scope)?,
+                        crate::ir::Provenance::None,
+                    )
+                }
+                Source::Override(q) => (Value::Number(q), crate::ir::Provenance::None),
             };
-            callee_scope.bind(param_name, v);
+            if self.prov_active {
+                callee_scope.bind_prov(param_name, v, prov);
+            } else {
+                callee_scope.bind(param_name, v);
+            }
         }
 
         self.depth += 1;
@@ -2408,16 +2635,24 @@ impl<'a> Evaluator<'a> {
 
     /// The reference [`Quantity`] an override is validated against (for the
     /// dimension/finiteness check): the dimension of the bound argument expression
-    /// or the default. We evaluate it side-effect-free in an empty scope; if it is
-    /// not a constant number we fall back to `None` (the override's own dimension
-    /// is then accepted as-is, finiteness still checked).
+    /// or the default. We const-evaluate it side-effect-free; if it is not a pure
+    /// constant number (e.g. a DERIVED default that references an earlier param), we
+    /// fall back to the parameter's DECLARED dimension so the E0362 check still
+    /// fires (V14). Only `.dim` is read by [`Self::validate_override`], so the
+    /// placeholder value is irrelevant. A non-dimensional declared type yields
+    /// `None` (the override's own dimension is then accepted, finiteness checked).
     fn param_reference_quantity(
         &self,
         bound: Option<&Expr>,
         default: Option<&Expr>,
+        ty: &crate::ast::TypeExpr,
     ) -> Option<Quantity> {
-        let expr = bound.or(default)?;
-        const_quantity_pure(expr)
+        if let Some(expr) = bound.or(default) {
+            if let Some(q) = const_quantity_pure(expr) {
+                return Some(q);
+            }
+        }
+        dimension_of_type(ty).map(|dim| Quantity::new(0.0, dim))
     }
 
     /// Validate an override value against the dimension of what it replaces. A
@@ -3559,17 +3794,37 @@ impl<'a> Evaluator<'a> {
 /// A flat local scope: a `Vec` of bindings searched most-recent-first.
 struct Scope {
     bindings: Vec<(String, Value)>,
+    /// Parallel argument-provenance tags, keyed by binding name. Populated ONLY in
+    /// `datum configure` mode (otherwise stays empty). A name with no tag here is
+    /// treated as [`crate::ir::Provenance::None`].
+    prov: Vec<(String, crate::ir::Provenance)>,
 }
 
 impl Scope {
     fn new() -> Self {
         Scope {
             bindings: Vec::new(),
+            prov: Vec::new(),
         }
     }
 
     fn bind(&mut self, name: String, value: Value) {
         self.bindings.push((name, value));
+    }
+
+    /// Bind a value AND its argument-provenance tag (configure mode).
+    fn bind_prov(&mut self, name: String, value: Value, prov: crate::ir::Provenance) {
+        self.prov.push((name.clone(), prov));
+        self.bindings.push((name, value));
+    }
+
+    /// The most-recent provenance tag for `name`, if any was recorded.
+    fn lookup_prov(&self, name: &str) -> Option<&crate::ir::Provenance> {
+        self.prov
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, p)| p)
     }
 
     fn lookup(&self, name: &str) -> Option<&Value> {
@@ -3594,6 +3849,33 @@ impl Scope {
 // Free helpers
 // ---------------------------------------------------------------------------
 
+/// The sorted-unique top-level argument names a provenance reads.
+fn prov_reads(p: &crate::ir::Provenance) -> Vec<String> {
+    use crate::ir::Provenance;
+    match p {
+        Provenance::Direct { param } => vec![param.clone()],
+        Provenance::Derived { reads } => reads.clone(),
+        Provenance::None => Vec::new(),
+    }
+}
+
+/// Combine two operands' provenance into the provenance of a COMPUTED expression
+/// over them: the union of their reads as a `Derived` (or `None` if neither reads a
+/// tunable arg). A computed expression is never `Direct` — only a bare identifier
+/// bound to a single tunable arg is.
+fn prov_join(a: crate::ir::Provenance, b: crate::ir::Provenance) -> crate::ir::Provenance {
+    use crate::ir::Provenance;
+    let mut reads = prov_reads(&a);
+    reads.extend(prov_reads(&b));
+    reads.sort();
+    reads.dedup();
+    if reads.is_empty() {
+        Provenance::None
+    } else {
+        Provenance::Derived { reads }
+    }
+}
+
 /// Whether `name` is a built-in library function (geometry builder or measurement
 /// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
 /// name takes precedence over a same-named user function (matching v1).
@@ -3602,6 +3884,7 @@ fn is_builtin(name: &str) -> bool {
         name,
         "datum_z"
             | "cylinder"
+            | "cone"
             | "box"
             | "revolve"
             | "bore_hole"
@@ -3630,6 +3913,7 @@ fn is_builtin(name: &str) -> bool {
             | "spur_gear"
             | "helical_gear"
             | "union"
+            | "cut"
             | "linear_pattern"
             | "circular_pattern"
             | "assembly"
@@ -3639,6 +3923,23 @@ fn is_builtin(name: &str) -> bool {
             | "interference"
             | "len"
     )
+}
+
+/// The tunable DIMENSION of a declared parameter type (`Length`/`Angle`/`Count`),
+/// or `None` for a non-dimensional (geometry / list / tuple) type. Used to recover
+/// an override's reference dimension when the default is a DERIVED (non-const)
+/// expression (V14).
+fn dimension_of_type(ty: &crate::ast::TypeExpr) -> Option<crate::units::Dimension> {
+    use crate::units::Dimension;
+    match ty {
+        crate::ast::TypeExpr::Named { name, .. } => match name.as_str() {
+            "Length" => Some(Dimension::Length),
+            "Angle" => Some(Dimension::Angle),
+            "Count" => Some(Dimension::Count),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Evaluate an expression to a constant [`Quantity`] purely (no scope, no
@@ -3820,6 +4121,170 @@ mod tests {
             "reference program should evaluate cleanly, got: {:?}",
             r.diagnostics
         );
+    }
+
+    // --- `datum configure` argument→dimension provenance --------------------
+
+    /// Parse `src` and evaluate `fn_name` in configure mode with `pinned` values.
+    fn configure(src: &str, fn_name: &str, pinned: &[(&str, Quantity)]) -> ConfigureEval {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        let map: BTreeMap<String, Quantity> =
+            pinned.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        let c = evaluate_for_configure(&parsed.program, fn_name, &map);
+        assert!(
+            c.diagnostics
+                .iter()
+                .all(|d| d.severity != crate::diag::Severity::Error),
+            "configure eval errors: {:?}",
+            c.diagnostics
+        );
+        c
+    }
+
+    /// The provenance recorded for `shape`'s `dim_index`, if any.
+    fn prov_of(
+        d: &Design,
+        shape: ShapeId,
+        dim_index: usize,
+    ) -> Option<&crate::ir::Provenance> {
+        d.dim_provenance
+            .iter()
+            .find(|e| e.shape == shape && e.dim_index == dim_index)
+            .map(|e| &e.provenance)
+    }
+
+    fn direct(param: &str) -> crate::ir::Provenance {
+        crate::ir::Provenance::Direct {
+            param: param.to_string(),
+        }
+    }
+
+    #[test]
+    fn provenance_box_direct_derived_literal() {
+        // `box(a, a + b, 5.0mm)` ⇒ [Direct{a}, Derived{a,b}, None].
+        let src = r#"
+            fn part(a: Length = 10.0mm, b: Length = 4.0mm) -> Solid {
+                return box(a, a + b, 5.0mm);
+            }
+        "#;
+        let c = configure(
+            src,
+            "part",
+            &[("a", Quantity::mm(10.0)), ("b", Quantity::mm(4.0))],
+        );
+        let root = c.root.expect("a deliverable root");
+        assert_eq!(prov_of(&c.design, root, 0), Some(&direct("a")));
+        assert_eq!(
+            prov_of(&c.design, root, 1),
+            Some(&crate::ir::Provenance::Derived {
+                reads: vec!["a".to_string(), "b".to_string()],
+            })
+        );
+        assert_eq!(prov_of(&c.design, root, 2), Some(&crate::ir::Provenance::None));
+    }
+
+    #[test]
+    fn provenance_through_let_binding() {
+        // A let-derived dimension reports the args its expression reads.
+        let src = r#"
+            fn part(pw: Length = 20.0mm, rw: Length = 6.0mm) -> Solid {
+                let wing: Length = (pw - rw) / 2;
+                return box(pw, wing, 3.0mm);
+            }
+        "#;
+        let c = configure(
+            src,
+            "part",
+            &[("pw", Quantity::mm(20.0)), ("rw", Quantity::mm(6.0))],
+        );
+        let root = c.root.unwrap();
+        assert_eq!(prov_of(&c.design, root, 0), Some(&direct("pw")));
+        assert_eq!(
+            prov_of(&c.design, root, 1),
+            Some(&crate::ir::Provenance::Derived {
+                reads: vec!["pw".to_string(), "rw".to_string()],
+            })
+        );
+    }
+
+    #[test]
+    fn provenance_multi_hop_through_user_fn() {
+        // A tunable arg threaded through a nested user fn still resolves to the
+        // top-level parameter name (the `drill(...)` case in the hinge).
+        let src = r#"
+            fn inner(x: Length = 1.0mm) -> Solid {
+                let z: Axis = datum_z();
+                return cylinder(x, 3.0mm, z);
+            }
+            fn part(width: Length = 10.0mm) -> Solid {
+                return inner(width);
+            }
+        "#;
+        let c = configure(src, "part", &[("width", Quantity::mm(10.0))]);
+        let cyl = c
+            .design
+            .shapes
+            .iter()
+            .find(|s| matches!(s.kind, crate::ir::ShapeKind::Cylinder { .. }))
+            .expect("a cylinder")
+            .id;
+        assert_eq!(prov_of(&c.design, cyl, 0), Some(&direct("width")));
+        assert_eq!(prov_of(&c.design, cyl, 1), Some(&crate::ir::Provenance::None));
+    }
+
+    #[test]
+    fn provenance_move_offsets() {
+        // `move(solid, dx, dy, dz)` records dx/dy/dz provenance at dims 0/1/2.
+        let src = r#"
+            fn part(off: Length = 7.0mm) -> Solid {
+                let z: Axis = datum_z();
+                return move(box(2.0mm, 2.0mm, 2.0mm), off, 0.0mm, off + 1.0mm);
+            }
+        "#;
+        let c = configure(src, "part", &[("off", Quantity::mm(7.0))]);
+        let mv = c
+            .design
+            .shapes
+            .iter()
+            .find(|s| matches!(s.kind, crate::ir::ShapeKind::Translate { .. }))
+            .expect("a translate")
+            .id;
+        assert_eq!(prov_of(&c.design, mv, 0), Some(&direct("off")));
+        assert_eq!(prov_of(&c.design, mv, 1), Some(&crate::ir::Provenance::None));
+        assert_eq!(
+            prov_of(&c.design, mv, 2),
+            Some(&crate::ir::Provenance::Derived {
+                reads: vec!["off".to_string()],
+            })
+        );
+    }
+
+    #[test]
+    fn normal_compile_records_no_provenance() {
+        // Same-IR invariant: an ordinary evaluation never populates dim_provenance.
+        let r = eval(REFERENCE);
+        assert!(
+            r.design.dim_provenance.is_empty(),
+            "ordinary compile must not record provenance, got {:?}",
+            r.design.dim_provenance
+        );
+    }
+
+    #[test]
+    fn configure_is_deterministic() {
+        // Same (source, fn, pinned) ⇒ identical provenance sidecar, every run.
+        let src = r#"
+            fn part(a: Length = 10.0mm, b: Length = 4.0mm) -> Solid {
+                return box(a, a + b, b);
+            }
+        "#;
+        let pin = [("a", Quantity::mm(10.0)), ("b", Quantity::mm(4.0))];
+        let c1 = configure(src, "part", &pin);
+        let c2 = configure(src, "part", &pin);
+        assert_eq!(c1.design.dim_provenance, c2.design.dim_provenance);
     }
 
     #[test]
@@ -4187,6 +4652,170 @@ mod tests {
             })
             .expect("a cylinder");
         assert!(crate::units::approx_eq(h, 6.0, 1e-9), "default height 6mm, got {h}");
+    }
+
+    // -- C2: parameter defaults that reference EARLIER parameters ----------
+
+    /// The diameter of the first cylinder in a design — the default-chain tests
+    /// drive a cylinder's diameter off the resolved parameter to observe its value.
+    fn first_cyl_dia(r: &EvalResult) -> f64 {
+        r.design
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
+                _ => None,
+            })
+            .expect("a cylinder")
+    }
+
+    const DERIVED_SRC: &str = r#"
+        fn part(a: Length = 10.0mm, b: Length = a + 2.0mm) -> Solid {
+            let axis: Axis = datum_z();
+            return cylinder(b, 5.0mm, axis);
+        }
+        fn main() { emit part(); }
+    "#;
+
+    #[test]
+    fn a_default_referencing_an_earlier_passed_arg_sees_the_passed_value() {
+        // `a` passed explicitly as 30mm; `b`'s default `a + 2mm` must read 30.
+        let src = r#"
+            fn part(a: Length = 10.0mm, b: Length = a + 2.0mm) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(b, 5.0mm, axis);
+            }
+            fn main() { emit part(a: 30.0mm); }
+        "#;
+        let r = eval(src);
+        assert!(!r.has_errors(), "eval: {:?}", r.diagnostics);
+        assert!(
+            crate::units::approx_eq(first_cyl_dia(&r), 32.0, 1e-9),
+            "b = a(30) + 2 = 32, got {}",
+            first_cyl_dia(&r)
+        );
+    }
+
+    #[test]
+    fn a_default_referencing_an_earlier_default_sees_the_default_value() {
+        // Neither passed: `a` defaults to 10mm, `b`'s default sees a's default.
+        let r = eval(DERIVED_SRC);
+        assert!(!r.has_errors(), "eval: {:?}", r.diagnostics);
+        assert!(
+            crate::units::approx_eq(first_cyl_dia(&r), 12.0, 1e-9),
+            "b = a(10) + 2 = 12, got {}",
+            first_cyl_dia(&r)
+        );
+    }
+
+    #[test]
+    fn a_default_sees_the_final_overridden_value_of_an_earlier_param() {
+        // `--set a=50mm` overrides main's direct call; b's default must see the
+        // FINAL (overridden) value of a — not the literal default 10mm.
+        let mut overrides = BTreeMap::new();
+        overrides.insert("a".to_string(), Quantity::mm(50.0));
+        let r = eval_overrides(DERIVED_SRC, &overrides);
+        assert!(!r.has_errors(), "eval: {:?}", r.diagnostics);
+        assert!(
+            crate::units::approx_eq(first_cyl_dia(&r), 52.0, 1e-9),
+            "b = a(50) + 2 = 52, got {}",
+            first_cyl_dia(&r)
+        );
+    }
+
+    #[test]
+    fn a_chain_of_defaults_evaluates_left_to_right_and_midchain_override_rebinds_downstream() {
+        // Mirror the hinge width chain: w0 -> w1 -> w2 -> w3, each +1mm.
+        let src = r#"
+            fn widths(
+                w0: Length = 25.0mm,
+                w1: Length = w0 + 1.0mm,
+                w2: Length = w1 + 1.0mm,
+                w3: Length = w2 + 1.0mm,
+            ) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(w3, 5.0mm, axis);
+            }
+            fn main() { emit widths(); }
+        "#;
+        // All defaulted: w3 = 25 + 1 + 1 + 1 = 28.
+        let r = eval(src);
+        assert!(!r.has_errors(), "eval: {:?}", r.diagnostics);
+        assert!(crate::units::approx_eq(first_cyl_dia(&r), 28.0, 1e-9));
+        // Override the MIDDLE param w1 = 100mm; everything downstream rebinds
+        // (w2 = 101, w3 = 102), the upstream w0 is untouched.
+        let mut overrides = BTreeMap::new();
+        overrides.insert("w1".to_string(), Quantity::mm(100.0));
+        let r2 = eval_overrides(src, &overrides);
+        assert!(!r2.has_errors(), "eval: {:?}", r2.diagnostics);
+        assert!(
+            crate::units::approx_eq(first_cyl_dia(&r2), 102.0, 1e-9),
+            "w3 = w1(100) + 1 + 1 = 102, got {}",
+            first_cyl_dia(&r2)
+        );
+    }
+
+    #[test]
+    fn a_deep_default_chain_is_fuel_bounded_and_e0300s_never_hangs() {
+        // Each default references the previous, tripling the operation count; with
+        // tiny fuel the evaluator must abort with E0300 — the fuel guard covers
+        // default evaluation, so a pathological default chain can never hang.
+        let src = r#"
+            fn part(
+                a: Length = 1.0mm,
+                b: Length = a + a + a,
+                c: Length = b + b + b,
+                d: Length = c + c + c,
+            ) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, 5.0mm, axis);
+            }
+            fn main() { emit part(); }
+        "#;
+        let r = eval_fuel(src, 4);
+        assert!(r.has_errors(), "tiny fuel must abort: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0300"),
+            "expected E0300 fuel exhaustion, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_forward_referencing_default_is_rejected_by_typeck_e0100() {
+        // A default may only reference EARLIER params: `a = b + 1mm` references a
+        // LATER param `b`, so typeck rejects it as an unknown name (E0100). This
+        // pins the regression — eval never runs the forward reference.
+        let src = r#"
+            fn part(a: Length = b + 1.0mm, b: Length = 2.0mm) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(a, 5.0mm, axis);
+            }
+            fn main() { emit part(); }
+        "#;
+        let result = crate::pipeline::compile(src);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0100")),
+            "forward-referencing default must be E0100, got: {:?}",
+            result.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_normal_compile_leaves_dim_provenance_empty_same_ir() {
+        // Same-IR regression: a NORMAL (non-configure) compile of a part that uses
+        // derived defaults must record ZERO dim-provenance — provenance is a
+        // configure-only side-table, never in the shipped IR.
+        let r = eval(DERIVED_SRC);
+        assert!(!r.has_errors(), "eval: {:?}", r.diagnostics);
+        assert!(
+            r.design.dim_provenance.is_empty(),
+            "a normal compile must not populate dim_provenance, got {} entries",
+            r.design.dim_provenance.len()
+        );
     }
 
     #[test]
@@ -4879,6 +5508,30 @@ mod tests {
         assert!(
             r.diagnostics.iter().any(|d| d.message.contains("dimension")),
             "expected a dimension error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn override_with_wrong_dimension_on_a_derived_default_param_still_fires_e0362() {
+        // V14: `b`'s default `a + 2mm` is not a pure constant (it references `a`), so
+        // the reference dimension is recovered from the DECLARED type (Length). An
+        // Angle override of a Length param must still fire E0362 — a derived default
+        // does not create a hole in the dimension check.
+        let src = r#"
+            fn part(a: Length = 10.0mm, b: Length = a + 2.0mm) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(b, 5.0mm, axis);
+            }
+            fn main() { emit part(); }
+        "#;
+        let mut overrides = BTreeMap::new();
+        overrides.insert("b".to_string(), Quantity::rad(1.0)); // Angle override of Length
+        let r = eval_overrides(src, &overrides);
+        assert!(r.has_errors(), "wrong-dimension override must be rejected");
+        assert!(
+            has_code(&r, "E0362"),
+            "expected E0362 dimension mismatch, got: {:?}",
             r.diagnostics
         );
     }

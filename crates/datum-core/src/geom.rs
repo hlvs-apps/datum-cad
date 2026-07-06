@@ -28,10 +28,11 @@
 //!  - `cylinder` -> [`GeometryBackend::cylinder`],
 //!  - `bore_hole(blank, d)` -> a coaxial [`GeometryBackend::cut`] of a smaller
 //!    cylinder out of the blank (`blank − bore`),
-//!  - `union` -> [`GeometryBackend::compound`] of its placed inputs (a compound
-//!    assembly exports validly even when the solids are merely tangent — the two
-//!    gear blanks at their mesh center distance touch but do not overlap, so a
-//!    boolean `fuse` there is fragile; a compound is correct and robust).
+//!  - `union` -> a pairwise [`GeometryBackend::fuse`] of its placed inputs, fused
+//!    into ONE solid (the documented contract). A compound would be silently
+//!    un-cuttable downstream (OCCT's boolean engine no-ops on a compound operand),
+//!    so union builds a real fused body; fusing disjoint solids still yields a
+//!    compound from BOP_Fuse, which is caught by `E0468` if later cut.
 //!  - Each union member's PLACEMENT is the connector-derived solve, not a local
 //!    heuristic: [`crate::assembly::build_graph`] + [`crate::assembly::solve`] are
 //!    the AUTHORITATIVE positioner. Every member's frame is DERIVED from the
@@ -49,7 +50,7 @@
 
 use crate::diag::Diagnostic;
 use crate::ir::{
-    Design, Envelope, Profile, ProfileId, ShapeId, ShapeKind, StandardPart, SubShapeKind,
+    Design, Envelope, Profile, ProfileId, Quantity, ShapeId, ShapeKind, StandardPart, SubShapeKind,
     SubShapeRef,
 };
 use crate::span::Span;
@@ -137,6 +138,25 @@ pub struct MateMeasurement {
     /// to (a cylinder's height; a planar face's `0`). Used to bound the lead-in (E0453:
     /// the lead-in may not exceed the engagement depth).
     pub depth: f64,
+}
+
+/// A triangulated surface mesh of a built solid, for in-process 3D preview.
+/// Positions are in mm; `tris` indexes into `positions` (3 indices per triangle).
+///
+/// This is "Lane A" of the `datum configure` GUI: the viewport renders the built
+/// solid directly from this mesh instead of round-tripping through an STL file on
+/// disk. It is a plain data type — `datum-core` stays OCCT-free — produced by
+/// [`GeometryBackend::triangulate`], which meshes the shape with the SAME
+/// deflection-based tessellation as [`GeometryBackend::write_stl`] (so the preview
+/// matches the export). The vertex/triangle ordering is deterministic for a given
+/// deflection (faces and per-face triangulation are walked in kernel index order).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TriMesh {
+    /// The mesh vertices, each `[x, y, z]` in mm.
+    pub positions: Vec<[f64; 3]>,
+    /// The triangles, each a triple of indices into `positions` (counter-clockwise
+    /// when viewed from outside, after applying face orientation).
+    pub tris: Vec<[u32; 3]>,
 }
 
 /// Whether a projected drawing edge is directly VISIBLE or HIDDEN behind material.
@@ -399,6 +419,21 @@ pub trait GeometryBackend {
     /// A solid right circular cylinder of the given `diameter` and `height`
     /// (both in mm), its axis along `+Z`, its base on the `Z = 0` plane.
     fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle>;
+
+    /// A solid right circular cone/frustum: `base_diameter` at the `Z = 0` base,
+    /// `top_diameter` at `Z = height` (all in mm), its axis along `+Z`. An
+    /// ANALYTIC primitive (the OCCT backend lowers it to `BRepPrimAPI_MakeCone`),
+    /// so its tapered side is a true smooth surface, not a faceted loft — the
+    /// lean analog of [`cylinder`](Self::cylinder) for countersinks/tapers. One
+    /// diameter may be `0` (a point-tipped cone) but not both, and the two
+    /// diameters must differ (equal diameters is a cylinder); the lowerer rejects
+    /// the degenerate cases (E0469) before this is called.
+    fn cone(
+        &mut self,
+        base_diameter: f64,
+        top_diameter: f64,
+        height: f64,
+    ) -> GeometryResult<Handle>;
 
     /// A solid axis-aligned box of the given extents (mm) with one corner at the
     /// origin. (Not used by the M1 examples, but part of the frozen surface so
@@ -668,6 +703,26 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Triangulate solid `h` into a [`TriMesh`] for in-process 3D preview ("Lane A" of
+    /// the `datum configure` GUI) — the built solid as a triangle mesh the viewport
+    /// renders directly, WITHOUT round-tripping through an STL file on disk. The mesh
+    /// uses the SAME deflection-based tessellation as
+    /// [`write_stl`](GeometryBackend::write_stl) (`deflection` mm, smaller is finer), so
+    /// the preview matches the export. Vertex/triangle ordering is deterministic for a
+    /// given deflection (faces and per-face triangulation are walked in kernel index
+    /// order, never a hash map).
+    ///
+    /// The real OCCT backend implements it (meshing the shape and assembling the
+    /// triangles as data instead of writing an STL); the [`StubBackend`] has no real
+    /// kernel and the default errors so focused test mocks need not implement it,
+    /// mirroring [`project_hlr`](GeometryBackend::project_hlr) /
+    /// [`render_shaded`](GeometryBackend::render_shaded).
+    fn triangulate(&mut self, _h: Handle, _deflection: f64) -> GeometryResult<TriMesh> {
+        Err(GeometryError::new(
+            "this backend does not triangulate solids (triangulate unimplemented)",
+        ))
+    }
+
     /// Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the
     /// fit clearance. The OCCT backend builds it with
     /// `BRepOffsetAPI_MakeOffsetShape::PerformByJoin` (a positive/outward skin
@@ -927,6 +982,12 @@ pub trait GeometryBackend {
 pub enum StubNode {
     /// `cylinder(diameter, height)`.
     Cylinder { diameter: f64, height: f64 },
+    /// `cone(base_diameter, top_diameter, height)` — an analytic frustum.
+    Cone {
+        base_diameter: f64,
+        top_diameter: f64,
+        height: f64,
+    },
     /// `box3(dx, dy, dz)`.
     Box { dx: f64, dy: f64, dz: f64 },
     /// `revolve(width, height, angle)` — a rectangular section revolved about `+Z`.
@@ -1106,6 +1167,19 @@ impl StubBackend {
 impl GeometryBackend for StubBackend {
     fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
         Ok(self.push(StubNode::Cylinder { diameter, height }))
+    }
+
+    fn cone(
+        &mut self,
+        base_diameter: f64,
+        top_diameter: f64,
+        height: f64,
+    ) -> GeometryResult<Handle> {
+        Ok(self.push(StubNode::Cone {
+            base_diameter,
+            top_diameter,
+            height,
+        }))
     }
 
     fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
@@ -2224,14 +2298,16 @@ fn z_rotation_angle(rot: &[[f64; 3]; 3]) -> Option<f64> {
 ///  - [`ShapeKind::BoreHole`] -> [`GeometryBackend::cut`] of a smaller coaxial
 ///    cylinder out of the blank (a tube). The cutter is as tall as the blank
 ///    plus a small margin so it punches cleanly through both faces.
-///  - [`ShapeKind::Union`] -> [`GeometryBackend::compound`] of its placed inputs.
-///    Each member is placed by the CONNECTOR-DERIVED solve
-///    ([`crate::assembly::build_graph`] + [`crate::assembly::solve`]) — the
-///    authoritative positioner — not a local heuristic: a gear-mesh union sits its
-///    mated gear at the derived `center_distance = module*(z1+z2)/2`, a bolted/face
-///    mate stacks the part flush along the shared axis, all read from the IR. A
-///    compound (not a boolean fuse) is used because tangent solids fuse fragilely
-///    but compound cleanly.
+///  - [`ShapeKind::Union`] -> a pairwise [`GeometryBackend::fuse`] of its placed
+///    inputs into ONE solid (the documented contract). Each member is placed by the
+///    CONNECTOR-DERIVED solve ([`crate::assembly::build_graph`] +
+///    [`crate::assembly::solve`]) — the authoritative positioner — not a local
+///    heuristic: a gear-mesh union sits its mated gear at the derived
+///    `center_distance = module*(z1+z2)/2`, a bolted/face mate stacks the part
+///    flush along the shared axis, all read from the IR. A real fused body (not a
+///    compound) is built so the result is cuttable downstream; a `union` of
+///    disjoint solids that BOP_Fuse leaves as a compound is caught by `E0468` if
+///    later cut.
 ///  - [`ShapeKind::Axis`] is a construction datum, not geometry — it lowers to
 ///    nothing (an axis handle is never produced).
 ///
@@ -2632,6 +2708,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .cylinder(diameter.value, height.value)
                     .map_err(|e| e.into_diagnostic(span))?
             }
+            ShapeKind::Cone {
+                base_diameter,
+                top_diameter,
+                height,
+            } => self.lower_cone(*base_diameter, *top_diameter, *height, span)?,
             ShapeKind::Box { dx, dy, dz } => {
                 finite_param(dx.value, "box x extent", span)?;
                 finite_param(dy.value, "box y extent", span)?;
@@ -2767,6 +2848,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_loft(shape, profiles, height.value, span)?
             }
             ShapeKind::Union => self.lower_union(shape, span)?,
+            ShapeKind::Cut => self.lower_cut(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
             }
@@ -2820,6 +2902,60 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             *slot = Some(handle);
         }
         Ok(Some(handle))
+    }
+
+    /// Lower a `cone(base_diameter, top_diameter, height, axis)` to the analytic
+    /// [`GeometryBackend::cone`] primitive (`BRepPrimAPI_MakeCone`). Mirrors the
+    /// inline cylinder lowering (finite-check via [`finite_param`] => E0408), then
+    /// adds the cone-specific positivity guards (E0469), mirroring the cylinder /
+    /// revolve positivity guards:
+    ///  - `height` must be positive,
+    ///  - both diameters must be non-negative (`>= 0`),
+    ///  - they must NOT both be zero (a zero-radius "cone" is a line, no volume),
+    ///  - the two diameters must DIFFER — an equal-diameter cone IS a cylinder, so
+    ///    it is rejected so authors reach for `cylinder` instead.
+    ///
+    /// A point-tipped cone (exactly one diameter `0`) is VALID — that is a true
+    /// cone (e.g. a 90° countersink tip).
+    fn lower_cone(
+        &mut self,
+        base_diameter: Quantity,
+        top_diameter: Quantity,
+        height: Quantity,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(base_diameter.value, "cone base diameter", span)?;
+        finite_param(top_diameter.value, "cone top diameter", span)?;
+        finite_param(height.value, "cone height", span)?;
+        if height.value <= 0.0 {
+            return Err(
+                Diagnostic::error("a cone's height must be positive", span).with_code("E0469"),
+            );
+        }
+        if base_diameter.value < 0.0 || top_diameter.value < 0.0 {
+            return Err(Diagnostic::error(
+                "a cone's base and top diameters must both be non-negative",
+                span,
+            )
+            .with_code("E0469"));
+        }
+        if base_diameter.value == 0.0 && top_diameter.value == 0.0 {
+            return Err(Diagnostic::error(
+                "a cone's base and top diameters cannot both be zero (it would have no volume)",
+                span,
+            )
+            .with_code("E0469"));
+        }
+        if base_diameter.value == top_diameter.value {
+            return Err(Diagnostic::error(
+                "a cone with equal base and top diameters is a cylinder — use `cylinder` instead",
+                span,
+            )
+            .with_code("E0469"));
+        }
+        self.backend
+            .cone(base_diameter.value, top_diameter.value, height.value)
+            .map_err(|e| e.into_diagnostic(span))
     }
 
     /// Lower a `bore_hole(blank, bore, axis)` to `cut(blank, cutter)`, where the
@@ -4669,8 +4805,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })
     }
 
-    /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
-    /// members, applying the CONNECTOR-DERIVED SOLVED transforms (Milestone 4).
+    /// Lower a `union(a, b, ...)` to a pairwise [`GeometryBackend::fuse`] of its
+    /// placed members (one fused solid, the documented contract), applying the
+    /// CONNECTOR-DERIVED SOLVED transforms (Milestone 4).
     ///
     /// This REPLACES the old `+X` placement heuristic: instead of guessing a
     /// running offset, we build the kernel-agnostic assembly graph
@@ -4738,9 +4875,116 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             // A single-member union is just that member.
             return Ok(placed[0]);
         }
-        self.backend
-            .compound(&placed)
-            .map_err(|e| e.into_diagnostic(span))
+        // Pairwise FUSE the placed members into a single solid (the documented
+        // contract: "union — fuse solids into one anonymous solid"). A compound
+        // would be silently un-cuttable downstream (OCCT's boolean engine no-ops
+        // on a compound operand), so we build a real fused body here. Fusing
+        // OVERLAPPING solids yields one connected solid; fusing DISJOINT solids
+        // still yields a compound from BOP_Fuse, which is caught by E0468 if that
+        // result is later cut.
+        let mut acc = placed[0];
+        for &h in &placed[1..] {
+            acc = self.backend.fuse(acc, h).map_err(|e| e.into_diagnostic(span))?;
+        }
+        Ok(acc)
+    }
+
+    /// Lower a `cut(base, tool)` to a [`GeometryBackend::cut`] (a `BRepAlgoAPI_Cut`
+    /// in the OCCT backend): the general boolean DIFFERENCE `base − tool`. A
+    /// SINGLE-BODY op (like [`lower_bore_hole`](Self::lower_bore_hole)), NOT an
+    /// assembly composer like [`lower_union`](Self::lower_union) — it lowers both
+    /// operands (which may be `move`d/`rotate`d, unlike `bore_hole`'s coaxial-`+Z`
+    /// cutter) and removes one from the other.
+    ///
+    /// Both operands are guaranteed `Solid` by type-check (`cut: (Solid, Solid) ->
+    /// Solid`), so a `None` (datum) operand here is an internal error, never user
+    /// input. The base is `inputs[0]`, the tool `inputs[1]`.
+    ///
+    /// No-silent-failures guard (only meaningful with a real kernel — the stub's
+    /// [`GeometryBackend::volume`] returns `Err(E0412)`, so each measurement is
+    /// guarded with `if let Ok`):
+    ///  - tool ⊇ base (the cut removes ALL material, leaving a null/empty body)
+    ///    => E0467, a HARD error rather than a silent empty solid.
+    ///  - tool misses base / an operand is a compound OCCT silently no-ops on (the
+    ///    cut removes NOTHING, leaving the base unchanged) => E0468, a HARD error
+    ///    rather than a silently-wrong result.
+    fn lower_cut(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // The empty-result threshold: a finished body below this volume (mm³) is
+        // treated as null material. A tiny absolute epsilon — a real part is never
+        // a fraction of a cubic micron.
+        const EMPTY_EPS: f64 = 1e-6;
+        // The no-op threshold: if the cut shaved off less than this fraction of the
+        // base's volume (with a small absolute floor for a near-zero base), the
+        // tool effectively missed the base. A relative+absolute mix so it scales
+        // with part size without flagging a genuine tiny chamfer-sized removal.
+        const NOOP_REL: f64 = 1e-6;
+        const NOOP_ABS: f64 = 1e-6;
+
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("cut has no base solid to remove material from", span)
+                .with_code("E0467")
+        })?;
+        let tool_id = *shape.inputs.get(1).ok_or_else(|| {
+            Diagnostic::error("cut has no tool solid to remove", span).with_code("E0467")
+        })?;
+        // Both operands are Solid (type-check guarantees it); a datum here would be
+        // an internal error, not user input — surface it as one rather than panic.
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: cut's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let tool = self.lower_shape(tool_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: cut's tool is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+
+        let result = self
+            .backend
+            .cut(base, tool)
+            .map_err(|e| e.into_diagnostic(span))?;
+
+        // No-silent-failures: measure the finished body. Only a real kernel reports
+        // a volume (the stub returns Err(E0412)), so guard with `if let Ok`.
+        if let Ok(vr) = self.backend.volume(result) {
+            if vr <= EMPTY_EPS {
+                // The tool fully contained the base: the cut removed all material,
+                // leaving a null/empty body. A hard error — never a silent empty
+                // solid (the no-silent-failures invariant).
+                return Err(Diagnostic::error(
+                    "cut removed all material: the tool fully contains the base (empty result)",
+                    span,
+                )
+                .with_code("E0467"));
+            }
+            // The tool missed the base: the cut removed nothing, so the result is
+            // (within tolerance) the base unchanged. A HARD error — this is the
+            // exact silent-wrong-geometry class the no-silent-failures invariant
+            // guards against. The dominant cause is an operand that OCCT's boolean
+            // engine silently no-ops on (a compound: a `union` of DISJOINT solids,
+            // or a pattern), so the message names it.
+            if let Ok(vb) = self.backend.volume(base) {
+                let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
+                if (vb - vr).abs() <= tol {
+                    return Err(Diagnostic::error(
+                        "cut removed no material: an operand is a compound (a `union` of disjoint solids, \
+                         or a pattern) which OCCT cannot boolean, or the tool does not intersect the base. \
+                         Build the body so the pieces overlap into one solid, or cut one solid at a time.",
+                        span).with_code("E0468"));
+                }
+            }
+        }
+
+        Ok(result)
     }
 
     /// Lower a `linear_pattern(solid, count, spacing, axis)` to a
@@ -4809,7 +5053,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             if k == 0 {
                 placed.push(base);
             } else {
-                let dz = (k as f64) * spacing;
+                // The per-copy offset is defined ONCE in `crate::placement` so the
+                // dimensioning walk (`crate::dimension`) and this kernel lowering
+                // place copy `k` identically — a pure extraction, same value.
+                let [_, _, dz] = crate::placement::linear_pattern_offset(k as i64, spacing);
                 finite_param(dz, "linear_pattern offset", span)?;
                 let copy = self
                     .backend
@@ -4885,9 +5132,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // Every copy sits on the circle: translate the base OUT by `radius` along +X
         // once; that radial-arm handle is the angle-0 copy and the thing each later
         // copy rotates. Built once, reused for all copies.
+        // The radial arm `(radius, 0, 0)` is defined ONCE in `crate::placement`
+        // (shared with the dimensioning walk) — a pure extraction, same value.
+        let [arm_x, arm_y, arm_z] = crate::placement::circular_pattern_arm(radius);
         let arm = self
             .backend
-            .translate(base, radius, 0.0, 0.0)
+            .translate(base, arm_x, arm_y, arm_z)
             .map_err(|e| e.into_diagnostic(span))?;
 
         // A single copy is just that radial placement (no rotate, no compound) — the
@@ -4896,13 +5146,15 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             return Ok(arm);
         }
 
-        let step = std::f64::consts::TAU / (n as f64);
         let mut placed: Vec<Handle> = Vec::with_capacity(n as usize);
         for k in 0..n {
             if k == 0 {
                 placed.push(arm);
             } else {
-                let theta = (k as f64) * step;
+                // The per-copy angle `k * 2π/count` is defined ONCE in
+                // `crate::placement` (shared with the dimensioning walk) — a pure
+                // extraction, same value.
+                let theta = crate::placement::circular_pattern_angle(k as i64, n as i64);
                 finite_param(theta, "circular_pattern angle", span)?;
                 let copy = self
                     .backend
@@ -6561,29 +6813,32 @@ mod tests {
     // ---- Lowering: gear_pair (placement at center distance) --------------
 
     #[test]
-    fn lowering_gear_pair_is_a_compound_of_two_placed_gears() {
+    fn lowering_gear_pair_is_a_fuse_of_two_placed_gears() {
         let design = design_of(GEAR_PAIR);
         let mut b = StubBackend::new();
         let root = lower(&design, &mut b).expect("gear_pair lowers");
 
-        // The assembly root is a compound of two members.
-        let Some(StubNode::Compound { parts }) = b.node(root) else {
-            panic!("gear_pair root should be a compound, got {:?}", b.node(root));
+        // The assembly root FUSES its two placed members into one solid (union
+        // lowers to a pairwise boolean fuse — never a compound, which OCCT would
+        // silently no-op on downstream). `a` is the first member at identity, `b`
+        // the second placed at the center distance.
+        let Some(StubNode::Fuse { a, b: second }) = b.node(root) else {
+            panic!("gear_pair root should be a fuse, got {:?}", b.node(root));
         };
-        assert_eq!(parts.len(), 2, "two gear blanks");
+        let (a, second) = (*a, *second);
 
         // First member at identity: a cut (the bored blank), not translated.
         assert!(
-            matches!(b.node(parts[0]), Some(StubNode::Cut { .. })),
+            matches!(b.node(a), Some(StubNode::Cut { .. })),
             "first gear at identity should be a cut, got {:?}",
-            b.node(parts[0])
+            b.node(a)
         );
 
         // Second member translated along +X by the center distance.
-        let Some(StubNode::Translate { inner, dx, dy, dz }) = b.node(parts[1]) else {
+        let Some(StubNode::Translate { inner, dx, dy, dz }) = b.node(second) else {
             panic!(
                 "second gear should be translated, got {:?}",
-                b.node(parts[1])
+                b.node(second)
             );
         };
         // module 2mm, z1 17 -> d1 34mm; z2 31 -> d2 62mm => center distance 48mm.
@@ -6601,7 +6856,8 @@ mod tests {
     fn lowering_gear_pair_calls_backend_ops_in_expected_order() {
         // The full call sequence lowering issues, in order. Each gear:
         //   cylinder(blank), cylinder(cutter), translate(cutter), cut.
-        // Then the pair: translate(gear2), compound.
+        // Then the pair: translate(gear2), fuse (union lowers to a boolean fuse,
+        // not a compound).
         let design = design_of(GEAR_PAIR);
         let mut b = StubBackend::new();
         lower(&design, &mut b).expect("gear_pair lowers");
@@ -6611,6 +6867,7 @@ mod tests {
             .iter()
             .map(|n| match n {
                 StubNode::Cylinder { .. } => "cylinder",
+                StubNode::Cone { .. } => "cone",
                 StubNode::Box { .. } => "box",
                 StubNode::Revolve { .. } => "revolve",
                 StubNode::Cut { .. } => "cut",
@@ -6642,8 +6899,8 @@ mod tests {
                 "cylinder", "cylinder", "translate", "cut",
                 // gear 2
                 "cylinder", "cylinder", "translate", "cut",
-                // place gear 2, then assemble
-                "translate", "compound",
+                // place gear 2, then assemble (a boolean fuse, not a compound)
+                "translate", "fuse",
             ],
             "unexpected backend op order"
         );

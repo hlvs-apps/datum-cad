@@ -304,6 +304,21 @@ fn draw_text(buf: &mut [u8], w: u32, h: u32, bpp: usize, t: &crate::draw::TextP)
     }
 }
 
+/// The 5×7 bitmap glyph for `ch` (each of the 5 columns packs 7 rows in bits 0..=6,
+/// bit 0 = the TOP row). Reuses the deterministic [`FONT`] table + the same
+/// transliteration `draw_text` uses, so any non-ASCII / out-of-range char maps to a
+/// printable glyph and the index is always valid. Exposed so other renderers (the
+/// `datum configure` headless rasterizer) draw text with the same font.
+pub fn font_glyph(ch: char) -> [u8; 5] {
+    let b = match ch {
+        '\u{00D7}' => b'x',
+        '\u{2014}' | '\u{2013}' => b'-',
+        c if (0x20..=0x7E).contains(&(c as u32)) => c as u8,
+        _ => b'?',
+    };
+    FONT[(b - 0x20) as usize]
+}
+
 // ---------------------------------------------------------------------------
 // PNG encoding (hand-rolled — signature + IHDR + IDAT(zlib/stored DEFLATE) + IEND).
 // ---------------------------------------------------------------------------
@@ -359,7 +374,7 @@ fn encode_png(w: u32, h: u32, bpp: usize, buf: &[u8]) -> Vec<u8> {
 /// Adler machinery [`render`] uses, so the embedded PNG is as deterministic as the sheet.
 /// A buffer shorter than `w*h*3` is padded white (defensive — the carry already guarantees
 /// the length), so this is total and never panics.
-pub(crate) fn encode_rgb_png(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
+pub fn encode_rgb_png(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     let need = (w as usize) * (h as usize) * 3;
     if rgb.len() == need {
         encode_png(w, h, 3, rgb)

@@ -977,6 +977,9 @@ mod tests {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
             self.inner.cylinder(d, h)
         }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
         fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.box3(dx, dy, dz)
         }
@@ -1053,6 +1056,9 @@ mod tests {
     impl GeometryBackend for DepthBackend {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
             self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
         }
         fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.box3(dx, dy, dz)
@@ -1139,6 +1145,9 @@ mod tests {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
             self.inner.cylinder(d, h)
         }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
         fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.box3(dx, dy, dz)
         }
@@ -1214,6 +1223,9 @@ mod tests {
     impl GeometryBackend for SeatOnlyBackend {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
             self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
         }
         fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.box3(dx, dy, dz)

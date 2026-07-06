@@ -223,6 +223,44 @@ enum Command {
         color: bool,
     },
 
+    /// Generate a configured wrapper for a part function's arguments.
+    ///
+    /// Discovers the tunable (Length/Angle/Count) arguments of a part function,
+    /// pins each to a value (its default, overridden by `--set name=value`), and
+    /// writes a Go-style private-sibling wrapper `fn <part>_configured()` to `-o`
+    /// — no `pub`, no `import`, no `fn main`, so other files in the same module
+    /// folder call it directly. The generated file is compile-checked; a function
+    /// the wrapper cannot resolve in its folder is the usage error E0476.
+    ///
+    /// (The interactive 3D/2D configure GUI launches from this command in an
+    /// OCCT-enabled build; this headless form drives the same wrapper generation.)
+    Configure {
+        /// The .datum source file containing the part function.
+        file: PathBuf,
+
+        /// The part function to configure. Defaults to the function `fn main` emits.
+        #[arg(long = "fn")]
+        fn_name: Option<String>,
+
+        /// Output wrapper file (REQUIRED), e.g. `tuned.gen.datum`.
+        #[arg(short, long)]
+        output: PathBuf,
+
+        /// Pin an argument: `--set name=value` (e.g. `--set plate_len=62.5mm`).
+        /// Repeatable; overrides the argument's default.
+        #[arg(long = "set")]
+        set: Vec<String>,
+
+        /// Skip the window: generate the wrapper headlessly from defaults + `--set`.
+        #[arg(long)]
+        headless: bool,
+
+        /// Headless render: write PNGs (3D view + each feature plan) to this dir and
+        /// exit — for inspecting the output without a display.
+        #[arg(long)]
+        render: Option<PathBuf>,
+    },
+
     /// Print the token stream for a source file (front-end debugging).
     Lex {
         /// The .datum source file to tokenize.
@@ -266,6 +304,21 @@ fn main() -> ExitCode {
             output,
             color,
         } => run_draw(&file, &output, color),
+        Command::Configure {
+            file,
+            fn_name,
+            output,
+            set,
+            headless,
+            render,
+        } => run_configure(
+            &file,
+            fn_name.as_deref(),
+            &output,
+            &set,
+            headless,
+            render.as_deref(),
+        ),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -431,6 +484,332 @@ fn run_compile(file: &Path) -> ExitCode {
         );
         ExitCode::FAILURE
     }
+}
+
+/// Generate a Go-style configured wrapper for a part function's arguments.
+///
+/// Pipeline: parse the entry file → resolve the part function (`--fn` or the
+/// `fn main` emit target, else E0473) → discover its tunable args (E0475 on a
+/// non-dimensional parameter) → pin each to its default overridden by `--set`
+/// (E0477 on a bad spec) → render the wrapper → COMPILE-CHECK it against the
+/// original (E0476 if it cannot resolve the part) → write `-o`.
+fn run_configure(
+    file: &Path,
+    fn_name: Option<&str>,
+    output: &Path,
+    sets: &[String],
+    headless: bool,
+    render: Option<&Path>,
+) -> ExitCode {
+    use datum_core::configure::{default_emit_target, discover_args, render_wrapper};
+
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
+    let filename = file.display().to_string();
+    let src = match read_source(file) {
+        Ok(s) => s,
+        Err(c) => return c,
+    };
+
+    let parsed = datum_core::parser::parse_source(&src);
+    if !parsed.errors.is_empty() {
+        eprint!("{}", render_all(&parsed.errors, &filename, &src));
+        eprintln!("error: `{}` rejected at parse time", filename);
+        return ExitCode::FAILURE;
+    }
+    let program = parsed.program;
+
+    // Resolve the part function: `--fn`, else the single `fn main` emit target.
+    let chosen = match fn_name {
+        Some(n) => n.to_string(),
+        None => match default_emit_target(&program) {
+            Some(n) => n,
+            None => {
+                eprintln!(
+                    "error: [E0473] no `--fn <name>` given and the first `emit` in \
+                     `fn main` does not name a user function to configure"
+                );
+                return ExitCode::from(2);
+            }
+        }
+    };
+
+    let model = match discover_args(&program, &chosen) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: [{}] {}", e.code(), e.message());
+            return ExitCode::from(2);
+        }
+    };
+
+    // Seed pins from the FREE (non-derived) rows' defaults only — a DERIVED row
+    // stays live (unpinned) so it follows its formula off its drivers. `--set` then
+    // pins any row (free or derived).
+    let mut pinned = std::collections::BTreeMap::new();
+    for row in &model.rows {
+        if !row.derived {
+            if let Some(d) = row.default {
+                pinned.insert(row.name.clone(), d);
+            }
+        }
+    }
+    // The explicit `--set` overrides, kept separately so they can layer on top of an
+    // existing wrapper's re-seeded pins when opening the GUI (C7).
+    let mut set_pins = std::collections::BTreeMap::new();
+    for spec in sets {
+        match parse_set(spec, &model) {
+            Ok((name, q)) => {
+                set_pins.insert(name.clone(), q);
+                pinned.insert(name, q);
+            }
+            Err(msg) => {
+                eprintln!("error: [E0477] {msg}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    // `--render <dir>`: write PNGs of the views and exit (no window, no wrapper).
+    if let Some(dir) = render {
+        return run_configure_render(&program, &chosen, &pinned, dir);
+    }
+
+    // Default: open the interactive window. `--headless` generates the wrapper below.
+    if !headless {
+        // C7 — Wrapper round-trip: an existing `-o` is the SOLE record of the user's
+        // pin set (the wrapper is pinned-only). Re-seed the GUI from it so a returning
+        // user's tuned values (and pin choices) survive, overlaid with any `--set`.
+        // A `-o` that is NOT one of our generated wrappers is a hand-written user file
+        // — REFUSE to overwrite it (E0479) rather than clobber it on the next Save.
+        let mut seed = std::collections::BTreeMap::new();
+        let mut have_seed = false;
+        if let Ok(existing) = std::fs::read_to_string(output) {
+            match datum_core::configure::parse_generated_wrapper(&existing, &model) {
+                Some(map) => {
+                    seed.extend(map);
+                    have_seed = true;
+                }
+                None => {
+                    eprintln!(
+                        "error: [E0479] `{}` already exists and is not a `datum configure` \
+                         generated wrapper — refusing to overwrite a hand-written file; \
+                         choose a different `-o`",
+                        output.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        // `--set` overrides layer on top of the re-seeded pins (each pins its row).
+        if !set_pins.is_empty() {
+            seed.extend(set_pins);
+            have_seed = true;
+        }
+        let seed = have_seed.then_some(seed);
+        return launch_configure_gui(program, chosen, model, output, seed);
+    }
+
+    // E0478: a REQUIRED parameter (no default at all, not derived) with no pinned
+    // value has nothing to write — the old silent-0mm hole. Fail loudly (exit 2).
+    for row in &model.rows {
+        if row.is_required() && !pinned.contains_key(&row.name) {
+            eprintln!(
+                "error: [E0478] required parameter `{}` of `{}` has no value — pass \
+                 `--set {}=<value>` or set it in the GUI",
+                row.name, model.fn_name, row.name
+            );
+            return ExitCode::from(2);
+        }
+    }
+
+    // V5: a default that FAILS to evaluate (divide-by-zero, unit mismatch, …) is a
+    // SOURCE error (exit 1) with its real span — what `datum build` would say — not
+    // a usage code. Validate the pinned + derived resolution BEFORE the E0476
+    // wrapper compile-check. `evaluate_for_configure` is pure datum-core (no OCCT).
+    let cfg = datum_core::eval::evaluate_for_configure(&program, &chosen, &pinned);
+    let cfg_errors: Vec<datum_core::Diagnostic> = cfg
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == datum_core::Severity::Error)
+        .cloned()
+        .collect();
+    if !cfg_errors.is_empty() {
+        eprint!("{}", render_all(&cfg_errors, &filename, &src));
+        eprintln!(
+            "error: `{}` rejected — a parameter default failed to evaluate",
+            filename
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let text = render_wrapper(&model, &pinned);
+
+    // Compile-check the wrapper as a same-module sibling of the original (simulates
+    // the Go-style folder). A wrapper that cannot resolve the part is E0476.
+    let combined = format!("{src}\n{text}");
+    let check = datum_core::pipeline::compile(&combined);
+    if !check.accepted() {
+        eprint!("{}", render_all(&check.diagnostics, &filename, &check.source));
+        eprintln!(
+            "error: [E0476] the generated wrapper does not compile against `{}` — put \
+             the part in its own single-module directory so the Go-style sibling resolves it",
+            filename
+        );
+        return ExitCode::FAILURE;
+    }
+
+    // Same guard as the interactive path (above): a `-o` that already exists and is
+    // NOT one of our generated wrappers is a hand-written user file (or the input
+    // source itself — `configure part.datum --headless -o part.datum`). REFUSE to
+    // clobber it (E0479) rather than destroy source with the wrapper text.
+    if let Ok(existing) = std::fs::read_to_string(output) {
+        if datum_core::configure::parse_generated_wrapper(&existing, &model).is_none() {
+            eprintln!(
+                "error: [E0479] `{}` already exists and is not a `datum configure` \
+                 generated wrapper — refusing to overwrite a hand-written file; \
+                 choose a different `-o`",
+                output.display()
+            );
+            return ExitCode::from(2);
+        }
+    }
+
+    if let Err(e) = std::fs::write(output, &text) {
+        eprintln!("error: cannot write `{}`: {}", output.display(), e);
+        return ExitCode::from(2);
+    }
+    println!(
+        "OK: wrote {} — fn {}_configured() pins {} argument(s)",
+        output.display(),
+        model.fn_name,
+        pinned.len()
+    );
+    ExitCode::SUCCESS
+}
+
+/// Open the interactive configure window for an already-validated part (OCCT build).
+#[cfg(feature = "occt")]
+fn launch_configure_gui(
+    program: datum_core::ast::Program,
+    fn_name: String,
+    model: datum_core::configure::ArgModel,
+    output: &Path,
+    seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
+) -> ExitCode {
+    match datum_gui::launch(program, fn_name, model, output.to_path_buf(), seed) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: configure GUI failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Without the OCCT backend there is no geometry to preview, so the window cannot run.
+#[cfg(not(feature = "occt"))]
+fn launch_configure_gui(
+    _program: datum_core::ast::Program,
+    _fn_name: String,
+    _model: datum_core::configure::ArgModel,
+    _output: &Path,
+    _seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
+) -> ExitCode {
+    eprintln!(
+        "error: the configure GUI needs the `occt` build; re-run with `--headless` to \
+         generate the wrapper without a window"
+    );
+    ExitCode::from(2)
+}
+
+/// Headless render: write PNGs of the 3D view + feature plans to `dir` (OCCT build).
+#[cfg(feature = "occt")]
+fn run_configure_render(
+    program: &datum_core::ast::Program,
+    fn_name: &str,
+    pinned: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
+    dir: &Path,
+) -> ExitCode {
+    match datum_gui::render_to_dir(program, fn_name, pinned, dir) {
+        Ok(paths) => {
+            for p in &paths {
+                println!("wrote {}", p.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(diags) => {
+            for d in &diags {
+                // Keep the localized `[Exxxx]` code, like every other configure path
+                // (E0473/E0475/E0476/…) — a bare message drops the diagnostic code.
+                match &d.code {
+                    Some(c) => eprintln!("error: [{c}] {}", d.message),
+                    None => eprintln!("error: {}", d.message),
+                }
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Without the OCCT backend there is no geometry to render.
+#[cfg(not(feature = "occt"))]
+fn run_configure_render(
+    _program: &datum_core::ast::Program,
+    _fn_name: &str,
+    _pinned: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
+    _dir: &Path,
+) -> ExitCode {
+    eprintln!("error: `--render` needs the `occt` build");
+    ExitCode::from(2)
+}
+
+/// Parse one `--set name=value` override against the discovered model. The value's
+/// unit must match the argument's dimension (Length→mm, Angle→deg/rad, Count→bare).
+fn parse_set(
+    spec: &str,
+    model: &datum_core::configure::ArgModel,
+) -> Result<(String, datum_core::units::Quantity), String> {
+    use datum_core::units::{Dimension, Quantity};
+
+    let (name, valstr) = spec
+        .split_once('=')
+        .ok_or_else(|| format!("`--set {spec}` must be `name=value`"))?;
+    let row = model
+        .rows
+        .iter()
+        .find(|r| r.name == name)
+        .ok_or_else(|| format!("`{name}` is not a tunable argument of `{}`", model.fn_name))?;
+    let (num, unit) = datum_core::units::split_unit(valstr);
+    let value: f64 = num
+        .parse()
+        .map_err(|_| format!("`{valstr}` is not a number"))?;
+    // A non-finite pin (`NaN`, `inf`, `-inf`) must not enter the pinned map: it would
+    // render into the wrapper as literal `NaNmm`/`infmm` (an identifier, not a number)
+    // and surface later as a misleading compile error instead of a localized usage
+    // rejection. Reject it here so `--set` fails loudly with E0477.
+    if !value.is_finite() {
+        return Err(format!("`{valstr}` is not a finite number"));
+    }
+    let q = match row.dim {
+        Dimension::Length => {
+            if !unit.is_empty() && unit != "mm" {
+                return Err(format!("`{name}` is a Length — use mm (got `{unit}`)"));
+            }
+            Quantity::mm(value)
+        }
+        Dimension::Angle => match unit {
+            "deg" => Quantity::rad(value * std::f64::consts::PI / 180.0),
+            "rad" => Quantity::rad(value),
+            _ => return Err(format!("`{name}` is an Angle — use deg or rad")),
+        },
+        Dimension::Count | Dimension::Dimensionless => {
+            if !unit.is_empty() {
+                return Err(format!("`{name}` is a Count — use a bare number"));
+            }
+            Quantity::count(value)
+        }
+    };
+    Ok((name.to_string(), q))
 }
 
 /// Compile, then (when `-o` is given) lower the IR to geometry and export it.

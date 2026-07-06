@@ -60,6 +60,10 @@ pub(crate) fn shape_height(design: &Design, id: ShapeId) -> Option<f64> {
         let s = design.shapes.get(cur.0)?;
         match &s.kind {
             ShapeKind::Cylinder { height, .. } => return Some(height.value),
+            // A cone/frustum is an analytic primitive on `+Z` (base at `Z = 0`,
+            // top at `Z = height`), so its intrinsic axial height is `height`,
+            // exactly like a cylinder.
+            ShapeKind::Cone { height, .. } => return Some(height.value),
             ShapeKind::Gear { width, .. } => return Some(width.value),
             // A rectangular blank/part's axial height is its `dz` extent.
             ShapeKind::Box { dz, .. } => return Some(dz.value),
@@ -120,6 +124,11 @@ pub(crate) fn shape_z_interval(design: &Design, id: ShapeId) -> Option<(f64, f64
         let s = design.shapes.get(cur.0)?;
         match &s.kind {
             ShapeKind::Cylinder { height, .. } => {
+                return Some((z_shift, z_shift + height.value));
+            }
+            // A cone/frustum occupies `[0, height]` on `+Z` (base on the `Z = 0`
+            // plane), exactly like a cylinder.
+            ShapeKind::Cone { height, .. } => {
                 return Some((z_shift, z_shift + height.value));
             }
             ShapeKind::Gear { width, .. } => return Some((z_shift, z_shift + width.value)),

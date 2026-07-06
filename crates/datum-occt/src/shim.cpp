@@ -19,6 +19,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include <AIS_InteractiveContext.hxx>
 #include <AIS_Shape.hxx>
@@ -50,6 +51,7 @@
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Builder.hxx>
@@ -146,6 +148,37 @@ std::size_t OcctCtx::cylinder(double diameter, double height) {
                              e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT cylinder: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::cone(double base_r, double top_r, double height) {
+  try {
+    // As in cylinder(): require finiteness so +Infinity cannot slip past a bare
+    // `> 0` guard and build a degenerate, kernel-hanging solid. A radius may be
+    // ZERO (one end of the frustum tapers to a point — a true cone), but not
+    // both (a zero-radius zero-radius "cone" is a line); the lowerer (E0469)
+    // already rejects equal/both-zero radii, but the boundary re-guards so a
+    // direct caller cannot build a degenerate solid / FAULT the kernel.
+    if (!std::isfinite(base_r) || !std::isfinite(top_r) ||
+        !std::isfinite(height) || base_r < 0.0 || top_r < 0.0 || height <= 0.0 ||
+        (base_r == 0.0 && top_r == 0.0)) {
+      throw std::runtime_error(
+          "cone: radii must be non-negative and finite (not both zero) and "
+          "height must be positive and finite");
+    }
+    gp_Ax2 axis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
+    TopoDS_Shape s =
+        BRepPrimAPI_MakeCone(axis, base_r, top_r, height).Shape();
+    shapes.push_back(s);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT cone: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve cone's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("cone: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT cone: unknown C++ exception");
   }
 }
 
@@ -333,11 +366,28 @@ std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
 
 std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
   try {
-    TopoDS_Shape s = BRepAlgoAPI_Fuse(at(a), at(b)).Shape();
+    // As in cut(): REQUIRE the boolean union to report success before reading the
+    // result. A bare `.Shape()` on a failed/invalid BRepAlgoAPI_Fuse hands back a
+    // null or half-built shape that a later export/volume/cut silently consumes and
+    // then FAULTs far from the source span (a no-silent-failure violation). Surface
+    // a failed/null fuse as a clean Err instead.
+    BRepAlgoAPI_Fuse op(at(a), at(b));
+    op.Build();
+    if (!op.IsDone()) {
+      throw std::runtime_error("fuse: the boolean union failed");
+    }
+    TopoDS_Shape s = op.Shape();
+    if (s.IsNull()) {
+      throw std::runtime_error("fuse: produced a null shape");
+    }
     shapes.push_back(s);
     return shapes.size() - 1;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve fuse's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("fuse: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT fuse: unknown C++ exception");
   }
@@ -2230,6 +2280,94 @@ std::size_t OcctCtx::write_stl(std::size_t h, rust::Str path, double deflection)
                              e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT STL export: unknown C++ exception");
+  }
+}
+
+void OcctCtx::triangulate(std::size_t h, double deflection,
+                          rust::Vec<double>& out_positions,
+                          rust::Vec<std::uint32_t>& out_indices) {
+  try {
+    // SAME guard + meshing as write_stl: a bare `> 0` lets +Infinity through and
+    // makes the mesher misbehave, so require finiteness AND positivity.
+    if (!std::isfinite(deflection) || deflection <= 0.0) {
+      throw std::runtime_error(
+          "triangulate: linear deflection must be positive and finite");
+    }
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("triangulate: base shape is null");
+    }
+    // Mesh the shape in place (adds triangulations to its faces) — exactly the
+    // BRepMesh_IncrementalMesh(deflection) pass write_stl runs, so the preview mesh
+    // matches the STL export.
+    BRepMesh_IncrementalMesh mesher(shape, deflection);
+    mesher.Perform();
+
+    // Walk every face's triangulation IN KERNEL INDEX ORDER (TopExp over faces;
+    // node/triangle 1-based index order within each face). This is deterministic for
+    // a given deflection — no hash map, no kernel-pointer-order dependence. Each
+    // face's local node list is rebased onto the growing global vertex buffer, the
+    // face's TopLoc_Location transform is applied to every node, and a REVERSED face
+    // has its triangle winding flipped so all outward normals stay consistent.
+    std::size_t total_triangles = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+      const TopoDS_Face face = TopoDS::Face(ex.Current());
+      TopLoc_Location loc;
+      Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+      if (tri.IsNull()) {
+        continue; // a face with no triangulation contributes nothing
+      }
+      const gp_Trsf& trsf = loc.Transformation();
+      const bool reversed = (face.Orientation() == TopAbs_REVERSED);
+
+      // The index this face's local node 1 maps to in the global vertex buffer.
+      // out_positions holds 3 doubles per vertex, so the current vertex count is
+      // out_positions.size() / 3.
+      const std::uint32_t base =
+          static_cast<std::uint32_t>(out_positions.size() / 3);
+
+      // Append this face's nodes (1-based), transformed into world space (mm).
+      const int nb_nodes = tri->NbNodes();
+      for (int i = 1; i <= nb_nodes; ++i) {
+        gp_Pnt p = tri->Node(i);
+        p.Transform(trsf);
+        out_positions.push_back(p.X());
+        out_positions.push_back(p.Y());
+        out_positions.push_back(p.Z());
+      }
+
+      // Append this face's triangles (1-based local node indices -> global indices),
+      // flipping the winding for a reversed face so the front face points outward.
+      const int nb_tris = tri->NbTriangles();
+      for (int i = 1; i <= nb_tris; ++i) {
+        int n1 = 0, n2 = 0, n3 = 0;
+        tri->Triangle(i).Get(n1, n2, n3);
+        if (reversed) {
+          std::swap(n2, n3);
+        }
+        // Local node indices are 1-based; rebase to 0-based then offset by `base`.
+        out_indices.push_back(base + static_cast<std::uint32_t>(n1 - 1));
+        out_indices.push_back(base + static_cast<std::uint32_t>(n2 - 1));
+        out_indices.push_back(base + static_cast<std::uint32_t>(n3 - 1));
+      }
+      total_triangles += static_cast<std::size_t>(nb_tris);
+    }
+
+    // No meshable faces at all -> an empty mesh is useless to the viewport; surface a
+    // clean Err (matching how write_stl gates a failed write), never an empty result.
+    if (total_triangles == 0 || out_positions.empty()) {
+      throw std::runtime_error(
+          "triangulate: the shape produced no triangles (no meshable faces)");
+    }
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT triangulate: ") +
+                             e.GetMessageString());
+  } catch (const std::exception&) {
+    // Re-raise our own std::runtime_error (the guards above) unchanged so the
+    // specific message reaches the Rust Err, rather than masking it as "unknown".
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT triangulate: unknown C++ exception");
   }
 }
 

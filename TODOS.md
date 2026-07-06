@@ -285,3 +285,142 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   now exit with a distinct code `3` for any `Indeterminate` obligation result, including the
   no-OCCT path (`crates/datum-cli/src/main.rs`). `0` = measured + passed, `1` = measured
   hard-FAIL / rejected, `2` = usage / I/O, `3` = unmeasured.
+
+## Deferred from the `cut` builtin (eng-review 2026-06-26, branch hlvs-apps/cabinet-hinge-mount)
+
+- **[P3] `sphere(diameter)` primitive for an ideal round detent**
+  **Priority:** P3
+  The cabinet-hinge mount's slide-in detent is currently a `chamfer`ed small cylinder
+  `union`'d onto the channel floor (a frustum bump that rides over). A true round dome
+  rides over more smoothly but needs a `sphere`/hemisphere primitive — `revolve` only
+  revolves a rectangle (disc/washer, never a dome). Defer: the chamfered-cylinder detent
+  is functionally adequate.
+  _Fix: add `sphere(d: Length) -> Solid` (`BRepPrimAPI_MakeSphere`, one shim include) on
+  the same 7-step vertical-slice pattern as box/revolve._
+  _Source: `cut` extension eng-review (NOT-in-scope)._
+
+- **[P3] DFM min-wall does not check `cut` walls / channel lips**
+  **Priority:** P3
+  `dfm.rs`'s `E0500` min-wall check fires only on `bore_hole(cylinder(...))`. A `cut`
+  that leaves a wall/lip thinner than the process `min_wall` (e.g. a 3mm channel lip under
+  `fdm` 1.2mm is fine, but a thinner one is not caught) ships unflagged. This is the
+  roadmap's "F (DFM)" follow-on, now that real subtractive geometry exists.
+  _Fix: extend the DFM measure to `Cut` results (min remaining wall between the cut tool
+  and the base boundary), reusing the backend measurement path._
+  _Source: `cut` extension eng-review (NOT-in-scope)._
+
+- **[P2] No selective chamfer/fillet on the edges of a post-boolean (cut/union) solid**
+  **Priority:** P2
+  `chamfer(solid, d)` / `fillet(solid, d)` are ALL-edges only, and on a finished part
+  (many cuts) the all-edges op fails at ANY size (`E0433`) because cut/lip-retract slivers
+  leave un-chamferable edges. The SELECTIVE `chamfer_edges`/`fillet_edges` only resolve
+  `.edge_*` tags / `edge_between` on a PRIMITIVE `box` (Phase 2), NOT on a cut/union
+  result. So you cannot chamfer e.g. the screw-hole rims (a lead-in) or the channel mouth
+  of a real part — only the outer block edges, by chamfering BEFORE the cuts (which is the
+  workaround used in `examples/cabinet_hinge_mount.datum`).
+  _Fix: extend the deterministic `.edge_*` / `edge_between` tag resolution to post-boolean
+  solids — track edges through `cut`/`union`/`loft` via the construction history (the same
+  canonical, OCCT-version-stable rule the box tags use) so `chamfer_edges`/`fillet_edges`
+  can select specific edges of a finished part. This is the missing-feature the
+  cabinet-hinge mount hit twice (couldn't bevel hole rims or the channel)._
+  _Source: cabinet-hinge-mount — user-requested; the edges are a real ergonomic gap._
+
+- **[P2] `datum draw` needs a SECTION (cut-plane) view**
+  **Priority:** P2
+  `datum draw` renders four fixed *outside* views (top/front/right/iso). Internal
+  features — a slide-channel undercut, a captured cavity, a counterbore floor — are
+  invisible or ambiguous in all of them. Designing the cabinet-hinge mount blind to its
+  own cross-section cost ~15 round-trips: I could not see that the lips/undercut were or
+  weren't forming, so I guessed. (Workaround used: `cut` the part with a knife box and
+  read the exposed face — but that's manual and fragile.)
+  _Fix: add `datum draw --section <plane>` (e.g. `--section x=30` or a named datum plane):
+  clip the solid against the plane before HLR projection, render the cut face hatched, and
+  dimension it. This is the Phase-2 section item already noted in the drawing TODO; promote
+  it — internal-feature verification is a prerequisite for AI one-shotting real parts._
+  _Source: cabinet-hinge-mount design marathon (designing-blind was the #2 time sink)._
+
+- **[RESOLVED] No-op `cut` is now a hard error (`E0468`)**
+  A no-op `cut` (the tool removes no material — a mis-positioned cutter, or a compound
+  operand OCCT silently no-ops on) is now the **hard error `E0468`**, not a collected
+  warning. This makes it a real compiler gate (the no-silent-failures invariant), so no
+  lowering-time warnings channel is needed — the `Lowerer.warnings` sink was removed.
+
+## Deferred from the configure dims/viewer/derived-params eng-review (2026-07-02, branch hlvs-apps/cabinet-hinge-mount)
+
+- **[P3] `clean_dims` cannot prefer the *visible* instance of a reused arg**
+  **Priority:** P3
+  `clean_dims` (datum-gui `session.rs`) dedupes one drawn dimension per arg name by
+  "longest projected segment, deterministic tie-break". When an arg is reused verbatim on
+  several primitives (`screw_d` on 8 pilot cylinders AND 8 countersink cone bases — all
+  ties), the pick is arbitrary-but-deterministic, and can label a feature that is hidden
+  in that view. Choosing the *visible* instance needs per-view visibility data (HLR
+  visible/hidden classification per anchor) that the layout layer doesn't have. Related:
+  dims anchored on cut TOOLS inherit the tool's overshoot extents (e.g. `chan_len + 1mm`)
+  — same future fix: snap witness endpoints to visible projected edges.
+  _Fix: thread the HLR visible-segment set into `clean_dims` scoring (prefer instances
+  whose projected anchors lie on visible edges), or snap dim endpoints to the nearest
+  visible edge within tolerance._
+  _Source: dims/viewer/derived-params eng-review (outside-voice V8, NOT-in-scope)._
+
+- **[P3] Two-sided dimension ladders + rotated label text**
+  **Priority:** P3
+  The reworked layout attaches labels to their dimension lines with a per-level stagger
+  (fixes the screenshot overlap). Classic drafting also splits ladders across both sides
+  (vertical left/right, horizontal below/above), halving ladder depth, and rotates
+  vertical-dim text along the line. Both were demoted to stretch: stagger alone should
+  carry the hinge; rotated text needs per-backend support (egui galley rotation + a
+  rotated 5×7 raster blit).
+  _Fix: side-assignment by feature-midpoint proximity in `placed_dims` (both callers
+  shared); rotated text as a separate rendering capability._
+  _Source: dims/viewer/derived-params eng-review (V11, stretch)._
+
+- **[P3] B2 progressive rebuild (Stage1 mesh / Stage2 plans) — only if release timing misses**
+  **Priority:** P3
+  The two-stage rebuild split (3D updates after triangulate, plans after 3× HLR) was
+  deferred pending a release-build `DATUM_GUI_TIMING=1` measurement: debug full pipeline
+  is ~2.65 s on the hinge; release is expected to land inside the 1.5 s edit→3D target
+  unsplit. If it misses: implement per the plan's B2 spec INCLUDING the
+  superseded-flag Stage2 skip (releases `in_flight` early — the piece that actually
+  helps consecutive edits), the staleness affordance, and serial HLR (static mutex).
+  _Fix: `.context/plans/hinge-dims-viewer-derived-params-plan.md` §B2 has the full spec._
+  _Source: dims/viewer/derived-params eng-review (V1 — codex + panel cross-model consensus)._
+
+## Deferred from the configure ship pre-landing review (2026-07-06, branch hlvs-apps/cabinet-hinge-mount)
+
+- **[P2] `datum configure` bypasses the module loader (single-file only)**
+  **Priority:** P2
+  `run_configure` reads the input with `std::fs::read_to_string` and parses only that
+  text, then compile-checks the wrapper by concatenating `src + wrapper`. So a part that
+  lives in a multi-file module DIRECTORY (Go-style, siblings + `import`) is rejected as an
+  I/O error, and `main.datum` in such a module loses its sibling functions — the advertised
+  private-sibling flow only works for a single self-contained `.datum` file. It also skips
+  the loader's deterministic flattening/sandbox checks.
+  _Fix: route `configure` through `pipeline::compile_path` / the module loader like `build`
+  and `check`, then run arg discovery on the flattened program; drop the `src + wrapper`
+  string concat in favor of adding the wrapper as a sibling in the loaded module._
+  _Source: configure ship review (codex #2, INVESTIGATE) — NOT-in-scope for this ship._
+
+- **[P3] `cut` no-op tolerance (E0468) scales its false-positive with base volume**
+  **Priority:** P3
+  `lower_cut`'s no-op guard is `tol = NOOP_ABS.max(vb.abs() * NOOP_REL)` with
+  `NOOP_REL = 1e-6`. On a very large base the relative term dominates: a 1 m³ base
+  (1e9 mm³) gives `tol = 1000 mm³`, so a real Ø10×10 mm hole (~785 mm³) is wrongly
+  rejected as "removed no material" (E0468). Datum parts are mm-scale today so this is
+  latent, but the threshold should track the tool's expected removed volume, not the
+  base's.
+  _Fix: drop the relative term, or compute the no-op tolerance from the tool's bounding
+  volume rather than the base's; keep `NOOP_ABS` as the kernel-noise floor._
+  _Source: configure ship review (adversarial, INVESTIGATE) — NOT-in-scope for this ship._
+
+- **[P3] `union` pairwise-`fuse` on coincident/face-mated members**
+  **Priority:** P3
+  `lower_union` now pairwise-`fuse`s its members (so `union` is one cuttable solid).
+  Disjoint members return a compound (fine), but truly tangent / coincident-face stacks
+  now route through `BRepAlgoAPI_Fuse`, which can fail where the old compound never did.
+  The fuse boundary is now hardened (this ship) so a failure surfaces as a clean error
+  rather than a fault or a null shape — but a face-mated union that *should* succeed may
+  still need a healed/glued fuse. Not exercised by the current tests (all unions are
+  disjoint).
+  _Fix: add a coincident-face union OCCT test; if it fails, glue/heal before the fuse
+  (`BRepAlgoAPI_Fuse::SetGlue` / a sew pass) for face-mated members._
+  _Source: configure ship review (adversarial, INVESTIGATE) — NOT-in-scope for this ship._

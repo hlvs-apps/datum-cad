@@ -508,6 +508,9 @@ mod tests {
         fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
             self.inner.cylinder(diameter, height)
         }
+        fn cone(&mut self, base: f64, top: f64, height: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, height)
+        }
         fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.box3(dx, dy, dz)
         }

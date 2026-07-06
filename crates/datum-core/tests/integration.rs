@@ -895,6 +895,150 @@ fn box_with_zero_extent_is_rejected_e0422() {
 }
 
 #[test]
+fn cone_frustum_typechecks_and_lowers_through_the_stub() {
+    // A well-formed `cone(base_diameter, top_diameter, height, axis)` type-checks
+    // (three Lengths + an Axis -> Solid) AND lowers cleanly through the
+    // dependency-free StubBackend (datum-core builds + tests with NO OCCT) — the
+    // positivity guard accepts a proper frustum (base Ø != top Ø, both positive).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit c(); }
+        fn c() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(4.0mm, 8.0mm, 3.0mm, axis);
+        }
+    "#;
+    let r = compile(src);
+    assert!(
+        r.accepted(),
+        "a well-formed cone must type-check, got: {:?}",
+        error_messages(&r)
+    );
+    let design = r.design.expect("cone program produced IR");
+    let mut backend = StubBackend::new();
+    assert!(
+        lower(&design, &mut backend).is_ok(),
+        "a proper frustum must lower through the stub"
+    );
+}
+
+#[test]
+fn cone_point_tip_is_accepted_through_the_stub() {
+    // Exactly ONE zero diameter is a VALID true cone (a point-tipped cone, e.g. a
+    // countersink tip) — the E0469 guard must NOT reject it.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit c(); }
+        fn c() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(8.0mm, 0.0mm, 4.0mm, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = r.design.expect("point-tip cone produces IR");
+    let mut backend = StubBackend::new();
+    assert!(
+        lower(&design, &mut backend).is_ok(),
+        "a point-tipped cone (one zero diameter) must be accepted"
+    );
+}
+
+#[test]
+fn cone_with_equal_diameters_is_rejected_e0469() {
+    // E0469 fires in `lower()`, not `compile()`: a cone with EQUAL base and top
+    // diameters is just a cylinder, so the lowering pass rejects it (so authors
+    // reach for `cylinder`), mirroring the box (E0422) positivity guard.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(5.0mm, 5.0mm, 3.0mm, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(
+        result.is_err(),
+        "lower() must reject an equal-diameter cone (it is a cylinder)"
+    );
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0469") || d.message.contains("cylinder")),
+        "expected E0469 or a 'cylinder' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn cone_with_zero_height_is_rejected_e0469() {
+    // The same E0469 guard rejects a non-positive height (a zero-volume disc).
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(4.0mm, 8.0mm, 0.0mm, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return,
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(result.is_err(), "lower() must reject a zero-height cone");
+    let diags = result.unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0469") || d.message.contains("positive")),
+        "expected E0469 or a 'positive' message, got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn cone_with_both_diameters_zero_is_rejected_e0469() {
+    // A DISTINCT E0469 branch from the equal-diameter case: base AND top both zero is
+    // a line, not a solid. The point-tip cone (one end zero) is legal, so this guards
+    // only the both-zero degeneracy.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(0.0mm, 0.0mm, 3.0mm, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(
+        result.is_err(),
+        "lower() must reject a both-zero-diameter cone (it is a line)"
+    );
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0469")),
+        "expected E0469, got: {:?}",
+        diags
+    );
+}
+
+#[test]
 fn box_with_negative_extent_is_rejected_e0422() {
     // The same positivity guard rejects a negative extent (an inverted solid).
     use datum_core::geom::{lower, StubBackend};
@@ -2485,8 +2629,10 @@ mod import_geometry_phase2 {
         (design, leaf)
     }
 
-    // (2.1) BOOLEAN: union(box, imported) lowers + records a compound (the foreign solid
-    // is an ordinary operand; no special-casing).
+    // (2.1) BOOLEAN: union(box, imported) lowers + FUSES into one solid (the foreign solid
+    // is an ordinary operand; no special-casing). union is a boolean fuse, NOT a compound —
+    // a compound would be silently un-cuttable downstream (OCCT no-ops on a compound
+    // operand), so union builds one fused body (the documented contract).
     #[test]
     fn union_of_a_box_and_an_imported_solid_lowers() {
         let (mut design, imported) = design_with_imported(fixture_path());
@@ -2501,8 +2647,8 @@ mod import_geometry_phase2 {
         let mut backend = StubBackend::new();
         let root = lower(&design, &mut backend).expect("union(box, imported) must lower");
         assert!(
-            matches!(backend.node(root), Some(StubNode::Compound { .. })),
-            "union lowers to a compound over both operands, got {:?}",
+            matches!(backend.node(root), Some(StubNode::Fuse { .. })),
+            "union lowers to a boolean fuse of its operands (one solid, not a compound), got {:?}",
             backend.node(root)
         );
     }
@@ -3148,4 +3294,151 @@ mod import_geometry_phase3 {
             "pocket_to_fit + insertion_bevel auto-emit 4 verifying obligations"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// `cut(base, tool)` — general boolean subtraction (M10 keystone). These tests run
+// on the dependency-free StubBackend (no OCCT). The volume-based E0467 empty-result
+// guard needs a REAL kernel to measure, so it lives in the OCCT-gated
+// `datum-occt/tests/export.rs`; here we cover the front-end wiring: type-check
+// acceptance, stub lowering to a `Cut` node, and determinism of the IR graph.
+// ---------------------------------------------------------------------------
+mod cut_builtin {
+    use super::*;
+    use datum_core::geom::{lower, StubBackend, StubNode};
+    use datum_core::ir::ShapeKind;
+
+    // POSITIVE (datum-check level): a `cut(box, box)` program type-checks and is
+    // accepted (exit 0). The `(Solid, Solid)` signature is registered in typeck.
+    #[test]
+    fn cut_of_two_boxes_compiles() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let base = box(40.0mm, 40.0mm, 10.0mm);
+                let tool = move(box(20.0mm, 12.0mm, 6.0mm), 10.0mm, 14.0mm, 4.0mm);
+                return cut(base, tool);
+            }
+        "#;
+        let r = compile(src);
+        assert!(
+            r.accepted(),
+            "cut(box, box) must type-check and be accepted, got: {:?}",
+            error_messages(&r)
+        );
+        // The IR records a single Cut node carrying [base, tool] as its inputs.
+        let design = r.design.as_ref().expect("cut program produced IR");
+        assert!(
+            design
+                .shapes
+                .iter()
+                .any(|s| matches!(s.kind, ShapeKind::Cut) && s.inputs.len() == 2),
+            "the design must contain one Cut node over two operands"
+        );
+    }
+
+    // STUB LOWERING: `cut` lowers to a `StubNode::Cut` over both operands (the same
+    // BOP_Cut path `bore_hole`/`pocket_to_fit` already use). The stub's `volume()`
+    // returns Err, so the empty-result/no-op guards are skipped — lowering succeeds.
+    #[test]
+    fn cut_lowers_to_a_cut_node_on_the_stub() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let base = box(40.0mm, 40.0mm, 40.0mm);
+                let tool = move(box(20.0mm, 20.0mm, 30.0mm), 10.0mm, 10.0mm, 10.0mm);
+                return cut(base, tool);
+            }
+        "#;
+        let design = compile(src).design.expect("cut compiles to IR");
+        let mut backend = StubBackend::new();
+        let root = lower(&design, &mut backend).expect("cut must lower on the stub");
+        assert!(
+            matches!(backend.node(root), Some(StubNode::Cut { .. })),
+            "cut lowers to a Cut node, got {:?}",
+            backend.node(root)
+        );
+    }
+
+    // DETERMINISM: the SAME source compiled TWICE produces an IDENTICAL IR shape
+    // graph (the kind of every shape and its input edges, in order). Iteration is
+    // over `Vec`, never `HashMap`, so the graph is reproducible.
+    #[test]
+    fn cut_produces_an_identical_ir_graph_across_two_compiles() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let base = box(40.0mm, 40.0mm, 10.0mm);
+                let tool = move(cylinder(16.0mm, 10.0mm, datum_z()), 10.0mm, 10.0mm, 0.0mm);
+                return cut(base, tool);
+            }
+        "#;
+        let graph = || {
+            let design = compile(src).design.expect("cut compiles to IR");
+            design
+                .shapes
+                .iter()
+                .map(|s| (format!("{:?}", s.kind), s.inputs.clone()))
+                .collect::<Vec<_>>()
+        };
+        let a = graph();
+        let b = graph();
+        assert_eq!(
+            a, b,
+            "the same source must produce an identical IR shape graph (determinism)"
+        );
+        // Sanity: the graph actually contains the Cut keystone.
+        assert!(
+            a.iter().any(|(kind, inputs)| kind == "Cut" && inputs.len() == 2),
+            "the deterministic graph must contain the Cut node"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lane C — the hinge's DERIVED width chain resolves to the old literals (V17)
+// ---------------------------------------------------------------------------
+
+/// The rewritten `cabinet_hinge_mount` encodes its five width/countersink params as
+/// backward-referencing DERIVED defaults. Evaluating the part with NO pins must
+/// resolve each derived param to the value the old all-literal signature pinned —
+/// within 1e-9 (`25.1mm + 0.4mm` is not bit-identical to the literal `25.5mm` in
+/// f64). This pins the equivalence in CI and exercises the C2 default-scope fix.
+#[test]
+fn the_hinge_derived_defaults_resolve_to_the_old_literals() {
+    use datum_core::eval::evaluate_for_configure;
+    use std::collections::BTreeMap;
+
+    let src = example("cabinet_hinge_mount.datum");
+    let program = datum_core::parser::parse_source(&src).program;
+    let cfg = evaluate_for_configure(&program, "cabinet_hinge_mount", &BTreeMap::new());
+    assert!(
+        cfg.diagnostics.iter().all(|d| d.severity != Severity::Error),
+        "the hinge must evaluate cleanly in configure mode: {:?}",
+        cfg.diagnostics
+    );
+
+    let got = |name: &str| -> f64 {
+        cfg.resolved_args
+            .get(name)
+            .unwrap_or_else(|| panic!("resolved_args is missing `{name}`: {:?}", cfg.resolved_args))
+            .value
+    };
+    // (name, expected mm) — the derived chain against its old literal values.
+    for (name, want) in [
+        ("cav_w", 25.5),
+        ("mouth_width", 19.5),
+        ("rib_width", 31.0),
+        ("plate_width", 56.0),
+        ("cs_depth", 2.0),
+    ] {
+        assert!(
+            datum_core::units::approx_eq(got(name), want, 1e-9),
+            "derived `{name}` = {} should equal the old literal {want} (±1e-9)",
+            got(name)
+        );
+    }
+    // A free driver row keeps its literal default in the resolved map, too.
+    assert!(datum_core::units::approx_eq(got("plate_len"), 60.0, 1e-9));
+    assert!(datum_core::units::approx_eq(got("bp_width"), 25.1, 1e-9));
 }

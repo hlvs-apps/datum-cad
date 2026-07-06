@@ -1,0 +1,151 @@
+// cabinet_hinge_mount.datum — a 3D-printed slide-in mount for a euro cabinet hinge
+// baseplate, for a photobooth wall that is only 4 mm thick.
+//
+// The hinge baseplate SLIDES IN from one open end and is captured under two overhang
+// lips so it can't pull off the wall; a STOP at the far end catches it. The adapter
+// spreads the load over 8 screws (2 into 4mm wood pull out). Mount: screw the adapter
+// to the wall -> slide the baseplate in until it hits the stop -> open the door ->
+// tighten the hinge's own screws.
+//
+// DERIVED WIDTH CHAIN: the five widths are no longer independent literals — each is a
+// parameter DEFAULT that references an EARLIER parameter, so tuning one driver ripples
+// through the rest (edit a driver -> its dependents follow):
+//
+//   bp_width --(+side_clear)--> cav_w --(-2*lip_over)--> mouth_width
+//                                     \--(+2*side_wall)-> rib_width --(+2*wing_width)-> plate_width
+//   head_d  --(-screw_d)/2 --> cs_depth
+//
+// You caliper the physical baseplate (`bp_width`), pick the lateral running clearance
+// (`side_clear`), and the channel width `cav_w` — "the bottom part" the baseplate slides
+// into — follows, dragging the mouth gap, the rib, and the plate with it. In `datum
+// configure` the derived rows show live and read-only until you PIN one. `slide_clear`
+// (the baseplate THICKNESS clearance, which sets the cavity HEIGHT) stays INDEPENDENT of
+// the width chain — coupling height to width made cav_w trip `cav_bot > 0` at once
+// (f561fb2). The derived defaults evaluate to the old literals (cav_w 25.5, mouth_width
+// 19.5, rib_width 31.0, plate_width 56.0, cs_depth 2.0), so the geometry is unchanged.
+//
+// BUILD NOTE: this part is built from `box` + `cut` ONLY — a clean, single-solid
+// subtractive model. (`union` now FUSES overlapping solids into one cuttable body, so a
+// plate-plus-rib union would also work; but the all-`cut` form is the simplest robust
+// way to carve the channel and lips, so the body's thin wings are made by cutting a
+// full-thickness block down and each screw hole is two cylinder cuts. A `union` of
+// DISJOINT solids still yields a compound OCCT cannot boolean — caught now by E0468.)
+//
+//   datum build     examples/cabinet_hinge_mount.datum -o mount.stl
+//   datum draw      examples/cabinet_hinge_mount.datum -o mount.svg
+//   datum configure examples/cabinet_hinge_mount.datum   # edit a driver, the rest follows
+
+fn main() {
+    process fdm;
+    emit cabinet_hinge_mount();
+}
+
+fn cabinet_hinge_mount(
+    plate_len:     Length = 60.0mm,
+    base_thick:    Length =  3.5mm,
+    channel_thick: Length =  7.0mm,
+    bp_width:      Length = 25.1mm,                     // measured hinge baseplate
+    side_clear:    Length =  0.4mm,                     // lateral running clearance
+    cav_w:         Length = bp_width + side_clear,      // ≈ 25.5 — "the bottom part" (channel width)
+    lip_over:      Length =  3.0mm,                     // capture-lip overhang per side
+    mouth_width:   Length = cav_w - 2 * lip_over,       // ≈ 19.5 — gap between the lips
+    side_wall:     Length =  2.75mm,                    // channel side wall
+    rib_width:     Length = cav_w + 2 * side_wall,      // ≈ 31.0
+    wing_width:    Length = 12.5mm,                     // screw wing per side
+    plate_width:   Length = rib_width + 2 * wing_width, // ≈ 56.0
+    bp_thick:      Length =  3.0mm,
+    lip_thick:     Length =  1.5mm,
+    slide_clear:   Length =  0.4mm,                     // HEIGHT clearance — stays INDEPENDENT (f561fb2)
+    back_stop:     Length =  5.0mm,
+    screw_d:       Length =  4.0mm,
+    head_d:        Length =  8.0mm,
+    cs_depth:      Length = (head_d - screw_d) / 2,     // = 2.0
+    edge_margin:   Length =  6.0mm,
+    round_d:       Length =  0.6mm,
+    screw_spacing: Length = 16.0mm,
+    slot_w:        Length =  5.0mm,
+    slot_len:      Length =  7.0mm,
+) -> Solid {
+    // The CHANNEL WIDTH `cav_w` is DERIVED (`bp_width + side_clear`) — edit the
+    // measured baseplate width or the lateral clearance and it follows. It stays
+    // INDEPENDENT of `slide_clear` (the baseplate THICKNESS clearance, which only sets
+    // the cavity height) — coupling them made cav_w trip `cav_bot > 0` almost at once.
+    let cav_h:   Length = bp_thick + slide_clear;        // cavity height
+    let cav_top: Length = channel_thick - lip_thick;     // cavity roof = one lip below the rib top
+    let cav_bot: Length = cav_top - cav_h;               // cavity floor
+    let wing_w:  Length = (plate_width - rib_width) / 2;  // Y-width of each thin wing
+    let wing_h:  Length = channel_thick - base_thick;    // how much to shave off each wing top
+
+    require(cav_w > bp_width);                            // channel wider than baseplate (positive clearance)
+    require(mouth_width < bp_width);                      // lips must overhang the baseplate
+    require(mouth_width < cav_w);                         // the mouth is narrower than the channel below it
+    require(rib_width > cav_w);                           // rib must contain the cavity
+    require(plate_width > rib_width);                     // the wings extend the rib outward
+    require(base_thick < channel_thick);                 // rib taller than the wings
+    require(cav_bot > 0.0mm);                             // a real floor under the cavity
+    require(lip_thick < channel_thick);
+    require(back_stop < plate_len);
+    require(screw_spacing + slot_len < plate_width);     // both across-slide slots fit across the plate
+    require(slot_w < plate_len);
+
+    let z: Axis = datum_z();
+    let chan_len: Length = plate_len - back_stop + 1.0mm; // run past the entry edge so it's open
+
+    // 1. BODY: a full-thickness block with the two wings shaved down to base_thick.
+    //    (box + cut only — no union, see the build note above.)
+    let b0 = box(plate_len, plate_width, channel_thick);
+    let b1 = cut(b0, move(box(plate_len, wing_w, wing_h), 0.0mm, 0.0mm, base_thick));
+    let b2 = cut(b1, move(box(plate_len, wing_w, wing_h), 0.0mm, plate_width - wing_w, base_thick));
+    // FILLET (round) the outer/structural edges of the clean stepped block HERE. Fillets
+    // round the edges AND blend roundly where they meet — chamfers leave flat, faceted
+    // corners. Done on the clean block; filleting the finished part fails on the
+    // channel/lip-retract slivers, so the channel + hole edges stay sharp.
+    let body = fillet(b2, round_d);
+
+    // 2. CAVITY (baseplate pocket) + 3. MOUTH (narrower top slot) -> the lips between
+    //    them are the UNDERCUT that holds the baseplate down.
+    let c1 = cut(body, move(box(chan_len, cav_w, cav_h),
+                            back_stop, (plate_width - cav_w) / 2, cav_bot));
+    let c2 = cut(c1, move(box(chan_len, mouth_width, channel_thick - cav_top + 1.0mm),
+                          back_stop, (plate_width - mouth_width) / 2, cav_top));
+
+    // 4. EIGHT COUNTERSUNK wood-screw holes through the thin wings (pilot cylinder + cone).
+    let row_f: Length = edge_margin;
+    let row_b: Length = plate_width - edge_margin;
+    let span:  Length = plate_len - 2 * edge_margin;
+    let cx0: Length = edge_margin;
+    let cx1: Length = edge_margin + span / 3;
+    let cx2: Length = edge_margin + 2 * span / 3;
+    let cx3: Length = plate_len - edge_margin;
+
+    let d1 = drill(c2, cx0, row_f, base_thick, screw_d, head_d, cs_depth);
+    let d2 = drill(d1, cx1, row_f, base_thick, screw_d, head_d, cs_depth);
+    let d3 = drill(d2, cx2, row_f, base_thick, screw_d, head_d, cs_depth);
+    let d4 = drill(d3, cx3, row_f, base_thick, screw_d, head_d, cs_depth);
+    let d5 = drill(d4, cx0, row_b, base_thick, screw_d, head_d, cs_depth);
+    let d6 = drill(d5, cx1, row_b, base_thick, screw_d, head_d, cs_depth);
+    let d7 = drill(d6, cx2, row_b, base_thick, screw_d, head_d, cs_depth);
+    let d8 = drill(d7, cx3, row_b, base_thick, screw_d, head_d, cs_depth);
+
+    // 5. The channel + capture lips run the FULL length, so the baseplate is held down
+    //    along its whole length (no end recess — the channel just runs clean, per the
+    //    reference model). TWO screw slots in the channel floor for the baseplate's two
+    //    screws: `screw_spacing` apart, LONG across the slide (matching the hinge's own
+    //    slotted holes). Positions are PLACEHOLDERS pending measurement.
+    let hole_x: Length = back_stop + 20.0mm - slot_w / 2;
+    let sy1: Length = plate_width / 2 - screw_spacing / 2 - slot_len / 2;
+    let sy2: Length = plate_width / 2 + screw_spacing / 2 - slot_len / 2;
+    let s1 = cut(d8, move(box(slot_w, slot_len, base_thick + 1.0mm), hole_x, sy1, -0.5mm));
+    return cut(s1, move(box(slot_w, slot_len, base_thick + 1.0mm), hole_x, sy2, -0.5mm));
+}
+
+// Drill ONE COUNTERSUNK wood-screw hole at (x, y): a shank/pilot cylinder through the
+// wing, plus an analytic `cone` (shank Ø -> head Ø) at the front face so the tapered
+// wood-screw head sits flush.
+fn drill(plate: Solid, x: Length, y: Length, t: Length,
+         shank_d: Length, head_d: Length, cs_depth: Length) -> Solid {
+    let z: Axis = datum_z();
+    let pilot = cut(plate, move(cylinder(shank_d, t, z), x, y, 0.0mm));
+    let cs = cone(shank_d, head_d, cs_depth, z);   // analytic frustum: shank Ø -> head Ø (smooth)
+    return cut(pilot, move(cs, x, y, t - cs_depth));
+}
