@@ -1007,6 +1007,38 @@ fn cone_with_zero_height_is_rejected_e0469() {
 }
 
 #[test]
+fn cone_with_both_diameters_zero_is_rejected_e0469() {
+    // A DISTINCT E0469 branch from the equal-diameter case: base AND top both zero is
+    // a line, not a solid. The point-tip cone (one end zero) is legal, so this guards
+    // only the both-zero degeneracy.
+    use datum_core::geom::{lower, StubBackend};
+    let src = r#"
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(0.0mm, 0.0mm, 3.0mm, axis);
+        }
+    "#;
+    let r = compile(src);
+    let design = match r.design {
+        Some(d) => d,
+        None => return, // a stricter compile-time rejection is also acceptable
+    };
+    let mut backend = StubBackend::new();
+    let result = lower(&design, &mut backend);
+    assert!(
+        result.is_err(),
+        "lower() must reject a both-zero-diameter cone (it is a line)"
+    );
+    let diags = result.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0469")),
+        "expected E0469, got: {:?}",
+        diags
+    );
+}
+
+#[test]
 fn box_with_negative_extent_is_rejected_e0422() {
     // The same positivity guard rejects a negative extent (an inverted solid).
     use datum_core::geom::{lower, StubBackend};
