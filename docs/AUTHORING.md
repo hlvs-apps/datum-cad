@@ -370,8 +370,14 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `provide(face: Face, sig: struct)` | register an interface on a face | `provide(body.inner, Bore { d: 8.0mm, fit: H7 });` |
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
 | `bolt(a: Face, b: Face, fastener: StandardPart)` | join two interfaces through a fastener | `bolt(plate_a.inner, plate_b.inner, screw);` |
+| `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
 
 Notes:
+- `bayonet(a, b, angle)` seats the mated part coaxially and turns it by `angle` to lock. The twist
+  locks the axial spin, so **one** bayonet fully constrains the part (all 6 DOF) — unlike a single
+  `bolt`, which leaves the spin free and is flagged loose. `angle` is an `Angle` in `(0, 2π]` (a
+  non-locking `0` or over-wound `> 2π` is `E0354`). Its insertion **order** reports `INDETERMINATE`
+  (a straight `+Z` drop cannot express the insert-then-twist motion).
 - A **face** is any `solid.fieldname` (the field name is arbitrary and symbolic —
   `body.inner`, `body.axis`, `seat.head` all yield a `Face`). It is not pre-declared.
 - A face carries **at most one** interface; a second `provide` on the same face is

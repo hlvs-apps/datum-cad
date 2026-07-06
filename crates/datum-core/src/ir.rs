@@ -1133,7 +1133,12 @@ impl DofSet {
 ///    by a norm screw (a [`StandardPart`] index).
 ///  - [`ConnectorKind::GearMesh`] — fixed center distance + parallel axes (the
 ///    existing `connect(mesh, mesh)`); the meshed gear is MEANT to spin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///  - [`ConnectorKind::Bayonet`] — a coaxial seat locked by a twist through
+///    `lock_angle` (the `bayonet(a, b, angle)` connector); fully constrained.
+///
+/// (`Eq` is not derived: [`ConnectorKind::Bayonet`] carries an `f64` lock angle,
+/// which is only `PartialEq` — `ConnectorKind` is never used as a set/map key.)
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ConnectorKind {
     /// A shaft-in-bore / pin: align `b`'s axis onto `a`'s axis. Removes 4 DOF
     /// (2 perpendicular translation + 2 tilt); leaves axial slide + spin.
@@ -1151,6 +1156,17 @@ pub enum ConnectorKind {
     /// it removes 5 DOF and declares the remaining spin (`Rz`) as an intentional
     /// freedom (see [`Connector::default_intended_free`]).
     GearMesh,
+    /// A BAYONET joint: a coaxial seat that is LOCKED by a twist through
+    /// `lock_angle` radians about the connector axis (the `bayonet(a, b, angle)`
+    /// connector). The seating removes the same 5 DOF as [`ConnectorKind::Bolted`]
+    /// (`Tx Ty Tz Rx Ry` — a locked bayonet resists axial withdrawal) AND the
+    /// twist LOCKS the residual spin `Rz`, so a single bayonet fully constrains the
+    /// mated part (removes all 6 DOF; see [`ConnectorKind::removed_dof`]). The
+    /// `lock_angle` is validated to `(0, 2π]` where the connector is built.
+    Bayonet {
+        /// The locking twist about the connector axis, in radians (`(0, 2π]`).
+        lock_angle: f64,
+    },
 }
 
 impl ConnectorKind {
@@ -1161,6 +1177,7 @@ impl ConnectorKind {
             ConnectorKind::FaceMate => "face-mate",
             ConnectorKind::Bolted { .. } => "bolted",
             ConnectorKind::GearMesh => "gear-mesh",
+            ConnectorKind::Bayonet { .. } => "bayonet",
         }
     }
 
@@ -1175,6 +1192,7 @@ impl ConnectorKind {
     /// | face-mate | Tz Rx Ry                | Tx Ty (in-plane), Rz (spin)  |
     /// | bolted    | Tx Ty Tz Rx Ry          | Rz (spin about the bolt)     |
     /// | gear-mesh | Tx Ty Tz Rx Ry          | Rz (spin — INTENTIONAL)      |
+    /// | bayonet   | Tx Ty Tz Rx Ry Rz       | — (fully locked by the twist)|
     pub fn removed_dof(self) -> DofSet {
         match self {
             ConnectorKind::Coaxial => {
@@ -1183,6 +1201,13 @@ impl ConnectorKind {
             ConnectorKind::FaceMate => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
             ConnectorKind::Bolted { .. } | ConnectorKind::GearMesh => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
+            }
+            // A bayonet seats like a bolt (Tx Ty Tz Rx Ry) AND its twist LOCKS the
+            // residual spin Rz — so it removes all 6 DOF (fully constrained). Unlike
+            // a single bolt (which leaves Rz free and is flagged loose), one locked
+            // bayonet is enough to fully locate the mated part.
+            ConnectorKind::Bayonet { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry, Dof::Rz])
             }
         }
     }
@@ -1233,9 +1258,12 @@ impl Connector {
     pub fn default_intended_free(kind: ConnectorKind) -> DofSet {
         match kind {
             ConnectorKind::GearMesh => DofSet::from_slice(&[Dof::Rz]),
-            ConnectorKind::Coaxial | ConnectorKind::FaceMate | ConnectorKind::Bolted { .. } => {
-                DofSet::EMPTY
-            }
+            // A bayonet's spin is LOCKED by the twist, not an intended freedom — so,
+            // like every non-gear kind, it declares nothing intentionally free.
+            ConnectorKind::Coaxial
+            | ConnectorKind::FaceMate
+            | ConnectorKind::Bolted { .. }
+            | ConnectorKind::Bayonet { .. } => DofSet::EMPTY,
         }
     }
 

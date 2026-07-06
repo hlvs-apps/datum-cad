@@ -1560,6 +1560,7 @@ impl<'a> Evaluator<'a> {
             "provide" => return self.eval_provide(args, span, scope),
             "connect" => return self.eval_connect(args, span, scope),
             "bolt" => return self.eval_bolt(args, span, scope),
+            "bayonet" => return self.eval_bayonet(args, span, scope),
             // Standard-part builders read bare designation tokens un-evaluated.
             "cap_screw" | "hex_nut" | "ball_bearing" => {
                 return self.eval_standard_builder(&name, args, span)
@@ -2992,6 +2993,74 @@ impl<'a> Evaluator<'a> {
         };
         self.design
             .add_connector(Connector::new(ConnectorKind::Bolted { fastener }, a, b, span));
+        Ok(Value::Unit)
+    }
+
+    /// `bayonet(a, b, angle)` — a coaxial seat LOCKED by a twist of `angle` about the
+    /// connector axis. The two operands are provided interfaces (as in `bolt`); the
+    /// 3rd argument is the locking twist, an ANGLE. Its dimension is enforced by
+    /// typeck; here we enforce the RANGE `(0, 2π]` at eval — a runtime range guard
+    /// mirroring revolve's E0428 (a lock of 0 does not lock, and > 2π over-winds
+    /// past a full turn). The `Bayonet` connector fully constrains the mated part
+    /// (removes all 6 DOF), so a single bayonet is not flagged loose.
+    fn eval_bayonet(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("bayonet", args)?;
+        if exprs.len() != 3 {
+            self.fatal(
+                format!("`bayonet` takes 3 arguments, found {}", exprs.len()),
+                span,
+                "E0352",
+            );
+            return Err(Abort);
+        }
+        let a = self.resolve_connect_operand(exprs[0], scope)?;
+        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        let lock_angle = match self.eval_expr(exprs[2], scope)? {
+            // Must be an ANGLE (stored in radians). A Length/Count here would be
+            // consumed verbatim as radians and silently mis-lock the joint — reject
+            // any other dimension (defensive; typeck pre-empts a wrong dimension).
+            Value::Number(q) if q.dim == crate::units::Dimension::Angle => {
+                // The locking twist must lie in (0, 2π]: 0 (or a non-finite value)
+                // does not lock, and more than a full turn over-winds. This is the
+                // new range guard, mirroring revolve's runtime E0428.
+                if !(q.value > 0.0 && q.value <= std::f64::consts::TAU) {
+                    self.fatal(
+                        format!(
+                            "the bayonet lock angle must be in (0, 2π] radians, found {} rad",
+                            q.value
+                        ),
+                        exprs[2].span(),
+                        "E0354",
+                    );
+                    return Err(Abort);
+                }
+                q.value
+            }
+            Value::Number(q) => {
+                self.fatal(
+                    format!(
+                        "the 3rd argument of `bayonet` (lock angle) must be an angle, found a {}",
+                        q.dim.type_name()
+                    ),
+                    exprs[2].span(),
+                    "E0353",
+                );
+                return Err(Abort);
+            }
+            other => {
+                self.fatal(
+                    format!(
+                        "the 3rd argument of `bayonet` (lock angle) must be an angle, found {}",
+                        other.kind_name()
+                    ),
+                    exprs[2].span(),
+                    "E0353",
+                );
+                return Err(Abort);
+            }
+        };
+        self.design
+            .add_connector(Connector::new(ConnectorKind::Bayonet { lock_angle }, a, b, span));
         Ok(Value::Unit)
     }
 
@@ -4827,6 +4896,76 @@ mod tests {
                 .iter()
                 .any(|d| d.message.contains("must be a norm fastener")),
             "expected a fastener-type error, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    /// A two-plate design joined by `bayonet(a.inner, b.inner, <angle>)`.
+    fn bayonet_src(angle: &str) -> String {
+        format!(
+            r#"
+            struct Bore {{ d: Length, fit: FitClass }}
+            fn plate() -> Solid {{
+                let axis: Axis = datum_z();
+                let blank = cylinder(24.0mm, 6.0mm, axis);
+                let body  = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore {{ d: 8.0mm, fit: H12 }});
+                return body;
+            }}
+            fn joined() -> Solid {{
+                let a = plate();
+                let b = plate();
+                bayonet(a.inner, b.inner, {angle});
+                return union(a, b);
+            }}
+            fn main() {{ emit joined(); }}
+            "#
+        )
+    }
+
+    #[test]
+    fn bayonet_creates_a_bayonet_connector_with_the_lock_angle() {
+        let r = eval(&bayonet_src("30deg"));
+        assert!(!r.has_errors(), "bayonet assembly evaluates: {:?}", r.diagnostics);
+        assert_eq!(r.design.connectors.len(), 1);
+        let conn = &r.design.connectors[0];
+        match conn.kind {
+            crate::ir::ConnectorKind::Bayonet { lock_angle } => {
+                assert!(
+                    (lock_angle - 30.0_f64.to_radians()).abs() < 1e-9,
+                    "lock angle should be 30deg in radians, got {lock_angle}"
+                );
+            }
+            other => panic!("expected a Bayonet connector, got {other:?}"),
+        }
+        // The twist LOCKS the residual spin, so a bayonet removes all 6 DOF (unlike a
+        // single bolt, which leaves Rz free) and declares nothing intentionally free.
+        assert_eq!(conn.removed_dof().count(), 6);
+        assert!(conn.intended_free.is_empty());
+        // A bayonet is a positioning connector, not a signature-paired connection.
+        assert!(r.design.connections.is_empty());
+    }
+
+    #[test]
+    fn bayonet_rejects_a_zero_lock_angle() {
+        // A lock of 0 does not lock — the (0, 2π] range guard (E0354) fires.
+        let r = eval(&bayonet_src("0deg"));
+        assert!(r.has_errors(), "a zero lock angle must be rejected");
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0354")),
+            "expected the E0354 range guard, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn bayonet_rejects_an_over_full_turn_lock_angle() {
+        // More than a full turn (> 2π) over-winds — the same E0354 range guard fires.
+        let r = eval(&bayonet_src("720deg"));
+        assert!(r.has_errors(), "an over-full-turn lock angle must be rejected");
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0354")),
+            "expected the E0354 range guard, got: {:?}",
             r.diagnostics
         );
     }

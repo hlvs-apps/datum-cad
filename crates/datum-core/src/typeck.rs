@@ -1646,6 +1646,38 @@ impl Checker {
                     }
                 }
             }
+            "bayonet" => {
+                self.expect_arity(name, 3, &arg_types, span);
+                // The two operands are provided interfaces (like `connect`/`bolt`).
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Face | Type::Error) {
+                        self.error(
+                            format!(
+                                "`bayonet` operands must be provided interfaces, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+                // The 3rd argument is the locking twist — an ANGLE specifically. A
+                // Length (or any other dimension) here is a dimension mismatch (a
+                // static type error, mirroring revolve's angle slot); the (0, 2π]
+                // RANGE guard fires later at eval (a new E-code, like revolve's
+                // runtime E0428).
+                if let Some((t, s)) = arg_types.get(2) {
+                    if !matches!(t, Type::Scalar(Dimension::Angle) | Type::Error) {
+                        self.error(
+                            format!(
+                                "the 3rd argument of `bayonet` (lock angle) must be an angle, \
+                                 found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+            }
             _ => unreachable!("is_reserved_callee gate is exhaustive"),
         }
         Type::Unit
@@ -1763,7 +1795,7 @@ impl Scope {
 fn is_reserved_callee(name: &str) -> bool {
     matches!(
         name,
-        "require" | "ensure" | "obligation" | "provide" | "connect" | "bolt"
+        "require" | "ensure" | "obligation" | "provide" | "connect" | "bolt" | "bayonet"
     )
 }
 
@@ -2526,6 +2558,78 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "revolve with three args must be rejected by typeck"
+        );
+    }
+
+    /// A plate with a provided `Bore` interface, plus a `bayonet(...)` joining two of
+    /// them with `angle` in the 3rd slot — the shared fixture for the bayonet tests.
+    fn bayonet_src(angle: &str) -> String {
+        format!(
+            r#"
+            struct Bore {{ d: Length, fit: FitClass }}
+            fn plate() -> Solid {{
+                let axis: Axis = datum_z();
+                let blank = cylinder(24.0mm, 6.0mm, axis);
+                let body  = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore {{ d: 8.0mm, fit: H12 }});
+                return body;
+            }}
+            fn joined() -> Solid {{
+                let a = plate();
+                let b = plate();
+                bayonet(a.inner, b.inner, {angle});
+                return union(a, b);
+            }}
+            fn main() {{ process fdm; emit joined(); }}
+            "#
+        )
+    }
+
+    #[test]
+    fn bayonet_type_checks() {
+        // `bayonet(interface, interface, Angle)` with the right shapes accepts.
+        let r = typeck(&bayonet_src("30deg"));
+        assert!(
+            error_messages(&r).is_empty(),
+            "bayonet(iface, iface, Angle) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn bayonet_with_a_length_lock_angle_is_a_dimension_error() {
+        // The 3rd slot must be an Angle; a Length there is a dimension mismatch (a
+        // static type error, NOT the runtime range guard E0354).
+        let r = typeck(&bayonet_src("6.0mm"));
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Length in the lock-angle slot of bayonet must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn bayonet_with_wrong_arity_is_rejected() {
+        // `bayonet` is fixed-arity (a, b, angle); dropping the angle is an arity error.
+        let bad = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body  = bore_hole(cylinder(24.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn joined() -> Solid {
+                let a = plate();
+                let b = plate();
+                bayonet(a.inner, b.inner);
+                return union(a, b);
+            }
+            fn main() { process fdm; emit joined(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "bayonet with two args must be rejected by typeck"
         );
     }
 

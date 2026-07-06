@@ -83,7 +83,7 @@ if   else   for   in
 `process` is a **soft keyword**: it doubles as the field name in `part.process` (the only
 keyword usable after `.`). No other reserved word may be a field name.
 
-The contract callees `require`, `ensure`, `obligation`, `provide`, `connect`, `bolt` and the
+The contract callees `require`, `ensure`, `obligation`, `provide`, `connect`, `bolt`, `bayonet` and the
 builders are **not** reserved — they are ordinary identifiers the checker interprets by name.
 
 ### 1.3 Identifiers
@@ -172,7 +172,7 @@ type := Ident                              ; a named type
 | StandardPart | `StandardPart` | `cap_screw` / `hex_nut` / `ball_bearing` |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
-| Unit | *(shown as `()` in diagnostics)* | statement / void fn; `provide`/`connect`/`bolt`/`require`/`ensure`/`obligation` all return Unit |
+| Unit | *(shown as `()` in diagnostics)* | statement / void fn; `provide`/`connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit |
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Bool`, `Solid`, `Part`, `Axis`,
@@ -660,7 +660,7 @@ fn main() {
 ```
 
 A bare expression statement is the fallthrough — this is how contract calls and connectors are
-written as statements: `require(...);`, `connect(...);`, `provide(...);`, `bolt(...);`.
+written as statements: `require(...);`, `connect(...);`, `provide(...);`, `bolt(...);`, `bayonet(...);`.
 
 Statements nest arbitrarily: `if c { for i in 0..3 { … } }`.
 
@@ -976,6 +976,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `provide(face, signature)` | 2 | `Face`, `Struct(_)` | registers an interface on a face (one per face; duplicate → `E0332`) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
+| `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
 
 Key semantics:
 
@@ -983,10 +984,17 @@ Key semantics:
   (`clearance`/`interference`/`center_distance`) against a constant threshold, e.g.
   `obligation(clearance(g1, g2) >= 0.2mm, fdm)`. The 2nd argument names the process the
   obligation is checked under. This is the **only** legal context for `clearance`/`interference`.
-- The two `connect`/`bolt` operands must each be a **face with a `provide`d interface**
+- The two `connect`/`bolt`/`bayonet` operands must each be a **face with a `provide`d interface**
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
   rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
   (a non-Length there is rejected; a non-positive value is `E0331`).
+- `bayonet(a, b, angle)` is a coaxial seat LOCKED by a twist: the mated part is seated on the
+  shared axis and turned by `angle` to lock. The twist locks the axial spin, so a **single**
+  bayonet fully constrains the part (removes all 6 DOF — unlike a single `bolt`, which leaves the
+  spin free and is flagged loose). The 3rd arg is an `Angle` (a non-Angle is a dimension error);
+  its value must lie in `(0, 2π]` radians (a non-locking `0` or an over-wound `> 2π` is `E0354`).
+  A bayonet's `+Z` insertion **order** is reported `INDETERMINATE` — a straight `+Z` drop cannot
+  express the insert-then-twist motion (that compound path is the robot-plan module's job).
 - `require`/`ensure` predicates are `Bool` — i.e. comparison expressions
   (`teeth >= 8`, `center_distance(g1,g2) == module*(z1+z2)/2`).
 

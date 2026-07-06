@@ -441,6 +441,39 @@ expression, or fraction.
 **Fix:** `bolt(face_a, face_b, fastener)` — exactly 3 args; the 3rd must be a `StandardPart`
 (`cap_screw`/`hex_nut`/`ball_bearing`).
 
+#### E0352 / E0353 — `bayonet` arity / 3rd arg not an angle *(typeck pre-empts → `E0100`)*
+`bayonet(a, b, angle)` takes exactly 3 args; the 3rd is the locking twist, an `Angle`. Arity
+(`E0352`) and the wrong-dimension case (`E0353`) are caught earlier by typeck as `E0100` (a `Length`
+in the angle slot is a static dimension error). **Fix:** `bayonet(face_a, face_b, 30deg)` — two
+provided interfaces and an `Angle` twist.
+
+#### E0354 — `bayonet` lock angle out of range `(0, 2π]` (genuinely fires)
+The locking twist must lie in `(0, 2π]` radians: `0` (or a non-finite value) does not lock, and more
+than a full turn (`> 2π`) over-winds. This is the runtime range guard (mirroring revolve's `E0428`);
+the dimension of the argument is enforced earlier by typeck.
+```
+struct Bore { d: Length, fit: FitClass }
+fn plate() -> Solid {
+  let body = bore_hole(cylinder(24.0mm, 6.0mm, datum_z()), 8.0mm, datum_z());
+  provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+  return body;
+}
+fn main() {
+  let a = plate();
+  let b = plate();
+  bayonet(a.inner, b.inner, 0deg);   // [E0354] lock angle must be in (0, 2π]
+  emit union(a, b);
+}
+```
+**Fix (E0354):** give a locking twist strictly greater than `0` and at most a full turn (`2π`,
+i.e. `360deg`), e.g. `30deg`.
+
+> **Insertion order for a bayonet is `INDETERMINATE` by design.** A locked bayonet seats the mated
+> part with a real `Rz(lock_angle)` twist, and `datum assembly`'s `+Z` insertion-**order** solver
+> only models straight axial drops — it soundly degrades to `INDETERMINATE` rather than claim a
+> straight `+Z` insertion exists. This is expected (not a source bug); the compound insert-then-twist
+> path is produced by the robot-plan module, not the insertion-order solver.
+
 ### Overrides / processes / emit / assignment (optimizer + main-body rules)
 
 | Code | Condition | Message / fix |
@@ -1005,8 +1038,8 @@ change the design so the obligation's measured predicate holds.
 
 - **`E0007`** is **not** a real code — it appears only in a doc-comment example in `diag.rs`.
 - **`E0115`** does not exist (gap in the E011x band).
-- **`E0361`**, **`E0333`–`E0339`**, **`E0348`/`E0349`**, **`E0352`–`E0359`**, **`E0379`** are unused
-  gaps.
+- **`E0361`**, **`E0333`–`E0339`**, **`E0348`/`E0349`**, **`E0355`–`E0359`**, **`E0379`** are unused
+  gaps. (`E0352`–`E0354` are the `bayonet` connector codes.)
 - `discharge.rs` emits no `E`-codes; it produces a `Status` (Pass/Fail/Indeterminate) that the CLI
   renders as `D0001`/`D0002`/`D0003`.
 

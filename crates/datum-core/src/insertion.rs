@@ -269,8 +269,13 @@ pub fn solve_order(
     };
 
     // SOUNDNESS GUARD: the single straight `+Z` insertion axis is only valid for
-    // PURE-TRANSLATION placements. The connector solver only ever emits those today,
-    // but if a future solver placed a member with a rotation (or any non-finite
+    // PURE-TRANSLATION placements. Most connectors emit those, but a BAYONET joint
+    // seats a part with a real Rz(lock_angle) twist (a non-identity solved rotation),
+    // so this guard correctly and EXPECTEDLY degrades a bayonet-containing assembly to
+    // `Indeterminate`: a single straight `+Z` drop cannot express the insert-then-twist
+    // motion (that compound insert+twist path is produced later by the robot_plan
+    // module, not by this insertion-order solver). Do NOT weaken this guard to admit a
+    // rotated placement — if a member is placed with a rotation (or any non-finite
     // transform), a part needing a rotated/lateral approach could not be cleared by a
     // `+Z` drop and we must NOT silently report it `Ordered`. Degrade the whole search
     // to `Indeterminate` (a soft fail) rather than trust the `+Z`-only model.
@@ -1277,6 +1282,45 @@ mod tests {
         assert!(report.blocked.is_empty());
         // The order covers both members, ground (0) first.
         assert_eq!(report.order, vec![0, 1]);
+    }
+
+    /// Two plates joined by a `bayonet` — the placed part carries a real Rz(30deg)
+    /// lock twist. Exercises the soundness guard: a rotated solved placement cannot
+    /// be cleared by a single straight `+Z` drop, so the order is `Indeterminate`.
+    const BAYONET: &str = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn main() { emit joined(); }
+        fn plate() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(40.0mm, 6.0mm, axis);
+            let body  = bore_hole(blank, 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+            return body;
+        }
+        fn joined() -> Solid {
+            let a = plate();
+            let b = plate();
+            bayonet(a.inner, b.inner, 30deg);
+            return union(a, b);
+        }
+    "#;
+
+    #[test]
+    fn a_bayonet_twist_makes_the_insertion_order_indeterminate() {
+        // EXPECTED: a bayonet seats the part with a non-identity Rz(lock_angle) twist,
+        // which the `+Z`-only insertion model cannot express — the soundness guard
+        // degrades the whole order to `Indeterminate` (never a silent "assemblable").
+        // The compound insert+twist path is the robot_plan module's job, not this
+        // insertion-order solver's. (Do NOT weaken the guard to "fix" this.)
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = order(BAYONET, &mut b);
+        assert_eq!(
+            report.outcome,
+            OrderOutcome::Indeterminate,
+            "a bayonet's lock twist must degrade the +Z order to Indeterminate: {}",
+            report.detail
+        );
+        assert!(report.is_indeterminate());
     }
 
     #[test]
