@@ -250,10 +250,50 @@ fn build_content_stream(layout: &SheetLayout, images: &[(String, PlacedRect)]) -
         for t in &section.texts {
             emit_text(&mut s, layout.sheet_h, t);
         }
+        // Robot-grasp overlay lines (the `datum robot-plan` crosshair + jaw arrows), drawn
+        // LAST in a colored stroke, then the stroke color is reset to black so a later
+        // section is unaffected. Empty on a non-robot-plan sheet.
+        if !section.overlay.is_empty() {
+            for o in &section.overlay {
+                emit_overlay_line(&mut s, layout.sheet_h, o);
+            }
+            s.extend_from_slice(b"0 0 0 RG\n");
+        }
     }
 
     s.extend_from_slice(b"Q\n");
     s
+}
+
+/// Emit one overlay line: set the stroke COLOR (`r g b RG`, each 0..1) and width, move/line/
+/// stroke — the colored analogue of [`emit_line`]. Y is flipped per endpoint like every
+/// other stroke. The color components print via [`format_value`] so the stream stays
+/// deterministic.
+fn emit_overlay_line(s: &mut Vec<u8>, sheet_h: f64, o: &crate::draw::OverlayLine) {
+    let x1 = format_value(o.x1 * K);
+    let y1 = format_value((sheet_h - o.y1) * K);
+    let x2 = format_value(o.x2 * K);
+    let y2 = format_value((sheet_h - o.y2) * K);
+    let w = format_value(o.width * K);
+    let r = format_value(o.color[0] as f64 / 255.0);
+    let g = format_value(o.color[1] as f64 / 255.0);
+    let b = format_value(o.color[2] as f64 / 255.0);
+    s.extend_from_slice(r.as_bytes());
+    s.push(b' ');
+    s.extend_from_slice(g.as_bytes());
+    s.push(b' ');
+    s.extend_from_slice(b.as_bytes());
+    s.extend_from_slice(b" RG\n");
+    s.extend_from_slice(w.as_bytes());
+    s.extend_from_slice(b" w\n");
+    s.extend_from_slice(x1.as_bytes());
+    s.push(b' ');
+    s.extend_from_slice(y1.as_bytes());
+    s.extend_from_slice(b" m ");
+    s.extend_from_slice(x2.as_bytes());
+    s.push(b' ');
+    s.extend_from_slice(y2.as_bytes());
+    s.extend_from_slice(b" l S\n");
 }
 
 /// Emit one image XObject draw at a placed sheet rect (M11 `--color`). PDF image space is
@@ -392,6 +432,7 @@ mod tests {
             ],
             rects: Vec::new(),
             texts: vec![TextP { x: 10.0, y: 45.0, size: 3.0, content: "FRONT".to_string() }],
+            overlay: Vec::new(),
         };
         let tb = LayoutSection {
             kind: SectionKind::TitleBlock,
@@ -405,6 +446,7 @@ mod tests {
                 size: 3.0,
                 content: "overall: 20 × 20 × 20 mm".to_string(),
             }],
+            overlay: Vec::new(),
         };
         SheetLayout { sheet_w: 297.0, sheet_h: 210.0, scale: 1.0, sections: vec![view, tb] }
     }

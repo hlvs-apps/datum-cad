@@ -104,6 +104,43 @@ pub struct RasterImage {
     pub rgb: Vec<u8>,
 }
 
+/// A robot-grasp overlay marker, in the part's OWN 3D frame (mm) — the `datum robot-plan`
+/// pick/feeder annotation. [`Drawing::layout`] projects it into EACH view (the same HLR
+/// frame the segments use), so the grip lands consistently across the four views. It draws
+/// a crosshair at [`position`](GripOverlay::position) and a jaw-close SPAN of length
+/// `2·half_len_mm` along [`close_axis`](GripOverlay::close_axis) with inward arrowheads
+/// (the closing jaws). Purely additive: an empty [`Drawing::overlays`] leaves every render
+/// byte-for-byte the un-annotated drawing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GripOverlay {
+    /// The grasp point (AABB center), in the part's own frame (mm).
+    pub position: [f64; 3],
+    /// The unit axis the jaws close along, in the part's own frame.
+    pub close_axis: [f64; 3],
+    /// Half the jaw span (mm) — the span line runs `position ± close_axis · half_len_mm`.
+    pub half_len_mm: f64,
+}
+
+/// A placed overlay line (mm, top-left origin, Y-down) with an explicit RGB `color`, drawn
+/// ON TOP of a view's wireframe OR shaded raster (unlike a [`LineP`], which a shaded view
+/// replaces with its raster). Carries the grip crosshair + jaw-close arrows so they stay
+/// visible over a colored render. Always solid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayLine {
+    /// First endpoint x (mm).
+    pub x1: f64,
+    /// First endpoint y (mm, Y-down).
+    pub y1: f64,
+    /// Second endpoint x (mm).
+    pub x2: f64,
+    /// Second endpoint y (mm, Y-down).
+    pub y2: f64,
+    /// The stroke width (mm).
+    pub width: f64,
+    /// The stroke color (R, G, B).
+    pub color: [u8; 3],
+}
+
 /// One projected view: its direction + 2D segments (already quantized and
 /// canonical-ordered by the backend), used with its own 2D bounding box for layout.
 #[derive(Clone, Debug)]
@@ -139,6 +176,10 @@ pub struct Drawing {
     pub units: &'static str,
     /// The crate VERSION string stamped into the title block.
     pub version: String,
+    /// Robot-grasp overlays, in the part's OWN 3D frame — the `datum robot-plan` pick
+    /// annotation. Projected into every view by [`Drawing::layout`]. Empty by default
+    /// (every non-robot-plan caller), so the render is byte-for-byte unchanged.
+    pub overlays: Vec<GripOverlay>,
 }
 
 /// Project the four Phase-1 views of `root` and measure its overall extents, returning
@@ -240,6 +281,9 @@ pub fn project_drawing_with(
             overall: None,
             units: "mm",
             version: version.clone(),
+            // The provisional layout only reads each view's placed slot rect (sized by the
+            // segments); overlays never affect placement, so leave them empty here.
+            overlays: Vec::new(),
         };
         let provisional_layout = provisional.layout();
         for view in views.iter_mut() {
@@ -323,6 +367,9 @@ pub fn project_drawing_with(
         overall,
         units: "mm",
         version,
+        // Overlays are attached by the caller (the robot-plan CLI) after projection; the
+        // default drawing has none, so its render is byte-for-byte the un-annotated sheet.
+        overlays: Vec::new(),
     };
     Ok((drawing, warnings))
 }
@@ -424,6 +471,10 @@ pub struct LayoutSection {
     pub rects: Vec<RectP>,
     /// Placed text items (view labels, title-block rows).
     pub texts: Vec<TextP>,
+    /// Placed robot-grasp overlay lines (the `datum robot-plan` crosshair + jaw arrows),
+    /// drawn ON TOP of the wireframe/raster in their own color. Empty unless the
+    /// [`Drawing`] carries [`overlays`](Drawing::overlays); the title block never has any.
+    pub overlay: Vec<OverlayLine>,
 }
 
 /// The fully-placed sheet: the format-agnostic primitives every renderer serializes.
@@ -492,6 +543,116 @@ fn view_bbox(segs: &[Segment2D]) -> Option<(f64, f64, f64, f64)> {
         }
     }
     acc
+}
+
+/// The robot-grasp overlay stroke width (mm) — a touch heavier than an edge so the pick
+/// annotation reads clearly over a shaded render.
+const OVERLAY_WIDTH: f64 = 0.6;
+/// The overlay stroke color (R, G, B) — a saturated red, distinct from the black edges /
+/// shaded surfaces so the grip is unmistakable.
+const OVERLAY_COLOR: [u8; 3] = [220, 20, 20];
+/// The grip crosshair arm half-length (mm, on the sheet).
+const OVERLAY_CROSS_MM: f64 = 3.0;
+/// The jaw-close arrowhead barb length + half-width (mm, on the sheet).
+const OVERLAY_ARROW_LEN_MM: f64 = 2.5;
+const OVERLAY_ARROW_HALF_MM: f64 = 1.4;
+
+/// Project a 3D point in the part's own frame into a view's 2D PAGE coordinates — the SAME
+/// frame the backend's HLR projector uses (`gp_Ax2(origin, dir, up × dir)`), so an overlay
+/// lands exactly where the projected geometry does. page-X is along `up × dir`, page-Y is
+/// along `dir × page-X` (= `up` when `up ⊥ dir`). A degenerate frame (zero-length dir or
+/// `up ∥ dir`) falls back to `(0, 0)` rather than producing a NaN — total, never a panic.
+fn project_to_page(view: ViewDir, p: [f64; 3]) -> (f64, f64) {
+    let d = normalize3([view.dir().0, view.dir().1, view.dir().2]);
+    let x = normalize3(cross3([view.up().0, view.up().1, view.up().2], d));
+    let y = cross3(d, x); // unit: d ⊥ x, both unit
+    (dot3(p, x), dot3(p, y))
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalize3(a: [f64; 3]) -> [f64; 3] {
+    let len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    if len > 1e-12 {
+        [a[0] / len, a[1] / len, a[2] / len]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+/// Push a grip crosshair (a `+`, two arms of `OVERLAY_CROSS_MM`) centered on a placed sheet
+/// point `(cx, cy)`, quantized like every other coordinate.
+fn push_grip_marker(out: &mut Vec<OverlayLine>, cx: f64, cy: f64) {
+    let q = crate::geom::quantize;
+    let a = OVERLAY_CROSS_MM;
+    out.push(OverlayLine {
+        x1: q(cx - a),
+        y1: q(cy),
+        x2: q(cx + a),
+        y2: q(cy),
+        width: OVERLAY_WIDTH,
+        color: OVERLAY_COLOR,
+    });
+    out.push(OverlayLine {
+        x1: q(cx),
+        y1: q(cy - a),
+        x2: q(cx),
+        y2: q(cy + a),
+        width: OVERLAY_WIDTH,
+        color: OVERLAY_COLOR,
+    });
+}
+
+/// Push the jaw-close SPAN — a line between the two placed jaw contacts `(ax, ay)`→`(bx, by)`
+/// plus an INWARD arrowhead at each end (the jaws closing toward the grip). All-sheet-space
+/// math, quantized, deterministic; a zero-length span (a span seen end-on) draws the line
+/// but skips the degenerate arrowheads.
+fn push_jaw_span(out: &mut Vec<OverlayLine>, ax: f64, ay: f64, bx: f64, by: f64) {
+    let q = crate::geom::quantize;
+    out.push(OverlayLine {
+        x1: q(ax),
+        y1: q(ay),
+        x2: q(bx),
+        y2: q(by),
+        width: OVERLAY_WIDTH,
+        color: OVERLAY_COLOR,
+    });
+    // The inward unit direction (end → the other end) in sheet space, and its perpendicular.
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 1e-9 {
+        return;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let (px, py) = (-uy, ux);
+    let l = OVERLAY_ARROW_LEN_MM;
+    let hw = OVERLAY_ARROW_HALF_MM;
+    // Arrowhead at end A points inward (+u); at end B points inward (−u). Two barbs each.
+    let mut barb = |tipx: f64, tipy: f64, inx: f64, iny: f64| {
+        for s in [1.0f64, -1.0] {
+            out.push(OverlayLine {
+                x1: q(tipx),
+                y1: q(tipy),
+                x2: q(tipx + inx * l + px * hw * s),
+                y2: q(tipy + iny * l + py * hw * s),
+                width: OVERLAY_WIDTH,
+                color: OVERLAY_COLOR,
+            });
+        }
+    };
+    barb(ax, ay, ux, uy);
+    barb(bx, by, -ux, -uy);
 }
 
 /// Escape a string for inclusion in SVG/XML text content and double-quoted attribute
@@ -667,6 +828,10 @@ impl Drawing {
             // Track the PLACED bbox (min/max x & y) so the label can sit centered under the
             // view's actual extent AND the shaded raster knows where to go.
             let mut placed_bbox: Option<(f64, f64, f64, f64)> = None;
+            // Robot-grasp overlay lines for THIS view (empty for an un-annotated drawing or
+            // a view with no placed geometry) — populated inside the placement block below so
+            // it reuses the SAME `place` transform as the segments.
+            let mut overlay: Vec<OverlayLine> = Vec::new();
             if let Some((min_x, min_y, max_x, max_y)) = view_bbox(&view.segments) {
                 let view_cx = (min_x + max_x) / 2.0;
                 let view_cy = (min_y + max_y) / 2.0;
@@ -696,6 +861,33 @@ impl Drawing {
                     // Carry the segment's visibility through to the line so the serializer
                     // draws hidden edges dashed; visible edges solid.
                     lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH, kind: s.kind });
+                }
+
+                // Project each robot-grasp overlay into THIS view (the same HLR page frame as
+                // the segments) then place it, so the crosshair + jaw-close arrows land
+                // consistently across the four views. `place` maps a 2D page point to the
+                // sheet exactly as the segments were mapped.
+                for ov in &self.overlays {
+                    let (gx, gy) = project_to_page(dir, ov.position);
+                    let (mcx, mcy) = place(gx, gy);
+                    push_grip_marker(&mut overlay, mcx, mcy);
+                    // The two jaw contacts: position ± close_axis · half_len, own frame.
+                    let half = ov.half_len_mm;
+                    let e0 = [
+                        ov.position[0] - ov.close_axis[0] * half,
+                        ov.position[1] - ov.close_axis[1] * half,
+                        ov.position[2] - ov.close_axis[2] * half,
+                    ];
+                    let e1 = [
+                        ov.position[0] + ov.close_axis[0] * half,
+                        ov.position[1] + ov.close_axis[1] * half,
+                        ov.position[2] + ov.close_axis[2] * half,
+                    ];
+                    let (p0x, p0y) = project_to_page(dir, e0);
+                    let (p1x, p1y) = project_to_page(dir, e1);
+                    let (a0x, a0y) = place(p0x, p0y);
+                    let (a1x, a1y) = place(p1x, p1y);
+                    push_jaw_span(&mut overlay, a0x, a0y, a1x, a1y);
                 }
             }
 
@@ -736,6 +928,7 @@ impl Drawing {
                 lines,
                 rects: Vec::new(),
                 texts,
+                overlay,
             });
         }
 
@@ -801,6 +994,7 @@ impl Drawing {
             // The sheet border first (outermost frame), then the title-block strip frame.
             rects: vec![border, frame],
             texts,
+            overlay: Vec::new(),
         });
 
         SheetLayout {
@@ -887,6 +1081,22 @@ impl Drawing {
                             format_value(t.y),
                             format_value(t.size),
                             escape_xml(&t.content),
+                        );
+                    }
+                    // Robot-grasp overlay lines, drawn ON TOP in their own color (the
+                    // shaded/wireframe path already ran above). None on a non-robot-plan sheet.
+                    for o in &section.overlay {
+                        let _ = writeln!(
+                            out,
+                            r#"    <line x1="{}" y1="{}" x2="{}" y2="{}" stroke="rgb({},{},{})" stroke-width="{}"/>"#,
+                            format_value(o.x1),
+                            format_value(o.y1),
+                            format_value(o.x2),
+                            format_value(o.y2),
+                            o.color[0],
+                            o.color[1],
+                            o.color[2],
+                            format_value(o.width),
                         );
                     }
                     let _ = writeln!(out, "  </g>");

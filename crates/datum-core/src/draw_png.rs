@@ -111,6 +111,11 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
         for t in &section.texts {
             draw_text(&mut buf, w, h, bpp, t);
         }
+        // Robot-grasp overlay lines (the `datum robot-plan` crosshair + jaw arrows), drawn
+        // LAST so they sit on top of the shaded raster / wireframe, in their own RGB color.
+        for o in &section.overlay {
+            draw_line_color(&mut buf, w, h, bpp, o);
+        }
     }
 
     encode_png(w, h, bpp, &buf)
@@ -210,6 +215,43 @@ fn draw_line(buf: &mut [u8], w: u32, h: u32, bpp: usize, l: &LineP) {
         if !dashed || (step / DASH_PX) % 2 == 0 {
             plot(buf, w, h, bpp, x, y);
         }
+    });
+}
+
+/// Plot one pixel in an explicit RGB `color` (the robot-grasp overlay). RGB buffers
+/// (`bpp == 3`) get the color; a grayscale buffer (`bpp == 1`, no overlay in practice —
+/// robot-plan always renders shaded/RGB) falls back to black. Bounds-guarded exactly like
+/// [`plot`], so an off-sheet pixel is silently dropped, never an OOB write.
+#[inline]
+fn plot_color(buf: &mut [u8], w: u32, h: u32, bpp: usize, x: i64, y: i64, color: [u8; 3]) {
+    if x >= 0 && (x as u32) < w && y >= 0 && (y as u32) < h {
+        let base = ((y as u32 * w + x as u32) as usize) * bpp;
+        if bpp == 3 {
+            buf[base] = color[0];
+            buf[base + 1] = color[1];
+            buf[base + 2] = color[2];
+        } else {
+            for c in 0..bpp {
+                buf[base + c] = 0;
+            }
+        }
+    }
+}
+
+/// Draw one [`OverlayLine`](crate::draw::OverlayLine) as a SOLID colored Bresenham run —
+/// the overlay analogue of [`draw_line`], reusing the same [`bresenham`] stepper (a
+/// [`LineP`] of matching endpoints) so the two can never rasterize differently.
+fn draw_line_color(buf: &mut [u8], w: u32, h: u32, bpp: usize, o: &crate::draw::OverlayLine) {
+    let l = LineP {
+        x1: o.x1,
+        y1: o.y1,
+        x2: o.x2,
+        y2: o.y2,
+        width: o.width,
+        kind: EdgeKind::Visible,
+    };
+    bresenham(&l, w, h, |_step, x, y| {
+        plot_color(buf, w, h, bpp, x, y, o.color);
     });
 }
 
@@ -593,6 +635,7 @@ mod tests {
             ],
             rects: Vec::new(),
             texts: vec![TextP { x: 10.0, y: 45.0, size: 3.0, content: "FRONT".to_string() }],
+            overlay: Vec::new(),
         };
         let tb = LayoutSection {
             kind: SectionKind::TitleBlock,
@@ -606,6 +649,7 @@ mod tests {
                 size: 3.0,
                 content: "overall: 20 × 20 × 20 mm".to_string(),
             }],
+            overlay: Vec::new(),
         };
         SheetLayout { sheet_w: 297.0, sheet_h: 210.0, scale: 1.0, sections: vec![view, tb] }
     }
@@ -799,6 +843,7 @@ mod tests {
                     size: 5.0,
                     content: "AB 12 × — é".to_string(),
                 }],
+                overlay: Vec::new(),
             }],
         };
         let png = render(&layout); // must not panic
@@ -887,6 +932,7 @@ mod tests {
                 lines: Vec::new(),
                 rects: Vec::new(),
                 texts: vec![TextP { x: 20.0, y: 100.0, size, content: "L".to_string() }],
+                overlay: Vec::new(),
             }],
         };
         let (w, _h, px) = decode_pixels(&render(&layout));
@@ -929,6 +975,7 @@ mod tests {
                 lines: vec![LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind }],
                 rects: Vec::new(),
                 texts: Vec::new(),
+                overlay: Vec::new(),
             }],
         };
 

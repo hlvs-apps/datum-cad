@@ -1258,6 +1258,17 @@ Subcommands (each accepts a `.datum` file or a module directory):
   **Phase 2 limits (see `VISION.md` / `TODOS.md`):** hidden (dashed) lines and colored surfaces now
   ship, but there are still no fit/GD&T tolerance callouts, no per-feature dimension witness/extension
   lines, no `drawing { view … }` declaration grammar, and no section/detail views.
+- `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
+  (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
+  manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip
+  point, jaw-close axis, jaw width — and the pick→seat **motion path**: Approach → Insert, plus a
+  **`Twist`** for a bayonet-locked part) — plus **one shaded four-view sheet per part**, each rendered
+  **in the part's own feeder frame** (not its assembled seat) with the **grip point + jaw-close
+  direction** drawn on. `-o` names a **directory** (created if missing). `plan.json` is
+  **byte-deterministic** (a `Vec`-ordered, finiteness-gated manifest); the sheets are per-machine GPU
+  renders (like `draw --color`). Needs the **`occt` feature** to MEASURE grasps — without it every
+  grasp is INDETERMINATE and the command exits **3** (never a fabricated plan); an ungraspable or
+  disconnected part is a localized `E060x` (exit **1**).
 - `datum lex FILE` — token dump.
 
 Exit codes:

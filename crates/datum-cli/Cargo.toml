@@ -14,6 +14,7 @@ path = "src/main.rs"
 clap.workspace = true
 datum-core = { path = "../datum-core" }
 datum-occt = { path = "../datum-occt", optional = true }
+serde_json.workspace = true
 
 [features]
 # The `occt` feature pulls in the OpenCascade backend so `datum build -o` can

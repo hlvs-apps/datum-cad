@@ -78,6 +78,10 @@ pub struct Grip {
     pub position: [f64; 3],
     /// A unit approach axis, perpendicular to the jaw-closing axis (prefers `+Z`).
     pub approach: [f64; 3],
+    /// The unit axis the jaws CLOSE along (the smallest-extent AABB axis, in the part's
+    /// own frame). Perpendicular to [`approach`](Grip::approach); the drawing overlay
+    /// draws the jaw-close span along it, and a robot orients its jaws to it.
+    pub close_axis: [f64; 3],
     /// The jaw opening (mm) — the smallest AABB extent the jaws close across.
     pub jaw_width_mm: f64,
 }
@@ -323,8 +327,22 @@ fn compute_grip(
     Ok(Grip {
         position,
         approach: perpendicular_prefer_z(axis),
+        close_axis: axis_unit(axis),
         jaw_width_mm: jaw,
     })
+}
+
+/// The `+`-unit vector along canonical axis `axis` (`0`=X, `1`=Y, `2`=Z) — the jaw-close
+/// direction the smallest-extent axis names. Total (any other index falls back to `+X`,
+/// unreachable given the three-axis caller).
+fn axis_unit(axis: usize) -> [f64; 3] {
+    let mut a = [0.0; 3];
+    if axis < 3 {
+        a[axis] = 1.0;
+    } else {
+        a[0] = 1.0;
+    }
+    a
 }
 
 /// A unit approach axis perpendicular to the jaw-closing axis `axis`, preferring
@@ -440,6 +458,9 @@ fn finite_gate(plan: &PartPlan, span: Span) -> Result<(), Diagnostic> {
             check(p);
         }
         for &a in &g.approach {
+            check(a);
+        }
+        for &a in &g.close_axis {
             check(a);
         }
         check(g.jaw_width_mm);
@@ -584,6 +605,8 @@ mod tests {
         );
         // Closing axis is X, so the approach prefers +Z (top-down) — perpendicular.
         assert_eq!(grip.approach, [0.0, 0.0, 1.0]);
+        // The jaw-close axis is the smallest-extent axis (X) — perpendicular to approach.
+        assert_eq!(grip.close_axis, [1.0, 0.0, 0.0]);
         // Grasp point is the AABB center, in the own frame.
         assert_eq!(grip.position, [5.0, 10.0, 20.0]);
     }

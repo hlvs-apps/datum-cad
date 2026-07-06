@@ -223,6 +223,24 @@ enum Command {
         color: bool,
     },
 
+    /// Plan a ROBOT assembly of the design and write a plan folder (manifest + per-part sheets).
+    ///
+    /// Compiles + solves the assembly (the `assembly` path), then builds the deterministic
+    /// robot-plan manifest: one part plan (pick pose, seat pose, measured grasp, pick→seat
+    /// motion) per sub-part, in solved order. For EACH member it renders a SHADED four-view
+    /// sheet of the part IN ITS OWN FEEDER FRAME with the grip point + jaw-close direction
+    /// drawn on, and writes `plan.json` (pretty). `-o` is a DIRECTORY (created if missing).
+    /// Needs the `occt` feature to measure grasps; without it every grasp is INDETERMINATE
+    /// and the command exits `3` (never a fabricated plan).
+    RobotPlan {
+        /// The .datum source file (or module directory) to plan.
+        file: PathBuf,
+
+        /// Output DIRECTORY (REQUIRED). Receives `plan.json` + one `part-N.png` per part.
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+
     /// Print the token stream for a source file (front-end debugging).
     Lex {
         /// The .datum source file to tokenize.
@@ -266,6 +284,7 @@ fn main() -> ExitCode {
             output,
             color,
         } => run_draw(&file, &output, color),
+        Command::RobotPlan { file, output } => run_robot_plan(&file, &output),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -1150,6 +1169,179 @@ fn draw(
          `draw` needs the `occt` feature"
     );
     Err(vec![])
+}
+
+/// Run `datum robot-plan <FILE> -o <DIR>`: compile + solve the assembly, build the
+/// deterministic robot-plan manifest, render one own-frame shaded sheet (with the grip
+/// overlay) per sub-part, and write `plan.json` + the sheets into `output`.
+///
+/// The compile / select path mirrors `assembly` (a missing file is exit 2, a rejected
+/// design exit 1). Robot-plan MEASURES each part's grasp, so — exactly like `draw` — a build
+/// without the `occt` feature can never measure: every grasp is INDETERMINATE and the command
+/// exits `3` (never a fabricated plan), before touching the kernel. The OCCT-gated
+/// [`robot_plan`] does the measurement + rendering under the feature.
+fn run_robot_plan(file: &Path, output: &Path) -> ExitCode {
+    // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
+    let filename = file.display().to_string();
+    let result = compile_input(file);
+    let source = result.source.clone();
+
+    if !result.accepted() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        return ExitCode::FAILURE;
+    }
+    // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+    }
+
+    // Surface every deliverable + its effective process (the M6 per-part process).
+    println!(
+        "{}{}",
+        describe_deliverables(&result, &filename),
+        describe_default_process(&result)
+    );
+
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to plan");
+        return ExitCode::from(2);
+    };
+
+    // No-OCCT gate (exactly like `draw`): robot-plan can only MEASURE grasps with the kernel;
+    // without it every grasp is INDETERMINATE, so the plan is never produced — exit 3.
+    #[cfg(not(feature = "occt"))]
+    {
+        let _ = (design, output);
+        eprintln!(
+            "error: this `datum` was built without OCCT (--no-default-features); `robot-plan` \
+             needs the `occt` feature to MEASURE each part's grasp — every grasp is \
+             INDETERMINATE, so no plan was produced (exit 3)"
+        );
+        ExitCode::from(3)
+    }
+    #[cfg(feature = "occt")]
+    match robot_plan(design, output) {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(diags) => {
+            if !diags.is_empty() {
+                eprint!("{}", render_all(&diags, &filename, &source));
+            }
+            eprintln!("error: robot-plan failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Build the robot-plan manifest, render one own-frame shaded sheet per sub-part (with its
+/// grip overlay), and write `plan.json` + the sheets into `output`.
+///
+/// EACH member is lowered SEPARATELY in its OWN feeder frame (not the assembled seat
+/// placement handed back by the solver), so its pick/feeder image shows the part as
+/// presented at the feeder — the frame the manifest's own-frame grasp was measured in. The
+/// grip point + jaw-close direction (from the manifest `Grip`) are drawn on each sheet.
+/// `plan.json` is deterministic (a `Vec`-ordered manifest, finiteness-gated before
+/// serialization); the shaded PNGs are per-machine GPU renders (like `draw --color`). Every
+/// failure is a localized diagnostic, never a panic. Returns a success line, or diagnostics.
+#[cfg(feature = "occt")]
+fn robot_plan(
+    design: &datum_core::ir::Design,
+    output: &Path,
+) -> Result<String, Vec<datum_core::Diagnostic>> {
+    use datum_core::assembly::{build_graph, solve};
+    use datum_core::draw::{project_drawing_with, GripOverlay};
+    use datum_core::geom::lower_shape_to;
+    use datum_core::robot_plan::build_manifest;
+    use datum_core::{Diagnostic, Span};
+    use datum_occt::OcctBackend;
+
+    // A plain-error diagnostic (no code) for an I/O failure — matching the `draw` path.
+    let io_err = |msg: String| vec![Diagnostic::error(msg, Span::new(0, 0))];
+
+    let graph = build_graph(design);
+    let solved = solve(design, &graph);
+
+    let mut backend = OcctBackend::new();
+    // The manifest measures each part's OWN-FRAME grasp box via the backend; an ungraspable
+    // / disconnected / non-finite part is a localized E06xx diagnostic (exit 1).
+    let manifest =
+        build_manifest(design, &graph, &solved, &mut backend).map_err(|d| vec![d])?;
+
+    // The output DIRECTORY (created if missing) receives plan.json + the per-part sheets.
+    std::fs::create_dir_all(output).map_err(|e| {
+        io_err(format!("could not create output directory {}: {e}", output.display()))
+    })?;
+
+    // The project's canonical version (the workspace VERSION file), embedded at compile time.
+    let version = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"))
+        .trim()
+        .to_string();
+
+    // Render one own-frame shaded sheet per member, with its grip overlay. `zip` pairs each
+    // graph member with its plan in the SAME solved order (both are member-ordered `Vec`s),
+    // so no indexing can panic even if the lengths ever drifted.
+    for (part, plan) in graph.parts.iter().zip(manifest.parts.iter()) {
+        // OWN FRAME: lower THIS member's shape subtree at its CAD frame — NOT the assembled
+        // seat placement — so the sheet is the part as fed to the robot.
+        let (handle, _placements) = lower_shape_to(design, &mut backend, part.shape)?;
+        let (mut drawing, warnings) = project_drawing_with(
+            &mut backend,
+            handle,
+            plan.name.clone(),
+            version.clone(),
+            /*shaded=*/ true,
+        )
+        .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+        // A dropped view is never silent — print each per-view warning.
+        for w in &warnings {
+            println!("note: {w}");
+        }
+        // Attach the measured grip(s) as own-frame overlays: the grasp point + the jaw-close
+        // span (position ± close_axis · jaw_width/2). The layout projects them into all four
+        // views consistently.
+        drawing.overlays = plan
+            .grip
+            .iter()
+            .map(|g| GripOverlay {
+                position: g.position,
+                close_axis: g.close_axis,
+                half_len_mm: g.jaw_width_mm * 0.5,
+            })
+            .collect();
+        let png = drawing.render_png();
+        let path = output.join(&plan.image);
+        std::fs::write(&path, &png)
+            .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))?;
+    }
+
+    // plan.json — pretty, deterministic (the manifest is `Vec`-ordered + finiteness-gated).
+    let json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| io_err(format!("could not serialize the robot plan: {e}")))?;
+    let plan_path = output.join("plan.json");
+    std::fs::write(&plan_path, json)
+        .map_err(|e| io_err(format!("could not write {}: {e}", plan_path.display())))?;
+
+    let n = manifest.parts.len();
+    Ok(format!(
+        "OK: wrote robot plan to {} ({} part{}: plan.json + {} sheet{})",
+        output.display(),
+        n,
+        if n == 1 { "" } else { "s" },
+        n,
+        if n == 1 { "" } else { "s" },
+    ))
 }
 
 /// Run the Milestone-5 OPTIMIZER: either a PARAM search (`--var/--range/--minimize|
