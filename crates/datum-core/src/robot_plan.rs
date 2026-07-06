@@ -1,0 +1,663 @@
+//! The SYMBOLIC robot-assembly plan builder.
+//!
+//! Given a compiled [`Design`], its synthesized [`AssemblyGraph`], and the
+//! connector-derived [`SolveResult`], this module produces a [`Manifest`]: a
+//! deterministic, serializable description of HOW A ROBOT ASSEMBLES THE DESIGN —
+//! one [`PartPlan`] per sub-part, in solved order, carrying a pick pose, a seat
+//! pose, a measured grasp, and a pick→seat motion path. It is PURE symbolic
+//! planning: NO rendering, NO I/O (that is the CLI's job); the one geometry
+//! measurement it needs — the own-frame grasp bounding box — is supplied by the
+//! caller (the OCCT-backed CLI) or, in [`build_manifest`], measured via the
+//! [`GeometryBackend`] the rest of the compiler already uses.
+//!
+//! ## The feeder / pick-pose assumption (declared, not inferred)
+//!
+//! `pick_pose` is a DECLARED FEEDER ASSUMPTION, not a solved quantity: the default
+//! is IDENTITY — the part is presented in its own CAD frame at the feeder origin.
+//! The two poses compose the whole robot task:
+//!
+//! ```text
+//!   pick_pose ∘ grip   → the WORLD grab   (where the gripper closes, in world space)
+//!   pick_pose → seat   → the ASSEMBLY path (feeder pose to solved seat pose)
+//! ```
+//!
+//! The [`Grip`] is expressed in the part's OWN frame, so `pick_pose ∘ grip` maps it
+//! into world space; the motion [`path`](PartPlan::path) carries the part from its
+//! feeder `pick_pose` to its solved `seat`.
+//!
+//! ## Grasp (rule a)
+//!
+//! The grasp is MEASURED on the part's OWN-FRAME axis-aligned bounding box (NOT the
+//! assembled placement): the jaws close across the SMALLEST AABB extent that is at
+//! most [`DEFAULT_JAW_MAX_MM`], the approach is a perpendicular axis preferring `+Z`
+//! (top-down). A part whose smallest extent exceeds the jaw span is UNGRASPABLE — a
+//! LOUD localized error (`E0600`), never a silently-fabricated bad grip.
+//!
+//! ## Determinism & finiteness
+//!
+//! Iteration is `Vec`/`VecDeque` only (never a `HashMap`); parts appear in the
+//! deterministic solved member order (ground first). EVERY float in the manifest is
+//! `is_finite()`-checked BEFORE serialization (`E0601`) — this is a real gate, NOT a
+//! reliance on `ir::format_value` (a formatter, which prints `NaN`).
+
+use std::collections::VecDeque;
+
+use serde::Serialize;
+
+use crate::assembly::{AssemblyGraph, SolveResult, Transform};
+use crate::diag::Diagnostic;
+use crate::geom::{lower_shape_to, BBox, GeometryBackend};
+use crate::ir::{ConnectorKind, Design};
+use crate::span::Span;
+
+/// The default maximum jaw opening (mm). A part whose smallest AABB extent exceeds
+/// this cannot be grasped across any axis and is [`ungraspable`](fn@build_manifest).
+pub const DEFAULT_JAW_MAX_MM: f64 = 80.0;
+
+/// How far (mm) the gripper stands off along the `+Z` insertion axis at the
+/// pre-insert pose — the retract distance `R` of the [`MotionStep::Approach`] step.
+const APPROACH_RETRACT_MM: f64 = 20.0;
+
+/// A rigid pose: a translation (mm) plus a row-major 3×3 rotation matrix. The
+/// serialized carrier for a part's feeder `pick_pose` and its solved `seat`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Pose {
+    /// Translation (mm).
+    pub translation: [f64; 3],
+    /// Row-major 3×3 rotation matrix.
+    pub rotation: [[f64; 3]; 3],
+}
+
+/// A gripper grasp, expressed in the part's OWN frame (rule a). `position` is the
+/// AABB center, `approach` is a unit axis the gripper comes in along (perpendicular
+/// to the jaw-closing axis, preferring `+Z`), and `jaw_width_mm` is the extent the
+/// jaws close across (the smallest AABB extent).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Grip {
+    /// The grasp point (AABB center), in the part's own frame (mm).
+    pub position: [f64; 3],
+    /// A unit approach axis, perpendicular to the jaw-closing axis (prefers `+Z`).
+    pub approach: [f64; 3],
+    /// The jaw opening (mm) — the smallest AABB extent the jaws close across.
+    pub jaw_width_mm: f64,
+}
+
+/// One step of a part's pick→seat motion path. Serialized as an internally-tagged
+/// enum (`{"type": "Approach", ...}`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type")]
+pub enum MotionStep {
+    /// Move to the pre-insert pose: retract `distance_mm` along `axis` (`+Z`).
+    Approach {
+        /// The unit insertion axis (`+Z`).
+        axis: [f64; 3],
+        /// The retract standoff (mm).
+        distance_mm: f64,
+    },
+    /// Seat the part: translate `distance_mm` along `axis` (`-Z`) to the seat depth.
+    Insert {
+        /// The unit insertion direction (`-Z`).
+        axis: [f64; 3],
+        /// The seat depth (mm) — the `z` of the solved seat translation.
+        distance_mm: f64,
+    },
+    /// Lock a bayonet: twist `angle_deg` about `axis` through `center`.
+    Twist {
+        /// The unit twist axis (`+Z`).
+        axis: [f64; 3],
+        /// A point on the twist axis, at the seat depth.
+        center: [f64; 3],
+        /// The locking angle (degrees) — the bayonet `lock_angle`.
+        angle_deg: f64,
+    },
+}
+
+/// The plan for ONE sub-part: its stable name, the image the CLI renders for it, its
+/// declared feeder `pick_pose`, its solved `seat`, the measured `grip`(s), and the
+/// pick→seat motion `path`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PartPlan {
+    /// A stable part name (e.g. `part-0`), deterministic in solved member order.
+    pub name: String,
+    /// The image filename the CLI renders for this part (e.g. `part-0.png`).
+    pub image: String,
+    /// The declared feeder pose (default IDENTITY — part presented in its CAD frame).
+    pub pick_pose: Pose,
+    /// The solved seat pose (the part's connector-derived placement).
+    pub seat: Pose,
+    /// The measured grasp(s), in the part's own frame.
+    pub grip: Vec<Grip>,
+    /// The pick→seat motion path (Approach, Insert, and — for a bayonet — Twist).
+    pub path: Vec<MotionStep>,
+}
+
+/// The whole assembly plan: the unit conventions, the deterministic part order, and
+/// one [`PartPlan`] per sub-part. All-`f64` fields are finiteness-checked before this
+/// value is ever serialized.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Manifest {
+    /// The length unit of every coordinate (`mm`).
+    pub units_length: String,
+    /// The angle unit of every twist (`deg`).
+    pub units_angle: String,
+    /// The part names in deterministic solved order.
+    pub order: Vec<String>,
+    /// One plan per sub-part, in the same order as [`Manifest::order`].
+    pub parts: Vec<PartPlan>,
+}
+
+/// Build the robot-assembly [`Manifest`], measuring each part's OWN-FRAME grasp
+/// bounding box with `backend` via [`GeometryBackend::measure_bbox`].
+///
+/// Each member's own-frame geometry is lowered ([`lower_shape_to`]) at its CAD frame
+/// (NOT its assembled placement) and its AABB measured; the grasp is derived from
+/// that box. A member whose geometry cannot be built or measured yields a localized
+/// `E0602` (never a silent bad grasp). See [`build_manifest_with`] for the pure core.
+pub fn build_manifest(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solve: &SolveResult,
+    backend: &mut impl GeometryBackend,
+) -> Result<Manifest, Diagnostic> {
+    build_manifest_with(design, graph, solve, DEFAULT_JAW_MAX_MM, |member| {
+        let part = graph.parts[member];
+        let span = shape_span(design, member, graph);
+        // Own frame: lower THIS member's shape subtree (not the placed union), so the
+        // grasp is measured on the part as fed, not as assembled.
+        let (handle, _placements) = lower_shape_to(design, backend, part.shape).map_err(|ds| {
+            ds.into_iter().next().unwrap_or_else(|| {
+                Diagnostic::error(
+                    "grasp geometry could not be lowered for this part",
+                    span,
+                )
+                .with_code("E0602")
+            })
+        })?;
+        backend.measure_bbox(handle).map_err(|e| {
+            let mut d = e.into_diagnostic(span);
+            if d.code.is_none() {
+                d = d.with_code("E0602");
+            }
+            d
+        })
+    })
+}
+
+/// The pure core of [`build_manifest`]: build the [`Manifest`] with a caller-supplied
+/// own-frame grasp-box measurement `own_frame_bbox(member) -> BBox`.
+///
+/// This is kernel-agnostic and total: it drives the grasp derivation, pose assembly,
+/// and motion planning, then runs the finiteness gate over the whole manifest before
+/// returning it. Every failure (a disconnected part, an ungraspable part, a
+/// non-finite coordinate) is a localized [`Diagnostic`], never a panic.
+pub fn build_manifest_with<F>(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solve: &SolveResult,
+    jaw_max_mm: f64,
+    mut own_frame_bbox: F,
+) -> Result<Manifest, Diagnostic>
+where
+    F: FnMut(usize) -> Result<BBox, Diagnostic>,
+{
+    let n = graph.parts.len();
+    // The BFS parent edge of each member (mirrors `assembly::solve`), so a part's
+    // connector to its already-placed parent classifies its motion (bayonet ⇒ twist).
+    let parents = parent_edges(graph);
+
+    let mut parts: Vec<PartPlan> = Vec::with_capacity(n);
+    for (i, &parent) in parents.iter().enumerate() {
+        let part = graph.parts[i];
+        let span = shape_span(design, i, graph);
+
+        // (c) seat = the solved transform for this part.
+        let seat_tf = solve.placement(i).ok_or_else(|| {
+            Diagnostic::error(
+                format!(
+                    "part #{} has no solved placement (disconnected from the assembly); \
+                     cannot plan its motion",
+                    part.index
+                ),
+                span,
+            )
+            .with_code("E0603")
+        })?;
+        let seat = Pose {
+            translation: seat_tf.trans,
+            rotation: seat_tf.rot,
+        };
+
+        // (a) grasp measured on the OWN-FRAME box.
+        let bbox = own_frame_bbox(i)?;
+        let grip = compute_grip(&bbox, jaw_max_mm, part.index, span)?;
+
+        // (d) motion path pick → seat.
+        let path = motion_path(design, graph, parent, &seat_tf);
+
+        let name = format!("part-{}", part.index);
+        let image = format!("{name}.png");
+        let plan = PartPlan {
+            name,
+            image,
+            pick_pose: identity_pose(), // (b) declared feeder assumption: IDENTITY.
+            seat,
+            grip: vec![grip],
+            path,
+        };
+        // (e) FINITE GATE per part, localized to the part's span — before any
+        // serialization. NOT `format_value` (which prints "NaN").
+        finite_gate(&plan, span)?;
+        parts.push(plan);
+    }
+
+    let order = parts.iter().map(|p| p.name.clone()).collect();
+    Ok(Manifest {
+        units_length: "mm".to_string(),
+        units_angle: "deg".to_string(),
+        order,
+        parts,
+    })
+}
+
+/// The identity feeder pose (rule b): the part presented in its own CAD frame.
+fn identity_pose() -> Pose {
+    Pose {
+        translation: Transform::IDENTITY.trans,
+        rotation: Transform::IDENTITY.rot,
+    }
+}
+
+/// The source span of member `i`'s shape (for localized errors); a fallback span if
+/// the id is somehow dangling.
+fn shape_span(design: &Design, i: usize, graph: &AssemblyGraph) -> Span {
+    graph
+        .parts
+        .get(i)
+        .and_then(|p| design.shapes.get(p.shape.0))
+        .map(|s| s.span)
+        .unwrap_or_else(|| Span::new(0, 0))
+}
+
+/// Derive the grasp (rule a) from an OWN-FRAME bounding box.
+///
+/// The jaws close across the SMALLEST AABB extent; if that smallest extent exceeds
+/// `jaw_max_mm` the part is UNGRASPABLE (`E0600`). The `>` test (not `!(<=)`) leaves a
+/// non-finite extent to the finiteness gate rather than mis-reporting it as
+/// ungraspable.
+fn compute_grip(
+    bbox: &BBox,
+    jaw_max_mm: f64,
+    index: usize,
+    span: Span,
+) -> Result<Grip, Diagnostic> {
+    let extents = [
+        bbox.max[0] - bbox.min[0],
+        bbox.max[1] - bbox.min[1],
+        bbox.max[2] - bbox.min[2],
+    ];
+    // Smallest extent, first axis wins a tie (deterministic). `<` is false for a NaN,
+    // so a NaN extent never becomes the min via this path — it falls to the gate.
+    let mut axis = 0usize;
+    for k in 1..3 {
+        if extents[k] < extents[axis] {
+            axis = k;
+        }
+    }
+    let jaw = extents[axis];
+    if jaw > jaw_max_mm {
+        return Err(Diagnostic::error(
+            format!(
+                "part #{index} is UNGRASPABLE: its smallest bounding-box extent is {jaw} mm, \
+                 wider than the {jaw_max_mm} mm jaw span — no axis can be grasped"
+            ),
+            span,
+        )
+        .with_code("E0600"));
+    }
+
+    let position = [
+        (bbox.min[0] + bbox.max[0]) * 0.5,
+        (bbox.min[1] + bbox.max[1]) * 0.5,
+        (bbox.min[2] + bbox.max[2]) * 0.5,
+    ];
+    Ok(Grip {
+        position,
+        approach: perpendicular_prefer_z(axis),
+        jaw_width_mm: jaw,
+    })
+}
+
+/// A unit approach axis perpendicular to the jaw-closing axis `axis`, preferring
+/// `+Z` (top-down), then `+Y`, then `+X` — the first that is not `axis` itself.
+fn perpendicular_prefer_z(axis: usize) -> [f64; 3] {
+    // Candidate order Z, Y, X; the first different from the closing axis is
+    // perpendicular to it (the axes are orthonormal).
+    for &cand in &[2usize, 1, 0] {
+        if cand != axis {
+            let mut a = [0.0; 3];
+            a[cand] = 1.0;
+            return a;
+        }
+    }
+    // Unreachable (three candidates, one excluded), but keep it total.
+    [0.0, 0.0, 1.0]
+}
+
+/// The pick→seat motion path (rule d): Approach (+Z retract) → Insert (−Z to the seat
+/// depth) → and, IF the part's connector to its already-placed parent is a bayonet, a
+/// Twist locking through the `lock_angle`.
+fn motion_path(
+    design: &Design,
+    graph: &AssemblyGraph,
+    parent_edge: Option<usize>,
+    seat: &Transform,
+) -> Vec<MotionStep> {
+    let z = [0.0, 0.0, 1.0];
+    let seat_depth = seat.trans[2];
+    let mut steps = vec![
+        MotionStep::Approach {
+            axis: z,
+            distance_mm: APPROACH_RETRACT_MM,
+        },
+        MotionStep::Insert {
+            axis: [0.0, 0.0, -1.0],
+            distance_mm: seat_depth,
+        },
+    ];
+    // A bayonet parent adds the locking twist about the insertion axis at the seat.
+    if let Some(ConnectorKind::Bayonet { lock_angle }) = parent_edge
+        .and_then(|ei| graph.edges.get(ei))
+        .and_then(|e| design.connectors.get(e.connector))
+        .map(|c| c.kind)
+    {
+        steps.push(MotionStep::Twist {
+            axis: z,
+            center: [0.0, 0.0, seat_depth],
+            angle_deg: lock_angle.to_degrees(),
+        });
+    }
+    steps
+}
+
+/// The BFS parent EDGE of each member, propagating from ground (member `0`) exactly
+/// as [`crate::assembly::solve`] does — the first connector edge to reach a member is
+/// its parent. `parent[0]` (ground) and any disconnected member are `None`.
+/// Deterministic (`Vec`/`VecDeque`, connector source order), never a `HashMap`.
+fn parent_edges(graph: &AssemblyGraph) -> Vec<Option<usize>> {
+    let n = graph.parts.len();
+    let mut parent = vec![None; n];
+    if n == 0 {
+        return parent;
+    }
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (ei, e) in graph.edges.iter().enumerate() {
+        if e.a < n && e.b < n {
+            adj[e.a].push((e.b, ei));
+            adj[e.b].push((e.a, ei));
+        }
+    }
+    let mut visited = vec![false; n];
+    visited[0] = true;
+    let mut queue = VecDeque::new();
+    queue.push_back(0usize);
+    let mut edge_used = vec![false; graph.edges.len()];
+    while let Some(cur) = queue.pop_front() {
+        for &(other, ei) in &adj[cur] {
+            if edge_used[ei] {
+                continue;
+            }
+            edge_used[ei] = true;
+            if visited[other] {
+                continue;
+            }
+            visited[other] = true;
+            parent[other] = Some(ei);
+            queue.push_back(other);
+        }
+    }
+    parent
+}
+
+/// The FINITE GATE (rule e): reject any non-finite `f64` anywhere in a [`PartPlan`]
+/// BEFORE serialization, with a localized `E0601`. This is an EXPLICIT `is_finite()`
+/// walk — NOT `ir::format_value`, which is a formatter and would print `NaN`.
+fn finite_gate(plan: &PartPlan, span: Span) -> Result<(), Diagnostic> {
+    let mut ok = true;
+    let mut check = |v: f64| ok &= v.is_finite();
+
+    for pose in [&plan.pick_pose, &plan.seat] {
+        for &t in &pose.translation {
+            check(t);
+        }
+        for row in &pose.rotation {
+            for &r in row {
+                check(r);
+            }
+        }
+    }
+    for g in &plan.grip {
+        for &p in &g.position {
+            check(p);
+        }
+        for &a in &g.approach {
+            check(a);
+        }
+        check(g.jaw_width_mm);
+    }
+    for step in &plan.path {
+        match step {
+            MotionStep::Approach { axis, distance_mm }
+            | MotionStep::Insert { axis, distance_mm } => {
+                for &a in axis {
+                    check(a);
+                }
+                check(*distance_mm);
+            }
+            MotionStep::Twist {
+                axis,
+                center,
+                angle_deg,
+            } => {
+                for &a in axis {
+                    check(a);
+                }
+                for &c in center {
+                    check(c);
+                }
+                check(*angle_deg);
+            }
+        }
+    }
+
+    if ok {
+        Ok(())
+    } else {
+        Err(Diagnostic::error(
+            format!(
+                "robot plan for `{}` contains a non-finite value (NaN/∞); \
+                 refusing to emit a corrupt manifest",
+                plan.name
+            ),
+            span,
+        )
+        .with_code("E0601"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::compile;
+
+    /// Compile `src` (asserting a clean front end) and return its IR design.
+    fn design_of(src: &str) -> Design {
+        let result = compile(src);
+        assert!(
+            result.accepted(),
+            "front end rejected the program: {:?}",
+            result.diagnostics
+        );
+        result.design.expect("a compiled program yields an IR")
+    }
+
+    /// A two-part bayonet: a socket (ground) and a plug locked by a 30° bayonet.
+    const BAYONET: &str = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn main() {
+            process cnc_mill;
+            emit joined();
+        }
+        fn plate() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(24.0mm, 6.0mm, axis);
+            let body  = bore_hole(blank, 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+            return body;
+        }
+        fn joined() -> Solid {
+            let a = plate();
+            let b = plate();
+            bayonet(a.inner, b.inner, 30deg);
+            return union(a, b);
+        }
+    "#;
+
+    /// A graspable unit box: 10×20×40 mm, so the smallest extent (X = 10) is well
+    /// under the jaw span.
+    fn small_box() -> BBox {
+        BBox {
+            min: [0.0, 0.0, 0.0],
+            max: [10.0, 20.0, 40.0],
+        }
+    }
+
+    fn solved(src: &str) -> (Design, AssemblyGraph, SolveResult) {
+        let d = design_of(src);
+        let g = crate::assembly::build_graph(&d);
+        let s = crate::assembly::solve(&d, &g);
+        (d, g, s)
+    }
+
+    #[test]
+    fn bayonet_plug_path_is_approach_insert_twist_socket_is_approach_insert() {
+        let (d, g, s) = solved(BAYONET);
+        let m = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(small_box()))
+            .expect("a graspable two-part bayonet plans cleanly");
+        assert_eq!(m.parts.len(), 2, "two sub-parts");
+
+        // Socket = ground (member 0): Approach + Insert, no twist.
+        let socket = &m.parts[0];
+        assert_eq!(socket.path.len(), 2, "socket path is Approach+Insert");
+        assert!(matches!(socket.path[0], MotionStep::Approach { .. }));
+        assert!(matches!(socket.path[1], MotionStep::Insert { .. }));
+
+        // Plug = member 1, joined by the bayonet: Approach + Insert + Twist.
+        let plug = &m.parts[1];
+        assert_eq!(plug.path.len(), 3, "plug path is Approach+Insert+Twist");
+        assert!(matches!(plug.path[0], MotionStep::Approach { .. }));
+        assert!(matches!(plug.path[1], MotionStep::Insert { .. }));
+        match plug.path[2] {
+            MotionStep::Twist {
+                angle_deg, axis, ..
+            } => {
+                assert!(
+                    (angle_deg - 30.0).abs() < 1e-9,
+                    "twist locks through the 30° lock angle, got {angle_deg}"
+                );
+                assert_eq!(axis, [0.0, 0.0, 1.0], "twist about +Z");
+            }
+            ref other => panic!("expected a Twist, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn grip_closes_across_the_smallest_extent_and_approaches_from_z() {
+        let (d, g, s) = solved(BAYONET);
+        let m = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(small_box()))
+            .expect("graspable");
+        let grip = &m.parts[0].grip[0];
+        // Smallest extent of 10×20×40 is X = 10.
+        assert!(
+            (grip.jaw_width_mm - 10.0).abs() < 1e-9,
+            "jaws close across the smallest extent (10mm), got {}",
+            grip.jaw_width_mm
+        );
+        // Closing axis is X, so the approach prefers +Z (top-down) — perpendicular.
+        assert_eq!(grip.approach, [0.0, 0.0, 1.0]);
+        // Grasp point is the AABB center, in the own frame.
+        assert_eq!(grip.position, [5.0, 10.0, 20.0]);
+    }
+
+    #[test]
+    fn a_z_thin_part_is_grasped_top_down_across_z_and_approaches_from_y() {
+        // Smallest extent is Z; the perpendicular approach cannot be +Z, so it prefers +Y.
+        let (d, g, s) = solved(BAYONET);
+        let flat = BBox {
+            min: [0.0, 0.0, 0.0],
+            max: [40.0, 30.0, 5.0],
+        };
+        let m = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(flat)).expect("graspable");
+        let grip = &m.parts[0].grip[0];
+        assert!((grip.jaw_width_mm - 5.0).abs() < 1e-9);
+        assert_eq!(grip.approach, [0.0, 1.0, 0.0], "Z-closing ⇒ approach +Y");
+    }
+
+    #[test]
+    fn an_oversized_part_is_a_loud_ungraspable_error() {
+        let (d, g, s) = solved(BAYONET);
+        // Every extent exceeds the 80mm jaw span → ungraspable.
+        let huge = BBox {
+            min: [0.0, 0.0, 0.0],
+            max: [100.0, 120.0, 140.0],
+        };
+        let err = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(huge))
+            .expect_err("an oversized part cannot be grasped");
+        assert_eq!(err.code.as_deref(), Some("E0600"));
+    }
+
+    #[test]
+    fn manifest_serializes_to_json() {
+        let (d, g, s) = solved(BAYONET);
+        let m = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(small_box()))
+            .expect("graspable");
+        let json = serde_json::to_string_pretty(&m).expect("the manifest serializes");
+        assert!(json.contains("\"units_length\""));
+        assert!(json.contains("\"mm\""));
+        // The tagged motion step surfaces its type discriminant.
+        assert!(json.contains("\"type\": \"Twist\""), "json was: {json}");
+        assert!(json.contains("\"angle_deg\""));
+    }
+
+    #[test]
+    fn a_non_finite_measure_is_a_localized_error_not_a_serde_panic() {
+        let (d, g, s) = solved(BAYONET);
+        // A measurement that produced a NaN extent: the finite gate must catch it
+        // BEFORE serialization, as a localized E0601 — never a serde panic on NaN.
+        let nan_box = BBox {
+            min: [0.0, 0.0, 0.0],
+            max: [f64::NAN, 20.0, 40.0],
+        };
+        let err = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(nan_box))
+            .expect_err("a non-finite measure is rejected");
+        assert_eq!(err.code.as_deref(), Some("E0601"));
+    }
+
+    #[test]
+    fn a_measurement_failure_is_a_localized_error() {
+        let (d, g, s) = solved(BAYONET);
+        let err = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| {
+            Err(Diagnostic::error("backend could not measure", Span::new(0, 0)).with_code("E0602"))
+        })
+        .expect_err("a measurement failure propagates");
+        assert_eq!(err.code.as_deref(), Some("E0602"));
+    }
+
+    #[test]
+    fn plans_are_deterministic() {
+        let (d, g, s) = solved(BAYONET);
+        let a = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(small_box())).unwrap();
+        let b = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(small_box())).unwrap();
+        assert_eq!(a, b, "the same design plans identically");
+        assert_eq!(a.order, vec!["part-0".to_string(), "part-1".to_string()]);
+    }
+}

@@ -138,6 +138,15 @@ pub mod insertion;
 // Indeterminate — never a silent pass on an unmeasured carve).
 pub mod channel;
 
+// The SYMBOLIC ROBOT-ASSEMBLY plan builder. `robot_plan` turns a solved assembly
+// (`assembly::build_graph` + `assembly::solve`) into a deterministic, serializable
+// `Manifest`: per-part pick/seat poses, an own-frame measured grasp, and a pick→seat
+// motion path (Approach/Insert, plus a Twist to lock a bayonet). The pure core takes
+// a caller-supplied own-frame grasp box, so it builds and tests with no OCCT; the
+// `build_manifest` convenience measures that box via the `geom::GeometryBackend`
+// (`measure_bbox`). Rendering the plan is the CLI's job, not this module's.
+pub mod robot_plan;
+
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure
 // data, no kernel). `optimize` is the constraint-driven optimizer engine: it uses
 // the param-OVERRIDE compile (`pipeline::compile_with_overrides`) + the obligation

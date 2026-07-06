@@ -953,6 +953,35 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
 
 ---
 
+## 6c. Phase: robot-plan — the assembly-plan `E06xx` band
+
+The SYMBOLIC ROBOT-ASSEMBLY plan builder (`robot_plan.rs`) turns a solved assembly into a
+serializable pick→seat manifest (per-part poses, an own-frame measured grasp, a motion path). It is
+NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every failure is a localized
+`E06xx` — a bad plan is refused, never silently serialized.
+
+| code | meaning in **robot-plan** |
+|---|---|
+| E0600 | `part #N is UNGRASPABLE: its smallest bounding-box extent is …mm, wider than the …mm jaw span` |
+| E0601 | `robot plan for \`part-N\` contains a non-finite value (NaN/∞); refusing to emit a corrupt manifest` |
+| E0602 | grasp geometry for a part could not be lowered / measured (`measure_bbox` unavailable) |
+| E0603 | `part #N has no solved placement (disconnected from the assembly); cannot plan its motion` |
+
+- **`E0600` (robot-plan): ungraspable part.** The gripper closes across the SMALLEST own-frame AABB
+  extent; if even that smallest extent exceeds the jaw span (default 80mm) no axis can be grasped.
+  **Fix:** the part is too big for the declared gripper — split it, or plan with a wider jaw.
+- **`E0601` (robot-plan): non-finite plan value.** An explicit `is_finite()` gate runs over EVERY
+  float of a part's plan before serialization (it does NOT rely on `format_value`, which prints
+  `NaN`). A non-finite pose/grip/motion coordinate — e.g. from a degenerate grasp measurement —
+  refuses the manifest rather than emitting corrupt JSON.
+- **`E0602` (robot-plan): grasp geometry unavailable.** The part's own-frame geometry could not be
+  built or its bounding box could not be measured (`measure_bbox`). No fabricated grasp is emitted.
+- **`E0603` (robot-plan): disconnected part.** A sub-part with no connector path to ground has no
+  solved seat pose, so its motion cannot be planned. **Fix:** connect it (the no-loose-parts check
+  flags the same gap).
+
+---
+
 ## 7. Notes, warnings, and discharge results
 
 ### N0001 — obligations deferred (informational, NOT an error)
