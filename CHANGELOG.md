@@ -4,6 +4,64 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.8.0.0] - 2026-07-06
+
+### Added
+
+- **`datum configure` — parametric configuration + a native GUI.** `datum configure
+  part.datum --fn <name>` discovers a part function's tunable arguments (Length / Angle /
+  Count) and generates a **Go-style private-sibling wrapper** `fn <part>_configured() ->
+  Solid` that pins the chosen values — dropped beside the part in its own module
+  directory it resolves without `pub`/`import` (**E0476** if it can't). `--headless`
+  writes the wrapper directly; without it an interactive **egui** window (new `datum-gui`
+  crate) opens the part in 3D + driven 2D plans. `--set name=value` pins any argument
+  from the CLI; `--render <dir>` writes PNGs of the views and exits.
+  - **Arg→dimension provenance.** The evaluator records which tunable argument drives
+    each geometric dimension, so a 2D dimension that is exactly one argument is
+    **editable in place** — drag its witness line (or type a new value) and the part
+    re-runs with the new arg. Ordinary compiles are byte-for-byte unchanged (the
+    provenance sidecar is only recorded in configure mode).
+  - **Derived parameters + pin model.** Parameter defaults may reference earlier
+    parameters; a *derived* row stays live (follows its formula) while *free* rows are
+    pinned, so pinning a driver (e.g. the channel width) keeps its dependents following.
+    The wrapper is pinned-only and round-trips: reopening an existing `-o` re-seeds the
+    GUI from it.
+  - **Driven 2D drawing.** Laddered, decluttered dimensions attached to their lines,
+    technical-drawing arrowheads, a full-width plan with a view selector, live in-place
+    scrub editing, and a drag-tier z-buffered software raster for smooth interaction.
+  - New usage codes: **E0473** (no `--fn` and no emit target), **E0475** (non-tunable
+    parameter), **E0476** (wrapper does not compile against the part), **E0477** (bad
+    `--set`), **E0478** (a required parameter has no value), **E0479** (refusing to
+    overwrite a hand-written `-o`).
+
+- **`cut(base, tool)` — boolean difference (subtraction).** Real subtractive geometry:
+  slots, pockets, undercuts. A `cut` that removes **no** material is the hard error
+  **E0468** (no silent no-ops); a cut that removes **everything** is **E0467**. `union`
+  now **fuses** its members into a single cuttable solid instead of leaving a compound.
+
+- **`cone(base_d, top_d, height, axis)` — analytic cone/frustum primitive**
+  (`BRepPrimAPI_MakeCone`). One end may taper to a point; equal or both-zero diameters,
+  or a non-positive height, are rejected with **E0469** (reach for `cylinder`).
+
+- **New examples.** `cabinet_hinge_mount` — a DFM-real 4mm-wall cabinet-hinge slide-in
+  mount (slide-aligned screw slots, full-length channel lips, countersunk wood-screw
+  holes, chamfered edges), built with `box` + `cut`. `cut_slot` — a minimal `cut` demo.
+
+### Fixed
+
+- **The OCCT `fuse` (union) boundary is hardened like `cut`.** It now checks
+  `Build()`/`IsDone()`/`IsNull()` and surfaces a failed or null union as a clean error
+  instead of pushing a half-built shape into the arena that faults far from the source.
+- **`datum configure --headless -o <file>` refuses to overwrite a non-generated file**
+  (**E0479**) — it can no longer clobber the input source (`--headless -o part.datum`)
+  with the wrapper text.
+- **`--set` rejects non-finite values** (`inf`, `nan`) with **E0477** instead of writing
+  a bogus `NaNmm` literal into the wrapper.
+- **The GUI dimensioning walk is bounded** — a global frame budget plus an O(log n)
+  visited set, so pathologically nested patterns can no longer hang the configure window.
+- **`datum configure --render` errors keep their `[Exxxx]` code**, matching every other
+  configure path.
+
 ## [0.7.3.0] - 2026-06-14
 
 ### Changed

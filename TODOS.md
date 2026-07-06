@@ -384,3 +384,43 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   helps consecutive edits), the staleness affordance, and serial HLR (static mutex).
   _Fix: `.context/plans/hinge-dims-viewer-derived-params-plan.md` §B2 has the full spec._
   _Source: dims/viewer/derived-params eng-review (V1 — codex + panel cross-model consensus)._
+
+## Deferred from the configure ship pre-landing review (2026-07-06, branch hlvs-apps/cabinet-hinge-mount)
+
+- **[P2] `datum configure` bypasses the module loader (single-file only)**
+  **Priority:** P2
+  `run_configure` reads the input with `std::fs::read_to_string` and parses only that
+  text, then compile-checks the wrapper by concatenating `src + wrapper`. So a part that
+  lives in a multi-file module DIRECTORY (Go-style, siblings + `import`) is rejected as an
+  I/O error, and `main.datum` in such a module loses its sibling functions — the advertised
+  private-sibling flow only works for a single self-contained `.datum` file. It also skips
+  the loader's deterministic flattening/sandbox checks.
+  _Fix: route `configure` through `pipeline::compile_path` / the module loader like `build`
+  and `check`, then run arg discovery on the flattened program; drop the `src + wrapper`
+  string concat in favor of adding the wrapper as a sibling in the loaded module._
+  _Source: configure ship review (codex #2, INVESTIGATE) — NOT-in-scope for this ship._
+
+- **[P3] `cut` no-op tolerance (E0468) scales its false-positive with base volume**
+  **Priority:** P3
+  `lower_cut`'s no-op guard is `tol = NOOP_ABS.max(vb.abs() * NOOP_REL)` with
+  `NOOP_REL = 1e-6`. On a very large base the relative term dominates: a 1 m³ base
+  (1e9 mm³) gives `tol = 1000 mm³`, so a real Ø10×10 mm hole (~785 mm³) is wrongly
+  rejected as "removed no material" (E0468). Datum parts are mm-scale today so this is
+  latent, but the threshold should track the tool's expected removed volume, not the
+  base's.
+  _Fix: drop the relative term, or compute the no-op tolerance from the tool's bounding
+  volume rather than the base's; keep `NOOP_ABS` as the kernel-noise floor._
+  _Source: configure ship review (adversarial, INVESTIGATE) — NOT-in-scope for this ship._
+
+- **[P3] `union` pairwise-`fuse` on coincident/face-mated members**
+  **Priority:** P3
+  `lower_union` now pairwise-`fuse`s its members (so `union` is one cuttable solid).
+  Disjoint members return a compound (fine), but truly tangent / coincident-face stacks
+  now route through `BRepAlgoAPI_Fuse`, which can fail where the old compound never did.
+  The fuse boundary is now hardened (this ship) so a failure surfaces as a clean error
+  rather than a fault or a null shape — but a face-mated union that *should* succeed may
+  still need a healed/glued fuse. Not exercised by the current tests (all unions are
+  disjoint).
+  _Fix: add a coincident-face union OCCT test; if it fails, glue/heal before the fuse
+  (`BRepAlgoAPI_Fuse::SetGlue` / a sew pass) for face-mated members._
+  _Source: configure ship review (adversarial, INVESTIGATE) — NOT-in-scope for this ship._
