@@ -120,6 +120,7 @@ Message varies by site. High-frequency cases you will hit, each verified to fire
 | `x.inner` where `x: Length` | `` cannot access a field of `Length` `` | Only a `Solid`/`Part`/`StandardPart` has fields. |
 | `emit`/`process` inside `if`/`for` | `` `emit`/`process` may only declare a deliverable inside `fn main` `` | `emit` and `process` are **only** valid at the top level of `fn main` — not inside any `for` or `if` block, and not in other functions. Move them out. |
 | user `fn` arg type/arity/name wrong | `` `f` takes N argument(s)… `` / `` `f` has no parameter `x` `` / type-mismatch text | Match the declared signature; use named args to disambiguate. |
+| `fn part(a: Length = b + 1mm, b: Length = 2mm)` | `` unknown name `b` `` | A parameter default may only reference parameters declared **before** it. Reorder so `b` precedes `a`. |
 
 Example (dimension mismatch):
 ```
@@ -682,6 +683,8 @@ disambiguation.
 | E0461 | — | `insertion_channel`'s **base is not a box** (or the entry face is not an axis-aligned box face) — the v1 insertion axis is derived from a box face's outward normal only |
 | E0462 | — | `insertion_channel` **breaches the far wall** of the base (the seat depth ≥ the body extent along the entry normal) without `insertion_channel_through` |
 | E0463 | — | `insertion_channel`'s **insert is an STL mesh** (no reliable analytic offset/sweep — supply a STEP solid), or its `insertion_channel_fit` class has **no positive clearance** (an interference/transition fit — use a clearance shaft class g6/f7) |
+| E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
+| E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -905,33 +908,33 @@ disambiguation.
   the two bodies are geometrically indistinguishable at the same location — give them a distinguishing feature,
   separate their positions, or model the assembly so each member has a unique centroid/volume; a genuinely
   symmetric pair has no canonical "first", so the ambiguity is a real modeling decision, not a tool bug.
-- **`E0467` (geom): a mounted part pair has no single mating axis (assembly-motion inference M1).** When
-  `robot-plan --infer` recovers the assembly MOTION from mounted geometry, a part PAIR mates only if their
-  dominant-cylinder axes are **coaxial** (colinear within tolerance) AND the parts are **in contact** AND the
-  extraction sign is **decidable** (the two centroids have an axial offset to orient it). This fires when none
-  of those hold: the axes are offset-parallel/skew (the biggest cylinder is a housing/roundover, not the mate),
-  a measurable clearance gap separates the parts (no mate to reverse), or the centroids project to the same
-  point on the axis (an undecidable `+θ`/`−θ`). An **honest Indeterminate**, never a confident wrong axis. (No
-  dominant cylinder at all, or an ambiguous one, is caught earlier as `E0450`/`E0451`.) **Fix:** this is not a
-  source bug in the datum sense — the imported bodies simply do not present a single recognizable coaxial mate;
-  give the parts a clear shared mating cylinder in contact, or declare the connector explicitly (the authored
-  `bayonet`/`connect` path) instead of inferring it.
-- **`E0468` (geom): a `cut` removed nothing or everything (degenerate boolean difference).** `cut(base,
-  tool)` subtracts the `tool` solid from `base`. The lowering measures the result and rejects it when the
-  boolean did NOT carve as intended: the tool removed **no material** (it does not overlap the base — or is
-  a `union`/import **compound**, which OCCT's boolean engine silently no-ops on, so the result equals the
-  base), or the tool removed **everything** (it swallows the base, leaving an empty solid). Replaces a
-  silent, unchanged / vanished result the author believed was carved. **Fix:** `move`/`rotate` the tool so
-  it actually intersects the region you mean to remove, size it to overlap only that region (not the whole
-  base), and cut a **SOLID** — never a `union` of disjoint solids or an imported compound (extract/`move`
-  the solid first, or build the body from `box`/`cylinder` + `cut` so the pieces overlap into ONE solid).
-- **`E0469` (geom): a `fuse` was degenerate (fewer than two solids, or an empty weld).** `fuse(a, b, …)`
-  boolean-welds 2+ solids into ONE connected body. The lowering rejects it when there are **fewer than two**
-  real solids to weld (a fuse of a single body is meaningless), or when the boolean union **collapses to an
-  empty solid**. A no-silent-failure guard, mirroring the degenerate-`cut` guard (`E0468`). **Fix:** pass two
-  or more **non-degenerate** solids that overlap (or touch) so the weld produces a single connected body; if
-  you only have one body, use it directly (no `fuse`). To keep the pieces SEPARABLE instead of welded, use
-  `union` (a compound) rather than `fuse`.
+- **`E0467` (geom): cut removed all material (empty result).** A `cut(base, tool)` whose `tool` **fully
+  contains** the `base` removes everything, leaving a null/empty solid. `lower_cut` MEASURES the finished
+  body with the real kernel and rejects a zero-volume result rather than emit a silent empty body (the
+  no-silent-failures invariant — mirroring the shim's `BRepAlgoAPI_Cut` `IsDone()` guard). **Fix:** shrink
+  the `tool`, or `move`/`rotate` it so it only overlaps the part of the `base` you mean to remove. (A `tool`
+  that **misses** the `base` entirely — a no-op cut — is the hard error `E0468`, not `E0467`.)
+  This guard needs a real kernel to measure, so it fires under the default `occt` build, not the stub.
+- **`E0468` (geom): cut removed NO material (no-op cut).** A `cut(base, tool)` that leaves the `base`
+  (within tolerance) unchanged — the result has the same volume as the base. `lower_cut` MEASURES it with
+  the real kernel and **rejects** it (a hard error, the no-silent-failures invariant), rather than reporting
+  success on a cut that did nothing. The dominant cause is an operand OCCT's boolean engine **silently
+  no-ops** on: a **compound** — a `union` of *disjoint* solids, or a *pattern* (`linear_pattern` /
+  `circular_pattern`), neither of which is a single solid. The other cause is a `tool` that simply **misses**
+  the `base` (a mis-`move`d/`rotate`d cutter). **Fix:** build the body so the pieces *overlap* into one
+  welded solid before cutting (use `fuse` to weld overlapping solids into one cuttable body — `union` stays a
+  separable compound), or cut one solid
+  at a time; or `move`/`rotate` the tool so it actually overlaps the material you mean to remove. (A `tool`
+  that fully **contains** the base — an empty result — is `E0467`, not this.) This guard needs a real kernel
+  to measure, so it fires under the default `occt` build, not the stub.
+- **`E0469` (geom): degenerate cone.** A `cone(base_diameter, top_diameter, height, axis)` whose dimensions
+  cannot build a valid frustum. `lower_cone` rejects, before any geometry is built (the no-silent-failures
+  invariant), any of: a non-positive `height`; a **negative** diameter; **both** diameters zero (a
+  zero-radius "cone" is a line with no volume); or the two diameters **equal** — an equal-Ø cone is just a
+  cylinder, so it is rejected so authors reach for `cylinder` instead. Exactly **one** diameter `0` is
+  **valid** — that is a true point-tipped cone (e.g. a 90° countersink tip). **Fix:** make the two diameters
+  differ and positive (or set exactly one to `0`), and give a positive `height`; for a straight bore use
+  `cylinder`. Fires under both the stub and `occt` builds (a pure lowering guard).
 - **`E0470` (draw): drawing projection produced no visible edges.** Fired by `datum draw` (`project_drawing`)
   when the emitted deliverable HLR-projects **zero** visible edges in **every** one of the four standard
   views — a degenerate or empty solid. A no-silent-failure guard: a blank SVG is never written. (A drawing
@@ -949,10 +952,53 @@ disambiguation.
   Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
   checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in
   the supposedly-assembled state, which is physically impossible — so it is a **hard rejection of the input**,
-  never a plan built on an impossible pose (distinct from the unmeasurable `E0467` Indeterminate). **Fix:** the
+  never a plan built on an impossible pose (distinct from the unmeasurable `E0481` Indeterminate). **Fix:** the
   imported bodies are modeled overlapping — separate them into their true mounted (touching, not overlapping)
   poses before inferring, or fix the source geometry so the assembled state has only surface contact.
-- **`E0473` (geom): a mounted pair's straight separation is undecidable (assembly-motion inference M2).** After
+- **`E0473`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479` (configure): usage errors of `datum configure` (exit `2`).** These
+  are CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
+  evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
+  determined — pass `--fn <name>`, or ensure the **first** `emit` in `fn main` names a user function. **`E0475`**:
+  the chosen function has a parameter that is not `Length`/`Angle`/`Count` (a `Solid`/`Profile`/`Axis` arg the
+  GUI cannot tune) — `configure` pins **every** argument to a value, so a geometry-typed parameter makes the
+  function non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
+  Go-style private sibling needs the part to live in a clean **single-module directory** so sibling
+  visibility resolves it; move the part into its own folder. **`E0477`**: a malformed `--set name=value`
+  override (unknown argument, a value whose unit does not match the argument's dimension, or a
+  **non-finite** value such as `inf`/`nan`). **`E0478`**: a
+  **required** parameter (one with **no default** at all — not a derived default, which computes itself) has no
+  value at generate time, so the wrapper would have nothing to write for it (the old silent-`0mm` hole).
+  **Fix:** pass `--set <name>=<value>` or set it in the GUI. For example, a part `fn tiny(w: Length) -> Solid`
+  with no default for `w`, run headless with no `--set`, reports
+  `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the GUI`.
+  **`E0479`**: the file at `-o` already exists and is **not** one of our generated wrappers (it lacks the
+  `// GENERATED by \`datum configure\`` header, or does not re-parse to the deterministic
+  `fn <part>_configured()` shape) — opening the GUI would let a Save clobber a hand-written file (and
+  `--headless -o <file>` would clobber it directly, e.g. the input source), so `configure`
+  refuses and asks for a different `-o`. (An existing *generated* wrapper is instead re-read to re-seed the GUI's
+  pins, so a returning user's tuned values survive.) **Fix:** point `-o` at a fresh path or the previously-generated
+  wrapper. **Fix (all):** correct the invocation; none of these is a source bug. (A generated wrapper that fails to
+  *recompile* for a genuine source reason surfaces the normal source E-code, exit `1`, with the file kept. In
+  particular a parameter **default that fails to evaluate** — a divide-by-zero or unit mismatch inside a
+  derived default — is that source case: it surfaces its real spanned E-code at exit `1`, not a usage code.)
+- **`E0480` (geom): a `fuse` was degenerate (fewer than two solids, or an empty weld).** `fuse(a, b, …)`
+  boolean-welds 2+ solids into ONE connected body. The lowering rejects it when there are **fewer than two**
+  real solids to weld (a fuse of a single body is meaningless), or when the boolean union **collapses to an
+  empty solid**. A no-silent-failure guard, mirroring the degenerate-`cut` guard (`E0468`). **Fix:** pass two
+  or more **non-degenerate** solids that overlap (or touch) so the weld produces a single connected body; if
+  you only have one body, use it directly (no `fuse`).
+- **`E0481` (geom): a mounted part pair has no single mating axis (assembly-motion inference M1).** When
+  `robot-plan --infer` recovers the assembly MOTION from mounted geometry, a part PAIR mates only if their
+  dominant-cylinder axes are **coaxial** (colinear within tolerance) AND the parts are **in contact** AND the
+  extraction sign is **decidable** (the two centroids have an axial offset to orient it). This fires when none
+  of those hold: the axes are offset-parallel/skew (the biggest cylinder is a housing/roundover, not the mate),
+  a measurable clearance gap separates the parts (no mate to reverse), or the centroids project to the same
+  point on the axis (an undecidable `+θ`/`−θ`). An **honest Indeterminate**, never a confident wrong axis. (No
+  dominant cylinder at all, or an ambiguous one, is caught earlier as `E0450`/`E0451`.) **Fix:** this is not a
+  source bug in the datum sense — the imported bodies simply do not present a single recognizable coaxial mate;
+  give the parts a clear shared mating cylinder in contact, or declare the connector explicitly (the authored
+  `bayonet`/`connect` path) instead of inferring it.
+- **`E0482` (geom): a mounted pair's straight separation is undecidable (assembly-motion inference M2).** After
   M1 recovers the mating axis, M2 asks whether a **straight pull** along it separates the moving part from the
   statics — a CONSERVATIVELY-sampled clearance sweep (the inter-sample step bounded by the **measured** feature
   size, not a flat 2 mm, so a thin trapping feature cannot hide between two samples). This fires when that pull
@@ -961,7 +1007,7 @@ disambiguation.
   honest Indeterminate — never a silent "slips apart" (a clear pull is a slip mate `[Insert]`; a confident
   collision is a *trapped* joint handed to the M3 twist search, not this error). **Fix:** not a source bug in
   the datum sense — measure on a real kernel, or give the parts a cleaner mating feature so a straight
-  separation is unambiguous; a genuinely trapped bayonet is expected to be *Trapped*, not `E0473`.
+  separation is unambiguous; a genuinely trapped bayonet is expected to be *Trapped*, not `E0482`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
@@ -1066,6 +1112,9 @@ interference-free; only the pose is bent. Message: `gear part #N is placed Xmm o
 **Fix (optional):** adjust tooth counts to avoid the even-driven phase tilt if a perfectly on-axis
 layout matters; otherwise it's safe to ship.
 
+_(`W0421` was retired: a no-op cut — the tool removes no material — is now the hard error `E0468`, not a
+collected warning. See `E0468` above.)_
+
 ### D0001 / D0002 / D0003 — obligation discharge results (attached by the CLI)
 After geometry is built, the CLI measures each `obligation(...)` and attaches a discharge diagnostic:
 - **D0001** (error) — the obligation **FAILED** against built geometry. Message is the obligation
@@ -1119,6 +1168,14 @@ measured failure — not a false alarm.
   is indeterminate; **0** only when fully measured and all-clear.
 - **`datum optimize …`** — **2** on argument-spec errors; otherwise success/failure per the search
   outcome.
+- **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
+  part function, discover its tunable args, and (headless) write a Go-style pinned wrapper.
+  **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0476` the wrapper does not
+  compile against the original, `E0477` a bad `--set`, `E0478` a **required** param with no value);
+  **1** if the source is rejected or a parameter **default fails to evaluate** (its real spanned E-code);
+  **0** on a written wrapper. A **derived** default (one that references an earlier param) is left
+  live/unpinned in the wrapper unless the user pins it via `--set`, so editing a driver keeps its
+  dependents following.
 
 ### Key invariant for the repair loop
 

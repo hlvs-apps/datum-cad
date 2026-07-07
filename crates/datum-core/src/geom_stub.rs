@@ -43,6 +43,36 @@ pub fn cylinder(
     design.add_shape(ShapeKind::Cylinder { diameter, height }, span, vec![axis])
 }
 
+/// Build a symbolic ANALYTIC cone/frustum: `base_diameter` at the base,
+/// `top_diameter` at the top, over `height`, about an `axis`. Returns the new
+/// shape's id, linked to the axis datum (`inputs[0]`, the same single-axis input
+/// shape `cylinder` uses). Records its parametric dimensions for lowering, like
+/// `cylinder`.
+///
+/// Degenerate dimensions (equal or both-zero diameters, a non-positive height)
+/// are validated at geometry lowering (E0469), mirroring the cylinder
+/// finite-check and the box (E0422) positivity guard: the builder records the
+/// parameters; the kernel boundary rejects a degenerate cone before any geometry
+/// is built.
+pub fn cone(
+    design: &mut Design,
+    base_diameter: Quantity,
+    top_diameter: Quantity,
+    height: Quantity,
+    axis: ShapeId,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::Cone {
+            base_diameter,
+            top_diameter,
+            height,
+        },
+        span,
+        vec![axis],
+    )
+}
+
 /// Drill a symbolic bore of the given diameter through `blank` about an axis.
 /// Returns the new shape's id. The result is construction-history-linked to the
 /// blank it was drilled into (so `.inner`/`.axis` faces resolve through it).
@@ -444,10 +474,11 @@ pub fn union(design: &mut Design, inputs: &[ShapeId], span: Span) -> ShapeId {
     design.add_shape(ShapeKind::Union, span, inputs.to_vec())
 }
 
-/// Symbolically cut (boolean-subtract) `tool` out of `base`: the difference
-/// `base − tool`. Returns the new shape's id, construction-history-linked to the
-/// base (`inputs[0]`) and the tool (`inputs[1]`). A degenerate cut (removes
-/// nothing / everything) is rejected at geometry lowering (E0468).
+/// Symbolically cut `tool` out of `base` (boolean difference `base − tool`).
+/// Returns the new shape's id, construction-history-linked to the base
+/// (`inputs[0]`) and the tool (`inputs[1]`). Unlike `bore_hole` the tool may be
+/// `move`d/`rotate`d. An empty result (tool ⊇ base) is rejected at lowering
+/// (E0467).
 pub fn cut(design: &mut Design, base: ShapeId, tool: ShapeId, span: Span) -> ShapeId {
     design.add_shape(ShapeKind::Cut, span, vec![base, tool])
 }
@@ -456,7 +487,7 @@ pub fn cut(design: &mut Design, base: ShapeId, tool: ShapeId, span: Span) -> Sha
 /// Returns the new shape's id, construction-history-linked to all its inputs. Unlike
 /// [`union`] (which compounds separable members), the inputs fold with the boolean
 /// `fuse` primitive into a single connected body at geometry lowering. A degenerate
-/// fuse (fewer than two solids, or a null result) is rejected at lowering (E0469).
+/// fuse (fewer than two solids, or a null result) is rejected at lowering (E0480).
 pub fn fuse(design: &mut Design, inputs: &[ShapeId], span: Span) -> ShapeId {
     design.add_shape(ShapeKind::Fuse, span, inputs.to_vec())
 }
@@ -584,9 +615,10 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                 });
             }
             ShapeKind::BoreHole { .. }
-            // A general `cut(base, tool)` follows the base solid (`inputs[0]`) for
-            // the outer size — subtracting the tool only removes material, so the
-            // (pitch) diameter the shape presents is at most the base's, like a bore.
+            // A `cut` (boolean difference) follows its base solid (`inputs[0]`)
+            // for the outer size — like a bore_hole, removing material with the
+            // tool (`inputs[1]`) does not grow the (pitch) diameter the shape
+            // presents.
             | ShapeKind::Cut
             | ShapeKind::Fillet { .. }
             | ShapeKind::Chamfer { .. }
@@ -633,6 +665,11 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // outer size is a freeform read the gear-mesh accessor deliberately does
             // not infer.
             ShapeKind::Box { .. }
+            // A cone/frustum is an analytic primitive but NOT a meshing one, and
+            // its base/top diameters differ — there is no single (pitch) diameter
+            // to report, so like a box/revolve it contributes nothing to a gear
+            // center-distance read.
+            | ShapeKind::Cone { .. }
             | ShapeKind::Revolve { .. }
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }

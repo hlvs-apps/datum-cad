@@ -336,6 +336,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 |---|---|---|
 | `datum_z() ` | `Axis` | `let axis: Axis = datum_z();` — the reference axis for every builder |
 | `cylinder(diameter: Length, height: Length, axis: Axis)` | `Solid` | `cylinder(20.0mm, 12.0mm, datum_z())` — note **diameter**, not radius |
+| `cone(base_diameter: Length, top_diameter: Length, height: Length, axis: Axis)` | `Solid` | `cone(8.0mm, 4.0mm, 3.0mm, datum_z())` — an **analytic** right-circular cone/frustum (smooth side, lean export — *not* a faceted loft): **base Ø** at the axis origin (`Z = 0`), **top Ø** at `height`. For a countersink use **base = shank Ø, top = head Ø**. One Ø may be `0` (a point-tipped cone) but not both, and the two Ø must **differ** (equal Ø is a cylinder — use `cylinder`); a degenerate case → `E0469` |
 | `box(x: Length, y: Length, z: Length)` | `Solid` | `box(60.0mm, 40.0mm, 5.0mm)` — axis-aligned block, one corner at the origin (all extents **positive**, else `E0422`) |
 | `revolve(width: Length, height: Length, angle: Angle, axis: Axis)` | `Solid` | `revolve(20.0mm, 6.0mm, 360deg, axis)` — a **shaft/disc/cone**: a `width`x`height` rectangular section (inner edge on the axis) revolved by `angle` about `axis` (`+Z`). A full `360deg` is a solid disc of radius `width`, height `height`. width/height **positive** else `E0427`; angle in `(0, 2π]` else `E0428` |
 | `bore_hole(blank: Solid, bore_diameter: Length, axis: Axis)` | `Solid` | `bore_hole(blank, 8.0mm, axis)` — drill a coaxial through-hole |
@@ -359,15 +360,17 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `edge_between(a: FaceSet, b: FaceSet)` | `EdgeSet` | `edge_between(b.face_top, b.face_xmin)` — the single edge **shared by two adjacent faces** (Approach C). The two faces must be **adjacent** and on the **same** solid (else `E0444`); pass the result to `fillet_edges`/`chamfer_edges` |
 | `spur_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length)` | `Solid` | `spur_gear(2.0mm, 17, 20deg, 6.0mm)` — real involute teeth |
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle)` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)` |
-| `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **compound** of separable solids (many bodies, many colors) |
-| `fuse(a: Solid, b: Solid, …)` (variadic, min 2) | `Solid` | `fuse(shaft, lug, head)` — **weld** 2+ overlapping solids into ONE connected body (one solid, one color); degenerate/empty → `E0469` |
+| `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **compound** of separable solids (many bodies, exported as many solids — not welded) |
+| `fuse(a: Solid, b: Solid, …)` (variadic, min 2) | `Solid` | `fuse(shaft, lug, head)` — the **explicit variadic weld**: fold 2+ overlapping solids into ONE connected body (one solid); degenerate/empty → `E0480` |
+| `cut(base: Solid, tool: Solid)` | `Solid` | `cut(plate, move(cylinder(8.0mm, 10.0mm, datum_z()), 10.0mm, 10.0mm, 0mm))` — general **boolean difference** `base − tool`. Unlike `bore_hole` (coaxial `+Z` only), the `tool` may be `move`d/`rotate`d, so it carves **off-center** holes, slots, and recesses anywhere. Result has **<** the base's volume (it must remove material). A `tool` that fully **contains** the base (empty result) → `E0467`; a `tool` that **misses** the base, or an operand that is a **compound** (a `union` of *disjoint* solids, or a *pattern*) OCCT cannot boolean (no-op) → `E0468` |
 | `linear_pattern(solid: Solid, count: Count, spacing: Length, axis: Axis)` | `Solid` | `linear_pattern(peg, 5, 10.0mm, axis)` — a **compound** of `count` copies spaced `spacing` apart along `axis` (`+Z`); `count >= 1` else `E0423`, spacing **positive** else `E0424` |
 | `circular_pattern(solid: Solid, count: Count, radius: Length, axis: Axis)` | `Solid` | `circular_pattern(boss, 6, 25.0mm, axis)` — a **bolt circle**: a compound of `count` copies evenly spaced around a full circle of `radius` centred on `axis` (`+Z`); `count >= 1` else `E0425`, radius **positive** else `E0426` |
 | `assembly(a: Part, …)` (variadic, min 1) | `Part` | `assembly(g1, g2)` — **compose** placed sub-parts (positions from connectors) |
 
 `union` vs `fuse` vs `assembly`: use `fuse` to WELD overlapping pieces into ONE solid
-(a single physical part — one body, one color); use `union` to combine solids that stay
-SEPARABLE (a compound — many bodies, many colors); use `assembly` to keep distinct
+(a single physical part — one body, one cuttable solid); use `union` to combine solids that
+stay SEPARABLE (a compound — many bodies, exported as many solids, e.g. a multi-body
+deliverable whose inter-part gap must survive); use `assembly` to keep distinct
 sub-parts joined by connectors. `assembly` rejects a bare `StandardPart` member
 (`E0314`) — a purchased part joins via `bolt`/`connect`, not as a direct member.
 All three accept the `..list` spread in their variadic slot (§7).
@@ -568,6 +571,42 @@ fn spacer(outer_d: Length = 20.0mm, bore_d: Length = 8.0mm, height: Length = 10.
     return bore_hole(blank, bore_d, axis);
 }
 ```
+
+### 6.1a Derived defaults — one driver, dependents follow
+
+A parameter default may reference any parameter declared **before** it, so a single measured driver
+computes the rest of a dimension chain (§3.3 of `LANGUAGE.md`). This is the `cabinet_hinge_mount`
+width chain: you caliper the physical baseplate (`bp_width`), pick the running clearance, and the
+channel width — "the bottom part" the baseplate slides into — plus the mouth gap, the rib, and the
+plate all follow. Edit a driver and its dependents recompute; passing an explicit argument (or `datum
+configure --set`) pins that node and cuts its incoming edge.
+
+```datum
+fn main() { process cnc_mill; emit channel(); }      // defaults drive the whole chain
+
+fn channel(
+    bp_width:   Length = 25.1mm,                     // measured — the physical baseplate
+    side_clear: Length =  0.4mm,                     // lateral running clearance
+    cav_w:      Length = bp_width + side_clear,      // ≈ 25.5 — the channel width
+    lip_over:   Length =  3.0mm,                     // capture-lip overhang per side
+    mouth_w:    Length = cav_w - 2 * lip_over,       // ≈ 19.5 — the gap between the lips
+    side_wall:  Length =  2.75mm,
+    rib_w:      Length = cav_w + 2 * side_wall,      // ≈ 31.0 — the rib containing the cavity
+    wing:       Length = 12.5mm,
+    plate_w:    Length = rib_w + 2 * wing,           // ≈ 56.0 — the full plate
+) -> Solid {
+    require(mouth_w < cav_w);                         // the mouth is narrower than the channel
+    require(rib_w   > cav_w);                         // the rib contains the cavity
+    require(plate_w > rib_w);                         // the wings extend the rib outward
+    let axis: Axis = datum_z();
+    return box(plate_w, plate_w, rib_w);             // (illustrative — real chain carves lips)
+}
+```
+
+Keep the `require`s: a derived default is only as sound as its driver, and the guards still fire on a
+pinned override that would break the geometry. Couple only what physically couples — in the hinge the
+widths chain to widths, while `slide_clear` (the baseplate THICKNESS clearance, which sets cavity
+HEIGHT) stays an independent driver.
 
 ### 6.2 A bored part exposing a provided interface
 

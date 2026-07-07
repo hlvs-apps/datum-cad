@@ -13,7 +13,7 @@ use std::path::Path;
 
 use datum_core::geom::{
     canonicalize_segments, BBox, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
-    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D,
+    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D, TriMesh,
 };
 
 // `project_hlr` / `render_shaded` each take a handle + a view dir + a page-up (8+ args
@@ -84,6 +84,12 @@ mod ffi {
         fn new_ctx() -> UniquePtr<OcctCtx>;
 
         fn cylinder(self: Pin<&mut OcctCtx>, diameter: f64, height: f64) -> Result<usize>;
+        fn cone(
+            self: Pin<&mut OcctCtx>,
+            base_r: f64,
+            top_r: f64,
+            height: f64,
+        ) -> Result<usize>;
         fn box3(self: Pin<&mut OcctCtx>, dx: f64, dy: f64, dz: f64) -> Result<usize>;
         fn revolve(
             self: Pin<&mut OcctCtx>,
@@ -242,6 +248,20 @@ mod ffi {
             path: &str,
             deflection: f64,
         ) -> Result<usize>;
+        // TRIANGULATE solid `h` into an in-memory triangle mesh ("Lane A" of the GUI):
+        // the SAME deflection-based meshing as write_stl, but the triangles come back as
+        // DATA in two out-params instead of being written to an STL file. `out_positions`
+        // is filled with flat [x,y,z, …] coords (mm), `out_indices` with flat
+        // [i,j,k, …] triangle indices into them. A single mesh pass fills both (a
+        // struct-with-Vec return would force a copy). `Vec<f64>`/`Vec<u32>` are cxx
+        // built-ins, so these are plain bridge MEMBERS (no free-function workaround).
+        fn triangulate(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            deflection: f64,
+            out_positions: &mut Vec<f64>,
+            out_indices: &mut Vec<u32>,
+        ) -> Result<()>;
     }
 }
 
@@ -311,6 +331,21 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .cylinder(diameter, height)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn cone(
+        &mut self,
+        base_diameter: f64,
+        top_diameter: f64,
+        height: f64,
+    ) -> GeometryResult<Handle> {
+        // The analytic cone is built on +Z then placed, exactly as `cylinder` is:
+        // radii are the diameters halved.
+        self.ctx
+            .pin_mut()
+            .cone(base_diameter / 2.0, top_diameter / 2.0, height)
             .map(Handle)
             .map_err(err)
     }
@@ -702,6 +737,64 @@ impl GeometryBackend for OcctBackend {
             .write_stl(h.0, p, linear_deflection)
             .map_err(err)
     }
+
+    /// Triangulate solid `h` into a [`TriMesh`] for in-process 3D preview ("Lane A" of
+    /// the `datum configure` GUI). The shim meshes the shape with the SAME deflection-
+    /// based tessellation `write_stl` uses (so the preview matches the export) and fills
+    /// two flat out-buffers: `positions` interleaved `[x, y, z, …]` (mm) and `indices`
+    /// interleaved `[i, j, k, …]` triangle vertex indices. We reassemble them into the
+    /// `[f64; 3]` / `[u32; 3]` arrays of a `TriMesh`. The shim already applies each
+    /// face's `TopLoc_Location` transform and respects face orientation, and walks faces
+    /// / triangulation in kernel index order, so the ordering is deterministic for a
+    /// given deflection (no hash map). A malformed buffer (a length not a multiple of 3,
+    /// or an out-of-range index) is a clean `Err`, never a panic.
+    fn triangulate(&mut self, h: Handle, deflection: f64) -> GeometryResult<TriMesh> {
+        let mut positions: Vec<f64> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        self.ctx
+            .pin_mut()
+            .triangulate(h.0, deflection, &mut positions, &mut indices)
+            .map_err(err)?;
+
+        // The shim contract is 3 doubles per vertex and 3 indices per triangle; a buffer
+        // whose length is not a multiple of 3 is a bug, surfaced as a clean Err (never a
+        // silently-truncated mesh downstream).
+        if !positions.len().is_multiple_of(3) {
+            return Err(GeometryError::new(format!(
+                "triangulate: positions buffer length {} is not a multiple of 3",
+                positions.len()
+            )));
+        }
+        if !indices.len().is_multiple_of(3) {
+            return Err(GeometryError::new(format!(
+                "triangulate: indices buffer length {} is not a multiple of 3",
+                indices.len()
+            )));
+        }
+        let vertex_count = positions.len() / 3;
+        let mesh_positions: Vec<[f64; 3]> = positions
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect();
+        let mut tris: Vec<[u32; 3]> = Vec::with_capacity(indices.len() / 3);
+        for c in indices.chunks_exact(3) {
+            // Every index must address a real vertex — an out-of-range index is a bug
+            // (a malformed mesh), surfaced as a clean Err rather than an out-of-bounds
+            // read in the consumer.
+            for &i in c {
+                if (i as usize) >= vertex_count {
+                    return Err(GeometryError::new(format!(
+                        "triangulate: triangle index {i} out of range (only {vertex_count} vertices)"
+                    )));
+                }
+            }
+            tris.push([c[0], c[1], c[2]]);
+        }
+        Ok(TriMesh {
+            positions: mesh_positions,
+            tris,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1073,6 +1166,91 @@ mod tests {
             b.render_shaded(part, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, 0, hgt)
                 .is_err(),
             "a zero-width raster is a clean Err, not a crash"
+        );
+    }
+
+    // ---- Lane A: triangulate — the in-process triangle-mesh getter for the GUI ----
+    //
+    // The `datum configure` GUI renders the built solid in a 3D viewport directly from a
+    // TriMesh, WITHOUT round-tripping through an STL file on disk. This is the proof that
+    // `triangulate` meshes a real solid through the same deflection-based tessellation
+    // `write_stl` uses and returns valid, in-range, correctly-placed triangles.
+    #[test]
+    fn triangulate_returns_an_in_range_mesh_matching_the_cube_bbox() {
+        // A 20 x 30 x 40 mm box: a closed solid with 6 planar faces, so a correct mesh
+        // has at least 6 faces x 2 = 12 triangles, and its axis-aligned bounding box is
+        // exactly the box's dimensions.
+        let (sx, sy, sz) = (20.0_f64, 30.0_f64, 40.0_f64);
+        let mut b = OcctBackend::new();
+        let cube = b.box3(sx, sy, sz).expect("box");
+
+        let mesh = b.triangulate(cube, 0.1).expect("triangulate the cube");
+
+        // (1) Non-empty: a built solid meshes to real vertices and triangles.
+        assert!(!mesh.positions.is_empty(), "the mesh must have vertices");
+        assert!(!mesh.tris.is_empty(), "the mesh must have triangles");
+
+        // (2) A closed solid cube has at least 12 triangles (6 faces x 2).
+        assert!(
+            mesh.tris.len() >= 12,
+            "a closed cube meshes to >= 12 triangles, got {}",
+            mesh.tris.len()
+        );
+
+        // (3) Every triangle index addresses a real vertex (no out-of-range index).
+        let n = mesh.positions.len();
+        for (t, tri) in mesh.tris.iter().enumerate() {
+            for &i in tri {
+                assert!(
+                    (i as usize) < n,
+                    "triangle {t} index {i} is out of range (only {n} vertices)"
+                );
+            }
+        }
+
+        // (4) The mesh axis-aligned bounding box equals the cube's box dimensions (the
+        // cube's bbox IS its dimensions). The box is built from the origin, so its bbox
+        // spans [0, sx] x [0, sy] x [0, sz]. A meshed planar box is exact at its corners,
+        // so a tight tolerance holds.
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for p in &mesh.positions {
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+        let dims = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+        let tol = 1e-6;
+        assert!(
+            (dims[0] - sx).abs() < tol,
+            "mesh bbox X span {} should equal the box dx {sx}",
+            dims[0]
+        );
+        assert!(
+            (dims[1] - sy).abs() < tol,
+            "mesh bbox Y span {} should equal the box dy {sy}",
+            dims[1]
+        );
+        assert!(
+            (dims[2] - sz).abs() < tol,
+            "mesh bbox Z span {} should equal the box dz {sz}",
+            dims[2]
+        );
+
+        // (5) Guarded failures, never panics: a non-finite/non-positive deflection and an
+        // out-of-range handle are clean Errs (matching how write_stl gates failures).
+        assert!(
+            b.triangulate(cube, 0.0).is_err(),
+            "a zero deflection is a clean Err, not a crash"
+        );
+        assert!(
+            b.triangulate(cube, f64::INFINITY).is_err(),
+            "a non-finite deflection is a clean Err, not a crash"
+        );
+        assert!(
+            b.triangulate(Handle(9999), 0.1).is_err(),
+            "an out-of-range handle is a clean Err, not a crash"
         );
     }
 

@@ -33,6 +33,13 @@ struct OcctCtx {
 
   // Primitives.
   std::size_t cylinder(double diameter, double height);
+  // A solid right circular cone/frustum: base radius `base_r`, top radius
+  // `top_r`, `height` along +Z, base on the Z = 0 plane. An ANALYTIC primitive
+  // (BRepPrimAPI_MakeCone) — smooth side, not a faceted loft. One radius may be
+  // ZERO (a true point-tip cone), but not both, and `base_r != top_r` (an
+  // equal-radii cone is a cylinder; the lowerer rejects it with E0469). The
+  // analog of `cylinder` for tapers/countersinks.
+  std::size_t cone(double base_r, double top_r, double height);
   std::size_t box3(double dx, double dy, double dz);
   // Revolve a `width` x `height` rectangular section about the global Z axis by
   // `angle` radians. The section lies in the X-Z half-plane with its inner edge on
@@ -272,6 +279,26 @@ struct OcctCtx {
   // Export.
   void write_step(std::size_t h, rust::Str path);
   std::size_t write_stl(std::size_t h, rust::Str path, double deflection);
+
+  // TRIANGULATE solid `h` into an in-memory triangle mesh for in-process 3D preview
+  // ("Lane A" of the `datum configure` GUI) — the SAME deflection-based meshing as
+  // `write_stl`, but the triangles are returned as DATA instead of written to an STL
+  // file. Meshes the shape with BRepMesh_IncrementalMesh(`deflection`) (smaller is
+  // finer), then walks every face's Poly_Triangulation IN KERNEL INDEX ORDER (TopExp
+  // order over faces; node/triangle index order within each face — deterministic for a
+  // given deflection), applying each face's TopLoc_Location transform to its nodes and
+  // respecting face orientation (a REVERSED face's triangle winding is flipped) so all
+  // outward normals are consistent. Fills `out_positions` with the flat coords
+  // [x0,y0,z0, x1,y1,z1, …] (mm) and `out_indices` with the triangle indices
+  // [i0,j0,k0, …] into those vertices, each face's node indices rebased onto the
+  // growing global vertex list. Guards: `deflection` finite and > 0; a non-null shape;
+  // a null/empty triangulation (no meshable faces) throws (-> a Rust Err), matching how
+  // write_stl handles failures. The flat buffers are reassembled into a
+  // `datum_core::geom::TriMesh` in the Rust wrapper. A single method meshes ONCE and
+  // fills both out-params (a struct-with-Vec return would force a copy across cxx).
+  void triangulate(std::size_t h, double deflection,
+                   rust::Vec<double>& out_positions,
+                   rust::Vec<std::uint32_t>& out_indices);
 
   // Bounds-checked arena access (throws std::runtime_error if out of range).
   const TopoDS_Shape& at(std::size_t h) const;

@@ -1897,6 +1897,15 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::length(), Type::Axis],
             Type::Solid,
         ),
+        // `cone(base_diameter, top_diameter, height, axis)` -> an ANALYTIC frustum
+        // Solid: three Lengths + the `+Z` datum (the cylinder axis convention).
+        // A degenerate case (equal/both-zero diameters, non-positive height) is
+        // rejected at geometry lowering with E0469, mirroring the box (E0422)
+        // positivity guard.
+        "cone" => b(
+            vec![Type::length(), Type::length(), Type::length(), Type::Axis],
+            Type::Solid,
+        ),
         // `box(x, y, z)` — three Length extents -> an axis-aligned rectangular Solid.
         // Positivity (a non-positive extent is degenerate) is enforced at geometry
         // lowering with E0422, mirroring the gear positivity guards (E0404).
@@ -1915,14 +1924,6 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Solid,
         ),
         "bore_hole" => b(vec![Type::Solid, Type::length(), Type::Axis], Type::Solid),
-        // `cut(base, tool)` -> a Solid: the boolean DIFFERENCE `base − tool` (the
-        // `tool` solid carved out of `base`). The general subtraction primitive
-        // (`bore_hole` is coaxial-cylinder-only) — it lowers to the SAME
-        // `GeometryBackend::cut` kernel op `bore_hole` drives. A cut that removes
-        // nothing (the tool misses the base) or everything (the tool swallows it)
-        // is degenerate and rejected at geometry lowering with E0468, mirroring the
-        // box (E0422) positivity guard.
-        "cut" => b(vec![Type::Solid, Type::Solid], Type::Solid),
         // `fillet(solid, radius)` -> a Solid with ALL edges rounded at `radius`.
         // `radius` is a Length. A non-positive radius (E0429), or a radius too large
         // for the smallest edge (E0430), is rejected/failed at geometry lowering,
@@ -2047,14 +2048,22 @@ fn builtin(name: &str) -> Option<Builtin> {
         // `fuse(a, b, ...)` -> a Solid: the boolean UNION of its operands WELDED into
         // ONE solid (a single connected body), distinct from `union` which keeps its
         // members as SEPARABLE geometry in a COMPOUND. Variadic over 2+ Solids (a fuse
-        // of a single body is meaningless — the geometry lowering rejects it, E0469),
+        // of a single body is meaningless — the geometry lowering rejects it, E0480),
         // mirroring `union`'s variadic Builtin shape but with `variadic_min` at 2. A
-        // degenerate fuse (a null boolean result) is rejected at lowering (E0469).
+        // degenerate fuse (a null boolean result) is rejected at lowering (E0480).
         "fuse" => Builtin {
             params: vec![Type::Solid],
             ret: Type::Solid,
             variadic_min: Some(2),
         },
+        // `cut(base, tool)` -> the Solid `base` with the Solid `tool` removed
+        // (general boolean DIFFERENCE). Unlike `bore_hole` (coaxial round hole),
+        // the `tool` may be `move`d/`rotate`d, enabling off-center holes, slots,
+        // and recesses. The exact `(Solid, Solid)` arity rejects wrong arg counts
+        // and datum/Axis operands as E0100 at type-check, so no runtime codes are
+        // needed for those; a `tool` that fully contains `base` (empty result) is
+        // rejected at geometry lowering with E0467.
+        "cut" => b(vec![Type::Solid, Type::Solid], Type::Solid),
         // `linear_pattern(solid, count, spacing, axis)` -> a Solid COMPOUND of
         // `count` copies of `solid` spaced `spacing` apart along `axis`. `count` is
         // a Count, `spacing` a Length, `axis` the `+Z` datum (matching the
@@ -2077,8 +2086,8 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Solid,
         ),
         // `assembly(a, b, ...)` composes its members into a PART (a hierarchy of
-        // sub-parts joined by connectors), distinct from `union` which fuses into a
-        // Solid. Members are parts (a Solid auto-casts to Part), so the param type
+        // sub-parts joined by connectors), distinct from `union` which compounds
+        // separable solids into a Solid. Members are parts (a Solid auto-casts to Part), so the param type
         // is `Part`; the result is a `Part`.
         "assembly" => Builtin {
             params: vec![Type::Part],

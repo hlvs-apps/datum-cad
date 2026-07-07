@@ -152,7 +152,7 @@ fn infer_rejects_an_interpenetrating_mounted_pose_as_impossible() {
 fn infer_is_indeterminate_for_an_offset_parallel_pair() {
     // Static +Z cylinder at the origin; the moving cylinder is shifted 20 mm in X — its axis is
     // parallel to +Z but on a DIFFERENT line (offset-parallel), and the two are far apart. The
-    // dominant cylinder does not explain a shared mating axis ⇒ Indeterminate (E0467), never a
+    // dominant cylinder does not explain a shared mating axis ⇒ Indeterminate (E0481), never a
     // confident wrong axis.
     let mut b = OcctBackend::new();
     let stat = b.cylinder(12.0, 10.0).expect("static");
@@ -171,7 +171,7 @@ fn infer_is_indeterminate_for_an_offset_parallel_pair() {
     );
     assert!(
         matches!(out, MateInference::Indeterminate { code, .. } if code == E_NO_MATING_AXIS),
-        "an offset-parallel pair is Indeterminate(E0467), got {out:?}"
+        "an offset-parallel pair is Indeterminate(E0481), got {out:?}"
     );
 }
 

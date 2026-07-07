@@ -1408,6 +1408,9 @@ mod tests {
         fn cylinder(&mut self, _d: f64, _h: f64) -> GeometryResult<Handle> {
             Ok(Handle(0))
         }
+        fn cone(&mut self, _base: f64, _top: f64, _h: f64) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
         fn box3(&mut self, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<Handle> {
             Ok(Handle(0))
         }

@@ -109,7 +109,7 @@ pub enum MateInference {
     /// silent guess). Carries the localized E-code + reason the caller attaches to the
     /// part's source span.
     Indeterminate {
-        /// The localized diagnostic code (e.g. `E0467`).
+        /// The localized diagnostic code (e.g. `E0481`).
         code: &'static str,
         /// A human-readable reason.
         reason: String,
@@ -125,14 +125,14 @@ pub enum MateInference {
     },
 }
 
-/// `E0467`: a mounted part pair has no single, honestly-recognizable mating axis.
-pub const E_NO_MATING_AXIS: &str = "E0467";
+/// `E0481`: a mounted part pair has no single, honestly-recognizable mating axis.
+pub const E_NO_MATING_AXIS: &str = "E0481";
 /// `E0472`: a mounted part pair already interpenetrates — an impossible assembled state.
 pub const E_INTERPENETRATING_START: &str = "E0472";
-/// `E0473`: a mounted pair's STRAIGHT separation along the mating axis could not be
+/// `E0482`: a mounted pair's STRAIGHT separation along the mating axis could not be
 /// confidently decided (assembly-motion inference M2) — a near-contact sample, no kernel,
 /// or no safe sampling step establishable within the bounded cap.
-pub const E_SEPARATION_INDETERMINATE: &str = "E0473";
+pub const E_SEPARATION_INDETERMINATE: &str = "E0482";
 
 /// How many times the SMALLEST engaged mate feature is sub-sampled across its axial extent
 /// when deriving the conservative M2 sampling step ([`safe_sample_step`]): a step of
@@ -171,7 +171,7 @@ pub enum SeparationOutcome {
     /// Indeterminate — never a silent "slips". Carries the localized E-code + reason the
     /// caller attaches to the part's source span.
     Indeterminate {
-        /// The localized diagnostic code (`E0473`).
+        /// The localized diagnostic code (`E0482`).
         code: &'static str,
         /// A human-readable reason.
         reason: String,
@@ -223,7 +223,7 @@ pub fn safe_sample_step(feature_depths: &[f64]) -> Option<f64> {
 ///
 ///  - CLEARS ⇒ [`SeparationOutcome::Slip`]: a slip mate, motion `[Insert]` down the axis;
 ///  - COLLIDES ⇒ [`SeparationOutcome::Trapped`]: hand off to the M3 bounded twist search;
-///  - otherwise ⇒ [`SeparationOutcome::Indeterminate`] (`E0473`).
+///  - otherwise ⇒ [`SeparationOutcome::Indeterminate`] (`E0482`).
 ///
 /// `axis` comes from M1 ([`infer_mating_axis`]); its `dir` is oriented static→moving, i.e.
 /// the extraction sense, so sweeping along `+dir` is the reverse of the physical insert.
@@ -692,7 +692,7 @@ pub enum PairMotion {
         insert_distance_mm: f64,
     },
     /// No motion could be honestly recovered — a give-up carrying the localized E-code + reason
-    /// the caller attaches to the part's source span (`E0467`/`E0473`/`E0604`/`E0605`/`E0606`).
+    /// the caller attaches to the part's source span (`E0481`/`E0482`/`E0604`/`E0605`/`E0606`).
     Indeterminate {
         /// The localized diagnostic code.
         code: &'static str,
@@ -1333,7 +1333,7 @@ mod tests {
         );
         assert!(
             matches!(out, MateInference::Indeterminate { code, .. } if code == E_NO_MATING_AXIS),
-            "non-coaxial ⇒ Indeterminate(E0467), got {out:?}"
+            "non-coaxial ⇒ Indeterminate(E0481), got {out:?}"
         );
     }
 
@@ -1352,7 +1352,7 @@ mod tests {
         );
         assert!(
             matches!(out, MateInference::Indeterminate { code, .. } if code == E_NO_MATING_AXIS),
-            "a gap ⇒ Indeterminate(E0467), got {out:?}"
+            "a gap ⇒ Indeterminate(E0481), got {out:?}"
         );
     }
 
@@ -1372,7 +1372,7 @@ mod tests {
         );
         assert!(
             matches!(out, MateInference::Indeterminate { code, .. } if code == E_NO_MATING_AXIS),
-            "an undecidable sign ⇒ Indeterminate(E0467), got {out:?}"
+            "an undecidable sign ⇒ Indeterminate(E0481), got {out:?}"
         );
     }
 
@@ -1418,6 +1418,9 @@ mod tests {
     impl GeometryBackend for FixedBackend {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
             self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
         }
         fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.box3(dx, dy, dz)
@@ -1502,14 +1505,14 @@ mod tests {
     #[test]
     fn straight_separation_is_indeterminate_without_a_kernel() {
         // No kernel ⇒ common_volume errors ⇒ no sample can be confidently cleared ⇒
-        // Indeterminate(E0473), NEVER a silent Slip.
+        // Indeterminate(E0482), NEVER a silent Slip.
         let mut b = StubBackend::new();
         let moving = b.cylinder(8.0, 12.0).expect("cylinder");
         let stat = b.cylinder(20.0, 6.0).expect("cylinder");
         let out = straight_separation(&mut b, moving, &[stat], axis_z(), 30.0, 0.5);
         assert!(
             matches!(out, SeparationOutcome::Indeterminate { code, .. } if code == E_SEPARATION_INDETERMINATE),
-            "no kernel ⇒ Indeterminate(E0473), got {out:?}"
+            "no kernel ⇒ Indeterminate(E0482), got {out:?}"
         );
     }
 
@@ -1761,6 +1764,9 @@ mod tests {
     impl GeometryBackend for AsymCentroidBackend {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
             self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
         }
         fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.box3(dx, dy, dz)

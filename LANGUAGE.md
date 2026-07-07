@@ -203,7 +203,7 @@ Consequences:
 - `Length` and `Angle` are **not** interchangeable. Assigning one to the other is an error.
 - `Part` does **not** cast back to `Solid`. So `assembly(...)` (a `Part`) cannot be returned
   from a `-> Solid` function — this is what distinguishes `assembly` (composes a Part) from
-  `union` (fuses a Solid).
+  `union` (compounds separable Solids into a Solid).
 - A list is not assignable to its element type; a tuple is not assignable to a non-tuple.
 
 ### 2.3 Dimensioned arithmetic (`units.rs`)
@@ -301,6 +301,21 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> So
 
 - A parameter may have a **default** (`= expr`); it may then be omitted at the call site. The
   default must be assignable to the parameter's type.
+- A default **may reference any parameter declared _before_ it** in the same signature. Defaults
+  evaluate at call-bind time, left-to-right, in the fueled evaluator; an explicit call argument
+  **overrides** the default, and a later default sees the **final** value (passed or defaulted) of an
+  earlier parameter. A **forward or self reference** is rejected as an unknown name (`E0100`). This is
+  how one driver ripples through dependent dimensions:
+  ```datum
+  fn channel(bp_width: Length = 25.1mm,
+             clear:    Length = 0.4mm,
+             cav_w:    Length = bp_width + clear,   // ≈ 25.5 — follows bp_width + clear
+             wall:     Length = 2.75mm,
+             rib_w:    Length = cav_w + 2 * wall) -> Solid {   // ≈ 31.0 — follows cav_w
+      // channel(bp_width: 26mm) => cav_w = 26.4, rib_w = 31.9, all recomputed.
+      ...
+  }
+  ```
 - **There is no "defaults last" rule** — because calls accept named arguments, a defaulted
   parameter may precede a required one (as `pa` precedes `bore` above).
 - The return type is optional; absence means **unit**. It is a single named/list type **or** a
@@ -711,6 +726,7 @@ All take **positional arguments only**.
 |---|---|---|
 | `datum_z()` | `()` | `Axis` |
 | `cylinder(diameter, height, axis)` | `(Length, Length, Axis)` | `Solid` |
+| `cone(base_diameter, top_diameter, height, axis)` | `(Length, Length, Length, Axis)` | `Solid` |
 | `box(x, y, z)` | `(Length, Length, Length)` | `Solid` |
 | `revolve(width, height, angle, axis)` | `(Length, Length, Angle, Axis)` | `Solid` |
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
@@ -743,9 +759,18 @@ All take **positional arguments only**.
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
+| `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
 
 - `cylinder`'s first argument is a **diameter**, not a radius.
+- `cone(base_diameter, top_diameter, height, axis)` builds an **analytic** right-circular
+  cone/frustum about `axis` (`+Z`): **base Ø** at the axis origin (`Z = 0`), **top Ø** at
+  `height`. Being analytic (it lowers to OCCT's `BRepPrimAPI_MakeCone`), its tapered side is a
+  true smooth surface, so it renders smooth and exports lean — the analog of `cylinder` for a
+  countersink (use **base = shank Ø, top = head Ø**). One Ø may be `0` (a point-tipped cone) but
+  not both, `height` must be **positive**, and the two Ø must **differ** — an equal-Ø cone is a
+  cylinder, so use `cylinder` instead; any degenerate case is `E0469`. Example:
+  `cone(8.0mm, 4.0mm, 3.0mm, datum_z())`.
 - `box(x, y, z)` is an axis-aligned block with one corner at the origin; every extent must be
   **positive** (else `E0422`). Example: `box(60.0mm, 40.0mm, 5.0mm)` — a rectangular plate.
 - `revolve(width, height, angle, axis)` spins a `width`×`height` rectangular section (inner edge
@@ -869,6 +894,22 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   `circular_pattern(boss, 6, 25.0mm, axis)`.
 - Both patterns cap the copy count at **10000** (`E0431`): the fuel limiter bounds evaluation
   steps, not the un-fuelled geometry lowering, so a runaway count is rejected before the loop.
+
+**Boolean composition.** `union` **groups** solids into a separable compound; `fuse`
+**welds** them into one solid; `cut` **subtracts** one from another.
+
+- `union(a, …)` (variadic, **min 1**) groups 1+ `Solid`s into one anonymous `Solid` **compound** (members stay separable — use `fuse` to weld them into one body).
+- `cut(base, tool)` is the general **boolean difference** `base − tool`: the `Solid` `base` with the
+  `Solid` `tool` removed. Unlike `bore_hole` (a coaxial round hole on the `+Z` axis at the origin),
+  the `tool` may be **`move`d** or **`rotate`d** anywhere, so `cut` carves **off-center** holes, slots,
+  and recesses — `cut(plate, move(cylinder(8.0mm, 10.0mm, datum_z()), 10.0mm, 10.0mm, 0mm))` drills a
+  hole at `(10, 10)`, which `bore_hole` cannot do (an off-axis blank is `E0465`). The result has
+  **<** the base's volume (it must remove material). A `tool` that fully **contains** the `base`
+  removes everything, leaving a null body — a hard error `E0467` (never a silent empty solid); a `tool`
+  that **misses** the `base`, or an operand that is a **compound** (a `union` of *disjoint* solids, or a
+  *pattern*) OCCT cannot boolean, removes nothing — a hard error `E0468` (never a silent no-op). Example:
+  `cut(box(60.0mm, 40.0mm, 10.0mm), move(box(40.0mm, 12.0mm, 6.0mm), 10.0mm, 14.0mm, 4.0mm))` — a
+  slotted plate (see `examples/cut_slot.datum`).
 
 **Design-around-bought-parts (Pillar 5).** The next two builders size and ramp a pocket to an
 **imported** part's *measured* mate feature (§8.3, `.mate_*`) — you design *packaging* (a tray,

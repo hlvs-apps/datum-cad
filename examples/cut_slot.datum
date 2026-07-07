@@ -1,0 +1,30 @@
+// cut_slot.datum — a slotted plate: a rectangular channel cut into the top.
+//
+// `cut(base, tool)` is the general boolean DIFFERENCE `base − tool`: the solid
+// `base` with the solid `tool` removed. Unlike `bore_hole` (a coaxial round hole
+// on the +Z axis), the `tool` may be `move`d (or `rotate`d), so it can remove
+// material ANYWHERE — an off-center hole, a slot, a recess. Here a wide, shallow
+// box is `move`d into the top of a plate and subtracted, leaving an OFF-CENTER
+// rectangular channel that does not reach the plate's floor.
+//
+// The result has LESS-OR-EQUAL volume than the base (material is only removed). A
+// tool that fully contains the base would leave a null body (rejected as E0467);
+// a tool that misses the base entirely removes nothing (warned as W0421). Change
+// any dimension and the geometry re-derives; `datum build cut_slot.datum -o
+// out.step` exports a real, watertight STL/STEP.
+//
+// Like `box_plate`, `fn main` sets the build process and emits the deliverable;
+// the part is a function whose arguments have defaults.
+
+fn main() {
+    process fdm;
+    emit slotted_plate();
+}
+
+fn slotted_plate() -> Solid {
+    let plate = box(60.0mm, 40.0mm, 10.0mm);
+    // A wide, shallow box moved into the top of the plate: a 40 x 12 channel,
+    // 6mm deep, inset from the plate's edges so a 4mm floor remains beneath it.
+    let slot = move(box(40.0mm, 12.0mm, 6.0mm), 10.0mm, 14.0mm, 4.0mm);
+    return cut(plate, slot); // a rectangular channel cut into the top
+}

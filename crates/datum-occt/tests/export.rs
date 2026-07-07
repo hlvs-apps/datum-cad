@@ -275,6 +275,41 @@ fn revolve_full_turn_volume_is_the_analytic_disc() {
 }
 
 #[test]
+fn cone_frustum_volume_is_the_analytic_frustum() {
+    // `cone(base_diameter, top_diameter, height, axis)` lowers to OCCT
+    // `BRepPrimAPI_MakeCone` — a TRUE analytic frustum. Its volume is the analytic
+    // π·h/3·(R1² + R1·R2 + R2²) (within meshing/float tolerance — an analytic
+    // surface gives an exact b-rep measure). This is the M1 "real geometry, not a
+    // stub" check for cone. base Ø 4mm (R1 = 2), top Ø 8mm (R2 = 4), h = 3mm =>
+    // π·3/3·(2² + 2·4 + 4²) = π·28 ≈ 87.96 mm³.
+    let src = r#"
+        fn main() { process fdm; emit c(); }
+        fn c() -> Solid {
+            let axis: Axis = datum_z();
+            return cone(4.0mm, 8.0mm, 3.0mm, axis);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of cone volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("cone program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("cone should lower");
+    let vol = backend.volume(handle).expect("OCCT measures cone volume");
+    // π·h/3·(R1² + R1·R2 + R2²), R1 = 2, R2 = 4, h = 3 => π·28.
+    let (r1, r2, h) = (2.0_f64, 4.0_f64, 3.0_f64);
+    let expected = std::f64::consts::PI * h / 3.0 * (r1 * r1 + r1 * r2 + r2 * r2);
+    assert!(
+        (vol - expected).abs() < expected * 1e-3,
+        "cone frustum volume {vol} should equal the analytic frustum {expected}"
+    );
+}
+
+#[test]
 fn revolve_partial_angle_is_proportionally_smaller_and_positive() {
     // A partial sweep is a wedge of the full disc: a quarter turn (90deg) of the
     // SAME section has exactly a quarter of the full-turn volume (a revolve scales
@@ -674,6 +709,232 @@ fn bore_hole_through_a_plain_cylinder_removes_the_full_through_annulus() {
     assert!(
         (vol - expected).abs() < 1.0,
         "a plain through-bore must leave the annulus {expected}, got {vol}"
+    );
+}
+
+#[test]
+fn cut_removes_the_tool_volume_from_the_base() {
+    // `cut(base, tool)` lowers to OCCT `BRepAlgoAPI_Cut`. A 40³ box (64_000 mm³)
+    // with a 20×20×30 box `move`d fully inside it (12_000 mm³, contained within the
+    // 40³ envelope) leaves the difference 64_000 − 12_000 = 52_000 mm³ (within
+    // meshing/float tolerance). The M10 "real geometry, not a stub" check for cut.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let base = box(40.0mm, 40.0mm, 40.0mm);
+            let tool = move(box(20.0mm, 20.0mm, 30.0mm), 10.0mm, 10.0mm, 10.0mm);
+            return cut(base, tool);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of cut program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("cut program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("cut should lower");
+    let vol = backend.volume(handle).expect("OCCT measures the cut volume");
+    let expected = 64_000.0 - 12_000.0; // 52_000 mm³
+    assert!(
+        (vol - expected).abs() < 1.0,
+        "cut must remove the tool's contained volume: expected {expected}, got {vol}"
+    );
+}
+
+#[test]
+fn cut_with_a_moved_cylinder_drills_an_off_center_hole() {
+    // The LOAD-BEARING capability for the part: `cut` + `move` drills a hole that is
+    // NOT on the bore axis — something `bore_hole` (coaxial-only) cannot do. A
+    // 40×40×10 plate (16_000 mm³) with a Ø16 (r=8) cylinder, 10mm tall, `move`d to
+    // (10, 10, 0) so it sits wholly inside the plate footprint and punches straight
+    // through the 10mm thickness, removes π·8²·10 ≈ 2010.6 mm³.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let plate = box(40.0mm, 40.0mm, 10.0mm);
+            let drill = move(cylinder(16.0mm, 10.0mm, datum_z()), 10.0mm, 10.0mm, 0.0mm);
+            return cut(plate, drill);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of off-center cut failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("off-center cut produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("off-center cut should lower");
+    let vol = backend.volume(handle).expect("OCCT measures the off-center cut volume");
+    let bore_r = 8.0_f64;
+    let removed = std::f64::consts::PI * bore_r * bore_r * 10.0;
+    let expected = 16_000.0 - removed;
+    assert!(
+        (vol - expected).abs() < 1.0,
+        "an off-center through-cut must remove π·r²·h: expected {expected}, got {vol}"
+    );
+}
+
+#[test]
+fn cut_with_a_moved_and_rotated_tool_lowers_to_a_positive_finite_volume() {
+    // Proves no `+Z` coaxial restriction leaked into `lower_cut`: a tool that is BOTH
+    // `move`d AND `rotate`d off the bore axis must lower (a `bore_hole` would reject
+    // this with E0465). The result need only be a positive, finite solid strictly
+    // smaller than the base — the tool clips a corner of the plate.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let base = box(40.0mm, 40.0mm, 20.0mm);
+            let tool = move(rotate(box(10.0mm, 10.0mm, 40.0mm), 1, 0, 0, 30deg), 5.0mm, 5.0mm, 0.0mm);
+            return cut(base, tool);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of moved+rotated cut failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("moved+rotated cut produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend)
+        .expect("a moved-AND-rotated tool must lower (no +Z restriction)");
+    let vol = backend.volume(handle).expect("OCCT measures the cut volume");
+    let base_vol = 40.0 * 40.0 * 20.0; // 32_000 mm³
+    assert!(
+        vol.is_finite() && vol > 0.0 && vol < base_vol,
+        "moved+rotated cut must yield a positive, finite volume below the base {base_vol}, got {vol}"
+    );
+}
+
+#[test]
+fn cut_whose_tool_contains_the_base_is_rejected_e0467_through_occt() {
+    // No-silent-failures: when the tool fully contains the base the boolean yields a
+    // null/empty body. `lower_cut` MEASURES the result with the real kernel and
+    // rejects an empty volume as a HARD error (E0467) — never a silent empty solid.
+    // A 20³ tool box swallows the 10³ base box entirely.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let base = box(10.0mm, 10.0mm, 10.0mm);
+            let tool = box(20.0mm, 20.0mm, 20.0mm);
+            return cut(base, tool);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "the empty-result guard is at lowering, so the program compiles: {:?}",
+        result.diagnostics
+    );
+    let mut backend = OcctBackend::new();
+    let r = lower(result.design.as_ref().unwrap(), &mut backend);
+    assert!(
+        r.is_err(),
+        "a tool that contains the base must be a clean Err (empty result), not a silent empty solid"
+    );
+    let diags = r.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0467")),
+        "expected E0467 (cut empty result), got: {:?}",
+        diags
+    );
+}
+
+#[test]
+fn fuse_produces_one_cuttable_solid_through_occt() {
+    // Regression: `fuse` (the explicit boolean weld) lowers to a real FUSE, not a
+    // compound — so the welded body is a single solid OCCT can boolean. (This is the
+    // merged-design owner of the "one cuttable solid" contract; `union` deliberately
+    // stays a SEPARABLE compound for multi-body export — see `lower_union`.) Two
+    // OVERLAPPING boxes (A at [0,20], B moved +5mm to [5,25] on X) fuse into one
+    // connected solid; a 40³ tool box then cuts away the +X portion. The cut result
+    // must measure LESS volume than the fused body alone — proving the cut actually
+    // removed material, i.e. the fused body was a single cuttable solid (a compound
+    // would silently no-op).
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let body = fuse(box(20.0mm, 20.0mm, 10.0mm), move(box(20.0mm, 20.0mm, 10.0mm), 5.0mm, 0.0mm, 0.0mm));
+            return cut(body, move(box(40.0mm, 40.0mm, 40.0mm), 10.0mm, -5.0mm, -5.0mm));
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of fuse+cut failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("fuse+cut produced IR");
+
+    // The deliverable (the cut body) lowers + measures.
+    let mut backend = OcctBackend::new();
+    let cut_handle = lower(design, &mut backend).expect("fused body must be cuttable (a single solid)");
+    let cut_vol = backend.volume(cut_handle).expect("OCCT measures the cut volume");
+
+    // Build the fused body alone (the same two overlapping boxes, no cut) on a fresh
+    // backend so we have its pre-cut volume to compare against. Two overlapping
+    // 20x20x10 boxes fused span x in [0,25], y [0,20], z [0,10] => 25*20*10 = 5000 mm³
+    // (the overlap counted once, as a fuse does — not twice, as a compound would).
+    let mut ub = OcctBackend::new();
+    let a = ub.box3(20.0, 20.0, 10.0).expect("box A");
+    let b2 = ub.box3(20.0, 20.0, 10.0).expect("box B");
+    let b2 = ub.translate(b2, 5.0, 0.0, 0.0).expect("move B +5x");
+    let fused_handle = ub.fuse(a, b2).expect("fuse the two overlapping boxes");
+    let fused_vol = ub.volume(fused_handle).expect("OCCT measures the fused volume");
+
+    assert!(
+        fused_vol.is_finite() && fused_vol > 0.0,
+        "the fused body must have a positive finite volume, got {fused_vol}"
+    );
+    assert!(
+        cut_vol.is_finite() && cut_vol > 0.0,
+        "the cut result must have a positive finite volume, got {cut_vol}"
+    );
+    assert!(
+        cut_vol < fused_vol,
+        "the cut must remove material from the fused body (cut {cut_vol} < fused {fused_vol}); \
+         a no-op here would mean fuse built a non-cuttable compound"
+    );
+}
+
+#[test]
+fn cut_whose_tool_misses_the_base_is_rejected_e0468_through_occt() {
+    // Regression (Change B): a no-op `cut` — the tool entirely MISSES the base, so
+    // nothing is removed — is a HARD error (E0468), never a silent success reporting
+    // an unchanged body. The 5³ tool moved to (100,100,100) is nowhere near the 10³
+    // base at the origin. Needs the real kernel (the stub's volume() errors, skipping
+    // the guard), so it lives in the OCCT test suite.
+    let src = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            let base = box(10.0mm, 10.0mm, 10.0mm);
+            let tool = move(box(5.0mm, 5.0mm, 5.0mm), 100.0mm, 100.0mm, 100.0mm);
+            return cut(base, tool);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "the no-op guard is at lowering, so the program compiles: {:?}",
+        result.diagnostics
+    );
+    let mut backend = OcctBackend::new();
+    let r = lower(result.design.as_ref().unwrap(), &mut backend);
+    assert!(
+        r.is_err(),
+        "a tool that misses the base must be a clean Err (no-op cut), not a silent unchanged solid"
+    );
+    let diags = r.unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0468")),
+        "expected E0468 (no-op cut), got: {:?}",
+        diags
     );
 }
 
