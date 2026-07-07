@@ -1,0 +1,59 @@
+// bayonet_infer.datum — the ASSEMBLY-MOTION INFERENCE demo (a LOOSE bayonet).
+//
+// Unlike bayonet_mount.datum (which DECLARES the joint with `bayonet(a, b, 30deg)`),
+// this file declares NO connector at all. It just emits two solids sitting in their
+// MOUNTED (assembled) poses — a socket and a plug whose lug is already seated in the
+// socket's rotation chamber. The assembly motion is then RECOVERED FROM GEOMETRY by
+// `datum robot-plan --infer`: it splits the imported multi-body STEP into its parts,
+// finds the shared bore axis, sees a straight pull is trapped by the lug, and searches
+// for the twist that unlocks it.
+//
+// The bayonet is LOOSE on purpose: the lug turns inside an open clearance chamber, so a
+// collision-free unlock twist can be PROVEN. A zero-clearance interference lock (like
+// bayonet_mount.datum) is honestly reported INDETERMINATE — the inference never fabricates
+// a motion it cannot prove.
+//
+// DEMO (two commands — the natural round-trip):
+//   # 1) export the two mounted parts as a multi-body STEP
+//   datum build examples/bayonet_infer.datum -o /tmp/bayonet.step
+//   # 2) infer the assembly motion from that STEP (needs a wrapper that imports it):
+//   printf 'import_assembly parts "bayonet.step";\nfn main() { emit parts; }\n' > /tmp/infer.datum
+//   datum robot-plan /tmp/infer.datum -o /tmp/out --infer
+//
+// Expected: exit 0, plan.json with the plug's path = [Insert, Twist(~-30deg)] recovered
+// from geometry alone, plus per-part sheets + build-step images (…insert.png, …twist.png).
+
+// ---------------------------------------------------------------------------
+// SOCKET (ground) — a bored tube with an open rotation chamber and ONE entry
+// notch. The chamber gives the lug room to turn, so the unlock twist is a clean,
+// provable rotation (a genuine running clearance, as a real bayonet has).
+// ---------------------------------------------------------------------------
+fn socket() -> Solid {
+    let z = datum_z();
+    let body    = cylinder(50.0mm, 24.0mm, z);          // outer tube
+    let bore    = move(cylinder(26.0mm, 24.0mm, z), 0.0mm, 0.0mm, 4.0mm);  // through bore
+    let chamber = move(cylinder(42.0mm, 11.0mm, z), 0.0mm, 0.0mm, 4.0mm);  // lug rotation chamber
+    let s = cut(body, bore);
+    let s = cut(s, chamber);
+    // ENTRY NOTCH: an axial channel the lug drops through, at the 30deg lock offset.
+    let notch = move(box(24.0mm, 12.0mm, 22.0mm), 11.0mm, 0.0mm - 6.0mm, 4.0mm);
+    let notch = rotate(notch, 0.0, 0.0, 1.0, 30deg);
+    return cut(s, notch);
+}
+
+// ---------------------------------------------------------------------------
+// PLUG (moving) — a shaft with one lug, authored in its SEATED-AND-LOCKED pose
+// (the lug sits in the chamber under the roof). Inference reverses this: twist
+// -30deg to line the lug up with the entry notch, then pull straight out.
+// ---------------------------------------------------------------------------
+fn plug() -> Solid {
+    let z = datum_z();
+    let shaft = move(cylinder(24.0mm, 26.0mm, z), 0.0mm, 0.0mm, 4.0mm);
+    let lug   = move(box(10.0mm, 6.0mm, 5.0mm), 10.0mm, 0.0mm - 3.0mm, 8.0mm);
+    return fuse(shaft, lug);
+}
+
+fn main() {
+    process cnc_mill;
+    emit union(socket(), plug());   // two mounted parts → a 2-solid STEP on export
+}
