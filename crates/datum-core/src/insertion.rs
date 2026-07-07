@@ -647,6 +647,100 @@ pub fn straight_path_is_clear(
     )
 }
 
+/// A hard-capped CONSERVATIVE sample count for a `travel`-mm sweep whose inter-sample
+/// step must not exceed the caller's MEASURED `safe_step` (mm) — the assembly-motion M2
+/// straight-separation test bounds its step by measured geometry, NOT the flat
+/// [`MAX_SAMPLE_STEP_MM`]. Returns:
+///
+///  - `None` if `safe_step` is not a usable positive finite length (no safe step can be
+///    established), OR if honoring it over `travel` would need MORE than [`MAX_SAMPLES`]
+///    samples (the step cannot be honored within the bounded, fuel-limited cap). The
+///    caller routes `None` to `Indeterminate` — NEVER a coarser silent `Pass` that could
+///    tunnel a thin trapping feature between two samples.
+///  - `Some(n)` otherwise, with `n >= `[`INSERTION_SAMPLES`] (never coarser than the base
+///    sweep) and the inter-sample step `<= safe_step`.
+///
+/// Deterministic in `(travel, safe_step)`; pure arithmetic, no kernel.
+pub fn conservative_sample_count(travel: f64, safe_step: f64) -> Option<usize> {
+    if !(safe_step.is_finite() && safe_step > 0.0) {
+        return None; // no safe step establishable
+    }
+    if !(travel.is_finite() && travel > 0.0) {
+        // No travel to sweep: the base sample count is trivially safe.
+        return Some(INSERTION_SAMPLES);
+    }
+    // Points needed so `travel / (n - 1) <= safe_step` ⇒ `n >= travel / safe_step + 1`.
+    // `ceil` so the realized step never exceeds the bound.
+    let needed_f = (travel / safe_step).ceil();
+    // If honoring the step would exceed the hard cap, the safe step CANNOT be established
+    // within the fuel-limited bound ⇒ `None` ⇒ Indeterminate at the caller. NEVER clamp
+    // DOWN to a coarser sweep (that would silently reintroduce the tunnel blind spot).
+    if !needed_f.is_finite() || needed_f + 1.0 > MAX_SAMPLES as f64 {
+        return None;
+    }
+    // A finer count than the base minimum is always safe (only catches more overlap).
+    Some((needed_f as usize + 1).max(INSERTION_SAMPLES))
+}
+
+/// CONSERVATIVE straight-separation clearance sweep — the assembly-motion **M2** primitive.
+///
+/// Like [`straight_path_is_clear`], sweeps `moving_seated` along the unit `axis` from the
+/// retracted start (`offset = retraction`) down to the seat (`offset = 0`) and reports on
+/// the [`Status`] lattice whether it stays CLEAR of every static in `statics`. The
+/// DIFFERENCE — the codex soundness upgrade — is the sampling DENSITY: the inter-sample
+/// step is bounded by the caller's MEASURED `safe_step` (mm), not the flat
+/// [`MAX_SAMPLE_STEP_MM`], so a thin trapping feature (a bayonet lug, a flange) whose axial
+/// extent is under the flat step cannot hide between two coarse samples. A `safe_step` that
+/// cannot be established or honored within the bounded sample cap
+/// ([`conservative_sample_count`] returns `None`) is `Indeterminate`, NEVER a coarser
+/// silent `Pass`.
+///
+/// Every static is NON-EXCUSED — the moving body must clear at EVERY sample INCLUDING the
+/// seat (this is a SEPARATION test, not the assembly-graph coaxial-seat sweep). A
+/// near-boundary overlap (a near-CONTACT sample), a backend error, or the no-kernel stub
+/// taints the sweep `Indeterminate`: an unmeasured / near-contact sample is NEVER treated
+/// as clear.
+///
+/// `axis` is the sign-canonicalized extraction direction (static→moving); a straight pull
+/// along it is exactly the reverse of the assembly insert. `retraction` must be large
+/// enough that the retracted start is FULLY clear of every static (the caller's contract,
+/// as with [`straight_path_is_clear`]).
+///
+/// A NEW entry point: the shipped [`straight_path_is_clear`] (the declared insertion-channel
+/// path in `channel.rs`) is untouched. Deterministic: fixed sample order, every iteration a
+/// `Vec`.
+pub fn conservative_separation_status(
+    backend: &mut impl GeometryBackend,
+    moving_seated: Handle,
+    statics: &[Handle],
+    axis: [f64; 3],
+    retraction: f64,
+    safe_step: f64,
+) -> Status {
+    if statics.is_empty() {
+        // Nothing to collide with: trivially clear (emptiness of the scan is the proof,
+        // mirroring `straight_path_is_clear`'s bare-ground boundary).
+        return Status::Pass;
+    }
+    let Some(samples) = conservative_sample_count(retraction, safe_step) else {
+        // No safe sampling step could be established within the bounded cap: we cannot
+        // PROVE the separation clear ⇒ Indeterminate, never a coarser Pass.
+        return Status::Indeterminate;
+    };
+    // No coaxial-seat exclusion: a separation sweep's moving body must clear EVERY static
+    // at EVERY sample including the seat.
+    sweep_overlap_status(
+        backend,
+        moving_seated,
+        axis,
+        retraction,
+        samples,
+        statics,
+        &[],
+        false,
+    )
+}
+
 /// The SHORTEST-ARC rotation that carries the world `+Z` axis `(0, 0, 1)` onto
 /// `target_unit`, as the `(ax, ay, az, angle)` tuple [`GeometryBackend::rotate`]
 /// expects (rotation axis direction + angle in radians, about the origin).
@@ -1994,6 +2088,122 @@ mod tests {
             status,
             Status::Indeterminate,
             "no kernel ⇒ unmeasured ⇒ Indeterminate, never a silent Pass"
+        );
+    }
+
+    // ---- M2 conservative straight-separation: measured-step-bounded sweep -----
+
+    #[test]
+    fn conservative_sample_count_bounds_the_step_by_the_measured_safe_step() {
+        // A usable safe step yields a count whose realized inter-sample step is <= it, and
+        // is never coarser than the base floor.
+        let travel = 50.0;
+        let safe_step = 0.5;
+        let n = conservative_sample_count(travel, safe_step).expect("a positive step is usable");
+        assert!(n >= INSERTION_SAMPLES, "never coarser than the base floor");
+        let realized = travel / (n - 1) as f64;
+        assert!(
+            realized <= safe_step + 1e-9,
+            "realized step {realized} must be bounded by the measured safe step {safe_step}"
+        );
+    }
+
+    #[test]
+    fn conservative_sample_count_refuses_an_unestablishable_or_uncapped_step() {
+        // A non-finite / non-positive step is not establishable ⇒ None (⇒ Indeterminate).
+        assert_eq!(conservative_sample_count(50.0, f64::NAN), None);
+        assert_eq!(conservative_sample_count(50.0, 0.0), None);
+        assert_eq!(conservative_sample_count(50.0, -1.0), None);
+        // A step so fine it would need MORE than the hard cap of samples cannot be honored
+        // within the bounded/fuel-limited budget ⇒ None, NEVER a coarser silent count.
+        assert_eq!(
+            conservative_sample_count(1.0e9, 1.0e-6),
+            None,
+            "a step that blows the sample cap must be Indeterminate, not clamped down coarse"
+        );
+        // No travel to sweep: the base count is trivially safe.
+        assert_eq!(conservative_sample_count(0.0, 1.0), Some(INSERTION_SAMPLES));
+    }
+
+    #[test]
+    fn conservative_separation_no_statics_is_clear_and_stub_with_statics_is_indeterminate() {
+        // Nothing to foul ⇒ trivially clear (emptiness of the scan is the proof).
+        let mut b = StubBackend::new();
+        let moving = b.cylinder(8.0, 12.0).expect("stub builds a cylinder");
+        assert_eq!(
+            conservative_separation_status(&mut b, moving, &[], [0.0, 0.0, 1.0], 25.0, 0.5),
+            Status::Pass,
+        );
+        // A static to measure against but NO kernel ⇒ unmeasured ⇒ Indeterminate, never a
+        // silent Pass.
+        let stat = b.cylinder(20.0, 6.0).expect("stub builds a cylinder");
+        assert_eq!(
+            conservative_separation_status(&mut b, moving, &[stat], [0.0, 0.0, 1.0], 25.0, 0.5),
+            Status::Indeterminate,
+        );
+    }
+
+    #[test]
+    fn conservative_separation_is_indeterminate_when_no_safe_step_can_be_established() {
+        // Even with an all-clear kernel, an un-establishable safe step (here a step that
+        // would blow the sample cap) is Indeterminate — never a coarse silent Pass that
+        // could tunnel a thin trap. This is the codex soundness bar made concrete.
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        let status =
+            conservative_separation_status(&mut b, moving, &[stat], [0.0, 0.0, 1.0], 1.0e9, 1.0e-6);
+        assert_eq!(
+            status,
+            Status::Indeterminate,
+            "an un-honorable safe step must be Indeterminate, not a coarse Pass"
+        );
+    }
+
+    #[test]
+    fn conservative_separation_catches_a_thin_trap_that_a_coarse_step_tunnels() {
+        // THE soundness upgrade: a thin trapping feature — a +Z band [24.5, 25.5] (1 mm,
+        // modeling a lug/flange the part crosses for only part of its travel) — that a
+        // COARSE fixed step steps OVER (a false clear) must be CAUGHT by the measured-step
+        // sweep. Same geometry, same retraction; only the sampling density differs.
+        let retraction = 50.0;
+        let band_lo = 24.5;
+        let band_hi = 25.5;
+
+        // A coarse 3 mm step lands NO sample inside the 1 mm band ⇒ a false clear (the
+        // tunnel the flat sweep suffers). This documents WHY the conservative step matters.
+        let mut coarse = BandBackend::new(band_lo, band_hi, 500.0);
+        let moving_c = coarse.cylinder(8.0, 12.0).expect("cylinder");
+        let stat_c = coarse.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_separation_status(
+                &mut coarse,
+                moving_c,
+                &[stat_c],
+                [0.0, 0.0, 1.0],
+                retraction,
+                3.0,
+            ),
+            Status::Pass,
+            "a coarse step tunnels the thin band (the very failure the M2 bound closes)"
+        );
+
+        // A measured safe step derived from the ~1 mm feature (0.25 mm) lands a sample IN
+        // the band ⇒ a confident Fail (a real trap), never a false clear.
+        let mut fine = BandBackend::new(band_lo, band_hi, 500.0);
+        let moving_f = fine.cylinder(8.0, 12.0).expect("cylinder");
+        let stat_f = fine.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_separation_status(
+                &mut fine,
+                moving_f,
+                &[stat_f],
+                [0.0, 0.0, 1.0],
+                retraction,
+                0.25,
+            ),
+            Status::Fail,
+            "the measured-step sweep must catch the in-band trap the coarse step tunneled"
         );
     }
 }

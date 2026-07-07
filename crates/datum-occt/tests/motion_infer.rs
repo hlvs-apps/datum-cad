@@ -13,8 +13,9 @@
 
 use datum_core::geom::{GeometryBackend, Handle, MateMeasurement};
 use datum_core::motion_infer::{
-    canonicalize_axis_sign, infer_mating_axis, ContactClass, MateInference, MateTol,
-    E_INTERPENETRATING_START, E_NO_MATING_AXIS,
+    canonicalize_axis_sign, infer_mating_axis, safe_sample_step, straight_separation, ContactClass,
+    MateInference, MateTol, MatingAxis, SeparationOutcome, E_INTERPENETRATING_START,
+    E_NO_MATING_AXIS,
 };
 use datum_occt::OcctBackend;
 
@@ -169,6 +170,88 @@ fn infer_is_indeterminate_for_an_offset_parallel_pair() {
     assert!(
         matches!(out, MateInference::Indeterminate { code, .. } if code == E_NO_MATING_AXIS),
         "an offset-parallel pair is Indeterminate(E0467), got {out:?}"
+    );
+}
+
+// ---- M2: straight-separation over REAL geometry -------------------------------------------
+
+/// A +Z mating axis through the origin — the extraction sense used by the M2 tests (the
+/// moving part is pulled up +Z out of the static plate).
+fn plus_z_axis() -> MatingAxis {
+    MatingAxis { dir: [0.0, 0.0, 1.0], loc: [0.0, 0.0, 0.0] }
+}
+
+#[test]
+fn straight_separation_of_a_coaxial_slip_pair_clears_to_a_single_insert() {
+    // A classic SLIP pair: a Ø30 x 4 plate with a coaxial Ø8 through-hole (the static), and a
+    // Ø6 x 30 peg passing through it (the moving part). The peg is 2 mm smaller than the hole,
+    // so pulling it straight up +Z never fouls the plate — a clean straight separation whose
+    // assembly motion is a single [Insert] down the axis.
+    let mut b = OcctBackend::new();
+    // Static plate Ø30 x 4 (z∈[0,4]) with a coaxial Ø8 through-hole.
+    let plate_blank = b.cylinder(30.0, 4.0).expect("plate blank");
+    let hole = b.cylinder(8.0, 6.0).expect("hole tool");
+    let hole = b.translate(hole, 0.0, 0.0, -1.0).expect("pierce fully through");
+    let plate = b.cut(plate_blank, hole).expect("bore the through-hole");
+    // Moving peg Ø6 x 30 (z∈[0,30]) coaxial through the hole (2 mm radial clearance).
+    let peg = b.cylinder(6.0, 30.0).expect("peg");
+
+    // Sanity: the mounted pose does NOT interpenetrate (a valid slip fit — the peg passes
+    // freely through the hole).
+    let cv = b.common_volume(plate, peg).expect("common volume");
+    assert!(cv < 1.0, "a slip peg-through-hole barely overlaps, got {cv} mm³");
+
+    // A conservative sampling step derived from the MEASURED mate feature (never coarser than
+    // the flat ceiling) — the codex "step bounded by measured geometry".
+    let m_peg = b.measure_mate(peg, 0).expect("measure peg");
+    let safe_step = safe_sample_step(&[m_peg.depth]).expect("a real feature gives a safe step");
+
+    // Retraction well beyond the peg's own extent so the retracted start is fully clear.
+    let out = straight_separation(&mut b, peg, &[plate], plus_z_axis(), 45.0, safe_step);
+    match out {
+        SeparationOutcome::Slip { axis, insert_distance_mm } => {
+            assert!(axis.dir[2] > 0.999, "extraction axis is +Z, got {:?}", axis.dir);
+            assert!(insert_distance_mm > 0.0, "the single insert covers the seating travel");
+        }
+        other => panic!("a coaxial slip pair must clear to a Slip ([Insert]), got {other:?}"),
+    }
+}
+
+#[test]
+fn straight_separation_catches_a_thin_flange_trap_a_coarse_step_would_tunnel() {
+    // A THIN-FEATURE trap: the moving part is a Ø6 shaft with a thin Ø12 flange (0.4 mm) part
+    // way up; the static is a thin Ø30 plate (0.4 mm) with a Ø8 hole, sitting just ABOVE the
+    // flange. The shaft slips through the hole, but the flange (wider than the hole) is trapped
+    // UNDER the plate — a straight +Z pull collides. The collision window is only ~0.8 mm of
+    // travel, so a flat coarse sweep could STEP OVER it (a false clear); the measured-step M2
+    // sweep must catch it (Trapped, the hand-off to the M3 twist search) — never a false Slip.
+    let mut b = OcctBackend::new();
+
+    // Static plate Ø30 x 0.4 at z∈[10,10.4] with a Ø8 through-hole.
+    let plate_blank = b.cylinder(30.0, 0.4).expect("plate blank");
+    let plate_blank = b.translate(plate_blank, 0.0, 0.0, 10.0).expect("raise the plate");
+    let hole = b.cylinder(8.0, 3.0).expect("hole tool");
+    let hole = b.translate(hole, 0.0, 0.0, 9.0).expect("pierce through the plate");
+    let plate = b.cut(plate_blank, hole).expect("bore the plate");
+
+    // Moving part: a Ø6 x 30 shaft (z∈[0,30]) fused with a thin Ø12 x 0.4 flange at z∈[8,8.4]
+    // (just below the plate). The flange is wider than the Ø8 hole ⇒ it cannot pass straight.
+    let shaft = b.cylinder(6.0, 30.0).expect("shaft");
+    let flange = b.cylinder(12.0, 0.4).expect("flange disc");
+    let flange = b.translate(flange, 0.0, 0.0, 8.0).expect("seat the flange below the plate");
+    let moving = b.fuse(shaft, flange).expect("weld the flange to the shaft");
+
+    // Sanity: the mounted pose is a valid (non-interpenetrating) start — the flange sits in the
+    // ~1.6 mm gap below the plate.
+    let cv0 = b.common_volume(plate, moving).expect("common volume");
+    assert!(cv0 < 1.0, "the mounted pose must not interpenetrate, got {cv0} mm³");
+
+    // A conservative measured-scale step (0.25 mm) finer than the ~0.8 mm trap window: it must
+    // land a sample inside the window and catch the collision.
+    let out = straight_separation(&mut b, moving, &[plate], plus_z_axis(), 45.0, 0.25);
+    assert!(
+        matches!(out, SeparationOutcome::Trapped { .. }),
+        "the thin-flange trap must be caught (Trapped → M3), never a false Slip, got {out:?}"
     );
 }
 

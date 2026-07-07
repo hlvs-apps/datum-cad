@@ -1,11 +1,12 @@
-//! Assembly-motion inference — **M1: mating-axis + contact recognition** for a part PAIR.
+//! Assembly-motion inference — **M1 mating-axis recognition + M2 straight-separation** for a
+//! part PAIR.
 //!
 //! Given two solids in their MOUNTED (assembled) poses, this module recovers the single
-//! physical axis the parts mate along and classifies their contact — the feature-recognition
-//! front of the disassembly planner (see `docs/design/assembly-motion-inference.md`). The
-//! actual disassembly MOTION SEARCH (straight pull → `[Insert]`, bounded twist search →
-//! `[Insert, Twist(θ)]`) is M2/M3 and lives elsewhere; M1 only decides whether a pair has a
-//! single, honestly-recognizable mating axis to search along.
+//! physical axis the parts mate along, classifies their contact (**M1** —
+//! [`infer_mating_axis`]), and decides whether a STRAIGHT pull along that axis separates
+//! them (**M2** — [`straight_separation`]): a clean pull is a SLIP mate (`[Insert]`), a
+//! collision is a TRAPPED joint that hands off to the M3 bounded twist search. See
+//! `docs/design/assembly-motion-inference.md`. The M3 twist search itself lives elsewhere.
 //!
 //! # Honesty bar (the whole point)
 //!
@@ -31,7 +32,8 @@
 //! The classification math is pure (no kernel), so it unit-tests with no OCCT; the OCCT
 //! integration tests (`crates/datum-occt/tests/motion_infer.rs`) feed it REAL measurements.
 
-use crate::geom::MateMeasurement;
+use crate::discharge::Status;
+use crate::geom::{GeometryBackend, Handle, MateMeasurement};
 
 /// A canonically-oriented mating axis recovered for an ordered (static, moving) part pair.
 /// [`Self::dir`] is a unit vector pinned to point from the STATIC part toward the MOVING
@@ -127,6 +129,142 @@ pub enum MateInference {
 pub const E_NO_MATING_AXIS: &str = "E0467";
 /// `E0472`: a mounted part pair already interpenetrates — an impossible assembled state.
 pub const E_INTERPENETRATING_START: &str = "E0472";
+/// `E0473`: a mounted pair's STRAIGHT separation along the mating axis could not be
+/// confidently decided (assembly-motion inference M2) — a near-contact sample, no kernel,
+/// or no safe sampling step establishable within the bounded cap.
+pub const E_SEPARATION_INDETERMINATE: &str = "E0473";
+
+/// How many times the SMALLEST engaged mate feature is sub-sampled across its axial extent
+/// when deriving the conservative M2 sampling step ([`safe_sample_step`]): a step of
+/// `depth / N` lands at least `N` samples inside the thinnest feature, so a trap whose
+/// axial extent is that feature cannot hide between two samples. Fixed (determinism).
+pub const SAFE_STEP_SUBDIVISIONS: f64 = 4.0;
+
+/// The outcome of the **M2** STRAIGHT-separation test: does a straight pull along the
+/// (sign-canonicalized) mating axis separate the moving part from the statics?
+///
+/// The honesty discipline is the same as M1: a straight pull is only [`Self::Slip`] when
+/// every sample of a CONSERVATIVELY-sampled sweep is a confident clear; any near-contact /
+/// unmeasured sample, or an un-establishable safe step, is [`Self::Indeterminate`], never a
+/// silent "slips".
+#[derive(Clone, Debug, PartialEq)]
+pub enum SeparationOutcome {
+    /// A straight pull along the axis CLEARS: the parts SLIP apart, so the assembly motion
+    /// is a single insert down the axis (`[Insert]`).
+    Slip {
+        /// The sign-canonicalized extraction/insertion axis (static→moving = extraction).
+        axis: MatingAxis,
+        /// The seating travel (mm) the single insert covers — the retraction distance the
+        /// straight pull was proved clear over.
+        insert_distance_mm: f64,
+    },
+    /// A straight pull COLLIDES with a static: the parts are TRAPPED by a non-slip feature
+    /// (e.g. a bayonet lug caught under a roof). This is the hand-off to the M3 bounded
+    /// twist search — not an error, a different joint class.
+    Trapped {
+        /// The sign-canonicalized axis the trapped straight pull was tried along (the M3
+        /// twist search reuses it as the rotation axis).
+        axis: MatingAxis,
+    },
+    /// The straight separation could not be confidently decided: a near-contact sample, no
+    /// kernel, or no safe sampling step establishable within the bounded cap. An honest
+    /// Indeterminate — never a silent "slips". Carries the localized E-code + reason the
+    /// caller attaches to the part's source span.
+    Indeterminate {
+        /// The localized diagnostic code (`E0473`).
+        code: &'static str,
+        /// A human-readable reason.
+        reason: String,
+    },
+}
+
+/// A CONSERVATIVE sampling step (mm) for the M2 straight-separation sweep, derived from the
+/// mating feature's MEASURED axial extents (`feature_depths`, e.g. each part's dominant-mate
+/// [`MateMeasurement::depth`]): a fraction ([`SAFE_STEP_SUBDIVISIONS`]) of the SMALLEST
+/// engaged depth, and NEVER coarser than the base sweep's flat
+/// [`crate::insertion::MAX_SAMPLE_STEP_MM`] ceiling. This is the codex soundness bar's
+/// "step bounded by the measured feature size, not a flat 2 mm".
+///
+/// Returns `None` when NO feature size is usable — an empty slice, or any non-finite /
+/// non-positive depth — so the caller routes an un-establishable safe step to
+/// [`SeparationOutcome::Indeterminate`] rather than fabricating a coarse step. Pure
+/// arithmetic, deterministic in the input depths.
+pub fn safe_sample_step(feature_depths: &[f64]) -> Option<f64> {
+    let mut smallest = f64::INFINITY;
+    for &d in feature_depths {
+        if !(d.is_finite() && d > 0.0) {
+            return None; // an unmeasured / degenerate feature ⇒ no safe step
+        }
+        if d < smallest {
+            smallest = d;
+        }
+    }
+    if !smallest.is_finite() {
+        return None; // empty slice: no feature to bound the step
+    }
+    let step = smallest / SAFE_STEP_SUBDIVISIONS;
+    let capped = step.min(crate::insertion::MAX_SAMPLE_STEP_MM);
+    if capped.is_finite() && capped > 0.0 {
+        Some(capped)
+    } else {
+        None
+    }
+}
+
+/// **M2**: decide whether a STRAIGHT pull along the (sign-canonicalized) mating `axis`
+/// separates `moving_seated` from the `statics`.
+///
+/// Reverses the assembly insert: the moving body is swept from a retracted start (fully
+/// clear, `retraction` mm up the extraction axis) DOWN to its seat by
+/// [`crate::insertion::conservative_separation_status`], which bounds the inter-sample step
+/// by the MEASURED `safe_step` (see [`safe_sample_step`]) — so a thin trapping feature is
+/// not tunneled — and treats any near-contact / unmeasured sample, or an un-establishable
+/// safe step, as `Indeterminate` (never a silent clear).
+///
+///  - CLEARS ⇒ [`SeparationOutcome::Slip`]: a slip mate, motion `[Insert]` down the axis;
+///  - COLLIDES ⇒ [`SeparationOutcome::Trapped`]: hand off to the M3 bounded twist search;
+///  - otherwise ⇒ [`SeparationOutcome::Indeterminate`] (`E0473`).
+///
+/// `axis` comes from M1 ([`infer_mating_axis`]); its `dir` is oriented static→moving, i.e.
+/// the extraction sense, so sweeping along `+dir` is the reverse of the physical insert.
+/// `retraction` must be large enough that the retracted start is fully clear of every static
+/// (the caller's contract — the M4 wiring measures it from the parts' axial extents).
+/// Generic over any [`GeometryBackend`]; with the dependency-free stub every overlap is a
+/// backend error, so the result is `Indeterminate`, never a silent `Slip`. Deterministic.
+pub fn straight_separation(
+    backend: &mut impl GeometryBackend,
+    moving_seated: Handle,
+    statics: &[Handle],
+    axis: MatingAxis,
+    retraction: f64,
+    safe_step: f64,
+) -> SeparationOutcome {
+    match crate::insertion::conservative_separation_status(
+        backend,
+        moving_seated,
+        statics,
+        axis.dir,
+        retraction,
+        safe_step,
+    ) {
+        // Every sample confidently clear ⇒ the parts slip apart along the axis.
+        Status::Pass => SeparationOutcome::Slip {
+            axis,
+            insert_distance_mm: retraction,
+        },
+        // Some sample confidently collides ⇒ trapped; the twist search (M3) takes over.
+        Status::Fail => SeparationOutcome::Trapped { axis },
+        // A near-contact / unmeasured sample, or an un-establishable safe step.
+        Status::Indeterminate => SeparationOutcome::Indeterminate {
+            code: E_SEPARATION_INDETERMINATE,
+            reason: "a straight pull along the mating axis could not be confidently decided \
+                     (a near-contact or unmeasured sample, no kernel, or no safe sampling \
+                     step establishable within the bounded cap) — not silently reported as \
+                     a slip mate"
+                .to_string(),
+        },
+    }
+}
 
 // ---- small vector helpers (self-contained; determinism = pure f64 arithmetic) --------
 
@@ -323,6 +461,7 @@ pub fn infer_mating_axis(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::{GeometryResult, StubBackend};
 
     fn mate(axis_dir: [f64; 3], axis_loc: [f64; 3]) -> MateMeasurement {
         MateMeasurement {
@@ -552,6 +691,147 @@ mod tests {
         assert!(
             matches!(out, MateInference::Indeterminate { code, .. } if code == E_NO_MATING_AXIS),
             "an undecidable sign ⇒ Indeterminate(E0467), got {out:?}"
+        );
+    }
+
+    // ---- M2 safe_sample_step ----------------------------------------------------------
+
+    #[test]
+    fn safe_step_is_a_fraction_of_the_smallest_measured_feature_capped_at_the_flat_ceiling() {
+        // A small feature (1 mm depth) yields a step FINER than the flat 2 mm ceiling —
+        // depth / SAFE_STEP_SUBDIVISIONS = 1/4 = 0.25.
+        let step = safe_sample_step(&[10.0, 1.0, 4.0]).expect("a positive feature is usable");
+        assert!((step - 0.25).abs() < 1e-12, "step is depth/4 of the smallest, got {step}");
+        // A large feature is capped at the flat ceiling (never coarser than the base sweep).
+        let big = safe_sample_step(&[100.0]).expect("usable");
+        assert!(
+            (big - crate::insertion::MAX_SAMPLE_STEP_MM).abs() < 1e-12,
+            "a big feature's step is capped at the flat ceiling, got {big}"
+        );
+    }
+
+    #[test]
+    fn safe_step_is_none_when_no_feature_size_is_usable() {
+        // No feature, or a non-finite / non-positive depth ⇒ no safe step establishable.
+        assert_eq!(safe_sample_step(&[]), None);
+        assert_eq!(safe_sample_step(&[f64::NAN]), None);
+        assert_eq!(safe_sample_step(&[0.0]), None);
+        assert_eq!(safe_sample_step(&[5.0, -1.0]), None);
+    }
+
+    // ---- M2 straight_separation (Status → outcome mapping) ----------------------------
+
+    /// A backend whose `common_volume` returns a SCRIPTED constant (the real lowering /
+    /// translate path runs on the stub), so the separation DECISION mapping is exercised
+    /// with no OCCT. Mirrors the collision/insertion checks' `FakeBackend`.
+    struct FixedBackend {
+        inner: StubBackend,
+        common_volume: f64,
+    }
+    impl FixedBackend {
+        fn new(common_volume: f64) -> Self {
+            FixedBackend { inner: StubBackend::new(), common_volume }
+        }
+    }
+    impl GeometryBackend for FixedBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(self.common_volume)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    fn axis_z() -> MatingAxis {
+        MatingAxis { dir: [0.0, 0.0, 1.0], loc: [0.0, 0.0, 0.0] }
+    }
+
+    #[test]
+    fn straight_separation_clears_to_a_slip_with_a_single_insert() {
+        // Every sample clear (overlap 0) ⇒ a straight pull separates the parts ⇒ Slip, whose
+        // single insert covers the full retraction travel.
+        let mut b = FixedBackend::new(0.0);
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        let out = straight_separation(&mut b, moving, &[stat], axis_z(), 30.0, 0.5);
+        match out {
+            SeparationOutcome::Slip { axis, insert_distance_mm } => {
+                assert!((axis.dir[2] - 1.0).abs() < 1e-12, "extraction axis is +Z");
+                assert!((insert_distance_mm - 30.0).abs() < 1e-9, "insert covers the travel");
+            }
+            other => panic!("a clear straight pull is a Slip, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn straight_separation_collision_is_trapped_for_the_m3_twist_search() {
+        // A confident collision at every sample ⇒ the straight pull is blocked ⇒ Trapped
+        // (the bayonet-style hand-off to M3), never a silent Slip.
+        let mut b = FixedBackend::new(500.0);
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        let out = straight_separation(&mut b, moving, &[stat], axis_z(), 30.0, 0.5);
+        assert!(
+            matches!(out, SeparationOutcome::Trapped { .. }),
+            "a colliding straight pull is Trapped (hand off to M3), got {out:?}"
+        );
+    }
+
+    #[test]
+    fn straight_separation_is_indeterminate_without_a_kernel() {
+        // No kernel ⇒ common_volume errors ⇒ no sample can be confidently cleared ⇒
+        // Indeterminate(E0473), NEVER a silent Slip.
+        let mut b = StubBackend::new();
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        let out = straight_separation(&mut b, moving, &[stat], axis_z(), 30.0, 0.5);
+        assert!(
+            matches!(out, SeparationOutcome::Indeterminate { code, .. } if code == E_SEPARATION_INDETERMINATE),
+            "no kernel ⇒ Indeterminate(E0473), got {out:?}"
+        );
+    }
+
+    #[test]
+    fn straight_separation_is_indeterminate_when_no_safe_step_can_be_established() {
+        // An un-establishable safe step (non-finite) is Indeterminate even with an all-clear
+        // kernel — never a coarse silent Slip.
+        let mut b = FixedBackend::new(0.0);
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        let out = straight_separation(&mut b, moving, &[stat], axis_z(), 30.0, f64::NAN);
+        assert!(
+            matches!(out, SeparationOutcome::Indeterminate { code, .. } if code == E_SEPARATION_INDETERMINATE),
+            "an un-establishable safe step ⇒ Indeterminate, got {out:?}"
         );
     }
 }

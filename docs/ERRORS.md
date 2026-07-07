@@ -952,6 +952,16 @@ disambiguation.
   never a plan built on an impossible pose (distinct from the unmeasurable `E0467` Indeterminate). **Fix:** the
   imported bodies are modeled overlapping — separate them into their true mounted (touching, not overlapping)
   poses before inferring, or fix the source geometry so the assembled state has only surface contact.
+- **`E0473` (geom): a mounted pair's straight separation is undecidable (assembly-motion inference M2).** After
+  M1 recovers the mating axis, M2 asks whether a **straight pull** along it separates the moving part from the
+  statics — a CONSERVATIVELY-sampled clearance sweep (the inter-sample step bounded by the **measured** feature
+  size, not a flat 2 mm, so a thin trapping feature cannot hide between two samples). This fires when that pull
+  can be neither confidently cleared nor confidently blocked: a **near-contact / unmeasured sample** (e.g. no
+  kernel — the no-OCCT `check` path), or **no safe sampling step establishable within the bounded cap**. An
+  honest Indeterminate — never a silent "slips apart" (a clear pull is a slip mate `[Insert]`; a confident
+  collision is a *trapped* joint handed to the M3 twist search, not this error). **Fix:** not a source bug in
+  the datum sense — measure on a real kernel, or give the parts a cleaner mating feature so a straight
+  separation is unambiguous; a genuinely trapped bayonet is expected to be *Trapped*, not `E0473`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
