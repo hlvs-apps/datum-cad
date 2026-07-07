@@ -355,6 +355,41 @@ missing/unreadable file is `E0445`, a malformed file / no solid is `E0446`. The 
 pinned by a deterministic content hash each build (un-hashable ⇒ `E0457`), so *same source +
 same bytes ⇒ same geometry*.
 
+### 3.6 `import_assembly` (assembly-motion inference M0)
+
+```ebnf
+import_assembly := 'import_assembly' Ident Str ';'
+```
+
+```datum
+import_assembly bayonet "vendor/bayonet_assembly.step";   // a MULTI-BODY STEP, project-relative
+```
+
+The **multi-body sibling of `import_geometry`.** Where `import_geometry` brings a STEP/STL in as
+**one** immutable `Solid`, `import_assembly` brings a **STEP that contains several solids** in as
+a single immutable, module-scoped **`Part`** — its distinct members separated (never fused). It
+reuses the same `Str` token and the same project-root **sandbox** (`E0389`) as `import` /
+`import_geometry`. There is **no `as` alias** — the bound `Ident` is the only name. Because it is
+a `Part` (many bodies), it **never casts back to a single `Solid`**.
+
+- **No I/O at `check` time, and the member COUNT is unknown there.** The evaluator does no I/O, so
+  it only records the sandbox-validated path on one opaque `ImportedAssembly` leaf; the STEP is
+  opened **only at lower time** (`build`/`verify`/`robot-plan`), where its `TopAbs_SOLID`s are
+  **exploded into N distinct members and grouped into a non-fused compound** — a boolean `union`
+  would weld the parts and destroy the inter-part clearance gap the inference depends on.
+- **Members are canonically ordered** — sorted by **centroid, then volume** as the tie-break — so
+  the same file yields the same member order across OCCT versions and re-exports (never the
+  kernel's raw explorer order). Two members whose centroid *and* volume coincide within tolerance
+  are **symmetric twins** the sort cannot deterministically distinguish, so it refuses rather than
+  guess (`E0466`).
+- **STEP-only in practice.** An STL mesh (no separable analytic solids) or a STEP with no solid is
+  `E0448`; a missing/unreadable asset is `E0445`, a malformed read `E0446`, an un-hashable asset
+  `E0457`, a build-time path escape `E0458`.
+
+The point of a multi-body import is **assembly-motion inference**: `datum robot-plan … --infer`
+(§14) recovers the insertion — and any lock twist — directly from the mounted geometry, with **no
+declared connector**.
+
 ---
 
 ## 4. Calls and arguments
@@ -1280,6 +1315,17 @@ Subcommands (each accepts a `.datum` file or a module directory):
   renders (like `draw --color`). Needs the **`occt` feature** to MEASURE grasps — without it every
   grasp is INDETERMINATE and the command exits **3** (never a fabricated plan); an ungraspable or
   disconnected part is a localized `E060x` (exit **1**).
+- `datum robot-plan FILE -o DIR --infer` — same output as above, but the motion is **INFERRED from
+  geometry** instead of read from declared connectors. The deliverable must be a single multi-body
+  `import_assembly` (§3.6); its members are exploded in canonical order and the `(member-0,
+  member-1)` pair is analysed — **member-0 is ground** (seated first, `[Insert]`), **member-1 is
+  the moving part**, carrying the recovered `[Insert]` (a coaxial slip fit) or `[Insert, Twist(θ)]`
+  (a bayonet whose lock twist is recovered by a **bounded, deterministic** angular search). Only the
+  two-body vertical slice is supported. The heuristic is deliberately **honest**: an assembly whose
+  mating axis, straight separation, or unlock twist cannot be *confidently* established is
+  **INDETERMINATE** (exit **3**, no `plan.json` written) — never a fabricated plan — via a localized
+  `E0466`/`E0467`/`E0472`/`E0473`/`E0604`/`E0605`/`E0606` (see `docs/ERRORS.md`). Needs the `occt`
+  feature (the explode + measurement are build-time); without it, exit **3**.
 - `datum lex FILE` — token dump.
 
 Exit codes:

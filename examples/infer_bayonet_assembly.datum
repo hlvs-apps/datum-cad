@@ -1,0 +1,64 @@
+// infer_bayonet_assembly.datum — author a TWO-BODY assembly whose motion is later
+// INFERRED from geometry (assembly-motion inference), NOT from a declared connector.
+//
+// Contrast with `bayonet_mount.datum`: there the plug's insert-then-twist motion is
+// DECLARED (`bayonet(a, b, angle)`). Here NOTHING is declared — the two bodies are just
+// emitted in their mounted (assembled) poses, and `datum robot-plan --infer` reverses the
+// disassembly out of the geometry to recover the SAME `[Insert, Twist]` plan.
+//
+// A roomy ENCLOSED bayonet (generous clearances, so the honest conservative inference can
+// confidently recover the motion): a socket cup — floor + lug chamber + a NOTCHED roof —
+// with a plug (shaft + one radial lug, head standing proud) seated inside. The lug is
+// trapped under the solid roof; twisting to the entry notch frees it, then a straight pull
+// clears — so the inference recovers `[Insert, Twist(~30°)]`.
+//
+// The round-trip (needs an `occt` build — the explode + measurement are build-time):
+//
+//   1. Build this source to a MULTI-BODY STEP (a 2-solid, non-fused compound):
+//        datum build examples/infer_bayonet_assembly.datum -o /tmp/asm.step
+//
+//   2. Re-import that STEP with `import_assembly` and INFER the motion. Put a tiny
+//      wrapper next to the STEP (both inside a project root, for the E0389 sandbox):
+//        # infer.datum
+//        import_assembly asm "asm.step";
+//        fn main() { process cnc_mill; emit asm; }
+//        datum robot-plan infer.datum -o /tmp/plan --infer
+//
+//   The emitted /tmp/plan/plan.json + per-part sheets match what the DECLARED
+//   bayonet + `robot-plan` path emits — recovered from geometry alone.
+//
+//   datum check examples/infer_bayonet_assembly.datum    # composes, exit 0
+
+fn socket() -> Solid {
+    let z = datum_z();
+    let body    = cylinder(50.0mm, 24.0mm, z);
+    let bore    = cylinder(26.0mm, 24.0mm, z);
+    let bore    = move(bore, 0.0mm, 0.0mm, 4.0mm);
+    let chamber = cylinder(42.0mm, 11.0mm, z);
+    let chamber = move(chamber, 0.0mm, 0.0mm, 4.0mm);
+    let s = cut(body, bore);
+    let s = cut(s, chamber);
+    // The entry NOTCH through the roof — the slot the lug twists back to to escape.
+    let notch = box(24.0mm, 12.0mm, 22.0mm);
+    let notch = move(notch, 11.0mm, -6.0mm, 4.0mm);
+    let notch = rotate(notch, 0.0, 0.0, 1.0, 30deg);
+    return cut(s, notch);
+}
+
+fn plug() -> Solid {
+    let z = datum_z();
+    let shaft = cylinder(24.0mm, 26.0mm, z);
+    let shaft = move(shaft, 0.0mm, 0.0mm, 4.0mm);
+    // One radial LUG, trapped under the socket roof until it is twisted to the notch.
+    let lug   = box(10.0mm, 6.0mm, 5.0mm);
+    let lug   = move(lug, 10.0mm, -3.0mm, 8.0mm);
+    return fuse(shaft, lug);
+}
+
+fn main() {
+    process cnc_mill;
+    // Emit the two bodies in their MOUNTED poses as one multi-body deliverable. A `union`
+    // groups them WITHOUT fusing (the inter-part clearance gap the inference needs
+    // survives), and `datum build` writes them as two separable solids in the STEP.
+    emit union(socket(), plug());
+}

@@ -38,8 +38,9 @@ syntax. If a form is not shown here, it does not exist.
 
 ## 2. Program skeleton
 
-A program is a set of top-level **items**: `import`, `import_geometry`, `struct`,
-and `fn` (in any order, no top-level header). The entry point is `fn main`, which:
+A program is a set of top-level **items**: `import`, `import_geometry`,
+`import_assembly`, `struct`, and `fn` (in any order, no top-level header). The entry
+point is `fn main`, which:
 
 - takes **no parameters** and returns unit;
 - is the **only** function where `process <id>;` and `emit <expr>;` are allowed;
@@ -229,6 +230,47 @@ fn main() {
 press/running class. Use **`insertion_channel`** when the part is **non-round or re-entrant** and
 the goal is to **slide it past path-blocking material** in a straight line — the channel clears
 the swept envelope a pocket would trap. (See `examples/insertion_channel.datum`.)
+
+### Importing a MULTI-BODY assembly (`import_assembly`) + inferring its motion
+
+`import_assembly <name> "path.step";` is the **multi-body sibling of `import_geometry`**: it
+references a STEP that contains **several solids** and binds them as **one immutable, module-scoped
+`Part`** (not a single `Solid`). Same `Str` token, same E0389 project-root sandbox; there is **no
+`as` alias**, and — being a `Part` (many bodies) — it **never casts back to a `Solid`**.
+
+```datum
+import_assembly bayonet "vendor/bayonet_assembly.step";   // a STEP holding two mounted bodies
+
+fn main() {
+    process cnc_mill;
+    emit bayonet;             // the members are separated (non-fused) at build time
+}
+```
+
+- **`datum check` reads no file and does not know the member count.** The members are separated
+  only at build/`robot-plan` time, when the STEP's `TopAbs_SOLID`s are exploded into a **non-fused
+  compound** (a `union` would weld them and destroy the inter-part clearance gap).
+- **Deterministic member order** — sorted by **centroid, then volume**, so the same file always
+  yields the same order across kernels and re-exports. Indistinguishable **symmetric twins** (equal
+  centroid *and* volume) are refused, not guessed (`E0466`). An STL (or a solid-free STEP) has
+  nothing to separate → `E0448`.
+
+**Why import a multi-body STEP: inferring the assembly motion.** Run
+
+```sh
+datum robot-plan design.datum -o out/ --infer
+```
+
+and the robot plan's motion is **recovered from the mounted geometry** — with **no declared
+connector**. The two members are analysed as **(member-0 = ground, member-1 = moving)**; the moving
+part gets the inferred `[Insert]` (a coaxial slip fit) or `[Insert, Twist(θ)]` (a bayonet, whose
+unlock twist is found by a **bounded, deterministic** angular search). It reproduces the same
+`plan.json` + per-part sheets the *declared* `bayonet(a, b, angle)` + `robot-plan` path emits, but
+from geometry alone. Only the **two-body** slice is supported today. The heuristic is deliberately
+**honest**: if the mating axis, the straight separation, or the unlock twist cannot be *confidently*
+established it is **INDETERMINATE** (exit 3, no `plan.json`), never a fabricated plan —
+`E0467`/`E0472`/`E0473`/`E0604`/`E0605`/`E0606` (see `docs/ERRORS.md`). Needs the `occt` feature;
+without it, exit 3.
 
 ---
 
