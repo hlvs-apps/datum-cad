@@ -81,7 +81,9 @@
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
-use crate::geom::{lower_with_placements, placement_of, GeometryBackend, Handle, Placements};
+use crate::geom::{
+    lower_with_placements, placement_of, GeometryBackend, GeometryResult, Handle, Placements,
+};
 use crate::ir::{ConnectorKind, Design};
 
 /// The MINIMUM number of positions along the insertion axis each part's envelope is
@@ -741,6 +743,125 @@ pub fn conservative_separation_status(
     )
 }
 
+/// Rotate `handle` about the mating-axis LINE — the axis DIRECTION `axis_dir` passing through
+/// the point `axis_loc` (mm) — by `angle` radians. This is the general-axis twist the
+/// assembly-motion **M3** search applies to a trapped part.
+///
+/// [`GeometryBackend::rotate`] rotates about an axis through the ORIGIN, so a line offset from
+/// the origin is handled by conjugating with a translate: shift `axis_loc` to the origin, rotate
+/// about `axis_dir`, shift back. Translating ALONG the axis before/after a rotation about it is a
+/// no-op, so only the PERPENDICULAR offset of `axis_loc` matters — passing the exact on-axis
+/// point the M1 recovery returns is correct regardless of where along the line it sits.
+///
+/// `angle == 0.0` is the identity (the handle is returned unchanged, no kernel op). A zero /
+/// degenerate `axis_dir` surfaces as the backend's clean `Err` (never a panic). Deterministic.
+pub fn rotate_about_axis(
+    backend: &mut impl GeometryBackend,
+    handle: Handle,
+    axis_dir: [f64; 3],
+    axis_loc: [f64; 3],
+    angle: f64,
+) -> GeometryResult<Handle> {
+    if angle == 0.0 {
+        return Ok(handle);
+    }
+    let on_axis = axis_loc == [0.0, 0.0, 0.0];
+    // Shift the axis line to pass through the origin (skip the no-op when it already does).
+    let shifted = if on_axis {
+        handle
+    } else {
+        backend.translate(handle, -axis_loc[0], -axis_loc[1], -axis_loc[2])?
+    };
+    let rotated = backend.rotate(shifted, axis_dir[0], axis_dir[1], axis_dir[2], angle)?;
+    if on_axis {
+        Ok(rotated)
+    } else {
+        backend.translate(rotated, axis_loc[0], axis_loc[1], axis_loc[2])
+    }
+}
+
+/// CONSERVATIVE intermediate-TWIST clearance sweep — the assembly-motion **M3** primitive that
+/// proves the ROTATION from the mounted pose to a candidate twist is ITSELF collision-free (the
+/// codex soundness bar: "a lug that clears at θ but jams mid-twist must be caught, not just the
+/// final rotated pose").
+///
+/// Samples the twist from `0` (the mounted pose) up to `total_angle` at a bounded number of
+/// intermediate angles — the count from [`conservative_sample_count`] over
+/// `(total_angle, angle_step)`, so the realized angular step is `<= angle_step`. The caller
+/// derives `angle_step` from the MEASURED linear safe-step and the part's outermost radius, so
+/// the arc a feature travels between two samples never exceeds that safe-step and a rotating
+/// feature cannot tunnel a static in the gap. At each sample `moving_mounted` is rotated about
+/// the mating-axis line (`axis_dir` through `axis_loc`) and [`GeometryBackend::common_volume`] is
+/// measured against every static. Reports on the [`Status`] lattice:
+///
+///  - `Fail`          — some intermediate rotation confidently INTERPENETRATES a static: the
+///    twist JAMS mid-rotation (a ramp / detent / stop), so the candidate is not a clean unlock;
+///  - `Pass`          — EVERY sampled rotation (both endpoints included) is a confident clear;
+///  - `Indeterminate` — no confident jam, but a near-contact / unmeasured sample, a backend
+///    error (the no-kernel stub), a non-finite sample, or no establishable step within the
+///    bounded cap. An unmeasured sample is NEVER treated as clear.
+///
+/// `angle_step` is the conservative ANGULAR step (radians). A NEW entry point: the shipped +Z
+/// insertion-order solver is untouched. Deterministic: fixed sample order, every iteration a
+/// `Vec`; bounded/total: the sample count is hard-capped at [`MAX_SAMPLES`].
+pub fn conservative_twist_clearance(
+    backend: &mut impl GeometryBackend,
+    moving_mounted: Handle,
+    statics: &[Handle],
+    axis_dir: [f64; 3],
+    axis_loc: [f64; 3],
+    total_angle: f64,
+    angle_step: f64,
+) -> Status {
+    if statics.is_empty() {
+        // Nothing to collide with while turning: the rotation is trivially clear.
+        return Status::Pass;
+    }
+    let Some(samples) = conservative_sample_count(total_angle, angle_step) else {
+        // No safe angular step could be established within the bounded cap ⇒ we cannot PROVE
+        // the rotation clear ⇒ Indeterminate, never a coarser silent Pass.
+        return Status::Indeterminate;
+    };
+    let mut saw_indeterminate = false;
+    for s in 0..samples {
+        // A twist from 0 (mounted, sample 0) up to `total_angle` (the final rotated pose, the
+        // last sample) — INCLUSIVE of both endpoints, so the final pose is proved clear too.
+        let phi = if samples <= 1 {
+            total_angle
+        } else {
+            total_angle * (s as f64) / ((samples - 1) as f64)
+        };
+        if !phi.is_finite() {
+            // Defense in depth: a non-finite angle must never reach the kernel.
+            saw_indeterminate = true;
+            continue;
+        }
+        let rotated = match rotate_about_axis(backend, moving_mounted, axis_dir, axis_loc, phi) {
+            Ok(h) => h,
+            Err(_) => {
+                // Could not build the rotated geometry: this sample is unmeasured.
+                saw_indeterminate = true;
+                continue;
+            }
+        };
+        for &other in statics {
+            match backend.common_volume(rotated, other) {
+                Ok(v) => match decide_overlap(v) {
+                    Status::Fail => return Status::Fail, // a confident jam mid-twist
+                    Status::Indeterminate => saw_indeterminate = true,
+                    Status::Pass => { /* clear at this sample */ }
+                },
+                Err(_) => saw_indeterminate = true,
+            }
+        }
+    }
+    if saw_indeterminate {
+        Status::Indeterminate
+    } else {
+        Status::Pass
+    }
+}
+
 /// The SHORTEST-ARC rotation that carries the world `+Z` axis `(0, 0, 1)` onto
 /// `target_unit`, as the `(ax, ay, az, angle)` tuple [`GeometryBackend::rotate`]
 /// expects (rotation axis direction + angle in radians, about the origin).
@@ -1158,6 +1279,16 @@ mod tests {
         }
         fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.translate(h, dx, dy, dz)
+        }
+        fn rotate(
+            &mut self,
+            h: Handle,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+        ) -> GeometryResult<Handle> {
+            self.inner.rotate(h, ax, ay, az, angle)
         }
         fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
             self.inner.compound(parts)
@@ -2204,6 +2335,199 @@ mod tests {
             ),
             Status::Fail,
             "the measured-step sweep must catch the in-band trap the coarse step tunneled"
+        );
+    }
+
+    // ---- M3 rotate_about_axis + conservative_twist_clearance --------------------------
+
+    /// A backend whose `common_volume` is scripted BY THE TWIST ANGLE of its first argument: a
+    /// rotation whose angle (read off the recorded `StubNode::Rotate` chain) lands inside the
+    /// `[band_lo, band_hi]` radian band reads as a JAM (`jam_volume`), every other angle as clear
+    /// (overlap 0). This lets a test place a narrow angular obstruction — a detent — WITHOUT a
+    /// kernel, the angular analogue of `BandBackend`. Rotation about `+Z` through the origin is a
+    /// single `rotate()` op, so the angle is the outermost `Rotate` node's angle.
+    struct AngleBandBackend {
+        inner: StubBackend,
+        band_lo: f64,
+        band_hi: f64,
+        jam_volume: f64,
+    }
+    impl AngleBandBackend {
+        fn new(band_lo: f64, band_hi: f64, jam_volume: f64) -> Self {
+            AngleBandBackend {
+                inner: StubBackend::new(),
+                band_lo,
+                band_hi,
+                jam_volume,
+            }
+        }
+        /// The twist angle a handle carries, from the outermost recorded `Rotate` node (the M3
+        /// twist rotates the mounted body once about the axis, so the outermost op is the twist).
+        fn angle_of(&self, mut h: Handle) -> f64 {
+            use crate::geom::StubNode;
+            let mut guard = 1024;
+            while guard > 0 {
+                guard -= 1;
+                match self.inner.node(h) {
+                    Some(StubNode::Rotate { angle, .. }) => return *angle,
+                    Some(StubNode::Translate { inner, .. }) => h = *inner,
+                    _ => break,
+                }
+            }
+            0.0
+        }
+    }
+    impl GeometryBackend for AngleBandBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn rotate(
+            &mut self,
+            h: Handle,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+        ) -> GeometryResult<Handle> {
+            self.inner.rotate(h, ax, ay, az, angle)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, _b: Handle) -> GeometryResult<f64> {
+            let angle = self.angle_of(a);
+            if angle >= self.band_lo && angle <= self.band_hi {
+                Ok(self.jam_volume)
+            } else {
+                Ok(0.0)
+            }
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    #[test]
+    fn rotate_about_axis_is_identity_at_zero_and_records_a_rotate_off_the_origin() {
+        use crate::geom::StubNode;
+        let mut b = StubBackend::new();
+        let h = b.cylinder(10.0, 20.0).expect("cylinder");
+        // Zero angle is the identity: the same handle back, no op recorded.
+        let same = rotate_about_axis(&mut b, h, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.0).expect("id");
+        assert_eq!(same, h, "a zero twist returns the handle unchanged");
+        // About +Z through the origin: a single rotate, no wrapping translates.
+        let r = rotate_about_axis(&mut b, h, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5).expect("rot");
+        assert!(
+            matches!(b.node(r), Some(StubNode::Rotate { inner, angle, .. }) if *inner == h && (*angle - 0.5).abs() < 1e-12),
+            "on-axis twist is one Rotate of the handle"
+        );
+        // About a +Z line offset in X: translate(-loc) → rotate → translate(+loc).
+        let off = rotate_about_axis(&mut b, h, [0.0, 0.0, 1.0], [5.0, 0.0, 0.0], 0.5).expect("rot");
+        assert!(
+            matches!(b.node(off), Some(StubNode::Translate { dx, .. }) if (*dx - 5.0).abs() < 1e-12),
+            "an off-origin axis shifts back by +loc after rotating"
+        );
+    }
+
+    #[test]
+    fn twist_clearance_passes_when_clear_and_fails_on_a_confident_jam() {
+        // Every rotation clear (overlap 0) ⇒ the whole twist is clear.
+        let mut clear = FakeBackend::with_common_volume(0.0);
+        let moving = clear.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = clear.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut clear, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05),
+            Status::Pass,
+            "an all-clear rotation is Pass"
+        );
+        // A confident overlap at every angle ⇒ the twist jams.
+        let mut jam = FakeBackend::with_common_volume(500.0);
+        let moving = jam.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = jam.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut jam, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05),
+            Status::Fail,
+            "a confidently interpenetrating rotation is Fail (a jam)"
+        );
+    }
+
+    #[test]
+    fn twist_clearance_conservative_step_catches_a_narrow_detent_a_coarse_step_tunnels() {
+        // THE angular soundness upgrade (codex hole #1): a narrow angular detent — a jam over
+        // [0.33, 0.37] rad (~2.3° wide, sitting BETWEEN the coarse samples at 0.3 and 0.4)
+        // partway through a 1.0 rad twist — that a COARSE angular step steps OVER (a false clear)
+        // must be CAUGHT by the conservative (measured) step.
+        let band_lo = 0.33;
+        let band_hi = 0.37;
+        let total = 1.0;
+
+        // A coarse 0.1 rad step lands NO sample inside the ~0.04 rad band ⇒ a false clear.
+        let mut coarse = AngleBandBackend::new(band_lo, band_hi, 500.0);
+        let moving = coarse.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = coarse.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut coarse, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], total, 0.1),
+            Status::Pass,
+            "a coarse angular step tunnels the narrow detent (the failure the M3 bound closes)"
+        );
+
+        // A fine 0.01 rad step (a small safe-step over a large radius) lands a sample IN the band
+        // ⇒ a confident Fail — the mid-twist jam is caught, never a false clear.
+        let mut fine = AngleBandBackend::new(band_lo, band_hi, 500.0);
+        let moving = fine.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = fine.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut fine, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], total, 0.01),
+            Status::Fail,
+            "the conservative angular step must catch the detent the coarse step tunneled"
+        );
+    }
+
+    #[test]
+    fn twist_clearance_is_indeterminate_without_a_kernel_or_an_unestablishable_step() {
+        // No kernel ⇒ common_volume errors ⇒ no rotation can be confidently cleared ⇒
+        // Indeterminate, never a silent Pass.
+        let mut b = StubBackend::new();
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut b, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05),
+            Status::Indeterminate,
+            "no kernel ⇒ Indeterminate"
+        );
+        // An un-establishable angular step (would exceed the hard sample cap) is Indeterminate
+        // even with an all-clear kernel — never a coarse silent Pass.
+        let mut clear = FakeBackend::with_common_volume(0.0);
+        let moving = clear.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = clear.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut clear, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 1.0e6, 1.0e-6),
+            Status::Indeterminate,
+            "an un-honorable angular step is Indeterminate, not a coarse Pass"
         );
     }
 }

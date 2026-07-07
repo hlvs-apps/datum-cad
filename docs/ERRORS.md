@@ -1012,6 +1012,9 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
 | E0601 | `robot plan for \`part-N\` contains a non-finite value (NaN/∞); refusing to emit a corrupt manifest` |
 | E0602 | grasp geometry for a part could not be lowered / measured (`measure_bbox` unavailable) |
 | E0603 | `part #N has no solved placement (disconnected from the assembly); cannot plan its motion` |
+| E0604 | a TRAPPED mounted pair has **no collision-free unlocking twist** (assembly-motion inference M3) |
+| E0605 | a trapped pair has **multiple distinct valid unlocking twists** (a symmetric joint) — ambiguous |
+| E0606 | the M3 twist search **could not be established / decided** (no kernel, unmeasurable radius, near-contact taint, or the pose is not actually trapped) |
 
 - **`E0600` (robot-plan): ungraspable part.** The gripper closes across the SMALLEST own-frame AABB
   extent; if even that smallest extent exceeds the jaw span (default 80mm) no axis can be grasped.
@@ -1025,6 +1028,28 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
 - **`E0603` (robot-plan): disconnected part.** A sub-part with no connector path to ground has no
   solved seat pose, so its motion cannot be planned. **Fix:** connect it (the no-loose-parts check
   flags the same gap).
+- **`E0604` (motion-infer M3): no unlocking twist.** After M2 finds a mounted pair is *trapped* (a
+  straight pull along the mating axis collides), M3 searches a FIXED, bounded grid of candidate
+  twists in `(0, 2π]` for one that realigns the moving part so a straight pull separates — proving,
+  for each candidate window's canonical twist, that the intermediate rotation is itself
+  collision-free (a lug that clears at θ but **jams mid-twist** is rejected) and that the reverse
+  motion re-seats to the mounted pose. This fires when the search confidently finds NONE — no twist
+  unlocks a straight extraction (including windows rejected for a mid-twist jam). An honest
+  Indeterminate, never a fabricated twist. **Fix:** not a source bug in the datum sense — the parts
+  as mounted may not be a twist-to-unlock joint (e.g. a threaded/snap fit, deferred), or the
+  geometry has no clean unlock; model the real mating feature.
+- **`E0605` (motion-infer M3): ambiguous unlocking twist.** The search found **more than one**
+  distinct valid unlocking twist (a symmetric joint — e.g. a twin-lug bayonet with two entry slots).
+  The tool refuses to silently pick the first; it reports the ambiguity so the intended motion is
+  not guessed. **Fix:** the pair is genuinely symmetric — the disassembly is non-unique; declare the
+  intended connector, or key the geometry to break the symmetry.
+- **`E0606` (motion-infer M3): twist search undecidable.** The M3 search could not be *run to a
+  confident conclusion*: no kernel (the no-OCCT `check` path), an unmeasurable moving-part radius
+  (so no conservative angular step could be established), a near-contact / unmeasured sample that
+  left the outcome undecidable, or the "mounted" pose is not actually trapped (a straight pull
+  already extracts it, so there is no distinct unlock twist). Distinct from the confident-empty
+  `E0604`. **Fix:** measure on a real kernel; ensure the pair is genuinely trapped before invoking
+  the twist search.
 
 ---
 

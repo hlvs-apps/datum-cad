@@ -12,10 +12,12 @@
 //! bit-exact equality.
 
 use datum_core::geom::{GeometryBackend, Handle, MateMeasurement};
+use datum_core::insertion::rotate_about_axis;
 use datum_core::motion_infer::{
-    canonicalize_axis_sign, infer_mating_axis, safe_sample_step, straight_separation, ContactClass,
-    MateInference, MateTol, MatingAxis, SeparationOutcome, E_INTERPENETRATING_START,
-    E_NO_MATING_AXIS,
+    canonicalize_axis_sign, infer_mating_axis, safe_sample_step, straight_separation,
+    twist_to_unlock, ContactClass, MateInference, MateTol, MatingAxis, SeparationOutcome,
+    TwistUnlock, E_AMBIGUOUS_UNLOCK, E_INTERPENETRATING_START, E_NO_MATING_AXIS,
+    E_NO_UNLOCKING_TWIST,
 };
 use datum_occt::OcctBackend;
 
@@ -260,4 +262,223 @@ fn straight_separation_catches_a_thin_flange_trap_a_coarse_step_would_tunnel() {
 #[allow(dead_code)]
 fn _axis_fields_present(m: &MateMeasurement) -> ([f64; 3], [f64; 3]) {
     (m.axis_dir, m.axis_loc)
+}
+
+// ---- M3: bounded twist search over a REAL synthetic bayonet -------------------------------
+//
+// A minimal but genuine bayonet, built from OCCT primitives (no revolve/groove needed):
+//
+//   ROOF PLATE (static)  an annular disc R13..20 at z∈[15,21] (Ø40 bored Ø26) — it BLOCKS a
+//                        lug (which reaches R20) from being pulled straight up, EXCEPT through
+//                        a radial ENTRY NOTCH cut through it at one angle.
+//   PLUG (moving)        a Ø24 shaft (z∈[0,30], slips freely through the Ø26 bore) carrying one
+//                        radial lug on +X (R10..20, z∈[9,14], BELOW the roof).
+//
+// MOUNTED pose: the lug sits at +X under the intact roof ⇒ a straight +Z pull is TRAPPED. Twisting
+// the plug about the +Z bore axis until the lug aligns with the entry notch lets it pull straight
+// out — exactly the [Insert, Twist] the search must recover from geometry alone.
+
+/// Build the socket "roof" plate: an annular disc R13..20 at z∈[15,21], optionally with a radial
+/// ENTRY NOTCH cut through it at `notch_deg`. With `None` the roof is fully closed (the lug is
+/// trapped at EVERY angle — no twist can unlock it).
+fn build_roof_plate(b: &mut OcctBackend, notch_deg: Option<f64>) -> Handle {
+    let blank = b.cylinder(40.0, 6.0).expect("plate blank");
+    let blank = b.translate(blank, 0.0, 0.0, 15.0).expect("raise plate to z15");
+    let hole = b.cylinder(26.0, 8.0).expect("bore tool");
+    let hole = b.translate(hole, 0.0, 0.0, 14.0).expect("pierce the plate");
+    let plate = b.cut(blank, hole).expect("bore the roof");
+    match notch_deg {
+        None => plate,
+        Some(deg) => {
+            // A radial channel through the wall on +X (R11..23, y∈[-7,7], z∈[13,23]), swung to
+            // `deg`. It starts INSIDE the bore (R11) so the lug's inner corner clears the plate's
+            // inner edge as the lug passes up — otherwise the rotated box lug grazes the annulus.
+            let notch = b.box3(12.0, 14.0, 10.0).expect("notch cutter");
+            let notch = b.translate(notch, 11.0, -7.0, 13.0).expect("place notch on +X");
+            let notch = b
+                .rotate(notch, 0.0, 0.0, 1.0, deg.to_radians())
+                .expect("swing the notch");
+            b.cut(plate, notch).expect("cut the entry notch")
+        }
+    }
+}
+
+/// Build the plug: a Ø24 shaft (z∈[0,30]) with one radial lug on +X (R10..20, z∈[9,14]), fused
+/// into one body — the moving part in its MOUNTED pose (lug at +X, under the intact roof).
+fn build_plug(b: &mut OcctBackend) -> Handle {
+    let shaft = b.cylinder(24.0, 30.0).expect("shaft");
+    let lug = b.box3(10.0, 6.0, 5.0).expect("lug");
+    let lug = b.translate(lug, 10.0, -3.0, 9.0).expect("place lug on +X");
+    b.fuse(shaft, lug).expect("weld the lug to the shaft")
+}
+
+/// A rotation-blocking POST at the lug's z-level (R13..19, z∈[9,14]) at `deg`: a static the lug
+/// sweeps INTO while twisting (a detent / stop), but which the mounted and unlock-angle SEATED
+/// poses clear. Used only by the mid-twist-jam case.
+fn build_post(b: &mut OcctBackend, deg: f64) -> Handle {
+    let post = b.box3(6.0, 2.0, 5.0).expect("post");
+    let post = b.translate(post, 13.0, -1.0, 9.0).expect("place post on +X");
+    b.rotate(post, 0.0, 0.0, 1.0, deg.to_radians())
+        .expect("swing the post")
+}
+
+/// The moving part's outermost radius from the +Z axis (mm), from its AABB — the conservative
+/// angular-step bound the M3 search needs.
+fn moving_radius(b: &mut OcctBackend, h: Handle) -> f64 {
+    let bb = b.measure_bbox(h).expect("bbox");
+    let mut r: f64 = 0.0;
+    for &x in &[bb.min[0], bb.max[0]] {
+        for &y in &[bb.min[1], bb.max[1]] {
+            r = r.max((x * x + y * y).sqrt());
+        }
+    }
+    r
+}
+
+/// The M3 straight-pull parameters shared by the twist tests: a retraction that fully clears the
+/// roof, and a conservative step finer than the 6 mm-thick roof trap.
+const RETRACT: f64 = 28.0;
+const SAFE_STEP: f64 = 2.0;
+
+#[test]
+fn twist_search_recovers_the_unlock_rotation_of_a_bayonet_pair() {
+    let mut b = OcctBackend::new();
+    let plate = build_roof_plate(&mut b, Some(30.0)); // entry notch at +30°
+    let plug = build_plug(&mut b); // mounted lug at +X
+
+    // Sanity: the mounted pose is a valid (non-interpenetrating) start...
+    let cv = b.common_volume(plate, plug).expect("common volume");
+    assert!(cv < 1.0, "the mounted pose must not interpenetrate, got {cv} mm³");
+    // ...and a STRAIGHT pull is TRAPPED (the lug is caught under the intact roof) — the M2
+    // hand-off that gates the M3 search.
+    let r = moving_radius(&mut b, plug);
+    let straight = straight_separation(&mut b, plug, &[plate], plus_z_axis(), RETRACT, SAFE_STEP);
+    assert!(
+        matches!(straight, SeparationOutcome::Trapped { .. }),
+        "the mounted straight pull must be Trapped (hand-off to M3), got {straight:?}"
+    );
+
+    // M3: search for the twist that unlocks a straight extraction.
+    let out = twist_to_unlock(&mut b, plug, &[plate], plus_z_axis(), RETRACT, SAFE_STEP, r);
+    match out {
+        TwistUnlock::Unlocked { axis, twist_rad, insert_distance_mm } => {
+            assert!(axis.dir[2] > 0.999, "the twist axis is +Z, got {:?}", axis.dir);
+            assert!(insert_distance_mm > 0.0, "the insert covers the seating travel");
+            // SOFT semantic check: the recovered unlock twist lands in the clear window CONTAINING
+            // the authored 30° lock (NOT exact equality — the window is [~20°, ~40°]).
+            let deg = twist_rad.to_degrees();
+            assert!(
+                (18.0..=42.0).contains(&deg),
+                "the unlock twist lands in the clear window around the 30° lock, got {deg}°"
+            );
+            // Independently CONFIRM the semantics the search proved internally: rotating the
+            // mounted plug by the recovered twist makes a straight pull SLIP (a clean extraction).
+            let rotated = rotate_about_axis(&mut b, plug, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], twist_rad)
+                .expect("rotate to the recovered unlock twist");
+            let after =
+                straight_separation(&mut b, rotated, &[plate], plus_z_axis(), RETRACT, SAFE_STEP);
+            assert!(
+                matches!(after, SeparationOutcome::Slip { .. }),
+                "after the recovered twist a straight pull must SLIP (clean extract), got {after:?}"
+            );
+        }
+        other => panic!("a bayonet pair must yield an [Insert, Twist(θ)], got {other:?}"),
+    }
+}
+
+#[test]
+fn twist_search_is_deterministic() {
+    let mut b = OcctBackend::new();
+    let plate1 = build_roof_plate(&mut b, Some(30.0));
+    let plug1 = build_plug(&mut b);
+    let r1 = moving_radius(&mut b, plug1);
+    let o1 = twist_to_unlock(&mut b, plug1, &[plate1], plus_z_axis(), RETRACT, SAFE_STEP, r1);
+    // Rebuild bit-identical geometry and search again.
+    let plate2 = build_roof_plate(&mut b, Some(30.0));
+    let plug2 = build_plug(&mut b);
+    let r2 = moving_radius(&mut b, plug2);
+    let o2 = twist_to_unlock(&mut b, plug2, &[plate2], plus_z_axis(), RETRACT, SAFE_STEP, r2);
+    match (o1, o2) {
+        (
+            TwistUnlock::Unlocked { twist_rad: t1, .. },
+            TwistUnlock::Unlocked { twist_rad: t2, .. },
+        ) => assert_eq!(t1, t2, "same geometry ⇒ bit-identical recovered twist"),
+        (a, c) => panic!("both searches must Unlock identically, got {a:?} vs {c:?}"),
+    }
+}
+
+#[test]
+fn twist_search_flags_a_symmetric_two_slot_bayonet_as_ambiguous() {
+    let mut b = OcctBackend::new();
+    // Two entry slots 180° apart (at 30° and 210°): the single lug can exit through EITHER, so
+    // there are TWO distinct valid unlock twists. A symmetric joint — the tool must FLAG the
+    // ambiguity (E0605), never silently pick the first-clear window.
+    let plate = build_roof_plate(&mut b, Some(30.0));
+    let second = b.box3(12.0, 14.0, 10.0).expect("second notch cutter");
+    let second = b.translate(second, 11.0, -7.0, 13.0).expect("place second notch on +X");
+    let second = b
+        .rotate(second, 0.0, 0.0, 1.0, 210f64.to_radians())
+        .expect("swing the second notch 180° opposite");
+    let plate = b.cut(plate, second).expect("cut the opposite entry slot");
+    let plug = build_plug(&mut b);
+    let r = moving_radius(&mut b, plug);
+
+    let out = twist_to_unlock(&mut b, plug, &[plate], plus_z_axis(), RETRACT, SAFE_STEP, r);
+    assert!(
+        matches!(out, TwistUnlock::Indeterminate { code, .. } if code == E_AMBIGUOUS_UNLOCK),
+        "a symmetric two-slot bayonet has two valid unlock twists ⇒ ambiguous (E0605), got {out:?}"
+    );
+}
+
+#[test]
+fn twist_search_is_indeterminate_when_no_twist_unlocks() {
+    let mut b = OcctBackend::new();
+    let plate = build_roof_plate(&mut b, None); // a fully-closed roof — no entry notch anywhere
+    let plug = build_plug(&mut b);
+    let r = moving_radius(&mut b, plug);
+
+    // The straight pull is trapped, and NO twist aligns the lug with an entry (there is none) ⇒
+    // the search confidently finds nothing: E0604, never a fabricated twist.
+    let out = twist_to_unlock(&mut b, plug, &[plate], plus_z_axis(), RETRACT, SAFE_STEP, r);
+    assert!(
+        matches!(out, TwistUnlock::Indeterminate { code, .. } if code == E_NO_UNLOCKING_TWIST),
+        "a closed roof has no unlocking twist ⇒ Indeterminate(E0604), got {out:?}"
+    );
+}
+
+#[test]
+fn twist_search_rejects_a_mid_twist_jam_as_indeterminate() {
+    let mut b = OcctBackend::new();
+    // A notch at 45° means a twist DOES align the lug with an entry — but a detent post at 20°
+    // sits in the rotation path: the lug clears at the unlock angle yet JAMS turning into it.
+    let plate = build_roof_plate(&mut b, Some(45.0));
+    let post = build_post(&mut b, 20.0);
+    let plug = build_plug(&mut b);
+    let r = moving_radius(&mut b, plug);
+
+    // Sanity: the mounted pose clears BOTH statics (a valid start; the post is off the mounted lug).
+    assert!(b.common_volume(plate, plug).expect("cv plate") < 1.0);
+    assert!(
+        b.common_volume(post, plug).expect("cv post") < 1.0,
+        "the detent must clear the mounted lug (a valid start)"
+    );
+
+    // The lug clears at the unlock angle but jams mid-twist on the detent ⇒ Indeterminate, NEVER a
+    // confident [Insert, Twist] (the codex "jams mid-twist must be caught").
+    let out = twist_to_unlock(&mut b, plug, &[plate, post], plus_z_axis(), RETRACT, SAFE_STEP, r);
+    assert!(
+        matches!(out, TwistUnlock::Indeterminate { .. }),
+        "a lug that clears at θ but jams mid-twist must be Indeterminate, got {out:?}"
+    );
+
+    // CONTROL: the SAME notch WITHOUT the detent unlocks — proving the Indeterminate above is
+    // caused by the mid-twist jam, not a broken fixture.
+    let plate2 = build_roof_plate(&mut b, Some(45.0));
+    let plug2 = build_plug(&mut b);
+    let r2 = moving_radius(&mut b, plug2);
+    let control = twist_to_unlock(&mut b, plug2, &[plate2], plus_z_axis(), RETRACT, SAFE_STEP, r2);
+    assert!(
+        matches!(control, TwistUnlock::Unlocked { .. }),
+        "the same notch WITHOUT the detent must unlock — the jam is the only difference, got {control:?}"
+    );
 }

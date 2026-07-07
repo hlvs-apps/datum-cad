@@ -266,6 +266,362 @@ pub fn straight_separation(
     }
 }
 
+// ==== M3: bounded twist search — recover the unlock rotation of a TRAPPED pair ==========
+
+/// `E0604`: a TRAPPED mounted pair has no collision-free UNLOCKING twist (assembly-motion M3) —
+/// the search tried every candidate twist in `(0, 2π]` and none let a straight pull separate the
+/// parts (including candidates rejected because the twist jams mid-rotation). A genuine "found
+/// nothing", not a measurement failure.
+pub const E_NO_UNLOCKING_TWIST: &str = "E0604";
+/// `E0605`: a trapped pair has MULTIPLE distinct valid unlocking twists (a symmetric joint, e.g. a
+/// twin-lug bayonet) — the tool refuses to guess which the author intended, an ambiguity
+/// Indeterminate rather than a silent "first-clear-wins" (assembly-motion M3).
+pub const E_AMBIGUOUS_UNLOCK: &str = "E0605";
+/// `E0606`: the M3 twist search itself could not be established / decided — no kernel, an
+/// unmeasurable moving-part radius (so no conservative angular step), a near-contact taint that
+/// left the search undecidable, or the "mounted" pose is not actually trapped. Distinct from the
+/// confident-empty `E0604`.
+pub const E_TWIST_SEARCH_UNDECIDABLE: &str = "E0606";
+
+/// The number of candidate twist angles the **M3** search tries over the half-open circle
+/// `(0, 2π]` — a FIXED, hard-capped constant (determinism + the fuel-limited-total-evaluator
+/// bound, mirroring [`crate::insertion`]'s sample discipline). 72 gives a 5° grid: fine enough to
+/// land inside a real bayonet's unlock window (the authored groove clears the lug over ~25°) yet
+/// bounded and cheap. A coarser grid can only MISS a narrow window (a conservative Indeterminate),
+/// never invent a false unlock. Kept within the insertion sampler's `[8, 4096]` bound.
+pub const TWIST_SEARCH_SAMPLES: usize = 72;
+
+/// The fraction of the mounted part's volume the reverse-replayed pose must still share with the
+/// mounted pose for the motion to count as re-seating (the semantic reverse check). A rigid
+/// twist-then-untwist recovers the pose near-exactly; the slack absorbs kernel round-off only.
+const REVERSE_RESEAT_FRACTION: f64 = 0.9;
+
+const TWO_PI: f64 = std::f64::consts::TAU;
+
+/// The recovered motion for a TRAPPED mounted pair — the outcome of the **M3** twist search.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TwistUnlock {
+    /// Exactly one valid unlock window was found: rotating the mounted moving part by
+    /// [`Self::Unlocked::twist_rad`] about the mating axis realigns it so a straight pull extracts,
+    /// giving the assembly motion `[Insert, Twist]`.
+    Unlocked {
+        /// The sign-canonicalized mating axis (the twist axis and the straight-pull axis).
+        axis: MatingAxis,
+        /// The recovered DISASSEMBLY unlock twist (radians, in `(0, 2π]`): rotating the mounted
+        /// moving part by this about the mating axis realigns it so a straight pull extracts. The
+        /// ASSEMBLY manifest's lock twist is this played BACKWARDS (`−θ`); M4 performs that
+        /// inversion when it emits the `[Insert, Twist]` path.
+        twist_rad: f64,
+        /// The straight-pull travel (mm) proved clear AFTER the twist — the `[Insert]` distance.
+        insert_distance_mm: f64,
+    },
+    /// No single confidently-valid unlock twist. Either the search found none (`E0604`), several
+    /// (an ambiguous symmetric joint — `E0605`), or the search could not be established / decided
+    /// (`E0606`). Carries the localized code + reason the caller attaches to the part's span.
+    Indeterminate {
+        /// The localized diagnostic code (`E0604` / `E0605` / `E0606`).
+        code: &'static str,
+        /// A human-readable reason.
+        reason: String,
+    },
+}
+
+/// The `k`-th candidate twist angle (radians) of the M3 search over `(0, 2π]`: evenly spaced,
+/// `θ_k = 2π·(k+1)/n` for `k in 0..n`, so `θ_0 > 0` and `θ_{n-1} = 2π` (a full turn ≡ the mounted
+/// pose). Deterministic.
+fn candidate_twist(k: usize, n: usize) -> f64 {
+    TWO_PI * (k as f64 + 1.0) / n as f64
+}
+
+/// The conservative ANGULAR step (radians) for the intermediate-twist clearance sweep: the arc at
+/// the part's outermost radius must move no more than the MEASURED linear `safe_step` per sample,
+/// so `angle_step = safe_step / moving_radius`. `None` — routed to Indeterminate — when either
+/// input is not a usable positive finite length (no establishable step), never a fabricated coarse
+/// step. Pure arithmetic, deterministic.
+fn conservative_angle_step(safe_step: f64, moving_radius: f64) -> Option<f64> {
+    if !(safe_step.is_finite() && safe_step > 0.0) {
+        return None;
+    }
+    if !(moving_radius.is_finite() && moving_radius > 0.0) {
+        return None;
+    }
+    let step = safe_step / moving_radius;
+    if step.is_finite() && step > 0.0 {
+        Some(step)
+    } else {
+        None
+    }
+}
+
+/// Group the per-candidate extraction-clear flags into maximal runs of consecutive clear samples,
+/// each an unlock WINDOW, as `(start_index, len)`. Indices are taken modulo `n` so a window
+/// straddling the `(0, 2π]` wrap is ONE run — never split into two, which would misread a single
+/// window as an ambiguity. The scan starts at a NOT-clear index so a wrapped run stays contiguous.
+/// The all-clear case is one whole-circle run (the caller guards that degenerate input upstream).
+/// Deterministic.
+fn clear_runs(clear: &[bool]) -> Vec<(usize, usize)> {
+    let n = clear.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let start0 = match clear.iter().position(|&c| !c) {
+        Some(i) => i,
+        None => return vec![(0, n)], // every candidate clears (degenerate)
+    };
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let idx = (start0 + i) % n;
+        if clear[idx] {
+            let run_start = idx;
+            let mut len = 1;
+            while i + 1 < n && clear[(start0 + i + 1) % n] {
+                len += 1;
+                i += 1;
+            }
+            runs.push((run_start, len));
+        }
+        i += 1;
+    }
+    runs
+}
+
+/// The canonical twist (radians) for an unlock window `(start, len)`: the MIDPOINT sample's angle.
+/// The center of the clear window is the most robust unlock angle — maximal clearance to either
+/// wall of the slot — a DOCUMENTED physical rule, not a silent "first-clear-wins". Deterministic
+/// (the lower-middle index for an even-length window).
+fn window_canonical_twist(start: usize, len: usize, n: usize) -> f64 {
+    let mid = (start + (len - 1) / 2) % n;
+    candidate_twist(mid, n)
+}
+
+/// The semantic REVERSE check: replay the disassembly motion (twist by `theta`, then pull out
+/// `retraction` along the axis) and then its INVERSE (push back in, untwist by `theta`), and
+/// confirm the recovered pose re-seats onto the mounted pose — it must still share
+/// [`REVERSE_RESEAT_FRACTION`] of the mounted part's volume. `Some(true)` re-seats, `Some(false)`
+/// does not, `None` when unmeasurable (no kernel / a backend error) — routed to Indeterminate,
+/// never a silent pass. This proves θ SEMANTICALLY (a reversible rigid motion), not by angle
+/// equality against an authored lock angle.
+fn reverse_reseats(
+    backend: &mut impl GeometryBackend,
+    mounted: Handle,
+    axis: MatingAxis,
+    theta: f64,
+    retraction: f64,
+) -> Option<bool> {
+    let rotated =
+        crate::insertion::rotate_about_axis(backend, mounted, axis.dir, axis.loc, theta).ok()?;
+    let out = backend
+        .translate(
+            rotated,
+            axis.dir[0] * retraction,
+            axis.dir[1] * retraction,
+            axis.dir[2] * retraction,
+        )
+        .ok()?;
+    let back = backend
+        .translate(
+            out,
+            -axis.dir[0] * retraction,
+            -axis.dir[1] * retraction,
+            -axis.dir[2] * retraction,
+        )
+        .ok()?;
+    let recovered =
+        crate::insertion::rotate_about_axis(backend, back, axis.dir, axis.loc, -theta).ok()?;
+    let vol = backend.volume(mounted).ok()?;
+    let common = backend.common_volume(recovered, mounted).ok()?;
+    if !(vol.is_finite() && vol > 0.0 && common.is_finite()) {
+        return None;
+    }
+    Some(common >= REVERSE_RESEAT_FRACTION * vol)
+}
+
+/// **M3**: given a TRAPPED mounted pair (M2 [`straight_separation`] returned
+/// [`SeparationOutcome::Trapped`] — a straight pull along the mating axis COLLIDES), search for the
+/// twist that UNLOCKS a straight extraction.
+///
+/// Over a FIXED, bounded grid of [`TWIST_SEARCH_SAMPLES`] candidate twists θ in `(0, 2π]`, rotate
+/// the mounted moving part by θ about the sign-canonicalized mating `axis` (via
+/// [`crate::insertion::rotate_about_axis`]) and re-run the M2 conservative straight-pull
+/// ([`straight_separation`]): the θ that let the part slip out are the unlock WINDOWS. For each
+/// window's canonical twist (its midpoint — [`window_canonical_twist`]) the two SOUNDNESS gates
+/// must BOTH hold:
+///
+///  1. the intermediate rotation from the mounted pose to θ is itself collision-free
+///     ([`crate::insertion::conservative_twist_clearance`], sampled at a conservative angular step
+///     — a lug that clears at θ but JAMS mid-twist is REJECTED, the codex hole #1);
+///  2. the reverse motion re-seats to the mounted pose ([`reverse_reseats`] — θ proved
+///     SEMANTICALLY, not by angle equality).
+///
+/// Exactly one valid window ⇒ [`TwistUnlock::Unlocked`] (motion `[Insert, Twist(θ)]`); none ⇒
+/// Indeterminate (`E0604`, or `E0606` if a taint left it undecidable); several ⇒ an ambiguity
+/// Indeterminate (`E0605`, a symmetric joint the tool will not guess between).
+///
+/// Honesty / soundness: the mounted pose is REQUIRED to be trapped (`θ = 2π` ≡ the mounted pose
+/// must NOT itself extract, else `E0606`); every give-up is a localized E-code, never a confident
+/// wrong twist; an unmeasured / near-contact sample is never treated as a clear. Bounded + total
+/// (a fixed candidate count, each intermediate sweep hard-capped) — a search that finds nothing is
+/// an Indeterminate, never a hang. Deterministic (`Vec`, fixed order).
+///
+/// `retraction` + `safe_step` are the M2 straight-pull parameters; `moving_radius` is the moving
+/// part's outermost radius from the axis (mm) — the caller MEASURES it to bound the conservative
+/// angular step. A NEW function ALONGSIDE the shipped +Z insertion-order solver, which is untouched.
+#[allow(clippy::too_many_arguments)]
+pub fn twist_to_unlock(
+    backend: &mut impl GeometryBackend,
+    moving_mounted: Handle,
+    statics: &[Handle],
+    axis: MatingAxis,
+    retraction: f64,
+    safe_step: f64,
+    moving_radius: f64,
+) -> TwistUnlock {
+    // A trapped joint has statics to unlock from; with none the straight pull already cleared, so
+    // M3 is not applicable (a caller error) — Indeterminate, never a fabricated twist.
+    if statics.is_empty() {
+        return TwistUnlock::Indeterminate {
+            code: E_TWIST_SEARCH_UNDECIDABLE,
+            reason: "no statics to unlock from — a straight pull already separates the parts; the \
+                     twist search applies only to a trapped pair"
+                .to_string(),
+        };
+    }
+
+    // The conservative angular step for the intermediate-twist collision sweep, bounded by the
+    // measured linear safe-step and the part's outermost radius. Un-establishable ⇒ Indeterminate.
+    let angle_step = match conservative_angle_step(safe_step, moving_radius) {
+        Some(s) => s,
+        None => {
+            return TwistUnlock::Indeterminate {
+                code: E_TWIST_SEARCH_UNDECIDABLE,
+                reason: "no conservative angular step could be established (an unmeasurable \
+                         moving-part radius or safe-step), so the intermediate-twist clearance \
+                         cannot be sampled safely"
+                    .to_string(),
+            };
+        }
+    };
+
+    // PHASE A: for each candidate twist, does a straight pull AFTER rotating the mounted part by it
+    // CLEAR? Record clear / trapped per candidate; a near-contact / unmeasured pull taints.
+    let n = TWIST_SEARCH_SAMPLES;
+    let mut extract_clear = vec![false; n];
+    let mut saw_indeterminate = false;
+    for (k, clear) in extract_clear.iter_mut().enumerate() {
+        let theta = candidate_twist(k, n);
+        let rotated = match crate::insertion::rotate_about_axis(
+            backend,
+            moving_mounted,
+            axis.dir,
+            axis.loc,
+            theta,
+        ) {
+            Ok(h) => h,
+            Err(_) => {
+                saw_indeterminate = true;
+                continue;
+            }
+        };
+        match straight_separation(backend, rotated, statics, axis, retraction, safe_step) {
+            SeparationOutcome::Slip { .. } => *clear = true,
+            SeparationOutcome::Trapped { .. } => { /* still trapped at this twist */ }
+            SeparationOutcome::Indeterminate { .. } => saw_indeterminate = true,
+        }
+    }
+
+    // The mounted pose is θ = 2π (a full turn, candidate n-1). If IT extracts straight, the pair is
+    // not actually trapped — M3's precondition is violated, so refuse rather than emit a
+    // meaningless twist.
+    if extract_clear[n - 1] {
+        return TwistUnlock::Indeterminate {
+            code: E_TWIST_SEARCH_UNDECIDABLE,
+            reason: "the mounted pose extracts along the axis without a twist — the pair is not \
+                     trapped, so there is no distinct unlocking twist to recover"
+                .to_string(),
+        };
+    }
+
+    // PHASE B: the extraction-clear candidates group into unlock windows (wrap-aware).
+    let windows = clear_runs(&extract_clear);
+    if windows.is_empty() {
+        // Searched the whole circle; nothing let the part slip out.
+        let code = if saw_indeterminate {
+            E_TWIST_SEARCH_UNDECIDABLE
+        } else {
+            E_NO_UNLOCKING_TWIST
+        };
+        return TwistUnlock::Indeterminate {
+            code,
+            reason: "no twist in (0, 2π] unlocked a straight extraction — the search found no \
+                     collision-free unlocking rotation for the trapped pair"
+                .to_string(),
+        };
+    }
+
+    // PHASE C: prove each window's canonical twist passes BOTH soundness gates (intermediate-twist
+    // clearance + reverse re-seat). Collect the valid windows' canonical twists.
+    let mut valid: Vec<f64> = Vec::new();
+    let mut gate_indeterminate = false;
+    for &(start, len) in &windows {
+        let theta = window_canonical_twist(start, len, n);
+        match crate::insertion::conservative_twist_clearance(
+            backend,
+            moving_mounted,
+            statics,
+            axis.dir,
+            axis.loc,
+            theta,
+            angle_step,
+        ) {
+            Status::Pass => {}
+            Status::Fail => continue, // jams mid-twist ⇒ not a clean unlock
+            Status::Indeterminate => {
+                gate_indeterminate = true;
+                continue;
+            }
+        }
+        match reverse_reseats(backend, moving_mounted, axis, theta, retraction) {
+            Some(true) => valid.push(theta),
+            Some(false) => continue, // the reverse motion does not re-seat ⇒ reject
+            None => {
+                gate_indeterminate = true;
+                continue;
+            }
+        }
+    }
+
+    match valid.len() {
+        0 => {
+            let code = if gate_indeterminate || saw_indeterminate {
+                E_TWIST_SEARCH_UNDECIDABLE
+            } else {
+                E_NO_UNLOCKING_TWIST
+            };
+            TwistUnlock::Indeterminate {
+                code,
+                reason: "every candidate unlock window failed a soundness gate — the twist jams \
+                         mid-rotation, or the reverse motion does not re-seat to the mounted pose \
+                         — so no unlocking twist is confidently valid"
+                    .to_string(),
+            }
+        }
+        1 => TwistUnlock::Unlocked {
+            axis,
+            twist_rad: valid[0],
+            insert_distance_mm: retraction,
+        },
+        _ => TwistUnlock::Indeterminate {
+            code: E_AMBIGUOUS_UNLOCK,
+            reason: format!(
+                "{} distinct unlocking twists are valid (a symmetric joint) — refusing to guess \
+                 which the author intended",
+                valid.len()
+            ),
+        },
+    }
+}
+
 // ---- small vector helpers (self-contained; determinism = pure f64 arithmetic) --------
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -749,6 +1105,16 @@ mod tests {
         fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.translate(h, dx, dy, dz)
         }
+        fn rotate(
+            &mut self,
+            h: Handle,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+        ) -> GeometryResult<Handle> {
+            self.inner.rotate(h, ax, ay, az, angle)
+        }
         fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
             self.inner.compound(parts)
         }
@@ -832,6 +1198,135 @@ mod tests {
         assert!(
             matches!(out, SeparationOutcome::Indeterminate { code, .. } if code == E_SEPARATION_INDETERMINATE),
             "an un-establishable safe step ⇒ Indeterminate, got {out:?}"
+        );
+    }
+
+    // ---- M3 pure helpers --------------------------------------------------------------
+
+    #[test]
+    fn candidate_twists_span_the_open_circle_up_to_two_pi() {
+        let n = 72;
+        let first = candidate_twist(0, n);
+        let last = candidate_twist(n - 1, n);
+        assert!(first > 0.0, "the first candidate is strictly positive: {first}");
+        assert!((first - TWO_PI / n as f64).abs() < 1e-12, "first is one step in");
+        assert!((last - TWO_PI).abs() < 1e-12, "the last candidate is a full turn (2π)");
+    }
+
+    #[test]
+    fn conservative_angle_step_bounds_the_arc_by_the_measured_safe_step() {
+        // arc-length at radius R ≤ safe_step ⇒ angle_step = safe_step / R.
+        let s = conservative_angle_step(1.25, 20.0).expect("a real radius + step is usable");
+        assert!((s - 1.25 / 20.0).abs() < 1e-12, "angle step is safe_step/R, got {s}");
+        // Any unusable input ⇒ None (routed to Indeterminate, never a fabricated step).
+        assert_eq!(conservative_angle_step(f64::NAN, 20.0), None);
+        assert_eq!(conservative_angle_step(1.25, 0.0), None);
+        assert_eq!(conservative_angle_step(1.25, -5.0), None);
+        assert_eq!(conservative_angle_step(0.0, 20.0), None);
+    }
+
+    #[test]
+    fn clear_runs_groups_consecutive_windows_and_picks_the_midpoint() {
+        let n = 8;
+        // A single window over indices 2..=4 (len 3).
+        let clear = [false, false, true, true, true, false, false, false];
+        let runs = clear_runs(&clear);
+        assert_eq!(runs, vec![(2, 3)], "one contiguous window");
+        // Its canonical twist is the MIDPOINT sample (index 3), not the first-clear (index 2).
+        let theta = window_canonical_twist(2, 3, n);
+        assert!((theta - candidate_twist(3, n)).abs() < 1e-12, "midpoint index 3");
+    }
+
+    #[test]
+    fn clear_runs_merges_a_window_straddling_the_wrap_into_one() {
+        // A window that wraps the 2π/0 seam (indices 7,0,1) must be ONE run, not two — else a
+        // single unlock window would be misread as an ambiguity.
+        let clear = [true, true, false, false, false, false, false, true];
+        let runs = clear_runs(&clear);
+        assert_eq!(runs.len(), 1, "a wrapped window is a single run, got {runs:?}");
+        let (start, len) = runs[0];
+        assert_eq!(len, 3, "the wrapped window has length 3");
+        assert_eq!(start, 7, "the wrapped run starts at index 7 (…,7,0,1)");
+    }
+
+    #[test]
+    fn clear_runs_handles_the_all_and_none_boundaries() {
+        assert!(clear_runs(&[false, false, false]).is_empty(), "none clear ⇒ no windows");
+        assert_eq!(clear_runs(&[true, true, true]), vec![(0, 3)], "all clear ⇒ one whole run");
+    }
+
+    // ---- M3 twist_to_unlock (Indeterminate / guard paths; the geometry-driven success,
+    //      ambiguity, and mid-twist-jam paths are OCCT integration tests) -----------------
+
+    fn axis_z_at_origin() -> MatingAxis {
+        MatingAxis { dir: [0.0, 0.0, 1.0], loc: [0.0, 0.0, 0.0] }
+    }
+
+    #[test]
+    fn twist_to_unlock_with_no_statics_is_undecidable() {
+        // No statics ⇒ nothing traps the part ⇒ M3 is not applicable (E0606), never a twist.
+        let mut b = StubBackend::new();
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let out = twist_to_unlock(&mut b, moving, &[], axis_z_at_origin(), 30.0, 1.0, 20.0);
+        assert!(
+            matches!(out, TwistUnlock::Indeterminate { code, .. } if code == E_TWIST_SEARCH_UNDECIDABLE),
+            "no statics ⇒ Indeterminate(E0606), got {out:?}"
+        );
+    }
+
+    #[test]
+    fn twist_to_unlock_without_a_kernel_is_undecidable_not_a_fabricated_twist() {
+        // No kernel ⇒ every straight pull is Indeterminate ⇒ the search cannot be decided ⇒
+        // Indeterminate(E0606), NEVER a confident twist.
+        let mut b = StubBackend::new();
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        let out = twist_to_unlock(&mut b, moving, &[stat], axis_z_at_origin(), 30.0, 1.0, 20.0);
+        assert!(
+            matches!(out, TwistUnlock::Indeterminate { code, .. } if code == E_TWIST_SEARCH_UNDECIDABLE),
+            "no kernel ⇒ Indeterminate(E0606), got {out:?}"
+        );
+    }
+
+    #[test]
+    fn twist_to_unlock_is_undecidable_when_no_angular_step_can_be_established() {
+        // An unmeasurable moving radius ⇒ no conservative angular step ⇒ Indeterminate(E0606).
+        let mut b = FixedBackend::new(0.0);
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        let out = twist_to_unlock(&mut b, moving, &[stat], axis_z_at_origin(), 30.0, 1.0, f64::NAN);
+        assert!(
+            matches!(out, TwistUnlock::Indeterminate { code, .. } if code == E_TWIST_SEARCH_UNDECIDABLE),
+            "an unmeasurable radius ⇒ Indeterminate(E0606), got {out:?}"
+        );
+    }
+
+    #[test]
+    fn twist_to_unlock_finds_no_unlock_when_every_twist_stays_trapped() {
+        // A confident collision at EVERY offset and EVERY twist (constant overlap) ⇒ no twist
+        // unlocks a straight pull ⇒ E0604 (a confident "found nothing"), never a fabricated twist.
+        let mut b = FixedBackend::new(500.0);
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        let out = twist_to_unlock(&mut b, moving, &[stat], axis_z_at_origin(), 30.0, 1.0, 20.0);
+        assert!(
+            matches!(out, TwistUnlock::Indeterminate { code, .. } if code == E_NO_UNLOCKING_TWIST),
+            "all-trapped ⇒ Indeterminate(E0604), got {out:?}"
+        );
+    }
+
+    #[test]
+    fn twist_to_unlock_refuses_when_the_mounted_pose_is_not_actually_trapped() {
+        // A part that clears at EVERY twist (constant zero overlap) is not trapped — the mounted
+        // (full-turn) pose already extracts, so there is no distinct unlock twist ⇒ E0606, never a
+        // meaningless arbitrary twist.
+        let mut b = FixedBackend::new(0.0);
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        let out = twist_to_unlock(&mut b, moving, &[stat], axis_z_at_origin(), 30.0, 1.0, 20.0);
+        assert!(
+            matches!(out, TwistUnlock::Indeterminate { code, .. } if code == E_TWIST_SEARCH_UNDECIDABLE),
+            "a not-actually-trapped pair ⇒ Indeterminate(E0606), got {out:?}"
         );
     }
 }
