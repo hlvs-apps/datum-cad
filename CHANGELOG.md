@@ -4,7 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.9.0.0] - 2026-07-07
+
+This release brings the whole **robot-assembly** line of work onto `main`: the declared
+assembly path (`bayonet(a, b, angle)` connector, `fuse()` weld, `cut`/`measure_bbox` builtins,
+and `datum robot-plan` with grasp + build-step + grab images), and — new this release — **inferring
+the assembly motion from mounted geometry** (`import_assembly` + `robot-plan --infer`).
 
 ### Added
 
@@ -50,6 +55,19 @@ B-reps instead of reading it off a connector.
   imported solid's height as `None → 0.0` — under-counting the retraction in the UNSAFE direction.
   It now threads the `bounding_extent` measurement into the imported-part height (a genuinely
   unknowable height routes to Indeterminate, not 0.0). Commit `dd50484`.
+
+### Changed
+
+- **`union` is a separable COMPOUND; `fuse()` is the weld.** `union(a, b, …)` groups its members
+  as *separable* bodies (the assembly / multi-body-STEP path needs the inter-part gap), and the new
+  **`fuse(a, b, …)`** boolean-welds them into one cuttable solid. `cut` on a `union` compound is a
+  loud **`E0468`** ("fuse it first"), never a silent no-op. (Supersedes the interim `union`-fuses
+  behaviour while integrating `main`; `main`'s examples were already migrated off `union`.)
+- **E-code integration renumber.** Merging `main`'s `cut`/`cone`/`configure` work, whose
+  `E0467`/`E0469`/`E0473` collided with this line's codes, moved the assembly-inference codes to
+  free numbers: mating-axis Indeterminate `E0467 → E0481`, degenerate `fuse` `E0469 → E0480`,
+  straight-separation Indeterminate `E0473 → E0482`. `main`'s `E0467` (empty cut), `E0469` (cone),
+  and `E0473` (`configure`) keep their numbers.
 
 ## [0.8.0.0] - 2026-07-06
 
