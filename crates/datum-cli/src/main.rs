@@ -1858,7 +1858,21 @@ fn write_infer_plan(
         } else {
             plan.start_pose.translation
         });
-        twist.push(0.0);
+        // The base handle is the imported part in its MOUNTED (seated, locked) canonical pose. The
+        // path's Twist steps rotate it FROM the start orientation onto that seat, so to render the
+        // PRE-insert start we pre-rotate the part BACK by the total path twist: a bayonet is
+        // inserted SLOT-ALIGNED and then twisted onto the lock, never driven straight into the
+        // locked pocket. As the Twist step(s) below re-accumulate +θ, the part lands exactly on the
+        // mounted seat (twist returns to 0). Ground / slip parts (no Twist) start at 0.
+        let pre_twist: f64 = plan
+            .path
+            .iter()
+            .map(|s| match s {
+                MotionStep::Twist { angle_deg, .. } => angle_deg.to_radians(),
+                MotionStep::Insert { .. } => 0.0,
+            })
+            .sum();
+        twist.push(-pre_twist);
     }
     let ref_marker = ReferenceMarker { position: [0.0, 0.0, 0.0], axis_len_mm: 12.0 };
 

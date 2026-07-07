@@ -263,6 +263,33 @@ where
 /// and the step images come out identically shaped whether the motion was declared or inferred.
 ///
 /// Deterministic and total; every failure is a localized [`Diagnostic`], never a panic.
+/// The start-pose ROTATION: a part is inserted at its PRE-TWIST (unlocked) orientation and the
+/// path's `Twist` step(s) then rotate it onto the seat — so a bayonet is not driven straight into
+/// its locked pocket, and the round trip `start_pose --Insert--> --Twist(θ)--> seat` holds. Returns
+/// `Rot(−Σθ) ∘ seat.rot` about the twist axis (`+Z` in the world/canonical manifest frame). No
+/// `Twist` ⇒ the identity (a pure slip/insert is unchanged from the prior behaviour). For the
+/// DECLARED bayonet, whose `seat.rot` IS the lock twist, `Rot(−θ) ∘ Rot(θ) = I` — unchanged; for an
+/// IMPORTED part, whose seat is the mounted (identity) geometry, it is the `Rot(−θ)` pre-rotation.
+fn start_rotation(path: &[MotionStep], seat: &Transform) -> [[f64; 3]; 3] {
+    let total: f64 = path
+        .iter()
+        .map(|s| match s {
+            MotionStep::Twist { angle_deg, .. } => angle_deg.to_radians(),
+            MotionStep::Insert { .. } => 0.0,
+        })
+        .sum();
+    if total == 0.0 {
+        return Transform::IDENTITY.rot;
+    }
+    // Rot(−total) about +Z, then compose with the seat rotation.
+    let (s, c) = (-total).sin_cos();
+    let neg = Transform {
+        rot: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+        trans: [0.0, 0.0, 0.0],
+    };
+    neg.compose(seat).rot
+}
+
 pub fn build_manifest_with_paths<F, P>(
     design: &Design,
     graph: &AssemblyGraph,
@@ -320,7 +347,12 @@ where
                 seat_tf.trans[1],
                 seat_tf.trans[2] + standoff,
             ],
-            rotation: Transform::IDENTITY.rot,
+            // The part is INSERTED at its PRE-TWIST (unlocked) orientation and the path's Twist then
+            // rotates it onto the seat, so a bayonet is not driven straight into its locked pocket.
+            // `Rot(−Σθ) ∘ seat.rot`: the identity for a slip/insert and for the DECLARED bayonet
+            // (seat.rot IS the lock twist ⇒ Rot(−θ)∘Rot(θ)=I — unchanged), and `Rot(−θ)` for an
+            // IMPORTED part whose seat is the mounted (identity) geometry.
+            rotation: start_rotation(&path, &seat_tf),
         };
 
         // (a) grasp measured on the OWN-FRAME box.
@@ -651,6 +683,54 @@ fn finite_gate(plan: &PartPlan, span: Span) -> Result<(), Diagnostic> {
 mod tests {
     use super::*;
     use crate::pipeline::compile;
+
+    fn insert() -> MotionStep {
+        MotionStep::Insert { axis: [0.0, 0.0, -1.0], distance_mm: 50.0 }
+    }
+    fn twist(angle_deg: f64) -> MotionStep {
+        MotionStep::Twist { axis: [0.0, 0.0, 1.0], center: [0.0, 0.0, 0.0], angle_deg }
+    }
+    fn rot_z_mat(deg: f64) -> [[f64; 3]; 3] {
+        let (s, c) = deg.to_radians().sin_cos();
+        [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+    }
+    fn assert_rot_eq(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) {
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((a[i][j] - b[i][j]).abs() < 1e-9, "rot[{i}][{j}]: {} vs {}", a[i][j], b[i][j]);
+            }
+        }
+    }
+
+    #[test]
+    fn start_rotation_pre_rotates_by_negative_twist_for_an_imported_seat() {
+        // An IMPORTED part's seat is the mounted (identity) geometry; a +80° lock twist ⇒ the part
+        // must START pre-rotated by −80° (slot-aligned), so the insert is not driven into the
+        // locked pocket. Regression for a user's self-modeled bayonet whose plan inserted-then-
+        // twisted the lug straight into the roof.
+        let path = vec![insert(), twist(80.0)];
+        let start = start_rotation(&path, &Transform::IDENTITY);
+        assert_rot_eq(start, rot_z_mat(-80.0));
+        // The round trip holds: applying the +80° twist to the start lands on the seat (identity).
+        let seat = Transform { rot: rot_z_mat(80.0), trans: [0.0; 3] }
+            .compose(&Transform { rot: start, trans: [0.0; 3] });
+        assert_rot_eq(seat.rot, Transform::IDENTITY.rot);
+    }
+
+    #[test]
+    fn start_rotation_is_identity_for_the_declared_bayonet_no_regression() {
+        // The DECLARED bayonet's seat rotation IS the lock twist Rz(θ); Rot(−θ)∘Rz(θ)=I, so the
+        // start pose stays identity — the shipped declared plan is byte-identical.
+        let seat = Transform { rot: rot_z_mat(30.0), trans: [0.0; 3] };
+        let path = vec![insert(), twist(30.0)];
+        assert_rot_eq(start_rotation(&path, &seat), Transform::IDENTITY.rot);
+    }
+
+    #[test]
+    fn start_rotation_is_identity_for_a_pure_slip() {
+        // No Twist ⇒ inserted at the seat orientation with no pre-rotation (unchanged behaviour).
+        assert_rot_eq(start_rotation(&[insert()], &Transform::IDENTITY), Transform::IDENTITY.rot);
+    }
 
     /// Compile `src` (asserting a clean front end) and return its IR design.
     fn design_of(src: &str) -> Design {
