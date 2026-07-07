@@ -2378,6 +2378,40 @@ BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h) {
   }
 }
 
+CentroidResult centroid(OcctCtx& ctx, std::size_t h) {
+  try {
+    const TopoDS_Shape& shape = ctx.at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("centroid: shape is null");
+    }
+    // The TRUE volumetric center of mass via the SAME GProp machinery `volume` /
+    // `import_assembly`'s SolidKey use (BRepGProp::VolumeProperties + CentreOfMass), so the
+    // motion-inference axis sign is pinned from the real centroid, NOT the AABB midpoint.
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(shape, props);
+    if (props.Mass() <= 0.0) {
+      throw std::runtime_error("centroid: the shape has no measurable volume");
+    }
+    const gp_Pnt c = props.CentreOfMass();
+    if (!std::isfinite(c.X()) || !std::isfinite(c.Y()) || !std::isfinite(c.Z())) {
+      throw std::runtime_error("centroid: measured a non-finite component");
+    }
+    CentroidResult r;
+    r.x = c.X();
+    r.y = c.Y();
+    r.z = c.Z();
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT centroid: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve centroid's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("centroid: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT centroid: unknown C++ exception");
+  }
+}
+
 void OcctCtx::write_step(std::size_t h, rust::Str path) {
   try {
     STEPControl_Writer writer;

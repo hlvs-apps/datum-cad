@@ -64,6 +64,18 @@ mod ffi {
         max_z: f64,
     }
 
+    /// The MEASURED volumetric CENTROID (center of mass) of a solid, `(x, y, z)` mm. A cxx
+    /// SHARED struct so both sides see the same definition; the wrapper packs it into an
+    /// `[f64; 3]`. (Three scalars rather than a `[f64; 3]` because cxx shared structs do not
+    /// carry fixed-size arrays.) Computed from `BRepGProp::VolumeProperties` +
+    /// `GProp_GProps::CentreOfMass` — the SAME machinery `volume` and the assembly-member
+    /// canonical sort use — so it is the true centroid, NOT the AABB midpoint.
+    struct CentroidResult {
+        x: f64,
+        y: f64,
+        z: f64,
+    }
+
     unsafe extern "C++" {
         include!("src/shim.h");
 
@@ -213,6 +225,10 @@ mod ffi {
         // importers / `measure_mate`) because it returns the shared `BBoxResult` struct.
         // A null / void-box shape -> Err.
         fn measure_bbox(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<BBoxResult>;
+        // Measure a solid's VOLUMETRIC centroid (center of mass). A FREE function (like
+        // `measure_bbox`) because it returns the shared `CentroidResult` struct. Feeds the
+        // assembly-motion inference mating-axis SIGN. A null / zero-volume shape -> Err.
+        fn centroid(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<CentroidResult>;
         // Explode a foreign MULTI-BODY STEP into its N distinct, non-fused solids
         // (assembly-motion inference M0), returning their arena handles in canonical order
         // (centroid, then volume). A member method (returns a `rust::Vec`, not the shared
@@ -667,6 +683,11 @@ impl GeometryBackend for OcctBackend {
             min: [r.min_x, r.min_y, r.min_z],
             max: [r.max_x, r.max_y, r.max_z],
         })
+    }
+
+    fn centroid(&mut self, h: Handle) -> GeometryResult<[f64; 3]> {
+        let r = ffi::centroid(self.ctx.pin_mut(), h.0).map_err(err)?;
+        Ok([r.x, r.y, r.z])
     }
 
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {

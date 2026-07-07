@@ -968,6 +968,29 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// The world-space VOLUMETRIC centroid (mm) — the true center of mass — of solid `h`.
+    /// The OCCT backend measures it with `BRepGProp::VolumeProperties` +
+    /// `GProp_GProps::CentreOfMass` (the SAME machinery [`GeometryBackend::volume`] and the
+    /// assembly-member canonical sort use), so it is the geometry's real centroid, NOT the
+    /// AABB midpoint.
+    ///
+    /// This is the reference assembly-motion inference pins the mating-axis SIGN from (the
+    /// moving centroid projected on the axis relative to the static one). The AABB midpoint is
+    /// WRONG for an asymmetric part — its box center can sit on the far side of the static from
+    /// the true centroid, flipping the extraction / +θ-vs-−θ direction — so the sign must use
+    /// this volumetric centroid.
+    ///
+    /// The default errors so a backend that measures no centroids need not provide it — an
+    /// unmeasurable `centroid` surfaces as a clean `Err` (mapped to *indeterminate* by the
+    /// caller), never a fabricated point. Only the OCCT backend implements it; the
+    /// dependency-free [`StubBackend`] inherits this `Err`. The returned components are
+    /// guaranteed finite.
+    fn centroid(&mut self, _h: Handle) -> GeometryResult<[f64; 3]> {
+        Err(GeometryError::new(
+            "this backend does not support centroid measurement (centroid unimplemented)",
+        ))
+    }
+
     /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
 

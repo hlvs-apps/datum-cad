@@ -677,16 +677,15 @@ pub enum PairMotion {
 /// [`infer_pair_motion`] recovers the shared axis from (see [`crate::ir::MateKind::code`]).
 const MATE_OUTER: u8 = 0;
 
-/// The world-space centroid PROXY (bounding-box center, mm) of a solid — the deterministic
-/// centroid the M1 sign canonicalization uses. `None` if the box is unmeasurable (no kernel /
-/// a backend error), routed to Indeterminate rather than a fabricated centroid.
-fn bbox_center(backend: &mut impl GeometryBackend, h: Handle) -> Option<[f64; 3]> {
-    let bb = backend.measure_bbox(h).ok()?;
-    Some([
-        0.5 * (bb.min[0] + bb.max[0]),
-        0.5 * (bb.min[1] + bb.max[1]),
-        0.5 * (bb.min[2] + bb.max[2]),
-    ])
+/// The world-space VOLUMETRIC centroid (true center of mass, mm) of a solid — the reference
+/// the M1 mating-axis SIGN is pinned from ([`canonicalize_axis_sign`]). This is the GProp
+/// volume centroid ([`GeometryBackend::centroid`]), NOT the AABB midpoint: for an ASYMMETRIC
+/// part the box center can sit on the OPPOSITE side of the static from the true centroid,
+/// flipping the extraction sense / `+θ`-vs-`−θ`, so the contract requires the real centroid.
+/// `None` if unmeasurable (no kernel / a backend error), routed to Indeterminate rather than
+/// a fabricated centroid.
+fn volume_centroid(backend: &mut impl GeometryBackend, h: Handle) -> Option<[f64; 3]> {
+    backend.centroid(h).ok()
 }
 
 /// The moving part's OUTERMOST radius (mm) from the mating-axis LINE, taken over its AABB
@@ -787,11 +786,11 @@ pub fn infer_pair_motion(
             ))
         }
     };
-    let Some(static_c) = bbox_center(backend, static_h) else {
-        return indet("could not measure the static part's centroid (no kernel / backend error)".into());
+    let Some(static_c) = volume_centroid(backend, static_h) else {
+        return indet("could not measure the static part's volumetric centroid (no kernel / backend error)".into());
     };
-    let Some(moving_c) = bbox_center(backend, moving_h) else {
-        return indet("could not measure the moving part's centroid (no kernel / backend error)".into());
+    let Some(moving_c) = volume_centroid(backend, moving_h) else {
+        return indet("could not measure the moving part's volumetric centroid (no kernel / backend error)".into());
     };
     let distance = match backend.distance(static_h, moving_h) {
         Ok(d) => d,
@@ -1694,5 +1693,125 @@ mod tests {
             matches!(out, PairMotion::Indeterminate { .. }),
             "no kernel ⇒ Indeterminate, never a fabricated motion, got {out:?}"
         );
+    }
+
+    // ---- FIX 2: the axis sign follows the TRUE centroid, not the AABB midpoint ---------
+
+    /// A scripted backend for the FIX 2 sign test: it returns each solid's true volumetric
+    /// [`GeometryBackend::centroid`] DISTINCT from its AABB midpoint, so the two disagree on
+    /// which side of the static the moving part sits. Everything else is a coaxial, in-contact,
+    /// zero-overlap SLIP pair, so `infer_pair_motion` reaches a `Slip` whose axis SIGN is pinned
+    /// purely by the centroid source — exactly the code path FIX 2 corrects.
+    struct AsymCentroidBackend {
+        inner: StubBackend,
+        /// `(handle, volumetric centroid, aabb midpoint)` per part.
+        parts: Vec<(Handle, [f64; 3], [f64; 3])>,
+    }
+    impl AsymCentroidBackend {
+        fn new() -> Self {
+            AsymCentroidBackend { inner: StubBackend::new(), parts: Vec::new() }
+        }
+        /// Register a part with a scripted true centroid and a (deliberately different) AABB
+        /// midpoint, returning its handle.
+        fn add(&mut self, centroid: [f64; 3], bbox_center: [f64; 3]) -> Handle {
+            let h = self.inner.cylinder(12.0, 20.0).expect("cylinder");
+            self.parts.push((h, centroid, bbox_center));
+            h
+        }
+        fn scripted_centroid(&self, h: Handle) -> Option<[f64; 3]> {
+            self.parts.iter().find(|(ph, _, _)| *ph == h).map(|(_, c, _)| *c)
+        }
+    }
+    impl GeometryBackend for AsymCentroidBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn rotate(&mut self, h: Handle, ax: f64, ay: f64, az: f64, angle: f64) -> GeometryResult<Handle> {
+            self.inner.rotate(h, ax, ay, az, angle)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        /// Coaxial +Z mate at the origin for every part (so the axis line is shared).
+        fn measure_mate(&mut self, _h: Handle, _mate_code: u8) -> GeometryResult<MateMeasurement> {
+            Ok(MateMeasurement {
+                diameter: 12.0,
+                depth: 18.0,
+                axis_dir: [0.0, 0.0, 1.0],
+                axis_loc: [0.0, 0.0, 0.0],
+            })
+        }
+        /// The scripted TRUE centroid (the reference the sign must use).
+        fn centroid(&mut self, h: Handle) -> GeometryResult<[f64; 3]> {
+            self.scripted_centroid(h)
+                .ok_or_else(|| crate::geom::GeometryError::new("no scripted centroid for handle"))
+        }
+        /// In contact (touching): a zero gap is within the contact band.
+        fn distance(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        /// No interference anywhere: the straight pull clears at every sample ⇒ Slip.
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        /// A finite positive axial extent so the full-clear retraction is measurable.
+        fn bounding_extent(&mut self, _h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<f64> {
+            Ok(20.0)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    #[test]
+    fn infer_pins_the_axis_sign_from_the_true_centroid_not_the_bbox_midpoint() {
+        // FIX 2: an ASYMMETRIC moving part whose AABB midpoint sits on the OPPOSITE side of the
+        // static from its true volumetric centroid. The recovered extraction sign must follow the
+        // CENTROID, never the box midpoint.
+        let mut b = AsymCentroidBackend::new();
+        // Static: centroid & bbox midpoint both at the origin.
+        let static_h = b.add([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        // Moving: volumetric centroid ABOVE the static (+Z, its mass sits high), but the AABB
+        // midpoint BELOW it (−Z, a long thin tail hangs down) — the two disagree on the side.
+        let moving_h = b.add([0.0, 0.0, 6.0], [0.0, 0.0, -8.0]);
+
+        // The two centroid sources genuinely DISAGREE on the sign (the bug the fix closes).
+        let by_centroid =
+            canonicalize_axis_sign([0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 6.0], 1e-3).unwrap();
+        let by_bbox =
+            canonicalize_axis_sign([0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, -8.0], 1e-3).unwrap();
+        assert!(by_centroid[2] > 0.0, "the true centroid puts the moving part ABOVE (+Z)");
+        assert!(by_bbox[2] < 0.0, "the AABB midpoint would (wrongly) flip the sign to −Z");
+
+        // The pipeline must take the CENTROID sign: the extraction axis is +Z.
+        match infer_pair_motion(&mut b, static_h, moving_h, &MateTol::default()) {
+            PairMotion::Slip { axis, .. } => {
+                assert!(
+                    axis.dir[2] > 0.99,
+                    "the mating-axis sign must follow the volumetric centroid (+Z), not the bbox \
+                     midpoint (−Z): got {:?}",
+                    axis.dir
+                );
+            }
+            other => panic!("expected a Slip along +Z, got {other:?}"),
+        }
     }
 }

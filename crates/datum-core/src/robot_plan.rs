@@ -301,13 +301,24 @@ where
             translation: seat_tf.trans,
             rotation: seat_tf.rot,
         };
-        // (b) start pose: the seat lifted `+Z` by the standoff, identity rotation — the
-        // part is held just above its seat, ready to insert straight down.
+
+        // (d) motion path start → seat — from the injected supplier (connector-derived for
+        // the declared path, geometry-inferred for `--infer`). Computed BEFORE the start pose
+        // so the standoff and the Insert travel are one proven value (they are a round trip).
+        let path = path_for(i, parent, &seat_tf);
+
+        // (b) start pose: the seat lifted `+Z` (the reverse insertion axis) by the part's
+        // PROVEN standoff — the travel of its Insert step, so the start pose is exactly the
+        // retracted pose the motion was cleared over. The declared path's Insert is
+        // `START_STANDOFF_MM`, so its start pose is unchanged; the INFERRED path's Insert is
+        // the geometry-measured full-clear distance, so a deep assembly starts fully retracted
+        // (not buried 25 mm inside the static). Identity rotation (held square above the seat).
+        let standoff = start_standoff(&path);
         let start_pose = Pose {
             translation: [
                 seat_tf.trans[0],
                 seat_tf.trans[1],
-                seat_tf.trans[2] + START_STANDOFF_MM,
+                seat_tf.trans[2] + standoff,
             ],
             rotation: Transform::IDENTITY.rot,
         };
@@ -315,10 +326,6 @@ where
         // (a) grasp measured on the OWN-FRAME box.
         let bbox = own_frame_bbox(i)?;
         let grip = compute_grip(&bbox, jaw_max_mm, part.index, span)?;
-
-        // (d) motion path start → seat — from the injected supplier (connector-derived for
-        // the declared path, geometry-inferred for `--infer`).
-        let path = path_for(i, parent, &seat_tf);
 
         let name = format!("part-{}", part.index);
         let image = format!("{name}.png");
@@ -479,6 +486,23 @@ fn perpendicular_prefer_z(axis: usize) -> [f64; 3] {
     }
     // Unreachable (three candidates, one excluded), but keep it total.
     [0.0, 0.0, 1.0]
+}
+
+/// The `+Z` standoff (mm) a part's start pose sits above its seat: the travel of the FIRST
+/// [`MotionStep::Insert`] in its motion `path` — the retraction that Insert reverses — so the
+/// start pose is exactly the retracted pose the motion was proved clear over. This keeps the
+/// standoff and the Insert travel a single value (a round trip): the declared path leads with
+/// an `Insert { distance_mm: START_STANDOFF_MM }`, so its standoff is unchanged; the inferred
+/// path leads with the geometry-measured full-clear distance, so its start pose is the proven
+/// collision-free pose. Falls back to [`START_STANDOFF_MM`] for a path with no Insert (a
+/// defensive default; every real motion path leads with one).
+fn start_standoff(path: &[MotionStep]) -> f64 {
+    path.iter()
+        .find_map(|s| match s {
+            MotionStep::Insert { distance_mm, .. } => Some(*distance_mm),
+            _ => None,
+        })
+        .unwrap_or(START_STANDOFF_MM)
 }
 
 /// The start→seat motion path (rule d): Insert (−Z from the start-pose standoff down to
@@ -732,6 +756,63 @@ mod tests {
             }
             ref other => panic!("expected a Twist, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_inferred_insert_distance_beyond_the_standoff_sets_the_start_pose_too() {
+        // FIX 1: when the injected (geometry-inferred) motion path's Insert travel is the PROVEN
+        // full-clear distance — larger than START_STANDOFF_MM — the emitted Insert carries THAT
+        // distance AND the start pose is lifted by it (the proven retracted, collision-free pose),
+        // not a fixed 25 mm one still buried in the static.
+        let (d, g, s) = solved(BAYONET);
+        let clear = START_STANDOFF_MM + 55.0; // a deep assembly needing 80 mm to clear
+        assert!(clear > START_STANDOFF_MM);
+        let m = build_manifest_with_paths(
+            &d,
+            &g,
+            &s,
+            DEFAULT_JAW_MAX_MM,
+            |_| Ok(small_box()),
+            // Inject the inferred paths: the ground keeps the standard standoff; the moving part
+            // gets a single Insert at the geometry-proven clear distance.
+            move |member, _parent, _seat| {
+                let distance_mm = if member == 0 { START_STANDOFF_MM } else { clear };
+                vec![MotionStep::Insert { axis: [0.0, 0.0, -1.0], distance_mm }]
+            },
+        )
+        .expect("a graspable pair plans cleanly");
+
+        let moving = &m.parts[1];
+        // (a) the emitted Insert carries the PROVEN distance, not the fixed 25 mm.
+        match &moving.path[0] {
+            MotionStep::Insert { distance_mm, .. } => {
+                assert!(
+                    (distance_mm - clear).abs() < 1e-9,
+                    "Insert emits the proven clear distance, got {distance_mm}"
+                );
+                assert!(
+                    (*distance_mm - START_STANDOFF_MM).abs() > 1.0,
+                    "and it is NOT the fixed {START_STANDOFF_MM} mm standoff"
+                );
+            }
+            other => panic!("expected an Insert, got {other:?}"),
+        }
+        // (b) the start pose is lifted along +Z (the reverse insertion axis) by that SAME proven
+        // distance — the actual retracted pose, clear of the static (not seat + 25).
+        assert!(
+            (moving.start_pose.translation[2] - (moving.seat.translation[2] + clear)).abs() < 1e-9,
+            "start pose sits at seat + the proven clear distance: start_z={}, seat_z={}",
+            moving.start_pose.translation[2],
+            moving.seat.translation[2]
+        );
+        // The ground (member 0) keeps the declared standoff (it is placed, not swept in).
+        let ground = &m.parts[0];
+        assert!(
+            (ground.start_pose.translation[2] - (ground.seat.translation[2] + START_STANDOFF_MM))
+                .abs()
+                < 1e-9,
+            "the ground keeps the standard standoff"
+        );
     }
 
     #[test]

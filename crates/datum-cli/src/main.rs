@@ -1630,9 +1630,18 @@ fn robot_plan_infer(
     };
     let (axis, moving_steps): (MatingAxis, Vec<MotionStep>) =
         match infer_pair_motion(&mut backend, static_h, moving_h, &MateTol::default()) {
-            PairMotion::Slip { axis, .. } => (axis, vec![canonical_insert(START_STANDOFF_MM)]),
+            // Emit the PROVEN full-clear retraction as the Insert travel — NOT a fixed 25 mm.
+            // A deep/tall assembly needing (say) 80 mm to clear starts fully retracted, and the
+            // start pose (derived from this Insert by `build_manifest_with_paths`) is the actual
+            // collision-free pose, not one buried inside the static part.
+            PairMotion::Slip {
+                axis,
+                insert_distance_mm,
+            } => (axis, vec![canonical_insert(insert_distance_mm)]),
             PairMotion::Twist {
-                axis, twist_rad, ..
+                axis,
+                twist_rad,
+                insert_distance_mm,
             } => {
                 // The recovered DISASSEMBLY twist θ ∈ (0, 2π]; the ASSEMBLY lock twist is −θ
                 // played backwards, normalized to (−180°, 180°].
@@ -1640,7 +1649,7 @@ fn robot_plan_infer(
                 (
                     axis,
                     vec![
-                        canonical_insert(START_STANDOFF_MM),
+                        canonical_insert(insert_distance_mm),
                         MotionStep::Twist {
                             axis: [0.0, 0.0, 1.0],
                             center: [0.0, 0.0, 0.0],

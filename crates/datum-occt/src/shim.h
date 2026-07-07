@@ -25,6 +25,7 @@ namespace datum_occt {
 struct ImportResult;
 struct MateResult;
 struct BBoxResult;
+struct CentroidResult;
 
 struct OcctCtx {
   // The shape arena. A handle is an index into this vector.
@@ -307,5 +308,13 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code);
 // to the triangulation for a mesh-only STL) and returns its {min,max} corners. A null /
 // void-box shape throws (-> a Rust Err), never a fabricated box.
 BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h);
+
+// Measure a solid's VOLUMETRIC centroid (center of mass, mm). A FREE function (returns
+// the shared `CentroidResult` struct, like `measure_bbox`). Uses BRepGProp::VolumeProperties
+// + GProp_GProps::CentreOfMass — the SAME machinery `volume` and the assembly-member
+// canonical sort use — so it is the true centroid, NOT the AABB midpoint. Feeds the
+// assembly-motion inference mating-axis sign. A null / zero-volume shape, or a non-finite
+// component, throws (-> a Rust Err), never a fabricated point.
+CentroidResult centroid(OcctCtx& ctx, std::size_t h);
 
 } // namespace datum_occt

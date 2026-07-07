@@ -102,6 +102,22 @@ pub const INSERTION_SAMPLES: usize = 8;
 /// between two samples. Conservative — a smaller step only catches more interference.
 pub const MAX_SAMPLE_STEP_MM: f64 = 2.0;
 
+/// The overlap allowance (mm³) for a SWEPT-MOTION clearance sample — the assembly-motion
+/// inference straight-pull ([`conservative_separation_status`]) and intermediate-twist
+/// ([`conservative_twist_clearance`]) sweeps. It is MUCH stricter than the seated
+/// [`PRESS_FIT_ALLOWANCE`] (1.0 mm³): a press fit is an INTENDED static interference held at
+/// the seat, but a body moving THROUGH another is driving through material — a lug that
+/// intersects even ~0.5 mm³ mid-insert/twist is a real foul, not a fit. So the motion path
+/// must not inherit the 1.0 mm³ tolerance (it would wave a 0.5 mm³ gouge through as "clear").
+///
+/// The value is NOT zero: a boolean `common_volume` between two tessellation-free B-reps in
+/// tangent sliding contact still returns a thin non-zero sliver from kernel round-off /
+/// tangent-face fuzz. `1e-2` mm³ (0.01 mm³) sits just above that numeric noise floor
+/// (100× below the press-fit allowance, and well below the [`NEAR_BOUNDARY_EPSILON`]-wide
+/// determinism band's reach into a real overlap) yet far below any physical lug section — so
+/// a ~0.5 mm³ intersection is a confident `Fail`, while sub-0.01 mm³ contact fuzz stays clear.
+pub const MOTION_CLEARANCE_ALLOWANCE: f64 = 1.0e-2;
+
 /// A hard CEILING on the number of insertion samples, so a pathological assembly
 /// extent (a part placed millions of mm out) cannot blow up the kernel-boolean count.
 /// Far above any realistic mechanical assembly's needed resolution.
@@ -511,6 +527,8 @@ fn insertion_status(
         &handles,
         &seat_excused,
         saw_indeterminate,
+        // The declared insertion-order path tolerates an intended press-fit seat.
+        PRESS_FIT_ALLOWANCE,
     )
 }
 
@@ -547,6 +565,7 @@ fn sweep_overlap_status(
     statics: &[Handle],
     seat_excused: &[bool],
     seed_indeterminate: bool,
+    allowance: f64,
 ) -> Status {
     let mut saw_indeterminate = seed_indeterminate;
     for s in 0..samples {
@@ -577,7 +596,7 @@ fn sweep_overlap_status(
                 continue;
             }
             match backend.common_volume(moved, other_handle) {
-                Ok(v) => match decide_overlap(v) {
+                Ok(v) => match decide_overlap(v, allowance) {
                     Status::Fail => return Status::Fail, // a confident collision: BLOCKED
                     Status::Indeterminate => saw_indeterminate = true,
                     Status::Pass => { /* clear at this sample */ }
@@ -636,7 +655,8 @@ pub fn straight_path_is_clear(
     }
     let samples = sample_count(retraction);
     // No coaxial-seat exclusion for a channel: the carved body must clear EVERY static
-    // at EVERY sample including the seat, so every static is non-excused.
+    // at EVERY sample including the seat, so every static is non-excused. The declared
+    // insertion-channel path keeps the press-fit allowance (unchanged behavior).
     sweep_overlap_status(
         backend,
         moving_seated,
@@ -646,6 +666,7 @@ pub fn straight_path_is_clear(
         statics,
         &[],
         false,
+        PRESS_FIT_ALLOWANCE,
     )
 }
 
@@ -730,7 +751,9 @@ pub fn conservative_separation_status(
         return Status::Indeterminate;
     };
     // No coaxial-seat exclusion: a separation sweep's moving body must clear EVERY static
-    // at EVERY sample including the seat.
+    // at EVERY sample including the seat. A SWEPT motion drives the body THROUGH the gap, so
+    // it uses the STRICT motion allowance — never the seated press-fit tolerance (a 0.5 mm³
+    // gouge mid-pull is a real foul, not a fit).
     sweep_overlap_status(
         backend,
         moving_seated,
@@ -740,6 +763,7 @@ pub fn conservative_separation_status(
         statics,
         &[],
         false,
+        MOTION_CLEARANCE_ALLOWANCE,
     )
 }
 
@@ -846,7 +870,9 @@ pub fn conservative_twist_clearance(
         };
         for &other in statics {
             match backend.common_volume(rotated, other) {
-                Ok(v) => match decide_overlap(v) {
+                // A SWEPT twist drives the body THROUGH the gap ⇒ the STRICT motion allowance
+                // (a lug that gouges the roof mid-twist is a real jam, not a press fit).
+                Ok(v) => match decide_overlap(v, MOTION_CLEARANCE_ALLOWANCE) {
                     Status::Fail => return Status::Fail, // a confident jam mid-twist
                     Status::Indeterminate => saw_indeterminate = true,
                     Status::Pass => { /* clear at this sample */ }
@@ -1072,26 +1098,28 @@ fn coaxially_mated(design: &Design, graph: &AssemblyGraph, i: usize, j: usize) -
     })
 }
 
-/// Decide a [`Status`] for a measured insertion-sample common volume against the
-/// press-fit allowance, with the near-boundary determinism band — the SAME
-/// discipline the assembly-collision and accessibility checks use, so a tangent
-/// touch / boolean fuzz is not a false collision and a knife-edge value is not
-/// confidently called.
+/// Decide a [`Status`] for a measured common volume against a caller-supplied `allowance`
+/// (mm³), with the near-boundary determinism band — the SAME discipline the
+/// assembly-collision and accessibility checks use, so a tangent touch / boolean fuzz is not
+/// a false collision and a knife-edge value is not confidently called. The SEATED /
+/// insertion-order path passes the [`PRESS_FIT_ALLOWANCE`] (an intended static fit is
+/// tolerated); the SWEPT-MOTION inference path passes the far stricter
+/// [`MOTION_CLEARANCE_ALLOWANCE`] (a body must not drive through material).
 ///
 ///  - `<= allowance − eps`          => PASS (clear at this sample);
 ///  - within `eps` of the allowance => INDETERMINATE (knife-edge);
 ///  - `> allowance + eps`           => FAIL (a real collision at this sample).
 ///
 /// A non-finite measurement is always INDETERMINATE.
-fn decide_overlap(measured: f64) -> Status {
+fn decide_overlap(measured: f64, allowance: f64) -> Status {
     if !measured.is_finite() {
         return Status::Indeterminate;
     }
     let eps = NEAR_BOUNDARY_EPSILON;
-    if (measured - PRESS_FIT_ALLOWANCE).abs() <= eps {
+    if (measured - allowance).abs() <= eps {
         return Status::Indeterminate;
     }
-    if measured <= PRESS_FIT_ALLOWANCE {
+    if measured <= allowance {
         Status::Pass
     } else {
         Status::Fail
@@ -2336,6 +2364,44 @@ mod tests {
             Status::Fail,
             "the measured-step sweep must catch the in-band trap the coarse step tunneled"
         );
+    }
+
+    #[test]
+    fn motion_clearance_is_strict_where_the_press_fit_path_is_lenient() {
+        // FIX 3: a ~0.5 mm³ overlap is a tolerable INTENDED press-fit at a seat, but a real FOUL
+        // for a SWEPT motion (a body driving through material). The legacy and inference paths
+        // must decide it OPPOSITELY — the motion path must NOT inherit the press-fit tolerance.
+        let overlap = 0.5; // above MOTION_CLEARANCE_ALLOWANCE (0.01), below PRESS_FIT_ALLOWANCE (1.0)
+        assert!(overlap > MOTION_CLEARANCE_ALLOWANCE && overlap < PRESS_FIT_ALLOWANCE);
+
+        // Legacy insertion-CHANNEL path: 0.5 mm³ is within the press-fit allowance ⇒ still clear.
+        let mut legacy = FakeBackend::with_common_volume(overlap);
+        let moving = legacy.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = legacy.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            straight_path_is_clear(&mut legacy, moving, &[stat], [0.0, 0.0, 1.0], 30.0),
+            Status::Pass,
+            "the legacy press-fit channel path tolerates a 0.5 mm³ seat overlap"
+        );
+
+        // Inference STRAIGHT-PULL path: the SAME 0.5 mm³ is a confident FOUL ⇒ NOT Pass.
+        let mut motion = FakeBackend::with_common_volume(overlap);
+        let m2 = motion.cylinder(8.0, 12.0).expect("cylinder");
+        let s2 = motion.cylinder(20.0, 6.0).expect("cylinder");
+        let sep =
+            conservative_separation_status(&mut motion, m2, &[s2], [0.0, 0.0, 1.0], 30.0, 0.5);
+        assert_ne!(sep, Status::Pass, "the motion path must NOT wave a 0.5 mm³ overlap through");
+        assert_eq!(sep, Status::Fail, "a 0.5 mm³ swept overlap is a confident foul on the motion path");
+
+        // Inference intermediate-TWIST path: likewise a confident jam, never a silent clear.
+        let mut twist = FakeBackend::with_common_volume(overlap);
+        let m3 = twist.cylinder(8.0, 12.0).expect("cylinder");
+        let s3 = twist.cylinder(20.0, 6.0).expect("cylinder");
+        let tw = conservative_twist_clearance(
+            &mut twist, m3, &[s3], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05,
+        );
+        assert_ne!(tw, Status::Pass, "the twist path must NOT wave a 0.5 mm³ overlap through");
+        assert_eq!(tw, Status::Fail, "a 0.5 mm³ mid-twist overlap is a confident jam");
     }
 
     // ---- M3 rotate_about_axis + conservative_twist_clearance --------------------------
