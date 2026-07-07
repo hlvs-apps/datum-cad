@@ -528,6 +528,18 @@ fn relative_transform(
         // overlap here (shaft inside bore) — the assembly-collision check excludes
         // directly-mated pairs so this intended seat is not a false interference.
         ConnectorKind::Coaxial => Transform::IDENTITY,
+        // Bayonet: the COAXIAL seating pose (identity, like Coaxial) COMPOSED WITH a
+        // twist Rz(lock_angle) about the connector axis — the mated part is dropped
+        // in coaxially and turned to lock. The final pose MUST carry the real
+        // Rz(lock_angle) rotation (it does NOT collapse to identity) so render /
+        // collision / discharge see the locked orientation; the same `rot_z` helper
+        // the gear-mesh arm uses builds it. (This non-identity solved rotation is why
+        // the +Z insertion-ORDER solver soundly degrades to Indeterminate for a
+        // bayonet — see the guard at `insertion.rs`.)
+        ConnectorKind::Bayonet { lock_angle } => Transform {
+            rot: rot_z(lock_angle),
+            trans: [0.0, 0.0, 0.0],
+        },
     }
     .also_finite()
 }
@@ -1155,6 +1167,27 @@ mod tests {
         }
     "#;
 
+    const BAYONET: &str = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn main() {
+            process cnc_mill;
+            emit joined();
+        }
+        fn plate() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(24.0mm, 6.0mm, axis);
+            let body  = bore_hole(blank, 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+            return body;
+        }
+        fn joined() -> Solid {
+            let a = plate();
+            let b = plate();
+            bayonet(a.inner, b.inner, 30deg);
+            return union(a, b);
+        }
+    "#;
+
     // ---- Transform algebra -------------------------------------------------
 
     #[test]
@@ -1473,6 +1506,47 @@ mod tests {
         let s = solve(&d, &g);
         let report = loose_parts(&d, &g, &s);
         assert!(!report.has_loose(), "a correctly-meshed gear is not loose: {:?}", report.loose);
+    }
+
+    #[test]
+    fn solver_places_bayonet_part_with_a_nonidentity_lock_twist() {
+        // A bayonet seats coaxially (identity translation) and LOCKS with a twist:
+        // the placed part carries a real Rz(30deg) rotation — NOT identity — so
+        // downstream render/collision/discharge see the locked orientation.
+        let d = design_of(BAYONET);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        assert_eq!(s.placement(0), Some(Transform::IDENTITY));
+        let t1 = s.placement(1).expect("bayonet part positioned");
+        // Coaxial seat: no translation.
+        assert_eq!(t1.trans, [0.0, 0.0, 0.0]);
+        // A genuine Rz(30deg) twist — the pose does NOT collapse to identity.
+        assert!(!t1.rotation_is_identity(), "the lock twist must be non-identity");
+        let expected = rot_z(30.0_f64.to_radians());
+        for (got_row, want_row) in t1.rot.iter().zip(expected.iter()) {
+            for (got, want) in got_row.iter().zip(want_row.iter()) {
+                assert!(
+                    (got - want).abs() < 1e-9,
+                    "rotation should match Rz(30deg): {got} vs {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_bayonet_locks_all_dof_and_is_not_loose() {
+        // Unlike a single bolt (which leaves the spin Rz free and is flagged loose),
+        // one bayonet LOCKS the spin via its twist — it removes all 6 DOF, so the
+        // mated part is fully constrained and NOT flagged loose.
+        let d = design_of(BAYONET);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        assert!(
+            !report.has_loose(),
+            "a locked bayonet joint is not loose: {:?}",
+            report.loose
+        );
     }
 
     #[test]

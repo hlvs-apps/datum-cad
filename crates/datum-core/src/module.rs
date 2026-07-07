@@ -681,6 +681,10 @@ impl Loader {
                         // top-level binding so it is mangled per-module and a
                         // duplicate is caught — but it is module-private (never `pub`).
                         Item::ImportGeometry(d) => (d.name.node.clone(), d.name.span, false),
+                        // `import_assembly <name> "path";` binds a module-scoped name (a
+                        // multi-member `Part`). Registered like `import_geometry` — mangled
+                        // per-module, duplicate-checked, module-private (never `pub`).
+                        Item::ImportAssembly(d) => (d.name.node.clone(), d.name.span, false),
                         Item::Import(_) => continue,
                     };
                     let mangled = mangle(&prefix, &name);
@@ -1055,6 +1059,7 @@ impl Rewriter<'_> {
         match item {
             Item::Import(_) => None,
             Item::ImportGeometry(d) => self.rewrite_import_geometry(d).map(Item::ImportGeometry),
+            Item::ImportAssembly(d) => self.rewrite_import_assembly(d).map(Item::ImportAssembly),
             Item::Struct(s) => Some(Item::Struct(self.rewrite_struct(s))),
             Item::Fn(f) => Some(Item::Fn(self.rewrite_fn(f))),
         }
@@ -1094,6 +1099,42 @@ impl Rewriter<'_> {
                 self.err(
                     format!(
                         "import_geometry asset `{}` escapes the project root: an asset path must \
+                         resolve to a file INSIDE the project tree (no absolute paths, no `..` \
+                         that climbs out, no symlink out of the tree)",
+                        d.path.node
+                    ),
+                    path_span,
+                    "E0389",
+                );
+                None
+            }
+        }
+    }
+
+    /// Rewrite an `import_assembly <name> "path";` item (assembly-motion inference M0):
+    /// the EXACT counterpart of [`Rewriter::rewrite_import_geometry`] — mangle the bound
+    /// name, rebase spans, and RESOLVE + SANDBOX-VALIDATE the asset path against the
+    /// project root via the SAME E0389 machinery. An asset that escapes the project tree
+    /// is rejected with E0389 and the item DROPPED, never loaded.
+    fn rewrite_import_assembly(
+        &mut self,
+        d: crate::ast::ImportAssemblyDecl,
+    ) -> Option<crate::ast::ImportAssemblyDecl> {
+        let name_span = self.sp(d.name.span);
+        let path_span = self.sp(d.path.span);
+        let item_span = self.sp(d.span);
+
+        match resolve_asset_within_root(self.dir, self.root, &d.path.node) {
+            Ok(abs) => Some(crate::ast::ImportAssemblyDecl {
+                name: Spanned::new(mangle(self.prefix, &d.name.node), name_span),
+                path: Spanned::new(abs, path_span),
+                root: self.root.map(|r| r.to_string_lossy().into_owned()),
+                span: item_span,
+            }),
+            Err(()) => {
+                self.err(
+                    format!(
+                        "import_assembly asset `{}` escapes the project root: an asset path must \
                          resolve to a file INSIDE the project tree (no absolute paths, no `..` \
                          that climbs out, no symlink out of the tree)",
                         d.path.node

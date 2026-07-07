@@ -38,8 +38,9 @@ syntax. If a form is not shown here, it does not exist.
 
 ## 2. Program skeleton
 
-A program is a set of top-level **items**: `import`, `import_geometry`, `struct`,
-and `fn` (in any order, no top-level header). The entry point is `fn main`, which:
+A program is a set of top-level **items**: `import`, `import_geometry`,
+`import_assembly`, `struct`, and `fn` (in any order, no top-level header). The entry
+point is `fn main`, which:
 
 - takes **no parameters** and returns unit;
 - is the **only** function where `process <id>;` and `emit <expr>;` are allowed;
@@ -230,6 +231,47 @@ press/running class. Use **`insertion_channel`** when the part is **non-round or
 the goal is to **slide it past path-blocking material** in a straight line — the channel clears
 the swept envelope a pocket would trap. (See `examples/insertion_channel.datum`.)
 
+### Importing a MULTI-BODY assembly (`import_assembly`) + inferring its motion
+
+`import_assembly <name> "path.step";` is the **multi-body sibling of `import_geometry`**: it
+references a STEP that contains **several solids** and binds them as **one immutable, module-scoped
+`Part`** (not a single `Solid`). Same `Str` token, same E0389 project-root sandbox; there is **no
+`as` alias**, and — being a `Part` (many bodies) — it **never casts back to a `Solid`**.
+
+```datum
+import_assembly bayonet "vendor/bayonet_assembly.step";   // a STEP holding two mounted bodies
+
+fn main() {
+    process cnc_mill;
+    emit bayonet;             // the members are separated (non-fused) at build time
+}
+```
+
+- **`datum check` reads no file and does not know the member count.** The members are separated
+  only at build/`robot-plan` time, when the STEP's `TopAbs_SOLID`s are exploded into a **non-fused
+  compound** (a `union` would weld them and destroy the inter-part clearance gap).
+- **Deterministic member order** — sorted by **centroid, then volume**, so the same file always
+  yields the same order across kernels and re-exports. Indistinguishable **symmetric twins** (equal
+  centroid *and* volume) are refused, not guessed (`E0466`). An STL (or a solid-free STEP) has
+  nothing to separate → `E0448`.
+
+**Why import a multi-body STEP: inferring the assembly motion.** Run
+
+```sh
+datum robot-plan design.datum -o out/ --infer
+```
+
+and the robot plan's motion is **recovered from the mounted geometry** — with **no declared
+connector**. The two members are analysed as **(member-0 = ground, member-1 = moving)**; the moving
+part gets the inferred `[Insert]` (a coaxial slip fit) or `[Insert, Twist(θ)]` (a bayonet, whose
+unlock twist is found by a **bounded, deterministic** angular search). It reproduces the same
+`plan.json` + per-part sheets the *declared* `bayonet(a, b, angle)` + `robot-plan` path emits, but
+from geometry alone. Only the **two-body** slice is supported today. The heuristic is deliberately
+**honest**: if the mating axis, the straight separation, or the unlock twist cannot be *confidently*
+established it is **INDETERMINATE** (exit 3, no `plan.json`), never a fabricated plan —
+`E0467`/`E0472`/`E0473`/`E0604`/`E0605`/`E0606` (see `docs/ERRORS.md`). Needs the `occt` feature;
+without it, exit 3.
+
 ---
 
 ## 3. The type system (what is assignable to what)
@@ -298,6 +340,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `box(x: Length, y: Length, z: Length)` | `Solid` | `box(60.0mm, 40.0mm, 5.0mm)` — axis-aligned block, one corner at the origin (all extents **positive**, else `E0422`) |
 | `revolve(width: Length, height: Length, angle: Angle, axis: Axis)` | `Solid` | `revolve(20.0mm, 6.0mm, 360deg, axis)` — a **shaft/disc/cone**: a `width`x`height` rectangular section (inner edge on the axis) revolved by `angle` about `axis` (`+Z`). A full `360deg` is a solid disc of radius `width`, height `height`. width/height **positive** else `E0427`; angle in `(0, 2π]` else `E0428` |
 | `bore_hole(blank: Solid, bore_diameter: Length, axis: Axis)` | `Solid` | `bore_hole(blank, 8.0mm, axis)` — drill a coaxial through-hole |
+| `cut(base: Solid, tool: Solid)` | `Solid` | `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))` — the **general boolean subtraction** `base − tool` (unlike `bore_hole`, which is a coaxial cylinder only). Off-centre holes, channels, counterbores, pockets: build overlapping `box`/`cylinder` tools and subtract. A cut that removes **nothing** (the tool misses the base, or is a `union`/import **compound** the boolean engine silently no-ops on) or **everything** (the tool swallows the base) → `E0468` |
 | `fillet(solid: Solid, radius: Length)` | `Solid` | `fillet(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)` — round **all** edges of `solid` at a uniform `radius` (result is smaller in volume). radius **positive** else `E0429`; too large for the smallest edge → `E0430` |
 | `chamfer(solid: Solid, distance: Length)` | `Solid` | `chamfer(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)` — bevel **all** edges of `solid` at a uniform setback `distance` (result is smaller in volume). distance **positive** else `E0432`; too large for the smallest edge → `E0433` |
 | `move(solid: Solid, dx: Length, dy: Length, dz: Length)` | `Solid` | `move(widget, 0mm, 0mm, 10.0mm)` — rigidly **translate** `solid` by `(dx,dy,dz)` in its own frame (volume/shape preserved). Re-frame an imported B-rep, then `union`/`cut`/`emit` it. Any finite delta is valid (`0mm`/negative included); non-finite → `E0408`. **Transforms a `Solid`, not a part's assembly placement.** `.mate_*`/`pocket_to_fit` are invariant under `move`/`rotate`, so order is free there. `bore_hole` tolerates a **pure-`+Z`** move of its blank (the cutter follows it), but an **XY** move takes the blank off the `+Z` bore axis → `E0465`; for an off-axis bore, drill BEFORE the move. |
@@ -317,16 +360,20 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `edge_between(a: FaceSet, b: FaceSet)` | `EdgeSet` | `edge_between(b.face_top, b.face_xmin)` — the single edge **shared by two adjacent faces** (Approach C). The two faces must be **adjacent** and on the **same** solid (else `E0444`); pass the result to `fillet_edges`/`chamfer_edges` |
 | `spur_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length)` | `Solid` | `spur_gear(2.0mm, 17, 20deg, 6.0mm)` — real involute teeth |
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle)` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)` |
-| `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **fuse** solids into one anonymous solid |
+| `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **compound** of separable solids (many bodies, exported as many solids — not welded) |
+| `fuse(a: Solid, b: Solid, …)` (variadic, min 2) | `Solid` | `fuse(shaft, lug, head)` — the **explicit variadic weld**: fold 2+ overlapping solids into ONE connected body (one solid); degenerate/empty → `E0480` |
 | `cut(base: Solid, tool: Solid)` | `Solid` | `cut(plate, move(cylinder(8.0mm, 10.0mm, datum_z()), 10.0mm, 10.0mm, 0mm))` — general **boolean difference** `base − tool`. Unlike `bore_hole` (coaxial `+Z` only), the `tool` may be `move`d/`rotate`d, so it carves **off-center** holes, slots, and recesses anywhere. Result has **<** the base's volume (it must remove material). A `tool` that fully **contains** the base (empty result) → `E0467`; a `tool` that **misses** the base, or an operand that is a **compound** (a `union` of *disjoint* solids, or a *pattern*) OCCT cannot boolean (no-op) → `E0468` |
 | `linear_pattern(solid: Solid, count: Count, spacing: Length, axis: Axis)` | `Solid` | `linear_pattern(peg, 5, 10.0mm, axis)` — a **compound** of `count` copies spaced `spacing` apart along `axis` (`+Z`); `count >= 1` else `E0423`, spacing **positive** else `E0424` |
 | `circular_pattern(solid: Solid, count: Count, radius: Length, axis: Axis)` | `Solid` | `circular_pattern(boss, 6, 25.0mm, axis)` — a **bolt circle**: a compound of `count` copies evenly spaced around a full circle of `radius` centred on `axis` (`+Z`); `count >= 1` else `E0425`, radius **positive** else `E0426` |
 | `assembly(a: Part, …)` (variadic, min 1) | `Part` | `assembly(g1, g2)` — **compose** placed sub-parts (positions from connectors) |
 
-`union` vs `assembly`: use `union` to fuse one body; use `assembly` to keep distinct
+`union` vs `fuse` vs `assembly`: use `fuse` to WELD overlapping pieces into ONE solid
+(a single physical part — one body, one cuttable solid); use `union` to combine solids that
+stay SEPARABLE (a compound — many bodies, exported as many solids, e.g. a multi-body
+deliverable whose inter-part gap must survive); use `assembly` to keep distinct
 sub-parts joined by connectors. `assembly` rejects a bare `StandardPart` member
 (`E0314`) — a purchased part joins via `bolt`/`connect`, not as a direct member.
-Both accept the `..list` spread in their variadic slot (§7).
+All three accept the `..list` spread in their variadic slot (§7).
 
 ### 4.2 Accessors (read the parametric model)
 
@@ -371,8 +418,14 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `provide(face: Face, sig: struct)` | register an interface on a face | `provide(body.inner, Bore { d: 8.0mm, fit: H7 });` |
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
 | `bolt(a: Face, b: Face, fastener: StandardPart)` | join two interfaces through a fastener | `bolt(plate_a.inner, plate_b.inner, screw);` |
+| `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
 
 Notes:
+- `bayonet(a, b, angle)` seats the mated part coaxially and turns it by `angle` to lock. The twist
+  locks the axial spin, so **one** bayonet fully constrains the part (all 6 DOF) — unlike a single
+  `bolt`, which leaves the spin free and is flagged loose. `angle` is an `Angle` in `(0, 2π]` (a
+  non-locking `0` or over-wound `> 2π` is `E0354`). Its insertion **order** reports `INDETERMINATE`
+  (a straight `+Z` drop cannot express the insert-then-twist motion).
 - A **face** is any `solid.fieldname` (the field name is arbitrary and symbolic —
   `body.inner`, `body.axis`, `seat.head` all yield a `Face`). It is not pre-declared.
 - A face carries **at most one** interface; a second `provide` on the same face is

@@ -442,6 +442,39 @@ expression, or fraction.
 **Fix:** `bolt(face_a, face_b, fastener)` — exactly 3 args; the 3rd must be a `StandardPart`
 (`cap_screw`/`hex_nut`/`ball_bearing`).
 
+#### E0352 / E0353 — `bayonet` arity / 3rd arg not an angle *(typeck pre-empts → `E0100`)*
+`bayonet(a, b, angle)` takes exactly 3 args; the 3rd is the locking twist, an `Angle`. Arity
+(`E0352`) and the wrong-dimension case (`E0353`) are caught earlier by typeck as `E0100` (a `Length`
+in the angle slot is a static dimension error). **Fix:** `bayonet(face_a, face_b, 30deg)` — two
+provided interfaces and an `Angle` twist.
+
+#### E0354 — `bayonet` lock angle out of range `(0, 2π]` (genuinely fires)
+The locking twist must lie in `(0, 2π]` radians: `0` (or a non-finite value) does not lock, and more
+than a full turn (`> 2π`) over-winds. This is the runtime range guard (mirroring revolve's `E0428`);
+the dimension of the argument is enforced earlier by typeck.
+```
+struct Bore { d: Length, fit: FitClass }
+fn plate() -> Solid {
+  let body = bore_hole(cylinder(24.0mm, 6.0mm, datum_z()), 8.0mm, datum_z());
+  provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+  return body;
+}
+fn main() {
+  let a = plate();
+  let b = plate();
+  bayonet(a.inner, b.inner, 0deg);   // [E0354] lock angle must be in (0, 2π]
+  emit union(a, b);
+}
+```
+**Fix (E0354):** give a locking twist strictly greater than `0` and at most a full turn (`2π`,
+i.e. `360deg`), e.g. `30deg`.
+
+> **Insertion order for a bayonet is `INDETERMINATE` by design.** A locked bayonet seats the mated
+> part with a real `Rz(lock_angle)` twist, and `datum assembly`'s `+Z` insertion-**order** solver
+> only models straight axial drops — it soundly degrades to `INDETERMINATE` rather than claim a
+> straight `+Z` insertion exists. This is expected (not a source bug); the compound insert-then-twist
+> path is produced by the robot-plan module, not the insertion-order solver.
+
 ### Overrides / processes / emit / assignment (optimizer + main-body rules)
 
 | Code | Condition | Message / fix |
@@ -767,11 +800,13 @@ disambiguation.
   `.step`/`.stp` (STEP) or `.stl` (STL). This is caught in the evaluator (a pure path-string check, no file
   read), so even `datum check` reports it. **Fix:** export the part as STEP (preferred — a true B-rep with
   nameable features) or STL (a mesh; measure/boolean only), and give the file the matching extension.
-- **`E0448` (geom): no clean analytic mate feature (an STL mesh).** A `.mate_outer`/`.mate_bore` was used on
-  an imported solid that has **no analytic cylindrical face** to name — chiefly an **STL** mesh, which is a
-  triangle soup of facet planes with no clean cylinder (Pillar 5 §2.2). **Fix:** import the part as **STEP**
-  (a true B-rep whose cylindrical mating envelopes the rule can resolve) when you need a named mate feature;
-  STL is import + measure + boolean only.
+- **`E0448` (geom): no clean analytic feature to separate (an STL mesh / a solid-free STEP).** Two cases,
+  same root cause — a facet mesh has no analytic geometry to name. (1) A `.mate_outer`/`.mate_bore` was used
+  on an imported solid that has **no analytic cylindrical face** — chiefly an **STL** mesh, a triangle soup
+  of facet planes with no clean cylinder (Pillar 5 §2.2). (2) `import_assembly` (assembly-motion inference
+  M0) was pointed at an **STL** mesh (no separable `TopAbs_SOLID`s to explode into distinct members) or at a
+  STEP that reads but contains **no solid**. **Fix:** import the part as a **STEP** B-rep (with real solids)
+  when you need a named mate feature or separable assembly members; STL is import + measure + boolean only.
 - **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
   already-manufactured B-rep** with no construction history, so you cannot edit it in place — a `shell` or a
   **selective** `fillet_edges`/`chamfer_edges` that references a named construction tag (`.face_top`,
@@ -864,6 +899,15 @@ disambiguation.
   conservative). Replaces a former silent shallow / mispositioned pocket. **Fix:** bore a single heightable
   blank (you may `move` it along `+Z` and `rotate` it about `+Z`), or bore the plate **BEFORE** you
   `union`/`import` (drill the geometry whose height the IR knows, then fuse the foreign part onto it).
+- **`E0466` (geom): an imported assembly has un-orderable symmetric twins.** `import_assembly` (assembly-motion
+  inference M0) separates a multi-body STEP into distinct members in a **stable canonical order** — sorted by
+  centroid, then volume as the tie-break — so the SAME file yields the SAME member order across OCCT versions
+  and re-exports (never the kernel's `TopExp` order). Two members whose canonical keys (**both** centroid AND
+  volume) coincide within tolerance are **symmetric twins** the sort cannot deterministically distinguish, so
+  it refuses rather than pick an arbitrary order (mirroring the `.mate_*` ambiguity guard `E0451`). **Fix:**
+  the two bodies are geometrically indistinguishable at the same location — give them a distinguishing feature,
+  separate their positions, or model the assembly so each member has a unique centroid/volume; a genuinely
+  symmetric pair has no canonical "first", so the ambiguity is a real modeling decision, not a tool bug.
 - **`E0467` (geom): cut removed all material (empty result).** A `cut(base, tool)` whose `tool` **fully
   contains** the `base` removes everything, leaving a null/empty solid. `lower_cut` MEASURES the finished
   body with the real kernel and rejects a zero-volume result rather than emit a silent empty body (the
@@ -878,7 +922,8 @@ disambiguation.
   no-ops** on: a **compound** — a `union` of *disjoint* solids, or a *pattern* (`linear_pattern` /
   `circular_pattern`), neither of which is a single solid. The other cause is a `tool` that simply **misses**
   the `base` (a mis-`move`d/`rotate`d cutter). **Fix:** build the body so the pieces *overlap* into one
-  fused solid before cutting (a `union` of overlapping solids fuses into one cuttable body), or cut one solid
+  welded solid before cutting (use `fuse` to weld overlapping solids into one cuttable body — `union` stays a
+  separable compound), or cut one solid
   at a time; or `move`/`rotate` the tool so it actually overlaps the material you mean to remove. (A `tool`
   that fully **contains** the base — an empty result — is `E0467`, not this.) This guard needs a real kernel
   to measure, so it fires under the default `occt` build, not the stub.
@@ -903,6 +948,13 @@ disambiguation.
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
   views surface as `note:` lines.) **Fix:** run where an OCCT/GL context is available, or drop `--color` to
   emit the wireframe line drawing.
+- **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
+  Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
+  checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in
+  the supposedly-assembled state, which is physically impossible — so it is a **hard rejection of the input**,
+  never a plan built on an impossible pose (distinct from the unmeasurable `E0481` Indeterminate). **Fix:** the
+  imported bodies are modeled overlapping — separate them into their true mounted (touching, not overlapping)
+  poses before inferring, or fix the source geometry so the assembled state has only surface contact.
 - **`E0473`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479` (configure): usage errors of `datum configure` (exit `2`).** These
   are CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
@@ -929,6 +981,33 @@ disambiguation.
   *recompile* for a genuine source reason surfaces the normal source E-code, exit `1`, with the file kept. In
   particular a parameter **default that fails to evaluate** — a divide-by-zero or unit mismatch inside a
   derived default — is that source case: it surfaces its real spanned E-code at exit `1`, not a usage code.)
+- **`E0480` (geom): a `fuse` was degenerate (fewer than two solids, or an empty weld).** `fuse(a, b, …)`
+  boolean-welds 2+ solids into ONE connected body. The lowering rejects it when there are **fewer than two**
+  real solids to weld (a fuse of a single body is meaningless), or when the boolean union **collapses to an
+  empty solid**. A no-silent-failure guard, mirroring the degenerate-`cut` guard (`E0468`). **Fix:** pass two
+  or more **non-degenerate** solids that overlap (or touch) so the weld produces a single connected body; if
+  you only have one body, use it directly (no `fuse`).
+- **`E0481` (geom): a mounted part pair has no single mating axis (assembly-motion inference M1).** When
+  `robot-plan --infer` recovers the assembly MOTION from mounted geometry, a part PAIR mates only if their
+  dominant-cylinder axes are **coaxial** (colinear within tolerance) AND the parts are **in contact** AND the
+  extraction sign is **decidable** (the two centroids have an axial offset to orient it). This fires when none
+  of those hold: the axes are offset-parallel/skew (the biggest cylinder is a housing/roundover, not the mate),
+  a measurable clearance gap separates the parts (no mate to reverse), or the centroids project to the same
+  point on the axis (an undecidable `+θ`/`−θ`). An **honest Indeterminate**, never a confident wrong axis. (No
+  dominant cylinder at all, or an ambiguous one, is caught earlier as `E0450`/`E0451`.) **Fix:** this is not a
+  source bug in the datum sense — the imported bodies simply do not present a single recognizable coaxial mate;
+  give the parts a clear shared mating cylinder in contact, or declare the connector explicitly (the authored
+  `bayonet`/`connect` path) instead of inferring it.
+- **`E0482` (geom): a mounted pair's straight separation is undecidable (assembly-motion inference M2).** After
+  M1 recovers the mating axis, M2 asks whether a **straight pull** along it separates the moving part from the
+  statics — a CONSERVATIVELY-sampled clearance sweep (the inter-sample step bounded by the **measured** feature
+  size, not a flat 2 mm, so a thin trapping feature cannot hide between two samples). This fires when that pull
+  can be neither confidently cleared nor confidently blocked: a **near-contact / unmeasured sample** (e.g. no
+  kernel — the no-OCCT `check` path), or **no safe sampling step establishable within the bounded cap**. An
+  honest Indeterminate — never a silent "slips apart" (a clear pull is a slip mate `[Insert]`; a confident
+  collision is a *trapped* joint handed to the M3 twist search, not this error). **Fix:** not a source bug in
+  the datum sense — measure on a real kernel, or give the parts a cleaner mating feature so a straight
+  separation is unambiguous; a genuinely trapped bayonet is expected to be *Trapped*, not `E0482`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
@@ -963,6 +1042,60 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
   `sla`). The error localizes to the `bore_hole(...)` call. A wall exactly at the threshold passes
   (`>=` semantics). Only a bore drilled into a **plain cylinder** is measured — a gear-blank bore or a
   compound has no single wall and is conservatively skipped.
+
+---
+
+## 6c. Phase: robot-plan — the assembly-plan `E06xx` band
+
+The SYMBOLIC ROBOT-ASSEMBLY plan builder (`robot_plan.rs`) turns a solved assembly into a
+serializable pick→seat manifest (per-part poses, an own-frame measured grasp, a motion path). It is
+NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every failure is a localized
+`E06xx` — a bad plan is refused, never silently serialized.
+
+| code | meaning in **robot-plan** |
+|---|---|
+| E0600 | `part #N is UNGRASPABLE: its smallest bounding-box extent is …mm, wider than the …mm jaw span` |
+| E0601 | `robot plan for \`part-N\` contains a non-finite value (NaN/∞); refusing to emit a corrupt manifest` |
+| E0602 | grasp geometry for a part could not be lowered / measured (`measure_bbox` unavailable) |
+| E0603 | `part #N has no solved placement (disconnected from the assembly); cannot plan its motion` |
+| E0604 | a TRAPPED mounted pair has **no collision-free unlocking twist** (assembly-motion inference M3) |
+| E0605 | a trapped pair has **multiple distinct valid unlocking twists** (a symmetric joint) — ambiguous |
+| E0606 | the M3 twist search **could not be established / decided** (no kernel, unmeasurable radius, near-contact taint, or the pose is not actually trapped) |
+
+- **`E0600` (robot-plan): ungraspable part.** The gripper closes across the SMALLEST own-frame AABB
+  extent; if even that smallest extent exceeds the jaw span (default 80mm) no axis can be grasped.
+  **Fix:** the part is too big for the declared gripper — split it, or plan with a wider jaw.
+- **`E0601` (robot-plan): non-finite plan value.** An explicit `is_finite()` gate runs over EVERY
+  float of a part's plan before serialization (it does NOT rely on `format_value`, which prints
+  `NaN`). A non-finite pose/grip/motion coordinate — e.g. from a degenerate grasp measurement —
+  refuses the manifest rather than emitting corrupt JSON.
+- **`E0602` (robot-plan): grasp geometry unavailable.** The part's own-frame geometry could not be
+  built or its bounding box could not be measured (`measure_bbox`). No fabricated grasp is emitted.
+- **`E0603` (robot-plan): disconnected part.** A sub-part with no connector path to ground has no
+  solved seat pose, so its motion cannot be planned. **Fix:** connect it (the no-loose-parts check
+  flags the same gap).
+- **`E0604` (motion-infer M3): no unlocking twist.** After M2 finds a mounted pair is *trapped* (a
+  straight pull along the mating axis collides), M3 searches a FIXED, bounded grid of candidate
+  twists in `(0, 2π]` for one that realigns the moving part so a straight pull separates — proving,
+  for each candidate window's canonical twist, that the intermediate rotation is itself
+  collision-free (a lug that clears at θ but **jams mid-twist** is rejected) and that the reverse
+  motion re-seats to the mounted pose. This fires when the search confidently finds NONE — no twist
+  unlocks a straight extraction (including windows rejected for a mid-twist jam). An honest
+  Indeterminate, never a fabricated twist. **Fix:** not a source bug in the datum sense — the parts
+  as mounted may not be a twist-to-unlock joint (e.g. a threaded/snap fit, deferred), or the
+  geometry has no clean unlock; model the real mating feature.
+- **`E0605` (motion-infer M3): ambiguous unlocking twist.** The search found **more than one**
+  distinct valid unlocking twist (a symmetric joint — e.g. a twin-lug bayonet with two entry slots).
+  The tool refuses to silently pick the first; it reports the ambiguity so the intended motion is
+  not guessed. **Fix:** the pair is genuinely symmetric — the disassembly is non-unique; declare the
+  intended connector, or key the geometry to break the symmetry.
+- **`E0606` (motion-infer M3): twist search undecidable.** The M3 search could not be *run to a
+  confident conclusion*: no kernel (the no-OCCT `check` path), an unmeasurable moving-part radius
+  (so no conservative angular step could be established), a near-contact / unmeasured sample that
+  left the outcome undecidable, or the "mounted" pose is not actually trapped (a straight pull
+  already extracts it, so there is no distinct unlock twist). Distinct from the confident-empty
+  `E0604`. **Fix:** measure on a real kernel; ensure the pair is genuinely trapped before invoking
+  the twist search.
 
 ---
 
@@ -1062,8 +1195,8 @@ change the design so the obligation's measured predicate holds.
 
 - **`E0007`** is **not** a real code — it appears only in a doc-comment example in `diag.rs`.
 - **`E0115`** does not exist (gap in the E011x band).
-- **`E0361`**, **`E0333`–`E0339`**, **`E0348`/`E0349`**, **`E0352`–`E0359`**, **`E0379`** are unused
-  gaps.
+- **`E0361`**, **`E0333`–`E0339`**, **`E0348`/`E0349`**, **`E0355`–`E0359`**, **`E0379`** are unused
+  gaps. (`E0352`–`E0354` are the `bayonet` connector codes.)
 - `discharge.rs` emits no `E`-codes; it produces a `Status` (Pass/Fail/Indeterminate) that the CLI
   renders as `D0001`/`D0002`/`D0003`.
 

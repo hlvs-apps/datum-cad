@@ -12,6 +12,7 @@
 // struct's definition is visible to their implementations below.
 #include "datum-occt/src/lib.rs.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -113,6 +114,7 @@
 #include <gp_Ax3.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
@@ -2082,6 +2084,133 @@ ImportResult import_stl(OcctCtx& ctx, rust::Str path) {
   }
 }
 
+// Collect every `TopAbs_SOLID` sub-shape of `shape` into a flat vector — the shared
+// explode helper for the multi-body assembly import (assembly-motion inference M0). A STEP
+// `OneShape` is typically a `TopoDS_Compound` of the file's solids; a single-solid file may
+// hand back the solid directly (no explorer hit for a bare `TopAbs_SOLID` root), so the
+// fallback pushes the shape itself when it IS a solid. Mirrors the empty-shape fallback the
+// shaded-render solid collection uses (shim.cpp render loop). Order here is raw `TopExp`;
+// the caller CANONICALIZES it (never trusting kernel order).
+static std::vector<TopoDS_Shape> explode_solids(const TopoDS_Shape& shape) {
+  std::vector<TopoDS_Shape> solids;
+  for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+    solids.push_back(ex.Current());
+  }
+  if (solids.empty() && shape.ShapeType() == TopAbs_SOLID) {
+    solids.push_back(shape);
+  }
+  return solids;
+}
+
+// A canonical sort/dedup key for one exploded assembly member: its centroid (mm) and
+// volume (mm^3). Two members are canonically INDISTINGUISHABLE when BOTH the centroid (all
+// three axes) AND the volume agree within tolerance — genuine symmetric twins the sort
+// cannot deterministically order (the E0466 ambiguity case).
+struct SolidKey {
+  std::size_t orig;  // original explode index, so a sorted key pairs back to its shape
+  double cx, cy, cz; // centroid
+  double vol;        // volume (the tie-break after centroid)
+};
+
+// A strict canonical ordering by centroid (z, then y, then x), with volume as the final
+// tie-break — mirroring datum-core's §3 discipline and `measure_mate`'s `canonical_before`.
+// Returns true if `a` sorts BEFORE `b`.
+static bool solid_before(const SolidKey& a, const SolidKey& b) {
+  if (a.cz != b.cz) return a.cz < b.cz;
+  if (a.cy != b.cy) return a.cy < b.cy;
+  if (a.cx != b.cx) return a.cx < b.cx;
+  return a.vol < b.vol;
+}
+
+// Whether two members share an equal canonical key WITHIN TOLERANCE (symmetric twins): the
+// centroids coincide on all three axes AND the volumes match. Absolute 1e-6 mm on each
+// centroid axis (well above STEP round-trip jitter, far below a real offset) and a relative
+// 1e-6 band on volume. Unlike `measure_mate`'s exact `==`, this tolerant test is robust to
+// the tiny FP noise a STEP re-export introduces while still catching genuine twins.
+static bool solid_key_equal(const SolidKey& a, const SolidKey& b) {
+  const double ctol = 1e-6;
+  const double vtol = 1e-6 * std::max(std::fabs(a.vol), std::fabs(b.vol));
+  return std::fabs(a.cx - b.cx) <= ctol && std::fabs(a.cy - b.cy) <= ctol &&
+         std::fabs(a.cz - b.cz) <= ctol && std::fabs(a.vol - b.vol) <= vtol;
+}
+
+rust::Vec<std::size_t> OcctCtx::import_assembly(rust::Str path) {
+  try {
+    const std::string p = to_std(path);
+    STEPControl_Reader reader;
+    // Read + gate exactly like `import_step`: a missing/unreadable/malformed STEP never
+    // proceeds (throws -> a Rust Err), never a half/null shape.
+    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
+      throw std::runtime_error("STEP read failed (file missing or malformed)");
+    }
+    if (reader.TransferRoots() < 1) {
+      throw std::runtime_error("STEP transfer produced no solid");
+    }
+    TopoDS_Shape shape = reader.OneShape();
+    if (shape.IsNull()) {
+      throw std::runtime_error("STEP read produced a null shape");
+    }
+    // EXPLODE into distinct solids. Zero separable solids (a surface/shell-only STEP, or a
+    // mesh) is E0448 — nothing to split into assembly members.
+    std::vector<TopoDS_Shape> solids = explode_solids(shape);
+    if (solids.empty()) {
+      throw std::runtime_error(
+          "E0448: the imported STEP has no separable solids to explode into distinct "
+          "assembly members");
+    }
+    // Compute the canonical sort/dedup key (centroid + volume) for each solid.
+    std::vector<SolidKey> keys;
+    keys.reserve(solids.size());
+    std::vector<TopoDS_Shape> shapes_by_key;
+    shapes_by_key.reserve(solids.size());
+    for (const TopoDS_Shape& s : solids) {
+      GProp_GProps props;
+      BRepGProp::VolumeProperties(s, props);
+      const gp_Pnt c = props.CentreOfMass();
+      const double vol = props.Mass();
+      SolidKey k;
+      // Pair the key with its shape by parallel index so the sort reorders both together.
+      k.orig = shapes_by_key.size();
+      k.cx = c.X();
+      k.cy = c.Y();
+      k.cz = c.Z();
+      k.vol = vol;
+      shapes_by_key.push_back(s);
+      keys.push_back(k);
+    }
+    // Sort by the canonical key (stable strict order); the paired shape follows via the
+    // key's recorded original index.
+    std::stable_sort(keys.begin(), keys.end(), solid_before);
+    // AMBIGUITY (E0466): any adjacent pair in canonical order whose keys agree within
+    // tolerance (symmetric twins) cannot be deterministically ordered — refuse rather than
+    // pick arbitrarily. Indistinguishable members are adjacent after the sort, so an
+    // adjacent scan suffices.
+    for (std::size_t i = 1; i < keys.size(); ++i) {
+      if (solid_key_equal(keys[i - 1], keys[i])) {
+        throw std::runtime_error(
+            "E0466: the imported assembly has two members with an equal canonical key "
+            "(centroid and volume) — symmetric twins that cannot be deterministically "
+            "ordered into distinct members");
+      }
+    }
+    // Push each solid into the arena in canonical order, collecting the handles.
+    rust::Vec<std::size_t> handles;
+    for (const SolidKey& k : keys) {
+      const std::size_t h = shapes.size();
+      shapes.push_back(shapes_by_key[k.orig]);
+      handles.push_back(h);
+    }
+    return handles;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT STEP assembly import: ") +
+                             e.GetMessageString());
+  } catch (const std::exception&) {
+    throw; // already a std::runtime_error with a clear (possibly E-code-tagged) message
+  } catch (...) {
+    throw std::runtime_error("OCCT STEP assembly import: unknown C++ exception");
+  }
+}
+
 // A resolved mate-feature candidate: its measured diameter (mm), axial depth (mm), the
 // face area (the §3 DOMINANCE term — the largest feature wins), and a canonical geometric
 // key (centroid, the ε-tie-break term so the SAME part always names the SAME feature, never
@@ -2090,7 +2219,9 @@ struct MateCandidate {
   double diameter;
   double depth;
   double area;
-  double cx, cy, cz; // centroid, the canonical tie-break key
+  double cx, cy, cz;             // centroid, the canonical tie-break key
+  double adx, ady, adz;          // mate AXIS unit direction (assembly-motion M1)
+  double apx, apy, apz;          // a point ON the mate axis line
 };
 
 // A strict canonical ordering of two within-ε-area candidates by centroid (z, then y,
@@ -2137,6 +2268,12 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
         const double diameter = 2.0 * cyl.Radius();
         // The cylinder's axial extent (depth) from the face's parametric V-range.
         const double depth = std::fabs(surf.LastVParameter() - surf.FirstVParameter());
+        // The mate AXIS (assembly-motion M1): the cylinder's `gp_Ax1` — a unit direction
+        // plus a point on the line. UNORIENTED (the kernel's convention); the sign is
+        // canonicalized from geometry downstream, never trusted here.
+        const gp_Ax1 axis = cyl.Axis();
+        const gp_Dir ad = axis.Direction();
+        const gp_Pnt ap = axis.Location();
         // Outer vs bore: a cylindrical face's surface normal points OUTWARD from the
         // material on an outer boss and INWARD on a bore. Use the face orientation: a
         // FORWARD cylinder is convex/outer, a REVERSED one is concave/inner. (We keep
@@ -2144,7 +2281,8 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
         const bool is_outer = (face.Orientation() == TopAbs_FORWARD);
         const bool want_outer = (mate_code == 0);
         if (is_outer == want_outer) {
-          candidates.push_back({diameter, depth, area, c.X(), c.Y(), c.Z()});
+          candidates.push_back({diameter, depth, area, c.X(), c.Y(), c.Z(),
+                                ad.X(), ad.Y(), ad.Z(), ap.X(), ap.Y(), ap.Z()});
         }
       } else if (mate_code == 2 && st == GeomAbs_Plane) {
         // A planar seating face: its characteristic "diameter" is the inscribed-circle
@@ -2153,7 +2291,14 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
         const double du = std::fabs(surf.LastUParameter() - surf.FirstUParameter());
         const double dv = std::fabs(surf.LastVParameter() - surf.FirstVParameter());
         const double diameter = std::min(du, dv);
-        candidates.push_back({diameter, 0.0, area, c.X(), c.Y(), c.Z()});
+        // The mate AXIS of a planar seating face is its NORMAL (the insertion direction is
+        // perpendicular to the seat), through the plane's location point.
+        const gp_Pln pln = surf.Plane();
+        const gp_Ax1 axis = pln.Axis();
+        const gp_Dir ad = axis.Direction();
+        const gp_Pnt ap = axis.Location();
+        candidates.push_back({diameter, 0.0, area, c.X(), c.Y(), c.Z(),
+                              ad.X(), ad.Y(), ad.Z(), ap.X(), ap.Y(), ap.Z()});
       }
     }
     if (candidates.empty()) {
@@ -2217,6 +2362,12 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
     MateResult r;
     r.diameter = candidates[best].diameter;
     r.depth = candidates[best].depth;
+    r.axis_dir_x = candidates[best].adx;
+    r.axis_dir_y = candidates[best].ady;
+    r.axis_dir_z = candidates[best].adz;
+    r.axis_loc_x = candidates[best].apx;
+    r.axis_loc_y = candidates[best].apy;
+    r.axis_loc_z = candidates[best].apz;
     if (!std::isfinite(r.diameter) || r.diameter <= 0.0) {
       throw std::runtime_error(
           "E0450: the resolved mate feature has no positive measurable diameter");
@@ -2229,6 +2380,85 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
     throw; // already a std::runtime_error with an E-code-tagged message
   } catch (...) {
     throw std::runtime_error("E0450: OCCT measure_mate: unknown C++ exception");
+  }
+}
+
+BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h) {
+  try {
+    const TopoDS_Shape& shape = ctx.at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("measure_bbox: shape is null");
+    }
+    Bnd_Box box;
+    // Use the EXACT geometry (useTriangulation = false), NOT any cached triangulation —
+    // exactly like `bounding_extent`: a shaded render leaves a coarse mesh on the shared
+    // B-rep that would inflate a triangulation-based box. A mesh-only shape (an imported
+    // STL has no analytic surfaces) yields a void exact box; fall back to the
+    // triangulation there so STL still measures.
+    BRepBndLib::Add(shape, box, Standard_False);
+    if (box.IsVoid()) {
+      BRepBndLib::Add(shape, box, Standard_True);
+    }
+    if (box.IsVoid()) {
+      throw std::runtime_error("measure_bbox: the shape has an empty bounding box");
+    }
+    Standard_Real xmin, ymin, zmin, xmax, ymax, zmax;
+    box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+    if (!std::isfinite(xmin) || !std::isfinite(ymin) || !std::isfinite(zmin) ||
+        !std::isfinite(xmax) || !std::isfinite(ymax) || !std::isfinite(zmax)) {
+      throw std::runtime_error("measure_bbox: measured a non-finite corner");
+    }
+    BBoxResult r;
+    r.min_x = xmin;
+    r.min_y = ymin;
+    r.min_z = zmin;
+    r.max_x = xmax;
+    r.max_y = ymax;
+    r.max_z = zmax;
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT measure_bbox: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve measure_bbox's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("measure_bbox: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT measure_bbox: unknown C++ exception");
+  }
+}
+
+CentroidResult centroid(OcctCtx& ctx, std::size_t h) {
+  try {
+    const TopoDS_Shape& shape = ctx.at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("centroid: shape is null");
+    }
+    // The TRUE volumetric center of mass via the SAME GProp machinery `volume` /
+    // `import_assembly`'s SolidKey use (BRepGProp::VolumeProperties + CentreOfMass), so the
+    // motion-inference axis sign is pinned from the real centroid, NOT the AABB midpoint.
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(shape, props);
+    if (props.Mass() <= 0.0) {
+      throw std::runtime_error("centroid: the shape has no measurable volume");
+    }
+    const gp_Pnt c = props.CentreOfMass();
+    if (!std::isfinite(c.X()) || !std::isfinite(c.Y()) || !std::isfinite(c.Z())) {
+      throw std::runtime_error("centroid: measured a non-finite component");
+    }
+    CentroidResult r;
+    r.x = c.X();
+    r.y = c.Y();
+    r.z = c.Z();
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT centroid: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    // Preserve centroid's own validation messages (a std::runtime_error is not a
+    // Standard_Failure, so without this it would be masked as "unknown").
+    throw std::runtime_error(std::string("centroid: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT centroid: unknown C++ exception");
   }
 }
 

@@ -483,6 +483,15 @@ pub fn cut(design: &mut Design, base: ShapeId, tool: ShapeId, span: Span) -> Sha
     design.add_shape(ShapeKind::Cut, span, vec![base, tool])
 }
 
+/// Symbolically FUSE (boolean-union) two or more shapes into ONE welded solid.
+/// Returns the new shape's id, construction-history-linked to all its inputs. Unlike
+/// [`union`] (which compounds separable members), the inputs fold with the boolean
+/// `fuse` primitive into a single connected body at geometry lowering. A degenerate
+/// fuse (fewer than two solids, or a null result) is rejected at lowering (E0480).
+pub fn fuse(design: &mut Design, inputs: &[ShapeId], span: Span) -> ShapeId {
+    design.add_shape(ShapeKind::Fuse, span, inputs.to_vec())
+}
+
 /// Build a symbolic linear pattern of `count` copies of `solid`, each translated
 /// by `k*spacing` along `axis` (k = 0..count-1). Returns the new shape's id,
 /// construction-history-linked to the base solid (`inputs[0]`) and the axis
@@ -638,8 +647,8 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                     worklist.push(base);
                 }
             }
-            ShapeKind::Union => {
-                // The outer size is the largest of the unioned inputs.
+            ShapeKind::Union | ShapeKind::Fuse => {
+                // The outer size is the largest of the unioned/fused inputs.
                 worklist.extend(s.inputs.iter().copied());
             }
             ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. } => {
@@ -670,6 +679,9 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // inferable pitch diameter — like a box/extrude, it contributes nothing
             // to a gear center-distance read.
             | ShapeKind::ImportedSolid { .. }
+            // A foreign imported MULTI-BODY assembly (assembly-motion inference M0) is
+            // likewise freeform — no inferable gear pitch diameter.
+            | ShapeKind::ImportedAssembly { .. }
             | ShapeKind::Opaque => {}
         }
     }

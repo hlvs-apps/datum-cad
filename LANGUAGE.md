@@ -83,7 +83,7 @@ if   else   for   in
 `process` is a **soft keyword**: it doubles as the field name in `part.process` (the only
 keyword usable after `.`). No other reserved word may be a field name.
 
-The contract callees `require`, `ensure`, `obligation`, `provide`, `connect`, `bolt` and the
+The contract callees `require`, `ensure`, `obligation`, `provide`, `connect`, `bolt`, `bayonet` and the
 builders are **not** reserved — they are ordinary identifiers the checker interprets by name.
 
 ### 1.3 Identifiers
@@ -172,7 +172,7 @@ type := Ident                              ; a named type
 | StandardPart | `StandardPart` | `cap_screw` / `hex_nut` / `ball_bearing` |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
-| Unit | *(shown as `()` in diagnostics)* | statement / void fn; `provide`/`connect`/`bolt`/`require`/`ensure`/`obligation` all return Unit |
+| Unit | *(shown as `()` in diagnostics)* | statement / void fn; `provide`/`connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit |
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Bool`, `Solid`, `Part`, `Axis`,
@@ -203,7 +203,7 @@ Consequences:
 - `Length` and `Angle` are **not** interchangeable. Assigning one to the other is an error.
 - `Part` does **not** cast back to `Solid`. So `assembly(...)` (a `Part`) cannot be returned
   from a `-> Solid` function — this is what distinguishes `assembly` (composes a Part) from
-  `union` (fuses a Solid).
+  `union` (compounds separable Solids into a Solid).
 - A list is not assignable to its element type; a tuple is not assignable to a non-tuple.
 
 ### 2.3 Dimensioned arithmetic (`units.rs`)
@@ -369,6 +369,41 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 missing/unreadable file is `E0445`, a malformed file / no solid is `E0446`. The file bytes are
 pinned by a deterministic content hash each build (un-hashable ⇒ `E0457`), so *same source +
 same bytes ⇒ same geometry*.
+
+### 3.6 `import_assembly` (assembly-motion inference M0)
+
+```ebnf
+import_assembly := 'import_assembly' Ident Str ';'
+```
+
+```datum
+import_assembly bayonet "vendor/bayonet_assembly.step";   // a MULTI-BODY STEP, project-relative
+```
+
+The **multi-body sibling of `import_geometry`.** Where `import_geometry` brings a STEP/STL in as
+**one** immutable `Solid`, `import_assembly` brings a **STEP that contains several solids** in as
+a single immutable, module-scoped **`Part`** — its distinct members separated (never fused). It
+reuses the same `Str` token and the same project-root **sandbox** (`E0389`) as `import` /
+`import_geometry`. There is **no `as` alias** — the bound `Ident` is the only name. Because it is
+a `Part` (many bodies), it **never casts back to a single `Solid`**.
+
+- **No I/O at `check` time, and the member COUNT is unknown there.** The evaluator does no I/O, so
+  it only records the sandbox-validated path on one opaque `ImportedAssembly` leaf; the STEP is
+  opened **only at lower time** (`build`/`verify`/`robot-plan`), where its `TopAbs_SOLID`s are
+  **exploded into N distinct members and grouped into a non-fused compound** — a boolean `union`
+  would weld the parts and destroy the inter-part clearance gap the inference depends on.
+- **Members are canonically ordered** — sorted by **centroid, then volume** as the tie-break — so
+  the same file yields the same member order across OCCT versions and re-exports (never the
+  kernel's raw explorer order). Two members whose centroid *and* volume coincide within tolerance
+  are **symmetric twins** the sort cannot deterministically distinguish, so it refuses rather than
+  guess (`E0466`).
+- **STEP-only in practice.** An STL mesh (no separable analytic solids) or a STEP with no solid is
+  `E0448`; a missing/unreadable asset is `E0445`, a malformed read `E0446`, an un-hashable asset
+  `E0457`, a build-time path escape `E0458`.
+
+The point of a multi-body import is **assembly-motion inference**: `datum robot-plan … --infer`
+(§14) recovers the insertion — and any lock twist — directly from the mounted geometry, with **no
+declared connector**.
 
 ---
 
@@ -559,7 +594,7 @@ spread := '..' expr        ; ONLY inside a call's argument list
 ```
 
 `..xs` flattens a list's elements into a **variadic** builtin's argument vector, in order. The
-only variadic builtins are `union` (over `Solid`) and `assembly` (over `Part`).
+variadic builtins are `union` and `fuse` (over `Solid`) and `assembly` (over `Part`).
 
 ```datum
 return union(..solids);      // solids : [Solid]
@@ -675,7 +710,7 @@ fn main() {
 ```
 
 A bare expression statement is the fallthrough — this is how contract calls and connectors are
-written as statements: `require(...);`, `connect(...);`, `provide(...);`, `bolt(...);`.
+written as statements: `require(...);`, `connect(...);`, `provide(...);`, `bolt(...);`, `bayonet(...);`.
 
 Statements nest arbitrarily: `if c { for i in 0..3 { … } }`.
 
@@ -695,6 +730,7 @@ All take **positional arguments only**.
 | `box(x, y, z)` | `(Length, Length, Length)` | `Solid` |
 | `revolve(width, height, angle, axis)` | `(Length, Length, Angle, Axis)` | `Solid` |
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
+| `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `fillet(solid, radius)` | `(Solid, Length)` | `Solid` |
 | `chamfer(solid, distance)` | `(Solid, Length)` | `Solid` |
 | `move(solid, dx, dy, dz)` | `(Solid, Length, Length, Length)` | `Solid` |
@@ -722,6 +758,7 @@ All take **positional arguments only**.
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
+| `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
 
@@ -750,6 +787,21 @@ All take **positional arguments only**.
   removed). distance must be **positive** (`E0432`); a distance too large for the smallest edge fails
   the kernel chamfer and is reported as `E0433`. Example:
   `chamfer(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)`.
+- `cut(base, tool)` is the **general boolean subtraction** `base − tool`: the `tool` solid carved
+  out of `base` (unlike `bore_hole`, which is a coaxial cylinder only). Use it for off-centre holes,
+  channels, counterbores, and pockets — build overlapping `box`/`cylinder` tools and subtract them.
+  A cut that removes **nothing** (the tool misses the base — or is a `union`/import **compound**, which
+  the boolean engine silently no-ops on) or **everything** (the tool swallows the base) is degenerate
+  and rejected with `E0468`. Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))`
+  notches a 10×10 corner column out of the block.
+- `fuse(a, b, …)` is the **boolean-weld** counterpart of `union`: it fuses 2+ overlapping solids into
+  **ONE connected body** (a single welded solid), where `union` keeps its members as **separable**
+  geometry in a **compound**. The distinction is real: a part built with `union` renders as *many*
+  bodies (many colors on a shaded sheet); the same part built with `fuse` renders as *one* body (one
+  color) and is a single solid for export. Reach for `fuse` when the pieces are meant to be one
+  physical part (a shaft + lugs + head); reach for `union` (or `assembly`) when the pieces stay
+  distinct. A fuse of fewer than two solids, or one whose boolean result collapses to nothing, is
+  rejected with `E0469`. Example: `fuse(cylinder(24.0mm, 22.0mm, datum_z()), box(10.0mm, 6.0mm, 5.0mm))`.
 
 **Rigid-body transforms (re-frame an imported solid).** `move` and `rotate` apply a **rigid motion**
 to a `Solid` — a translation or a rotation that preserves its volume and shape exactly, changing only
@@ -843,9 +895,10 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
 - Both patterns cap the copy count at **10000** (`E0431`): the fuel limiter bounds evaluation
   steps, not the un-fuelled geometry lowering, so a runaway count is rejected before the loop.
 
-**Boolean composition.** `union` **fuses** solids; `cut` **subtracts** one from another.
+**Boolean composition.** `union` **groups** solids into a separable compound; `fuse`
+**welds** them into one solid; `cut` **subtracts** one from another.
 
-- `union(a, …)` (variadic, **min 1**) fuses 1+ `Solid`s into one anonymous `Solid`.
+- `union(a, …)` (variadic, **min 1**) groups 1+ `Solid`s into one anonymous `Solid` **compound** (members stay separable — use `fuse` to weld them into one body).
 - `cut(base, tool)` is the general **boolean difference** `base − tool`: the `Solid` `base` with the
   `Solid` `tool` removed. Unlike `bore_hole` (a coaxial round hole on the `+Z` axis at the origin),
   the `tool` may be **`move`d** or **`rotate`d** anywhere, so `cut` carves **off-center** holes, slots,
@@ -932,12 +985,14 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
   is what `center_distance`/`mesh` read.
-- **`union` fuses** solids into one anonymous `Solid`. **`assembly` composes** members into a
-  hierarchical `Part` whose member positions are **derived from the connector graph**
-  (`connect`/`bolt`/`mesh` declared in the same scope), never written as coordinates. Members
-  stay distinct (not fused). A purchased `StandardPart` joins via `bolt`/`connect`, not as a
-  direct `assembly` member (a direct `StandardPart` member is `E0314`).
-- Both `union` and `assembly` accept the `..list` spread for their variadic slot.
+- **`union` combines** solids into one anonymous `Solid` as a **compound** of separable members
+  (they stay distinct — many bodies, many colors); **`fuse` welds** solids into ONE connected body
+  (one solid, one color). **`assembly` composes** members into a hierarchical `Part` whose member
+  positions are **derived from the connector graph** (`connect`/`bolt`/`mesh` declared in the same
+  scope), never written as coordinates. Members of an `assembly` stay distinct. A purchased
+  `StandardPart` joins via `bolt`/`connect`, not as a direct `assembly` member (a direct
+  `StandardPart` member is `E0314`).
+- `union`, `fuse`, and `assembly` all accept the `..list` spread for their variadic slot.
 
 ### 8.2 Measurement / interface accessors
 
@@ -1008,6 +1063,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `provide(face, signature)` | 2 | `Face`, `Struct(_)` | registers an interface on a face (one per face; duplicate → `E0332`) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
+| `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
 
 Key semantics:
 
@@ -1015,10 +1071,17 @@ Key semantics:
   (`clearance`/`interference`/`center_distance`) against a constant threshold, e.g.
   `obligation(clearance(g1, g2) >= 0.2mm, fdm)`. The 2nd argument names the process the
   obligation is checked under. This is the **only** legal context for `clearance`/`interference`.
-- The two `connect`/`bolt` operands must each be a **face with a `provide`d interface**
+- The two `connect`/`bolt`/`bayonet` operands must each be a **face with a `provide`d interface**
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
   rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
   (a non-Length there is rejected; a non-positive value is `E0331`).
+- `bayonet(a, b, angle)` is a coaxial seat LOCKED by a twist: the mated part is seated on the
+  shared axis and turned by `angle` to lock. The twist locks the axial spin, so a **single**
+  bayonet fully constrains the part (removes all 6 DOF — unlike a single `bolt`, which leaves the
+  spin free and is flagged loose). The 3rd arg is an `Angle` (a non-Angle is a dimension error);
+  its value must lie in `(0, 2π]` radians (a non-locking `0` or an over-wound `> 2π` is `E0354`).
+  A bayonet's `+Z` insertion **order** is reported `INDETERMINATE` — a straight `+Z` drop cannot
+  express the insert-then-twist motion (that compound path is the robot-plan module's job).
 - `require`/`ensure` predicates are `Bool` — i.e. comparison expressions
   (`teeth >= 8`, `center_distance(g1,g2) == module*(z1+z2)/2`).
 
@@ -1282,6 +1345,28 @@ Subcommands (each accepts a `.datum` file or a module directory):
   **Phase 2 limits (see `VISION.md` / `TODOS.md`):** hidden (dashed) lines and colored surfaces now
   ship, but there are still no fit/GD&T tolerance callouts, no per-feature dimension witness/extension
   lines, no `drawing { view … }` declaration grammar, and no section/detail views.
+- `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
+  (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
+  manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip
+  point, jaw-close axis, jaw width — and the pick→seat **motion path**: Approach → Insert, plus a
+  **`Twist`** for a bayonet-locked part) — plus **one shaded four-view sheet per part**, each rendered
+  **in the part's own feeder frame** (not its assembled seat) with the **grip point + jaw-close
+  direction** drawn on. `-o` names a **directory** (created if missing). `plan.json` is
+  **byte-deterministic** (a `Vec`-ordered, finiteness-gated manifest); the sheets are per-machine GPU
+  renders (like `draw --color`). Needs the **`occt` feature** to MEASURE grasps — without it every
+  grasp is INDETERMINATE and the command exits **3** (never a fabricated plan); an ungraspable or
+  disconnected part is a localized `E060x` (exit **1**).
+- `datum robot-plan FILE -o DIR --infer` — same output as above, but the motion is **INFERRED from
+  geometry** instead of read from declared connectors. The deliverable must be a single multi-body
+  `import_assembly` (§3.6); its members are exploded in canonical order and the `(member-0,
+  member-1)` pair is analysed — **member-0 is ground** (seated first, `[Insert]`), **member-1 is
+  the moving part**, carrying the recovered `[Insert]` (a coaxial slip fit) or `[Insert, Twist(θ)]`
+  (a bayonet whose lock twist is recovered by a **bounded, deterministic** angular search). Only the
+  two-body vertical slice is supported. The heuristic is deliberately **honest**: an assembly whose
+  mating axis, straight separation, or unlock twist cannot be *confidently* established is
+  **INDETERMINATE** (exit **3**, no `plan.json` written) — never a fabricated plan — via a localized
+  `E0466`/`E0467`/`E0472`/`E0473`/`E0604`/`E0605`/`E0606` (see `docs/ERRORS.md`). Needs the `occt`
+  feature (the explode + measurement are build-time); without it, exit **3**.
 - `datum lex FILE` — token dump.
 
 Exit codes:

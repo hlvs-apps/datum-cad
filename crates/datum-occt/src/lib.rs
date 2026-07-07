@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    canonicalize_segments, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
+    canonicalize_segments, BBox, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
     GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D, TriMesh,
 };
 
@@ -32,12 +32,48 @@ mod ffi {
     }
 
     /// The MEASURED characteristic of a foreign part's resolved MATE feature (Pillar 5
-    /// Phase 3): the feature's diameter (mm) and axial depth (mm). A cxx SHARED struct
-    /// so both sides see the same definition. Mirrors
-    /// `datum_core::geom::MateMeasurement`.
+    /// Phase 3): the feature's diameter (mm), axial depth (mm), and the resolved mate
+    /// AXIS — a unit direction `axis_dir_*` plus a point on the line `axis_loc_*` (mm),
+    /// from `gp_Cylinder::Axis()` for a cylindrical mate or the plane normal for a
+    /// planar one. The axis feeds assembly-motion inference (M1); it is UNORIENTED as
+    /// the kernel returns it (the sign is canonicalized downstream from geometry). Six
+    /// scalars rather than two `[f64; 3]`s because cxx shared structs do not carry
+    /// fixed-size arrays. A cxx SHARED struct so both sides see the same definition.
+    /// Mirrors `datum_core::geom::MateMeasurement`.
     struct MateResult {
         diameter: f64,
         depth: f64,
+        axis_dir_x: f64,
+        axis_dir_y: f64,
+        axis_dir_z: f64,
+        axis_loc_x: f64,
+        axis_loc_y: f64,
+        axis_loc_z: f64,
+    }
+
+    /// The MEASURED axis-aligned bounding box of a solid: its `min`/`max` corners (mm)
+    /// as six flat `f64`s. A cxx SHARED struct so both sides see the same definition;
+    /// the wrapper packs it into `datum_core::geom::BBox`. (Six scalars rather than two
+    /// `[f64; 3]`s because cxx shared structs do not carry fixed-size arrays.)
+    struct BBoxResult {
+        min_x: f64,
+        min_y: f64,
+        min_z: f64,
+        max_x: f64,
+        max_y: f64,
+        max_z: f64,
+    }
+
+    /// The MEASURED volumetric CENTROID (center of mass) of a solid, `(x, y, z)` mm. A cxx
+    /// SHARED struct so both sides see the same definition; the wrapper packs it into an
+    /// `[f64; 3]`. (Three scalars rather than a `[f64; 3]` because cxx shared structs do not
+    /// carry fixed-size arrays.) Computed from `BRepGProp::VolumeProperties` +
+    /// `GProp_GProps::CentreOfMass` — the SAME machinery `volume` and the assembly-member
+    /// canonical sort use — so it is the true centroid, NOT the AABB midpoint.
+    struct CentroidResult {
+        x: f64,
+        y: f64,
+        z: f64,
     }
 
     unsafe extern "C++" {
@@ -191,6 +227,20 @@ mod ffi {
         // `datum_core::ir::MateKind::code`. Zero-match -> Err (E0450 upstream); ambiguous
         // -> Err (E0451); no analytic cylinder/face (the STL case) -> Err (E0448).
         fn measure_mate(ctx: Pin<&mut OcctCtx>, h: usize, mate_code: u8) -> Result<MateResult>;
+        // Measure a solid's axis-aligned bounding box. A FREE function (like the
+        // importers / `measure_mate`) because it returns the shared `BBoxResult` struct.
+        // A null / void-box shape -> Err.
+        fn measure_bbox(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<BBoxResult>;
+        // Measure a solid's VOLUMETRIC centroid (center of mass). A FREE function (like
+        // `measure_bbox`) because it returns the shared `CentroidResult` struct. Feeds the
+        // assembly-motion inference mating-axis SIGN. A null / zero-volume shape -> Err.
+        fn centroid(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<CentroidResult>;
+        // Explode a foreign MULTI-BODY STEP into its N distinct, non-fused solids
+        // (assembly-motion inference M0), returning their arena handles in canonical order
+        // (centroid, then volume). A member method (returns a `rust::Vec`, not the shared
+        // `ImportResult` struct). 0 separable solids -> Err (E0448); symmetric twins that
+        // cannot be ordered -> Err (E0466); a malformed read -> Err.
+        fn import_assembly(self: Pin<&mut OcctCtx>, path: &str) -> Result<Vec<usize>>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
         fn write_stl(
             self: Pin<&mut OcctCtx>,
@@ -248,6 +298,21 @@ fn err(e: cxx::Exception) -> GeometryError {
 fn mate_err(e: cxx::Exception) -> GeometryError {
     let msg = e.what();
     for code in ["E0450", "E0451", "E0448"] {
+        if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
+            return GeometryError::new(rest.trim()).with_code(code);
+        }
+    }
+    GeometryError::new(msg)
+}
+
+/// Map an `import_assembly` shim exception to a [`GeometryError`], extracting the E-code the
+/// shim encoded as a leading `E0448:` (no separable solid to explode) / `E0466:` (symmetric
+/// twins that cannot be canonically ordered) tag. The lowerer surfaces the carried code as
+/// the localized diagnostic; an untagged message (a plain malformed read) defaults to no
+/// code (the lowerer falls back to E0446, the read-failure class).
+fn assembly_err(e: cxx::Exception) -> GeometryError {
+    let msg = e.what();
+    for code in ["E0448", "E0466"] {
         if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
             return GeometryError::new(rest.trim()).with_code(code);
         }
@@ -612,12 +677,52 @@ impl GeometryBackend for OcctBackend {
         Ok((Handle(r.handle), r.hash))
     }
 
+    fn import_assembly(&mut self, path: &Path) -> GeometryResult<(Vec<Handle>, String)> {
+        let p = path_str(path)?;
+        // Explode the multi-body STEP into canonically-ordered member handles (E0448 on no
+        // separable solid, E0466 on un-orderable symmetric twins — surfaced by
+        // `assembly_err`).
+        let handles = self
+            .ctx
+            .pin_mut()
+            .import_assembly(p)
+            .map_err(assembly_err)?;
+        // The per-build content hash (§4.2) is the FNV-1a of the file BYTES — identical to
+        // the C++ `hash_file_bytes` `import_step` computes (same offset/prime/format), so
+        // the recorded hash is stable across both readers. Computed Rust-side (a member
+        // method returning a Vec cannot also return the shared struct that carries a
+        // String); the caller has already gated the file's existence (E0445) + sandbox
+        // (E0458), so the read succeeds.
+        let bytes = std::fs::read(path).map_err(|e| {
+            GeometryError::new(format!(
+                "could not read imported assembly bytes for the content hash: {e}"
+            ))
+        })?;
+        let hash = datum_core::geom::fnv1a_hex(&bytes);
+        Ok((handles.into_iter().map(Handle).collect(), hash))
+    }
+
     fn measure_mate(&mut self, h: Handle, mate_code: u8) -> GeometryResult<MateMeasurement> {
         let r = ffi::measure_mate(self.ctx.pin_mut(), h.0, mate_code).map_err(mate_err)?;
         Ok(MateMeasurement {
             diameter: r.diameter,
             depth: r.depth,
+            axis_dir: [r.axis_dir_x, r.axis_dir_y, r.axis_dir_z],
+            axis_loc: [r.axis_loc_x, r.axis_loc_y, r.axis_loc_z],
         })
+    }
+
+    fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
+        let r = ffi::measure_bbox(self.ctx.pin_mut(), h.0).map_err(err)?;
+        Ok(BBox {
+            min: [r.min_x, r.min_y, r.min_z],
+            max: [r.max_x, r.max_y, r.max_z],
+        })
+    }
+
+    fn centroid(&mut self, h: Handle) -> GeometryResult<[f64; 3]> {
+        let r = ffi::centroid(self.ctx.pin_mut(), h.0).map_err(err)?;
+        Ok([r.x, r.y, r.z])
     }
 
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
@@ -1431,6 +1536,38 @@ mod tests {
         );
         assert!(
             b.bounding_extent(Handle(99), 1.0, 0.0, 0.0).is_err(),
+            "an out-of-range handle is a clean Err, not a crash"
+        );
+    }
+
+    #[test]
+    fn measure_bbox_returns_the_exact_corners_of_a_known_box() {
+        // A 10x20x5 box built at the origin spans [0,0,0]..[10,20,5]; translating it
+        // to a known position shifts both corners rigidly. The exact-geometry box is
+        // tight within OCCT's tiny fixed Bnd_Box enlargement (~1e-7), well under 1e-6.
+        let mut b = OcctBackend::new();
+        let bx = b.box3(10.0, 20.0, 5.0).expect("box");
+        let moved = b.translate(bx, 3.0, 4.0, 5.0).expect("translate");
+        let bb = b.measure_bbox(moved).expect("bbox of a solid");
+        let expect_min = [3.0, 4.0, 5.0];
+        let expect_max = [13.0, 24.0, 10.0];
+        for i in 0..3 {
+            assert!(
+                (bb.min[i] - expect_min[i]).abs() < 1e-6,
+                "min[{i}] should be {}, got {}",
+                expect_min[i],
+                bb.min[i]
+            );
+            assert!(
+                (bb.max[i] - expect_max[i]).abs() < 1e-6,
+                "max[{i}] should be {}, got {}",
+                expect_max[i],
+                bb.max[i]
+            );
+        }
+        // An out-of-range handle is a clean Err, never a panic.
+        assert!(
+            b.measure_bbox(Handle(99)).is_err(),
             "an out-of-range handle is a clean Err, not a crash"
         );
     }

@@ -254,6 +254,49 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Effort: human ~1-2 hrs → CC a quick task (one `build.rs` / version-sync change)._  
   _Source: noticed wiring the title-block version in the M11 `datum draw` build._
 
+## Assembly-motion inference (deferred from the /plan-eng-review, 2026-07-07)
+
+The first cut of automatic assembly-motion inference (`datum robot-plan --infer`) ships the
+2-body slip/bayonet vertical slice with conservative sampling. These were consciously deferred
+during the plan review; the design brief is `docs/design/assembly-motion-inference.md`.
+
+- **[P3] Full swept-solid continuous clearance (replace conservative sampling)**  
+  **Priority:** P3  
+  The first cut proves the separation motion with CONSERVATIVE SAMPLING (interval bounded by the
+  measured clearance/feature size, intermediate twist poses sampled, Indeterminate when the safe
+  step can't be established). This closes the tunnelling hole for realistic parts but is still a
+  sampled proof, not a continuous one. The sound-but-heavy alternative is a real swept-solid: build
+  the volume the moving part sweeps along the axis (and through the twist) and boolean-test it
+  against the statics — no inter-sample gap to tunnel through.  
+  _Fix: add a swept-solid clearance path and prefer it over sampling where memory allows. WARNING:
+  swept booleans are exactly what blew up memory on the camera-cutter work (see the memory-bounded
+  clip-sew notes); gate it and keep the sampled path as the bounded fallback._  
+  _Source: codex plan-review hole #2 (point-sampled pull can tunnel); user chose conservative
+  sampling first, swept-solid deferred here._
+
+- **[P3] N-body (3+ part) assembly SEQUENCING for twist joints**  
+  **Priority:** P3  
+  `import_assembly` (M0) already splits a STEP into any number of parts, and the inference is
+  2-body-complete (one moving part vs the static/ground). For N≥3 with twist joints the feature
+  needs an assembly ORDER as well as per-pair motion; the existing insertion-order solver is +Z
+  straight-line only (`insertion.rs:282` degrades any rotation to Indeterminate), so a 3+ part
+  assembly that requires a twist step routes to Indeterminate rather than emitting a confident wrong
+  sequence. That is the correct conservative behavior, but full N-body twist sequencing is unbuilt.  
+  _Fix: a bounded, deterministic disassembly-sequence search (assembly-by-disassembly / NDBG-style)
+  that orders N parts and infers each part's motion against the already-removed subassembly, holding
+  the fuel-limited + Indeterminate-over-wrong invariants._  
+  _Source: plan-review scope boundary (test case is the 2-body bayonet)._
+
+- **[P4] Threaded + snap-fit joint inference**  
+  **Priority:** P4  
+  The "rotate-then-straight-pull" motion model can express slip and bayonet only. A thread is a
+  coupled helical unscrew over many turns; a snap needs elastic deformation. Both are physically
+  outside the model, so they return honest `Indeterminate` today.  
+  _Fix: a helical-motion primitive (coupled rotate+translate over the pitch) for threads, and a
+  deformation/clearance-relaxation model for snaps — each a real motion-model extension, not a
+  parameter tweak._  
+  _Source: plan-review NOT-in-scope; motion-model constraint._
+
 ## Completed
 
 - **[P2] `bore_hole` cutter height fallback produced silent wrong geometry** — `lower_bore_hole`

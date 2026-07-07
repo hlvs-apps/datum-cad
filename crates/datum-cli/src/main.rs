@@ -223,6 +223,32 @@ enum Command {
         color: bool,
     },
 
+    /// Plan a ROBOT assembly of the design and write a plan folder (manifest + per-part sheets).
+    ///
+    /// Compiles + solves the assembly (the `assembly` path), then builds the deterministic
+    /// robot-plan manifest: one part plan (pick pose, seat pose, measured grasp, pick→seat
+    /// motion) per sub-part, in solved order. For EACH member it renders a SHADED four-view
+    /// sheet of the part IN ITS OWN FEEDER FRAME with the grip point + jaw-close direction
+    /// drawn on, and writes `plan.json` (pretty). `-o` is a DIRECTORY (created if missing).
+    /// Needs the `occt` feature to measure grasps; without it every grasp is INDETERMINATE
+    /// and the command exits `3` (never a fabricated plan).
+    RobotPlan {
+        /// The .datum source file (or module directory) to plan.
+        file: PathBuf,
+
+        /// Output DIRECTORY (REQUIRED). Receives `plan.json` + one `part-N.png` per part.
+        #[arg(short, long)]
+        output: PathBuf,
+
+        /// INFER the assembly motion from a multi-body imported assembly (no declared
+        /// connectors): explode the emitted `import_assembly` into its members and recover the
+        /// insertion + any lock twist from geometry. Without this flag behavior is unchanged
+        /// (the motion comes from the declared connectors, never inferred). An un-inferrable /
+        /// unmeasurable assembly is INDETERMINATE (exit 3), never a fabricated plan.
+        #[arg(long)]
+        infer: bool,
+    },
+
     /// Generate a configured wrapper for a part function's arguments.
     ///
     /// Discovers the tunable (Length/Angle/Count) arguments of a part function,
@@ -304,6 +330,11 @@ fn main() -> ExitCode {
             output,
             color,
         } => run_draw(&file, &output, color),
+        Command::RobotPlan {
+            file,
+            output,
+            infer,
+        } => run_robot_plan(&file, &output, infer),
         Command::Configure {
             file,
             fn_name,
@@ -1529,6 +1560,778 @@ fn draw(
          `draw` needs the `occt` feature"
     );
     Err(vec![])
+}
+
+/// Run `datum robot-plan <FILE> -o <DIR>`: compile + solve the assembly, build the
+/// deterministic robot-plan manifest, render one own-frame shaded sheet (with the grip
+/// overlay) per sub-part, and write `plan.json` + the sheets into `output`.
+///
+/// The compile / select path mirrors `assembly` (a missing file is exit 2, a rejected
+/// design exit 1). Robot-plan MEASURES each part's grasp, so — exactly like `draw` — a build
+/// without the `occt` feature can never measure: every grasp is INDETERMINATE and the command
+/// exits `3` (never a fabricated plan), before touching the kernel. The OCCT-gated
+/// [`robot_plan`] does the measurement + rendering under the feature.
+fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
+    // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
+    let filename = file.display().to_string();
+    let result = compile_input(file);
+    let source = result.source.clone();
+
+    if !result.accepted() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        return ExitCode::FAILURE;
+    }
+    // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+    }
+
+    // Surface every deliverable + its effective process (the M6 per-part process).
+    println!(
+        "{}{}",
+        describe_deliverables(&result, &filename),
+        describe_default_process(&result)
+    );
+
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to plan");
+        return ExitCode::from(2);
+    };
+
+    // No-OCCT gate (exactly like `draw`): robot-plan can only MEASURE grasps with the kernel;
+    // without it every grasp is INDETERMINATE, so the plan is never produced — exit 3. Under
+    // `--infer` the arity of a multi-body import is also unknown without the kernel (the
+    // explode is a build-time op), so it is Indeterminate for the same reason.
+    #[cfg(not(feature = "occt"))]
+    {
+        let _ = (design, output, infer, &result);
+        eprintln!(
+            "error: this `datum` was built without OCCT (--no-default-features); `robot-plan` \
+             needs the `occt` feature to MEASURE each part's grasp{} — INDETERMINATE, so no \
+             plan was produced (exit 3)",
+            if infer {
+                " (and to explode a multi-body import for `--infer`)"
+            } else {
+                ""
+            }
+        );
+        ExitCode::from(3)
+    }
+    #[cfg(feature = "occt")]
+    {
+        // `--infer` reconstructs the motion from the geometry of a multi-body import instead of
+        // the declared connectors. Its give-ups are INDETERMINATE (exit 3), distinct from a
+        // hard failure (exit 1) — a genuinely un-inferrable assembly is not a tool error.
+        if infer {
+            return match robot_plan_infer(design, &result, output) {
+                Ok(message) => {
+                    println!("{message}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    if !err.diags.is_empty() {
+                        eprint!("{}", render_all(&err.diags, &filename, &source));
+                    }
+                    eprintln!("{}", err.message);
+                    err.code
+                }
+            };
+        }
+        match robot_plan(design, output) {
+            Ok(message) => {
+                println!("{message}");
+                ExitCode::SUCCESS
+            }
+            Err(diags) => {
+                if !diags.is_empty() {
+                    eprint!("{}", render_all(&diags, &filename, &source));
+                }
+                eprintln!("error: robot-plan failed");
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+/// Build the robot-plan manifest, render one own-frame shaded sheet per sub-part (with its
+/// grip overlay), and write `plan.json` + the sheets into `output`.
+///
+/// EACH member is lowered SEPARATELY in its OWN feeder frame (not the assembled seat
+/// placement handed back by the solver), so its pick/feeder image shows the part as
+/// presented at the feeder — the frame the manifest's own-frame grasp was measured in. The
+/// grip point + jaw-close direction (from the manifest `Grip`) are drawn on each sheet.
+/// `plan.json` is deterministic (a `Vec`-ordered manifest, finiteness-gated before
+/// serialization); the shaded PNGs are per-machine GPU renders (like `draw --color`). Every
+/// failure is a localized diagnostic, never a panic. Returns a success line, or diagnostics.
+#[cfg(feature = "occt")]
+fn robot_plan(
+    design: &datum_core::ir::Design,
+    output: &Path,
+) -> Result<String, Vec<datum_core::Diagnostic>> {
+    use datum_core::assembly::{build_graph, solve};
+    use datum_core::draw::{project_drawing_with, GripOverlay, GripperOverlay, ReferenceMarker};
+    use datum_core::geom::{lower_shape_to, GeometryBackend, Handle};
+    use datum_core::robot_plan::{build_manifest, MotionStep};
+    use datum_core::{Diagnostic, Span};
+    use datum_occt::OcctBackend;
+
+    // A plain-error diagnostic (no code) for an I/O failure — matching the `draw` path.
+    let io_err = |msg: String| vec![Diagnostic::error(msg, Span::new(0, 0))];
+
+    let graph = build_graph(design);
+    let solved = solve(design, &graph);
+
+    let mut backend = OcctBackend::new();
+    // The manifest measures each part's OWN-FRAME grasp box via the backend; an ungraspable
+    // / disconnected / non-finite part is a localized E06xx diagnostic (exit 1).
+    let manifest =
+        build_manifest(design, &graph, &solved, &mut backend).map_err(|d| vec![d])?;
+
+    // The output DIRECTORY (created if missing) receives plan.json + the per-part sheets.
+    std::fs::create_dir_all(output).map_err(|e| {
+        io_err(format!("could not create output directory {}: {e}", output.display()))
+    })?;
+
+    // The project's canonical version (the workspace VERSION file), embedded at compile time.
+    let version = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"))
+        .trim()
+        .to_string();
+
+    // Render one own-frame shaded sheet per member, with its grip overlay. `zip` pairs each
+    // graph member with its plan in the SAME solved order (both are member-ordered `Vec`s),
+    // so no indexing can panic even if the lengths ever drifted.
+    for (part, plan) in graph.parts.iter().zip(manifest.parts.iter()) {
+        // OWN FRAME: lower THIS member's shape subtree at its CAD frame — NOT the assembled
+        // seat placement — so the sheet is the part as fed to the robot.
+        let (handle, _placements) = lower_shape_to(design, &mut backend, part.shape)?;
+        let (mut drawing, warnings) = project_drawing_with(
+            &mut backend,
+            handle,
+            plan.name.clone(),
+            version.clone(),
+            /*shaded=*/ true,
+        )
+        .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+        // A dropped view is never silent — print each per-view warning.
+        for w in &warnings {
+            println!("note: {w}");
+        }
+        // Attach the measured grip(s) as own-frame overlays: the grasp point + the jaw-close
+        // span (position ± close_axis · jaw_width/2). The layout projects them into all four
+        // views consistently.
+        drawing.overlays = plan
+            .grip
+            .iter()
+            .map(|g| GripOverlay {
+                position: g.position,
+                close_axis: g.close_axis,
+                half_len_mm: g.jaw_width_mm * 0.5,
+            })
+            .collect();
+        let png = drawing.render_png();
+        let path = output.join(&plan.image);
+        std::fs::write(&path, &png)
+            .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))?;
+
+        // The "how to grab" sheet: the SAME own-frame shaded part, but with a two-jaw parallel
+        // gripper drawn straddling the measured grasp (fingers offset along the close axis,
+        // approaching along the grip's approach axis), in a distinct color. The plain
+        // `part-N.png` above stays clean (crosshair + jaw span only); this adds the gripper.
+        drawing.grippers = plan
+            .grip
+            .iter()
+            .map(|g| GripperOverlay {
+                position: g.position,
+                close_axis: g.close_axis,
+                approach: g.approach,
+                jaw_width_mm: g.jaw_width_mm,
+            })
+            .collect();
+        let grab_png = drawing.render_png();
+        let grab_path = output.join(&plan.grab_image);
+        std::fs::write(&grab_path, &grab_png)
+            .map_err(|e| io_err(format!("could not write {}: {e}", grab_path.display())))?;
+    }
+
+    // --- Whole-assembly BUILD-SEQUENCE images: start + one after each motion step ---
+    //
+    // So an AI can watch the build progress: `start.png` shows the ground part seated with each
+    // mated part held at its `start_pose` standoff; then one image after every motion step
+    // (Insert seats along −Z, Twist locks about +Z). Each image marks the WORLD ORIGIN (the
+    // datum reference every part is placed against) in a distinct colour.
+    //
+    // Lower each member ONCE in its own frame; the base handle is reused (transformed) at every
+    // configuration — `translate`/`rotate_z` return FRESH handles, so the base stays valid.
+    let mut base_handles: Vec<Handle> = Vec::with_capacity(graph.parts.len());
+    for part in &graph.parts {
+        let (h, _placements) = lower_shape_to(design, &mut backend, part.shape)?;
+        base_handles.push(h);
+    }
+
+    // The current world pose of each member: a translation plus an accumulated +Z twist (poses
+    // are Rz + translation only). The ground (member 0) seats from the start; every mated part
+    // is held at its `start_pose` (+Z standoff, identity rotation), ready to insert.
+    let mut trans: Vec<[f64; 3]> = Vec::with_capacity(manifest.parts.len());
+    let mut twist: Vec<f64> = Vec::with_capacity(manifest.parts.len());
+    for (i, plan) in manifest.parts.iter().enumerate() {
+        trans.push(if i == 0 { plan.seat.translation } else { plan.start_pose.translation });
+        twist.push(0.0);
+    }
+
+    // The datum-reference marker: the world origin plus short +X/+Y/+Z axis stubs, drawn on
+    // every assembly-state image in its own colour.
+    let ref_marker = ReferenceMarker { position: [0.0, 0.0, 0.0], axis_len_mm: 12.0 };
+
+    // Render the assembly at the CURRENT pose set: place each member (rotate_z twist, then
+    // translate), compound, shaded-project, mark the datum origin, and write `filename`.
+    let render_state = |backend: &mut OcctBackend,
+                        trans: &[[f64; 3]],
+                        twist: &[f64],
+                        filename: &str|
+     -> Result<(), Vec<Diagnostic>> {
+        let mut handles: Vec<Handle> = Vec::with_capacity(base_handles.len());
+        for (i, &base) in base_handles.iter().enumerate() {
+            let rotated = backend
+                .rotate_z(base, twist[i])
+                .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+            let placed = backend
+                .translate(rotated, trans[i][0], trans[i][1], trans[i][2])
+                .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+            handles.push(placed);
+        }
+        let root = backend
+            .compound(&handles)
+            .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+        let (mut drawing, warnings) = project_drawing_with(
+            backend,
+            root,
+            "assembly".to_string(),
+            version.clone(),
+            /*shaded=*/ true,
+        )
+        .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+        for w in &warnings {
+            println!("note: {w}");
+        }
+        drawing.reference_markers = vec![ref_marker];
+        let png = drawing.render_png();
+        let path = output.join(filename);
+        std::fs::write(&path, &png)
+            .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))
+    };
+
+    // start.png — the retracted, aligned start configuration.
+    render_state(&mut backend, &trans, &twist, &manifest.start_image)?;
+
+    // Walk the mated parts' motion paths in the SAME order the manifest built its `steps`,
+    // applying each step to its part's current pose, then rendering the resulting state.
+    let mut step_idx = 0usize;
+    for (i, plan) in manifest.parts.iter().enumerate().skip(1) {
+        for step in &plan.path {
+            match step {
+                MotionStep::Insert { axis, distance_mm } => {
+                    trans[i][0] += axis[0] * distance_mm;
+                    trans[i][1] += axis[1] * distance_mm;
+                    trans[i][2] += axis[2] * distance_mm;
+                }
+                MotionStep::Twist { angle_deg, .. } => {
+                    twist[i] += angle_deg.to_radians();
+                }
+            }
+            let image = manifest.steps[step_idx].image.clone();
+            render_state(&mut backend, &trans, &twist, &image)?;
+            step_idx += 1;
+        }
+    }
+
+    // plan.json — pretty, deterministic (the manifest is `Vec`-ordered + finiteness-gated).
+    let json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| io_err(format!("could not serialize the robot plan: {e}")))?;
+    let plan_path = output.join("plan.json");
+    std::fs::write(&plan_path, json)
+        .map_err(|e| io_err(format!("could not write {}: {e}", plan_path.display())))?;
+
+    let n = manifest.parts.len();
+    let s = manifest.steps.len();
+    Ok(format!(
+        "OK: wrote robot plan to {} ({} part{}: plan.json + {} sheet{} + {} grab sheet{} + start.png + {} step image{})",
+        output.display(),
+        n,
+        if n == 1 { "" } else { "s" },
+        n,
+        if n == 1 { "" } else { "s" },
+        n,
+        if n == 1 { "" } else { "s" },
+        s,
+        if s == 1 { "" } else { "s" },
+    ))
+}
+
+/// A `robot-plan --infer` failure, carrying the localized diagnostics AND the exit CODE the
+/// give-up maps to: an INDETERMINATE / IMPOSSIBLE inference is exit 3 (no plan could be honestly
+/// recovered — not a tool error), a usage problem (not a multi-body import) is exit 2, a hard
+/// build/render failure is exit 1.
+#[cfg(feature = "occt")]
+struct InferError {
+    code: ExitCode,
+    diags: Vec<datum_core::Diagnostic>,
+    message: String,
+}
+
+/// INFER the robot-assembly motion of a multi-body imported assembly from GEOMETRY (assembly-
+/// motion inference M4) and write the SAME `plan.json` + sheets + build-sequence images the
+/// declared path emits.
+///
+/// The emitted deliverable must be a single `import_assembly` (a multi-body STEP). Its members
+/// are exploded ([`explode_imported_assembly`]) in the canonical order, the ordered `(member-0,
+/// member-1)` pair is fed to [`infer_pair_motion`] (M1 axis → M2 straight-separation → M3 twist
+/// search), and the recovered motion is REDUCED to the canonical `+Z` frame
+/// ([`reduce_axis_to_z`]) so the shipped `+Z` pose/standoff/grip + rendering code is reused
+/// unchanged. member-0 is GROUND (seated first, `[Insert]` only); member-1 is the MOVING part,
+/// carrying the inferred `[Insert]` (slip) or `[Insert, Twist(θ)]` (bayonet).
+///
+/// A genuinely un-inferrable / unmeasurable / physically-impossible assembly is an
+/// [`InferError`] with exit 3 (localized E-code), never a fabricated plan. Only the
+/// two-body vertical slice is supported; a different member count is Indeterminate.
+#[cfg(feature = "occt")]
+fn robot_plan_infer(
+    design: &datum_core::ir::Design,
+    result: &CompileResult,
+    output: &Path,
+) -> Result<String, InferError> {
+    use datum_core::assembly::{AssemblyGraph, SolveResult, SubPart, Transform};
+    use datum_core::geom::{explode_imported_assembly, GeometryBackend, Handle};
+    use datum_core::motion_infer::{infer_pair_motion, reduce_axis_to_z, MateTol, MatingAxis, PairMotion};
+    use datum_core::robot_plan::{
+        build_manifest_with_paths, MotionStep, DEFAULT_JAW_MAX_MM, START_STANDOFF_MM,
+    };
+    use datum_core::{Diagnostic, Span};
+    use datum_occt::OcctBackend;
+
+    // The emitted deliverable to infer from: exactly one `emit`, whose shape is present.
+    let deliverable = match result.emits.as_slice() {
+        [one] => match one.shape {
+            Some(shape) => shape,
+            None => {
+                return Err(InferError {
+                    code: ExitCode::from(2),
+                    diags: Vec::new(),
+                    message: "error: `robot-plan --infer` needs a multi-body `import_assembly` \
+                              deliverable to infer the motion from, but the emitted deliverable \
+                              is a purchased part with no made solid"
+                        .to_string(),
+                })
+            }
+        },
+        [] => {
+            return Err(InferError {
+                code: ExitCode::from(2),
+                diags: Vec::new(),
+                message: "error: nothing to infer: the program declared no `emit <deliverable>;`"
+                    .to_string(),
+            })
+        }
+        many => {
+            return Err(InferError {
+                code: ExitCode::from(2),
+                diags: Vec::new(),
+                message: format!(
+                    "error: `robot-plan --infer` needs exactly one deliverable, but the program \
+                     has {} `emit`s — infer one multi-body assembly per file",
+                    many.len()
+                ),
+            })
+        }
+    };
+    let span = design
+        .shapes
+        .get(deliverable.0)
+        .map(|s| s.span)
+        .unwrap_or_else(|| Span::new(0, 0));
+
+    let mut backend = OcctBackend::new();
+
+    // EXPLODE the imported assembly into its distinct, non-fused members (the only place the
+    // asset is read). A non-`import_assembly` deliverable is E0402 → a usage error (exit 2);
+    // any other explode failure is a hard build error (exit 1).
+    let members = explode_imported_assembly(design, &mut backend, deliverable).map_err(|d| {
+        let is_usage = d.code.as_deref() == Some("E0402");
+        InferError {
+            code: if is_usage {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            },
+            diags: vec![d],
+            message: "error: robot-plan --infer could not explode the imported assembly".to_string(),
+        }
+    })?;
+
+    // Only the TWO-BODY vertical slice is supported; N-body sequencing is deferred (TODOS.md).
+    if members.len() != 2 {
+        return Err(InferError {
+            code: ExitCode::from(3),
+            diags: vec![Diagnostic::error(
+                format!(
+                    "assembly-motion inference supports the two-body slice only; this import \
+                     exploded into {} members — INDETERMINATE (no plan produced)",
+                    members.len()
+                ),
+                span,
+            )
+            .with_code("E0482")],
+            message: "error: robot-plan --infer is indeterminate".to_string(),
+        });
+    }
+    let static_h = members[0];
+    let moving_h = members[1];
+
+    // Run the M1→M2→M3 pipeline over the ordered pair (member-0 = ground/static, member-1 =
+    // moving). An honest give-up (Indeterminate/Impossible) is exit 3 with the localized E-code.
+    let indet3 = |code: &'static str, reason: String| InferError {
+        code: ExitCode::from(3),
+        diags: vec![Diagnostic::error(
+            format!("assembly-motion inference: {reason}"),
+            span,
+        )
+        .with_code(code)],
+        message: "error: robot-plan --infer is indeterminate".to_string(),
+    };
+    let (axis, moving_steps): (MatingAxis, Vec<MotionStep>) =
+        match infer_pair_motion(&mut backend, static_h, moving_h, &MateTol::default()) {
+            // Emit the PROVEN full-clear retraction as the Insert travel — NOT a fixed 25 mm.
+            // A deep/tall assembly needing (say) 80 mm to clear starts fully retracted, and the
+            // start pose (derived from this Insert by `build_manifest_with_paths`) is the actual
+            // collision-free pose, not one buried inside the static part.
+            PairMotion::Slip {
+                axis,
+                insert_distance_mm,
+            } => (axis, vec![canonical_insert(insert_distance_mm)]),
+            PairMotion::Twist {
+                axis,
+                twist_rad,
+                insert_distance_mm,
+            } => {
+                // The recovered DISASSEMBLY twist θ ∈ (0, 2π]; the ASSEMBLY lock twist is −θ
+                // played backwards, normalized to (−180°, 180°].
+                let assembly_deg = normalize_deg(-twist_rad.to_degrees());
+                (
+                    axis,
+                    vec![
+                        canonical_insert(insert_distance_mm),
+                        MotionStep::Twist {
+                            axis: [0.0, 0.0, 1.0],
+                            center: [0.0, 0.0, 0.0],
+                            angle_deg: assembly_deg,
+                        },
+                    ],
+                )
+            }
+            PairMotion::Indeterminate { code, reason } => return Err(indet3(code, reason)),
+            PairMotion::Impossible { code, reason } => return Err(indet3(code, reason)),
+        };
+
+    // REDUCE the recovered world-space mating axis to the canonical +Z frame: a rigid transform
+    // that carries the axis LINE onto +Z through the origin, applied to BOTH members. Then the
+    // shipped +Z standoff/insert/twist code renders correctly for ANY inferred axis. The guard
+    // cannot fail here (infer_pair_motion already proved the axis reduces), but is honest if it
+    // somehow does.
+    let (rax, ray, raz, rangle) = reduce_axis_to_z(axis.dir).ok_or_else(|| {
+        indet3(
+            datum_core::motion_infer::E_NO_MATING_AXIS,
+            "the recovered mating axis could not be reduced to a canonical +Z frame".to_string(),
+        )
+    })?;
+    let hard = |e: datum_core::geom::GeometryError| InferError {
+        code: ExitCode::FAILURE,
+        diags: vec![e.into_diagnostic(span)],
+        message: "error: robot-plan --infer failed to build the canonical-frame geometry".to_string(),
+    };
+    // T = Rotate(axis→+Z) ∘ Translate(−loc): translate the axis point to the origin, then rotate
+    // by the INVERSE of align_z_to (−angle about the same axis) so the axis direction lands on +Z.
+    let to_z = |backend: &mut OcctBackend, h: Handle| -> Result<Handle, InferError> {
+        let t = backend
+            .translate(h, -axis.loc[0], -axis.loc[1], -axis.loc[2])
+            .map_err(hard)?;
+        backend.rotate(t, rax, ray, raz, -rangle).map_err(hard)
+    };
+    let base_handles: Vec<Handle> = vec![to_z(&mut backend, static_h)?, to_z(&mut backend, moving_h)?];
+
+    // A synthetic 2-member graph + solve: both seated at the identity (the members already carry
+    // their canonical-frame world poses), no connectors. The shape id is the import leaf for both
+    // (used only for the naming/span, never re-lowered — the paths + grasp boxes are injected).
+    let graph = AssemblyGraph {
+        parts: vec![
+            SubPart { shape: deliverable, index: 0 },
+            SubPart { shape: deliverable, index: 1 },
+        ],
+        edges: Vec::new(),
+        dangling: Vec::new(),
+    };
+    let solve = SolveResult {
+        placements: vec![Some(Transform::IDENTITY), Some(Transform::IDENTITY)],
+        disconnected: Vec::new(),
+        redundant_connectors: Vec::new(),
+    };
+
+    // Build the manifest: grasp boxes MEASURED on the canonical-frame members, motion paths
+    // INJECTED (member-0 = ground `[Insert]`; member-1 = the inferred slip/bayonet path).
+    let bbox_err = |d: Diagnostic| InferError {
+        code: ExitCode::FAILURE,
+        diags: vec![d],
+        message: "error: robot-plan --infer failed to measure a part's grasp".to_string(),
+    };
+    let manifest = {
+        let base = &base_handles;
+        let backend_ref = &mut backend;
+        build_manifest_with_paths(
+            design,
+            &graph,
+            &solve,
+            DEFAULT_JAW_MAX_MM,
+            |i| {
+                backend_ref.measure_bbox(base[i]).map_err(|e| {
+                    let mut d = e.into_diagnostic(span);
+                    if d.code.is_none() {
+                        d = d.with_code("E0602");
+                    }
+                    d
+                })
+            },
+            |i, _parent, _seat| {
+                if i == 0 {
+                    vec![canonical_insert(START_STANDOFF_MM)]
+                } else {
+                    moving_steps.clone()
+                }
+            },
+        )
+        .map_err(bbox_err)?
+    };
+
+    // Render the sheets + build-sequence images + plan.json exactly as the declared path does,
+    // driving the CANONICAL-FRAME member handles (which already carry their world poses).
+    write_infer_plan(
+        &mut backend,
+        &manifest,
+        &base_handles,
+        output,
+        span,
+    )
+}
+
+/// A canonical `+Z` seating insert (−Z travel by the standoff) — the SAME `MotionStep::Insert`
+/// the declared path emits, so the inferred `plan.json` matches its shape.
+#[cfg(feature = "occt")]
+fn canonical_insert(standoff: f64) -> datum_core::robot_plan::MotionStep {
+    datum_core::robot_plan::MotionStep::Insert {
+        axis: [0.0, 0.0, -1.0],
+        distance_mm: standoff,
+    }
+}
+
+/// Normalize an angle (degrees) into the half-open interval `(−180°, 180°]` — deterministic.
+#[cfg(feature = "occt")]
+fn normalize_deg(deg: f64) -> f64 {
+    let wrapped = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    // rem_euclid maps −180 to +180's slot boundary; keep the closed +180 end deterministic.
+    if wrapped <= -180.0 {
+        wrapped + 360.0
+    } else {
+        wrapped
+    }
+}
+
+/// Render an INFERRED plan's per-part sheets, grab sheets, build-sequence images, and
+/// `plan.json` from the CANONICAL-FRAME member handles (own-frame == world for an imported
+/// member). Mirrors the declared `robot_plan` renderer, but the base handles are the exploded,
+/// +Z-reduced members rather than per-member lowered shapes.
+#[cfg(feature = "occt")]
+fn write_infer_plan(
+    backend: &mut datum_occt::OcctBackend,
+    manifest: &datum_core::robot_plan::Manifest,
+    base_handles: &[datum_core::geom::Handle],
+    output: &Path,
+    span: datum_core::Span,
+) -> Result<String, InferError> {
+    use datum_core::draw::{project_drawing_with, GripOverlay, GripperOverlay, ReferenceMarker};
+    use datum_core::geom::{GeometryBackend, Handle};
+    use datum_core::robot_plan::MotionStep;
+    use datum_core::Diagnostic;
+
+    let render_fail = |diags: Vec<Diagnostic>| InferError {
+        code: ExitCode::FAILURE,
+        diags,
+        message: "error: robot-plan --infer failed to render the plan".to_string(),
+    };
+    let io_err = |msg: String| render_fail(vec![Diagnostic::error(msg, span)]);
+
+    std::fs::create_dir_all(output)
+        .map_err(|e| io_err(format!("could not create output directory {}: {e}", output.display())))?;
+
+    let version = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"))
+        .trim()
+        .to_string();
+
+    // One own-frame shaded sheet + grab sheet per member (the member IS its own frame).
+    for (base, plan) in base_handles.iter().zip(manifest.parts.iter()) {
+        let (mut drawing, warnings) = project_drawing_with(
+            backend,
+            *base,
+            plan.name.clone(),
+            version.clone(),
+            /*shaded=*/ true,
+        )
+        .map_err(|e| render_fail(vec![e.into_diagnostic(span)]))?;
+        for w in &warnings {
+            println!("note: {w}");
+        }
+        drawing.overlays = plan
+            .grip
+            .iter()
+            .map(|g| GripOverlay {
+                position: g.position,
+                close_axis: g.close_axis,
+                half_len_mm: g.jaw_width_mm * 0.5,
+            })
+            .collect();
+        let png = drawing.render_png();
+        let path = output.join(&plan.image);
+        std::fs::write(&path, &png)
+            .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))?;
+
+        drawing.grippers = plan
+            .grip
+            .iter()
+            .map(|g| GripperOverlay {
+                position: g.position,
+                close_axis: g.close_axis,
+                approach: g.approach,
+                jaw_width_mm: g.jaw_width_mm,
+            })
+            .collect();
+        let grab_png = drawing.render_png();
+        let grab_path = output.join(&plan.grab_image);
+        std::fs::write(&grab_path, &grab_png)
+            .map_err(|e| io_err(format!("could not write {}: {e}", grab_path.display())))?;
+    }
+
+    // Build-sequence images: start + one after each motion step. The base handles already carry
+    // their canonical-frame world poses, so ground seats at the identity and the moving member
+    // is held at its +Z standoff.
+    let mut trans: Vec<[f64; 3]> = Vec::with_capacity(manifest.parts.len());
+    let mut twist: Vec<f64> = Vec::with_capacity(manifest.parts.len());
+    for (i, plan) in manifest.parts.iter().enumerate() {
+        trans.push(if i == 0 {
+            plan.seat.translation
+        } else {
+            plan.start_pose.translation
+        });
+        // The base handle is the imported part in its MOUNTED (seated, locked) canonical pose. The
+        // path's Twist steps rotate it FROM the start orientation onto that seat, so to render the
+        // PRE-insert start we pre-rotate the part BACK by the total path twist: a bayonet is
+        // inserted SLOT-ALIGNED and then twisted onto the lock, never driven straight into the
+        // locked pocket. As the Twist step(s) below re-accumulate +θ, the part lands exactly on the
+        // mounted seat (twist returns to 0). Ground / slip parts (no Twist) start at 0.
+        let pre_twist: f64 = plan
+            .path
+            .iter()
+            .map(|s| match s {
+                MotionStep::Twist { angle_deg, .. } => angle_deg.to_radians(),
+                MotionStep::Insert { .. } => 0.0,
+            })
+            .sum();
+        twist.push(-pre_twist);
+    }
+    let ref_marker = ReferenceMarker { position: [0.0, 0.0, 0.0], axis_len_mm: 12.0 };
+
+    let render_state = |backend: &mut datum_occt::OcctBackend,
+                        trans: &[[f64; 3]],
+                        twist: &[f64],
+                        filename: &str|
+     -> Result<(), InferError> {
+        let mut handles: Vec<Handle> = Vec::with_capacity(base_handles.len());
+        for (i, &base) in base_handles.iter().enumerate() {
+            let rotated = backend
+                .rotate_z(base, twist[i])
+                .map_err(|e| render_fail(vec![e.into_diagnostic(span)]))?;
+            let placed = backend
+                .translate(rotated, trans[i][0], trans[i][1], trans[i][2])
+                .map_err(|e| render_fail(vec![e.into_diagnostic(span)]))?;
+            handles.push(placed);
+        }
+        let root = backend
+            .compound(&handles)
+            .map_err(|e| render_fail(vec![e.into_diagnostic(span)]))?;
+        let (mut drawing, warnings) = project_drawing_with(
+            backend,
+            root,
+            "assembly".to_string(),
+            version.clone(),
+            /*shaded=*/ true,
+        )
+        .map_err(|e| render_fail(vec![e.into_diagnostic(span)]))?;
+        for w in &warnings {
+            println!("note: {w}");
+        }
+        drawing.reference_markers = vec![ref_marker];
+        let png = drawing.render_png();
+        let path = output.join(filename);
+        std::fs::write(&path, &png)
+            .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))
+    };
+
+    render_state(backend, &trans, &twist, &manifest.start_image)?;
+
+    let mut step_idx = 0usize;
+    for (i, plan) in manifest.parts.iter().enumerate().skip(1) {
+        for step in &plan.path {
+            match step {
+                MotionStep::Insert { axis, distance_mm } => {
+                    trans[i][0] += axis[0] * distance_mm;
+                    trans[i][1] += axis[1] * distance_mm;
+                    trans[i][2] += axis[2] * distance_mm;
+                }
+                MotionStep::Twist { angle_deg, .. } => {
+                    twist[i] += angle_deg.to_radians();
+                }
+            }
+            let image = manifest.steps[step_idx].image.clone();
+            render_state(backend, &trans, &twist, &image)?;
+            step_idx += 1;
+        }
+    }
+
+    let json = serde_json::to_string_pretty(manifest)
+        .map_err(|e| io_err(format!("could not serialize the robot plan: {e}")))?;
+    let plan_path = output.join("plan.json");
+    std::fs::write(&plan_path, json)
+        .map_err(|e| io_err(format!("could not write {}: {e}", plan_path.display())))?;
+
+    let n = manifest.parts.len();
+    let s = manifest.steps.len();
+    Ok(format!(
+        "OK: wrote INFERRED robot plan to {} ({} part{}: plan.json + {} sheet{} + {} grab sheet{} + start.png + {} step image{})",
+        output.display(),
+        n,
+        if n == 1 { "" } else { "s" },
+        n,
+        if n == 1 { "" } else { "s" },
+        n,
+        if n == 1 { "" } else { "s" },
+        s,
+        if s == 1 { "" } else { "s" },
+    ))
 }
 
 /// Run the Milestone-5 OPTIMIZER: either a PARAM search (`--var/--range/--minimize|

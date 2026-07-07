@@ -129,6 +129,10 @@ struct Checker {
     /// Names bound by `import_geometry <name> "path";` (Pillar 5) — module-scoped,
     /// immutable `Solid`s. A free identifier matching one types as `Type::Solid`.
     module_solids: BTreeSet<String>,
+    /// Names bound by `import_assembly <name> "path";` (assembly-motion inference M0) —
+    /// module-scoped, immutable multi-member `Part`s. A free identifier matching one types
+    /// as `Type::Part` (it is many bodies, so it never casts back to a single `Solid`).
+    module_parts: BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
     /// Current expression-nesting depth (for the stack-overflow guard).
     expr_depth: usize,
@@ -144,6 +148,7 @@ impl Checker {
             fns: BTreeMap::new(),
             imports: BTreeSet::new(),
             module_solids: BTreeSet::new(),
+            module_parts: BTreeSet::new(),
             diagnostics: Vec::new(),
             expr_depth: 0,
             depth_exceeded: false,
@@ -186,6 +191,12 @@ impl Checker {
                     // immutable `Solid`. Record the name so a free identifier
                     // referencing it types as `Solid` (Pillar 5).
                     self.module_solids.insert(d.name.node.clone());
+                }
+                Item::ImportAssembly(d) => {
+                    // `import_assembly <name> "path";` binds a module-scoped, immutable
+                    // multi-member `Part` (assembly-motion inference M0). Record the name
+                    // so a free identifier referencing it types as `Part`.
+                    self.module_parts.insert(d.name.node.clone());
                 }
             }
         }
@@ -284,7 +295,10 @@ impl Checker {
                 // import_geometry bind nothing further checkable here (the asset
                 // path is sandbox-validated by the loader, the name is collected as
                 // a module Solid above).
-                Item::Struct(_) | Item::Import(_) | Item::ImportGeometry(_) => {}
+                Item::Struct(_)
+                | Item::Import(_)
+                | Item::ImportGeometry(_)
+                | Item::ImportAssembly(_) => {}
             }
         }
     }
@@ -827,6 +841,12 @@ impl Checker {
         // when not in the local `scope`.
         if self.module_solids.contains(name) {
             return Type::Solid;
+        }
+        // A module-scoped `import_assembly` binding is an immutable multi-member `Part`
+        // (assembly-motion inference M0). Module-global like a fn name, so it resolves
+        // here even when not in the local `scope`.
+        if self.module_parts.contains(name) {
+            return Type::Part;
         }
         // A built-in process ident (`fdm`, `cnc_mill`, ...) is an obligation
         // target — the v2 replacement for v1's `target` decls.
@@ -1646,6 +1666,38 @@ impl Checker {
                     }
                 }
             }
+            "bayonet" => {
+                self.expect_arity(name, 3, &arg_types, span);
+                // The two operands are provided interfaces (like `connect`/`bolt`).
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Face | Type::Error) {
+                        self.error(
+                            format!(
+                                "`bayonet` operands must be provided interfaces, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+                // The 3rd argument is the locking twist — an ANGLE specifically. A
+                // Length (or any other dimension) here is a dimension mismatch (a
+                // static type error, mirroring revolve's angle slot); the (0, 2π]
+                // RANGE guard fires later at eval (a new E-code, like revolve's
+                // runtime E0428).
+                if let Some((t, s)) = arg_types.get(2) {
+                    if !matches!(t, Type::Scalar(Dimension::Angle) | Type::Error) {
+                        self.error(
+                            format!(
+                                "the 3rd argument of `bayonet` (lock angle) must be an angle, \
+                                 found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+            }
             _ => unreachable!("is_reserved_callee gate is exhaustive"),
         }
         Type::Unit
@@ -1763,7 +1815,7 @@ impl Scope {
 fn is_reserved_callee(name: &str) -> bool {
     matches!(
         name,
-        "require" | "ensure" | "obligation" | "provide" | "connect" | "bolt"
+        "require" | "ensure" | "obligation" | "provide" | "connect" | "bolt" | "bayonet"
     )
 }
 
@@ -1993,6 +2045,17 @@ fn builtin(name: &str) -> Option<Builtin> {
             ret: Type::Solid,
             variadic_min: Some(1),
         },
+        // `fuse(a, b, ...)` -> a Solid: the boolean UNION of its operands WELDED into
+        // ONE solid (a single connected body), distinct from `union` which keeps its
+        // members as SEPARABLE geometry in a COMPOUND. Variadic over 2+ Solids (a fuse
+        // of a single body is meaningless — the geometry lowering rejects it, E0480),
+        // mirroring `union`'s variadic Builtin shape but with `variadic_min` at 2. A
+        // degenerate fuse (a null boolean result) is rejected at lowering (E0480).
+        "fuse" => Builtin {
+            params: vec![Type::Solid],
+            ret: Type::Solid,
+            variadic_min: Some(2),
+        },
         // `cut(base, tool)` -> the Solid `base` with the Solid `tool` removed
         // (general boolean DIFFERENCE). Unlike `bore_hole` (coaxial round hole),
         // the `tool` may be `move`d/`rotate`d, enabling off-center holes, slots,
@@ -2023,8 +2086,8 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Solid,
         ),
         // `assembly(a, b, ...)` composes its members into a PART (a hierarchy of
-        // sub-parts joined by connectors), distinct from `union` which fuses into a
-        // Solid. Members are parts (a Solid auto-casts to Part), so the param type
+        // sub-parts joined by connectors), distinct from `union` which compounds
+        // separable solids into a Solid. Members are parts (a Solid auto-casts to Part), so the param type
         // is `Part`; the result is a `Part`.
         "assembly" => Builtin {
             params: vec![Type::Part],
@@ -2168,6 +2231,44 @@ mod tests {
             error_messages(&r).is_empty(),
             "a [Solid, Part] list should join to [Part], got: {:?}",
             error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn fuse_is_a_variadic_solid_builtin_over_two_or_more_solids() {
+        // `fuse(a, b, ...)` welds 2+ Solids into ONE Solid — a variadic builtin like
+        // `union`, but with a minimum arity of two (a weld needs two bodies).
+        let ok = r#"
+            fn f() -> Solid {
+                let a: Axis = datum_z();
+                let s1 = cylinder(4.0mm, 6.0mm, a);
+                let s2 = box(3.0mm, 3.0mm, 8.0mm);
+                let s3 = box(2.0mm, 2.0mm, 2.0mm);
+                return fuse(s1, s2, s3);
+            }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "fuse of 2+ solids should type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn fuse_of_a_single_solid_is_an_arity_error() {
+        // A fuse needs at least two bodies to weld — one argument is below the
+        // variadic minimum and is rejected statically (an arity error).
+        let bad = r#"
+            fn f() -> Solid {
+                let a: Axis = datum_z();
+                return fuse(cylinder(4.0mm, 6.0mm, a));
+            }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "fuse(single) must be rejected (needs 2+ solids), but type-checked clean"
         );
     }
 
@@ -2535,6 +2636,78 @@ mod tests {
         assert!(
             !error_messages(&r).is_empty(),
             "revolve with three args must be rejected by typeck"
+        );
+    }
+
+    /// A plate with a provided `Bore` interface, plus a `bayonet(...)` joining two of
+    /// them with `angle` in the 3rd slot — the shared fixture for the bayonet tests.
+    fn bayonet_src(angle: &str) -> String {
+        format!(
+            r#"
+            struct Bore {{ d: Length, fit: FitClass }}
+            fn plate() -> Solid {{
+                let axis: Axis = datum_z();
+                let blank = cylinder(24.0mm, 6.0mm, axis);
+                let body  = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore {{ d: 8.0mm, fit: H12 }});
+                return body;
+            }}
+            fn joined() -> Solid {{
+                let a = plate();
+                let b = plate();
+                bayonet(a.inner, b.inner, {angle});
+                return union(a, b);
+            }}
+            fn main() {{ process fdm; emit joined(); }}
+            "#
+        )
+    }
+
+    #[test]
+    fn bayonet_type_checks() {
+        // `bayonet(interface, interface, Angle)` with the right shapes accepts.
+        let r = typeck(&bayonet_src("30deg"));
+        assert!(
+            error_messages(&r).is_empty(),
+            "bayonet(iface, iface, Angle) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn bayonet_with_a_length_lock_angle_is_a_dimension_error() {
+        // The 3rd slot must be an Angle; a Length there is a dimension mismatch (a
+        // static type error, NOT the runtime range guard E0354).
+        let r = typeck(&bayonet_src("6.0mm"));
+        assert!(
+            !error_messages(&r).is_empty(),
+            "a Length in the lock-angle slot of bayonet must be rejected by typeck"
+        );
+    }
+
+    #[test]
+    fn bayonet_with_wrong_arity_is_rejected() {
+        // `bayonet` is fixed-arity (a, b, angle); dropping the angle is an arity error.
+        let bad = r#"
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body  = bore_hole(cylinder(24.0mm, 6.0mm, axis), 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn joined() -> Solid {
+                let a = plate();
+                let b = plate();
+                bayonet(a.inner, b.inner);
+                return union(a, b);
+            }
+            fn main() { process fdm; emit joined(); }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            !error_messages(&r).is_empty(),
+            "bayonet with two args must be rejected by typeck"
         );
     }
 
@@ -3475,6 +3648,37 @@ mod tests {
             !r.has_errors(),
             "import_geometry must bind a Solid, got: {:?}",
             error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn import_assembly_binds_a_module_scoped_part() {
+        // The bound name types as `Part` at module scope (a multi-member assembly, visible
+        // to any fn like a fn name) — assigning it to a `Part` let and emitting it check.
+        let ok = r#"
+            import_assembly asm "vendor/asm.step";
+            fn main() { process fdm; let p: Part = asm; emit p; }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            !r.has_errors(),
+            "import_assembly must bind a Part, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn imported_assembly_part_does_not_cast_to_solid() {
+        // An imported assembly is MANY bodies, so it types as `Part` and must NOT cast back
+        // to a single `Solid` (the language's Part-does-not-cast-to-Solid rule).
+        let bad = r#"
+            import_assembly asm "vendor/asm.step";
+            fn main() { process fdm; let s: Solid = asm; emit s; }
+        "#;
+        let r = typeck(bad);
+        assert!(
+            r.has_errors(),
+            "binding an imported assembly Part to a Solid must be a type error"
         );
     }
 

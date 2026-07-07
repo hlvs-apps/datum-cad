@@ -229,6 +229,27 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             })
         });
 
+    // import_assembly <name> "relative/path.step";  (assembly-motion inference M0)
+    //
+    // Binds a module-scoped, immutable MULTI-BODY `Part` from an external STEP asset,
+    // reusing the same `Str` token. The path is validated against the E0389 project-root
+    // sandbox at module load (the loader), never here. Structurally identical to
+    // `import_geometry`; only the bound TYPE (a multi-member `Part`) and the lower-time
+    // explode differ.
+    let import_assembly = just(Token::ImportAssembly)
+        .ignore_then(ident())
+        .then(string_lit())
+        .then_ignore(just(Token::Semi))
+        .map_with_span(|(name, path), span: std::ops::Range<usize>| {
+            Item::ImportAssembly(ImportAssemblyDecl {
+                name,
+                path,
+                // Filled by the module loader (which knows the sandbox boundary).
+                root: None,
+                span: span.into(),
+            })
+        });
+
     // pub? struct Name { field: Type, ... }
     let struct_field = ident()
         .then_ignore(just(Token::Colon))
@@ -297,7 +318,13 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             },
         );
 
-    choice((import_geometry, import, struct_decl, fn_decl))
+    choice((
+        import_assembly,
+        import_geometry,
+        import,
+        struct_decl,
+        fn_decl,
+    ))
 }
 
 /// Map a `pub`-present flag to a [`Visibility`].
@@ -934,6 +961,42 @@ mod tests {
                 assert_eq!(d.path.node, "vendor/connector_x.step");
             }
             other => panic!("expected ImportGeometry, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_import_assembly_decl() {
+        // `import_assembly <name> "path.step";` (assembly-motion inference M0) binds
+        // `<name>` to a multi-body asset. It must lex as ONE `ImportAssembly` token
+        // (longest match), never as `import` + an `_assembly` ident, and never collide with
+        // `import_geometry`.
+        let prog = parse_ok(r#"import_assembly bayonet "vendor/bayonet.step";"#);
+        assert_eq!(prog.len(), 1);
+        match &prog[0] {
+            Item::ImportAssembly(d) => {
+                assert_eq!(d.name.node, "bayonet");
+                assert_eq!(d.path.node, "vendor/bayonet.step");
+            }
+            other => panic!("expected ImportAssembly, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn import_geometry_and_import_assembly_coexist() {
+        // The three `import*` keywords are distinguished by the longest-match lexer; adding
+        // `import_assembly` must not break `import` or `import_geometry`.
+        let prog = parse_ok(
+            "import \"a/b\";\nimport_geometry part \"vendor/p.stl\";\nimport_assembly asm \"vendor/a.step\";\n",
+        );
+        assert_eq!(prog.len(), 3);
+        assert!(matches!(prog[0], Item::Import(_)));
+        assert!(matches!(prog[1], Item::ImportGeometry(_)));
+        match &prog[2] {
+            Item::ImportAssembly(d) => {
+                assert_eq!(d.name.node, "asm");
+                assert_eq!(d.path.node, "vendor/a.step");
+            }
+            other => panic!("expected ImportAssembly, got {:?}", other),
         }
     }
 

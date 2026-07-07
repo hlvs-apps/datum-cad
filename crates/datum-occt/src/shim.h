@@ -24,6 +24,8 @@ namespace datum_occt {
 // the complete definition is included where they are defined / called).
 struct ImportResult;
 struct MateResult;
+struct BBoxResult;
+struct CentroidResult;
 
 struct OcctCtx {
   // The shape arena. A handle is an index into this vector.
@@ -240,6 +242,21 @@ struct OcctCtx {
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
 
+  // Read a foreign MULTI-BODY STEP from `path` and EXPLODE it into its N DISTINCT,
+  // NON-FUSED solids (assembly-motion inference M0), pushing each into the arena and
+  // returning their handles in a STABLE CANONICAL order — sorted by centroid (z, then
+  // y, then x), with volume as the tie-break — NEVER the kernel's `TopExp` order, so the
+  // SAME file yields the SAME order across OCCT versions / re-exports (mirroring
+  // `measure_mate`'s canonical discipline). Reads via STEPControl_Reader (gated on
+  // IFSelect_RetDone + a non-null OneShape), then collects every `TopAbs_SOLID`
+  // (`explode_solids`). A STEP that reads but has NO separable solid throws "E0448: …"
+  // (nothing to explode); a pair of solids whose canonical keys (centroid AND volume)
+  // agree within tolerance — symmetric twins that cannot be deterministically ordered —
+  // throws "E0466: …" rather than an arbitrary order. A missing/malformed file throws
+  // (-> a Rust Err), never a crash. Returns the member handles (a `rust::Vec`, which a
+  // member method may return); the content hash is computed Rust-side.
+  rust::Vec<std::size_t> import_assembly(rust::Str path);
+
   // Measurement (M2 detail checkers).
   // Minimal distance between two solids (0 when touching/overlapping).
   double distance(std::size_t a, std::size_t b);
@@ -311,5 +328,20 @@ ImportResult import_stl(OcctCtx& ctx, rust::Str path);
 // cylinder/plane at all (an STL mesh) throws "E0448: …". The Rust side maps each tag to
 // its localized E-code.
 MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code);
+
+// Measure a solid's AXIS-ALIGNED BOUNDING BOX (mm). A FREE function (returns the
+// shared `BBoxResult` struct, like the importers / `measure_mate`). Builds the
+// exact-geometry box (Bnd_Box + BRepBndLib::Add, like `bounding_extent`, falling back
+// to the triangulation for a mesh-only STL) and returns its {min,max} corners. A null /
+// void-box shape throws (-> a Rust Err), never a fabricated box.
+BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h);
+
+// Measure a solid's VOLUMETRIC centroid (center of mass, mm). A FREE function (returns
+// the shared `CentroidResult` struct, like `measure_bbox`). Uses BRepGProp::VolumeProperties
+// + GProp_GProps::CentreOfMass — the SAME machinery `volume` and the assembly-member
+// canonical sort use — so it is the true centroid, NOT the AABB midpoint. Feeds the
+// assembly-motion inference mating-axis sign. A null / zero-volume shape, or a non-finite
+// component, throws (-> a Rust Err), never a fabricated point.
+CentroidResult centroid(OcctCtx& ctx, std::size_t h);
 
 } // namespace datum_occt

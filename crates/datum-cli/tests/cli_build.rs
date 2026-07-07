@@ -7,9 +7,22 @@ fn example(name: &str) -> String {
     format!("{}/../../examples/{name}", env!("CARGO_MANIFEST_DIR"))
 }
 
+/// A process-unique temp path `<stem>_<pid>_<counter>.<ext>` in the system temp
+/// dir. The per-run nonce (process id + a monotonic counter) keeps parallel test
+/// threads — and concurrent `cargo test` invocations — from racing a shared
+/// basename, which otherwise makes a read-back flake. The filename is never
+/// observed by any assertion (only the file's contents / the exit code are), so
+/// this feeds NO nondeterminism into what the tests actually check.
+fn unique_tmp(stem: &str, ext: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("{stem}_{}_{n}.{ext}", std::process::id()))
+}
+
 #[test]
 fn build_bushing_to_stl_exits_zero_and_writes_solid() {
-    let out = std::env::temp_dir().join("datum_cli_bushing.stl");
+    let out = unique_tmp("datum_cli_bushing", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args(["build", &example("bushing.datum"), "-o", out.to_str().unwrap()])
@@ -25,7 +38,7 @@ fn build_bushing_to_stl_exits_zero_and_writes_solid() {
 fn build_box_plate_to_step_exits_zero_and_writes_valid_header() {
     // The `box` builder, end to end through the CLI: the box_plate example must
     // export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_box_plate.step");
+    let out = unique_tmp("datum_cli_box_plate", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -46,7 +59,7 @@ fn build_box_plate_to_step_exits_zero_and_writes_valid_header() {
 fn build_fillet_box_to_step_exits_zero_and_writes_valid_header() {
     // The `fillet` builder, end to end through the CLI: the rounded-block example
     // must export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_fillet_box.step");
+    let out = unique_tmp("datum_cli_fillet_box", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -68,7 +81,7 @@ fn build_import_demo_reads_the_asset_and_reexports_it() {
     // Pillar 5: `import_geometry` end to end through the CLI. `build -o` reads the
     // committed `vendor/cube.step` fixture (the ONLY place the asset is read) and
     // re-exports the foreign B-rep as a valid ISO-10303-21 STEP, exiting 0.
-    let out = std::env::temp_dir().join("datum_cli_import_demo.step");
+    let out = unique_tmp("datum_cli_import_demo", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -109,7 +122,7 @@ fn check_import_demo_reads_no_asset_and_exits_zero() {
 fn build_shell_box_to_step_exits_zero_and_writes_valid_header() {
     // The `shell` builder, end to end through the CLI: the open-top cup example must
     // export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_shell_box.step");
+    let out = unique_tmp("datum_cli_shell_box", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -130,7 +143,7 @@ fn build_shell_box_to_step_exits_zero_and_writes_valid_header() {
 fn build_chamfer_box_to_step_exits_zero_and_writes_valid_header() {
     // The `chamfer` builder, end to end through the CLI: the bevelled-block example
     // must export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_chamfer_box.step");
+    let out = unique_tmp("datum_cli_chamfer_box", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -151,7 +164,7 @@ fn build_chamfer_box_to_step_exits_zero_and_writes_valid_header() {
 fn build_fillet_edges_box_to_step_exits_zero_and_writes_valid_header() {
     // The `fillet_edges` builder, end to end through the CLI: the round-only-the-
     // verticals example must export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_fillet_edges_box.step");
+    let out = unique_tmp("datum_cli_fillet_edges_box", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -172,7 +185,7 @@ fn build_fillet_edges_box_to_step_exits_zero_and_writes_valid_header() {
 fn build_extrude_hexpost_to_step_exits_zero_and_writes_valid_header() {
     // The `extrude` builder, end to end through the CLI: the hex-post example must
     // export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_extrude_hexpost.step");
+    let out = unique_tmp("datum_cli_extrude_hexpost", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -193,7 +206,7 @@ fn build_extrude_hexpost_to_step_exits_zero_and_writes_valid_header() {
 fn build_revolve_disc_to_step_exits_zero_and_writes_valid_header() {
     // The `revolve` builder, end to end through the CLI: the disc example must
     // export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_revolve_disc.step");
+    let out = unique_tmp("datum_cli_revolve_disc", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -214,7 +227,7 @@ fn build_revolve_disc_to_step_exits_zero_and_writes_valid_header() {
 fn build_linear_pattern_to_step_exits_zero_and_writes_valid_header() {
     // The `linear_pattern` builder, end to end through the CLI: the row-of-pegs
     // example must export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_linear_pattern.step");
+    let out = unique_tmp("datum_cli_linear_pattern", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -235,7 +248,7 @@ fn build_linear_pattern_to_step_exits_zero_and_writes_valid_header() {
 fn build_circular_pattern_to_step_exits_zero_and_writes_valid_header() {
     // The `circular_pattern` builder, end to end through the CLI: the bolt-circle
     // example must export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_circular_pattern.step");
+    let out = unique_tmp("datum_cli_circular_pattern", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -257,7 +270,7 @@ fn build_circular_pattern_to_step_exits_zero_and_writes_valid_header() {
 
 #[test]
 fn build_box_plate_to_stl_exits_zero_and_writes_solid() {
-    let out = std::env::temp_dir().join("datum_cli_box_plate.stl");
+    let out = unique_tmp("datum_cli_box_plate", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -276,7 +289,7 @@ fn build_box_plate_to_stl_exits_zero_and_writes_solid() {
 
 #[test]
 fn build_bushing_to_step_exits_zero() {
-    let out = std::env::temp_dir().join("datum_cli_bushing.step");
+    let out = unique_tmp("datum_cli_bushing", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args(["build", &example("bushing.datum"), "-o", out.to_str().unwrap()])
@@ -290,7 +303,7 @@ fn build_bushing_to_step_exits_zero() {
 
 #[test]
 fn build_rejected_program_exits_one_and_writes_nothing() {
-    let out = std::env::temp_dir().join("datum_cli_should_not_exist.stl");
+    let out = unique_tmp("datum_cli_should_not_exist", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args(["build", &example("bad_module.datum"), "-o", out.to_str().unwrap()])
@@ -355,7 +368,7 @@ fn check_bad_dfm_min_wall_exits_one_and_prints_e0500() {
 fn build_bad_dfm_min_wall_exits_one_and_writes_nothing() {
     // `datum build` honors the DFM rejection too: a min-wall-violating part is
     // never exported (exit 1, no geometry file written).
-    let out = std::env::temp_dir().join("datum_cli_bad_dfm_should_not_exist.stl");
+    let out = unique_tmp("datum_cli_bad_dfm_should_not_exist", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -413,7 +426,7 @@ fn verify_interference_demo_exits_nonzero_and_catches_overlap() {
 fn build_passing_example_discharges_and_keeps_the_export() {
     // `build -o` must STILL write the STL even while it discharges obligations,
     // and a passing obligation keeps exit 0.
-    let out = std::env::temp_dir().join("datum_cli_spaced.stl");
+    let out = unique_tmp("datum_cli_spaced", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args(["build", &example("spaced_gears.datum"), "-o", out.to_str().unwrap()])
@@ -430,7 +443,7 @@ fn build_failing_obligation_exits_nonzero_but_still_exports() {
     // A hard-failing obligation flips the exit code, but the export still happens
     // (a real, built solid that violates the obligation — the instructive case).
     // interference_demo's oversized blanks overlap => a caught interference FAIL.
-    let out = std::env::temp_dir().join("datum_cli_interf_fail.stl");
+    let out = unique_tmp("datum_cli_interf_fail", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args(["build", &example("interference_demo.datum"), "-o", out.to_str().unwrap()])
@@ -482,7 +495,7 @@ fn verify_indeterminate_obligation_exits_three() {
 fn build_indeterminate_obligation_exits_three_but_still_exports() {
     // BUG D1: `build -o` on an indeterminate design still WRITES the STL (the
     // geometry is valid) but exits 3 — the obligation was never measured.
-    let out = std::env::temp_dir().join("datum_cli_indeterminate.stl");
+    let out = unique_tmp("datum_cli_indeterminate", "stl");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, _stderr) = run_code(&[
         "build",
@@ -544,9 +557,9 @@ fn build_exports_the_emitted_shape_not_a_trailing_shape() {
             let _ = stray();
         }
     "#;
-    let path = std::env::temp_dir().join("datum_cli_d2_trailing.datum");
+    let path = unique_tmp("datum_cli_d2_trailing", "datum");
     std::fs::write(&path, src).expect("write fixture");
-    let out = std::env::temp_dir().join("datum_cli_d2_trailing.stl");
+    let out = unique_tmp("datum_cli_d2_trailing", "stl");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) =
         run_code(&["build", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
@@ -590,9 +603,9 @@ fn build_multiple_emits_with_one_output_is_a_usage_error_exit_two() {
             emit cover();
         }
     "#;
-    let path = std::env::temp_dir().join("datum_cli_d2_multi.datum");
+    let path = unique_tmp("datum_cli_d2_multi", "datum");
     std::fs::write(&path, src).expect("write fixture");
-    let out = std::env::temp_dir().join("datum_cli_d2_multi.stl");
+    let out = unique_tmp("datum_cli_d2_multi", "stl");
     let _ = std::fs::remove_file(&out);
     let (code, _stdout, stderr) =
         run_code(&["build", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
@@ -658,7 +671,7 @@ fn check_ball_bearing_example_exits_zero() {
 fn build_bolted_plate_to_stl_exits_zero_and_writes_solid() {
     // The made-part-paired-with-a-norm-part example builds: the made plate has real
     // geometry the kernel exports, while the cap screw is a purchased part.
-    let out = std::env::temp_dir().join("datum_cli_bolted_plate.stl");
+    let out = unique_tmp("datum_cli_bolted_plate", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args(["build", &example("bolted_plate.datum"), "-o", out.to_str().unwrap()])
@@ -674,7 +687,7 @@ fn build_bolted_plate_to_stl_exits_zero_and_writes_solid() {
 fn build_with_no_check_obligations_skips_discharge_and_exits_zero() {
     // --no-check-obligations exports without discharging, so even gear_pair (which
     // would fail) exits 0.
-    let out = std::env::temp_dir().join("datum_cli_gearpair_nocheck.stl");
+    let out = unique_tmp("datum_cli_gearpair_nocheck", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -718,7 +731,7 @@ fn check_reports_every_emit_with_its_effective_process() {
             emit body;
         }
     "#;
-    let path = std::env::temp_dir().join("datum_cli_two_emits.datum");
+    let path = unique_tmp("datum_cli_two_emits", "datum");
     std::fs::write(&path, src).expect("write fixture");
     let (ok, stdout) = run(&["check", path.to_str().unwrap()]);
     let _ = std::fs::remove_file(&path);
@@ -1014,7 +1027,7 @@ fn assembly_bolt_circle_exits_zero_no_loose_parts() {
 fn build_gear_chain_to_stl_exits_zero_and_writes_solid() {
     // The OCCT path: `datum build gear_chain.datum -o <tmp>.stl` succeeds — the
     // loop/list/spread front-end lowers cleanly to the kernel with NO geometry change.
-    let out = std::env::temp_dir().join("datum_cli_gear_chain.stl");
+    let out = unique_tmp("datum_cli_gear_chain", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args(["build", &example("gear_chain.datum"), "-o", out.to_str().unwrap()])
@@ -1032,7 +1045,7 @@ fn build_gear_chain_to_stl_exits_zero_and_writes_solid() {
 fn build_sweep_pipe_to_step_exits_zero_and_writes_valid_header() {
     // The `sweep` builder, end to end through the CLI: the elbow-pipe example must
     // export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_sweep_pipe.step");
+    let out = unique_tmp("datum_cli_sweep_pipe", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -1053,7 +1066,7 @@ fn build_sweep_pipe_to_step_exits_zero_and_writes_valid_header() {
 fn build_loft_transition_to_step_exits_zero_and_writes_valid_header() {
     // The `loft` builder, end to end through the CLI: the square-to-round transition
     // example must export a valid ISO-10303-21 STEP and exit 0.
-    let out = std::env::temp_dir().join("datum_cli_loft_transition.step");
+    let out = unique_tmp("datum_cli_loft_transition", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -1175,7 +1188,7 @@ fn build_import_boolean_unions_and_drills_the_imported_solid() {
     // Pillar 5 Phase 2: an imported solid is a first-class BOOLEAN operand end to end.
     // `union(blank, cube)` fuses the foreign cube into geometry we built, then
     // `bore_hole` drills the DERIVED result — exporting a valid STEP and exiting 0.
-    let out = std::env::temp_dir().join("datum_cli_import_boolean.step");
+    let out = unique_tmp("datum_cli_import_boolean", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -1204,7 +1217,7 @@ fn build_import_connect_places_the_imported_solid_by_a_connector() {
     // `connect` and lowered through the assembly solver (no coordinates). `build -o`
     // exports the placed assembly (both the machined socket and the foreign pin) as a
     // valid STEP, exiting 0.
-    let out = std::env::temp_dir().join("datum_cli_import_connect.step");
+    let out = unique_tmp("datum_cli_import_connect", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -1234,7 +1247,7 @@ fn build_packaging_tray_pockets_and_bevels_against_the_bought_part() {
     // Pillar 5 Phase 3 (the headline): the packaging example sizes a pocket to a bought
     // plug's MEASURED mate Ø, ramps the mouth with an insertion bevel, and exports a
     // valid STEP — exit 0. The author never types the foreign part's size.
-    let out = std::env::temp_dir().join("datum_cli_packaging_tray.step");
+    let out = unique_tmp("datum_cli_packaging_tray", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
@@ -1349,7 +1362,7 @@ fn draw_box_plate_to_svg_exits_zero_and_writes_structural_svg() {
     // The straight-edged box, end to end through the CLI: `datum draw` must project the
     // four standard views and write a structurally valid SVG (xml/svg header, at least
     // one projected line, a closing tag), exiting 0.
-    let out = std::env::temp_dir().join("datum_cli_draw_box_plate.svg");
+    let out = unique_tmp("datum_cli_draw_box_plate", "svg");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run_code(&[
         "draw",
@@ -1377,7 +1390,7 @@ fn draw_revolve_disc_to_svg_exits_zero_curved_edge_path() {
     // A round part (the revolved disc) exercises the CURVED-edge tessellation path end
     // to end through the CLI: it still projects non-empty views and writes a valid SVG,
     // exiting 0.
-    let out = std::env::temp_dir().join("datum_cli_draw_revolve_disc.svg");
+    let out = unique_tmp("datum_cli_draw_revolve_disc", "svg");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run_code(&[
         "draw",
@@ -1404,7 +1417,7 @@ fn draw_revolve_disc_to_svg_exits_zero_curved_edge_path() {
 fn draw_missing_file_exits_two() {
     // A missing input path is a usage / I/O error: exit 2, distinct from a compile
     // rejection (exit 1).
-    let out = std::env::temp_dir().join("datum_cli_draw_missing.svg");
+    let out = unique_tmp("datum_cli_draw_missing", "svg");
     let _ = std::fs::remove_file(&out);
     let (code, _stdout, stderr) = run_code(&[
         "draw",
@@ -1424,7 +1437,7 @@ fn draw_missing_file_exits_two() {
 fn draw_unsupported_output_extension_exits_two() {
     // An unsupported output extension (`.dxf`, not one of svg/pdf/png) is a usage error
     // (exit 2), rejected BEFORE compiling — and nothing is written.
-    let out = std::env::temp_dir().join("datum_cli_draw_unsupported_ext.dxf");
+    let out = unique_tmp("datum_cli_draw_unsupported_ext", "dxf");
     let _ = std::fs::remove_file(&out);
     let (code, _stdout, stderr) = run_code(&[
         "draw",
@@ -1444,8 +1457,8 @@ fn draw_unsupported_output_extension_exits_two() {
 fn draw_output_is_byte_identical_across_two_runs() {
     // Determinism: two `datum draw` runs of the SAME design to two UNIQUE files produce
     // byte-identical SVGs (coords are quantized at 1e-4, so this holds per platform).
-    let out1 = std::env::temp_dir().join("datum_cli_draw_determ_1.svg");
-    let out2 = std::env::temp_dir().join("datum_cli_draw_determ_2.svg");
+    let out1 = unique_tmp("datum_cli_draw_determ_1", "svg");
+    let out2 = unique_tmp("datum_cli_draw_determ_2", "svg");
     let _ = std::fs::remove_file(&out1);
     let _ = std::fs::remove_file(&out2);
     let (c1, _s1, e1) = run_code(&[
@@ -1485,7 +1498,7 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 fn draw_box_plate_to_pdf_exits_zero_and_writes_pdf_magic() {
     // `.pdf` output selects the vector-PDF renderer: exit 0, and the file starts with
     // the `%PDF` magic of a PDF document.
-    let out = std::env::temp_dir().join("datum_cli_draw_box_plate_pdf.pdf");
+    let out = unique_tmp("datum_cli_draw_box_plate_pdf", "pdf");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run_code(&[
         "draw",
@@ -1515,7 +1528,7 @@ fn draw_box_plate_to_pdf_exits_zero_and_writes_pdf_magic() {
 fn draw_box_plate_to_png_exits_zero_and_writes_png_signature() {
     // `.png` output selects the raster-PNG renderer: exit 0, and the file starts with
     // the 8-byte PNG signature.
-    let out = std::env::temp_dir().join("datum_cli_draw_box_plate_png.png");
+    let out = unique_tmp("datum_cli_draw_box_plate_png", "png");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run_code(&[
         "draw",
@@ -1545,7 +1558,7 @@ fn draw_box_plate_to_png_exits_zero_and_writes_png_signature() {
 fn draw_box_plate_to_svg_still_exits_zero_regression() {
     // Regression: `.svg` still works after the dispatch change — exit 0 and a structural
     // SVG document.
-    let out = std::env::temp_dir().join("datum_cli_draw_box_plate_svg_regression.svg");
+    let out = unique_tmp("datum_cli_draw_box_plate_svg_regression", "svg");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run_code(&[
         "draw",
@@ -1567,8 +1580,8 @@ fn draw_box_plate_to_svg_still_exits_zero_regression() {
 fn draw_pdf_output_is_byte_identical_across_two_runs() {
     // Determinism: two `.pdf` runs of the SAME design to two UNIQUE files are
     // byte-identical (no timestamps / random IDs in the PDF).
-    let out1 = std::env::temp_dir().join("datum_cli_draw_pdf_determ_1.pdf");
-    let out2 = std::env::temp_dir().join("datum_cli_draw_pdf_determ_2.pdf");
+    let out1 = unique_tmp("datum_cli_draw_pdf_determ_1", "pdf");
+    let out2 = unique_tmp("datum_cli_draw_pdf_determ_2", "pdf");
     let _ = std::fs::remove_file(&out1);
     let _ = std::fs::remove_file(&out2);
     let (c1, _s1, e1) = run_code(&[
@@ -1599,8 +1612,8 @@ fn draw_pdf_output_is_byte_identical_across_two_runs() {
 fn draw_png_output_is_byte_identical_across_two_runs() {
     // Determinism: two `.png` runs of the SAME design to two UNIQUE files are
     // byte-identical (fixed raster size, stored DEFLATE, fixed CRC/Adler).
-    let out1 = std::env::temp_dir().join("datum_cli_draw_png_determ_1.png");
-    let out2 = std::env::temp_dir().join("datum_cli_draw_png_determ_2.png");
+    let out1 = unique_tmp("datum_cli_draw_png_determ_1", "png");
+    let out2 = unique_tmp("datum_cli_draw_png_determ_2", "png");
     let _ = std::fs::remove_file(&out1);
     let _ = std::fs::remove_file(&out2);
     let (c1, _s1, e1) = run_code(&[
@@ -1646,7 +1659,7 @@ const PNG_COLORTYPE_OFFSET: usize = 25;
 fn draw_color_svg_embeds_a_raster_image() {
     // `--color` is an OCCT SHADED render: the SVG embeds each view's raster as an
     // `<image ... href="data:image/png;base64,...">`.
-    let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate.svg");
+    let out = unique_tmp("datum_cli_draw_color_box_plate", "svg");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run_code(&[
         "draw",
@@ -1671,7 +1684,7 @@ fn draw_color_svg_embeds_a_raster_image() {
 #[test]
 fn draw_color_png_is_rgb_colortype_two() {
     // `--color` switches the PNG to RGB: the IHDR color-type byte (offset 25) is 2.
-    let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate_png.png");
+    let out = unique_tmp("datum_cli_draw_color_box_plate_png", "png");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run_code(&[
         "draw",
@@ -1706,7 +1719,7 @@ fn draw_color_png_is_rgb_colortype_two() {
 fn draw_color_pdf_embeds_an_image_xobject() {
     // `--color` is an OCCT SHADED render: the PDF embeds each view's raster as an
     // image XObject (`/Subtype /Image`).
-    let out = std::env::temp_dir().join("datum_cli_draw_color_box_plate_pdf.pdf");
+    let out = unique_tmp("datum_cli_draw_color_box_plate_pdf", "pdf");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run_code(&[
         "draw",
@@ -1736,8 +1749,8 @@ fn draw_color_pdf_embeds_an_image_xobject() {
 fn draw_without_color_stays_grayscale_line_drawing() {
     // Regression guard: WITHOUT `--color`, the PNG stays grayscale (IHDR color type 0)
     // and the SVG embeds NO raster `<image>` — the default is a clean line drawing.
-    let png = std::env::temp_dir().join("datum_cli_draw_default_gray_png.png");
-    let svg = std::env::temp_dir().join("datum_cli_draw_default_no_polygon.svg");
+    let png = unique_tmp("datum_cli_draw_default_gray_png", "png");
+    let svg = unique_tmp("datum_cli_draw_default_no_polygon", "svg");
     let _ = std::fs::remove_file(&png);
     let _ = std::fs::remove_file(&svg);
 
@@ -1779,8 +1792,8 @@ fn draw_color_png_is_a_valid_rgb_render() {
     // rendered raster is NOT part of the cross-platform byte guarantee, so this asserts
     // STRUCTURE — a valid RGB PNG of the expected sheet size from two runs (each run a
     // valid render), not byte-identity (a GL render can vary run-to-run / across drivers).
-    let out1 = std::env::temp_dir().join("datum_cli_draw_color_png_render_1.png");
-    let out2 = std::env::temp_dir().join("datum_cli_draw_color_png_render_2.png");
+    let out1 = unique_tmp("datum_cli_draw_color_png_render_1", "png");
+    let out2 = unique_tmp("datum_cli_draw_color_png_render_2", "png");
     let _ = std::fs::remove_file(&out1);
     let _ = std::fs::remove_file(&out2);
     let (c1, _s1, e1) = run_code(&[

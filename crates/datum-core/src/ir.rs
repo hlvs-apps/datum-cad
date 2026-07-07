@@ -505,12 +505,20 @@ pub enum ShapeKind {
     /// (E0467); a `tool` that misses the `base` (or an operand OCCT silently no-ops
     /// on, e.g. a compound) removes nothing and is the hard error E0468.
     Cut,
+    /// `fuse(a, b, ...)` — the boolean UNION of its input solids (`inputs`) WELDED
+    /// into ONE connected solid. `fuse` is the EXPLICIT variadic weld builtin: it
+    /// requires 2+ operands and FOLDS them with the boolean
+    /// [`crate::geom::GeometryBackend::fuse`] primitive into a single welded body
+    /// (one solid), where [`ShapeKind::Union`] composes a connector-derived assembly.
+    /// A degenerate fuse (fewer than two real solids, or a null boolean result) is
+    /// rejected at lowering (E0480), mirroring the cut (E0468) degeneracy guard.
+    Fuse,
     /// `linear_pattern(solid, count, spacing, axis)` — a COMPOUND of `count`
     /// copies of the base solid (`inputs[0]`), copy `k` translated by `k*spacing`
     /// along the pattern axis (`inputs[1]`, the `+Z` datum). Lowers to the
     /// `translate` and `compound` backend ops (a compound, NOT a boolean fuse —
-    /// unlike `union`, which now fuses; the copies are non-overlapping when
-    /// `spacing` exceeds the footprint, and a compound is robust even when they
+    /// like `union`, which also compounds its members; the copies are non-overlapping
+    /// when `spacing` exceeds the footprint, and a compound is robust even when they
     /// touch). Note a `cut` against a pattern is the no-op hard error E0468 (a
     /// compound is not a single cuttable solid). `count` is a `Count`; `spacing`
     /// is a `Length`. A non-positive `count`/`spacing` is degenerate and rejected
@@ -538,6 +546,20 @@ pub enum ShapeKind {
     /// E0445, a malformed/empty read is E0446, an unsupported extension is E0447,
     /// and an un-hashable asset is E0457 — each a localized diagnostic, never a panic.
     ImportedSolid { asset: AssetId },
+    /// A FOREIGN, already-assembled MULTI-BODY B-rep brought in by `import_assembly`
+    /// (assembly-motion inference M0). An IMMUTABLE, OPAQUE LEAF (no solid inputs, like
+    /// [`ShapeKind::ImportedSolid`]) whose member COUNT is UNKNOWN in the fuel-limited
+    /// evaluator — the evaluator does no I/O, so the arity is not known until the kernel
+    /// opens the file at LOWER time. The `asset` indexes the same [`ImportedAsset`]
+    /// descriptor arena as [`ShapeKind::ImportedSolid`]. At lower time the asset's STEP is
+    /// exploded into its N distinct `TopAbs_SOLID`s (canonically sorted by centroid, then
+    /// volume) via [`crate::geom::GeometryBackend::import_assembly`] and grouped into a
+    /// COMPOUND (a non-fused grouping — the inter-part clearance gap must survive; NEVER a
+    /// boolean `fuse`/weld). A missing/unreadable file is E0445, a malformed read E0446, a
+    /// STEP with no separable solids (or an STL mesh) E0448, an un-orderable symmetric-twin
+    /// pair E0466, an un-hashable asset E0457, a TOCTOU escape E0458 — each localized,
+    /// never a panic.
+    ImportedAssembly { asset: AssetId },
     /// `pocket_to_fit(base, mate, fit)` — size a pocket in the `base` solid to accept
     /// a foreign part's measured MATE feature with the `fit`'s clearance band (Pillar 5
     /// Phase 3). SAME-IR: it has NO new kernel op — it lowers to the EXISTING
@@ -1153,7 +1175,12 @@ impl DofSet {
 ///    by a norm screw (a [`StandardPart`] index).
 ///  - [`ConnectorKind::GearMesh`] — fixed center distance + parallel axes (the
 ///    existing `connect(mesh, mesh)`); the meshed gear is MEANT to spin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///  - [`ConnectorKind::Bayonet`] — a coaxial seat locked by a twist through
+///    `lock_angle` (the `bayonet(a, b, angle)` connector); fully constrained.
+///
+/// (`Eq` is not derived: [`ConnectorKind::Bayonet`] carries an `f64` lock angle,
+/// which is only `PartialEq` — `ConnectorKind` is never used as a set/map key.)
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ConnectorKind {
     /// A shaft-in-bore / pin: align `b`'s axis onto `a`'s axis. Removes 4 DOF
     /// (2 perpendicular translation + 2 tilt); leaves axial slide + spin.
@@ -1171,6 +1198,17 @@ pub enum ConnectorKind {
     /// it removes 5 DOF and declares the remaining spin (`Rz`) as an intentional
     /// freedom (see [`Connector::default_intended_free`]).
     GearMesh,
+    /// A BAYONET joint: a coaxial seat that is LOCKED by a twist through
+    /// `lock_angle` radians about the connector axis (the `bayonet(a, b, angle)`
+    /// connector). The seating removes the same 5 DOF as [`ConnectorKind::Bolted`]
+    /// (`Tx Ty Tz Rx Ry` — a locked bayonet resists axial withdrawal) AND the
+    /// twist LOCKS the residual spin `Rz`, so a single bayonet fully constrains the
+    /// mated part (removes all 6 DOF; see [`ConnectorKind::removed_dof`]). The
+    /// `lock_angle` is validated to `(0, 2π]` where the connector is built.
+    Bayonet {
+        /// The locking twist about the connector axis, in radians (`(0, 2π]`).
+        lock_angle: f64,
+    },
 }
 
 impl ConnectorKind {
@@ -1181,6 +1219,7 @@ impl ConnectorKind {
             ConnectorKind::FaceMate => "face-mate",
             ConnectorKind::Bolted { .. } => "bolted",
             ConnectorKind::GearMesh => "gear-mesh",
+            ConnectorKind::Bayonet { .. } => "bayonet",
         }
     }
 
@@ -1195,6 +1234,7 @@ impl ConnectorKind {
     /// | face-mate | Tz Rx Ry                | Tx Ty (in-plane), Rz (spin)  |
     /// | bolted    | Tx Ty Tz Rx Ry          | Rz (spin about the bolt)     |
     /// | gear-mesh | Tx Ty Tz Rx Ry          | Rz (spin — INTENTIONAL)      |
+    /// | bayonet   | Tx Ty Tz Rx Ry Rz       | — (fully locked by the twist)|
     pub fn removed_dof(self) -> DofSet {
         match self {
             ConnectorKind::Coaxial => {
@@ -1203,6 +1243,13 @@ impl ConnectorKind {
             ConnectorKind::FaceMate => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
             ConnectorKind::Bolted { .. } | ConnectorKind::GearMesh => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
+            }
+            // A bayonet seats like a bolt (Tx Ty Tz Rx Ry) AND its twist LOCKS the
+            // residual spin Rz — so it removes all 6 DOF (fully constrained). Unlike
+            // a single bolt (which leaves Rz free and is flagged loose), one locked
+            // bayonet is enough to fully locate the mated part.
+            ConnectorKind::Bayonet { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry, Dof::Rz])
             }
         }
     }
@@ -1253,9 +1300,12 @@ impl Connector {
     pub fn default_intended_free(kind: ConnectorKind) -> DofSet {
         match kind {
             ConnectorKind::GearMesh => DofSet::from_slice(&[Dof::Rz]),
-            ConnectorKind::Coaxial | ConnectorKind::FaceMate | ConnectorKind::Bolted { .. } => {
-                DofSet::EMPTY
-            }
+            // A bayonet's spin is LOCKED by the twist, not an intended freedom — so,
+            // like every non-gear kind, it declares nothing intentionally free.
+            ConnectorKind::Coaxial
+            | ConnectorKind::FaceMate
+            | ConnectorKind::Bolted { .. }
+            | ConnectorKind::Bayonet { .. } => DofSet::EMPTY,
         }
     }
 

@@ -130,6 +130,108 @@ fn box_volume_equals_extent_product() {
 }
 
 #[test]
+fn cut_volume_equals_base_minus_overlap() {
+    // `cut(base, tool)` lowers to the OCCT boolean DIFFERENCE. A 20x20x20 base
+    // (8_000 mm^3) with a 10x10x30 tool sharing the origin corner removes exactly
+    // the overlap column (10x10x20 = 2_000 mm^3; the tool's z 20..30 is outside the
+    // base), so the carved solid is 8_000 - 2_000 = 6_000 mm^3. This is the M1
+    // "real boolean, not a stub" check for the general subtraction primitive.
+    let src = r#"
+        fn main() { process fdm; emit carved(); }
+        fn carved() -> Solid {
+            let base = box(20.0mm, 20.0mm, 20.0mm);
+            let tool = box(10.0mm, 10.0mm, 30.0mm);
+            return cut(base, tool);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of cut volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("cut program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("cut should lower");
+    let vol = backend.volume(handle).expect("OCCT measures cut volume");
+    let base_volume = 20.0 * 20.0 * 20.0; // 8_000 mm^3
+    let overlap_volume = 10.0 * 10.0 * 20.0; // 2_000 mm^3 (tool ∩ base)
+    let expected = base_volume - overlap_volume; // 6_000 mm^3
+    assert!(
+        (vol - expected).abs() < expected * 1e-6,
+        "cut volume {vol} should equal base − overlap {expected}"
+    );
+}
+
+#[test]
+fn degenerate_cut_that_removes_nothing_is_e0468() {
+    // A `cut` whose tool MISSES the base removes no material — a degenerate, silent
+    // no-op that must be a LOUD localized diagnostic (E0468), never an unchanged
+    // solid the author believes was carved. The tool box is `move`d 50mm away in +X
+    // so it never overlaps the 20mm base.
+    let src = r#"
+        fn main() { process fdm; emit carved(); }
+        fn carved() -> Solid {
+            let base = box(20.0mm, 20.0mm, 20.0mm);
+            let tool = move(box(10.0mm, 10.0mm, 10.0mm), 50.0mm, 0.0mm, 0.0mm);
+            return cut(base, tool);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "the program itself type-checks; the degenerate cut is a LOWERING error: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("cut program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let err = lower(design, &mut backend).expect_err("a no-op cut must fail to lower");
+    assert!(
+        err.iter().any(|d| d.code.as_deref() == Some("E0468")),
+        "expected E0468 for a cut that removes nothing, got: {:?}",
+        err.iter().map(|d| &d.code).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn fuse_volume_equals_combined_minus_overlap() {
+    // `fuse(a, b)` lowers to the OCCT boolean UNION welded into ONE solid. Two
+    // 20x20x20 boxes (8_000 mm^3 each) overlapping by a 10x20x20 = 4_000 mm^3 column
+    // (box B moved +10 in X) weld into a single body of 8_000 + 8_000 − 4_000 =
+    // 12_000 mm^3. A `union`/compound of the same pair would DOUBLE-COUNT the overlap
+    // (16_000 mm^3), so this volume proves the fuse WELDED (one solid), not compounded.
+    let src = r#"
+        fn main() { process fdm; emit welded(); }
+        fn welded() -> Solid {
+            let a = box(20.0mm, 20.0mm, 20.0mm);
+            let b = move(box(20.0mm, 20.0mm, 20.0mm), 10.0mm, 0.0mm, 0.0mm);
+            return fuse(a, b);
+        }
+    "#;
+    let result = compile(src);
+    assert!(
+        result.accepted(),
+        "compile of fuse volume program failed: {:?}",
+        result.diagnostics
+    );
+    let design = result.design.as_ref().expect("fuse program produced IR");
+
+    let mut backend = OcctBackend::new();
+    let handle = lower(design, &mut backend).expect("fuse should lower");
+    let vol = backend.volume(handle).expect("OCCT measures fuse volume");
+    let box_volume = 20.0 * 20.0 * 20.0; // 8_000 mm^3 each
+    let overlap_volume = 10.0 * 20.0 * 20.0; // 4_000 mm^3 (a ∩ b)
+    let expected = 2.0 * box_volume - overlap_volume; // 12_000 mm^3 (welded, overlap once)
+    assert!(
+        (vol - expected).abs() < expected * 1e-6,
+        "fuse volume {vol} should equal combined − overlap {expected} (a welded single \
+         solid, NOT a compound that double-counts the overlap)"
+    );
+}
+
+#[test]
 fn revolve_disc_example_exports_valid_stl_and_step() {
     // The `revolve` builder, end to end: the disc example exports a valid solid of
     // revolution as STL/STEP.
@@ -745,34 +847,37 @@ fn cut_whose_tool_contains_the_base_is_rejected_e0467_through_occt() {
 }
 
 #[test]
-fn union_fuses_into_one_cuttable_solid_through_occt() {
-    // Regression (Change A): `union` lowers to a real boolean FUSE, not a compound —
-    // so the unioned body is a single solid OCCT can boolean. Two OVERLAPPING boxes
-    // (A at [0,20], B moved +5mm to [5,25] on X) fuse into one connected solid; a
-    // 40³ tool box then cuts away the +X portion. The cut result must measure LESS
-    // volume than the union alone — proving the cut actually removed material, i.e.
-    // the unioned body was a single cuttable solid (a compound would silently no-op).
+fn fuse_produces_one_cuttable_solid_through_occt() {
+    // Regression: `fuse` (the explicit boolean weld) lowers to a real FUSE, not a
+    // compound — so the welded body is a single solid OCCT can boolean. (This is the
+    // merged-design owner of the "one cuttable solid" contract; `union` deliberately
+    // stays a SEPARABLE compound for multi-body export — see `lower_union`.) Two
+    // OVERLAPPING boxes (A at [0,20], B moved +5mm to [5,25] on X) fuse into one
+    // connected solid; a 40³ tool box then cuts away the +X portion. The cut result
+    // must measure LESS volume than the fused body alone — proving the cut actually
+    // removed material, i.e. the fused body was a single cuttable solid (a compound
+    // would silently no-op).
     let src = r#"
         fn main() { process fdm; emit b(); }
         fn b() -> Solid {
-            let body = union(box(20.0mm, 20.0mm, 10.0mm), move(box(20.0mm, 20.0mm, 10.0mm), 5.0mm, 0.0mm, 0.0mm));
+            let body = fuse(box(20.0mm, 20.0mm, 10.0mm), move(box(20.0mm, 20.0mm, 10.0mm), 5.0mm, 0.0mm, 0.0mm));
             return cut(body, move(box(40.0mm, 40.0mm, 40.0mm), 10.0mm, -5.0mm, -5.0mm));
         }
     "#;
     let result = compile(src);
     assert!(
         result.accepted(),
-        "compile of union+cut failed: {:?}",
+        "compile of fuse+cut failed: {:?}",
         result.diagnostics
     );
-    let design = result.design.as_ref().expect("union+cut produced IR");
+    let design = result.design.as_ref().expect("fuse+cut produced IR");
 
     // The deliverable (the cut body) lowers + measures.
     let mut backend = OcctBackend::new();
-    let cut_handle = lower(design, &mut backend).expect("union body must be cuttable (a fused solid)");
+    let cut_handle = lower(design, &mut backend).expect("fused body must be cuttable (a single solid)");
     let cut_vol = backend.volume(cut_handle).expect("OCCT measures the cut volume");
 
-    // Build the union body alone (the same two overlapping boxes, no cut) on a fresh
+    // Build the fused body alone (the same two overlapping boxes, no cut) on a fresh
     // backend so we have its pre-cut volume to compare against. Two overlapping
     // 20x20x10 boxes fused span x in [0,25], y [0,20], z [0,10] => 25*20*10 = 5000 mm³
     // (the overlap counted once, as a fuse does — not twice, as a compound would).
@@ -780,21 +885,21 @@ fn union_fuses_into_one_cuttable_solid_through_occt() {
     let a = ub.box3(20.0, 20.0, 10.0).expect("box A");
     let b2 = ub.box3(20.0, 20.0, 10.0).expect("box B");
     let b2 = ub.translate(b2, 5.0, 0.0, 0.0).expect("move B +5x");
-    let union_handle = ub.fuse(a, b2).expect("fuse the two overlapping boxes");
-    let union_vol = ub.volume(union_handle).expect("OCCT measures the union volume");
+    let fused_handle = ub.fuse(a, b2).expect("fuse the two overlapping boxes");
+    let fused_vol = ub.volume(fused_handle).expect("OCCT measures the fused volume");
 
     assert!(
-        union_vol.is_finite() && union_vol > 0.0,
-        "the fused union must have a positive finite volume, got {union_vol}"
+        fused_vol.is_finite() && fused_vol > 0.0,
+        "the fused body must have a positive finite volume, got {fused_vol}"
     );
     assert!(
         cut_vol.is_finite() && cut_vol > 0.0,
         "the cut result must have a positive finite volume, got {cut_vol}"
     );
     assert!(
-        cut_vol < union_vol,
-        "the cut must remove material from the fused union (cut {cut_vol} < union {union_vol}); \
-         a no-op here would mean union built a non-cuttable compound"
+        cut_vol < fused_vol,
+        "the cut must remove material from the fused body (cut {cut_vol} < fused {fused_vol}); \
+         a no-op here would mean fuse built a non-cuttable compound"
     );
 }
 

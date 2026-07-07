@@ -2032,6 +2032,38 @@ fn bolt_circle_connector_count_scales_with_holes() {
 }
 
 #[test]
+fn bayonet_mount_example_composes_two_parts_via_one_bayonet() {
+    // The shipped hackathon test case: a socket (a bored tube slotted with `cut`) and a
+    // plug (a shaft with `circular_pattern` lugs), joined by ONE `bayonet(...)`. It must
+    // compose clean (static — no kernel), emit a single 2-member assembly, and carry
+    // exactly one connector whose kind is `Bayonet` with the authored 30° lock angle.
+    use datum_core::ir::ConnectorKind;
+
+    let r = compile_example("bayonet_mount.datum");
+    assert!(
+        r.accepted(),
+        "bayonet_mount.datum must compose clean, got errors: {:?}",
+        error_messages(&r)
+    );
+    assert_eq!(r.emits.len(), 1, "bayonet_mount emits exactly one deliverable");
+    assert_eq!(r.part_name(), Some("bayonet_mount"));
+
+    let design = r.design.expect("bayonet_mount lowers to IR");
+    assert_eq!(
+        design.connectors.len(),
+        1,
+        "the plug is located by exactly one bayonet connector"
+    );
+    match design.connectors[0].kind {
+        ConnectorKind::Bayonet { lock_angle } => assert!(
+            (lock_angle - std::f64::consts::FRAC_PI_6).abs() < 1e-9,
+            "the lock angle is the authored 30° (π/6 rad), got {lock_angle}"
+        ),
+        ref other => panic!("the joint must be a bayonet, got {other:?}"),
+    }
+}
+
+#[test]
 fn gear_chain_compiles_and_emits() {
     // The list + loop + spread gear chain compiles, type-checks, and emits one Part.
     let r = compile_example("gear_chain.datum");
@@ -2375,6 +2407,60 @@ mod import_geometry {
         );
     }
 
+    // `import_assembly` seeds ONE OPAQUE `ImportedAssembly` leaf (assembly-motion inference
+    // M0) with arity UNKNOWN at eval time — the evaluator does NO I/O, so `check` accepts a
+    // missing-but-in-tree asset and never reads it. The member count is separated only at
+    // lower time.
+    #[test]
+    fn import_assembly_seeds_one_opaque_leaf_no_io() {
+        let r = compile(
+            r#"
+            import_assembly asm "vendor/this_assembly_does_not_exist.step";
+            fn main() { process fdm; emit asm; }
+            "#,
+        );
+        assert!(
+            r.accepted(),
+            "static check must NOT read the asset (a missing asset still checks), got: {:?}",
+            error_messages(&r)
+        );
+        let design = r.design.as_ref().expect("IR");
+        let imported: Vec<_> = design
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.kind, ShapeKind::ImportedAssembly { .. }))
+            .collect();
+        assert_eq!(imported.len(), 1, "exactly one ImportedAssembly leaf");
+        assert!(
+            imported[0].inputs.is_empty(),
+            "an ImportedAssembly is an OPAQUE LEAF — no solid inputs (arity unknown in eval)"
+        );
+        assert_eq!(design.imported_assets.len(), 1, "one asset descriptor");
+        assert_eq!(design.imported_assets[0].format, AssetFormat::Step);
+    }
+
+    // Lower-time E-codes reuse the SAME build-time read gate as `import_geometry`: an
+    // `ImportedAssembly` leaf whose asset path is MISSING fails to LOWER with E0445 (through
+    // the StubBackend, no OCCT).
+    #[test]
+    fn lowering_a_missing_assembly_asset_is_e0445() {
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(ImportedAsset {
+            path: "/this/path/does/not/exist/assembly.step".to_string(),
+            format: AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: Span::new(0, 0),
+        });
+        design.add_shape(ShapeKind::ImportedAssembly { asset }, Span::new(0, 0), Vec::new());
+        let mut backend = StubBackend::new();
+        let err = lower(&design, &mut backend).expect_err("a missing asset must not lower");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0445")),
+            "a missing assembly asset must be E0445 at lower, got: {err:?}"
+        );
+    }
+
     // The committed example compiles through the module-aware path (sandbox OK).
     #[test]
     fn import_demo_example_compiles() {
@@ -2629,10 +2715,11 @@ mod import_geometry_phase2 {
         (design, leaf)
     }
 
-    // (2.1) BOOLEAN: union(box, imported) lowers + FUSES into one solid (the foreign solid
-    // is an ordinary operand; no special-casing). union is a boolean fuse, NOT a compound —
-    // a compound would be silently un-cuttable downstream (OCCT no-ops on a compound
-    // operand), so union builds one fused body (the documented contract).
+    // (2.1) BOOLEAN: union(box, imported) lowers to a COMPOUND of its placed operands
+    // (the foreign solid is an ordinary operand; no special-casing). `union` GROUPS its
+    // members WITHOUT welding — they stay SEPARABLE (many bodies, exported as many
+    // solids), which multi-body deliverables need. To weld overlapping solids into one
+    // cuttable body use `fuse`, not `union`.
     #[test]
     fn union_of_a_box_and_an_imported_solid_lowers() {
         let (mut design, imported) = design_with_imported(fixture_path());
@@ -2647,8 +2734,8 @@ mod import_geometry_phase2 {
         let mut backend = StubBackend::new();
         let root = lower(&design, &mut backend).expect("union(box, imported) must lower");
         assert!(
-            matches!(backend.node(root), Some(StubNode::Fuse { .. })),
-            "union lowers to a boolean fuse of its operands (one solid, not a compound), got {:?}",
+            matches!(backend.node(root), Some(StubNode::Compound { .. })),
+            "union lowers to a compound of its separable operands (not a boolean fuse), got {:?}",
             backend.node(root)
         );
     }

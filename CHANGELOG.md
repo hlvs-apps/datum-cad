@@ -4,6 +4,71 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.9.0.0] - 2026-07-07
+
+This release brings the whole **robot-assembly** line of work onto `main`: the declared
+assembly path (`bayonet(a, b, angle)` connector, `fuse()` weld, `cut`/`measure_bbox` builtins,
+and `datum robot-plan` with grasp + build-step + grab images), and — new this release — **inferring
+the assembly motion from mounted geometry** (`import_assembly` + `robot-plan --infer`).
+
+### Added
+
+**Multi-body import (`import_assembly`) + INFERRED assembly motion (`datum robot-plan
+--infer`).** You can now hand `datum` a STEP that already contains **several mounted solids** and
+have it **recover the assembly instructions from the geometry alone** — no declared connector, no
+authored twist. This reproduces the exact `plan.json` + per-part sheets the *declared*
+`bayonet(a, b, angle)` + `robot-plan` path emits, but reverses the disassembly out of the mounted
+B-reps instead of reading it off a connector.
+
+- **`import_assembly <name> "path.step";`** — a new top-level item, the **multi-body sibling of
+  `import_geometry`**. Where `import_geometry` binds one immutable `Solid`, `import_assembly` binds
+  an immutable, module-scoped **`Part`** whose members are **separated (never fused)**. Same `Str`
+  token, same E0389 project-root sandbox; **no `as` alias**, and it **never casts back to a
+  `Solid`**. The evaluator does no I/O, so the member COUNT is unknown at `check` time; the STEP's
+  `TopAbs_SOLID`s are exploded into a **non-fused compound** only at build/`robot-plan` time (a
+  `union` would weld the parts and destroy the inter-part clearance gap the inference needs).
+  Members are ordered by a **canonical geometric sort** — centroid, then volume — so the same file
+  yields the same order across OCCT versions and re-exports; indistinguishable **symmetric twins**
+  are refused (`E0466`), not guessed. An STL (or a solid-free STEP) has nothing to separate
+  (`E0448`). Commit `895c51b`.
+- **`datum robot-plan FILE -o DIR --infer`** — a new opt-in flag. The deliverable must be a single
+  `import_assembly`; its two members are analysed as **(member-0 = ground, member-1 = moving)**, and
+  the moving part carries the recovered motion: `[Insert]` for a coaxial **slip** fit, or
+  `[Insert, Twist(θ)]` for a **bayonet** whose unlock twist is found by a **bounded, deterministic**
+  angular search. The recovery is reduced to the canonical `+Z` frame and fed through the *existing*
+  pose/standoff/grip + rendering code, so the manifest and sheets come for free. The declared-path
+  `robot-plan` output is unchanged. Commits `f9d5635` (M1 axis + contact), `dcfce57` (M2
+  straight-separation slip/trap), `91ca19e` (M3 twist search), `7c681a3` (M4 emit).
+- **The inference is deliberately HONEST — never confidently wrong.** Clearance is proved by
+  **conservative sampling** (the step is bounded by the *measured* feature size, not a flat 2 mm),
+  the **intermediate** twist rotations are sampled (a lug that clears at θ but jams mid-twist is
+  rejected), and the mounted start pose is validated for interpenetration first. Anything that
+  cannot be *confidently* established — the mating axis (`E0481`), an impossible interpenetrating
+  start (`E0472`), an undecidable straight separation (`E0482`), or the unlock twist
+  (`E0604` none / `E0605` ambiguous / `E0606` undecidable) — is a **localized Indeterminate**
+  (exit 3, no `plan.json` written), never a fabricated plan. Without the `occt` feature the whole
+  inference is Indeterminate (the explode + measurement are build-time).
+
+### Fixed
+
+- **Imported-part retraction standoff now measured, not assumed 0.** `retraction_offset` read an
+  imported solid's height as `None → 0.0` — under-counting the retraction in the UNSAFE direction.
+  It now threads the `bounding_extent` measurement into the imported-part height (a genuinely
+  unknowable height routes to Indeterminate, not 0.0). Commit `dd50484`.
+
+### Changed
+
+- **`union` is a separable COMPOUND; `fuse()` is the weld.** `union(a, b, …)` groups its members
+  as *separable* bodies (the assembly / multi-body-STEP path needs the inter-part gap), and the new
+  **`fuse(a, b, …)`** boolean-welds them into one cuttable solid. `cut` on a `union` compound is a
+  loud **`E0468`** ("fuse it first"), never a silent no-op. (Supersedes the interim `union`-fuses
+  behaviour while integrating `main`; `main`'s examples were already migrated off `union`.)
+- **E-code integration renumber.** Merging `main`'s `cut`/`cone`/`configure` work, whose
+  `E0467`/`E0469`/`E0473` collided with this line's codes, moved the assembly-inference codes to
+  free numbers: mating-axis Indeterminate `E0467 → E0481`, degenerate `fuse` `E0469 → E0480`,
+  straight-separation Indeterminate `E0473 → E0482`. `main`'s `E0467` (empty cut), `E0469` (cone),
+  and `E0473` (`configure`) keep their numbers.
+
 ## [0.8.0.0] - 2026-07-06
 
 ### Added
@@ -36,8 +101,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **`cut(base, tool)` — boolean difference (subtraction).** Real subtractive geometry:
   slots, pockets, undercuts. A `cut` that removes **no** material is the hard error
-  **E0468** (no silent no-ops); a cut that removes **everything** is **E0467**. `union`
-  now **fuses** its members into a single cuttable solid instead of leaving a compound.
+  **E0468** (no silent no-ops); a cut that removes **everything** is **E0467**. To weld
+  overlapping solids into a single cuttable body, use `fuse` (`union` stays a separable
+  compound — see the Unreleased `fuse` builtin).
 
 - **`cone(base_d, top_d, height, axis)` — analytic cone/frustum primitive**
   (`BRepPrimAPI_MakeCone`). One end may taper to a point; equal or both-zero diameters,

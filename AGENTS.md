@@ -96,6 +96,7 @@ against `datum --help`.
 | `datum optimize <PATH> ...` | Choose a design parameter (`--var <p> --range <lo>..<hi> --minimize\|--maximize <param\|mass>`) or a material (`--material <grams>`) from declared constraints. |
 | `datum bom <PATH>` | Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`). |
 | `datum draw <PATH> -o <out>` | Export an engineering drawing of the emitted deliverable: HLR-projected four-view (front/top/right/iso) sheet to `.svg` / `.pdf` / `.png` (format by extension), with measured dims + title block; occluded features show as dashed hidden lines. `--color` renders shaded OCCT views (real holes/shading, per-part colors). The default line drawing is byte-deterministic; `--color` is a per-machine GPU render. A non-`.svg/.pdf/.png` extension is a usage error (exit `2`). |
+| `datum robot-plan <PATH> -o <dir>` | Plan a ROBOT assembly: solve the connector graph, then write a plan FOLDER — `plan.json` (a deterministic per-part manifest: pick pose, seat pose, measured grasp, pick→seat motion incl. a bayonet `Twist`) plus one shaded four-view sheet per part rendered IN ITS OWN FEEDER FRAME with the grip point + jaw-close direction drawn on. `-o` is a directory (created if missing). `plan.json` is byte-deterministic; the sheets are per-machine GPU renders. Needs the `occt` feature to MEASURE grasps — without it every grasp is INDETERMINATE and the command exits `3`. An ungraspable / disconnected part is a localized `E060x` (exit `1`). |
 | `datum configure <PATH> -o <out.gen.datum>` | Open the parametric GUI to tune a part function's named arguments: a 3D orbit view, 2D feature plans whose dimensions are labeled with the **source argument name** (a `Direct`, single-arg dimension is editable; a `Derived` one is read-only), and a side table of every argument. Save writes a **Go-style private-sibling** `fn <part>_configured()` pinning the values (no `pub` / `import` / `fn main`), so other files in the module folder call it. `--headless` skips the window and generates the wrapper from defaults + `--set name=value` (CI / no-display). `--fn <name>` picks the function (else the FIRST `emit` in `fn main`, or `E0473`); every parameter must be `Length`/`Angle`/`Count` (else `E0475`). A parameter is **free** (a literal default — seeded/pinned, written to the wrapper), **derived** (a default that references an earlier param — shown live/read-only, recomputed off its drivers, OMITTED from the wrapper until you pin it with `--set`), or **required** (no default — you must supply a value or it is `E0478`). The wrapper writes exactly the pinned set, so editing a driver keeps its dependents following. |
 | `datum lex <PATH>` | Print the token stream (front-end debugging). |
 
@@ -140,7 +141,8 @@ unsupported form — avoid it up front. From `docs/AUTHORING.md` / `LANGUAGE.md`
 - **No general strings** — the only string literal is an `import "path";` path.
 - **No absolute coordinates** — part positions derive from connectors
   (`connect`, `bolt`, `mesh`), never x/y/z. `assembly(...)` composes placed
-  sub-parts (returns `Part`); `union(...)` fuses one solid (returns `Solid`); a
+  sub-parts (returns `Part`); `union(...)` compounds separable solids (returns `Solid`),
+  while `fuse(...)` welds them into one; a
   `Part` does **not** cast back to `Solid`.
 
 ---

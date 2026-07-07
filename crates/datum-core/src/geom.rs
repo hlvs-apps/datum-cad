@@ -28,11 +28,11 @@
 //!  - `cylinder` -> [`GeometryBackend::cylinder`],
 //!  - `bore_hole(blank, d)` -> a coaxial [`GeometryBackend::cut`] of a smaller
 //!    cylinder out of the blank (`blank − bore`),
-//!  - `union` -> a pairwise [`GeometryBackend::fuse`] of its placed inputs, fused
-//!    into ONE solid (the documented contract). A compound would be silently
-//!    un-cuttable downstream (OCCT's boolean engine no-ops on a compound operand),
-//!    so union builds a real fused body; fusing disjoint solids still yields a
-//!    compound from BOP_Fuse, which is caught by `E0468` if later cut.
+//!  - `union` -> a [`GeometryBackend::compound`] of its placed inputs: the members
+//!    stay SEPARABLE (many bodies, exported as many solids), which multi-body
+//!    deliverables need. To WELD overlapping solids into ONE cuttable body use `fuse`
+//!    -> a folded [`GeometryBackend::fuse`] (a boolean weld); a `cut` against a
+//!    compound (a `union`/pattern) is the no-op hard error `E0468`.
 //!  - Each union member's PLACEMENT is the connector-derived solve, not a local
 //!    heuristic: [`crate::assembly::build_graph`] + [`crate::assembly::solve`] are
 //!    the AUTHORITATIVE positioner. Every member's frame is DERIVED from the
@@ -138,6 +138,31 @@ pub struct MateMeasurement {
     /// to (a cylinder's height; a planar face's `0`). Used to bound the lead-in (E0453:
     /// the lead-in may not exceed the engagement depth).
     pub depth: f64,
+    /// The mate AXIS DIRECTION (unit vector): the cylinder's axis for a
+    /// `mate_outer`/`mate_bore`, the plane NORMAL for a `mate_face`. It is UNORIENTED as
+    /// the kernel returns it — the sign has no physical meaning until it is pinned from
+    /// geometry (see [`crate::motion_infer::canonicalize_axis_sign`], which orients it
+    /// static→moving for assembly-motion inference). `[0, 0, 0]` only if the backend has
+    /// no real axis (the dependency-free stub's placeholder).
+    pub axis_dir: [f64; 3],
+    /// A point ON the mate axis (mm) — a location the axis line passes through (the
+    /// cylinder-axis / plane location). Together with [`Self::axis_dir`] this fixes the
+    /// mate axis as a LINE, which the coaxiality test compares between two parts.
+    pub axis_loc: [f64; 3],
+}
+
+/// The axis-aligned bounding box (mm) of a solid — its `min` and `max` corners in
+/// world coordinates. The OCCT backend measures it with `Bnd_Box` +
+/// `BRepBndLib::Add` (the same exact-geometry box `bounding_extent` uses). Holds
+/// `f64` corners, so it matches the [`MateMeasurement`] derive set (`PartialEq`, NOT
+/// `Eq`/`Hash`). A backend that cannot measure returns an `Err`, never a fabricated
+/// box.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BBox {
+    /// The corner with the minimum `(x, y, z)`.
+    pub min: [f64; 3],
+    /// The corner with the maximum `(x, y, z)`.
+    pub max: [f64; 3],
 }
 
 /// A triangulated surface mesh of a built solid, for in-process 3D preview.
@@ -884,6 +909,32 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Read a foreign MULTI-BODY STEP from `path` (assembly-motion inference M0) and
+    /// EXPLODE it into its N DISTINCT, NON-FUSED solids, returning each solid's [`Handle`]
+    /// in a STABLE CANONICAL order (sorted by centroid, then volume as tie-break — never
+    /// the kernel's `TopExp` order, so the SAME file yields the SAME order across OCCT
+    /// versions / re-exports) PLUS a deterministic content hash of the file BYTES (§4.2).
+    /// This is the inverse of the compound export: `assembly(...)`/`import_assembly` group
+    /// separable members, so re-importing that STEP recovers exactly those members with
+    /// the inter-part clearance gap intact.
+    ///
+    /// A STEP that reads but contains NO separable `TopAbs_SOLID` (or an STL mesh) is an
+    /// `Err` with code `E0448`; a pair of symmetric twins that share an equal canonical key
+    /// (so they cannot be deterministically ordered) is `E0466`; a malformed read is
+    /// E0446 upstream. The lowerer maps each to its localized diagnostic.
+    ///
+    /// The default errors so a backend that imports nothing need not provide it. The real
+    /// backends ([`StubBackend`] and the OCCT backend) implement it.
+    fn import_assembly(
+        &mut self,
+        _path: &std::path::Path,
+    ) -> GeometryResult<(Vec<Handle>, String)> {
+        Err(GeometryError::new(
+            "this backend does not support importing a multi-body assembly \
+             (import_assembly unimplemented)",
+        ))
+    }
+
     /// Resolve + MEASURE the dominant MATE feature of imported solid `h` (Pillar 5
     /// Phase 3). `mate_code` selects which feature (0 = `mate_outer`, the largest
     /// analytic OUTER cylinder; 1 = `mate_bore`, the dominant INNER cylinder; 2 =
@@ -957,6 +1008,43 @@ pub trait GeometryBackend {
     /// cannot measure (the dependency-free [`StubBackend`]) returns an `Err`, never a
     /// fabricated number. The returned value is guaranteed finite and non-negative.
     fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64>;
+
+    /// The axis-aligned bounding box (mm) of solid `h`. The OCCT backend builds the
+    /// exact-geometry box (`Bnd_Box` + `BRepBndLib::Add`, like
+    /// [`GeometryBackend::bounding_extent`]) and returns its `min`/`max` corners.
+    ///
+    /// The default errors so a backend that measures no boxes need not provide it — an
+    /// unmeasurable `measure_bbox` surfaces as a clean `Err` (mapped to *indeterminate*
+    /// by the caller), never a fabricated box. Only the OCCT backend implements it; the
+    /// dependency-free [`StubBackend`] inherits this `Err`.
+    fn measure_bbox(&mut self, _h: Handle) -> GeometryResult<BBox> {
+        Err(GeometryError::new(
+            "this backend does not support bounding-box measurement (measure_bbox unimplemented)",
+        ))
+    }
+
+    /// The world-space VOLUMETRIC centroid (mm) — the true center of mass — of solid `h`.
+    /// The OCCT backend measures it with `BRepGProp::VolumeProperties` +
+    /// `GProp_GProps::CentreOfMass` (the SAME machinery [`GeometryBackend::volume`] and the
+    /// assembly-member canonical sort use), so it is the geometry's real centroid, NOT the
+    /// AABB midpoint.
+    ///
+    /// This is the reference assembly-motion inference pins the mating-axis SIGN from (the
+    /// moving centroid projected on the axis relative to the static one). The AABB midpoint is
+    /// WRONG for an asymmetric part — its box center can sit on the far side of the static from
+    /// the true centroid, flipping the extraction / +θ-vs-−θ direction — so the sign must use
+    /// this volumetric centroid.
+    ///
+    /// The default errors so a backend that measures no centroids need not provide it — an
+    /// unmeasurable `centroid` surfaces as a clean `Err` (mapped to *indeterminate* by the
+    /// caller), never a fabricated point. Only the OCCT backend implements it; the
+    /// dependency-free [`StubBackend`] inherits this `Err`. The returned components are
+    /// guaranteed finite.
+    fn centroid(&mut self, _h: Handle) -> GeometryResult<[f64; 3]> {
+        Err(GeometryError::new(
+            "this backend does not support centroid measurement (centroid unimplemented)",
+        ))
+    }
 
     /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
@@ -1462,6 +1550,16 @@ impl GeometryBackend for StubBackend {
         Ok(self.import_stub(path))
     }
 
+    fn import_assembly(&mut self, path: &std::path::Path) -> GeometryResult<(Vec<Handle>, String)> {
+        // The dependency-free stub does NO file read, so it cannot know the assembly's
+        // member arity (the count is a kernel measurement). It records ONE opaque
+        // placeholder member so the no-OCCT `build` path still lowers to *a* handle
+        // without crashing; anything that needs the REAL member count (the M1+ inference)
+        // is Indeterminate on the no-OCCT path. The real OCCT backend explodes the STEP.
+        let (h, hash) = self.import_stub(path);
+        Ok((vec![h], hash))
+    }
+
     fn measure_mate(&mut self, h: Handle, mate_code: u8) -> GeometryResult<MateMeasurement> {
         // The dependency-free stub has no real geometry to resolve a mate feature on,
         // so it synthesizes a DETERMINISTIC placeholder measurement from the imported
@@ -1502,6 +1600,12 @@ impl GeometryBackend for StubBackend {
             // A deterministic engagement depth proportional to the diameter (a plug is
             // roughly as deep as it is wide); zero for a planar seating face.
             depth: if mate_code == 2 { 0.0 } else { diameter * 1.5 },
+            // A PLACEHOLDER axis: the dependency-free stub has no real B-rep to resolve a
+            // cylinder axis on, so it reports a canonical +Z axis through the origin. This
+            // never feeds a real inference — the no-OCCT motion path is Indeterminate (the
+            // stub cannot measure `distance`/`common_volume` either).
+            axis_dir: [0.0, 0.0, 1.0],
+            axis_loc: [0.0, 0.0, 0.0],
         })
     }
 
@@ -1690,6 +1794,21 @@ fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
         )
         .with_code("E0408"))
     }
+}
+
+/// The E0457 content-hash determinism-guard diagnostic, shared by the imported-solid and
+/// imported-assembly lowerings (§4.2): a hash that cannot be taken means the asset's bytes
+/// are not reproducibly pinned, so the build is not deterministic — a hard error, never a
+/// silent skip.
+fn hash_guard_diag(desc_path: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(
+        format!(
+            "could not compute a content hash for imported geometry `{desc_path}`: the asset's \
+             bytes are not reproducibly pinned, so the build is not deterministic"
+        ),
+        span,
+    )
+    .with_code("E0457")
 }
 
 /// The hard ceiling on how many copies a single pattern builder
@@ -2298,16 +2417,23 @@ fn z_rotation_angle(rot: &[[f64; 3]; 3]) -> Option<f64> {
 ///  - [`ShapeKind::BoreHole`] -> [`GeometryBackend::cut`] of a smaller coaxial
 ///    cylinder out of the blank (a tube). The cutter is as tall as the blank
 ///    plus a small margin so it punches cleanly through both faces.
-///  - [`ShapeKind::Union`] -> a pairwise [`GeometryBackend::fuse`] of its placed
-///    inputs into ONE solid (the documented contract). Each member is placed by the
-///    CONNECTOR-DERIVED solve ([`crate::assembly::build_graph`] +
-///    [`crate::assembly::solve`]) — the authoritative positioner — not a local
-///    heuristic: a gear-mesh union sits its mated gear at the derived
-///    `center_distance = module*(z1+z2)/2`, a bolted/face mate stacks the part
-///    flush along the shared axis, all read from the IR. A real fused body (not a
-///    compound) is built so the result is cuttable downstream; a `union` of
-///    disjoint solids that BOP_Fuse leaves as a compound is caught by `E0468` if
-///    later cut.
+///  - [`ShapeKind::Cut`] -> [`GeometryBackend::cut`] (`base − tool`): the tool
+///    solid (`inputs[1]`) subtracted from the base solid (`inputs[0]`), the same
+///    kernel op `bore_hole` drives. A cut that removes ALL material is E0467; a cut
+///    that removes NOTHING (a no-op) is E0468.
+///  - [`ShapeKind::Fuse`] -> a folded [`GeometryBackend::fuse`] of its placed
+///    inputs into ONE welded solid (a single connected body), distinct from
+///    `union`'s connector-derived member placement. A degenerate fuse (fewer than
+///    two solids / a null result) is E0480.
+///  - [`ShapeKind::Union`] -> [`GeometryBackend::compound`] of its placed inputs.
+///    Each member is placed by the CONNECTOR-DERIVED solve
+///    ([`crate::assembly::build_graph`] + [`crate::assembly::solve`]) — the
+///    authoritative positioner — not a local heuristic: a gear-mesh union sits its
+///    mated gear at the derived `center_distance = module*(z1+z2)/2`, a bolted/face
+///    mate stacks the part flush along the shared axis, all read from the IR. A
+///    compound (not a boolean fuse) is used because the members stay SEPARABLE for
+///    multi-body export (many bodies) — to weld overlapping solids into ONE cuttable
+///    body use [`ShapeKind::Fuse`] instead.
 ///  - [`ShapeKind::Axis`] is a construction datum, not geometry — it lowers to
 ///    nothing (an axis handle is never produced).
 ///
@@ -2410,6 +2536,50 @@ pub fn build_channel(
         *through,
         shape.span,
     )
+}
+
+/// EXPLODE an emitted [`ShapeKind::ImportedAssembly`] deliverable into its N DISTINCT,
+/// NON-FUSED member handles — the assembly-motion inference entry point (M4).
+///
+/// `root` must be the [`ShapeId`] of an `ImportedAssembly` leaf (e.g. the shape an
+/// `emit asm;` recorded for an `import_assembly asm "…";` binding). The members come back
+/// in the backend's STABLE CANONICAL order (centroid, then volume) — the SAME order the
+/// compound export/round-trip uses — never `TopExp` order, so the inference is
+/// deterministic across OCCT versions / re-exports. This is the ONLY place the asset file is
+/// read (the no-I/O-in-eval rule), reusing `import_assembly`'s exact read gate
+/// (E0402/E0445/E0448/E0457/E0458/E0466).
+///
+/// Returns a localized diagnostic if `root` is not an `ImportedAssembly` shape, or its asset
+/// cannot be read / exploded. Generic over any [`GeometryBackend`]; with the dependency-free
+/// [`StubBackend`] the explode errors (it cannot open a file), so the inference is
+/// Indeterminate — never a fabricated member set.
+pub fn explode_imported_assembly(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+) -> Result<Vec<Handle>, Diagnostic> {
+    let shape = design.shapes.get(root.0).ok_or_else(|| {
+        Diagnostic::error(
+            format!("internal error: dangling assembly shape id {}", root.0),
+            Span::new(0, 0),
+        )
+        .with_code("E0402")
+    })?;
+    let ShapeKind::ImportedAssembly { asset } = shape.kind else {
+        return Err(Diagnostic::error(
+            "the emitted deliverable is not an `import_assembly` — assembly-motion inference \
+             (`robot-plan --infer`) needs a multi-body imported assembly to infer the motion from",
+            shape.span,
+        )
+        .with_code("E0402"));
+    };
+    let mut lowerer = Lowerer {
+        design,
+        backend,
+        cache: vec![None; design.shapes.len()],
+        placements: Vec::new(),
+    };
+    lowerer.explode_assembly_members(asset, shape.span)
 }
 
 /// Look up the placed handle recorded for `id` in a [`Placements`] list. Linear
@@ -2848,6 +3018,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_loft(shape, profiles, height.value, span)?
             }
             ShapeKind::Union => self.lower_union(shape, span)?,
+            ShapeKind::Fuse => self.lower_fuse(shape, span)?,
             ShapeKind::Cut => self.lower_cut(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
@@ -2856,6 +3027,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_circular_pattern(shape, count.value, radius.value, span)?
             }
             ShapeKind::ImportedSolid { asset } => self.lower_imported_solid(*asset, span)?,
+            ShapeKind::ImportedAssembly { asset } => self.lower_imported_assembly(*asset, span)?,
             ShapeKind::PocketToFit { mate, fit } => {
                 self.lower_pocket_to_fit(shape, *mate, fit.clone(), span)?
             }
@@ -3097,6 +3269,51 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         asset: crate::ir::AssetId,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
+        // Resolve the descriptor + run the build-time read gate (E0402/E0445/E0458) shared
+        // with `lower_imported_assembly`.
+        let (path, format, desc_path) = self.asset_read_path(asset, span)?;
+        // Read the B-rep via the format-appropriate backend reader. A present file
+        // that the reader rejects (malformed STEP / empty STL / no solid) is E0446.
+        let result = match format {
+            crate::ir::AssetFormat::Step => self.backend.import_step(&path),
+            crate::ir::AssetFormat::Stl => self.backend.import_stl(&path),
+        };
+        let (handle, hash) = result.map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(
+                format!(
+                    "could not read imported geometry `{}`: the file is malformed or contains no \
+                     solid (kernel: {})",
+                    desc_path, e.message
+                ),
+                span,
+            )
+            .with_code("E0446")
+        })?;
+        // The content hash is the per-build DETERMINISM GUARD (§4.2): the bytes are
+        // re-read and re-hashed every build, and a hash that cannot be taken is a hard
+        // E0457 (below), never a silent skip. The hash itself is otherwise advisory at
+        // this slice — a persisted cross-run build-fingerprint that records it to reject
+        // a stale build is future work (the Approach-C manifest, §6 Phase 4), so the
+        // value is consumed for the E0457 check, not stored back on the IR node.
+        if hash.is_empty() {
+            return Err(hash_guard_diag(&desc_path, span));
+        }
+        Ok(handle)
+    }
+
+    /// The build-time asset-read GATE shared by `lower_imported_solid` and
+    /// `lower_imported_assembly` (assembly-motion inference M0): resolve the descriptor
+    /// (E0402 on a dangling id), confirm the file EXISTS at build time (E0445), and
+    /// RE-VALIDATE its now-existing real path against the load-time project root (E0458,
+    /// the TOCTOU guard) BEFORE any read. Returns the read path, the asset format, and the
+    /// descriptor's recorded path string (for diagnostics). Every failure is a localized
+    /// diagnostic, never a panic.
+    fn asset_read_path(
+        &self,
+        asset: crate::ir::AssetId,
+        span: Span,
+    ) -> Result<(std::path::PathBuf, crate::ir::AssetFormat, String), Diagnostic> {
         let desc = self.design.imported_assets.get(asset.0).ok_or_else(|| {
             Diagnostic::error(
                 format!("internal error: dangling imported-asset id {}", asset.0),
@@ -3120,7 +3337,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .with_code("E0445"));
         }
         // SECURITY (E0458, TOCTOU guard): the asset path was sandbox-validated (E0389)
-        // at module-LOAD time, but the file is only READ here at BUILD time (the
+        // at module-LOAD time, but the file is only READ at BUILD time (the
         // no-I/O-in-eval rule), so the filesystem may have changed in between. A
         // missing in-tree intermediate directory present at check time can be replaced
         // by a SYMLINK pointing OUTSIDE the project root before the build — the
@@ -3154,43 +3371,106 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 .with_code("E0458"));
             }
         }
-        // Read the B-rep via the format-appropriate backend reader. A present file
-        // that the reader rejects (malformed STEP / empty STL / no solid) is E0446.
-        let format = desc.format;
-        let result = match format {
-            crate::ir::AssetFormat::Step => self.backend.import_step(path),
-            crate::ir::AssetFormat::Stl => self.backend.import_stl(path),
-        };
-        let (handle, hash) = result.map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            Diagnostic::error(
-                format!(
-                    "could not read imported geometry `{}`: the file is malformed or contains no \
-                     solid (kernel: {})",
-                    desc.path, e.message
-                ),
-                span,
-            )
-            .with_code("E0446")
-        })?;
-        // The content hash is the per-build DETERMINISM GUARD (§4.2): the bytes are
-        // re-read and re-hashed every build, and a hash that cannot be taken is a hard
-        // E0457 (below), never a silent skip. The hash itself is otherwise advisory at
-        // this slice — a persisted cross-run build-fingerprint that records it to reject
-        // a stale build is future work (the Approach-C manifest, §6 Phase 4), so the
-        // value is consumed for the E0457 check, not stored back on the IR node.
-        if hash.is_empty() {
+        Ok((path.to_path_buf(), desc.format, desc.path.clone()))
+    }
+
+    /// Lower a [`crate::ir::ShapeKind::ImportedAssembly`] (assembly-motion inference M0):
+    /// EXPLODE a foreign MULTI-BODY STEP into its N DISTINCT, NON-FUSED solids and group
+    /// them into a COMPOUND — the inverse of the compound export. This is the ONLY place
+    /// the asset file is touched (never the fuel-limited evaluator: the no-I/O-in-eval
+    /// rule). Reuses the SAME build-time read gate as [`Self::lower_imported_solid`]
+    /// (E0402/E0445/E0458), then:
+    ///  - a STEP asset is exploded by [`GeometryBackend::import_assembly`] into canonically
+    ///    ordered member handles (sorted by centroid, then volume — never `TopExp` order);
+    ///  - an STL asset is a facet mesh with NO separable analytic solids => E0448 (there is
+    ///    nothing to explode into distinct members);
+    ///  - a STEP that reads but yields no separable solid => E0448; a symmetric-twin pair
+    ///    that cannot be canonically ordered => E0466 (both surfaced by the backend);
+    ///  - an un-hashable asset => E0457 (the determinism guard).
+    ///
+    /// The members are grouped with [`GeometryBackend::compound`] — a NON-fused grouping,
+    /// exactly as `union`/`assembly` lower, so the inter-part clearance gap survives. NEVER
+    /// a boolean fuse (that would weld the parts into one body). A lone member (N == 1) is
+    /// returned directly (a compound of one is that one), matching `lower_union`.
+    fn lower_imported_assembly(
+        &mut self,
+        asset: crate::ir::AssetId,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let handles = self.explode_assembly_members(asset, span)?;
+        // A lone member is itself the deliverable (a compound of one is that one).
+        if handles.len() == 1 {
+            return Ok(handles[0]);
+        }
+        // Group the N distinct members into a COMPOUND — a non-fused grouping (the
+        // clearance gap survives), exactly as `lower_union` does. NEVER a boolean fuse.
+        self.backend
+            .compound(&handles)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Explode a [`crate::ir::ShapeKind::ImportedAssembly`] into its N DISTINCT, NON-FUSED
+    /// member handles in the backend's STABLE CANONICAL order (centroid, then volume) —
+    /// the shared core of [`Self::lower_imported_assembly`] (which then compounds them) and
+    /// the assembly-motion INFERENCE (which needs the separate members, not the compound).
+    ///
+    /// Reuses the SAME build-time read gate as [`Self::lower_imported_solid`]
+    /// (E0402/E0445/E0458), routes an STL to E0448 (a mesh has no separable solids), and
+    /// enforces the E0457 hash / non-empty guards. NEVER compounds or fuses — the caller
+    /// decides how to group the members.
+    fn explode_assembly_members(
+        &mut self,
+        asset: crate::ir::AssetId,
+        span: Span,
+    ) -> Result<Vec<Handle>, Diagnostic> {
+        let (path, format, desc_path) = self.asset_read_path(asset, span)?;
+        // Only a STEP carries separable analytic solids. An STL is a triangle mesh — a
+        // single facet shell with no `TopAbs_SOLID` to name — so it has no distinct
+        // members to explode (E0448, the same "no clean analytic feature" class the mate
+        // resolver uses for a mesh).
+        if format == crate::ir::AssetFormat::Stl {
             return Err(Diagnostic::error(
                 format!(
-                    "could not compute a content hash for imported geometry `{}`: the asset's \
-                     bytes are not reproducibly pinned, so the build is not deterministic",
-                    desc.path
+                    "cannot explode imported assembly `{}`: an STL mesh has no separable analytic \
+                     solids to split into distinct assembly members (supply a multi-body STEP)",
+                    desc_path
                 ),
                 span,
             )
-            .with_code("E0457"));
+            .with_code("E0448"));
         }
-        Ok(handle)
+        let (handles, hash) = self.backend.import_assembly(&path).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            // The backend tags a no-separable-solid explode with E0448 and an
+            // un-orderable symmetric-twin pair with E0466; a plain malformed read has no
+            // code and falls back to E0446 (the read-failure class).
+            let code = e.code.clone().unwrap_or_else(|| "E0446".to_string());
+            Diagnostic::error(
+                format!(
+                    "could not explode imported assembly `{}` into distinct members (kernel: {})",
+                    desc_path, e.message
+                ),
+                span,
+            )
+            .with_code(code)
+        })?;
+        // The per-build DETERMINISM GUARD (§4.2), identical to `lower_imported_solid`.
+        if hash.is_empty() {
+            return Err(hash_guard_diag(&desc_path, span));
+        }
+        // Defensive: the backend throws E0448 on an empty explode, but never trust a hollow
+        // Ok — an empty member set has nothing to build.
+        if handles.is_empty() {
+            return Err(Diagnostic::error(
+                format!(
+                    "imported assembly `{}` exploded to no members — nothing to build",
+                    desc_path
+                ),
+                span,
+            )
+            .with_code("E0448"));
+        }
+        Ok(handles)
     }
 
     /// Lower a `chamfer(solid, distance)` to a [`GeometryBackend::chamfer`] that
@@ -4805,9 +5085,14 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })
     }
 
-    /// Lower a `union(a, b, ...)` to a pairwise [`GeometryBackend::fuse`] of its
-    /// placed members (one fused solid, the documented contract), applying the
-    /// CONNECTOR-DERIVED SOLVED transforms (Milestone 4).
+    /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
+    /// members, applying the CONNECTOR-DERIVED SOLVED transforms (Milestone 4).
+    ///
+    /// `union` GROUPS its members without WELDING them — the compound keeps each
+    /// member a SEPARABLE solid (many bodies, exported as many `MANIFOLD_SOLID_BREP`s),
+    /// which is what a multi-body deliverable needs (e.g. the inter-part clearance gap
+    /// assembly-motion inference reads survives). To weld overlapping solids into ONE
+    /// cuttable body use `fuse` (the explicit boolean weld), not `union`.
     ///
     /// This REPLACES the old `+X` placement heuristic: instead of guessing a
     /// running offset, we build the kernel-agnostic assembly graph
@@ -4875,18 +5160,13 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             // A single-member union is just that member.
             return Ok(placed[0]);
         }
-        // Pairwise FUSE the placed members into a single solid (the documented
-        // contract: "union — fuse solids into one anonymous solid"). A compound
-        // would be silently un-cuttable downstream (OCCT's boolean engine no-ops
-        // on a compound operand), so we build a real fused body here. Fusing
-        // OVERLAPPING solids yields one connected solid; fusing DISJOINT solids
-        // still yields a compound from BOP_Fuse, which is caught by E0468 if that
-        // result is later cut.
-        let mut acc = placed[0];
-        for &h in &placed[1..] {
-            acc = self.backend.fuse(acc, h).map_err(|e| e.into_diagnostic(span))?;
-        }
-        Ok(acc)
+        // A COMPOUND (not a boolean fuse) of the placed members: the members stay
+        // SEPARABLE (many bodies, many exported solids), which multi-body
+        // deliverables need. To weld overlapping solids into ONE cuttable body, use
+        // `fuse` (which folds with `GeometryBackend::fuse`), not `union`.
+        self.backend
+            .compound(&placed)
+            .map_err(|e| e.into_diagnostic(span))
     }
 
     /// Lower a `cut(base, tool)` to a [`GeometryBackend::cut`] (a `BRepAlgoAPI_Cut`
@@ -4985,6 +5265,71 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
 
         Ok(result)
+    }
+
+    /// Lower a `fuse(a, b, ...)` to ONE welded solid: the boolean UNION of its input
+    /// solids FOLDED with [`GeometryBackend::fuse`] (`acc = fuse(acc, next)`). `fuse`
+    /// is the EXPLICIT variadic weld builtin — it requires 2+ operands and folds them
+    /// into a single connected body (one solid) — where
+    /// [`lower_union`](Self::lower_union) composes a connector-derived assembly. Members
+    /// are placed by the SAME solved connector transforms `union` uses, so a fuse of
+    /// connector-placed geometry still seats correctly.
+    ///
+    /// A degenerate fuse is rejected HERE, at the kernel boundary, mirroring the cut
+    /// (E0468) degeneracy guard:
+    ///  - fewer than two real solids to fuse => E0480 (a weld needs two bodies),
+    ///  - a boolean result that measures empty (the fold collapsed to nothing) => E0480.
+    fn lower_fuse(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // Build + solve the assembly graph ONCE (member index == position in
+        // `shape.inputs`), exactly as `lower_union` does, so a fuse of connector-placed
+        // members seats each member before welding.
+        let graph = crate::assembly::build_graph(self.design);
+        let solved = crate::assembly::solve(self.design, &graph);
+
+        let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
+        for &input in &shape.inputs {
+            let member = self.lower_shape(input)?.ok_or_else(|| {
+                Diagnostic::error("fuse member is a construction datum, not a solid", span)
+                    .with_code("E0407")
+            })?;
+            let tf = self
+                .member_transform(&graph, &solved, input)
+                .unwrap_or(crate::assembly::Transform::IDENTITY);
+            let placed_member = self.apply_transform(member, &tf, span)?;
+            placed.push(placed_member);
+            self.placements.push((input, placed_member));
+        }
+        if placed.len() < 2 {
+            return Err(Diagnostic::error(
+                "fuse needs at least two solids to weld into one body — a fuse of a \
+                 single solid is meaningless. Pass 2+ overlapping solids, or use the \
+                 solid directly.",
+                span,
+            )
+            .with_code("E0480"));
+        }
+        // Fold with the boolean fuse: acc = fuse(acc, next). One welded body results.
+        let mut acc = placed[0];
+        for &next in &placed[1..] {
+            acc = self.backend.fuse(acc, next).map_err(|e| e.into_diagnostic(span))?;
+        }
+        // A fuse that measures empty collapsed to nothing — a degenerate weld. On the
+        // OCCT-free stub `volume` is unmeasurable (`Err`), so the guard is skipped.
+        if let Ok(vol) = self.backend.volume(acc) {
+            if vol <= 0.0 {
+                return Err(Diagnostic::error(
+                    "fuse produced an empty solid — the boolean union collapsed to \
+                     nothing. Check the operands are non-degenerate solids.",
+                    span,
+                )
+                .with_code("E0480"));
+            }
+        }
+        Ok(acc)
     }
 
     /// Lower a `linear_pattern(solid, count, spacing, axis)` to a
@@ -5352,6 +5697,9 @@ mod tests {
         let d = b.cylinder(10.0, 5.0).unwrap();
         assert!(b.distance(c, d).is_err());
         assert!(b.common_volume(c, d).is_err());
+        // measure_bbox has no StubBackend override: it inherits the trait default Err,
+        // so the stub surfaces an indeterminate box, never a fabricated one.
+        assert!(b.measure_bbox(c).is_err());
         // Bad handles are still errors, not panics.
         assert!(b.distance(c, Handle(99)).is_err());
         assert!(b.common_volume(Handle(99), c).is_err());
@@ -6813,19 +7161,21 @@ mod tests {
     // ---- Lowering: gear_pair (placement at center distance) --------------
 
     #[test]
-    fn lowering_gear_pair_is_a_fuse_of_two_placed_gears() {
+    fn lowering_gear_pair_is_a_compound_of_two_placed_gears() {
         let design = design_of(GEAR_PAIR);
         let mut b = StubBackend::new();
         let root = lower(&design, &mut b).expect("gear_pair lowers");
 
-        // The assembly root FUSES its two placed members into one solid (union
-        // lowers to a pairwise boolean fuse — never a compound, which OCCT would
-        // silently no-op on downstream). `a` is the first member at identity, `b`
-        // the second placed at the center distance.
-        let Some(StubNode::Fuse { a, b: second }) = b.node(root) else {
-            panic!("gear_pair root should be a fuse, got {:?}", b.node(root));
+        // The assembly root COMPOUNDS its two placed members (union lowers to a
+        // compound of SEPARABLE members — never a boolean fuse; `fuse` is the
+        // explicit weld). `a` is the first member at identity, `second` the second
+        // placed at the center distance.
+        let parts = match b.node(root) {
+            Some(StubNode::Compound { parts }) => parts.clone(),
+            other => panic!("gear_pair root should be a compound, got {other:?}"),
         };
-        let (a, second) = (*a, *second);
+        assert_eq!(parts.len(), 2, "gear pair compound has two members, got {parts:?}");
+        let (a, second) = (parts[0], parts[1]);
 
         // First member at identity: a cut (the bored blank), not translated.
         assert!(
@@ -6856,8 +7206,8 @@ mod tests {
     fn lowering_gear_pair_calls_backend_ops_in_expected_order() {
         // The full call sequence lowering issues, in order. Each gear:
         //   cylinder(blank), cylinder(cutter), translate(cutter), cut.
-        // Then the pair: translate(gear2), fuse (union lowers to a boolean fuse,
-        // not a compound).
+        // Then the pair: translate(gear2), compound (union lowers to a compound of
+        // separable members, not a boolean fuse).
         let design = design_of(GEAR_PAIR);
         let mut b = StubBackend::new();
         lower(&design, &mut b).expect("gear_pair lowers");
@@ -6899,8 +7249,8 @@ mod tests {
                 "cylinder", "cylinder", "translate", "cut",
                 // gear 2
                 "cylinder", "cylinder", "translate", "cut",
-                // place gear 2, then assemble (a boolean fuse, not a compound)
-                "translate", "fuse",
+                // place gear 2, then assemble (a compound of separable members, not a boolean fuse)
+                "translate", "compound",
             ],
             "unexpected backend op order"
         );

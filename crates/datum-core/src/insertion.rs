@@ -81,7 +81,9 @@
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
-use crate::geom::{lower_with_placements, placement_of, GeometryBackend, Handle, Placements};
+use crate::geom::{
+    lower_with_placements, placement_of, GeometryBackend, GeometryResult, Handle, Placements,
+};
 use crate::ir::{ConnectorKind, Design};
 
 /// The MINIMUM number of positions along the insertion axis each part's envelope is
@@ -99,6 +101,22 @@ pub const INSERTION_SAMPLES: usize = 8;
 /// this, bounding the blind spot in which a NON-PRISMATIC part's collision could hide
 /// between two samples. Conservative — a smaller step only catches more interference.
 pub const MAX_SAMPLE_STEP_MM: f64 = 2.0;
+
+/// The overlap allowance (mm³) for a SWEPT-MOTION clearance sample — the assembly-motion
+/// inference straight-pull ([`conservative_separation_status`]) and intermediate-twist
+/// ([`conservative_twist_clearance`]) sweeps. It is MUCH stricter than the seated
+/// [`PRESS_FIT_ALLOWANCE`] (1.0 mm³): a press fit is an INTENDED static interference held at
+/// the seat, but a body moving THROUGH another is driving through material — a lug that
+/// intersects even ~0.5 mm³ mid-insert/twist is a real foul, not a fit. So the motion path
+/// must not inherit the 1.0 mm³ tolerance (it would wave a 0.5 mm³ gouge through as "clear").
+///
+/// The value is NOT zero: a boolean `common_volume` between two tessellation-free B-reps in
+/// tangent sliding contact still returns a thin non-zero sliver from kernel round-off /
+/// tangent-face fuzz. `1e-2` mm³ (0.01 mm³) sits just above that numeric noise floor
+/// (100× below the press-fit allowance, and well below the [`NEAR_BOUNDARY_EPSILON`]-wide
+/// determinism band's reach into a real overlap) yet far below any physical lug section — so
+/// a ~0.5 mm³ intersection is a confident `Fail`, while sub-0.01 mm³ contact fuzz stays clear.
+pub const MOTION_CLEARANCE_ALLOWANCE: f64 = 1.0e-2;
 
 /// A hard CEILING on the number of insertion samples, so a pathological assembly
 /// extent (a part placed millions of mm out) cannot blow up the kernel-boolean count.
@@ -269,8 +287,13 @@ pub fn solve_order(
     };
 
     // SOUNDNESS GUARD: the single straight `+Z` insertion axis is only valid for
-    // PURE-TRANSLATION placements. The connector solver only ever emits those today,
-    // but if a future solver placed a member with a rotation (or any non-finite
+    // PURE-TRANSLATION placements. Most connectors emit those, but a BAYONET joint
+    // seats a part with a real Rz(lock_angle) twist (a non-identity solved rotation),
+    // so this guard correctly and EXPECTEDLY degrades a bayonet-containing assembly to
+    // `Indeterminate`: a single straight `+Z` drop cannot express the insert-then-twist
+    // motion (that compound insert+twist path is produced later by the robot_plan
+    // module, not by this insertion-order solver). Do NOT weaken this guard to admit a
+    // rotated placement — if a member is placed with a rotation (or any non-finite
     // transform), a part needing a rotated/lateral approach could not be cleared by a
     // `+Z` drop and we must NOT silently report it `Ordered`. Degrade the whole search
     // to `Indeterminate` (a soft fail) rather than trust the `+Z`-only model.
@@ -293,9 +316,27 @@ pub fn solve_order(
     }
 
     // The retracted start offset (mm) along +Z: the whole assembly's axial extent
-    // plus a margin, so a part begins fully clear of every placed part. Finite by
-    // construction (a sum of finite IR heights + a finite margin).
-    let retraction = retraction_offset(design, graph, solved);
+    // plus a margin, so a part begins fully clear of every placed part. Each member's
+    // height is the exact IR height (on-axis primitive) or a MEASURED bounding-box span
+    // (imported B-rep). If a member's height is genuinely unknowable (no IR height AND
+    // unmeasurable — e.g. no kernel), the standoff cannot be established safely, so the
+    // order is `Indeterminate` — NEVER a silent 0.0 under-count (the UNSAFE direction: a
+    // too-low retracted start can report a colliding pull as clear).
+    let retraction = match retraction_offset(design, graph, solved, &placements, backend) {
+        Some(r) => r,
+        None => {
+            return InsertionOrder {
+                outcome: OrderOutcome::Indeterminate,
+                order: Vec::new(),
+                blocked: (0..n).collect(),
+                detail: "insertion order is indeterminate: an imported member's axial height \
+                         could not be measured (no kernel, no placed handle, or a non-finite \
+                         bounding box), so the retracted start cannot be established safely; \
+                         not silently reported as assemblable"
+                    .to_string(),
+            };
+        }
+    };
 
     // The sample count for this sweep: at least INSERTION_SAMPLES, raised so the
     // inter-sample step is bounded (closing the non-prismatic between-samples blind
@@ -486,6 +527,8 @@ fn insertion_status(
         &handles,
         &seat_excused,
         saw_indeterminate,
+        // The declared insertion-order path tolerates an intended press-fit seat.
+        PRESS_FIT_ALLOWANCE,
     )
 }
 
@@ -522,6 +565,7 @@ fn sweep_overlap_status(
     statics: &[Handle],
     seat_excused: &[bool],
     seed_indeterminate: bool,
+    allowance: f64,
 ) -> Status {
     let mut saw_indeterminate = seed_indeterminate;
     for s in 0..samples {
@@ -552,7 +596,7 @@ fn sweep_overlap_status(
                 continue;
             }
             match backend.common_volume(moved, other_handle) {
-                Ok(v) => match decide_overlap(v) {
+                Ok(v) => match decide_overlap(v, allowance) {
                     Status::Fail => return Status::Fail, // a confident collision: BLOCKED
                     Status::Indeterminate => saw_indeterminate = true,
                     Status::Pass => { /* clear at this sample */ }
@@ -611,7 +655,8 @@ pub fn straight_path_is_clear(
     }
     let samples = sample_count(retraction);
     // No coaxial-seat exclusion for a channel: the carved body must clear EVERY static
-    // at EVERY sample including the seat, so every static is non-excused.
+    // at EVERY sample including the seat, so every static is non-excused. The declared
+    // insertion-channel path keeps the press-fit allowance (unchanged behavior).
     sweep_overlap_status(
         backend,
         moving_seated,
@@ -621,7 +666,255 @@ pub fn straight_path_is_clear(
         statics,
         &[],
         false,
+        PRESS_FIT_ALLOWANCE,
     )
+}
+
+/// A hard-capped CONSERVATIVE sample count for a `travel`-mm sweep whose inter-sample
+/// step must not exceed the caller's MEASURED `safe_step` (mm) — the assembly-motion M2
+/// straight-separation test bounds its step by measured geometry, NOT the flat
+/// [`MAX_SAMPLE_STEP_MM`]. Returns:
+///
+///  - `None` if `safe_step` is not a usable positive finite length (no safe step can be
+///    established), OR if honoring it over `travel` would need MORE than [`MAX_SAMPLES`]
+///    samples (the step cannot be honored within the bounded, fuel-limited cap). The
+///    caller routes `None` to `Indeterminate` — NEVER a coarser silent `Pass` that could
+///    tunnel a thin trapping feature between two samples.
+///  - `Some(n)` otherwise, with `n >= `[`INSERTION_SAMPLES`] (never coarser than the base
+///    sweep) and the inter-sample step `<= safe_step`.
+///
+/// Deterministic in `(travel, safe_step)`; pure arithmetic, no kernel.
+pub fn conservative_sample_count(travel: f64, safe_step: f64) -> Option<usize> {
+    if !(safe_step.is_finite() && safe_step > 0.0) {
+        return None; // no safe step establishable
+    }
+    if !(travel.is_finite() && travel > 0.0) {
+        // No travel to sweep: the base sample count is trivially safe.
+        return Some(INSERTION_SAMPLES);
+    }
+    // Points needed so `travel / (n - 1) <= safe_step` ⇒ `n >= travel / safe_step + 1`.
+    // `ceil` so the realized step never exceeds the bound.
+    let needed_f = (travel / safe_step).ceil();
+    // If honoring the step would exceed the hard cap, the safe step CANNOT be established
+    // within the fuel-limited bound ⇒ `None` ⇒ Indeterminate at the caller. NEVER clamp
+    // DOWN to a coarser sweep (that would silently reintroduce the tunnel blind spot).
+    if !needed_f.is_finite() || needed_f + 1.0 > MAX_SAMPLES as f64 {
+        return None;
+    }
+    // A finer count than the base minimum is always safe (only catches more overlap).
+    Some((needed_f as usize + 1).max(INSERTION_SAMPLES))
+}
+
+/// CONSERVATIVE straight-separation clearance sweep — the assembly-motion **M2** primitive.
+///
+/// Like [`straight_path_is_clear`], sweeps `moving_seated` along the unit `axis` from the
+/// retracted start (`offset = retraction`) down to the seat (`offset = 0`) and reports on
+/// the [`Status`] lattice whether it stays CLEAR of every static in `statics`. The
+/// DIFFERENCE — the codex soundness upgrade — is the sampling DENSITY: the inter-sample
+/// step is bounded by the caller's MEASURED `safe_step` (mm), not the flat
+/// [`MAX_SAMPLE_STEP_MM`], so a thin trapping feature (a bayonet lug, a flange) whose axial
+/// extent is under the flat step cannot hide between two coarse samples. A `safe_step` that
+/// cannot be established or honored within the bounded sample cap
+/// ([`conservative_sample_count`] returns `None`) is `Indeterminate`, NEVER a coarser
+/// silent `Pass`.
+///
+/// Every static is NON-EXCUSED — the moving body must clear at EVERY sample INCLUDING the
+/// seat (this is a SEPARATION test, not the assembly-graph coaxial-seat sweep). A
+/// near-boundary overlap (a near-CONTACT sample), a backend error, or the no-kernel stub
+/// taints the sweep `Indeterminate`: an unmeasured / near-contact sample is NEVER treated
+/// as clear.
+///
+/// `axis` is the sign-canonicalized extraction direction (static→moving); a straight pull
+/// along it is exactly the reverse of the assembly insert. `retraction` must be large
+/// enough that the retracted start is FULLY clear of every static (the caller's contract,
+/// as with [`straight_path_is_clear`]).
+///
+/// A NEW entry point: the shipped [`straight_path_is_clear`] (the declared insertion-channel
+/// path in `channel.rs`) is untouched. Deterministic: fixed sample order, every iteration a
+/// `Vec`.
+pub fn conservative_separation_status(
+    backend: &mut impl GeometryBackend,
+    moving_seated: Handle,
+    statics: &[Handle],
+    axis: [f64; 3],
+    retraction: f64,
+    safe_step: f64,
+) -> Status {
+    if statics.is_empty() {
+        // Nothing to collide with: trivially clear (emptiness of the scan is the proof,
+        // mirroring `straight_path_is_clear`'s bare-ground boundary).
+        return Status::Pass;
+    }
+    let Some(samples) = conservative_sample_count(retraction, safe_step) else {
+        // No safe sampling step could be established within the bounded cap: we cannot
+        // PROVE the separation clear ⇒ Indeterminate, never a coarser Pass.
+        return Status::Indeterminate;
+    };
+    // No coaxial-seat exclusion: a separation sweep's moving body must clear EVERY static
+    // at EVERY sample including the seat. A SWEPT motion drives the body THROUGH the gap, so
+    // it uses the STRICT motion allowance — never the seated press-fit tolerance (a 0.5 mm³
+    // gouge mid-pull is a real foul, not a fit).
+    sweep_overlap_status(
+        backend,
+        moving_seated,
+        axis,
+        retraction,
+        samples,
+        statics,
+        &[],
+        false,
+        MOTION_CLEARANCE_ALLOWANCE,
+    )
+}
+
+/// Rotate `handle` about the mating-axis LINE — the axis DIRECTION `axis_dir` passing through
+/// the point `axis_loc` (mm) — by `angle` radians. This is the general-axis twist the
+/// assembly-motion **M3** search applies to a trapped part.
+///
+/// [`GeometryBackend::rotate`] rotates about an axis through the ORIGIN, so a line offset from
+/// the origin is handled by conjugating with a translate: shift `axis_loc` to the origin, rotate
+/// about `axis_dir`, shift back. Translating ALONG the axis before/after a rotation about it is a
+/// no-op, so only the PERPENDICULAR offset of `axis_loc` matters — passing the exact on-axis
+/// point the M1 recovery returns is correct regardless of where along the line it sits.
+///
+/// `angle == 0.0` is the identity (the handle is returned unchanged, no kernel op). A zero /
+/// degenerate `axis_dir` surfaces as the backend's clean `Err` (never a panic). Deterministic.
+pub fn rotate_about_axis(
+    backend: &mut impl GeometryBackend,
+    handle: Handle,
+    axis_dir: [f64; 3],
+    axis_loc: [f64; 3],
+    angle: f64,
+) -> GeometryResult<Handle> {
+    if angle == 0.0 {
+        return Ok(handle);
+    }
+    let on_axis = axis_loc == [0.0, 0.0, 0.0];
+    // Shift the axis line to pass through the origin (skip the no-op when it already does).
+    let shifted = if on_axis {
+        handle
+    } else {
+        backend.translate(handle, -axis_loc[0], -axis_loc[1], -axis_loc[2])?
+    };
+    let rotated = backend.rotate(shifted, axis_dir[0], axis_dir[1], axis_dir[2], angle)?;
+    if on_axis {
+        Ok(rotated)
+    } else {
+        backend.translate(rotated, axis_loc[0], axis_loc[1], axis_loc[2])
+    }
+}
+
+/// CONSERVATIVE intermediate-TWIST clearance sweep — the assembly-motion **M3** primitive that
+/// proves the ROTATION from the mounted pose to a candidate twist is ITSELF collision-free (the
+/// codex soundness bar: "a lug that clears at θ but jams mid-twist must be caught, not just the
+/// final rotated pose").
+///
+/// Samples the twist from `0` (the mounted pose) up to `total_angle` at a bounded number of
+/// intermediate angles — the count from [`conservative_sample_count`] over
+/// `(total_angle, angle_step)`, so the realized angular step is `<= angle_step`. The caller
+/// derives `angle_step` from the MEASURED linear safe-step and the part's outermost radius, so
+/// the arc a feature travels between two samples never exceeds that safe-step and a rotating
+/// feature cannot tunnel a static in the gap. At each sample `moving_mounted` is rotated about
+/// the mating-axis line (`axis_dir` through `axis_loc`) and [`GeometryBackend::common_volume`] is
+/// measured against every static. Reports on the [`Status`] lattice:
+///
+///  - `Fail`          — some intermediate rotation confidently INTERPENETRATES a static: the
+///    twist JAMS mid-rotation (a ramp / detent / stop), so the candidate is not a clean unlock;
+///  - `Pass`          — EVERY sampled rotation (both endpoints included) is a confident clear;
+///  - `Indeterminate` — no confident jam, but a near-contact / unmeasured sample, a backend
+///    error (the no-kernel stub), a non-finite sample, or no establishable step within the
+///    bounded cap. An unmeasured sample is NEVER treated as clear.
+///
+/// `angle_step` is the conservative ANGULAR step (radians). A NEW entry point: the shipped +Z
+/// insertion-order solver is untouched. Deterministic: fixed sample order, every iteration a
+/// `Vec`; bounded/total: the sample count is hard-capped at [`MAX_SAMPLES`].
+pub fn conservative_twist_clearance(
+    backend: &mut impl GeometryBackend,
+    moving_mounted: Handle,
+    statics: &[Handle],
+    axis_dir: [f64; 3],
+    axis_loc: [f64; 3],
+    total_angle: f64,
+    angle_step: f64,
+) -> Status {
+    if statics.is_empty() {
+        // Nothing to collide with while turning: the rotation is trivially clear.
+        return Status::Pass;
+    }
+    // `total_angle` MAY be signed: the M3 caller picks the rotational DIRECTION (a bayonet
+    // unlocks the SHORT reverse way, not the long way round through the lock), so the sweep runs
+    // 0 → total_angle for either sign. The sample count uses the MAGNITUDE (the arc length to
+    // cover); the per-sample `phi` below is the signed fraction, so the density bound holds
+    // regardless of direction.
+    let Some(samples) = conservative_sample_count(total_angle.abs(), angle_step) else {
+        // No safe angular step could be established within the bounded cap ⇒ we cannot PROVE
+        // the rotation clear ⇒ Indeterminate, never a coarser silent Pass.
+        return Status::Indeterminate;
+    };
+    let mut saw_indeterminate = false;
+    let dbg = std::env::var("DATUM_INFER_DEBUG").is_ok();
+    let mut max_v = 0.0_f64;
+    let mut max_phi = 0.0_f64;
+    for s in 0..samples {
+        // A twist from 0 (mounted, sample 0) up to `total_angle` (the final rotated pose, the
+        // last sample) — INCLUSIVE of both endpoints, so the final pose is proved clear too.
+        let phi = if samples <= 1 {
+            total_angle
+        } else {
+            total_angle * (s as f64) / ((samples - 1) as f64)
+        };
+        if !phi.is_finite() {
+            // Defense in depth: a non-finite angle must never reach the kernel.
+            saw_indeterminate = true;
+            continue;
+        }
+        let rotated = match rotate_about_axis(backend, moving_mounted, axis_dir, axis_loc, phi) {
+            Ok(h) => h,
+            Err(_) => {
+                // Could not build the rotated geometry: this sample is unmeasured.
+                saw_indeterminate = true;
+                continue;
+            }
+        };
+        for &other in statics {
+            match backend.common_volume(rotated, other) {
+                // A SWEPT twist drives the body THROUGH the gap ⇒ the STRICT motion allowance
+                // (a lug that gouges the roof mid-twist is a real jam, not a press fit).
+                Ok(v) => {
+                    if dbg && v.is_finite() && v > max_v {
+                        max_v = v;
+                        max_phi = phi;
+                    }
+                    match decide_overlap(v, MOTION_CLEARANCE_ALLOWANCE) {
+                        Status::Fail => {
+                            if dbg {
+                                eprintln!(
+                                    "[twist_clr] JAM total={:.1}deg samples={} at phi={:.1}deg v={:.4}mm3 allow={:.3}",
+                                    total_angle.to_degrees(), samples, phi.to_degrees(), v, MOTION_CLEARANCE_ALLOWANCE
+                                );
+                            }
+                            return Status::Fail; // a confident jam mid-twist
+                        }
+                        Status::Indeterminate => saw_indeterminate = true,
+                        Status::Pass => { /* clear at this sample */ }
+                    }
+                }
+                Err(_) => saw_indeterminate = true,
+            }
+        }
+    }
+    if dbg {
+        eprintln!(
+            "[twist_clr] total={:.1}deg samples={} max_overlap={:.4}mm3 at phi={:.1}deg -> {}",
+            total_angle.to_degrees(), samples, max_v, max_phi.to_degrees(),
+            if saw_indeterminate { "Indeterminate" } else { "Pass" }
+        );
+    }
+    if saw_indeterminate {
+        Status::Indeterminate
+    } else {
+        Status::Pass
+    }
 }
 
 /// The SHORTEST-ARC rotation that carries the world `+Z` axis `(0, 0, 1)` onto
@@ -707,13 +1000,63 @@ fn translate_sample(
         .map_err(|_| ())
 }
 
+/// The intrinsic axial (`+Z`) height (mm) of an assembly member, for the retraction
+/// standoff — SAFE against the imported-solid under-count.
+///
+/// Prefers the exact IR height ([`crate::history::shape_height`]): for an on-axis
+/// primitive (`Cylinder`/`Gear`/`Box`/`BoreHole`) it is cheap, deterministic, and the
+/// numeric path is unchanged (so every IR-primitive insertion-order test stays
+/// bit-identical). For a member with NO IR-readable height — an imported B-rep
+/// ([`crate::ir::ShapeKind::ImportedSolid`]/`ImportedAssembly`) or a `union` — it MEASURES
+/// the placed solid's `+Z` extent via [`GeometryBackend::bounding_extent`] (the same
+/// bounding-box span `build` / discharge measure) instead of the old silent
+/// `unwrap_or(0.0)`, which UNDER-counted the retraction (the UNSAFE direction: a
+/// too-low retracted start can report a colliding pull as clear).
+///
+/// A genuinely-unknowable height — no placed handle, no kernel, or a non-finite /
+/// negative measurement — returns `None`, which the caller routes to `Indeterminate`,
+/// NEVER a fabricated `0.0`. Deterministic: one IR-height read or one bounding-box span.
+fn member_axial_height(
+    design: &Design,
+    placements: &Placements,
+    backend: &mut impl GeometryBackend,
+    shape: crate::ir::ShapeId,
+) -> Option<f64> {
+    // Exact IR height for an on-axis primitive: cheap, deterministic, unchanged path.
+    if let Some(h) = crate::history::shape_height(design, shape) {
+        return if h.is_finite() && h >= 0.0 { Some(h) } else { None };
+    }
+    // No IR-readable height (imported B-rep / union): MEASURE the placed solid's
+    // `+Z` extent rather than under-count it as 0.0. A missing placed handle, no
+    // kernel, or a non-finite / negative span is genuinely unknowable => None (=>
+    // Indeterminate at the caller), never a fabricated 0.0.
+    let handle = placement_of(placements, shape)?;
+    match backend.bounding_extent(handle, 0.0, 0.0, 1.0) {
+        Ok(h) if h.is_finite() && h >= 0.0 => Some(h),
+        _ => None,
+    }
+}
+
 /// The retracted-start offset (mm): the assembly's top `+Z` extent (the highest
 /// solved member top) PLUS the tallest member's own height PLUS
 /// [`RETRACTION_MARGIN_MM`]. Adding the tallest height guarantees a retracted part's
 /// own body — translated up by this offset — starts FULLY above the assembly's
 /// `+Z` extent (its base clears the stack top, and even its full height clears it by
-/// the margin), so sample `0` is genuinely clear. Always finite and positive.
-fn retraction_offset(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> f64 {
+/// the margin), so sample `0` is genuinely clear.
+///
+/// Each member's height comes from [`member_axial_height`]: the exact IR height for an
+/// on-axis primitive, else a MEASURED bounding-box span for an imported B-rep. A member
+/// whose height is genuinely unknowable (no IR height AND unmeasurable) yields `None` —
+/// the whole offset is then unknowable, so we return `None` and the caller routes the
+/// insertion order to `Indeterminate` rather than silently under-counting the standoff.
+/// A defined result is always finite and positive.
+fn retraction_offset(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    placements: &Placements,
+    backend: &mut impl GeometryBackend,
+) -> Option<f64> {
     let mut extent = 0.0_f64;
     let mut max_height = 0.0_f64;
     for (member, part) in graph.parts.iter().enumerate() {
@@ -721,8 +1064,11 @@ fn retraction_offset(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
             .placement(member)
             .map(|tf: Transform| tf.trans[2])
             .unwrap_or(0.0);
-        let height = crate::history::shape_height(design, part.shape).unwrap_or(0.0);
-        if height.is_finite() && height > max_height {
+        // The member's intrinsic +Z height: exact IR height, else a MEASURED extent
+        // (imported B-rep). A genuinely-unknowable height => the whole offset is
+        // unknowable => Indeterminate, never a silent 0.0 under-count.
+        let height = member_axial_height(design, placements, backend, part.shape)?;
+        if height > max_height {
             max_height = height;
         }
         let top = base + height;
@@ -731,11 +1077,11 @@ fn retraction_offset(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
         }
     }
     let r = extent + max_height + RETRACTION_MARGIN_MM;
-    if r.is_finite() && r > 0.0 {
+    Some(if r.is_finite() && r > 0.0 {
         r
     } else {
         RETRACTION_MARGIN_MM
-    }
+    })
 }
 
 /// Whether `member` is eligible for the connector-consistent greedy frontier: it
@@ -781,26 +1127,28 @@ fn coaxially_mated(design: &Design, graph: &AssemblyGraph, i: usize, j: usize) -
     })
 }
 
-/// Decide a [`Status`] for a measured insertion-sample common volume against the
-/// press-fit allowance, with the near-boundary determinism band — the SAME
-/// discipline the assembly-collision and accessibility checks use, so a tangent
-/// touch / boolean fuzz is not a false collision and a knife-edge value is not
-/// confidently called.
+/// Decide a [`Status`] for a measured common volume against a caller-supplied `allowance`
+/// (mm³), with the near-boundary determinism band — the SAME discipline the
+/// assembly-collision and accessibility checks use, so a tangent touch / boolean fuzz is not
+/// a false collision and a knife-edge value is not confidently called. The SEATED /
+/// insertion-order path passes the [`PRESS_FIT_ALLOWANCE`] (an intended static fit is
+/// tolerated); the SWEPT-MOTION inference path passes the far stricter
+/// [`MOTION_CLEARANCE_ALLOWANCE`] (a body must not drive through material).
 ///
 ///  - `<= allowance − eps`          => PASS (clear at this sample);
 ///  - within `eps` of the allowance => INDETERMINATE (knife-edge);
 ///  - `> allowance + eps`           => FAIL (a real collision at this sample).
 ///
 /// A non-finite measurement is always INDETERMINATE.
-fn decide_overlap(measured: f64) -> Status {
+fn decide_overlap(measured: f64, allowance: f64) -> Status {
     if !measured.is_finite() {
         return Status::Indeterminate;
     }
     let eps = NEAR_BOUNDARY_EPSILON;
-    if (measured - PRESS_FIT_ALLOWANCE).abs() <= eps {
+    if (measured - allowance).abs() <= eps {
         return Status::Indeterminate;
     }
-    if measured <= PRESS_FIT_ALLOWANCE {
+    if measured <= allowance {
         Status::Pass
     } else {
         Status::Fail
@@ -991,6 +1339,16 @@ mod tests {
         }
         fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.translate(h, dx, dy, dz)
+        }
+        fn rotate(
+            &mut self,
+            h: Handle,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+        ) -> GeometryResult<Handle> {
+            self.inner.rotate(h, ax, ay, az, angle)
         }
         fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
             self.inner.compound(parts)
@@ -1268,6 +1626,146 @@ mod tests {
         }
     }
 
+    /// A backend that MEASURES a fixed `bounding_extent` (a scripted span) for any
+    /// handle, delegating everything else to the stub — models a real kernel that CAN
+    /// measure an imported solid's axial extent, so the retraction fix can read a
+    /// member height that has no IR value. `common_volume` stays clear (0.0).
+    struct ExtentBackend {
+        inner: StubBackend,
+        extent: f64,
+    }
+    impl ExtentBackend {
+        fn new(extent: f64) -> Self {
+            ExtentBackend {
+                inner: StubBackend::new(),
+                extent,
+            }
+        }
+    }
+    impl GeometryBackend for ExtentBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, _h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<f64> {
+            // A real kernel CAN measure the span — return the scripted extent regardless
+            // of direction (the retraction reads the +Z span).
+            Ok(self.extent)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    /// A one-member graph + solved pose + placements whose single part is an IMPORTED
+    /// solid ([`crate::ir::ShapeKind::ImportedSolid`], so `shape_height` is `None`),
+    /// seated at the origin. The scaffolding the two retraction-fix tests share: it
+    /// isolates [`retraction_offset`]'s imported-member path (an on-axis primitive would
+    /// never reach the measured-extent fallback). The placed handle is a stub box so a
+    /// measuring backend has something to resolve.
+    fn imported_member_scaffold(
+        backend: &mut impl GeometryBackend,
+    ) -> (Design, AssemblyGraph, SolveResult, Placements) {
+        let mut d = Design::default();
+        let span = crate::span::Span::new(0, 0);
+        let imported = d.add_shape(
+            crate::ir::ShapeKind::ImportedSolid {
+                asset: crate::ir::AssetId(0),
+            },
+            span,
+            Vec::new(),
+        );
+        let graph = AssemblyGraph {
+            parts: vec![crate::assembly::SubPart {
+                shape: imported,
+                index: 0,
+            }],
+            edges: Vec::new(),
+            dangling: Vec::new(),
+        };
+        let solved = SolveResult {
+            placements: vec![Some(crate::assembly::Transform {
+                rot: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                trans: [0.0, 0.0, 0.0],
+            })],
+            ..SolveResult::default()
+        };
+        // A concrete placed handle for the imported member (a stub box the measuring
+        // backend resolves; its identity is irrelevant to the scripted span).
+        let handle = backend.box3(1.0, 1.0, 1.0).expect("stub builds a box");
+        let placements: Placements = vec![(imported, handle)];
+        (d, graph, solved, placements)
+    }
+
+    #[test]
+    fn imported_member_retraction_uses_a_measured_extent_not_zero() {
+        // An imported member has NO IR-readable height (shape_height -> None). Before the
+        // fix its height was silently under-counted as 0.0, so the retracted start could
+        // sit too low (the UNSAFE direction). Now the standoff is driven by the MEASURED
+        // bounding extent: for a member of measured height H seated at z=0 the offset is
+        // extent(=H) + tallest_height(=H) + margin = 2H + margin — strictly larger than
+        // the old margin-only value.
+        let measured_h = 30.0;
+        let mut b = ExtentBackend::new(measured_h);
+        let (d, g, s, placements) = imported_member_scaffold(&mut b);
+        let r = retraction_offset(&d, &g, &s, &placements, &mut b)
+            .expect("a measurable imported member has a defined retraction");
+        let expected = 2.0 * measured_h + RETRACTION_MARGIN_MM;
+        assert!(
+            (r - expected).abs() < 1e-9,
+            "retraction must use the measured extent: got {r}, expected {expected}"
+        );
+        // And it is strictly greater than the old silent-0.0 under-count (margin only).
+        assert!(
+            r > RETRACTION_MARGIN_MM,
+            "the measured standoff must exceed the margin-only under-count"
+        );
+    }
+
+    #[test]
+    fn an_unmeasurable_imported_member_height_is_indeterminate_not_zero() {
+        // Same imported member, but the backend CANNOT measure (the dependency-free stub
+        // errors on bounding_extent). A genuinely-unknowable height must route to None
+        // (=> the caller's Indeterminate), NEVER a fabricated 0.0 that would under-count
+        // the retraction and risk a false "clear".
+        let mut b = StubBackend::new();
+        let (d, g, s, placements) = imported_member_scaffold(&mut b);
+        let r = retraction_offset(&d, &g, &s, &placements, &mut b);
+        assert!(
+            r.is_none(),
+            "an unmeasurable imported-member height must be Indeterminate, not 0.0: {r:?}"
+        );
+    }
+
     /// Run the full insertion-order search on `src` with `backend`.
     fn order(src: &str, backend: &mut impl GeometryBackend) -> InsertionOrder {
         let d = design_of(src);
@@ -1289,6 +1787,45 @@ mod tests {
         assert!(report.blocked.is_empty());
         // The order covers both members, ground (0) first.
         assert_eq!(report.order, vec![0, 1]);
+    }
+
+    /// Two plates joined by a `bayonet` — the placed part carries a real Rz(30deg)
+    /// lock twist. Exercises the soundness guard: a rotated solved placement cannot
+    /// be cleared by a single straight `+Z` drop, so the order is `Indeterminate`.
+    const BAYONET: &str = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn main() { emit joined(); }
+        fn plate() -> Solid {
+            let axis: Axis = datum_z();
+            let blank = cylinder(40.0mm, 6.0mm, axis);
+            let body  = bore_hole(blank, 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+            return body;
+        }
+        fn joined() -> Solid {
+            let a = plate();
+            let b = plate();
+            bayonet(a.inner, b.inner, 30deg);
+            return union(a, b);
+        }
+    "#;
+
+    #[test]
+    fn a_bayonet_twist_makes_the_insertion_order_indeterminate() {
+        // EXPECTED: a bayonet seats the part with a non-identity Rz(lock_angle) twist,
+        // which the `+Z`-only insertion model cannot express — the soundness guard
+        // degrades the whole order to `Indeterminate` (never a silent "assemblable").
+        // The compound insert+twist path is the robot_plan module's job, not this
+        // insertion-order solver's. (Do NOT weaken the guard to "fix" this.)
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let report = order(BAYONET, &mut b);
+        assert_eq!(
+            report.outcome,
+            OrderOutcome::Indeterminate,
+            "a bayonet's lock twist must degrade the +Z order to Indeterminate: {}",
+            report.detail
+        );
+        assert!(report.is_indeterminate());
     }
 
     #[test]
@@ -1601,7 +2138,14 @@ mod tests {
         let d = design_of(BOLTED);
         let g = build_graph(&d);
         let s = solve(&d, &g);
-        let retraction = retraction_offset(&d, &g, &s);
+        // Every BOLTED member is an on-axis primitive (shape_height is exact), so the
+        // measured-extent fallback is never exercised and the offset is numerically the
+        // same as before the imported-part fix; lower once to supply the placements/backend.
+        let mut b0 = FakeBackend::with_common_volume(0.0);
+        let (_root, placements) =
+            lower_with_placements(&d, &mut b0).expect("BOLTED lowers on the stub");
+        let retraction = retraction_offset(&d, &g, &s, &placements, &mut b0)
+            .expect("every BOLTED member has an exact IR height");
         // The coarse (fixed 8-sample) step exceeds the band width; the bounded step
         // does not — so this band exercises exactly the closed blind spot.
         let coarse_step = retraction / (INSERTION_SAMPLES - 1) as f64;
@@ -1747,6 +2291,356 @@ mod tests {
             status,
             Status::Indeterminate,
             "no kernel ⇒ unmeasured ⇒ Indeterminate, never a silent Pass"
+        );
+    }
+
+    // ---- M2 conservative straight-separation: measured-step-bounded sweep -----
+
+    #[test]
+    fn conservative_sample_count_bounds_the_step_by_the_measured_safe_step() {
+        // A usable safe step yields a count whose realized inter-sample step is <= it, and
+        // is never coarser than the base floor.
+        let travel = 50.0;
+        let safe_step = 0.5;
+        let n = conservative_sample_count(travel, safe_step).expect("a positive step is usable");
+        assert!(n >= INSERTION_SAMPLES, "never coarser than the base floor");
+        let realized = travel / (n - 1) as f64;
+        assert!(
+            realized <= safe_step + 1e-9,
+            "realized step {realized} must be bounded by the measured safe step {safe_step}"
+        );
+    }
+
+    #[test]
+    fn conservative_sample_count_refuses_an_unestablishable_or_uncapped_step() {
+        // A non-finite / non-positive step is not establishable ⇒ None (⇒ Indeterminate).
+        assert_eq!(conservative_sample_count(50.0, f64::NAN), None);
+        assert_eq!(conservative_sample_count(50.0, 0.0), None);
+        assert_eq!(conservative_sample_count(50.0, -1.0), None);
+        // A step so fine it would need MORE than the hard cap of samples cannot be honored
+        // within the bounded/fuel-limited budget ⇒ None, NEVER a coarser silent count.
+        assert_eq!(
+            conservative_sample_count(1.0e9, 1.0e-6),
+            None,
+            "a step that blows the sample cap must be Indeterminate, not clamped down coarse"
+        );
+        // No travel to sweep: the base count is trivially safe.
+        assert_eq!(conservative_sample_count(0.0, 1.0), Some(INSERTION_SAMPLES));
+    }
+
+    #[test]
+    fn conservative_separation_no_statics_is_clear_and_stub_with_statics_is_indeterminate() {
+        // Nothing to foul ⇒ trivially clear (emptiness of the scan is the proof).
+        let mut b = StubBackend::new();
+        let moving = b.cylinder(8.0, 12.0).expect("stub builds a cylinder");
+        assert_eq!(
+            conservative_separation_status(&mut b, moving, &[], [0.0, 0.0, 1.0], 25.0, 0.5),
+            Status::Pass,
+        );
+        // A static to measure against but NO kernel ⇒ unmeasured ⇒ Indeterminate, never a
+        // silent Pass.
+        let stat = b.cylinder(20.0, 6.0).expect("stub builds a cylinder");
+        assert_eq!(
+            conservative_separation_status(&mut b, moving, &[stat], [0.0, 0.0, 1.0], 25.0, 0.5),
+            Status::Indeterminate,
+        );
+    }
+
+    #[test]
+    fn conservative_separation_is_indeterminate_when_no_safe_step_can_be_established() {
+        // Even with an all-clear kernel, an un-establishable safe step (here a step that
+        // would blow the sample cap) is Indeterminate — never a coarse silent Pass that
+        // could tunnel a thin trap. This is the codex soundness bar made concrete.
+        let mut b = FakeBackend::with_common_volume(0.0);
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        let status =
+            conservative_separation_status(&mut b, moving, &[stat], [0.0, 0.0, 1.0], 1.0e9, 1.0e-6);
+        assert_eq!(
+            status,
+            Status::Indeterminate,
+            "an un-honorable safe step must be Indeterminate, not a coarse Pass"
+        );
+    }
+
+    #[test]
+    fn conservative_separation_catches_a_thin_trap_that_a_coarse_step_tunnels() {
+        // THE soundness upgrade: a thin trapping feature — a +Z band [24.5, 25.5] (1 mm,
+        // modeling a lug/flange the part crosses for only part of its travel) — that a
+        // COARSE fixed step steps OVER (a false clear) must be CAUGHT by the measured-step
+        // sweep. Same geometry, same retraction; only the sampling density differs.
+        let retraction = 50.0;
+        let band_lo = 24.5;
+        let band_hi = 25.5;
+
+        // A coarse 3 mm step lands NO sample inside the 1 mm band ⇒ a false clear (the
+        // tunnel the flat sweep suffers). This documents WHY the conservative step matters.
+        let mut coarse = BandBackend::new(band_lo, band_hi, 500.0);
+        let moving_c = coarse.cylinder(8.0, 12.0).expect("cylinder");
+        let stat_c = coarse.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_separation_status(
+                &mut coarse,
+                moving_c,
+                &[stat_c],
+                [0.0, 0.0, 1.0],
+                retraction,
+                3.0,
+            ),
+            Status::Pass,
+            "a coarse step tunnels the thin band (the very failure the M2 bound closes)"
+        );
+
+        // A measured safe step derived from the ~1 mm feature (0.25 mm) lands a sample IN
+        // the band ⇒ a confident Fail (a real trap), never a false clear.
+        let mut fine = BandBackend::new(band_lo, band_hi, 500.0);
+        let moving_f = fine.cylinder(8.0, 12.0).expect("cylinder");
+        let stat_f = fine.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_separation_status(
+                &mut fine,
+                moving_f,
+                &[stat_f],
+                [0.0, 0.0, 1.0],
+                retraction,
+                0.25,
+            ),
+            Status::Fail,
+            "the measured-step sweep must catch the in-band trap the coarse step tunneled"
+        );
+    }
+
+    #[test]
+    fn motion_clearance_is_strict_where_the_press_fit_path_is_lenient() {
+        // FIX 3: a ~0.5 mm³ overlap is a tolerable INTENDED press-fit at a seat, but a real FOUL
+        // for a SWEPT motion (a body driving through material). The legacy and inference paths
+        // must decide it OPPOSITELY — the motion path must NOT inherit the press-fit tolerance.
+        let overlap = 0.5; // above MOTION_CLEARANCE_ALLOWANCE (0.01), below PRESS_FIT_ALLOWANCE (1.0)
+        assert!(overlap > MOTION_CLEARANCE_ALLOWANCE && overlap < PRESS_FIT_ALLOWANCE);
+
+        // Legacy insertion-CHANNEL path: 0.5 mm³ is within the press-fit allowance ⇒ still clear.
+        let mut legacy = FakeBackend::with_common_volume(overlap);
+        let moving = legacy.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = legacy.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            straight_path_is_clear(&mut legacy, moving, &[stat], [0.0, 0.0, 1.0], 30.0),
+            Status::Pass,
+            "the legacy press-fit channel path tolerates a 0.5 mm³ seat overlap"
+        );
+
+        // Inference STRAIGHT-PULL path: the SAME 0.5 mm³ is a confident FOUL ⇒ NOT Pass.
+        let mut motion = FakeBackend::with_common_volume(overlap);
+        let m2 = motion.cylinder(8.0, 12.0).expect("cylinder");
+        let s2 = motion.cylinder(20.0, 6.0).expect("cylinder");
+        let sep =
+            conservative_separation_status(&mut motion, m2, &[s2], [0.0, 0.0, 1.0], 30.0, 0.5);
+        assert_ne!(sep, Status::Pass, "the motion path must NOT wave a 0.5 mm³ overlap through");
+        assert_eq!(sep, Status::Fail, "a 0.5 mm³ swept overlap is a confident foul on the motion path");
+
+        // Inference intermediate-TWIST path: likewise a confident jam, never a silent clear.
+        let mut twist = FakeBackend::with_common_volume(overlap);
+        let m3 = twist.cylinder(8.0, 12.0).expect("cylinder");
+        let s3 = twist.cylinder(20.0, 6.0).expect("cylinder");
+        let tw = conservative_twist_clearance(
+            &mut twist, m3, &[s3], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05,
+        );
+        assert_ne!(tw, Status::Pass, "the twist path must NOT wave a 0.5 mm³ overlap through");
+        assert_eq!(tw, Status::Fail, "a 0.5 mm³ mid-twist overlap is a confident jam");
+    }
+
+    // ---- M3 rotate_about_axis + conservative_twist_clearance --------------------------
+
+    /// A backend whose `common_volume` is scripted BY THE TWIST ANGLE of its first argument: a
+    /// rotation whose angle (read off the recorded `StubNode::Rotate` chain) lands inside the
+    /// `[band_lo, band_hi]` radian band reads as a JAM (`jam_volume`), every other angle as clear
+    /// (overlap 0). This lets a test place a narrow angular obstruction — a detent — WITHOUT a
+    /// kernel, the angular analogue of `BandBackend`. Rotation about `+Z` through the origin is a
+    /// single `rotate()` op, so the angle is the outermost `Rotate` node's angle.
+    struct AngleBandBackend {
+        inner: StubBackend,
+        band_lo: f64,
+        band_hi: f64,
+        jam_volume: f64,
+    }
+    impl AngleBandBackend {
+        fn new(band_lo: f64, band_hi: f64, jam_volume: f64) -> Self {
+            AngleBandBackend {
+                inner: StubBackend::new(),
+                band_lo,
+                band_hi,
+                jam_volume,
+            }
+        }
+        /// The twist angle a handle carries, from the outermost recorded `Rotate` node (the M3
+        /// twist rotates the mounted body once about the axis, so the outermost op is the twist).
+        fn angle_of(&self, mut h: Handle) -> f64 {
+            use crate::geom::StubNode;
+            let mut guard = 1024;
+            while guard > 0 {
+                guard -= 1;
+                match self.inner.node(h) {
+                    Some(StubNode::Rotate { angle, .. }) => return *angle,
+                    Some(StubNode::Translate { inner, .. }) => h = *inner,
+                    _ => break,
+                }
+            }
+            0.0
+        }
+    }
+    impl GeometryBackend for AngleBandBackend {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn rotate(
+            &mut self,
+            h: Handle,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+        ) -> GeometryResult<Handle> {
+            self.inner.rotate(h, ax, ay, az, angle)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, _b: Handle) -> GeometryResult<f64> {
+            let angle = self.angle_of(a);
+            if angle >= self.band_lo && angle <= self.band_hi {
+                Ok(self.jam_volume)
+            } else {
+                Ok(0.0)
+            }
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    #[test]
+    fn rotate_about_axis_is_identity_at_zero_and_records_a_rotate_off_the_origin() {
+        use crate::geom::StubNode;
+        let mut b = StubBackend::new();
+        let h = b.cylinder(10.0, 20.0).expect("cylinder");
+        // Zero angle is the identity: the same handle back, no op recorded.
+        let same = rotate_about_axis(&mut b, h, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.0).expect("id");
+        assert_eq!(same, h, "a zero twist returns the handle unchanged");
+        // About +Z through the origin: a single rotate, no wrapping translates.
+        let r = rotate_about_axis(&mut b, h, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5).expect("rot");
+        assert!(
+            matches!(b.node(r), Some(StubNode::Rotate { inner, angle, .. }) if *inner == h && (*angle - 0.5).abs() < 1e-12),
+            "on-axis twist is one Rotate of the handle"
+        );
+        // About a +Z line offset in X: translate(-loc) → rotate → translate(+loc).
+        let off = rotate_about_axis(&mut b, h, [0.0, 0.0, 1.0], [5.0, 0.0, 0.0], 0.5).expect("rot");
+        assert!(
+            matches!(b.node(off), Some(StubNode::Translate { dx, .. }) if (*dx - 5.0).abs() < 1e-12),
+            "an off-origin axis shifts back by +loc after rotating"
+        );
+    }
+
+    #[test]
+    fn twist_clearance_passes_when_clear_and_fails_on_a_confident_jam() {
+        // Every rotation clear (overlap 0) ⇒ the whole twist is clear.
+        let mut clear = FakeBackend::with_common_volume(0.0);
+        let moving = clear.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = clear.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut clear, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05),
+            Status::Pass,
+            "an all-clear rotation is Pass"
+        );
+        // A confident overlap at every angle ⇒ the twist jams.
+        let mut jam = FakeBackend::with_common_volume(500.0);
+        let moving = jam.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = jam.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut jam, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05),
+            Status::Fail,
+            "a confidently interpenetrating rotation is Fail (a jam)"
+        );
+    }
+
+    #[test]
+    fn twist_clearance_conservative_step_catches_a_narrow_detent_a_coarse_step_tunnels() {
+        // THE angular soundness upgrade (codex hole #1): a narrow angular detent — a jam over
+        // [0.33, 0.37] rad (~2.3° wide, sitting BETWEEN the coarse samples at 0.3 and 0.4)
+        // partway through a 1.0 rad twist — that a COARSE angular step steps OVER (a false clear)
+        // must be CAUGHT by the conservative (measured) step.
+        let band_lo = 0.33;
+        let band_hi = 0.37;
+        let total = 1.0;
+
+        // A coarse 0.1 rad step lands NO sample inside the ~0.04 rad band ⇒ a false clear.
+        let mut coarse = AngleBandBackend::new(band_lo, band_hi, 500.0);
+        let moving = coarse.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = coarse.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut coarse, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], total, 0.1),
+            Status::Pass,
+            "a coarse angular step tunnels the narrow detent (the failure the M3 bound closes)"
+        );
+
+        // A fine 0.01 rad step (a small safe-step over a large radius) lands a sample IN the band
+        // ⇒ a confident Fail — the mid-twist jam is caught, never a false clear.
+        let mut fine = AngleBandBackend::new(band_lo, band_hi, 500.0);
+        let moving = fine.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = fine.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut fine, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], total, 0.01),
+            Status::Fail,
+            "the conservative angular step must catch the detent the coarse step tunneled"
+        );
+    }
+
+    #[test]
+    fn twist_clearance_is_indeterminate_without_a_kernel_or_an_unestablishable_step() {
+        // No kernel ⇒ common_volume errors ⇒ no rotation can be confidently cleared ⇒
+        // Indeterminate, never a silent Pass.
+        let mut b = StubBackend::new();
+        let moving = b.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = b.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut b, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05),
+            Status::Indeterminate,
+            "no kernel ⇒ Indeterminate"
+        );
+        // An un-establishable angular step (would exceed the hard sample cap) is Indeterminate
+        // even with an all-clear kernel — never a coarse silent Pass.
+        let mut clear = FakeBackend::with_common_volume(0.0);
+        let moving = clear.cylinder(8.0, 12.0).expect("cylinder");
+        let stat = clear.cylinder(20.0, 6.0).expect("cylinder");
+        assert_eq!(
+            conservative_twist_clearance(&mut clear, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 1.0e6, 1.0e-6),
+            Status::Indeterminate,
+            "an un-honorable angular step is Indeterminate, not a coarse Pass"
         );
     }
 }
