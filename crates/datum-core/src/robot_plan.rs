@@ -56,8 +56,10 @@ pub const DEFAULT_JAW_MAX_MM: f64 = 80.0;
 
 /// How far (mm) above its solved seat a part starts — the `+Z` standoff of the
 /// [`PartPlan::start_pose`]. The single [`MotionStep::Insert`] then travels this same
-/// distance back down (`−Z`) to land the part exactly on the seat.
-const START_STANDOFF_MM: f64 = 25.0;
+/// distance back down (`−Z`) to land the part exactly on the seat. Public so the
+/// assembly-motion INFERENCE (`robot-plan --infer`) can build a canonical `+Z` insert
+/// step that MATCHES the declared path's standoff (same `plan.json` shape).
+pub const START_STANDOFF_MM: f64 = 25.0;
 
 /// Grab depth below the part's top face for a top-down pick — the grip sits this far
 /// under the highest point (clamped to half-height for short parts), so the jaws grab
@@ -231,10 +233,47 @@ pub fn build_manifest_with<F>(
     graph: &AssemblyGraph,
     solve: &SolveResult,
     jaw_max_mm: f64,
-    mut own_frame_bbox: F,
+    own_frame_bbox: F,
 ) -> Result<Manifest, Diagnostic>
 where
     F: FnMut(usize) -> Result<BBox, Diagnostic>,
+{
+    // The DEFAULT motion supplier is the connector-derived path (`motion_path`): the declared
+    // assembly path is unchanged. `build_manifest_with_paths` is the seam the INFERENCE (M4)
+    // uses to inject a geometry-derived path instead.
+    build_manifest_with_paths(
+        design,
+        graph,
+        solve,
+        jaw_max_mm,
+        own_frame_bbox,
+        |_member, parent, seat| motion_path(design, graph, parent, seat),
+    )
+}
+
+/// The pure core of [`build_manifest_with`] with BOTH injections: the own-frame grasp box
+/// (`own_frame_bbox`) AND the start→seat motion path (`path_for`).
+///
+/// `path_for(member, parent_edge, seat)` supplies member `member`'s [`MotionStep`] list. The
+/// DECLARED assembly path passes the connector-derived [`motion_path`] (via
+/// [`build_manifest_with`]); the assembly-motion INFERENCE (`robot-plan --infer`) passes a
+/// closure that returns the GEOMETRY-derived path (a single `[Insert]` for a slip pair, an
+/// `[Insert, Twist(θ)]` for a bayonet), ignoring the (absent) connector `parent_edge`. Both
+/// feed the SAME finiteness gate, build-sequence expansion, and serialization — so `plan.json`
+/// and the step images come out identically shaped whether the motion was declared or inferred.
+///
+/// Deterministic and total; every failure is a localized [`Diagnostic`], never a panic.
+pub fn build_manifest_with_paths<F, P>(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solve: &SolveResult,
+    jaw_max_mm: f64,
+    mut own_frame_bbox: F,
+    mut path_for: P,
+) -> Result<Manifest, Diagnostic>
+where
+    F: FnMut(usize) -> Result<BBox, Diagnostic>,
+    P: FnMut(usize, Option<usize>, &Transform) -> Vec<MotionStep>,
 {
     let n = graph.parts.len();
     // The BFS parent edge of each member (mirrors `assembly::solve`), so a part's
@@ -277,8 +316,9 @@ where
         let bbox = own_frame_bbox(i)?;
         let grip = compute_grip(&bbox, jaw_max_mm, part.index, span)?;
 
-        // (d) motion path start → seat.
-        let path = motion_path(design, graph, parent, &seat_tf);
+        // (d) motion path start → seat — from the injected supplier (connector-derived for
+        // the declared path, geometry-inferred for `--infer`).
+        let path = path_for(i, parent, &seat_tf);
 
         let name = format!("part-{}", part.index);
         let image = format!("{name}.png");

@@ -14,10 +14,10 @@
 use datum_core::geom::{GeometryBackend, Handle, MateMeasurement};
 use datum_core::insertion::rotate_about_axis;
 use datum_core::motion_infer::{
-    canonicalize_axis_sign, infer_mating_axis, safe_sample_step, straight_separation,
-    twist_to_unlock, ContactClass, MateInference, MateTol, MatingAxis, SeparationOutcome,
-    TwistUnlock, E_AMBIGUOUS_UNLOCK, E_INTERPENETRATING_START, E_NO_MATING_AXIS,
-    E_NO_UNLOCKING_TWIST,
+    canonicalize_axis_sign, infer_mating_axis, infer_pair_motion, safe_sample_step,
+    straight_separation, twist_to_unlock, ContactClass, MateInference, MateTol, MatingAxis,
+    PairMotion, SeparationOutcome, TwistUnlock, E_AMBIGUOUS_UNLOCK, E_INTERPENETRATING_START,
+    E_NO_MATING_AXIS, E_NO_UNLOCKING_TWIST,
 };
 use datum_occt::OcctBackend;
 
@@ -255,6 +255,62 @@ fn straight_separation_catches_a_thin_flange_trap_a_coarse_step_would_tunnel() {
         matches!(out, SeparationOutcome::Trapped { .. }),
         "the thin-flange trap must be caught (Trapped → M3), never a false Slip, got {out:?}"
     );
+}
+
+// ---- M4: infer_pair_motion — the composed M1→M2→M3 orchestrator over REAL geometry --------
+
+#[test]
+fn infer_pair_motion_recovers_a_single_insert_for_a_coaxial_slip_pair() {
+    // Two coaxial Ø12 cylinders stacked so they TOUCH at z=10 (static z∈[0,10], moving above
+    // z∈[10,20]). The whole M1→M2 pipeline off real measurements: coaxial + in contact + a clean
+    // straight pull ⇒ a slip mate whose motion is a single [Insert] up the +Z axis.
+    let mut b = OcctBackend::new();
+    let stat = b.cylinder(12.0, 10.0).expect("static");
+    let moving = b.cylinder(12.0, 10.0).expect("moving");
+    let moving = b.translate(moving, 0.0, 0.0, 10.0).expect("stack above, touching");
+
+    match infer_pair_motion(&mut b, stat, moving, &MateTol::default()) {
+        PairMotion::Slip { axis, insert_distance_mm } => {
+            assert!(axis.dir[2] > 0.999, "extraction axis is +Z, got {:?}", axis.dir);
+            assert!(insert_distance_mm > 0.0, "the single insert covers the seating travel");
+        }
+        other => panic!("a coaxial slip pair must infer a single Insert, got {other:?}"),
+    }
+}
+
+#[test]
+fn infer_pair_motion_rejects_an_interpenetrating_mounted_pose() {
+    // Two coaxial Ø12 cylinders overlapping 8 mm: the mounted pose already interpenetrates, so the
+    // composed inference hard-rejects it as Impossible (E0472) — never a fabricated motion from an
+    // impossible assembled state.
+    let mut b = OcctBackend::new();
+    let stat = b.cylinder(12.0, 10.0).expect("static");
+    let moving = b.cylinder(12.0, 10.0).expect("moving");
+    let moving = b.translate(moving, 0.0, 0.0, 2.0).expect("overlap 8 mm");
+
+    let out = infer_pair_motion(&mut b, stat, moving, &MateTol::default());
+    assert!(
+        matches!(out, PairMotion::Impossible { code, .. } if code == E_INTERPENETRATING_START),
+        "an interpenetrating mounted pose is Impossible(E0472), got {out:?}"
+    );
+}
+
+#[test]
+fn infer_pair_motion_is_deterministic() {
+    // The composed inference is a deterministic function of the geometry: bit-identical outcome
+    // across two runs over freshly-rebuilt, identical solids.
+    let build = |b: &mut OcctBackend| -> (datum_core::geom::Handle, datum_core::geom::Handle) {
+        let s = b.cylinder(12.0, 10.0).expect("static");
+        let m = b.cylinder(12.0, 10.0).expect("moving");
+        let m = b.translate(m, 0.0, 0.0, 10.0).expect("stack");
+        (s, m)
+    };
+    let mut b = OcctBackend::new();
+    let (s1, m1) = build(&mut b);
+    let o1 = infer_pair_motion(&mut b, s1, m1, &MateTol::default());
+    let (s2, m2) = build(&mut b);
+    let o2 = infer_pair_motion(&mut b, s2, m2, &MateTol::default());
+    assert_eq!(o1, o2, "same geometry ⇒ identical inferred motion");
 }
 
 /// A compile-time reminder that the widened `MateMeasurement` carries the new axis fields —

@@ -622,6 +622,297 @@ pub fn twist_to_unlock(
     }
 }
 
+// ==== M4: pair-motion orchestrator + canonical +Z frame reduction =======================
+
+/// The recovered ASSEMBLY motion of an ordered `(static, moving)` mounted pair — the composed
+/// outcome of the whole M1→M2→M3 pipeline ([`infer_pair_motion`]). The motion is the physical
+/// DISASSEMBLY played backwards: a slip pair inserts straight down the axis; a trapped
+/// (bayonet) pair inserts then twists to lock.
+///
+/// The honesty discipline of the milestones is preserved end to end: any un-measurable /
+/// unproven step is [`Self::Indeterminate`] (never a fabricated motion), and a physically
+/// impossible mounted pose is [`Self::Impossible`] — the tool never emits a plan it cannot
+/// stand behind.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PairMotion {
+    /// A straight pull along the mating axis separates the parts: the assembly motion is a
+    /// single insert down the axis (`[Insert]`).
+    Slip {
+        /// The sign-canonicalized mating axis (static→moving = the extraction sense).
+        axis: MatingAxis,
+        /// The seating travel (mm) the straight pull was proved clear over.
+        insert_distance_mm: f64,
+    },
+    /// A straight pull is TRAPPED but a recovered twist unlocks it: the assembly motion is an
+    /// insert down the axis followed by a lock twist (`[Insert, Twist(θ)]`).
+    Twist {
+        /// The sign-canonicalized mating axis (the insert axis and the twist axis).
+        axis: MatingAxis,
+        /// The recovered DISASSEMBLY unlock twist (radians, in `(0, 2π]`) — see
+        /// [`TwistUnlock::Unlocked::twist_rad`]. The ASSEMBLY lock twist is this played
+        /// BACKWARDS (`−θ`); the emitter performs that inversion.
+        twist_rad: f64,
+        /// The post-twist straight-pull travel (mm) — the `[Insert]` distance.
+        insert_distance_mm: f64,
+    },
+    /// No motion could be honestly recovered — a give-up carrying the localized E-code + reason
+    /// the caller attaches to the part's source span (`E0467`/`E0473`/`E0604`/`E0605`/`E0606`).
+    Indeterminate {
+        /// The localized diagnostic code.
+        code: &'static str,
+        /// A human-readable reason.
+        reason: String,
+    },
+    /// The as-imported mounted pose is physically IMPOSSIBLE (`E0472`) — a hard rejection of
+    /// the INPUT, distinct from an unmeasurable Indeterminate.
+    Impossible {
+        /// The localized diagnostic code (`E0472`).
+        code: &'static str,
+        /// A human-readable reason.
+        reason: String,
+    },
+}
+
+/// The `mate_code` for the dominant OUTER mating cylinder (`mate_outer`) — the feature
+/// [`infer_pair_motion`] recovers the shared axis from (see [`crate::ir::MateKind::code`]).
+const MATE_OUTER: u8 = 0;
+
+/// The world-space centroid PROXY (bounding-box center, mm) of a solid — the deterministic
+/// centroid the M1 sign canonicalization uses. `None` if the box is unmeasurable (no kernel /
+/// a backend error), routed to Indeterminate rather than a fabricated centroid.
+fn bbox_center(backend: &mut impl GeometryBackend, h: Handle) -> Option<[f64; 3]> {
+    let bb = backend.measure_bbox(h).ok()?;
+    Some([
+        0.5 * (bb.min[0] + bb.max[0]),
+        0.5 * (bb.min[1] + bb.max[1]),
+        0.5 * (bb.min[2] + bb.max[2]),
+    ])
+}
+
+/// The moving part's OUTERMOST radius (mm) from the mating-axis LINE, taken over its AABB
+/// corners — the conservative bound the M3 angular step needs (an over-estimate is SAFE: it
+/// only makes the angular step finer). `None` if the box is unmeasurable. Correct for a `+Z`
+/// axis (the tests' case) and conservative for any tilted axis.
+fn moving_radius_from_axis(backend: &mut impl GeometryBackend, h: Handle, axis: MatingAxis) -> Option<f64> {
+    let bb = backend.measure_bbox(h).ok()?;
+    let dir = normalized(axis.dir)?;
+    let mut r: f64 = 0.0;
+    for &x in &[bb.min[0], bb.max[0]] {
+        for &y in &[bb.min[1], bb.max[1]] {
+            for &z in &[bb.min[2], bb.max[2]] {
+                // Perpendicular distance from the corner to the axis line through `axis.loc`.
+                let w = sub([x, y, z], axis.loc);
+                let along = dot(w, dir);
+                let perp = [
+                    w[0] - along * dir[0],
+                    w[1] - along * dir[1],
+                    w[2] - along * dir[2],
+                ];
+                r = r.max(norm(perp));
+            }
+        }
+    }
+    if r.is_finite() && r > 0.0 {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+/// The RETRACTION distance (mm) that fully clears the moving part from the static along the
+/// mating axis: the sum of both parts' axial extents (measured with
+/// [`GeometryBackend::bounding_extent`] along the axis direction) — a safe over-estimate, so
+/// the retracted start is unconditionally clear. `None` if either extent is unmeasurable / not
+/// a usable positive finite length, routed to Indeterminate rather than a too-short (UNSAFE)
+/// retraction.
+fn full_clear_retraction(
+    backend: &mut impl GeometryBackend,
+    static_h: Handle,
+    moving_h: Handle,
+    axis: MatingAxis,
+) -> Option<f64> {
+    let d = normalized(axis.dir)?;
+    let es = backend.bounding_extent(static_h, d[0], d[1], d[2]).ok()?;
+    let em = backend.bounding_extent(moving_h, d[0], d[1], d[2]).ok()?;
+    if !(es.is_finite() && es > 0.0 && em.is_finite() && em > 0.0) {
+        return None;
+    }
+    let r = es + em;
+    if r.is_finite() && r > 0.0 {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+/// **M4 orchestrator**: infer the ASSEMBLY motion of an ordered `(static, moving)` mounted pair
+/// straight from geometry, composing the milestones — M1 mating-axis recognition
+/// ([`infer_mating_axis`]), M2 straight-separation ([`straight_separation`]), and, for a trapped
+/// pair, the M3 bounded twist search ([`twist_to_unlock`]).
+///
+/// `static_h` is the part treated as GROUND (seated first, unmoved); `moving_h` is the part
+/// whose assembly motion is recovered. All measurements — each part's dominant-cylinder axis,
+/// centroid, gap, interference, axial extent, and the moving part's radius — are taken from the
+/// `backend`, so with the dependency-free stub every measurement is a backend error and the
+/// result is `Indeterminate`, never a silent motion. Deterministic (pure `Vec`/fixed-order
+/// searches inside the milestones), total + fuel-limited (the M2/M3 sweeps are hard-capped), and
+/// no silent failure (every give-up is a localized E-code). `tol` tunes the M1 axis/contact
+/// classification.
+pub fn infer_pair_motion(
+    backend: &mut impl GeometryBackend,
+    static_h: Handle,
+    moving_h: Handle,
+    tol: &MateTol,
+) -> PairMotion {
+    // M1: measure both parts' dominant mate feature (its axis), centroids, gap, interference.
+    let indet = |reason: String| PairMotion::Indeterminate {
+        code: E_NO_MATING_AXIS,
+        reason,
+    };
+    let static_mate = match backend.measure_mate(static_h, MATE_OUTER) {
+        Ok(m) => m,
+        Err(e) => {
+            return indet(format!(
+                "could not measure the static part's dominant mate feature: {}",
+                e.message
+            ))
+        }
+    };
+    let moving_mate = match backend.measure_mate(moving_h, MATE_OUTER) {
+        Ok(m) => m,
+        Err(e) => {
+            return indet(format!(
+                "could not measure the moving part's dominant mate feature: {}",
+                e.message
+            ))
+        }
+    };
+    let Some(static_c) = bbox_center(backend, static_h) else {
+        return indet("could not measure the static part's centroid (no kernel / backend error)".into());
+    };
+    let Some(moving_c) = bbox_center(backend, moving_h) else {
+        return indet("could not measure the moving part's centroid (no kernel / backend error)".into());
+    };
+    let distance = match backend.distance(static_h, moving_h) {
+        Ok(d) => d,
+        Err(e) => return indet(format!("could not measure the pair's surface gap: {}", e.message)),
+    };
+    let common_volume = match backend.common_volume(static_h, moving_h) {
+        Ok(v) => v,
+        Err(e) => return indet(format!("could not measure the pair's interference: {}", e.message)),
+    };
+
+    let axis = match infer_mating_axis(
+        &static_mate,
+        static_c,
+        &moving_mate,
+        moving_c,
+        distance,
+        common_volume,
+        tol,
+    ) {
+        MateInference::Mated { axis, .. } => axis,
+        MateInference::Indeterminate { code, reason } => {
+            return PairMotion::Indeterminate { code, reason }
+        }
+        MateInference::Impossible { code, reason } => {
+            return PairMotion::Impossible { code, reason }
+        }
+    };
+
+    // The canonical +Z frame reduction MUST be well-defined for the emit path to reuse the
+    // shipped +Z pose/standoff/grip code — a degenerate (norm-too-small) axis is an honest
+    // Indeterminate, never a fabricated frame.
+    if reduce_axis_to_z(axis.dir).is_none() {
+        return PairMotion::Indeterminate {
+            code: E_NO_MATING_AXIS,
+            reason: "the recovered mating axis is too short to reduce to a canonical +Z frame — \
+                     a degenerate axis, not a usable insertion direction"
+                .to_string(),
+        };
+    }
+
+    // M2 parameters, MEASURED from geometry (never fabricated): a full-clear retraction and a
+    // conservative sampling step bounded by the smaller engaged feature depth.
+    let Some(retraction) = full_clear_retraction(backend, static_h, moving_h, axis) else {
+        return PairMotion::Indeterminate {
+            code: E_SEPARATION_INDETERMINATE,
+            reason: "could not measure a full-clear retraction along the mating axis (an \
+                     unmeasurable axial extent), so a straight separation cannot be swept safely"
+                .to_string(),
+        };
+    };
+    let Some(safe_step) = safe_sample_step(&[static_mate.depth, moving_mate.depth]) else {
+        return PairMotion::Indeterminate {
+            code: E_SEPARATION_INDETERMINATE,
+            reason: "no conservative sampling step could be established from the measured mate \
+                     feature depths, so a straight separation cannot be swept safely"
+                .to_string(),
+        };
+    };
+
+    // M2: does a straight pull separate the pair?
+    match straight_separation(backend, moving_h, &[static_h], axis, retraction, safe_step) {
+        SeparationOutcome::Slip {
+            axis,
+            insert_distance_mm,
+        } => PairMotion::Slip {
+            axis,
+            insert_distance_mm,
+        },
+        SeparationOutcome::Indeterminate { code, reason } => {
+            PairMotion::Indeterminate { code, reason }
+        }
+        SeparationOutcome::Trapped { axis } => {
+            // M3: the pair is trapped — search for the twist that unlocks a straight extraction.
+            let Some(moving_radius) = moving_radius_from_axis(backend, moving_h, axis) else {
+                return PairMotion::Indeterminate {
+                    code: E_TWIST_SEARCH_UNDECIDABLE,
+                    reason: "could not measure the moving part's outermost radius, so no \
+                             conservative angular step for the twist search can be established"
+                        .to_string(),
+                };
+            };
+            match twist_to_unlock(
+                backend,
+                moving_h,
+                &[static_h],
+                axis,
+                retraction,
+                safe_step,
+                moving_radius,
+            ) {
+                TwistUnlock::Unlocked {
+                    axis,
+                    twist_rad,
+                    insert_distance_mm,
+                } => PairMotion::Twist {
+                    axis,
+                    twist_rad,
+                    insert_distance_mm,
+                },
+                TwistUnlock::Indeterminate { code, reason } => {
+                    PairMotion::Indeterminate { code, reason }
+                }
+            }
+        }
+    }
+}
+
+/// Reduce an inferred mating-axis DIRECTION to the canonical `+Z` frame: the shortest-arc
+/// rotation ([`crate::insertion::align_z_to`]) that carries world `+Z` onto the (normalized)
+/// axis, as the `(ax, ay, az, angle)` tuple [`GeometryBackend::rotate`] expects.
+///
+/// This is the emit path's bridge to the shipped `+Z` robot-plan pose/standoff/grip code: the
+/// inference recovers an axis in world space, and reducing it to `+Z` lets that code run
+/// UNCHANGED. `align_z_to` already handles the antiparallel (`−Z`) case; this wrapper ADDS the
+/// norm-too-small guard the raw helper lacks — a degenerate axis is `None` (an Indeterminate at
+/// the caller), never a fabricated frame. Pure, deterministic.
+pub fn reduce_axis_to_z(axis_dir: [f64; 3]) -> Option<(f64, f64, f64, f64)> {
+    let u = normalized(axis_dir)?;
+    Some(crate::insertion::align_z_to(u))
+}
+
 // ---- small vector helpers (self-contained; determinism = pure f64 arithmetic) --------
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -1327,6 +1618,81 @@ mod tests {
         assert!(
             matches!(out, TwistUnlock::Indeterminate { code, .. } if code == E_TWIST_SEARCH_UNDECIDABLE),
             "a not-actually-trapped pair ⇒ Indeterminate(E0606), got {out:?}"
+        );
+    }
+
+    // ---- M4: canonical +Z frame reduction ---------------------------------------------
+
+    /// Apply the `(ax, ay, az, angle)` rotation `reduce_axis_to_z` returns to a vector, via
+    /// Rodrigues' formula — so we can CHECK the frame reduction without a kernel.
+    fn rotate_vec(v: [f64; 3], ax: f64, ay: f64, az: f64, angle: f64) -> [f64; 3] {
+        let k = normalized([ax, ay, az]).unwrap_or([0.0, 0.0, 1.0]);
+        let (s, c) = (angle.sin(), angle.cos());
+        let kv = dot(k, v);
+        let cross = [
+            k[1] * v[2] - k[2] * v[1],
+            k[2] * v[0] - k[0] * v[2],
+            k[0] * v[1] - k[1] * v[0],
+        ];
+        [
+            v[0] * c + cross[0] * s + k[0] * kv * (1.0 - c),
+            v[1] * c + cross[1] * s + k[1] * kv * (1.0 - c),
+            v[2] * c + cross[2] * s + k[2] * kv * (1.0 - c),
+        ]
+    }
+
+    #[test]
+    fn reduce_axis_to_z_carries_plus_z_onto_a_tilted_axis_and_back() {
+        // The canonical-frame round-trip: `reduce_axis_to_z` returns the rotation that carries
+        // world +Z onto the inferred axis. Applying it to +Z must land on the (normalized) axis;
+        // applying its INVERSE (−angle) to the axis must return to +Z — so the emit path can move
+        // an ARBITRARY inferred axis into the shipped +Z frame and back losslessly.
+        let raw = [0.4, -0.7, 0.6]; // a generic tilted axis (not axis-aligned)
+        let unit = normalized(raw).expect("finite non-degenerate axis");
+        let (ax, ay, az, angle) = reduce_axis_to_z(raw).expect("a real axis reduces to +Z");
+
+        // +Z → axis.
+        let mapped = rotate_vec([0.0, 0.0, 1.0], ax, ay, az, angle);
+        for i in 0..3 {
+            assert!(
+                (mapped[i] - unit[i]).abs() < 1e-9,
+                "rotation must carry +Z onto the axis: got {mapped:?} vs {unit:?}"
+            );
+        }
+        // axis → +Z under the inverse (−angle about the same axis).
+        let back = rotate_vec(unit, ax, ay, az, -angle);
+        assert!(
+            back[2] > 1.0 - 1e-9 && back[0].abs() < 1e-9 && back[1].abs() < 1e-9,
+            "the inverse must carry the axis back onto +Z, got {back:?}"
+        );
+    }
+
+    #[test]
+    fn reduce_axis_to_z_handles_antiparallel_and_rejects_a_degenerate_axis() {
+        // −Z is antiparallel to +Z: `align_z_to` picks a canonical π rotation (not a NaN), so the
+        // reduction is well-defined.
+        let (ax, ay, az, angle) = reduce_axis_to_z([0.0, 0.0, -3.0]).expect("−Z reduces");
+        let mapped = rotate_vec([0.0, 0.0, 1.0], ax, ay, az, angle);
+        assert!(mapped[2] < -1.0 + 1e-9, "the reduction carries +Z onto −Z, got {mapped:?}");
+        // A norm-too-small (degenerate) axis has NO direction ⇒ None (the guard this wrapper adds
+        // over the raw `align_z_to`), never a fabricated frame.
+        assert!(reduce_axis_to_z([0.0, 0.0, 0.0]).is_none());
+        assert!(reduce_axis_to_z([f64::NAN, 0.0, 1.0]).is_none());
+    }
+
+    // ---- M4: infer_pair_motion honesty on the kernel-free stub ------------------------
+
+    #[test]
+    fn infer_pair_motion_is_indeterminate_without_a_kernel() {
+        // The whole pipeline over the dependency-free stub: every measurement is a backend error,
+        // so the composed inference is INDETERMINATE — never a silently fabricated slip/twist.
+        let mut b = StubBackend::new();
+        let a = b.cylinder(12.0, 10.0).expect("cylinder");
+        let c = b.cylinder(12.0, 10.0).expect("cylinder");
+        let out = infer_pair_motion(&mut b, a, c, &MateTol::default());
+        assert!(
+            matches!(out, PairMotion::Indeterminate { .. }),
+            "no kernel ⇒ Indeterminate, never a fabricated motion, got {out:?}"
         );
     }
 }

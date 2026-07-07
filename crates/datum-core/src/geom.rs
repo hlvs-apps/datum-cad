@@ -2435,6 +2435,50 @@ pub fn build_channel(
     )
 }
 
+/// EXPLODE an emitted [`ShapeKind::ImportedAssembly`] deliverable into its N DISTINCT,
+/// NON-FUSED member handles — the assembly-motion inference entry point (M4).
+///
+/// `root` must be the [`ShapeId`] of an `ImportedAssembly` leaf (e.g. the shape an
+/// `emit asm;` recorded for an `import_assembly asm "…";` binding). The members come back
+/// in the backend's STABLE CANONICAL order (centroid, then volume) — the SAME order the
+/// compound export/round-trip uses — never `TopExp` order, so the inference is
+/// deterministic across OCCT versions / re-exports. This is the ONLY place the asset file is
+/// read (the no-I/O-in-eval rule), reusing `import_assembly`'s exact read gate
+/// (E0402/E0445/E0448/E0457/E0458/E0466).
+///
+/// Returns a localized diagnostic if `root` is not an `ImportedAssembly` shape, or its asset
+/// cannot be read / exploded. Generic over any [`GeometryBackend`]; with the dependency-free
+/// [`StubBackend`] the explode errors (it cannot open a file), so the inference is
+/// Indeterminate — never a fabricated member set.
+pub fn explode_imported_assembly(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+) -> Result<Vec<Handle>, Diagnostic> {
+    let shape = design.shapes.get(root.0).ok_or_else(|| {
+        Diagnostic::error(
+            format!("internal error: dangling assembly shape id {}", root.0),
+            Span::new(0, 0),
+        )
+        .with_code("E0402")
+    })?;
+    let ShapeKind::ImportedAssembly { asset } = shape.kind else {
+        return Err(Diagnostic::error(
+            "the emitted deliverable is not an `import_assembly` — assembly-motion inference \
+             (`robot-plan --infer`) needs a multi-body imported assembly to infer the motion from",
+            shape.span,
+        )
+        .with_code("E0402"));
+    };
+    let mut lowerer = Lowerer {
+        design,
+        backend,
+        cache: vec![None; design.shapes.len()],
+        placements: Vec::new(),
+    };
+    lowerer.explode_assembly_members(asset, shape.span)
+}
+
 /// Look up the placed handle recorded for `id` in a [`Placements`] list. Linear
 /// scan over the (small) member list; returns the FIRST match in insertion order
 /// (deterministic).
@@ -3259,6 +3303,32 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         asset: crate::ir::AssetId,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
+        let handles = self.explode_assembly_members(asset, span)?;
+        // A lone member is itself the deliverable (a compound of one is that one).
+        if handles.len() == 1 {
+            return Ok(handles[0]);
+        }
+        // Group the N distinct members into a COMPOUND — a non-fused grouping (the
+        // clearance gap survives), exactly as `lower_union` does. NEVER a boolean fuse.
+        self.backend
+            .compound(&handles)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Explode a [`crate::ir::ShapeKind::ImportedAssembly`] into its N DISTINCT, NON-FUSED
+    /// member handles in the backend's STABLE CANONICAL order (centroid, then volume) —
+    /// the shared core of [`Self::lower_imported_assembly`] (which then compounds them) and
+    /// the assembly-motion INFERENCE (which needs the separate members, not the compound).
+    ///
+    /// Reuses the SAME build-time read gate as [`Self::lower_imported_solid`]
+    /// (E0402/E0445/E0458), routes an STL to E0448 (a mesh has no separable solids), and
+    /// enforces the E0457 hash / non-empty guards. NEVER compounds or fuses — the caller
+    /// decides how to group the members.
+    fn explode_assembly_members(
+        &mut self,
+        asset: crate::ir::AssetId,
+        span: Span,
+    ) -> Result<Vec<Handle>, Diagnostic> {
         let (path, format, desc_path) = self.asset_read_path(asset, span)?;
         // Only a STEP carries separable analytic solids. An STL is a triangle mesh — a
         // single facet shell with no `TopAbs_SOLID` to name — so it has no distinct
@@ -3306,15 +3376,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0448"));
         }
-        // A lone member is itself the deliverable (a compound of one is that one).
-        if handles.len() == 1 {
-            return Ok(handles[0]);
-        }
-        // Group the N distinct members into a COMPOUND — a non-fused grouping (the
-        // clearance gap survives), exactly as `lower_union` does. NEVER a boolean fuse.
-        self.backend
-            .compound(&handles)
-            .map_err(|e| e.into_diagnostic(span))
+        Ok(handles)
     }
 
     /// Lower a `chamfer(solid, distance)` to a [`GeometryBackend::chamfer`] that
