@@ -434,6 +434,13 @@ fn reverse_reseats(
     if !(vol.is_finite() && vol > 0.0 && common.is_finite()) {
         return None;
     }
+    if std::env::var("DATUM_INFER_DEBUG").is_ok() {
+        eprintln!(
+            "[reseat] theta={:.1}deg common/vol={:.4} (need >= {}) -> {}",
+            theta.to_degrees(), common / vol, REVERSE_RESEAT_FRACTION,
+            common >= REVERSE_RESEAT_FRACTION * vol
+        );
+    }
     Some(common >= REVERSE_RESEAT_FRACTION * vol)
 }
 
@@ -544,6 +551,13 @@ pub fn twist_to_unlock(
 
     // PHASE B: the extraction-clear candidates group into unlock windows (wrap-aware).
     let windows = clear_runs(&extract_clear);
+    if std::env::var("DATUM_INFER_DEBUG").is_ok() {
+        let nclear = extract_clear.iter().filter(|&&c| c).count();
+        eprintln!(
+            "[twist] samples={} extract_clear={} windows={} angle_step={:.2}deg saw_indet={}",
+            n, nclear, windows.len(), angle_step.to_degrees(), saw_indeterminate
+        );
+    }
     if windows.is_empty() {
         // Searched the whole circle; nothing let the part slip out.
         let code = if saw_indeterminate {
@@ -564,7 +578,29 @@ pub fn twist_to_unlock(
     let mut valid: Vec<f64> = Vec::new();
     let mut gate_indeterminate = false;
     for &(start, len) in &windows {
-        let theta = window_canonical_twist(start, len, n);
+        // A window's extract-clear pose is reached by EITHER the positive arc `theta_pos` ∈ (0, 2π]
+        // or its shorter SIGNED equivalent `theta_pos − 2π`: the SAME final pose, two different
+        // rotational PATHS. Phase A only proved the final POSE extracts; the intermediate PATH is
+        // what the gate below sweeps. A real bayonet unlocks by the SHORT reverse turn (the reverse
+        // of its small lock twist), NOT the long way round through the locked side — sweeping the
+        // long positive arc drives the lug through the lock and reports a FALSE jam (the bug a
+        // user's constrained-groove bayonet hit: unlock at canonical +280° ≡ the short −80°). So
+        // map the window to the SHORTEST signed arc in (−π, π] and sweep THAT. (An exotic joint
+        // whose short arc genuinely jams stays honestly Indeterminate — never a fabricated 300°+
+        // long-way motion.)
+        let theta_pos = window_canonical_twist(start, len, n);
+        let theta = if theta_pos <= std::f64::consts::PI {
+            theta_pos
+        } else {
+            theta_pos - TWO_PI
+        };
+        if std::env::var("DATUM_INFER_DEBUG").is_ok() {
+            eprintln!(
+                "[twist] window start={start} len={len} short_arc={:.1}deg (canonical {:.1}deg)",
+                theta.to_degrees(),
+                theta_pos.to_degrees()
+            );
+        }
         match crate::insertion::conservative_twist_clearance(
             backend,
             moving_mounted,
@@ -575,7 +611,7 @@ pub fn twist_to_unlock(
             angle_step,
         ) {
             Status::Pass => {}
-            Status::Fail => continue, // jams mid-twist ⇒ not a clean unlock
+            Status::Fail => continue, // the short-arc twist jams mid-rotation ⇒ not a clean unlock
             Status::Indeterminate => {
                 gate_indeterminate = true;
                 continue;

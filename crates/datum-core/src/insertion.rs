@@ -841,12 +841,20 @@ pub fn conservative_twist_clearance(
         // Nothing to collide with while turning: the rotation is trivially clear.
         return Status::Pass;
     }
-    let Some(samples) = conservative_sample_count(total_angle, angle_step) else {
+    // `total_angle` MAY be signed: the M3 caller picks the rotational DIRECTION (a bayonet
+    // unlocks the SHORT reverse way, not the long way round through the lock), so the sweep runs
+    // 0 → total_angle for either sign. The sample count uses the MAGNITUDE (the arc length to
+    // cover); the per-sample `phi` below is the signed fraction, so the density bound holds
+    // regardless of direction.
+    let Some(samples) = conservative_sample_count(total_angle.abs(), angle_step) else {
         // No safe angular step could be established within the bounded cap ⇒ we cannot PROVE
         // the rotation clear ⇒ Indeterminate, never a coarser silent Pass.
         return Status::Indeterminate;
     };
     let mut saw_indeterminate = false;
+    let dbg = std::env::var("DATUM_INFER_DEBUG").is_ok();
+    let mut max_v = 0.0_f64;
+    let mut max_phi = 0.0_f64;
     for s in 0..samples {
         // A twist from 0 (mounted, sample 0) up to `total_angle` (the final rotated pose, the
         // last sample) — INCLUSIVE of both endpoints, so the final pose is proved clear too.
@@ -872,14 +880,35 @@ pub fn conservative_twist_clearance(
             match backend.common_volume(rotated, other) {
                 // A SWEPT twist drives the body THROUGH the gap ⇒ the STRICT motion allowance
                 // (a lug that gouges the roof mid-twist is a real jam, not a press fit).
-                Ok(v) => match decide_overlap(v, MOTION_CLEARANCE_ALLOWANCE) {
-                    Status::Fail => return Status::Fail, // a confident jam mid-twist
-                    Status::Indeterminate => saw_indeterminate = true,
-                    Status::Pass => { /* clear at this sample */ }
-                },
+                Ok(v) => {
+                    if dbg && v.is_finite() && v > max_v {
+                        max_v = v;
+                        max_phi = phi;
+                    }
+                    match decide_overlap(v, MOTION_CLEARANCE_ALLOWANCE) {
+                        Status::Fail => {
+                            if dbg {
+                                eprintln!(
+                                    "[twist_clr] JAM total={:.1}deg samples={} at phi={:.1}deg v={:.4}mm3 allow={:.3}",
+                                    total_angle.to_degrees(), samples, phi.to_degrees(), v, MOTION_CLEARANCE_ALLOWANCE
+                                );
+                            }
+                            return Status::Fail; // a confident jam mid-twist
+                        }
+                        Status::Indeterminate => saw_indeterminate = true,
+                        Status::Pass => { /* clear at this sample */ }
+                    }
+                }
                 Err(_) => saw_indeterminate = true,
             }
         }
+    }
+    if dbg {
+        eprintln!(
+            "[twist_clr] total={:.1}deg samples={} max_overlap={:.4}mm3 at phi={:.1}deg -> {}",
+            total_angle.to_degrees(), samples, max_v, max_phi.to_degrees(),
+            if saw_indeterminate { "Indeterminate" } else { "Pass" }
+        );
     }
     if saw_indeterminate {
         Status::Indeterminate

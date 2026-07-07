@@ -538,3 +538,62 @@ fn twist_search_rejects_a_mid_twist_jam_as_indeterminate() {
         "the same notch WITHOUT the detent must unlock — the jam is the only difference, got {control:?}"
     );
 }
+
+#[test]
+fn twist_search_takes_the_short_reverse_arc_not_the_long_way_through_the_lock() {
+    // Regression (a user's self-modeled bayonet, 2026-07-07): the unlock notch sits at a LARGE
+    // canonical angle (+280° ≡ the short −80° reverse turn). A naive search that swept the POSITIVE
+    // (0, 2π] representative would drive the lug the long way round through the locked side; a post
+    // on that long (+) way then JAMS it → a false E0604 on a part that physically unlocks by a
+    // short −80° reverse turn. The M3 search must sweep the SHORTEST SIGNED arc, so the long-way
+    // post is never in the path.
+    let mut b = OcctBackend::new();
+    let plate = build_roof_plate(&mut b, Some(280.0)); // entry notch at +280° (≡ −80°)
+    let plug = build_plug(&mut b); // mounted lug at +X (0°)
+    let post = build_post(&mut b, 150.0); // blocks ONLY the long +way (clear of the short −80° arc)
+    let r = moving_radius(&mut b, plug);
+
+    // A valid mounted start: the lug clears the roof and the long-way post.
+    assert!(
+        b.common_volume(plate, plug).expect("cv plate") < 1.0,
+        "the mounted pose must not interpenetrate the roof"
+    );
+    assert!(
+        b.common_volume(post, plug).expect("cv post") < 1.0,
+        "the long-way post must be clear of the mounted lug (a valid start)"
+    );
+    // The mounted straight pull is TRAPPED under the intact roof (the M2 hand-off to M3).
+    let straight = straight_separation(&mut b, plug, &[plate, post], plus_z_axis(), RETRACT, SAFE_STEP);
+    assert!(
+        matches!(straight, SeparationOutcome::Trapped { .. }),
+        "the mounted straight pull must be Trapped, got {straight:?}"
+    );
+
+    let out = twist_to_unlock(&mut b, plug, &[plate, post], plus_z_axis(), RETRACT, SAFE_STEP, r);
+    match out {
+        TwistUnlock::Unlocked { twist_rad, .. } => {
+            let deg = twist_rad.to_degrees();
+            // The recovered unlock is the SHORT NEGATIVE arc (~−80°), NOT the +280° long way the
+            // post jams. A positive result would mean the search swept through the blocking post.
+            assert!(
+                (-92.0..=-68.0).contains(&deg),
+                "the unlock must be the short reverse arc ≈ −80° (not the +280° long way through \
+                 the post), got {deg}°"
+            );
+            // Independently confirm: after the recovered short twist a straight pull SLIPS.
+            let rotated =
+                rotate_about_axis(&mut b, plug, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], twist_rad)
+                    .expect("rotate to the recovered unlock twist");
+            let after =
+                straight_separation(&mut b, rotated, &[plate, post], plus_z_axis(), RETRACT, SAFE_STEP);
+            assert!(
+                matches!(after, SeparationOutcome::Slip { .. }),
+                "after the short-arc twist a straight pull must SLIP (clean extract), got {after:?}"
+            );
+        }
+        other => panic!(
+            "the short-arc (−80°) unlock must be recovered; a long-way sweep would jam on the post \
+             and (wrongly) report no unlock — got {other:?}"
+        ),
+    }
+}
