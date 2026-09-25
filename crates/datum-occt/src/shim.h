@@ -31,6 +31,10 @@ struct OcctCtx {
   // The shape arena. A handle is an index into this vector.
   std::vector<TopoDS_Shape> shapes;
 
+  double certified_mesh(std::size_t h, double budget,
+                        rust::Vec<double>& positions,
+                        rust::Vec<std::uint32_t>& indices);
+
   // Primitives.
   std::size_t cylinder(double diameter, double height);
   // A solid right circular cone/frustum: base radius `base_r`, top radius
@@ -112,9 +116,9 @@ struct OcctCtx {
 
   // The EXACT swept SILHOUETTE of solid `h` along the unit direction `(dx, dy, dz)`,
   // grown by `clearance` (mm) and extruded by `length` (mm) — the insertion-channel
-  // cutter. The swept volume of a solid along an axis equals the projection (shadow) of
-  // the solid onto the plane perpendicular to the axis, extruded along the axis: a
-  // CYLINDER yields a ROUND channel, a spool its exact square — NOT a bounding box.
+  // cutter. This is a constant-section shadow extrusion, not a tight finite sweep;
+  // it can remove material below a wider section. The separate swept_volume backend
+  // operation constructs the finite Minkowski envelope with a bounded error.
   // Method: EXACT HLR-project the solid along `d` (HLRBRep_Algo), collect the visible
   // sharp-edge contour (VCompound) AND the smooth silhouette (OutLineVCompound),
   // ConnectEdgesToWires them, pick the OUTER wire (largest enclosed area), grow it
@@ -278,6 +282,12 @@ struct OcctCtx {
 
   // Export.
   void write_step(std::size_t h, rust::Str path);
+  bool solid_is_valid(std::size_t h) const;
+  bool planar_solid(std::size_t h) const;
+  rust::Vec<std::size_t> solid_members(std::size_t h);
+  std::size_t solid_from_mesh(rust::Slice<const double> positions,
+                             rust::Slice<const std::uint32_t> indices,
+                             rust::Slice<const std::uint32_t> shell_ends);
   std::size_t write_stl(std::size_t h, rust::Str path, double deflection);
 
   // TRIANGULATE solid `h` into an in-memory triangle mesh for in-process 3D preview

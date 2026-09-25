@@ -26,6 +26,9 @@
 #include <AIS_Shape.hxx>
 #include <Aspect_DisplayConnection.hxx>
 #include <Aspect_NeutralWindow.hxx>
+#if defined(__linux__)
+#include <Xw_Window.hxx>
+#endif
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
@@ -91,6 +94,7 @@
 #include <StlAPI_Reader.hxx>
 #include <STEPControl_StepModelType.hxx>
 #include <STEPControl_Writer.hxx>
+#include <DESTEP_Parameters.hxx>
 #include <Standard_Failure.hxx>
 #include <StlAPI_Writer.hxx>
 #include <TopAbs_ShapeEnum.hxx>
@@ -1304,9 +1308,19 @@ rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double 
     viewer->SetDefaultLights();
     viewer->SetLightOn();
     Handle(V3d_View) view = viewer->CreateView();
+#if defined(__linux__)
+    // GLX requires a real X drawable even when pixels are read offscreen. A
+    // neutral window has native handle 0 and terminates the process with BadWindow.
+    // This window stays unmapped and also works on a headless Xvfb display.
+    Handle(Xw_Window) win = new Xw_Window(disp, "datum offscreen", 0, 0,
+                                         static_cast<Standard_Integer>(w),
+                                         static_cast<Standard_Integer>(hgt));
+    win->SetVirtual(Standard_True);
+#else
     Handle(Aspect_NeutralWindow) win = new Aspect_NeutralWindow();
     win->SetSize(static_cast<Standard_Integer>(w),
                  static_cast<Standard_Integer>(hgt));
+#endif
     view->SetWindow(win);
     if (view->Window().IsNull()) {
       throw std::runtime_error("render_shaded: could not set the offscreen window");
@@ -2462,10 +2476,32 @@ CentroidResult centroid(OcctCtx& ctx, std::size_t h) {
   }
 }
 
+bool OcctCtx::solid_is_valid(std::size_t h) const {
+  try {
+    const auto& shape = at(h);
+    return TopExp_Explorer(shape, TopAbs_SOLID).More() &&
+           BRepCheck_Analyzer(shape).IsValid();
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT solid validation: ") + e.GetMessageString());
+  }
+}
+
 void OcctCtx::write_step(std::size_t h, rust::Str path) {
   try {
+    const auto& shape=at(h);
+    // Planar surfaces can reconstruct their p-curves exactly from the 3D edge
+    // curves. Omit redundant p-curves for large polygonal solids, using the SAME
+    // native STEP B-rep writer and per-writer settings (no process-global state).
+    std::size_t faces=0;bool planar=true;
+    for(TopExp_Explorer ex(shape,TopAbs_FACE);ex.More();ex.Next()) {
+      ++faces;
+      if(BRepAdaptor_Surface(TopoDS::Face(ex.Current())).GetType()!=GeomAbs_Plane) {planar=false;break;}
+    }
     STEPControl_Writer writer;
-    if (writer.Transfer(at(h), STEPControl_AsIs) != IFSelect_RetDone) {
+    DESTEP_Parameters parameters;
+    parameters.InitFromStatic();
+    if(planar && faces>512) parameters.WriteSurfaceCurMode=false;
+    if (writer.Transfer(shape, STEPControl_AsIs, parameters) != IFSelect_RetDone) {
       throw std::runtime_error("STEP transfer failed");
     }
     if (writer.Write(to_std(path).c_str()) != IFSelect_RetDone) {
@@ -2474,6 +2510,8 @@ void OcctCtx::write_step(std::size_t h, rust::Str path) {
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT STEP export: ") +
                              e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("OCCT STEP export: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT STEP export: unknown C++ exception");
   }

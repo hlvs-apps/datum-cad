@@ -3529,3 +3529,49 @@ fn the_hinge_derived_defaults_resolve_to_the_old_literals() {
     assert!(datum_core::units::approx_eq(got("plate_len"), 60.0, 1e-9));
     assert!(datum_core::units::approx_eq(got("bp_width"), 25.1, 1e-9));
 }
+
+#[test]
+fn swept_volume_compiles_dimensioned_clearance_and_tolerance() {
+    let result = compile_example("swept_volume.datum");
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error),
+        "{:?}",
+        result.diagnostics
+    );
+    assert!(result
+        .design
+        .unwrap()
+        .shapes
+        .iter()
+        .any(|s| matches!(s.kind, ShapeKind::SweptVolume { .. })));
+}
+
+#[test]
+fn swept_volume_rejects_dimensioned_direction_and_angle_tolerance() {
+    for args in [
+        "1mm, 0, 0, 10mm, 0.3mm, 0.1mm",
+        "1, 0, 0, 10mm, 0.3mm, 1deg",
+    ] {
+        let source = format!("fn main() {{ emit swept_volume(box(10mm, 10mm, 10mm), {args}); }}");
+        let result = compile(&source);
+        assert!(result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error));
+    }
+}
+
+#[test]
+fn invalid_sweep_parameters_have_a_localized_e0483() {
+    use datum_core::geom::{lower, StubBackend};
+    for args in ["0, 0, 0, 10mm, 0.2mm, 0.1mm", "1, 0, 0, 0mm, 0.2mm, 0.1mm", "1, 0, 0, 10mm, -1mm, 0.1mm", "1, 0, 0, 10mm, 0.2mm, 0mm"] {
+        let source = format!("fn main() {{ emit swept_volume(box(5mm, 5mm, 5mm), {args}); }}");
+        let result=compile(&source);
+        let design=result.design.expect("parameters are dimensionally valid");
+        let errors=lower(&design,&mut StubBackend::new()).unwrap_err();
+        assert!(errors.iter().any(|d|d.code.as_deref()==Some("E0483")),"{errors:?}");
+    }
+}

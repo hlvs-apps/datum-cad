@@ -292,6 +292,15 @@ pub struct SubShapeRef {
 /// Which symbolic builder produced a [`Shape`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapeKind {
+    /// Finite translational insertion envelope: inputs[0] Minkowski-summed with
+    /// a segment of `travel` along `direction` and a ball of `clearance`.
+    /// `tolerance` bounds approximation in mm; it is not kernel Boolean fuzz.
+    SweptVolume {
+        direction: [f64; 3],
+        travel: Quantity,
+        clearance: Quantity,
+        tolerance: Quantity,
+    },
     /// A datum axis (`datum_z()`) — a named construction-history node, not
     /// geometry. Carries no dimensions.
     Axis,

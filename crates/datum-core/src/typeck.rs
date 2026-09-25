@@ -2064,6 +2064,18 @@ fn builtin(name: &str) -> Option<Builtin> {
         // needed for those; a `tool` that fully contains `base` (empty result) is
         // rejected at geometry lowering with E0467.
         "cut" => b(vec![Type::Solid, Type::Solid], Type::Solid),
+        "swept_volume" => b(
+            vec![
+                Type::Solid,
+                Type::dimensionless(),
+                Type::dimensionless(),
+                Type::dimensionless(),
+                Type::length(),
+                Type::length(),
+                Type::length(),
+            ],
+            Type::Solid,
+        ),
         // `linear_pattern(solid, count, spacing, axis)` -> a Solid COMPOUND of
         // `count` copies of `solid` spaced `spacing` apart along `axis`. `count` is
         // a Count, `spacing` a Length, `axis` the `+Z` datum (matching the

@@ -2071,6 +2071,29 @@ impl<'a> Evaluator<'a> {
                 self.emit_fit_obligations(id, imported, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // A finite insertion envelope; clearance and error are separate Lengths.
+            "swept_volume" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let direction = [
+                    self.arg_number(name, argv, 1, span)?.value,
+                    self.arg_number(name, argv, 2, span)?.value,
+                    self.arg_number(name, argv, 3, span)?.value,
+                ];
+                let travel = self.arg_number(name, argv, 4, span)?;
+                let clearance = self.arg_number(name, argv, 5, span)?;
+                let tolerance = self.arg_number(name, argv, 6, span)?;
+                let id = self.design.add_shape(
+                    crate::ir::ShapeKind::SweptVolume {
+                        direction,
+                        travel,
+                        clearance,
+                        tolerance,
+                    },
+                    span,
+                    vec![solid],
+                );
+                Ok(Some(Value::Shape(id)))
+            }
             // `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` (Pillar 5
             // Phase 3, the headline) is a lead-in chamfer on the `mouth` edges of `pocket`
             // sized against the foreign part's `mate` so it self-guides in. The chamfer
@@ -4002,6 +4025,7 @@ fn is_builtin(name: &str) -> bool {
             | "chamfer_edges"
             | "pocket_to_fit"
             | "insertion_bevel"
+            | "swept_volume"
             | "insertion_channel"
             | "insertion_channel_fit"
             | "insertion_channel_through"

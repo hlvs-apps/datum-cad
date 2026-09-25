@@ -9,6 +9,7 @@ description = "OpenCascade (OCCT) geometry backend for datum cad — a thin cxx 
 [dependencies]
 cxx = "1"
 datum-core = { path = "../datum-core" }
+manifold-csg = { version = "0.4.1", default-features = false }
 
 [build-dependencies]
 cxx-build = "1"

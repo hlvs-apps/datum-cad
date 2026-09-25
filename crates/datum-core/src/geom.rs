@@ -441,6 +441,20 @@ pub type GeometryResult<T> = Result<T, GeometryError>;
 /// [`StubBackend`] both implement exactly this surface, and [`lower`] is written
 /// against it generically.
 pub trait GeometryBackend {
+    /// A conservative finite translational sweep with a maximum geometric error
+    /// in millimetres, separate from the intentional spherical clearance.
+    fn swept_volume(
+        &mut self,
+        _h: Handle,
+        _direction: [f64; 3],
+        _travel: f64,
+        _clearance: f64,
+        _tolerance: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend cannot certify insertion swept volumes",
+        ))
+    }
     /// A solid right circular cylinder of the given `diameter` and `height`
     /// (both in mm), its axis along `+Z`, its base on the `Z = 0` plane.
     fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle>;
@@ -638,9 +652,9 @@ pub trait GeometryBackend {
 
     /// The EXACT swept SILHOUETTE of solid `h` along the unit direction `(dx, dy, dz)`,
     /// grown by `clearance` (mm) and extruded by `length` (mm) — the insertion-channel
-    /// cutter. The swept volume of a solid along an axis equals the SHADOW of the solid
-    /// on the plane ⊥ the axis, extruded along the axis, so a CYLINDER insert yields a
-    /// ROUND channel and a spool its exact square — never a bounding box. The OCCT
+    /// cutter. This is a constant-section shadow extrusion, NOT a tight finite
+    /// swept volume: it can remove a ledge below a wider section. Use
+    /// [`GeometryBackend::swept_volume`] for the finite insertion envelope. The OCCT
     /// backend computes the outer outline via EXACT Hidden-Line-Removal (`HLRBRep_Algo`,
     /// collecting the visible sharp contour AND the smooth silhouette), assembles the
     /// edges into wires, picks the largest-area OUTER wire, grows it outward by
@@ -648,7 +662,7 @@ pub trait GeometryBackend {
     /// at the insert's DEEP end along `d`, and prisms it by `length`. It REQUIRES a
     /// finite non-zero direction, `length > 0`, `clearance >= 0`, a closed silhouette, a
     /// VALID solid (`BRepCheck_Analyzer`), and positive volume. ONE projection + ONE
-    /// prism — no loop of booleans, so it runs well under a second on a real B-rep.
+    /// prism. Exact HLR is inexpensive for simple solids but can be costly on scans.
     ///
     /// The default errors so a focused test mock need not provide it. The real backends
     /// ([`StubBackend`] and the OCCT backend) implement it.
@@ -2991,6 +3005,44 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Fillet { radius } => self.lower_fillet(shape, radius.value, span)?,
             ShapeKind::Chamfer { distance } => {
                 self.lower_chamfer(shape, distance.value, span)?
+            }
+            ShapeKind::SweptVolume {
+                direction,
+                travel,
+                clearance,
+                tolerance,
+            } => {
+                let norm = direction[0].hypot(direction[1]).hypot(direction[2]);
+                if !direction.iter().all(|x| x.is_finite())
+                    || !norm.is_finite()
+                    || norm <= 0.0
+                    || !travel.value.is_finite()
+                    || travel.value <= 0.0
+                    || !clearance.value.is_finite()
+                    || clearance.value < 0.0
+                    || !tolerance.value.is_finite()
+                    || tolerance.value < 0.00001
+                {
+                    return Err(Diagnostic::error(
+                        "swept_volume requires a finite non-zero direction, positive travel, non-negative clearance, and tolerance >= 0.00001mm",
+                        span,
+                    ).with_code("E0483"));
+                }
+                let input = *shape.inputs.first().ok_or_else(|| {
+                    Diagnostic::error("swept_volume has no solid", span).with_code("E0483")
+                })?;
+                let h = self.lower_shape(input)?.ok_or_else(|| {
+                    Diagnostic::error("swept_volume needs a solid", span).with_code("E0483")
+                })?;
+                self.backend
+                    .swept_volume(
+                        h,
+                        *direction,
+                        travel.value,
+                        clearance.value,
+                        tolerance.value,
+                    )
+                    .map_err(|e| Diagnostic::error(e.message, span).with_code("E0484"))?
             }
             ShapeKind::Translate { dx, dy, dz } => {
                 self.lower_translate(shape, dx.value, dy.value, dz.value, span)?

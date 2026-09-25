@@ -35,6 +35,11 @@ This repository contains the **complete M0→M12 pipeline**:
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
+For close-fitting insertion cavities, `swept_volume` builds a continuous envelope
+in any direction with explicit clearance and a checked approximation tolerance.
+See [the insertion sweep guide](docs/INSERTION_SWEEP.md) for the scan workflow,
+printable camera test, and a hard 20 GB test-memory limit.
+
 ---
 
 ## Quick start

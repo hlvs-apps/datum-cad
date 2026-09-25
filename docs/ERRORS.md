@@ -1237,3 +1237,17 @@ change the design so the obligation's measured predicate holds.
 | connect mismatched interfaces | E0404 (check) | connect matching interface kinds/params |
 | `H7/H7` fit pair | E0408 (check) | pair one hole (UPPER) with one shaft (lower) |
 | measured `clearance 0mm` vs `>= 0.2mm` | D0001 / exit 1 | widen the gap so the obligation holds |
+
+### Tight insertion sweep diagnostics
+
+- **`E0483` (geom): invalid `swept_volume` parameters.** Supply a finite, non-zero
+  direction, finite positive travel, non-negative clearance, and finite tolerance
+  of at least `0.00001mm`. Direction components are dimensionless; the remaining
+  parameters are Lengths. This check happens before tessellation.
+- **`E0484` (geom): insertion sweep could not be certified or built.** The message
+  identifies an unsupported surface, invalid/open mesh, failed error certificate,
+  exceeded work limit, numerical-scale problem, or kernel failure. The compiler
+  does not loosen tolerance. Use a supported valid source solid, move far-from-origin
+  models nearer the origin, or explicitly choose a different accuracy budget.
+  See
+  [INSERTION_SWEEP.md](INSERTION_SWEEP.md).

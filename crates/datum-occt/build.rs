@@ -89,6 +89,10 @@ fn main() {
 
     cxx_build::bridge("src/lib.rs")
         .file("src/shim.cpp")
+        .file("src/sweep_mesh.cpp")
+        .file("src/mesh_brep.cpp")
+        // Certification evaluates Bernstein control nets, including in debug tests.
+        .opt_level(2)
         .std("c++17")
         .include(&include)
         .include(&manifest) // so `include!("src/shim.h")` resolves
@@ -122,6 +126,8 @@ fn main() {
     println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
 
     println!("cargo:rerun-if-changed=src/shim.cpp");
+    println!("cargo:rerun-if-changed=src/sweep_mesh.cpp");
+    println!("cargo:rerun-if-changed=src/mesh_brep.cpp");
     println!("cargo:rerun-if-changed=src/shim.h");
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-env-changed=DATUM_OCCT_PREFIX");

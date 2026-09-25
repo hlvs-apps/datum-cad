@@ -9,7 +9,11 @@
 //! arena of shapes and only ever hands Rust a `usize` index, so no kernel pointer
 //! crosses the FFI and OCCT failures arrive as [`Err`], never as a panic or UB.
 
+use std::collections::BTreeMap;
 use std::path::Path;
+
+mod insertion_sweep;
+mod mesh_brep;
 
 use datum_core::geom::{
     canonicalize_segments, BBox, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
@@ -77,6 +81,13 @@ mod ffi {
     }
 
     unsafe extern "C++" {
+        fn certified_mesh(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            budget: f64,
+            positions: &mut Vec<f64>,
+            indices: &mut Vec<u32>,
+        ) -> Result<f64>;
         include!("src/shim.h");
 
         type OcctCtx;
@@ -242,6 +253,15 @@ mod ffi {
         // cannot be ordered -> Err (E0466); a malformed read -> Err.
         fn import_assembly(self: Pin<&mut OcctCtx>, path: &str) -> Result<Vec<usize>>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
+        fn solid_is_valid(self: &OcctCtx, h: usize) -> Result<bool>;
+        fn planar_solid(self: &OcctCtx, h: usize) -> Result<bool>;
+        fn solid_members(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
+        fn solid_from_mesh(
+            self: Pin<&mut OcctCtx>,
+            positions: &[f64],
+            indices: &[u32],
+            shell_ends: &[u32],
+        ) -> Result<usize>;
         fn write_stl(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -268,13 +288,59 @@ mod ffi {
 /// A real OpenCascade geometry backend.
 pub struct OcctBackend {
     ctx: cxx::UniquePtr<ffi::OcctCtx>,
+    meshes: BTreeMap<usize, insertion_sweep::MeshSolid>,
+    native_meshes: BTreeMap<usize, Handle>,
+    export_precision: BTreeMap<usize, f64>,
 }
 
 impl OcctBackend {
+    /// Tessellate with a checked, two-sided surface error bound in millimetres.
+    pub fn certified_triangulate(
+        &mut self,
+        h: Handle,
+        budget: f64,
+    ) -> GeometryResult<(TriMesh, f64)> {
+        if !budget.is_finite() || budget <= 0. {
+            return Err(GeometryError::new("invalid mesh error budget"));
+        }
+        if let Some(mesh) = self.meshes.get(&h.0) {
+            return Ok((insertion_sweep::triangles(&mesh.solid)?, 0.));
+        }
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        let error = self
+            .ctx
+            .pin_mut()
+            .certified_mesh(h.0, budget, &mut positions, &mut indices)
+            .map_err(err)?;
+        Ok((
+            TriMesh {
+                positions: positions
+                    .chunks_exact(3)
+                    .map(|p| [p[0], p[1], p[2]])
+                    .collect(),
+                tris: indices
+                    .chunks_exact(3)
+                    .map(|p| [p[0], p[1], p[2]])
+                    .collect(),
+            },
+            error,
+        ))
+    }
+
+    /// Check native B-rep validity, including closed solid topology after import.
+    pub fn solid_is_valid(&mut self, h: Handle) -> GeometryResult<bool> {
+        let h = self.native(h)?;
+        self.ctx.solid_is_valid(h.0).map_err(err)
+    }
+
     /// Create a fresh backend with an empty shape arena.
     pub fn new() -> Self {
         OcctBackend {
             ctx: ffi::new_ctx(),
+            meshes: BTreeMap::new(),
+            native_meshes: BTreeMap::new(),
+            export_precision: BTreeMap::new(),
         }
     }
 }
@@ -381,23 +447,60 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().cut(a.0, b.0).map(Handle).map_err(err)
+        if let Some(tolerance) = self.mesh_tolerance(&[a, b]) {
+            if self.mesh_compatible(a)? && self.mesh_compatible(b)? {
+                let left = self.mesh_operand(a, tolerance / 16.)?;
+                let right = self.mesh_operand(b, tolerance / 16.)?;
+                return self.store_mesh(left.difference(&right), tolerance);
+            }
+        }
+        let a = self.native(a)?;
+        let b = self.native(b)?;
+        let result = self.ctx.pin_mut().cut(a.0, b.0).map(Handle).map_err(err)?;
+        Ok(self.inherit_precision(result, &[a, b]))
     }
 
     fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().fuse(a.0, b.0).map(Handle).map_err(err)
+        if let Some(tolerance) = self.mesh_tolerance(&[a, b]) {
+            if self.mesh_compatible(a)? && self.mesh_compatible(b)? {
+                let left = self.mesh_operand(a, tolerance / 16.)?;
+                let right = self.mesh_operand(b, tolerance / 16.)?;
+                return self.store_mesh(left.union(&right), tolerance);
+            }
+        }
+        let a = self.native(a)?;
+        let b = self.native(b)?;
+        let result = self.ctx.pin_mut().fuse(a.0, b.0).map(Handle).map_err(err)?;
+        Ok(self.inherit_precision(result, &[a, b]))
     }
 
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
-        self.ctx
+        if let Some(mesh) = self.meshes.get(&h.0) {
+            if ![dx, dy, dz].iter().all(|x| x.is_finite()) {
+                return Err(GeometryError::new("mesh translation must be finite"));
+            }
+            return self.store_mesh(mesh.solid.translate(dx, dy, dz), mesh.tolerance);
+        }
+        let result = self
+            .ctx
             .pin_mut()
             .translate(h.0, dx, dy, dz)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
     fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)
+        if self.meshes.contains_key(&h.0) {
+            return self.rotate(h, 0., 0., 1., angle);
+        }
+        let result = self
+            .ctx
+            .pin_mut()
+            .rotate_z(h.0, angle)
+            .map(Handle)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
     fn rotate(
@@ -408,19 +511,62 @@ impl GeometryBackend for OcctBackend {
         az: f64,
         angle: f64,
     ) -> GeometryResult<Handle> {
-        self.ctx
+        if let Some(mesh) = self.meshes.get(&h.0) {
+            let norm = ax.hypot(ay).hypot(az);
+            if !norm.is_finite() || norm <= 0. || !angle.is_finite() {
+                return Err(GeometryError::new(
+                    "mesh rotation requires a finite non-zero axis and finite angle",
+                ));
+            }
+            let (x, y, z) = (ax / norm, ay / norm, az / norm);
+            let (s, c) = angle.sin_cos();
+            let k = 1. - c;
+            // Manifold accepts a column-major affine 3x4 matrix.
+            let matrix = [
+                c + x * x * k,
+                y * x * k + z * s,
+                z * x * k - y * s,
+                x * y * k - z * s,
+                c + y * y * k,
+                z * y * k + x * s,
+                x * z * k + y * s,
+                y * z * k - x * s,
+                c + z * z * k,
+                0.,
+                0.,
+                0.,
+            ];
+            return self.store_mesh(mesh.solid.transform(&matrix), mesh.tolerance);
+        }
+        let result = self
+            .ctx
             .pin_mut()
             .rotate(h.0, ax, ay, az, angle)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
     fn fillet(&mut self, h: Handle, radius: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().fillet(h.0, radius).map(Handle).map_err(err)
+        let h = self.native(h)?;
+        let result = self
+            .ctx
+            .pin_mut()
+            .fillet(h.0, radius)
+            .map(Handle)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
     fn chamfer(&mut self, h: Handle, distance: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().chamfer(h.0, distance).map(Handle).map_err(err)
+        let h = self.native(h)?;
+        let result = self
+            .ctx
+            .pin_mut()
+            .chamfer(h.0, distance)
+            .map(Handle)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
     fn profile(&mut self, polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
@@ -436,15 +582,36 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().extrude(h.0, height).map(Handle).map_err(err)
+        let h = self.native(h)?;
+        let result = self
+            .ctx
+            .pin_mut()
+            .extrude(h.0, height)
+            .map(Handle)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
     fn prism_solid(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
-        self.ctx
+        let h = self.native(h)?;
+        let result = self
+            .ctx
             .pin_mut()
             .prism_solid(h.0, dx, dy, dz)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
+    }
+
+    fn swept_volume(
+        &mut self,
+        h: Handle,
+        direction: [f64; 3],
+        travel: f64,
+        clearance: f64,
+        tolerance: f64,
+    ) -> GeometryResult<Handle> {
+        self.insertion_sweep(h, direction, travel, clearance, tolerance)
     }
 
     fn swept_outline(
@@ -456,11 +623,14 @@ impl GeometryBackend for OcctBackend {
         length: f64,
         clearance: f64,
     ) -> GeometryResult<Handle> {
-        self.ctx
+        let h = self.native(h)?;
+        let result = self
+            .ctx
             .pin_mut()
             .swept_outline(h.0, dx, dy, dz, length, clearance)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
     fn project_hlr(
@@ -473,6 +643,7 @@ impl GeometryBackend for OcctBackend {
         uy: f64,
         uz: f64,
     ) -> GeometryResult<Vec<Segment2D>> {
+        let h = self.native(h)?;
         // The shim returns the projected edges as a flat [x1,y1,x2,y2,kind, …] buffer
         // in raw kernel order (kind 0.0 = Visible, else Hidden — the visible/hidden
         // edge sets concatenated). The projector is oriented by the page-UP `(ux,uy,uz)`
@@ -527,6 +698,7 @@ impl GeometryBackend for OcctBackend {
         w: u32,
         hgt: u32,
     ) -> GeometryResult<Vec<u8>> {
+        let h = self.native(h)?;
         let rgb = self
             .ctx
             .pin_mut()
@@ -547,14 +719,23 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn offset_shape(&mut self, h: Handle, dist: f64) -> GeometryResult<Handle> {
-        self.ctx
+        let h = self.native(h)?;
+        let result = self
+            .ctx
             .pin_mut()
             .offset_shape(h.0, dist)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
-    fn shell(&mut self, h: Handle, open_faces: &[FaceKey], thickness: f64) -> GeometryResult<Handle> {
+    fn shell(
+        &mut self,
+        h: Handle,
+        open_faces: &[FaceKey],
+        thickness: f64,
+    ) -> GeometryResult<Handle> {
+        let h = self.native(h)?;
         // Flatten each resolved face key to [px, py, pz, nx, ny, nz] — the centroid
         // (the backend matches the kernel face nearest to it) plus the outward normal
         // (a disambiguator). The SELECTION was already done deterministically by the
@@ -568,14 +749,22 @@ impl GeometryBackend for OcctBackend {
             flat.push(k.normal.1);
             flat.push(k.normal.2);
         }
-        self.ctx
+        let result = self
+            .ctx
             .pin_mut()
             .shell(h.0, &flat, thickness)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
-    fn fillet_edges(&mut self, h: Handle, edges: &[EdgeKey], radius: f64) -> GeometryResult<Handle> {
+    fn fillet_edges(
+        &mut self,
+        h: Handle,
+        edges: &[EdgeKey],
+        radius: f64,
+    ) -> GeometryResult<Handle> {
+        let h = self.native(h)?;
         // Flatten each resolved edge key to [px, py, pz, length] — the midpoint (the
         // backend matches the kernel edge nearest to it) plus the length. The
         // SELECTION was already done deterministically by the lowerer (datum-core);
@@ -587,11 +776,13 @@ impl GeometryBackend for OcctBackend {
             flat.push(k.point.2);
             flat.push(k.length);
         }
-        self.ctx
+        let result = self
+            .ctx
             .pin_mut()
             .fillet_edges(h.0, &flat, radius)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
     fn chamfer_edges(
@@ -600,6 +791,7 @@ impl GeometryBackend for OcctBackend {
         edges: &[EdgeKey],
         distance: f64,
     ) -> GeometryResult<Handle> {
+        let h = self.native(h)?;
         let mut flat = Vec::with_capacity(edges.len() * 4);
         for k in edges {
             flat.push(k.point.0);
@@ -607,14 +799,17 @@ impl GeometryBackend for OcctBackend {
             flat.push(k.point.2);
             flat.push(k.length);
         }
-        self.ctx
+        let result = self
+            .ctx
             .pin_mut()
             .chamfer_edges(h.0, &flat, distance)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
     fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {
+        let h = self.native(h)?;
         // Pass the EXACT spine parameters the lowerer resolved: an arc (kind 0) builds
         // a true circular-arc edge from `radius`/`angle`; a helix (kind 1) builds a
         // B-spline through the §3 fixed-resolution sample points. Both are fully
@@ -630,39 +825,84 @@ impl GeometryBackend for OcctBackend {
             flat.push(*y);
             flat.push(*z);
         }
-        self.ctx
+        let result = self
+            .ctx
             .pin_mut()
             .sweep(h.0, kind, radius, angle, &flat)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        Ok(self.inherit_precision(result, &[h]))
     }
 
     fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
-        // The sections are already PLACED at their heights by datum-core; the shim
-        // only blends them. Pass the section handles through.
-        let idx: Vec<usize> = sections.iter().map(|h| h.0).collect();
-        self.ctx.pin_mut().loft(&idx).map(Handle).map_err(err)
+        let ids = sections
+            .iter()
+            .map(|&h| self.native(h).map(|h| h.0))
+            .collect::<GeometryResult<Vec<_>>>()?;
+        let result = self.ctx.pin_mut().loft(&ids).map(Handle).map_err(err)?;
+        Ok(self.inherit_precision(result, sections))
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
-        let idx: Vec<usize> = parts.iter().map(|h| h.0).collect();
-        self.ctx.pin_mut().compound(&idx).map(Handle).map_err(err)
+        let ids = parts
+            .iter()
+            .map(|&h| self.native(h).map(|h| h.0))
+            .collect::<GeometryResult<Vec<_>>>()?;
+        let result = self.ctx.pin_mut().compound(&ids).map(Handle).map_err(err)?;
+        Ok(self.inherit_precision(result, parts))
     }
 
     fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        let a = self.native(a)?;
+        let b = self.native(b)?;
         self.ctx.pin_mut().distance(a.0, b.0).map_err(err)
     }
 
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        if let Some(tolerance) = self.mesh_tolerance(&[a, b]) {
+            if self.mesh_compatible(a)? && self.mesh_compatible(b)? {
+                let left = self.mesh_operand(a, tolerance / 16.)?;
+                let right = self.mesh_operand(b, tolerance / 16.)?;
+                return Ok(insertion_sweep::checked(left.intersection(&right))?.volume());
+            }
+        }
+        let a = self.native(a)?;
+        let b = self.native(b)?;
         self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
     }
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+        if let Some(mesh) = self.meshes.get(&h.0) {
+            return Ok(mesh.solid.volume());
+        }
         self.ctx.pin_mut().volume(h.0).map_err(err)
     }
 
     fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
-        self.ctx.pin_mut().bounding_extent(h.0, dx, dy, dz).map_err(err)
+        if let Some(mesh) = self.meshes.get(&h.0) {
+            let norm = dx.hypot(dy).hypot(dz);
+            if !norm.is_finite() || norm <= 0. {
+                return Err(GeometryError::new("invalid extent direction"));
+            }
+            let tris = insertion_sweep::triangles(&mesh.solid)?;
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            if tris.positions.is_empty() {
+                return Err(GeometryError::new(
+                    "cannot measure the extent of an empty mesh",
+                ));
+            }
+            for p in tris.positions {
+                let projection = p[0] * (dx / norm) + p[1] * (dy / norm) + p[2] * (dz / norm);
+                lo = lo.min(projection);
+                hi = hi.max(projection);
+            }
+            return Ok(hi - lo);
+        }
+        self.ctx
+            .pin_mut()
+            .bounding_extent(h.0, dx, dy, dz)
+            .map_err(err)
     }
 
     fn import_step(&mut self, path: &Path) -> GeometryResult<(Handle, String)> {
@@ -703,6 +943,7 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn measure_mate(&mut self, h: Handle, mate_code: u8) -> GeometryResult<MateMeasurement> {
+        let h = self.native(h)?;
         let r = ffi::measure_mate(self.ctx.pin_mut(), h.0, mate_code).map_err(mate_err)?;
         Ok(MateMeasurement {
             diameter: r.diameter,
@@ -713,6 +954,16 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
+        if let Some(mesh) = self.meshes.get(&h.0) {
+            let bounds = mesh
+                .solid
+                .bounding_box()
+                .ok_or_else(|| GeometryError::new("cannot bound an empty mesh"))?;
+            return Ok(BBox {
+                min: bounds.min(),
+                max: bounds.max(),
+            });
+        }
         let r = ffi::measure_bbox(self.ctx.pin_mut(), h.0).map_err(err)?;
         Ok(BBox {
             min: [r.min_x, r.min_y, r.min_z],
@@ -721,16 +972,51 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn centroid(&mut self, h: Handle) -> GeometryResult<[f64; 3]> {
+        let h = self.native(h)?;
         let r = ffi::centroid(self.ctx.pin_mut(), h.0).map_err(err)?;
         Ok([r.x, r.y, r.z])
     }
 
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
+        let h = self.native(h)?;
         let p = path_str(path)?;
         self.ctx.pin_mut().write_step(h.0, p).map_err(err)
     }
 
-    fn write_stl(&mut self, h: Handle, path: &Path, linear_deflection: f64) -> GeometryResult<usize> {
+    fn write_stl(
+        &mut self,
+        h: Handle,
+        path: &Path,
+        linear_deflection: f64,
+    ) -> GeometryResult<usize> {
+        if !linear_deflection.is_finite() || linear_deflection <= 0. {
+            return Err(GeometryError::new(
+                "STL deflection must be positive and finite",
+            ));
+        }
+        if let Some(mesh) = self.meshes.get(&h.0) {
+            return insertion_sweep::write_stl(mesh, path);
+        }
+        if let Some(tolerance) = self.mesh_tolerance(&[h]) {
+            let members = self.ctx.pin_mut().solid_members(h.0).map_err(err)?;
+            let mut meshes = Vec::new();
+            let mut count = 0;
+            for member in members {
+                let mesh =
+                    self.triangulate(Handle(member), linear_deflection.min(tolerance / 128.))?;
+                let solid = insertion_sweep::from_triangles(&mesh)?;
+                let mesh =
+                    insertion_sweep::prepare_stl(&insertion_sweep::MeshSolid { solid, tolerance })?;
+                count += mesh.tris.len();
+                if count > 2_000_000 {
+                    return Err(GeometryError::new(
+                        "STL exceeds the 2000000-triangle work limit",
+                    ));
+                }
+                meshes.push(mesh);
+            }
+            return insertion_sweep::write_stl_meshes(&meshes, path);
+        }
         let p = path_str(path)?;
         self.ctx
             .pin_mut()
@@ -749,6 +1035,14 @@ impl GeometryBackend for OcctBackend {
     /// given deflection (no hash map). A malformed buffer (a length not a multiple of 3,
     /// or an out-of-range index) is a clean `Err`, never a panic.
     fn triangulate(&mut self, h: Handle, deflection: f64) -> GeometryResult<TriMesh> {
+        if !deflection.is_finite() || deflection <= 0. {
+            return Err(GeometryError::new(
+                "triangulation deflection must be positive and finite",
+            ));
+        }
+        if let Some(mesh) = self.meshes.get(&h.0) {
+            return insertion_sweep::triangles(&mesh.solid);
+        }
         let mut positions: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         self.ctx

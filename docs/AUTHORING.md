@@ -231,6 +231,17 @@ press/running class. Use **`insertion_channel`** when the part is **non-round or
 the goal is to **slide it past path-blocking material** in a straight line — the channel clears
 the swept envelope a pocket would trap. (See `examples/insertion_channel.datum`.)
 
+#### Tight swept cavities for scans: `swept_volume`
+
+For a close-fitting seat with a continuous straight exit path, use
+`swept_volume(insert, dx, dy, dz, travel, clearance, tolerance)` and subtract it
+with `cut(base, cutter)`. The three unitless components specify the **withdrawal**
+direction in the insert's current frame; insert in reverse. `travel`, spherical
+`clearance`, and maximum approximation `tolerance` are Lengths. Zero clearance is
+allowed; travel must be positive. Use `0.1mm` tolerance for the camera scan.
+The checked, non-voxel result is an ordinary Solid with STEP/STL export and native CAD operations. See [INSERTION_SWEEP.md](INSERTION_SWEEP.md)
+and `examples/swept_volume.datum` for the full workflow and memory limits.
+
 ### Importing a MULTI-BODY assembly (`import_assembly`) + inferring its motion
 
 `import_assembly <name> "path.step";` is the **multi-body sibling of `import_geometry`**: it

@@ -751,6 +751,7 @@ All take **positional arguments only**.
 | `linear_pattern(solid, count, spacing, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
 | `circular_pattern(solid, count, radius, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
 | `pocket_to_fit(base, mate, fit)` | `(Solid, FaceSet, FitClass)` | `Solid` |
+| `swept_volume(solid, dx, dy, dz, travel, clearance, tolerance)` | `(Solid, Dimensionless, Dimensionless, Dimensionless, Length, Length, Length)` | `Solid` |
 | `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` | `(Solid, EdgeSet, FaceSet, Length, Length, FitClass)` | `Solid` |
 | `insertion_channel(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `insertion_channel_fit(base, insert, entry_face, depth, fit)` | `(Solid, Solid, FaceSet, Length, FitClass)` | `Solid` |
@@ -924,6 +925,16 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   pocket past the base wall is `E0456`. `pocket_to_fit` **auto-emits** an `interference(pocket,
   part) <= 0` gate + a `clearance(pocket, part) >= 0` companion, so the fit is *measured* against
   the real B-rep at `verify`/`build`, never hoped.
+- `swept_volume(solid, dx, dy, dz, travel, clearance, tolerance)` constructs a **tight,
+  finite insertion envelope** in any non-zero withdrawal direction. It is a continuous
+  translational Minkowski sum with spherical clearance and a checked approximation
+  budget, not a constant silhouette or voxel grid. The solid is already seated;
+  subtract the result from a receiving body. Positive travel, non-negative clearance,
+  and tolerance ≥ `0.00001mm` are required (`E0483`). Uncertifiable geometry or a work
+  limit is `E0484`; tolerance is never silently enlarged. The result is an ordinary `Solid`, supporting STEP/STL export and native CAD
+  operations through a cached OCCT B-rep. Repeated sweeps use a per-operation budget.
+  See [the insertion sweep guide](docs/INSERTION_SWEEP.md) for supported surfaces,
+  the error budget, the camera-print test, and the mandatory large-test memory limit.
 - `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` adds a **lead-in chamfer** on
   the pocket `mouth` edge (pass `pocket.edge_top`; the circular rim is synthesized from the pocket
   geometry, §8.3) so the part self-guides on insertion. The chamfer

@@ -682,6 +682,7 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // A foreign imported MULTI-BODY assembly (assembly-motion inference M0) is
             // likewise freeform — no inferable gear pitch diameter.
             | ShapeKind::ImportedAssembly { .. }
+            | ShapeKind::SweptVolume { .. }
             | ShapeKind::Opaque => {}
         }
     }

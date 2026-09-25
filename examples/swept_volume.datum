@@ -1,0 +1,11 @@
+// Tight insertion cavity: a wide cap must clear the exit, while the ledge below
+// it stays intact. Direction is the WITHDRAWAL direction; insert in reverse.
+fn main() {
+    process fdm;
+    let stem = box(10.0mm, 10.0mm, 10.0mm);
+    let cap = move(box(20.0mm, 20.0mm, 4.0mm), -5.0mm, -5.0mm, 10.0mm);
+    let insert = move(fuse(stem, cap), 15.0mm, 15.0mm, 3.0mm);
+    // travel, intentional running clearance, maximum approximation error
+    let cutter = swept_volume(insert, 0, 0, 1, 30.0mm, 0.3mm, 0.1mm);
+    emit cut(box(40.0mm, 40.0mm, 22.0mm), cutter);
+}

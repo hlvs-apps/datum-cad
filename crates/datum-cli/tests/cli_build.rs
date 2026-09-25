@@ -2106,3 +2106,27 @@ fn configure_headless_refuses_to_overwrite_the_source_file() {
     assert_eq!(before, after, "the source file must be untouched");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_tight_insertion_cavity_to_binary_stl() {
+    let out = unique_tmp("datum_swept_volume", "stl");
+    let result = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "build",
+            &example("swept_volume.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run datum");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out).expect("STL output");
+    let n = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+    assert!(n > 12);
+    assert_eq!(bytes.len(), 84 + n * 50);
+    std::fs::remove_file(out).unwrap();
+}

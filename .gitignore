@@ -12,3 +12,7 @@
 !examples/vendor/*.step
 !examples/vendor/*.stp
 !examples/vendor/*.stl
+
+# Local camera scan benchmarks and generated private geometry.
+/artifacts/camera-insertion/
+/artifacts/camera-oblique/
