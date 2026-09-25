@@ -37,6 +37,7 @@ Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
 For close-fitting insertion cavities, `swept_volume` builds a continuous envelope
 in any direction with explicit clearance and a checked approximation tolerance.
+The result is an ordinary `Solid` for native CAD operations and STEP/STL export.
 See [the insertion sweep guide](docs/INSERTION_SWEEP.md) for the scan workflow,
 printable camera test, and a hard 20 GB test-memory limit.
 
@@ -77,7 +78,7 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 
 | Command                          | What it does                                                                          |
 | -------------------------------- | ------------------------------------------------------------------------------------- |
-| `datum check <PATH>`             | Parse, type-check, and discharge obligations. Exit `0` accepted, `1` rejected.        |
+| `datum check <PATH>`             | Parse, type-check, and compose-check without building geometry. Exit `0` accepted, `1` rejected. |
 | `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl`/`.step`); with no `-o` it behaves like `check`. Exit `3` if an obligation could not be MEASURED (indeterminate). With a single `emit`, `-o` exports the EMITTED shape; with multiple `emit`s, `-o` is a usage error (exit `2`) — disambiguate. |
 | `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs; exit `3` if any obligation could not be MEASURED (indeterminate). |
 | `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Exit `1` on a loose/colliding/obstructed part or no insertion order; exit `3` if a collision / accessibility / insertion result could not be MEASURED (indeterminate). |
@@ -132,8 +133,8 @@ pub fn gear_pair(module: Length, z1: Count, z2: Count, pa: Angle) -> Part {
 > A **`Part`** is either a single solid (with an optional fabrication `process`) or a
 > *composition of sub-parts joined by connectors*, built with **`assembly(...)`**.
 > Sub-part positions are **derived from the connector graph** (`connect`, `bolt`,
-> `mesh`, …) — never absolute coordinates. `union` is for fusing one solid; it is
-> *not* how parts are assembled. Each part may set its own process
+> `mesh`, …) — never absolute coordinates. `union` retains separate solids in a
+> compound; `fuse` welds solids together. Each part may set its own process
 > (`part.process = cnc_mill;`); `datum assembly` prints the derived positions.
 
 ### Language depth (M9): control flow, collections, tuples, spread
@@ -199,13 +200,13 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     check.rs diag.rs         static checks + ariadne diagnostics
     dfm.rs                   design-for-manufacture (buildability) checks
     pipeline.rs process.rs   end-to-end driver + process annotations
-  (src/ unit tests)          541 unit tests across the modules above
-  tests/integration.rs       55 end-to-end integration tests
+  (src/ unit tests)          unit tests across the modules above
+  tests/integration.rs       end-to-end integration tests
 crates/datum-cli/     binary `datum`: CLI driver
-  tests/cli_build.rs         49 CLI pipeline tests
+  tests/cli_build.rs         CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
-  tests/                     82 discharge, export, optimize, assembly tests
-examples/             37 example programs (33 single-file + 4 directory modules; 39 .datum files)
+  tests/                     discharge, export, optimize, assembly, sweep tests
+examples/             example programs (single-file + directory modules)
 artifacts/            built STL + STEP outputs committed for reference
 ```
 
@@ -213,14 +214,21 @@ artifacts/            built STL + STEP outputs committed for reference
 
 ## Building and testing
 
-Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate).
+Requires OpenCASCADE 7.9+, a C++17 compiler, CMake, and Git installed
+(for the `datum-occt` crate). The `manifold-csg` dependency builds its native
+kernel from pinned upstream source; its initial build needs network access
+to download that source.
 `datum-core` builds with zero OCCT — the geometry kernel stays behind a trait.
 
 ```sh
 cargo build --workspace
-cargo test --workspace    # 727 tests
-cargo clippy --all-targets -D warnings
+cargo test --workspace
+cargo clippy --all-targets -- -D warnings
 ```
+
+On headless Linux, run rendering tests with `xvfb-run -a cargo test --workspace`.
+Use the [hard 20 GB process-tree limit](docs/INSERTION_SWEEP.md#running-safely-on-a-large-scan)
+for large scan tests.
 
 ---
 

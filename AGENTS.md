@@ -26,6 +26,7 @@ Pick your section:
 | [`docs/AUTHORING.md`](docs/AUTHORING.md) | **Author entry doc** — how to write datum in a generate → check → repair loop: idioms, hard limits, patterns that compile. |
 | [`LANGUAGE.md`](LANGUAGE.md) | Full surface-language reference: grammar, types, every builtin signature. |
 | [`docs/ERRORS.md`](docs/ERRORS.md) | **Diagnostic catalog** — every `E0xxx` / `W0xxx` / `D000x` code, the condition that fires it, and the fix. |
+| [`docs/INSERTION_SWEEP.md`](docs/INSERTION_SWEEP.md) | Tight finite insertion cavities: arbitrary directions, checked approximation budgets, ordinary Solid/STEP use, and bounded scan tests. |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history. |
 | [`TODOS.md`](TODOS.md) | Known issues and planned work. |
 
@@ -139,8 +140,9 @@ unsupported form — avoid it up front. From `docs/AUTHORING.md` / `LANGUAGE.md`
 - **No user types beyond `struct`** (interface signatures). No enums, type
   aliases, generics, optionals.
 - **No general strings** — the only string literal is an `import "path";` path.
-- **No absolute coordinates** — part positions derive from connectors
-  (`connect`, `bolt`, `mesh`), never x/y/z. `assembly(...)` composes placed
+- **Assembly placement derives from connectors** (`connect`, `bolt`, `mesh`).
+  `move` / `rotate` re-frame a `Solid`; `swept_volume` takes a withdrawal direction
+  in that frame. These do not position a `Part`. `assembly(...)` composes placed
   sub-parts (returns `Part`); `union(...)` compounds separable solids (returns `Solid`),
   while `fuse(...)` welds them into one; a
   `Part` does **not** cast back to `Solid`.
@@ -191,16 +193,21 @@ artifacts/            built STL + STEP outputs committed for reference
 
 `datum-core` builds with **zero OCCT** — the geometry kernel stays behind a
 trait. The `datum-occt` crate (and therefore the full workspace test suite)
-requires **OpenCASCADE 7.9+** installed.
+requires **OpenCASCADE 7.9+**, a C++17 compiler, CMake, and Git installed.
+The `manifold-csg` dependency builds its native kernel from pinned upstream
+source; its initial build needs network access to download that source.
 
 ```sh
 cargo build --workspace
-cargo test --workspace               # 528 tests (per README; needs OCCT for datum-occt)
+cargo test --workspace               # needs OCCT for datum-occt
 cargo clippy --all-targets -- -D warnings
 ```
 
 Both `cargo test --workspace` and `cargo clippy --all-targets -- -D warnings`
 are gates — they must pass before you land a change.
+For large scan tests, use the hard 20 GB process-tree limit in
+[`docs/INSERTION_SWEEP.md`](docs/INSERTION_SWEEP.md). On headless Linux,
+run rendering tests with `xvfb-run -a`.
 
 ### Rust API docs (rustdoc)
 
