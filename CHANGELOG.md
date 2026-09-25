@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.10.0.0] - 2026-09-25
+
+### Added
+
+- `swept_volume(solid, dx, dy, dz, travel, clearance, tolerance)` for tight finite
+  insertion cavities in arbitrary directions. Uses certified surface tessellation
+  and convex-tool Minkowski sums, with separate running clearance and geometric
+  error budgets. No voxels, silhouette substitution, or tolerance inflation.
+- A bounded camera benchmark that exports a printable fixture, its envelope, its
+  seated camera, and a reproducible `.datum` recipe. Tests can run under an
+  aggregate 20 GB memory limit with swap disabled.
+- Swept results work as ordinary solids: native STEP export, CAD operations,
+  measurements, drawings, and compounds, with cached shared-edge B-reps.
+- STL topology checks and cleanup of edges collapsed by f32 export rounding,
+  retaining export precision limits through native operations.
+
+### Fixed
+
+- Linux offscreen drawing now uses an unmapped X drawable, avoiding `BadWindow`
+  failures under Xvfb during the workspace test suite.
+
 ## [0.9.0.0] - 2026-07-07
 
 This release brings the whole **robot-assembly** line of work onto `main`: the declared
