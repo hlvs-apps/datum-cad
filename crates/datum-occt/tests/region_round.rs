@@ -267,3 +267,47 @@ fn fillet_in_is_deterministic_across_independent_backends() {
     assert_eq!(n1, n2);
     assert_eq!(v1.to_bits(), v2.to_bits(), "same source => same geometry: {v1} vs {v2}");
 }
+
+#[test]
+fn an_edge_leaving_a_notched_region_between_samples_is_not_selected() {
+    // The block's outer top edge y = 0, z = 20 runs x 0..40 and is sampled every 5 mm. A
+    // NON-convex region (a bar along it with a 1 mm notch at x 2..3, between the x = 0 and
+    // x = 5 samples) does not contain the edge whole: its crossings with the region
+    // boundary are computed, so the excursion is seen.
+    let mut b = OcctBackend::new();
+    let part = slotted_block(&mut b);
+    let bar = b.box3(42.0, 2.0, 2.0).expect("bar");
+    let bar = b.translate(bar, -1.0, -1.0, 19.0).expect("place bar");
+    assert_eq!(b.edges_in_region(part, bar).expect("classify"), 1, "the whole bar holds it");
+    let notch = b.box3(1.0, 4.0, 4.0).expect("notch");
+    let notch = b.translate(notch, 2.0, -2.0, 18.0).expect("place notch");
+    let notched = b.cut(bar, notch).expect("notched bar");
+    assert_eq!(
+        b.edges_in_region(part, notched).expect("classify"),
+        0,
+        "an edge that leaves the region (even between samples) is not entirely inside it"
+    );
+}
+
+#[test]
+fn a_shallow_ridge_the_kernel_would_decline_is_treated_as_smooth() {
+    // A prism whose roof bends by only 4° at a ridge (two 2° slopes): BRepFilletAPI treats
+    // such an edge as tangent and would silently decline it, so the selection skips it as
+    // smooth (≈ 0.1 rad threshold) instead of "rounding" it to no effect.
+    let mut b = OcctBackend::new();
+    let rise = 20.0 * 2.0_f64.to_radians().tan();
+    let face = b
+        .profile(&[(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (20.0, 10.0 + rise), (0.0, 10.0)])
+        .expect("house profile");
+    let prism = b.extrude(face, 10.0).expect("prism");
+    let ridge = b.box3(2.0, 2.0, 12.0).expect("ridge region");
+    let ridge = b.translate(ridge, 19.0, 9.7, -1.0).expect("place ridge region");
+    assert_eq!(b.edges_in_region(prism, ridge).expect("classify"), 0, "the ridge is smooth");
+    // The sharp vertical corner at (40, 0) is still selected next to it.
+    let corner = b.box3(2.0, 2.0, 12.0).expect("corner region");
+    let corner = b.translate(corner, 39.0, -1.0, -1.0).expect("place corner region");
+    let both = b.compound(&[ridge, corner]).expect("both regions");
+    assert_eq!(b.edges_in_region(prism, both).expect("classify"), 1);
+    let rounded = b.fillet_in(prism, both, 1.0).expect("round the sharp corner only");
+    assert!(b.volume(rounded).unwrap() < b.volume(prism).unwrap());
+}

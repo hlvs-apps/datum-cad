@@ -1020,13 +1020,15 @@ disambiguation.
   the datum sense — measure on a real kernel, or give the parts a cleaner mating feature so a straight
   separation is unambiguous; a genuinely trapped bayonet is expected to be *Trapped*, not `E0482`.
 - **`E0483` (geom): a `fillet_in` / `chamfer_in` region selects no usable edge set.** The region-selected
-  round/bevel only touches edges that lie **entirely** inside-or-on **one** solid of the `region` (every one of
-  the 9 — or, for a curved edge, 33 — evenly spaced sample points along the edge, endpoints included, within
-  `1e-4` mm) **and** are sharp edges between two distinct faces (cylinder seams and already-smooth edges, e.g.
-  an earlier fillet's boundary, are skipped). It fires when (a) **no** edge qualifies — the region misses the
+  round/bevel only touches edges that lie **entirely** inside-or-on **one** solid of the `region` (9 — or, for a
+  curved edge, 33 — evenly spaced samples, endpoints included, plus every piece of the edge between its exact
+  crossings with that solid's boundary, within `1e-4` mm) **and** are sharp edges between two distinct faces
+  (cylinder seams, already-smooth edges such as an earlier fillet's boundary, and ridges shallower than ~5.7°
+  are skipped). It fires when (a) **no** edge qualifies — the region misses the
   part, is too small to enclose a whole edge, or straddles the edge's ends; (b) the kernel would **propagate**
   the round along a **tangent-continuous chain** (a rounded-end slot's mouth: line → arc → line) to edges
-  **outside** the region — never rounded silently; or (c) the region is not a valid closed solid (no volume,
+  **outside** the region — never rounded silently — or would silently **decline** a selected edge as too
+  smooth; or (c) the region is not a valid closed solid (no volume,
   inverted, or unclassifiable). **Fix:** (a) enlarge/move the region box so it fully encloses the edges you
   mean (a thin box hugging them, a couple of mm past each end, is the idiom), e.g.
   `move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm)` around a 70×12 slot mouth at `z = 50`; (b)

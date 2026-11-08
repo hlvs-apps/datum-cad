@@ -216,8 +216,9 @@ struct OcctCtx {
 
   // REGION-SELECTED edge treatment (`fillet_in` / `chamfer_in`). Selects the edges of
   // solid `h` lying ENTIRELY inside-or-on the `region` solid(s) — a sharp manifold edge
-  // (two distinct, non-tangent adjacent faces) whose 9 evenly spaced sample points all
-  // classify IN/ON (BRepClass3d_SolidClassifier, tol 1e-4 mm) — then rounds them with
+  // (two distinct adjacent faces > ~0.1 rad from tangent) lying IN/ON one region solid
+  // (BRepClass3d_SolidClassifier, tol 1e-4 mm: 9/33 samples + the midpoint of every
+  // piece between its exact crossings with the solid's boundary) — then rounds them with
   // BRepFilletAPI_MakeFillet (`chamfer` false) or bevels them with
   // BRepFilletAPI_MakeChamfer (`chamfer` true) at `size`, REQUIRING IsDone() and (for a
   // valid input) a valid result. An empty selection throws "E0483: …" (the Rust wrapper

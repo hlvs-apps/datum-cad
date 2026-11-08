@@ -890,11 +890,13 @@ pub trait GeometryBackend {
     /// box), the selection is GEOMETRIC, so it works on any solid, including the result
     /// of booleans. The containment rule (implemented by the OCCT backend, documented in
     /// LANGUAGE.md): an edge is selected iff it is non-degenerate, is a SHARP manifold
-    /// edge (exactly two distinct adjacent faces that are not tangent at the edge
-    /// midpoint — seams and already-smooth edges are skipped), and all 9 evenly spaced
-    /// sample points along it (both endpoints included) classify IN or ON some solid of
-    /// `region` (tolerance 1e-4 mm). Edges are visited in the kernel's deterministic
-    /// map order for the given shape.
+    /// edge (exactly two distinct adjacent faces whose normals differ by more than
+    /// ~0.1 rad at t = 1/4, 1/2, 3/4 — seams, already-smooth edges and shallow ridges the
+    /// kernel would decline are skipped), and it lies IN or ON ONE solid of `region`
+    /// (tolerance 1e-4 mm): 9 (straight) / 33 (curved) evenly spaced samples, endpoints
+    /// included, plus the midpoint of every sub-interval between the edge's crossings with
+    /// that solid's boundary. Edges are visited in the kernel's deterministic map order for
+    /// the given shape.
     ///
     /// Errors: an `Err` with code `E0483` when the region selects NO edge (never a
     /// silent no-op); any other `Err` is a kernel fillet failure (mapped to E0430

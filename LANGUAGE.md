@@ -864,11 +864,12 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   `move`. The region is usually a thin `move(box(...), ...)` hugging the edges you mean; it may be any
   solid (a `union` of boxes, a hollow `cut(box, box)` frame). **Containment rule** (deterministic): an
   edge is selected iff (1) it is a **sharp manifold edge** — exactly two distinct adjacent faces that are
-  not tangent along it (cylinder seams and already-rounded/smooth edges are skipped), and (2) **every
-  sample point** along it — 9 evenly spaced points for a straight edge, 33 for a curved one, both
-  endpoints included — lies inside-or-on **one** solid of the region (tolerance `1e-4` mm). This is
-  exact for straight edges in a convex region solid (a box); an edge only *partly* inside (it pokes out
-  of the region) is **not** selected. radius/distance **positive** (`E0429` / `E0432`); a region that
+  not tangent along it (normals more than ~0.1 rad ≈ 5.7° apart; cylinder seams, already-rounded edges
+  and very shallow ridges — which the kernel fillet would silently decline — are skipped), and (2) it
+  lies inside-or-on **one** solid of the region (tolerance `1e-4` mm): 9 evenly spaced points for a
+  straight edge, 33 for a curved one (endpoints included) classify inside, **and** so does every piece of
+  the edge between its crossings with that solid's boundary (computed exactly), so an edge that pokes
+  out of the region anywhere — even through a notch between two samples — is **not** selected. radius/distance **positive** (`E0429` / `E0432`); a region that
   selects **no** edge — or whose round the kernel would **propagate** along a tangent-continuous chain
   to edges outside the region, or that is not a valid closed solid — is `E0483`; a kernel failure
   (radius too large for the shortest selected edge or its faces) is `E0430` / `E0433`, naming the size

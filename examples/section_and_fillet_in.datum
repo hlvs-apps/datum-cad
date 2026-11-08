@@ -9,7 +9,7 @@
 // (here the rim region is a hollow frame `cut(box, box)`).
 //
 // Containment rule: an edge is selected iff it is a sharp edge between two faces and
-// every sample point along it lies inside-or-on ONE solid of the region. Edges only
+// it lies entirely inside-or-on ONE solid of the region. Edges only
 // partly inside (the slot's vertical corners, the outer top edges for the mouth
 // region) are left alone. A region selecting nothing is E0483.
 //

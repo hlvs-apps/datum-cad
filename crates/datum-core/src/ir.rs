@@ -361,7 +361,7 @@ pub enum ShapeKind {
     /// construction TAG on a primitive `box`), the selection is GEOMETRIC, so it works
     /// on any solid — after `cut`/`fuse`, on an import, through a `move`. Lowers to
     /// [`crate::geom::GeometryBackend::fillet_in`]; the containment rule (sharp manifold
-    /// edges whose 9 evenly spaced sample points all classify IN/ON the region) lives in
+    /// edges lying entirely IN/ON one region solid — sampled + exact boundary crossings) lives in
     /// the backend. A non-positive `radius` is E0429, a region selecting no edge is
     /// E0483, and a kernel fillet failure is E0430 — the all-edges `fillet` family.
     FilletIn { radius: Quantity },

@@ -373,7 +373,8 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 - **[DONE] No selective chamfer/fillet on the edges of a post-boolean (cut/union) solid** —
   resolved by the REGION-SELECTED `fillet_in(solid, r, region)` / `chamfer_in(solid, d, region)`
   builtins: they round/bevel exactly the sharp edges lying entirely inside-or-on a `region` solid
-  (9/33-point sampled containment per region solid, tangent-chain escape refused as `E0483`), so a
+  (containment per region solid: samples + exact boundary crossings; tangent-chain escape and
+  kernel-declined seeds refused as `E0483`), so a
   finished, multiply-cut part's hole rims / channel mouth can be treated after the cuts. The
   tag-tracking fix below (edge identity through booleans) remains a possible future refinement but
   is no longer blocking. Original entry:

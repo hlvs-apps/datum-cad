@@ -56,6 +56,9 @@
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepGProp.hxx>
+#include <BRepIntCurveSurface_Inter.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <Geom_Curve.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
@@ -1689,15 +1692,16 @@ std::size_t OcctCtx::chamfer_edges(std::size_t h, rust::Slice<const double> edge
 //   1. it is not degenerate and has a 3D curve;
 //   2. it is a SHARP MANIFOLD edge — exactly two DISTINCT adjacent faces (a cylinder's
 //      seam, a free or a non-manifold edge is skipped) that are NOT tangent along it
-//      (outward normals within REGION_TANGENT_ANGLE at all of t = 1/4, 1/2, 3/4 of the
-//      edge means smooth/G1 — e.g. the boundary of an earlier fillet — which has nothing
-//      to round and makes the kernel fail);
-//   3. all of its sample points lie IN or ON ONE solid of the region
-//      (BRepClass3d_SolidClassifier, tolerance REGION_TOL): REGION_SAMPLES_LINE evenly
-//      spaced points (both endpoints included) for a straight edge, REGION_SAMPLES_CURVE
-//      for a curved one. Requiring the SAME region solid makes the rule exact for a
-//      straight edge in a convex region solid (a box, a cylinder) even when the region
-//      is a `union` with gaps; for curved edges / non-convex regions it is sampled.
+//      (outward normals within REGION_TANGENT_ANGLE — the kernel fillet's own ~0.1 rad
+//      tangency notion — at all of t = 1/4, 1/2, 3/4 of the edge means smooth: e.g. the
+//      boundary of an earlier fillet or a shallow 2° ridge, which BRepFilletAPI would
+//      silently decline to round);
+//   3. it lies IN or ON ONE solid of the region (BRepClass3d_SolidClassifier, tolerance
+//      REGION_TOL): all REGION_SAMPLES_LINE evenly spaced points (both endpoints included)
+//      of a straight edge — REGION_SAMPLES_CURVE of a curved one — classify IN/ON, AND
+//      so does the midpoint of every sub-interval between the edge's crossings with that
+//      region solid's boundary (BRepIntCurveSurface_Inter), so an edge that leaves the
+//      region between two samples (a notched, non-convex region) is NOT selected.
 // Edges are enumerated with TopExp::MapShapesAndAncestors — each edge ONCE, in the
 // map's first-encounter order, a deterministic function of the shape (no hash-ordered
 // iteration leaks into the selection or the kernel call order).
@@ -1711,7 +1715,8 @@ std::size_t OcctCtx::chamfer_edges(std::size_t h, rust::Slice<const double> edge
 static const double REGION_TOL = 1e-4;            // mm — IN/ON classification tolerance
 static const int REGION_SAMPLES_LINE = 9;         // points per straight edge (endpoints incl.)
 static const int REGION_SAMPLES_CURVE = 33;       // points per curved edge (endpoints incl.)
-static const double REGION_TANGENT_ANGLE = 1e-2;  // rad — below this the faces are tangent
+static const double REGION_TANGENT_ANGLE = 0.1;   // rad — below this the faces are tangent
+static const int REGION_MAX_CROSSINGS = 10000;    // boundary crossings examined per edge
 
 // The OUTWARD unit normal of `face` at the point of `edge` with pcurve parameter at the
 // fraction `frac` of the edge's range. Returns false when it cannot be evaluated (no
@@ -1761,9 +1766,62 @@ static bool edge_is_smooth(const TopoDS_Edge& edge, const TopoDS_Face& f1,
 // One solid of the region, with its classifier loaded once and a conservative bbox for
 // a cheap point rejection (a BRepBndLib box is never smaller than the shape).
 struct RegionSolid {
+  TopoDS_Shape shape;
   std::unique_ptr<BRepClass3d_SolidClassifier> classifier;
   Bnd_Box box;
 };
+
+// Classify `p` against one region solid: true for IN/ON, false for OUT; an undecidable
+// point is an unusable region (E0483), never a guess.
+static bool region_contains(RegionSolid& rs, const gp_Pnt& p) {
+  if (rs.box.IsOut(p)) {
+    return false;
+  }
+  rs.classifier->Perform(p, REGION_TOL);
+  const TopAbs_State st = rs.classifier->State();
+  if (st == TopAbs_UNKNOWN) {
+    throw std::runtime_error(
+        "E0483: a point could not be classified against the region (the region solid "
+        "is likely malformed)");
+  }
+  return st == TopAbs_IN || st == TopAbs_ON;
+}
+
+// The exact half of rule 3: intersect the edge's curve with the region solid's boundary
+// and classify the midpoint of every sub-interval between consecutive crossings — samples
+// alone cannot see a short excursion out of a non-convex region.
+static bool edge_stays_inside(const TopoDS_Edge& edge, RegionSolid& rs) {
+  Standard_Real f = 0.0, l = 0.0;
+  Handle(Geom_Curve) gc = BRep_Tool::Curve(edge, f, l);
+  if (gc.IsNull() || !std::isfinite(f) || !std::isfinite(l) || !(l > f)) {
+    return false;
+  }
+  GeomAdaptor_Curve gac(gc, f, l);
+  std::vector<double> ts;
+  ts.push_back(f);
+  ts.push_back(l);
+  BRepIntCurveSurface_Inter inter;
+  int seen = 0;
+  for (inter.Init(rs.shape, gac, REGION_TOL); inter.More(); inter.Next()) {
+    if (++seen > REGION_MAX_CROSSINGS) {
+      return false;  // pathological: refuse to select rather than guess
+    }
+    const double w = inter.W();
+    if (std::isfinite(w) && w > f && w < l) {
+      ts.push_back(w);
+    }
+  }
+  std::sort(ts.begin(), ts.end());
+  for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
+    if (!(ts[i + 1] - ts[i] > 1e-12)) {
+      continue;
+    }
+    if (!region_contains(rs, gac.Value(0.5 * (ts[i] + ts[i + 1])))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 // Select the edges of `solid` lying entirely inside-or-on ONE solid of `region` (the
 // rule above). Throws "E0483: …" for an unusable region.
@@ -1779,6 +1837,7 @@ static std::vector<TopoDS_Edge> select_edges_in_region(const TopoDS_Shape& solid
           "E0483: a region solid has no positive volume (it is open or inverted)");
     }
     RegionSolid rs;
+    rs.shape = ex.Current();
     rs.classifier.reset(new BRepClass3d_SolidClassifier(ex.Current()));
     BRepBndLib::Add(ex.Current(), rs.box);
     rs.box.Enlarge(REGION_TOL);
@@ -1837,24 +1896,12 @@ static std::vector<TopoDS_Edge> select_edges_in_region(const TopoDS_Shape& solid
       for (int k = 0; k < nsamples; ++k) {
         const double t =
             a + (b - a) * static_cast<double>(k) / static_cast<double>(nsamples - 1);
-        const gp_Pnt p = curve.Value(t);
-        if (rs.box.IsOut(p)) {
-          inside = false;
-          break;
-        }
-        rs.classifier->Perform(p, REGION_TOL);
-        const TopAbs_State st = rs.classifier->State();
-        if (st == TopAbs_UNKNOWN) {
-          throw std::runtime_error(
-              "E0483: a point could not be classified against the region (the region solid "
-              "is likely malformed)");
-        }
-        if (st != TopAbs_IN && st != TopAbs_ON) {
+        if (!region_contains(rs, curve.Value(t))) {
           inside = false;
           break;
         }
       }
-      if (inside) {
+      if (inside && edge_stays_inside(edge, rs)) {
         inside_some = true;
         break;
       }
@@ -1920,6 +1967,20 @@ static TopoDS_Shape build_round(Builder& mk, const std::vector<TopoDS_Edge>& sel
                                 double size) {
   for (const TopoDS_Edge& e : selected) {
     mk.Add(size, e);  // a chamfer's single-size Add is symmetric (same setback both faces)
+  }
+  // Add() SILENTLY declines a seed the kernel deems smooth; a selected edge missing from
+  // every contour would otherwise be dropped from a "successful" result.
+  std::size_t declined = 0;
+  for (const TopoDS_Edge& e : selected) {
+    if (mk.Contour(e) == 0) {
+      ++declined;
+    }
+  }
+  if (declined > 0) {
+    throw std::runtime_error(
+        "E0483: the kernel declines " + std::to_string(declined) +
+        " selected edge(s) as too smooth to round (their faces meet almost tangentially) — "
+        "shrink the region to exclude them");
   }
   const std::size_t escaped = count_propagated_edges(mk, selected);
   if (escaped > 0) {
