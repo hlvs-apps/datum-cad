@@ -14,7 +14,12 @@
 // region) are left alone. A region selecting nothing is E0483.
 //
 // The internal features (slot, pocket, channel) are invisible in the four outside
-// views of `datum draw` — draw it with section views to verify them.
+// views. Verify them with SECTION views (the cut faces are hatched):
+//
+//   datum draw examples/section_and_fillet_in.datum -o dock.png --section x=40 --section z=5
+//
+// X=40 cuts across the slot (showing its rounded mouth, the pocket and the channel), Z=5
+// cuts through the pocket + channel in plan view.
 
 fn main() {
     process fdm;

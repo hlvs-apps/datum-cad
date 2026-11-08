@@ -1278,7 +1278,7 @@ degenerate `shell` thickness / open-face set, `E0439` degenerate profile dimensi
 `extrude`/`sweep`/`loft` kernel build failure (self-intersecting sweep, incompatible loft sections),
 `E0444` an `edge_between(...)` that does not name exactly one shared edge, `E0483` a
 `fillet_in`/`chamfer_in` region that selects no edge (or whose round would propagate past it, or that
-is not a valid closed solid).
+is not a valid closed solid). (The drawing verb's `--section` plane errors are `E0484`, §14.)
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no
@@ -1334,6 +1334,21 @@ Subcommands (each accepts a `.datum` file or a module directory):
   A view that fails to project while ≥1 other view succeeds is **not** an error — the drawing is
   still written and the dropped view is surfaced as a `note:` line, never silently.
 
+  **`--section <axis>=<offset>` — section views (see internal features).** Repeatable (at most 8;
+  `axis` is `x`/`y`/`z`, `offset` a number of mm with an optional `mm` suffix: `x=0`, `y=12.5mm`,
+  `z=-30mm`). Each adds a view labeled `SECTION X=0` below the four standard views (the sheet grows
+  90 mm taller per row of two): the part **cut by the plane `p[axis] = offset`**, the half nearer the
+  viewer removed, seen **face-on**, with the **cut faces hatched** (45° lines at a fixed 1.5 mm sheet
+  pitch, even-odd filled so holes/pockets stay clear) and the remaining **visible** edges drawn as in the
+  standard views (hidden edges are omitted, the drafting convention for sections). Orientation: `X`
+  sections are seen from `+X` (`+Y` right, `+Z` up); `Y` sections from `−Y` like the FRONT view (`+X`
+  right, `+Z` up); `Z` sections from `+Z`, a plan view looking down (`+X` right, `+Y` up). Sections share
+  the four-view scale unless one would not fit its slot (then one smaller shared scale, named in each
+  label). The line drawing stays **byte-deterministic** in all three formats, and a sheet **without**
+  `--section` is byte-for-byte unchanged. A plane outside the part's extent, lying on a planar face, or
+  cutting no material is **`E0484`** (exit **1**, never a blank view); a malformed spec or more than 8
+  sections is a usage error (exit **2**). On a `--color` sheet, sections stay line views.
+
   **Hidden (dashed) lines.** A feature occluded behind material — e.g. a through-bore in an edge-on
   (front/right) view, or where it is hidden in the iso — is drawn as **dashed** hidden lines, the
   engineering convention (visible edges stay solid). All three formats dash them deterministically (a
@@ -1361,11 +1376,13 @@ Subcommands (each accepts a `.datum` file or a module directory):
   datum draw examples/box_plate.datum -o /tmp/box_plate.pdf
   datum draw examples/box_plate.datum -o /tmp/box_plate.png
   datum draw examples/bushing.datum   -o /tmp/bushing.png  --color   # RGB, OCCT shaded render
+  datum draw examples/section_and_fillet_in.datum -o /tmp/dock.png --section x=40 --section z=5
   ```
 
   **Phase 2 limits (see `VISION.md` / `TODOS.md`):** hidden (dashed) lines and colored surfaces now
   ship, but there are still no fit/GD&T tolerance callouts, no per-feature dimension witness/extension
-  lines, no `drawing { view … }` declaration grammar, and no section/detail views.
+  lines, no `drawing { view … }` declaration grammar, and no detail (zoom) views; section views are
+  axis-aligned planes only (`--section`).
 - `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
   (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
   manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip

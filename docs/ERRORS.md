@@ -685,6 +685,7 @@ disambiguation.
 | E0463 | — | `insertion_channel`'s **insert is an STL mesh** (no reliable analytic offset/sweep — supply a STEP solid), or its `insertion_channel_fit` class has **no positive clearance** (an interference/transition fit — use a clearance shaft class g6/f7) |
 | E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
+| E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **coincides with a planar face** of the part, or **cuts no material** (passes through a gap between bodies) — never a blank section view |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -949,6 +950,15 @@ disambiguation.
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
   views surface as `note:` lines.) **Fix:** run where an OCCT/GL context is available, or drop `--color` to
   emit the wireframe line drawing.
+- **`E0484` (draw): a `--section` plane cannot produce a section view.** Fired by `datum draw --section
+  <axis>=<offset>` (localized at the drawn part's `emit`), never a blank or silently-wrong view, when the plane
+  `p[axis] = offset` (a) lies **outside** — or exactly on the boundary of — the part's measured extent along
+  that axis (the message names the extent, e.g. `its X extent is 0..80 mm`); (b) **coincides with a planar
+  face** of the part (e.g. `z=10` on a slot floor at `z = 10`: is that face cut material or an existing
+  boundary? — refused as ambiguous); or (c) **cuts no material** (it passes through a gap between separate
+  bodies of a `union`). More than 8 sections on one sheet is also `E0484` from the API (the CLI rejects it
+  earlier as a usage error, exit `2`, like a malformed spec such as `q=1`, `x=inf` or `x=3cm`). **Fix:** pick an
+  offset strictly inside the extent, nudge it off the face (`z=10.01`), or move it onto a body.
 - **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
   Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
   checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in

@@ -228,6 +228,19 @@ struct OcctCtx {
   // a measurement for tests / diagnostics. Throws on a null shape or an empty region.
   std::size_t edges_in_region(std::size_t h, std::size_t region);
 
+  // SECTION solid `h` by the axis-aligned plane p[axis] = offset (`datum draw
+  // --section`). Keeps the material at p[axis] >= offset when `keep_above`, else
+  // <= offset: each SOLID of `h` is classified by its tight bbox (kept whole / dropped /
+  // Commoned with a half-space box — compound-safe, non-destructive, serial) and the
+  // kept pieces are compounded into a new arena shape (the returned handle). The CUT
+  // faces (BOP history of the box face on the plane) have their boundary loops
+  // tessellated (deflection-bounded, vertex-exact endpoints, oriented along the face
+  // wires) into `out_faces` as flat [face_idx, x1,y1,z1, x2,y2,z2, …] (7 doubles per
+  // segment). A plane cutting no material, or coinciding with a planar face of the
+  // part, throws "E0484: …"; any other failure throws a plain message.
+  std::size_t section(std::size_t h, std::size_t axis, double offset, bool keep_above,
+                      rust::Vec<double>& out_faces);
+
   // Sweep + loft (Pillar 2 Phase 3).
   // Drag the planar profile FACE `h` along an EXACT spine the lowerer parameterized:
   //   `kind` 0 = ARC: a true circular-arc edge of `radius` swept through `angle`

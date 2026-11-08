@@ -13,7 +13,8 @@ use std::path::Path;
 
 use datum_core::geom::{
     canonicalize_segments, BBox, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
-    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D, TriMesh,
+    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, SectionCut, Segment2D,
+    TriMesh,
 };
 
 // `project_hlr` / `render_shaded` each take a handle + a view dir + a page-up (8+ args
@@ -206,6 +207,18 @@ mod ffi {
         ) -> Result<usize>;
         // How many edges of `h` the region selection would pick (a measurement).
         fn edges_in_region(self: Pin<&mut OcctCtx>, h: usize, region: usize) -> Result<usize>;
+        // SECTION `h` by the plane p[axis] = offset (`datum draw --section`): returns the
+        // kept half's handle and fills `out_faces` with the cut faces' oriented boundary
+        // segments as flat [face_idx, x1,y1,z1, x2,y2,z2, …]. A plane cutting no material
+        // or lying on a face of the part throws "E0484: …".
+        fn section(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            axis: usize,
+            offset: f64,
+            keep_above: bool,
+            out_faces: &mut Vec<f64>,
+        ) -> Result<usize>;
         fn sweep(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -663,6 +676,41 @@ impl GeometryBackend for OcctBackend {
             .round_in(h.0, region.0, distance, true)
             .map(Handle)
             .map_err(|e| coded_err(e, &["E0483"]))
+    }
+
+    fn section(
+        &mut self,
+        h: Handle,
+        axis: usize,
+        offset: f64,
+        keep_above: bool,
+    ) -> GeometryResult<SectionCut> {
+        let mut flat: Vec<f64> = Vec::new();
+        let remainder = self
+            .ctx
+            .pin_mut()
+            .section(h.0, axis, offset, keep_above, &mut flat)
+            .map_err(|e| coded_err(e, &["E0484"]))?;
+        if !flat.len().is_multiple_of(7) {
+            return Err(GeometryError::new("section: malformed cut-face buffer"));
+        }
+        // Regroup the flat [face_idx, a.xyz, b.xyz] records per face. The shim emits faces
+        // in increasing index order, so a face index change starts the next group.
+        let mut faces: Vec<Vec<[[f64; 3]; 2]>> = Vec::new();
+        let mut current: Option<f64> = None;
+        for c in flat.chunks_exact(7) {
+            if current != Some(c[0]) {
+                faces.push(Vec::new());
+                current = Some(c[0]);
+            }
+            if let Some(face) = faces.last_mut() {
+                face.push([[c[1], c[2], c[3]], [c[4], c[5], c[6]]]);
+            }
+        }
+        Ok(SectionCut {
+            remainder: Handle(remainder),
+            faces,
+        })
     }
 
     fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {

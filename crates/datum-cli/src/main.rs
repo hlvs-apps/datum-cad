@@ -221,6 +221,13 @@ enum Command {
         /// Fill faces with distinct colors so surfaces are differentiable.
         #[arg(long)]
         color: bool,
+
+        /// Add a SECTION view cut by the plane `<axis>=<offset>` (axis x|y|z, offset in mm,
+        /// e.g. `x=0`, `y=12.5mm`, `z=-30mm`). Repeatable (at most 8). Each section shows the
+        /// part cut by the plane, seen face-on, with the cut faces hatched — the way to SEE
+        /// internal features (slots, pockets, channels).
+        #[arg(long = "section", value_name = "AXIS=OFFSET")]
+        section: Vec<String>,
     },
 
     /// Plan a ROBOT assembly of the design and write a plan folder (manifest + per-part sheets).
@@ -329,7 +336,8 @@ fn main() -> ExitCode {
             file,
             output,
             color,
-        } => run_draw(&file, &output, color),
+            section,
+        } => run_draw(&file, &output, color, &section),
         Command::RobotPlan {
             file,
             output,
@@ -1352,7 +1360,7 @@ fn run_bom(file: &Path) -> ExitCode {
 /// visible edges is the hard error E0470 (exit 1), never a blank SVG. `color` is the
 /// `--color` flag: when set, the cfg `draw` also projects the part's front faces and the
 /// renderers fill them with distinct colors (M11) — off by default (a clean line drawing).
-fn run_draw(file: &Path, output: &Path, color: bool) -> ExitCode {
+fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) -> ExitCode {
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -1369,6 +1377,28 @@ fn run_draw(file: &Path, output: &Path, color: bool) -> ExitCode {
         .to_ascii_lowercase();
     if !matches!(ext.as_str(), "svg" | "pdf" | "png") {
         eprintln!("error: unsupported output extension (use .svg, .pdf, or .png)");
+        return ExitCode::from(2);
+    }
+
+    // `--section <axis>=<offset>` specs are a usage concern: a malformed one (or more than
+    // fit one sheet) is exit 2, BEFORE compiling. A well-formed plane that misses the part
+    // is a design-level E0484 (exit 1), decided later against the built geometry.
+    let mut sections = Vec::with_capacity(section_args.len());
+    for arg in section_args {
+        match datum_core::draw::parse_section_spec(arg) {
+            Ok(spec) => sections.push(spec),
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if sections.len() > datum_core::draw::MAX_SECTIONS {
+        eprintln!(
+            "error: too many --section views ({}); at most {} fit one sheet",
+            sections.len(),
+            datum_core::draw::MAX_SECTIONS
+        );
         return ExitCode::from(2);
     }
 
@@ -1406,11 +1436,12 @@ fn run_draw(file: &Path, output: &Path, color: bool) -> ExitCode {
 
     // The title block names the SINGLE selected deliverable (amendment F): its `emit`
     // name, not the `describe_deliverables` sentence. `select_export_target` guaranteed
-    // exactly one emit, so the slice has exactly one element here.
-    let title = match result.emits.as_slice() {
-        [one] => one.name.clone(),
+    // exactly one emit, so the slice has exactly one element here. Its span localizes a
+    // section-view error (E0484) at the `emit` that produced the drawn part.
+    let (title, emit_span) = match result.emits.as_slice() {
+        [one] => (one.name.clone(), one.span),
         // Defensive: `select_export_target` already rejected the zero/many cases.
-        _ => filename.clone(),
+        _ => (filename.clone(), datum_core::Span::new(0, 0)),
     };
 
     // Surface every deliverable + its effective process alongside the draw.
@@ -1420,7 +1451,7 @@ fn run_draw(file: &Path, output: &Path, color: bool) -> ExitCode {
         describe_default_process(&result)
     );
 
-    match draw(design, emitted, output, &title, color) {
+    match draw(design, emitted, output, &title, color, &sections, emit_span) {
         Ok(message) => {
             println!("{message}");
             ExitCode::SUCCESS
@@ -1454,6 +1485,8 @@ fn draw(
     output: &Path,
     title: &str,
     color: bool,
+    sections: &[datum_core::draw::SectionSpec],
+    emit_span: datum_core::Span,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_core::geom::{lower_shape_to, lower_standard_part};
     use datum_core::{Diagnostic, Span};
@@ -1484,7 +1517,7 @@ fn draw(
     // ALSO projects each view's front faces and the renderers fill them (the PNG switches
     // to RGB). Off by default — a clean black-on-white line drawing, byte-for-byte the
     // wireframe output.
-    let (drawing, warnings) = datum_core::draw::project_drawing_with(
+    let (mut drawing, warnings) = datum_core::draw::project_drawing_with(
         &mut backend,
         handle,
         title.to_string(),
@@ -1492,6 +1525,11 @@ fn draw(
         color,
     )
     .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+    // `--section` views: cut, project and attach each requested plane. Any failure (a
+    // plane missing the part, lying on a face, cutting no material) is the localized
+    // E0484 at the `emit` that produced the part — never a blank view.
+    drawing.sections = datum_core::draw::project_sections(&mut backend, handle, sections)
+        .map_err(|e| vec![e.into_diagnostic(emit_span)])?;
     // A dropped view is never silent (amendment D/F): print each per-view warning.
     for w in &warnings {
         println!("note: {w}");
@@ -1538,11 +1576,16 @@ fn draw(
         }
     };
     Ok(format!(
-        "OK: wrote {} ({}, {}){}",
+        "OK: wrote {} ({}, {}){}{}",
         output.display(),
         label,
         file_size(output),
-        if color { " (colored)" } else { "" }
+        if color { " (colored)" } else { "" },
+        match sections.len() {
+            0 => String::new(),
+            1 => " (1 section view)".to_string(),
+            n => format!(" ({n} section views)"),
+        }
     ))
 }
 
@@ -1554,6 +1597,8 @@ fn draw(
     _output: &Path,
     _title: &str,
     _color: bool,
+    _sections: &[datum_core::draw::SectionSpec],
+    _emit_span: datum_core::Span,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     eprintln!(
         "error: this `datum` was built without OCCT (--no-default-features); \

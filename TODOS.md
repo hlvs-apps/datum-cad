@@ -219,8 +219,26 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Effort: human ~1 wk → CC a session (deterministic 2D dimension-line layout is the bulk of it)._  
   _Source: M11 drawings spec §7(d)._
 
-- **[P3] Section / detail views**  
+- **[P2] The standard TOP and RIGHT views are seen from the WRONG side (BOTTOM / LEFT)**  
+  **Priority:** P2  
+  Found while building `--section`: the HLR projector's eye sits on the `+dir` side of
+  `project_hlr`'s view direction (verified: `dir = (0,0,1)` sees a top blind hole as 35 visible /
+  0 hidden segments, `dir = (0,0,-1)` as 4 visible / 31 hidden). `ViewDir::Top` uses
+  `dir = (0,0,-1)` and `ViewDir::Right` `dir = (-1,0,0)`, so "TOP" is really a bottom view and
+  "RIGHT" a left view: features on the top face (a slot, a pocket opening) draw DASHED (hidden) in
+  the TOP view. FRONT (`dir = (0,-1,0)`, eye at −Y) is correct. Section views use the correct
+  convention (`draw::SectionAxis`).  
+  _Fix: flip `ViewDir::Top` to `dir = (0,0,1), up = (0,1,0)` and `ViewDir::Right` to
+  `dir = (1,0,0), up = (0,0,1)` (keeping page-X/page-up so third-angle alignment holds), update the
+  ViewDir doc, and re-baseline the drawing goldens (`default_sheet_bytes_are_frozen` and the CLI
+  byte-identity tests) in the same commit — it intentionally changes every default sheet._  
+  _Source: `--section` work (eye-side probe), 2026-11-08._
+
+- **[P3] Detail views (section views shipped: `datum draw --section`)**  
   **Priority:** P3  
+  _Update: axis-aligned SECTION views shipped as `--section <axis>=<offset>` (hatched cut faces,
+  E0484). What remains here is the DETAIL (zoomed sub-region) view and surfacing both through the
+  `drawing{}` grammar._  
   Phase 1 has the four orthographic/pictorial views only. Phase 2 adds **section** (cut-plane) and
   **detail** (zoomed) views — each a new projection mode through the same `project_hlr` seam plus a
   cut/clip step, surfaced via the `drawing{}` grammar.  
@@ -374,8 +392,13 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   cabinet-hinge mount hit twice (couldn't bevel hole rims or the channel)._
   _Source: cabinet-hinge-mount — user-requested; the edges are a real ergonomic gap._
 
-- **[P2] `datum draw` needs a SECTION (cut-plane) view**
-  **Priority:** P2
+- **[DONE] `datum draw` needs a SECTION (cut-plane) view** — shipped as
+  `datum draw --section <axis>=<offset>` (repeatable, ≤ 8): each section is the part cut by an
+  axis-aligned plane, seen face-on, cut faces hatched (45°, even-odd), visible edges via the same
+  HLR path, byte-deterministic in svg/pdf/png; a plane outside the part / on a face / through a gap
+  is `E0484`. Still open: dimensioning the section, non-axis-aligned (datum) planes, cutting-plane
+  indicator lines on the standard views, shaded (`--color`) sections. Original entry:
+  **Priority:** P2 (was)
   `datum draw` renders four fixed *outside* views (top/front/right/iso). Internal
   features — a slide-channel undercut, a captured cavity, a counterbore floor — are
   invisible or ambiguous in all of them. Designing the cabinet-hinge mount blind to its

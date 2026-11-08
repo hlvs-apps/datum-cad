@@ -165,6 +165,24 @@ pub struct BBox {
     pub max: [f64; 3],
 }
 
+/// The result of [`GeometryBackend::section`]: an axis-aligned SECTION of a solid (the
+/// `datum draw --section` view).
+///
+/// `remainder` is the kept half of the solid (the material on the requested side of the
+/// cut plane), a new arena handle the drawing HLR-projects like any solid. `faces` are the
+/// CUT faces — the new material exposed on the plane, the region a section view hatches —
+/// each as the 3D segments (mm) of its boundary loops (outer + holes), ORIENTED along the
+/// face's wires (so a shoelace / Green's-theorem sum over a face gives its signed area).
+/// Curved boundary edges are tessellated deterministically by the backend; segment
+/// endpoints at shared vertices are bit-identical, so every loop closes exactly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectionCut {
+    /// The kept half of the sectioned solid.
+    pub remainder: Handle,
+    /// The cut faces, each as its oriented boundary segments `[a, b]` in 3D (mm).
+    pub faces: Vec<Vec<[[f64; 3]; 2]>>,
+}
+
 /// A triangulated surface mesh of a built solid, for in-process 3D preview.
 /// Positions are in mm; `tris` indexes into `positions` (3 indices per triangle).
 ///
@@ -725,6 +743,31 @@ pub trait GeometryBackend {
     ) -> GeometryResult<Vec<u8>> {
         Err(GeometryError::new(
             "this backend does not render shaded images (render_shaded unimplemented)",
+        ))
+    }
+
+    /// SECTION solid `h` by the axis-aligned plane `p[axis] = offset` (`axis` 0/1/2 =
+    /// X/Y/Z) for `datum draw --section`: keep the material at `p[axis] >= offset` when
+    /// `keep_above`, else at `p[axis] <= offset`, and report the CUT faces (see
+    /// [`SectionCut`]). The OCCT backend Commons each solid of `h` separately with a
+    /// half-space box (compound-safe, non-destructive), takes the cut faces from the
+    /// boolean history of the box face lying on the plane, and tessellates their
+    /// boundaries deterministically.
+    ///
+    /// Errors carry code `E0484` when the plane cuts no material (it misses every solid,
+    /// or passes through a gap between bodies) or coincides with a planar face of the part
+    /// (an ambiguous cut — move the plane off the face); any other `Err` is a kernel
+    /// failure. The default errors so focused test mocks need not implement it; only the
+    /// OCCT backend implements it (the [`StubBackend`] has no geometry to cut).
+    fn section(
+        &mut self,
+        _h: Handle,
+        _axis: usize,
+        _offset: f64,
+        _keep_above: bool,
+    ) -> GeometryResult<SectionCut> {
+        Err(GeometryError::new(
+            "this backend does not section solids (section unimplemented)",
         ))
     }
 

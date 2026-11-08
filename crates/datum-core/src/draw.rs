@@ -91,6 +91,130 @@ impl ViewDir {
 /// both iterate this — a single source of truth, so the order is never iteration-dependent).
 pub const PHASE1_VIEWS: [ViewDir; 4] = [ViewDir::Front, ViewDir::Top, ViewDir::Right, ViewDir::Iso];
 
+/// The axis of a SECTION cut plane (`datum draw --section <axis>=<offset>`): the plane is
+/// `p[axis] = offset`, viewed along the axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionAxis {
+    /// The plane `x = offset`, viewed from `+X` (page-right = `+Y`, page-up = `+Z`).
+    X,
+    /// The plane `y = offset`, viewed from `-Y` like the FRONT view (page-right = `+X`,
+    /// page-up = `+Z`).
+    Y,
+    /// The plane `z = offset`, viewed from `+Z` — a plan view looking DOWN (page-right =
+    /// `+X`, page-up = `+Y`).
+    Z,
+}
+
+impl SectionAxis {
+    /// The axis index (0/1/2 = X/Y/Z) the backend's `section` takes.
+    pub fn index(self) -> usize {
+        match self {
+            SectionAxis::X => 0,
+            SectionAxis::Y => 1,
+            SectionAxis::Z => 2,
+        }
+    }
+
+    /// The upper-case axis letter used in the view label (`SECTION X=…`).
+    pub fn letter(self) -> char {
+        match self {
+            SectionAxis::X => 'X',
+            SectionAxis::Y => 'Y',
+            SectionAxis::Z => 'Z',
+        }
+    }
+
+    /// The HLR projection direction of the section view. The backend's HLR eye sits on
+    /// the `+dir` side (verified against a blind hole: `dir = +Z` sees a top hole as
+    /// VISIBLE), so each section is seen face-on from the side of the plane whose
+    /// material was removed.
+    pub fn dir(self) -> (f64, f64, f64) {
+        match self {
+            SectionAxis::X => (1.0, 0.0, 0.0),
+            SectionAxis::Y => (0.0, -1.0, 0.0),
+            SectionAxis::Z => (0.0, 0.0, 1.0),
+        }
+    }
+
+    /// The section view's page-UP vector (same convention as [`ViewDir::up`]).
+    pub fn up(self) -> (f64, f64, f64) {
+        match self {
+            SectionAxis::X => (0.0, 0.0, 1.0),
+            SectionAxis::Y => (0.0, 0.0, 1.0),
+            SectionAxis::Z => (0.0, 1.0, 0.0),
+        }
+    }
+
+    /// Which half of the part the section KEEPS: the half AWAY from the eye, i.e.
+    /// `p[axis] >= offset` when the view looks along `-axis` (`Y`), else `p[axis] <=
+    /// offset` (`X`, `Z`).
+    pub fn keep_above(self) -> bool {
+        matches!(self, SectionAxis::Y)
+    }
+}
+
+/// One requested section plane: `p[axis] = offset` (mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SectionSpec {
+    /// The plane's axis.
+    pub axis: SectionAxis,
+    /// The plane's offset along the axis (mm, the part's own frame).
+    pub offset: f64,
+}
+
+impl SectionSpec {
+    /// The view label, e.g. `SECTION X=0` / `SECTION Z=-12.5` (offset via
+    /// [`format_value`], like the title block).
+    pub fn label(&self) -> String {
+        format!("SECTION {}={}", self.axis.letter(), format_value(self.offset))
+    }
+}
+
+/// The most `--section` views one sheet accepts — keeps the sheet (and the work) bounded.
+pub const MAX_SECTIONS: usize = 8;
+
+/// Parse one `--section` argument: `<axis>=<offset>` with `axis` one of `x`/`y`/`z`
+/// (case-insensitive) and `offset` a finite number of millimetres, optionally suffixed
+/// `mm` (`x=0`, `y=12.5mm`, `Z=-30mm`). Anything else — another axis, a unit other than
+/// `mm`, an empty / non-numeric / non-finite (`NaN`, `inf`, overflowing) offset — is an
+/// `Err` with a message naming the accepted forms (the CLI maps it to a usage error,
+/// exit 2, before compiling).
+pub fn parse_section_spec(spec: &str) -> Result<SectionSpec, String> {
+    let usage = || {
+        format!(
+            "invalid --section `{spec}`: expected <axis>=<offset> with axis x, y or z and a \
+             finite offset in mm, e.g. `x=0`, `y=12.5mm`, `z=-30mm`"
+        )
+    };
+    let (axis, offset) = spec.split_once('=').ok_or_else(usage)?;
+    let axis = match axis.trim().to_ascii_lowercase().as_str() {
+        "x" => SectionAxis::X,
+        "y" => SectionAxis::Y,
+        "z" => SectionAxis::Z,
+        _ => return Err(usage()),
+    };
+    let offset = offset.trim();
+    let number = offset
+        .strip_suffix("mm")
+        .or_else(|| offset.strip_suffix("MM"))
+        .unwrap_or(offset)
+        .trim();
+    // Only plain decimal numbers: reject Rust's `inf`/`NaN` spellings outright (and any
+    // other alphabetic token) rather than relying on the finiteness check alone.
+    if number.is_empty()
+        || !number
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+    {
+        return Err(usage());
+    }
+    let offset: f64 = number.parse().map_err(|_| usage())?;
+    if !offset.is_finite() {
+        return Err(usage());
+    }
+    Ok(SectionSpec { axis, offset })
+}
+
 /// A raw RGB raster image — the bytes of a shaded OCCT render (M11 — `datum draw
 /// --color`). `rgb` is `w * h * 3` bytes, row-major, top-down (one byte each for R, G, B
 /// per pixel). The renderers blit/embed it into the view's placed sheet rect.
@@ -228,6 +352,30 @@ pub struct Drawing {
     /// [`GRIPPER_COLOR`]. Empty by default (every non-grab caller), so the render is
     /// byte-for-byte unchanged.
     pub grippers: Vec<GripperOverlay>,
+    /// SECTION views (`datum draw --section`), attached by the caller from
+    /// [`project_sections`]. [`Drawing::layout`] seats them in rows BELOW the four-view
+    /// block (the sheet grows taller) with their cut faces hatched. Empty by default, so a
+    /// drawing without sections is byte-for-byte the four-view sheet.
+    pub sections: Vec<ProjectedSection>,
+}
+
+/// One boundary segment `(a, b)` of a section's cut face, in a 2D frame (mm): the page
+/// frame in [`ProjectedSection::faces`], the sheet frame inside [`hatch_face`].
+pub type FaceSegment = ((f64, f64), (f64, f64));
+
+/// One projected SECTION view: the kept half of the part seen face-on to the cut plane
+/// (see [`SectionAxis`]), plus the cut faces to hatch.
+#[derive(Clone, Debug)]
+pub struct ProjectedSection {
+    /// The requested plane.
+    pub spec: SectionSpec,
+    /// The VISIBLE edges of the kept half in the section view's page frame (canonical
+    /// order). Hidden edges are omitted — the drafting convention for section views (the
+    /// hatching already shows what is cut; dashed lines behind it would only clutter).
+    pub segments: Vec<Segment2D>,
+    /// The cut faces, each as its boundary segments in the page frame (quantized). The
+    /// layout hatches each face with an even-odd fill, so holes stay clear.
+    pub faces: Vec<Vec<FaceSegment>>,
 }
 
 /// Project the four Phase-1 views of `root` and measure its overall extents, returning
@@ -334,6 +482,7 @@ pub fn project_drawing_with(
             overlays: Vec::new(),
             reference_markers: Vec::new(),
             grippers: Vec::new(),
+            sections: Vec::new(),
         };
         let provisional_layout = provisional.layout();
         for view in views.iter_mut() {
@@ -426,8 +575,107 @@ pub fn project_drawing_with(
         // Gripper overlays are attached by the caller (the robot-plan grab-sheet path) after
         // projection; the default drawing has none.
         grippers: Vec::new(),
+        // Section views are attached by the caller (`datum draw --section`) from
+        // `project_sections`; the default drawing has none.
+        sections: Vec::new(),
     };
     Ok((drawing, warnings))
+}
+
+/// The margin (mm) a section plane must keep from the part's bounding box: a plane AT
+/// (or beyond) the extent cuts nothing.
+const SECTION_EXTENT_EPS: f64 = 1e-6;
+
+/// Project every requested SECTION of `root` (`datum draw --section`), in request order.
+///
+/// Per spec: the plane must lie STRICTLY inside the part's measured extent along its
+/// axis (else **E0484** "misses the part", naming the extent — never a blank view); the
+/// backend [`section`](GeometryBackend::section)s the part (keeping the half away from the
+/// viewer, see [`SectionAxis::keep_above`]); the kept half is HLR-projected in the section
+/// view's frame keeping only VISIBLE edges; and the cut faces are projected into the same
+/// page frame (the frame the HLR projector uses) and quantized. Unlike the four standard
+/// views this is NOT per-view resilient: the author asked for each section explicitly, so
+/// any failure is the localized hard error E0484 (the backend's own code when it has one).
+/// More than [`MAX_SECTIONS`] specs is also E0484.
+pub fn project_sections(
+    backend: &mut impl GeometryBackend,
+    root: Handle,
+    specs: &[SectionSpec],
+) -> GeometryResult<Vec<ProjectedSection>> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    if specs.len() > MAX_SECTIONS {
+        return Err(GeometryError::new(format!(
+            "too many section views: {} requested, at most {MAX_SECTIONS} fit one sheet",
+            specs.len()
+        ))
+        .with_code("E0484"));
+    }
+    let bbox = backend.measure_bbox(root).map_err(|e| {
+        GeometryError::new(format!(
+            "section views need the part's measured extent, which is unavailable: {}",
+            e.message
+        ))
+        .with_code("E0484")
+    })?;
+    let mut out = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let label = spec.label();
+        let i = spec.axis.index();
+        let (lo, hi) = (bbox.min[i], bbox.max[i]);
+        let inside = spec.offset.is_finite()
+            && spec.offset > lo + SECTION_EXTENT_EPS
+            && spec.offset < hi - SECTION_EXTENT_EPS;
+        if !inside {
+            return Err(GeometryError::new(format!(
+                "section plane {}={} misses the part: its {} extent is {}..{} mm — pick an offset \
+                 strictly inside it",
+                spec.axis.letter(),
+                format_value(spec.offset),
+                spec.axis.letter(),
+                format_value(crate::geom::quantize(lo)),
+                format_value(crate::geom::quantize(hi)),
+            ))
+            .with_code("E0484"));
+        }
+        let wrap = |what: &str, e: GeometryError| {
+            let code = e.code.clone().unwrap_or_else(|| "E0484".to_string());
+            GeometryError::new(format!("{label}: {what}: {}", e.message)).with_code(code)
+        };
+        let cut = backend
+            .section(root, i, spec.offset, spec.axis.keep_above())
+            .map_err(|e| wrap("could not cut the part", e))?;
+        let (dx, dy, dz) = spec.axis.dir();
+        let (ux, uy, uz) = spec.axis.up();
+        let segments: Vec<Segment2D> = backend
+            .project_hlr(cut.remainder, dx, dy, dz, ux, uy, uz)
+            .map_err(|e| wrap("could not project the section", e))?
+            .into_iter()
+            .filter(|s| s.kind == EdgeKind::Visible)
+            .collect();
+        let q = crate::geom::quantize;
+        let faces: Vec<Vec<FaceSegment>> = cut
+            .faces
+            .iter()
+            .map(|face| {
+                face.iter()
+                    .map(|[a, b]| {
+                        let (ax, ay) = frame_project(spec.axis.dir(), spec.axis.up(), *a);
+                        let (bx, by) = frame_project(spec.axis.dir(), spec.axis.up(), *b);
+                        ((q(ax), q(ay)), (q(bx), q(by)))
+                    })
+                    .collect()
+            })
+            .filter(|f: &Vec<_>| !f.is_empty())
+            .collect();
+        if faces.is_empty() {
+            return Err(GeometryError::new(format!("{label}: the plane cuts no material"))
+                .with_code("E0484"));
+        }
+        out.push(ProjectedSection { spec: *spec, segments, faces });
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -502,6 +750,8 @@ pub struct RectP {
 pub enum SectionKind {
     /// A projected view (carries which one).
     View(ViewDir),
+    /// A SECTION view (`datum draw --section`), carrying its label (`SECTION X=0`).
+    Section(String),
     /// The bottom-of-sheet title block.
     TitleBlock,
 }
@@ -535,16 +785,18 @@ pub struct LayoutSection {
 
 /// The fully-placed sheet: the format-agnostic primitives every renderer serializes.
 /// Sections are in fixed order — one `View` per [`PHASE1_VIEWS`] entry (front, top,
-/// right, iso) then one `TitleBlock` — so iteration is never order-dependent.
+/// right, iso), then one `Section` per requested `--section` (request order), then one
+/// `TitleBlock` — so iteration is never order-dependent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SheetLayout {
     /// The sheet width (mm) — [`SHEET_W`].
     pub sheet_w: f64,
-    /// The sheet height (mm) — [`SHEET_H`].
+    /// The sheet height (mm) — [`SHEET_H`], plus one [`SECTION_ROW_H`] per row of section
+    /// views.
     pub sheet_h: f64,
     /// The chosen single view scale (for the title block).
     pub scale: f64,
-    /// The placed sections, in fixed `[views…, title block]` order.
+    /// The placed sections, in fixed `[views…, section views…, title block]` order.
     pub sections: Vec<LayoutSection>,
 }
 
@@ -576,6 +828,87 @@ const BORDER_WIDTH: f64 = 0.5;
 /// dashed pattern is a deterministic constant, never derived from anything variable.
 /// Shared by every serializer (SVG `stroke-dasharray`, PDF `d`, PNG dashed Bresenham).
 pub const HIDDEN_DASH_MM: f64 = 1.2;
+/// Section views per row below the four-view block.
+const SECTION_COLS: usize = 2;
+/// The height (mm) one row of section views adds to the sheet (view slot + label + gaps).
+const SECTION_ROW_H: f64 = 90.0;
+/// The perpendicular spacing (mm, on the SHEET) of a section's 45° hatch lines — a fixed
+/// visual pitch at any scale.
+const HATCH_PITCH_MM: f64 = 1.5;
+/// The hatch-line stroke width (mm) — thinner than an edge so the outline reads first.
+const HATCH_WIDTH: f64 = 0.13;
+
+/// Hatch one cut face: 45° lines (rising to the right on the sheet) at the fixed
+/// [`HATCH_PITCH_MM`], clipped to the face by an EVEN-ODD scanline over its boundary
+/// segments, so the face's holes stay clear. `boundary` is in SHEET coordinates (mm,
+/// Y-down) and must be closed loops (outer + holes, any order/orientation).
+///
+/// The lines are `x + y = k·Δ` (Δ = pitch·√2) on a GLOBAL grid, so they never depend on
+/// iteration order. Each boundary segment is crossed under the HALF-OPEN rule
+/// `min(s) <= c < max(s)` (a scanline through a shared vertex counts once, through a
+/// local extremum zero or two times — parity stays right); crossings are sorted with
+/// `total_cmp` and paired. Every coordinate is quantized. Total and bounded: the sheet is
+/// finite, a degenerate/non-finite boundary yields no lines.
+fn hatch_face(boundary: &[FaceSegment]) -> Vec<LineP> {
+    let ds = HATCH_PITCH_MM * std::f64::consts::SQRT_2;
+    let mut smin = f64::INFINITY;
+    let mut smax = f64::NEG_INFINITY;
+    for &((x1, y1), (x2, y2)) in boundary {
+        for s in [x1 + y1, x2 + y2] {
+            if s.is_finite() {
+                smin = smin.min(s);
+                smax = smax.max(s);
+            }
+        }
+    }
+    if !(smin.is_finite() && smax.is_finite()) || smax <= smin {
+        return Vec::new();
+    }
+    let k0 = (smin / ds).ceil() as i64;
+    let k1 = (smax / ds).floor() as i64;
+    // A sheet is < 1 m across, so this never binds; it only keeps a corrupt input total.
+    if k1 - k0 > 100_000 {
+        return Vec::new();
+    }
+    let q = crate::geom::quantize;
+    let mut out = Vec::new();
+    let mut crossings: Vec<f64> = Vec::new();
+    for k in k0..=k1 {
+        let c = k as f64 * ds;
+        crossings.clear();
+        for &((x1, y1), (x2, y2)) in boundary {
+            let (s1, s2) = (x1 + y1, x2 + y2);
+            if !(s1.is_finite() && s2.is_finite()) || s1 == s2 {
+                continue;
+            }
+            let (lo, hi) = if s1 < s2 { (s1, s2) } else { (s2, s1) };
+            if c < lo || c >= hi {
+                continue;
+            }
+            let t = (c - s1) / (s2 - s1);
+            let x = x1 + t * (x2 - x1);
+            let y = y1 + t * (y2 - y1);
+            crossings.push(x - y);
+        }
+        crossings.sort_by(f64::total_cmp);
+        for pair in crossings.chunks_exact(2) {
+            let (u0, u1) = (pair[0], pair[1]);
+            if u1 - u0 < 1e-6 {
+                continue;
+            }
+            // On the line x + y = c, the point with x − y = u is ((c + u)/2, (c − u)/2).
+            out.push(LineP {
+                x1: q((c + u0) / 2.0),
+                y1: q((c - u0) / 2.0),
+                x2: q((c + u1) / 2.0),
+                y2: q((c - u1) / 2.0),
+                width: HATCH_WIDTH,
+                kind: EdgeKind::Visible,
+            });
+        }
+    }
+    out
+}
 
 /// The axis-aligned 2D bounding box of a segment list: `(min_x, min_y, max_x, max_y)`,
 /// or `None` for an empty list. NaN-SAFE: it folds with a strict `>` / `<` compare in a
@@ -645,8 +978,15 @@ const OVERLAY_ARROW_HALF_MM: f64 = 1.4;
 /// along `dir × page-X` (= `up` when `up ⊥ dir`). A degenerate frame (zero-length dir or
 /// `up ∥ dir`) falls back to `(0, 0)` rather than producing a NaN — total, never a panic.
 fn project_to_page(view: ViewDir, p: [f64; 3]) -> (f64, f64) {
-    let d = normalize3([view.dir().0, view.dir().1, view.dir().2]);
-    let x = normalize3(cross3([view.up().0, view.up().1, view.up().2], d));
+    frame_project(view.dir(), view.up(), p)
+}
+
+/// Project a 3D point into the page frame of view direction `dir` with page-up `up` —
+/// the shared math behind [`project_to_page`] and the section views (the HLR projector's
+/// `gp_Ax2(origin, dir, up × dir)` frame). Total: a degenerate frame yields `(0, 0)`.
+fn frame_project(dir: (f64, f64, f64), up: (f64, f64, f64), p: [f64; 3]) -> (f64, f64) {
+    let d = normalize3([dir.0, dir.1, dir.2]);
+    let x = normalize3(cross3([up.0, up.1, up.2], d));
     let y = cross3(d, x); // unit: d ⊥ x, both unit
     (dot3(p, x), dot3(p, y))
 }
@@ -823,6 +1163,30 @@ fn gripper_segments_3d(g: &GripperOverlay) -> Vec<[[f64; 3]; 2]> {
 /// piece of DYNAMIC text written into the SVG (title-block rows, view labels, the
 /// `data-view` attribute) runs through this so a `&`/`<`/`>`/`"` in a user's `emit` name
 /// never produces malformed XML. Machine-generated numeric coordinates are NOT escaped.
+/// Write one placed [`LineP`] as an SVG `<line>` — the single line serialization shared
+/// by the view and section groups. A hidden edge gets a fixed (deterministic) dash pattern
+/// in mm user units; a visible edge has no dash attribute.
+fn svg_line(out: &mut String, l: &LineP) {
+    let dash = match l.kind {
+        EdgeKind::Visible => String::new(),
+        EdgeKind::Hidden => format!(
+            r#" stroke-dasharray="{} {}""#,
+            format_value(HIDDEN_DASH_MM),
+            format_value(HIDDEN_DASH_MM),
+        ),
+    };
+    let _ = writeln!(
+        out,
+        r#"    <line x1="{}" y1="{}" x2="{}" y2="{}" stroke="black" stroke-width="{}"{}/>"#,
+        format_value(l.x1),
+        format_value(l.y1),
+        format_value(l.x2),
+        format_value(l.y2),
+        format_value(l.width),
+        dash,
+    );
+}
+
 fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -1132,8 +1496,19 @@ impl Drawing {
             });
         }
 
+        // SECTION views (`--section`) sit in rows BETWEEN the four-view block and the title
+        // block; the sheet grows taller by their rows. With no sections the sheet height is
+        // exactly SHEET_H and nothing below changes (byte-identical default output).
+        let sheet_h = if self.sections.is_empty() {
+            SHEET_H
+        } else {
+            let (placed_sections, rows) = self.layout_sections(scale);
+            sections.extend(placed_sections);
+            SHEET_H + rows as f64 * SECTION_ROW_H
+        };
+
         // The title block: a framed strip across the bottom of the sheet.
-        let tb_y = SHEET_H - MARGIN - TITLE_H;
+        let tb_y = sheet_h - MARGIN - TITLE_H;
         let tb_x = MARGIN;
         let tb_w = SHEET_W - 2.0 * MARGIN;
         let frame = RectP {
@@ -1150,7 +1525,7 @@ impl Drawing {
             x: crate::geom::quantize(MARGIN),
             y: crate::geom::quantize(MARGIN),
             w: crate::geom::quantize(SHEET_W - 2.0 * MARGIN),
-            h: crate::geom::quantize(SHEET_H - 2.0 * MARGIN),
+            h: crate::geom::quantize(sheet_h - 2.0 * MARGIN),
             width: BORDER_WIDTH,
         };
 
@@ -1199,10 +1574,174 @@ impl Drawing {
 
         SheetLayout {
             sheet_w: SHEET_W,
-            sheet_h: SHEET_H,
+            sheet_h,
             scale,
             sections,
         }
+    }
+
+    /// Place the SECTION views (`datum draw --section`) in rows of [`SECTION_COLS`] below
+    /// the four-view block, returning their layout sections (in request order) and the
+    /// number of rows used. One shared section scale — the main view `main_scale` unless a
+    /// section would not fit its slot, then the largest that fits them all (the label then
+    /// names it) — so sections compare directly with the standard views. Each cut face is
+    /// hatched by [`hatch_face`] in SHEET coordinates (a constant visual pitch at any scale).
+    fn layout_sections(&self, main_scale: f64) -> (Vec<LayoutSection>, usize) {
+        let n = self.sections.len();
+        let cols = n.clamp(1, SECTION_COLS);
+        let rows = n.div_ceil(SECTION_COLS);
+        let area_x = MARGIN;
+        let area_w = SHEET_W - 2.0 * MARGIN;
+        // The band starts where the four-view area ends (its labels included).
+        let band_y = SHEET_H - MARGIN - TITLE_H;
+        let slot_w = (area_w - GAP * (cols as f64 - 1.0)) / cols as f64;
+        let label_room = LABEL_GAP + 4.0;
+        let slot_h = SECTION_ROW_H - GAP - label_room;
+
+        // Each section's raw extent: its visible edges AND its cut-face boundaries.
+        let raw_bbox = |sec: &ProjectedSection| -> Option<(f64, f64, f64, f64)> {
+            let mut all: Vec<Segment2D> = sec.segments.clone();
+            for face in &sec.faces {
+                for &(a, b) in face {
+                    all.push(Segment2D { a, b, kind: EdgeKind::Visible });
+                }
+            }
+            view_bbox(&all)
+        };
+        let mut sec_scale = main_scale;
+        for sec in &self.sections {
+            if let Some((lx, ly, hx, hy)) = raw_bbox(sec) {
+                let (w, h) = (hx - lx, hy - ly);
+                if w.is_finite() && w > 0.0 {
+                    let s = FILL * slot_w / w;
+                    if s < sec_scale {
+                        sec_scale = s;
+                    }
+                }
+                if h.is_finite() && h > 0.0 {
+                    let s = FILL * slot_h / h;
+                    if s < sec_scale {
+                        sec_scale = s;
+                    }
+                }
+            }
+        }
+        let sec_scale = crate::geom::quantize(sec_scale);
+        let sec_scale = if sec_scale.is_finite() && sec_scale > 0.0 { sec_scale } else { main_scale };
+
+        let mut out = Vec::with_capacity(n);
+        for (k, sec) in self.sections.iter().enumerate() {
+            let (r, c) = (k / cols, k % cols);
+            let cx = area_x + c as f64 * (slot_w + GAP) + slot_w / 2.0;
+            let cy = band_y + r as f64 * SECTION_ROW_H + GAP / 2.0 + slot_h / 2.0;
+            let mut lines: Vec<LineP> = Vec::new();
+            let mut placed_bbox: Option<(f64, f64, f64, f64)> = None;
+            if let Some((min_x, min_y, max_x, max_y)) = raw_bbox(sec) {
+                let (vcx, vcy) = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
+                let place = |x: f64, y: f64| -> (f64, f64) {
+                    (
+                        crate::geom::quantize(cx + (x - vcx) * sec_scale),
+                        crate::geom::quantize(cy - (y - vcy) * sec_scale),
+                    )
+                };
+                let mut grow = |x: f64, y: f64| {
+                    placed_bbox = Some(match placed_bbox {
+                        None => (x, y, x, y),
+                        Some((lx, ly, hx, hy)) => (
+                            if x < lx { x } else { lx },
+                            if y < ly { y } else { ly },
+                            if x > hx { x } else { hx },
+                            if y > hy { y } else { hy },
+                        ),
+                    });
+                };
+                for s in &sec.segments {
+                    let (x1, y1) = place(s.a.0, s.a.1);
+                    let (x2, y2) = place(s.b.0, s.b.1);
+                    grow(x1, y1);
+                    grow(x2, y2);
+                    lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH, kind: EdgeKind::Visible });
+                }
+                let mut hatch: Vec<LineP> = Vec::new();
+                for face in &sec.faces {
+                    let placed_face: Vec<FaceSegment> = face
+                        .iter()
+                        .map(|&(a, b)| {
+                            let pa = place(a.0, a.1);
+                            let pb = place(b.0, b.1);
+                            grow(pa.0, pa.1);
+                            grow(pb.0, pb.1);
+                            (pa, pb)
+                        })
+                        .collect();
+                    // Outline the cut face with the SAME polyline the hatch is clipped to,
+                    // so a large arc's hatch never pokes past (or stops short of) the drawn
+                    // edge — the HLR outline tessellates curves more coarsely.
+                    for &((x1, y1), (x2, y2)) in &placed_face {
+                        if (x1, y1) != (x2, y2) {
+                            lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH, kind: EdgeKind::Visible });
+                        }
+                    }
+                    hatch.extend(hatch_face(&placed_face));
+                }
+                // One canonical outline: orient each edge a <= b, sort, drop the duplicates
+                // a straight cut-face edge and its HLR projection produce.
+                for l in &mut lines {
+                    if (l.x2, l.y2) < (l.x1, l.y1) {
+                        std::mem::swap(&mut l.x1, &mut l.x2);
+                        std::mem::swap(&mut l.y1, &mut l.y2);
+                    }
+                }
+                lines.sort_by(|a, b| {
+                    a.x1.total_cmp(&b.x1)
+                        .then(a.y1.total_cmp(&b.y1))
+                        .then(a.x2.total_cmp(&b.x2))
+                        .then(a.y2.total_cmp(&b.y2))
+                });
+                lines.dedup();
+                // One canonical order for the hatch (faces may arrive in any kernel order).
+                hatch.sort_by(|a, b| {
+                    a.x1.total_cmp(&b.x1)
+                        .then(a.y1.total_cmp(&b.y1))
+                        .then(a.x2.total_cmp(&b.x2))
+                        .then(a.y2.total_cmp(&b.y2))
+                });
+                hatch.dedup();
+                lines.extend(hatch);
+            }
+            let placed = placed_bbox.map(|(lx, ly, hx, hy)| {
+                (
+                    crate::geom::quantize(lx),
+                    crate::geom::quantize(ly),
+                    crate::geom::quantize(hx - lx),
+                    crate::geom::quantize(hy - ly),
+                )
+            });
+            let label = sec.spec.label();
+            let text = if sec_scale < main_scale {
+                format!("{label}  (scale {}:1)", format_value(sec_scale))
+            } else {
+                label.clone()
+            };
+            let label_size = 3.0_f64;
+            let (label_cx, label_bottom) = match placed_bbox {
+                Some((lx, _ly, hx, hy)) => ((lx + hx) / 2.0, hy),
+                None => (cx, cy),
+            };
+            let half_text = 0.5 * text.chars().count() as f64 * 0.6 * label_size;
+            let tx = crate::geom::quantize(label_cx - half_text);
+            let ty = crate::geom::quantize(label_bottom + LABEL_GAP + label_size);
+            out.push(LayoutSection {
+                kind: SectionKind::Section(label),
+                shaded: None,
+                placed,
+                lines,
+                rects: Vec::new(),
+                texts: vec![TextP { x: tx, y: ty, size: label_size, content: text }],
+                overlay: Vec::new(),
+            });
+        }
+        (out, rows)
     }
 
     /// Render the drawing as a deterministic, newline-terminated SVG sheet — over the
@@ -1251,26 +1790,7 @@ impl Drawing {
                         );
                     } else {
                         for l in &section.lines {
-                            // A hidden edge gets a fixed (deterministic) dash pattern in mm
-                            // user units; a visible edge has no dash attribute.
-                            let dash = match l.kind {
-                                EdgeKind::Visible => String::new(),
-                                EdgeKind::Hidden => format!(
-                                    r#" stroke-dasharray="{} {}""#,
-                                    format_value(HIDDEN_DASH_MM),
-                                    format_value(HIDDEN_DASH_MM),
-                                ),
-                            };
-                            let _ = writeln!(
-                                out,
-                                r#"    <line x1="{}" y1="{}" x2="{}" y2="{}" stroke="black" stroke-width="{}"{}/>"#,
-                                format_value(l.x1),
-                                format_value(l.y1),
-                                format_value(l.x2),
-                                format_value(l.y2),
-                                format_value(l.width),
-                                dash,
-                            );
+                            svg_line(&mut out, l);
                         }
                     }
                     for t in &section.texts {
@@ -1297,6 +1817,26 @@ impl Drawing {
                             o.color[1],
                             o.color[2],
                             format_value(o.width),
+                        );
+                    }
+                    let _ = writeln!(out, "  </g>");
+                }
+                SectionKind::Section(label) => {
+                    // A section view: its visible edges + 45° hatch lines (all plain
+                    // `<line>`s, no raster — sections are line views even on a `--color`
+                    // sheet) and its label.
+                    let _ = writeln!(out, r#"  <g data-section="{}">"#, escape_xml(label));
+                    for l in &section.lines {
+                        svg_line(&mut out, l);
+                    }
+                    for t in &section.texts {
+                        let _ = writeln!(
+                            out,
+                            r#"    <text x="{}" y="{}" font-family="monospace" font-size="{}">{}</text>"#,
+                            format_value(t.x),
+                            format_value(t.y),
+                            format_value(t.size),
+                            escape_xml(&t.content),
                         );
                     }
                     let _ = writeln!(out, "  </g>");
@@ -2343,5 +2883,419 @@ mod tests {
                 (dx, dy, dz),
             );
         }
+    }
+
+    /// A fixed, representative drawing (four views with visible + hidden + curved-ish
+    /// segments, measured overall extents) built WITHOUT a backend — the input of the
+    /// frozen-output regression test below.
+    fn frozen_fixture_drawing() -> Drawing {
+        let v = EdgeKind::Visible;
+        let h = EdgeKind::Hidden;
+        let s = |a: (f64, f64), b: (f64, f64), kind| Segment2D { a, b, kind };
+        let mut arc = Vec::new();
+        for i in 0..8 {
+            let t0 = i as f64 * 0.25;
+            let t1 = (i + 1) as f64 * 0.25;
+            arc.push(s(
+                (crate::geom::quantize(30.0 + 6.0 * t0.cos()), crate::geom::quantize(10.0 + 6.0 * t0.sin())),
+                (crate::geom::quantize(30.0 + 6.0 * t1.cos()), crate::geom::quantize(10.0 + 6.0 * t1.sin())),
+                v,
+            ));
+        }
+        let front = vec![
+            s((0.0, 0.0), (60.0, 0.0), v),
+            s((60.0, 0.0), (60.0, 20.0), v),
+            s((60.0, 20.0), (0.0, 20.0), v),
+            s((0.0, 20.0), (0.0, 0.0), v),
+            s((26.0, 0.0), (26.0, 20.0), h),
+            s((34.0, 0.0), (34.0, 20.0), h),
+        ];
+        let mut top = vec![
+            s((0.0, -40.0), (60.0, -40.0), v),
+            s((60.0, -40.0), (60.0, 0.0), v),
+            s((60.0, 0.0), (0.0, 0.0), v),
+            s((0.0, 0.0), (0.0, -40.0), v),
+        ];
+        top.extend(arc);
+        let right = vec![
+            s((-40.0, 0.0), (0.0, 0.0), v),
+            s((0.0, 0.0), (0.0, 20.0), v),
+            s((0.0, 20.0), (-40.0, 20.0), v),
+            s((-40.0, 20.0), (-40.0, 0.0), v),
+            s((-24.0, 0.0), (-24.0, 20.0), h),
+        ];
+        let iso = vec![
+            s((0.0, 0.0), (52.0, 30.0), v),
+            s((52.0, 30.0), (52.0, 50.0), v),
+            s((0.0, 0.0), (0.0, 20.0), v),
+            s((0.0, 20.0), (52.0, 50.0), v),
+            s((10.0, 5.0), (40.0, 22.0), h),
+        ];
+        let views = [front, top, right, iso]
+            .into_iter()
+            .zip(PHASE1_VIEWS)
+            .map(|(segs, dir)| ProjectedView {
+                dir,
+                segments: crate::geom::canonicalize_segments(segs),
+                shaded: None,
+                placed: None,
+            })
+            .collect();
+        Drawing {
+            title: "frozen".to_string(),
+            views,
+            overall: Some((60.0, 40.0, 20.0)),
+            units: "mm",
+            version: "0.0.0-frozen".to_string(),
+            overlays: Vec::new(),
+            reference_markers: Vec::new(),
+            grippers: Vec::new(),
+            sections: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn default_sheet_bytes_are_frozen() {
+        // A FROZEN fixture captured BEFORE section views were added: the default (no
+        // `--section`) sheet must stay BYTE-identical in all three formats. A change here
+        // means the default drawing output changed — never update these constants to make
+        // a feature pass unless the default output is MEANT to change.
+        let d = frozen_fixture_drawing();
+        let svg = crate::geom::fnv1a_hex(d.render_svg().as_bytes());
+        let pdf = crate::geom::fnv1a_hex(&d.render_pdf());
+        let png = crate::geom::fnv1a_hex(&d.render_png());
+        assert_eq!(
+            (svg.as_str(), pdf.as_str(), png.as_str()),
+            ("5cd5c48db53e85b6", "391bc730c3dd2cc0", "3c7b91def56c7bee"),
+            "the default sheet bytes changed"
+        );
+    }
+
+    // ---- `datum draw --section`: parsing, hatching, layout, projection ----------------
+
+    #[test]
+    fn parse_section_spec_accepts_the_documented_forms() {
+        let ok = |s: &str, axis, offset: f64| {
+            assert_eq!(parse_section_spec(s), Ok(SectionSpec { axis, offset }), "{s}");
+        };
+        ok("x=0", SectionAxis::X, 0.0);
+        ok("y=12.5mm", SectionAxis::Y, 12.5);
+        ok("Z=-30mm", SectionAxis::Z, -30.0);
+        ok(" z = 4.25 ", SectionAxis::Z, 4.25);
+        ok("x=+3", SectionAxis::X, 3.0);
+        ok("y=1e1", SectionAxis::Y, 10.0);
+        for bad in [
+            "q=1", "x", "x=", "=3", "x=abc", "x=inf", "x=NaN", "x=1e999", "x=3cm", "x=3 in",
+            "xy=3", "x==3", "",
+        ] {
+            assert!(parse_section_spec(bad).is_err(), "`{bad}` must be rejected");
+        }
+        assert!(parse_section_spec("q=1").unwrap_err().contains("x=0"), "names the forms");
+    }
+
+    #[test]
+    fn section_labels_and_view_conventions() {
+        let s = SectionSpec { axis: SectionAxis::Z, offset: -12.5 };
+        assert_eq!(s.label(), "SECTION Z=-12.5");
+        assert_eq!(SectionSpec { axis: SectionAxis::X, offset: 40.0 }.label(), "SECTION X=40");
+        // The kept half is the one AWAY from the eye (which sits at +dir).
+        for axis in [SectionAxis::X, SectionAxis::Y, SectionAxis::Z] {
+            let d = axis.dir();
+            let along = [d.0, d.1, d.2][axis.index()];
+            assert_eq!(axis.keep_above(), along < 0.0, "{axis:?}");
+        }
+        // Plan view for Z: page-x = +X, page-y = +Y.
+        let (px, py) = frame_project(SectionAxis::Z.dir(), SectionAxis::Z.up(), [3.0, 4.0, 9.0]);
+        assert!((px - 3.0).abs() < 1e-12 && (py - 4.0).abs() < 1e-12);
+        // X: page-x = +Y, page-y = +Z.
+        let (px, py) = frame_project(SectionAxis::X.dir(), SectionAxis::X.up(), [9.0, 3.0, 4.0]);
+        assert!((px - 3.0).abs() < 1e-12 && (py - 4.0).abs() < 1e-12);
+        // Y (front-like): page-x = +X, page-y = +Z.
+        let (px, py) = frame_project(SectionAxis::Y.dir(), SectionAxis::Y.up(), [3.0, 9.0, 4.0]);
+        assert!((px - 3.0).abs() < 1e-12 && (py - 4.0).abs() < 1e-12);
+    }
+
+    /// A closed axis-aligned rectangle loop (sheet coords).
+    fn rect_loop(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<FaceSegment> {
+        vec![
+            ((x0, y0), (x1, y0)),
+            ((x1, y0), (x1, y1)),
+            ((x1, y1), (x0, y1)),
+            ((x0, y1), (x0, y0)),
+        ]
+    }
+
+    #[test]
+    fn hatch_fills_a_square_with_45_degree_lines_inside_it() {
+        let lines = hatch_face(&rect_loop(0.0, 0.0, 20.0, 20.0));
+        assert!(!lines.is_empty());
+        let mut covered = 0.0;
+        for l in &lines {
+            // 45°: |dx| == |dy|, rising to the right on the sheet (y-down => dy = -dx).
+            let (dx, dy) = (l.x2 - l.x1, l.y2 - l.y1);
+            assert!((dx + dy).abs() < 1e-3, "45° line: {l:?}");
+            for (x, y) in [(l.x1, l.y1), (l.x2, l.y2)] {
+                assert!((-1e-3..=20.001).contains(&x) && (-1e-3..=20.001).contains(&y), "{l:?}");
+            }
+            assert_eq!(l.width, HATCH_WIDTH);
+            covered += (dx * dx + dy * dy).sqrt();
+        }
+        // Total hatch length ≈ area / pitch.
+        let expected = 400.0 / HATCH_PITCH_MM;
+        assert!((covered - expected).abs() < 0.1 * expected, "{covered} vs {expected}");
+        // Deterministic.
+        assert_eq!(lines, hatch_face(&rect_loop(0.0, 0.0, 20.0, 20.0)));
+    }
+
+    #[test]
+    fn hatch_leaves_a_hole_clear_and_ignores_loop_order() {
+        let mut face = rect_loop(0.0, 0.0, 30.0, 30.0);
+        face.extend(rect_loop(10.0, 10.0, 20.0, 20.0));
+        let lines = hatch_face(&face);
+        let mut length = 0.0;
+        for l in &lines {
+            // No hatch segment's midpoint lies inside the hole.
+            let (mx, my) = ((l.x1 + l.x2) / 2.0, (l.y1 + l.y2) / 2.0);
+            assert!(
+                !(mx > 10.01 && mx < 19.99 && my > 10.01 && my < 19.99),
+                "hatch inside the hole: {l:?}"
+            );
+            length += ((l.x2 - l.x1).powi(2) + (l.y2 - l.y1).powi(2)).sqrt();
+        }
+        let expected = (900.0 - 100.0) / HATCH_PITCH_MM;
+        assert!((length - expected).abs() < 0.1 * expected, "{length} vs {expected}");
+        // Reversed / shuffled boundary segments hatch identically (the fill is
+        // order- and orientation-free).
+        let mut shuffled: Vec<_> = face.iter().rev().map(|&(a, b)| (b, a)).collect();
+        shuffled.rotate_left(3);
+        let mut a = hatch_face(&shuffled);
+        let mut b = lines.clone();
+        let key = |l: &LineP| (l.x1, l.y1, l.x2, l.y2);
+        a.sort_by(|p, q| key(p).partial_cmp(&key(q)).unwrap());
+        b.sort_by(|p, q| key(p).partial_cmp(&key(q)).unwrap());
+        assert_eq!(a, b);
+        // Degenerate input is total: no lines, no panic.
+        assert!(hatch_face(&[]).is_empty());
+        assert!(hatch_face(&[((f64::NAN, 0.0), (1.0, 1.0))]).is_empty());
+    }
+
+    fn fixture_section(axis: SectionAxis, offset: f64) -> ProjectedSection {
+        let v = EdgeKind::Visible;
+        ProjectedSection {
+            spec: SectionSpec { axis, offset },
+            segments: vec![
+                Segment2D { a: (0.0, 0.0), b: (40.0, 0.0), kind: v },
+                Segment2D { a: (40.0, 0.0), b: (40.0, 20.0), kind: v },
+                Segment2D { a: (40.0, 20.0), b: (0.0, 20.0), kind: v },
+                Segment2D { a: (0.0, 20.0), b: (0.0, 0.0), kind: v },
+            ],
+            faces: vec![rect_loop(0.0, 0.0, 40.0, 20.0)],
+        }
+    }
+
+    #[test]
+    fn sections_grow_the_sheet_and_keep_the_four_views_in_place() {
+        let base = frozen_fixture_drawing();
+        let base_layout = base.layout();
+        for n in [1usize, 2, 3, 8] {
+            let mut d = frozen_fixture_drawing();
+            d.sections = (0..n)
+                .map(|i| fixture_section(SectionAxis::X, i as f64))
+                .collect();
+            let layout = d.layout();
+            let rows = n.div_ceil(SECTION_COLS);
+            assert_eq!(layout.sheet_h, SHEET_H + rows as f64 * SECTION_ROW_H, "n={n}");
+            // The four views are placed exactly as without sections.
+            assert_eq!(&layout.sections[..4], &base_layout.sections[..4]);
+            // Then the sections in request order, then the title block LAST.
+            let kinds: Vec<_> = layout.sections.iter().map(|s| s.kind.clone()).collect();
+            for (i, k) in kinds[4..4 + n].iter().enumerate() {
+                assert_eq!(k, &SectionKind::Section(format!("SECTION X={i}")));
+            }
+            assert_eq!(kinds.last(), Some(&SectionKind::TitleBlock));
+            assert_eq!(kinds.len(), 4 + n + 1);
+            // Every section is placed inside the border, above the title block.
+            let tb_y = layout.sheet_h - MARGIN - TITLE_H;
+            for sec in &layout.sections[4..4 + n] {
+                let (x, y, w, h) = sec.placed.expect("placed");
+                assert!(x >= MARGIN && x + w <= SHEET_W - MARGIN, "{:?}", sec.placed);
+                assert!(y >= SHEET_H - MARGIN - TITLE_H && y + h <= tb_y, "{:?}", sec.placed);
+                assert!(sec.lines.iter().any(|l| l.width == HATCH_WIDTH), "hatched");
+            }
+        }
+    }
+
+    #[test]
+    fn a_section_too_big_for_its_slot_is_scaled_down_and_says_so() {
+        let mut d = frozen_fixture_drawing();
+        let mut big = fixture_section(SectionAxis::Y, 5.0);
+        // 40 mm tall at the main scale would overflow the ~72 mm section row.
+        for s in &mut big.segments {
+            s.a.1 *= 40.0;
+            s.b.1 *= 40.0;
+        }
+        big.faces = vec![rect_loop(0.0, 0.0, 40.0, 800.0)];
+        d.sections = vec![big];
+        let layout = d.layout();
+        let sec = &layout.sections[4];
+        assert!(sec.texts[0].content.starts_with("SECTION Y=5  (scale "), "{:?}", sec.texts);
+        let (_, _, _, h) = sec.placed.unwrap();
+        assert!(h <= SECTION_ROW_H - GAP, "scaled to fit its row: {h}");
+    }
+
+    #[test]
+    fn section_svg_pdf_png_are_deterministic_and_carry_the_section_group() {
+        let mut d = frozen_fixture_drawing();
+        d.sections = vec![fixture_section(SectionAxis::Z, 7.5)];
+        let svg = d.render_svg();
+        assert!(svg.contains(r#"<g data-section="SECTION Z=7.5">"#), "{svg}");
+        assert!(svg.contains(r#"stroke-width="0.13""#), "hatch lines present");
+        assert!(svg.contains(&format!(r#"viewBox="0 0 297 {}""#, format_value(SHEET_H + SECTION_ROW_H))));
+        assert_eq!(svg, d.render_svg());
+        assert_eq!(d.render_pdf(), d.render_pdf());
+        let png = d.render_png();
+        assert_eq!(png, d.render_png());
+        // The PNG grows with the sheet: IHDR height = sheet_h × 4 px/mm.
+        let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+        assert_eq!(h, ((SHEET_H + SECTION_ROW_H) * 4.0).round() as u32);
+    }
+
+    /// A backend that sections a 40×30×20 block (bbox [0,40]×[0,30]×[0,20]): `section`
+    /// returns a rectangle cut face in 3D and `project_hlr` a visible + a hidden segment.
+    struct SectionMock {
+        calls: Vec<(usize, f64, bool)>,
+    }
+
+    impl GeometryBackend for SectionMock {
+        fn cylinder(&mut self, _d: f64, _h: f64) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn cone(&mut self, _b: f64, _t: f64, _h: f64) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn box3(&mut self, _x: f64, _y: f64, _z: f64) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn cut(&mut self, _a: Handle, _b: Handle) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn fuse(&mut self, _a: Handle, _b: Handle) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn translate(&mut self, h: Handle, _x: f64, _y: f64, _z: f64) -> GeometryResult<Handle> {
+            Ok(h)
+        }
+        fn compound(&mut self, _p: &[Handle]) -> GeometryResult<Handle> {
+            Ok(Handle(0))
+        }
+        fn distance(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn bounding_extent(&mut self, _h: Handle, _x: f64, _y: f64, _z: f64) -> GeometryResult<f64> {
+            Ok(1.0)
+        }
+        fn measure_bbox(&mut self, _h: Handle) -> GeometryResult<crate::geom::BBox> {
+            Ok(crate::geom::BBox { min: [0.0, 0.0, 0.0], max: [40.0, 30.0, 20.0] })
+        }
+        fn section(
+            &mut self,
+            _h: Handle,
+            axis: usize,
+            offset: f64,
+            keep_above: bool,
+        ) -> GeometryResult<crate::geom::SectionCut> {
+            self.calls.push((axis, offset, keep_above));
+            let p = |a: f64, b: f64| -> [f64; 3] {
+                match axis {
+                    0 => [offset, a, b],
+                    1 => [a, offset, b],
+                    _ => [a, b, offset],
+                }
+            };
+            let face = vec![
+                [p(0.0, 0.0), p(10.0, 0.0)],
+                [p(10.0, 0.0), p(10.0, 5.0)],
+                [p(10.0, 5.0), p(0.0, 5.0)],
+                [p(0.0, 5.0), p(0.0, 0.0)],
+            ];
+            Ok(crate::geom::SectionCut { remainder: Handle(7), faces: vec![face] })
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn project_hlr(
+            &mut self,
+            h: Handle,
+            _dx: f64,
+            _dy: f64,
+            _dz: f64,
+            _ux: f64,
+            _uy: f64,
+            _uz: f64,
+        ) -> GeometryResult<Vec<Segment2D>> {
+            assert_eq!(h, Handle(7), "the REMAINDER is projected, not the whole part");
+            Ok(vec![
+                Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
+                Segment2D { a: (0.0, 1.0), b: (10.0, 1.0), kind: EdgeKind::Hidden },
+            ])
+        }
+        fn write_step(&mut self, _h: Handle, _p: &std::path::Path) -> GeometryResult<()> {
+            Ok(())
+        }
+        fn write_stl(&mut self, _h: Handle, _p: &std::path::Path, _d: f64) -> GeometryResult<usize> {
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn project_sections_cuts_projects_and_drops_hidden_edges() {
+        let mut b = SectionMock { calls: Vec::new() };
+        let specs = [
+            SectionSpec { axis: SectionAxis::X, offset: 20.0 },
+            SectionSpec { axis: SectionAxis::Y, offset: 15.0 },
+            SectionSpec { axis: SectionAxis::Z, offset: 10.0 },
+        ];
+        let secs = project_sections(&mut b, Handle(0), &specs).expect("sections project");
+        assert_eq!(b.calls, vec![(0, 20.0, false), (1, 15.0, true), (2, 10.0, false)]);
+        assert_eq!(secs.len(), 3);
+        for sec in &secs {
+            assert!(sec.segments.iter().all(|s| s.kind == EdgeKind::Visible), "hidden dropped");
+            assert_eq!(sec.faces.len(), 1);
+            assert_eq!(sec.faces[0].len(), 4);
+        }
+        // Z (plan view): the face's page coords are its (x, y).
+        assert_eq!(secs[2].faces[0][1], ((10.0, 0.0), (10.0, 5.0)));
+        assert!(project_sections(&mut b, Handle(0), &[]).expect("none").is_empty());
+    }
+
+    #[test]
+    fn a_section_plane_outside_the_part_is_e0484_naming_the_extent() {
+        let mut b = SectionMock { calls: Vec::new() };
+        for (axis, offset) in [
+            (SectionAxis::X, 999.0),
+            (SectionAxis::Z, 20.0), // ON the top face: cuts nothing
+            (SectionAxis::Y, -0.5),
+            (SectionAxis::X, f64::NAN),
+        ] {
+            let err = project_sections(&mut b, Handle(0), &[SectionSpec { axis, offset }])
+                .expect_err("a plane outside the extent is rejected");
+            assert_eq!(err.code.as_deref(), Some("E0484"), "{err:?}");
+            assert!(err.message.contains("misses the part"), "{}", err.message);
+        }
+        assert!(b.calls.is_empty(), "rejected BEFORE any kernel cut");
+        let err = project_sections(
+            &mut b,
+            Handle(0),
+            &[SectionSpec { axis: SectionAxis::X, offset: 120.0 }],
+        )
+        .unwrap_err();
+        assert!(err.message.contains("X extent is 0..40 mm"), "{}", err.message);
+        let too_many = vec![SectionSpec { axis: SectionAxis::X, offset: 1.0 }; MAX_SECTIONS + 1];
+        let err = project_sections(&mut b, Handle(0), &too_many).unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("E0484"));
     }
 }

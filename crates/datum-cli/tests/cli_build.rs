@@ -2152,3 +2152,106 @@ fn p() -> Solid {
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&out);
 }
+
+// ---- `datum draw --section`: hatched cut-plane views ---------------------------------
+
+#[test]
+fn draw_section_views_to_svg_exit_zero_with_hatched_section_groups() {
+    let out = unique_tmp("datum_cli_draw_section_svg", "svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("section_and_fillet_in.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--section",
+        "x=40",
+        "--section",
+        "z=5mm",
+    ]);
+    assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("(2 section views)"), "{stdout}");
+    let svg = std::fs::read_to_string(&out).expect("svg written");
+    assert!(svg.contains(r#"<g data-section="SECTION X=40">"#), "X section group");
+    assert!(svg.contains(r#"<g data-section="SECTION Z=5">"#), "Z section group");
+    assert!(svg.contains(r#"stroke-width="0.13""#), "hatch lines");
+    // The four standard views are still there, and the sheet grew by one section row.
+    for view in ["FRONT", "TOP", "RIGHT", "ISO"] {
+        assert!(svg.contains(&format!(r#"data-view="{view}""#)), "{view}");
+    }
+    assert!(svg.contains(r#"viewBox="0 0 297 300""#), "sheet grew to 210 + 90 mm");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_section_output_is_byte_identical_across_two_runs_in_every_format() {
+    for ext in ["svg", "pdf", "png"] {
+        let out1 = unique_tmp("datum_cli_draw_section_det_1", ext);
+        let out2 = unique_tmp("datum_cli_draw_section_det_2", ext);
+        for out in [&out1, &out2] {
+            let (code, _o, e) = run_code(&[
+                "draw",
+                &example("section_and_fillet_in.datum"),
+                "-o",
+                out.to_str().unwrap(),
+                "--section",
+                "y=20",
+            ]);
+            assert_eq!(code, Some(0), "{ext}: {e}");
+        }
+        let (a, b) = (std::fs::read(&out1).unwrap(), std::fs::read(&out2).unwrap());
+        assert!(!a.is_empty());
+        assert_eq!(a, b, "the {ext} section drawing must be byte-identical across runs");
+        match ext {
+            "pdf" => assert!(a.starts_with(b"%PDF")),
+            "png" => assert!(a.starts_with(PNG_SIGNATURE)),
+            _ => {}
+        }
+        let _ = std::fs::remove_file(&out1);
+        let _ = std::fs::remove_file(&out2);
+    }
+}
+
+#[test]
+fn draw_section_plane_outside_or_on_a_face_exits_one_with_e0484() {
+    for (spec, why) in [("x=999", "misses the part"), ("z=10", "coincides with a planar face")] {
+        let out = unique_tmp("datum_cli_draw_section_e0484", "svg");
+        let _ = std::fs::remove_file(&out);
+        let (code, stdout, stderr) = run_code(&[
+            "draw",
+            &example("section_and_fillet_in.datum"),
+            "-o",
+            out.to_str().unwrap(),
+            "--section",
+            spec,
+        ]);
+        assert_eq!(code, Some(1), "{spec}: a bad plane is a design-level error (exit 1)");
+        let all = format!("{stdout}{stderr}");
+        assert!(all.contains("E0484") && all.contains(why), "{spec}:\n{all}");
+        assert!(!out.exists(), "{spec}: no drawing is written");
+    }
+}
+
+#[test]
+fn draw_malformed_or_too_many_sections_exit_two_before_compiling() {
+    let out = unique_tmp("datum_cli_draw_section_usage", "svg");
+    for args in [
+        vec!["--section", "q=1"],
+        vec!["--section", "x=inf"],
+        vec!["--section", "x=3cm"],
+        vec![
+            "--section", "x=1", "--section", "x=2", "--section", "x=3", "--section", "x=4",
+            "--section", "x=5", "--section", "x=6", "--section", "x=7", "--section", "x=8",
+            "--section", "x=9",
+        ],
+    ] {
+        // A real, valid design so only the --section usage error can fire.
+        let src = example("section_and_fillet_in.datum");
+        let mut full = vec!["draw", src.as_str(), "-o", out.to_str().unwrap()];
+        full.extend(args.iter().copied());
+        let (code, _stdout, stderr) = run_code(&full);
+        assert_eq!(code, Some(2), "{args:?} must be a usage error: {stderr}");
+        assert!(stderr.contains("--section"), "{stderr}");
+        assert!(!out.exists());
+    }
+}

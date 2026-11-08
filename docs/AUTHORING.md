@@ -798,7 +798,9 @@ Region tips: make the region **a couple of mm longer than each edge** (an edge p
 amount is not selected); keep it **thin across** the edges so it doesn't swallow neighbours; a
 `union(...)` of boxes selects edges inside any ONE of them; a hollow frame `cut(box, box)` selects a
 rim. `E0483` means nothing qualified (or a rounded-end slot's tangent mouth loop runs out of the
-region — cover the whole loop).
+region — cover the whole loop). Verify the result — and every internal feature — with a section
+view: `datum draw part.datum -o part.png --section x=40 --section z=5` hatches the cut faces so the
+slot, its rounded mouth and any hidden pocket are visible (§10).
 
 ---
 
@@ -880,6 +882,11 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    purchasable parts, run **`datum bom <path>`** — a deterministic, counted, sorted
    bill of materials (`Qty | Norm | Designation | Kind`) of its standard parts (an
    empty BOM is still exit 0).
+6. **Look at it.** `datum draw <path> -o part.png` renders the four outside views; add
+   `--section <axis>=<offset>` (repeatable: `--section x=40 --section z=5mm`) for hatched
+   cut-plane views that show **internal** features (slots, pockets, channels, wall
+   thickness) the outside views hide. Read the PNG back — don't design blind. A plane
+   outside the part, exactly on a face, or through empty space is `E0484`: move it.
 
 CLI exit codes: `0` accepted (and all obligations measured + passing); `1` rejected
 (hard errors) **or** a measured obligation/collision hard-FAILs; `2` usage/I/O (file

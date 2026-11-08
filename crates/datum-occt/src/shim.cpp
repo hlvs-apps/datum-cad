@@ -43,6 +43,7 @@
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <Geom2d_Curve.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <gp_Pnt2d.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
@@ -64,6 +65,7 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <GCPnts_QuasiUniformDeflection.hxx>
 #include <GCPnts_UniformAbscissa.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <GProp_GProps.hxx>
@@ -1995,6 +1997,248 @@ std::size_t OcctCtx::round_in(std::size_t h, std::size_t region, double size,
                              msg);
   } catch (...) {
     throw std::runtime_error("OCCT " + op + ": unknown C++ exception");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SECTION views (`datum draw --section`).
+//
+// The kept half of the part is built per SOLID (booleans with a compound operand are
+// BOP-hostile in this codebase): a solid wholly on the kept side is kept unchanged, one
+// wholly on the removed side is dropped, and a straddling one is Commoned with a
+// half-space box (non-destructive, serial — the input arena shape is never mutated and
+// the result does not depend on thread scheduling). The CUT faces are the box face on
+// the plane as the boolean history reports it in each result (filtered to faces present
+// in the result and lying on the plane). Their boundary loops are tessellated with a
+// deflection bound, endpoints snapped to the exact vertex points so loops close
+// bit-exactly, in wire orientation.
+// ---------------------------------------------------------------------------
+
+static const double SECTION_DEFLECTION = 0.01;  // mm — max chord error of a cut-face loop
+static const int SECTION_MAX_POINTS = 2048;     // per edge — the tessellation work cap
+static const double SECTION_PLANE_TOL = 1e-6;   // mm — "lies on the plane"
+
+// A tight, geometry-only bounding box (no triangulation, no tolerance inflation), so a
+// mesh cached on the shape by an earlier op can never change the classification.
+static void tight_box(const TopoDS_Shape& s, double lo[3], double hi[3]) {
+  Bnd_Box b;
+  BRepBndLib::AddOptimal(s, b, Standard_False, Standard_False);
+  if (b.IsVoid()) {
+    throw std::runtime_error("a solid has an empty bounding box");
+  }
+  b.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+}
+
+// True iff `face` is planar and its TRIMMED extent lies on p[axis] = offset: its tight
+// bbox along `axis` sits within SECTION_PLANE_TOL of the plane at both ends. (Comparing a
+// plane's origin + normal is not enough: a face tilted by 0.001° passes a normal test,
+// yet a plane through its origin still cuts material.)
+static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offset) {
+  BRepAdaptor_Surface s(face, Standard_False);
+  if (s.GetType() != GeomAbs_Plane) {
+    return false;
+  }
+  Bnd_Box b;
+  BRepBndLib::AddOptimal(face, b, Standard_False, Standard_False);
+  if (b.IsVoid()) {
+    return false;
+  }
+  double lo[3], hi[3];
+  b.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+  return std::abs(lo[axis] - offset) <= SECTION_PLANE_TOL &&
+         std::abs(hi[axis] - offset) <= SECTION_PLANE_TOL;
+}
+
+// Tessellate one boundary edge of a cut face into `out` as [fi, a.xyz, b.xyz] segments,
+// in the edge's orientation within the face. Throws if the edge cannot be tessellated
+// (an open loop would hatch empty space — never skipped silently).
+static void emit_section_edge(const TopoDS_Edge& edge, double fi, rust::Vec<double>& out) {
+  if (BRep_Tool::Degenerated(edge)) {
+    return;
+  }
+  BRepAdaptor_Curve c(edge);
+  std::vector<gp_Pnt> pts;
+  if (c.GetType() == GeomAbs_Line) {
+    pts.push_back(c.Value(c.FirstParameter()));
+    pts.push_back(c.Value(c.LastParameter()));
+  } else {
+    GCPnts_QuasiUniformDeflection qd(c, SECTION_DEFLECTION);
+    if (qd.IsDone() && qd.NbPoints() >= 2 && qd.NbPoints() <= SECTION_MAX_POINTS) {
+      for (Standard_Integer i = 1; i <= qd.NbPoints(); ++i) {
+        pts.push_back(qd.Value(i));
+      }
+    } else {
+      GCPnts_UniformAbscissa ua(c, SECTION_MAX_POINTS);
+      if (!ua.IsDone() || ua.NbPoints() < 2) {
+        throw std::runtime_error("a cut-face boundary edge could not be tessellated");
+      }
+      for (Standard_Integer i = 1; i <= ua.NbPoints(); ++i) {
+        pts.push_back(c.Value(ua.Parameter(i)));
+      }
+    }
+  }
+  // Snap the ends to the exact vertex points (FORWARD vertex = first parameter) so two
+  // edges sharing a vertex emit bit-identical endpoints and every loop closes.
+  const TopoDS_Vertex v1 = TopExp::FirstVertex(edge, Standard_False);
+  const TopoDS_Vertex v2 = TopExp::LastVertex(edge, Standard_False);
+  if (!v1.IsNull()) {
+    pts.front() = BRep_Tool::Pnt(v1);
+  }
+  if (!v2.IsNull()) {
+    pts.back() = BRep_Tool::Pnt(v2);
+  }
+  if (edge.Orientation() == TopAbs_REVERSED) {
+    std::reverse(pts.begin(), pts.end());
+  }
+  for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
+    const gp_Pnt& a = pts[i];
+    const gp_Pnt& b = pts[i + 1];
+    out.push_back(fi);
+    out.push_back(a.X());
+    out.push_back(a.Y());
+    out.push_back(a.Z());
+    out.push_back(b.X());
+    out.push_back(b.Y());
+    out.push_back(b.Z());
+  }
+}
+
+std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
+                             bool keep_above, rust::Vec<double>& out_faces) {
+  try {
+    if (axis > 2) {
+      throw std::runtime_error("the section axis must be 0 (X), 1 (Y) or 2 (Z)");
+    }
+    if (!std::isfinite(offset)) {
+      throw std::runtime_error("the section offset must be finite");
+    }
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("the shape to section is null");
+    }
+    // A plane lying ON a planar face of the part is an ambiguous cut (is that face cut
+    // material or an existing boundary?) — refuse it loudly rather than guess.
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+      if (face_on_plane(TopoDS::Face(ex.Current()), axis, offset)) {
+        throw std::runtime_error(
+            "E0484: the section plane coincides with a planar face of the part — move it "
+            "slightly off the face (e.g. by 0.01mm)");
+      }
+    }
+    std::vector<TopoDS_Shape> solids;
+    for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+      solids.push_back(ex.Current());
+    }
+    if (solids.empty()) {
+      throw std::runtime_error("E0484: the part has no solid to section");
+    }
+    // The half-space box: the whole part's tight bbox grown by a margin, cut at the
+    // plane on the kept side.
+    double lo[3], hi[3];
+    tight_box(shape, lo, hi);
+    const double dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+    const double margin = 1.0 + 0.01 * std::sqrt(dx * dx + dy * dy + dz * dz);
+    double b0[3], b1[3];
+    for (int k = 0; k < 3; ++k) {
+      b0[k] = lo[k] - margin;
+      b1[k] = hi[k] + margin;
+    }
+    if (keep_above) {
+      b0[axis] = offset;
+    } else {
+      b1[axis] = offset;
+    }
+    if (!(b1[axis] - b0[axis] > 1e-9)) {
+      throw std::runtime_error("E0484: the section plane leaves no material on the kept side");
+    }
+    const TopoDS_Shape halfspace =
+        BRepPrimAPI_MakeBox(gp_Pnt(b0[0], b0[1], b0[2]), gp_Pnt(b1[0], b1[1], b1[2])).Shape();
+    TopoDS_Face cap;
+    for (TopExp_Explorer ex(halfspace, TopAbs_FACE); ex.More(); ex.Next()) {
+      const TopoDS_Face f = TopoDS::Face(ex.Current());
+      if (face_on_plane(f, axis, offset)) {
+        cap = f;
+        break;
+      }
+    }
+    if (cap.IsNull()) {
+      throw std::runtime_error("internal: the half-space box has no face on the plane");
+    }
+
+    BRep_Builder builder;
+    TopoDS_Compound kept;
+    builder.MakeCompound(kept);
+    std::size_t nkept = 0;
+    std::vector<TopoDS_Face> cut_faces;
+    for (const TopoDS_Shape& solid : solids) {
+      double slo[3], shi[3];
+      tight_box(solid, slo, shi);
+      const bool kept_whole = keep_above ? (slo[axis] >= offset + SECTION_PLANE_TOL)
+                                         : (shi[axis] <= offset - SECTION_PLANE_TOL);
+      const bool dropped = keep_above ? (shi[axis] <= offset + SECTION_PLANE_TOL)
+                                      : (slo[axis] >= offset - SECTION_PLANE_TOL);
+      if (kept_whole) {
+        builder.Add(kept, solid);
+        ++nkept;
+        continue;
+      }
+      if (dropped) {
+        continue;
+      }
+      BRepAlgoAPI_Common op;
+      TopTools_ListOfShape args, tools;
+      args.Append(solid);
+      tools.Append(halfspace);
+      op.SetArguments(args);
+      op.SetTools(tools);
+      op.SetNonDestructive(Standard_True);
+      op.SetRunParallel(Standard_False);
+      op.Build();
+      if (!op.IsDone() || op.HasErrors()) {
+        throw std::runtime_error("the section boolean failed");
+      }
+      const TopoDS_Shape res = op.Shape();
+      if (res.IsNull()) {
+        continue;
+      }
+      for (TopExp_Explorer ex(res, TopAbs_SOLID); ex.More(); ex.Next()) {
+        builder.Add(kept, ex.Current());
+        ++nkept;
+      }
+      TopTools_IndexedMapOfShape res_faces;
+      TopExp::MapShapes(res, TopAbs_FACE, res_faces);
+      for (TopTools_ListOfShape::Iterator it(op.Modified(cap)); it.More(); it.Next()) {
+        if (it.Value().ShapeType() != TopAbs_FACE || !res_faces.Contains(it.Value())) {
+          continue;
+        }
+        const TopoDS_Face f = TopoDS::Face(it.Value());
+        if (face_on_plane(f, axis, offset)) {
+          cut_faces.push_back(f);
+        }
+      }
+    }
+    if (cut_faces.empty() || nkept == 0) {
+      throw std::runtime_error(
+          "E0484: the section plane cuts no material (it misses every solid of the part, "
+          "or passes through a gap between bodies)");
+    }
+    for (std::size_t fi = 0; fi < cut_faces.size(); ++fi) {
+      for (TopExp_Explorer ex(cut_faces[fi], TopAbs_EDGE); ex.More(); ex.Next()) {
+        emit_section_edge(TopoDS::Edge(ex.Current()), static_cast<double>(fi), out_faces);
+      }
+    }
+    shapes.push_back(kept);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT section: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    const std::string msg = e.what();
+    if (msg.rfind("E0484:", 0) == 0) {
+      throw;  // keep the leading code tag intact for the Rust wrapper
+    }
+    throw std::runtime_error(std::string("section: ") + msg);
+  } catch (...) {
+    throw std::runtime_error("OCCT section: unknown C++ exception");
   }
 }
 
