@@ -2106,3 +2106,49 @@ fn configure_headless_refuses_to_overwrite_the_source_file() {
     assert_eq!(before, after, "the source file must be untouched");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- Region-selected edge rounding: `fillet_in` / `chamfer_in` ---------------------
+
+#[test]
+fn build_section_and_fillet_in_example_to_step_exits_zero() {
+    // The shipped example rounds the slot mouth (`fillet_in`) and bevels the rim
+    // (`chamfer_in`) of a MULTIPLY-CUT part — the post-boolean case `fillet_edges` can't
+    // reach — and must export a valid STEP.
+    let out = unique_tmp("datum_cli_fillet_in_example", "step");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "build",
+        &example("section_and_fillet_in.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "build must exit 0; stdout:\n{stdout}\nstderr:\n{stderr}");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn fillet_in_with_a_region_that_selects_no_edge_exits_one_with_e0483() {
+    let src = unique_tmp("datum_cli_fillet_in_e0483", "datum");
+    std::fs::write(
+        &src,
+        r#"
+fn main() { process fdm; emit p(); }
+fn p() -> Solid {
+    let part = cut(box(40.0mm, 30.0mm, 20.0mm), move(box(10.0mm, 10.0mm, 30.0mm), 5.0mm, 5.0mm, -5.0mm));
+    return fillet_in(part, 1.0mm, move(box(2.0mm, 2.0mm, 2.0mm), 100.0mm, 0.0mm, 0.0mm));
+}
+"#,
+    )
+    .expect("write source");
+    let out = unique_tmp("datum_cli_fillet_in_e0483_out", "step");
+    let (code, stdout, stderr) =
+        run_code(&["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "an empty region selection is a design error (exit 1)");
+    let all = format!("{stdout}{stderr}");
+    assert!(all.contains("E0483"), "the diagnostic must carry E0483:\n{all}");
+    assert!(all.contains("region selects no edges"), "and say why:\n{all}");
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&out);
+}

@@ -1934,6 +1934,14 @@ fn builtin(name: &str) -> Option<Builtin> {
         // large for the smallest edge (E0433), is rejected/failed at geometry lowering,
         // mirroring the fillet (E0429) positivity guard.
         "chamfer" => b(vec![Type::Solid, Type::length()], Type::Solid),
+        // `fillet_in(solid, radius, region)` / `chamfer_in(solid, distance, region)` -> a
+        // Solid with ONLY the edges of `solid` lying ENTIRELY inside-or-on the `region`
+        // solid rounded/bevelled. Works on ANY solid (post-boolean, imported, moved) —
+        // the selection is geometric, not a construction tag. A non-positive size is
+        // E0429/E0432 (the all-edges family), a region that selects no edge is E0483, and
+        // a kernel failure is E0430/E0433, all at geometry lowering.
+        "fillet_in" => b(vec![Type::Solid, Type::length(), Type::Solid], Type::Solid),
+        "chamfer_in" => b(vec![Type::Solid, Type::length(), Type::Solid], Type::Solid),
         // --- Rigid-body transforms (normalize an imported solid's frame) --------
         // `move(solid, dx, dy, dz)` -> a Solid TRANSLATED by the three Length
         // deltas, in its own construction frame (the `box`-style arg shape). The
@@ -2892,6 +2900,53 @@ mod tests {
             "fillet_edges(EdgeSet, Length) -> Solid must type-check, got: {:?}",
             error_messages(&r)
         );
+    }
+
+    #[test]
+    fn fillet_in_and_chamfer_in_type_check_on_a_cut_solid() {
+        // `fillet_in(Solid, Length, Solid)` / `chamfer_in(Solid, Length, Solid)` -> Solid
+        // accept ANY solid (here a post-boolean `cut`) plus a region solid.
+        let ok = r#"
+            fn tub() -> Solid {
+                let slotted = cut(box(40.0mm, 30.0mm, 20.0mm),
+                                  move(box(20.0mm, 6.0mm, 16.0mm), 10.0mm, 12.0mm, 5.0mm));
+                let mouth = move(box(24.0mm, 10.0mm, 4.0mm), 8.0mm, 10.0mm, 18.0mm);
+                return chamfer_in(fillet_in(slotted, 1.0mm, mouth), 0.5mm, box(1.0mm, 1.0mm, 1.0mm));
+            }
+            fn main() { process fdm; emit tub(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "fillet_in/chamfer_in(Solid, Length, Solid) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn fillet_in_rejects_an_angle_radius_an_axis_region_and_a_wrong_arity() {
+        for (bad, why) in [
+            ("fillet_in(b, 20deg, b)", "an Angle radius"),
+            ("chamfer_in(b, 1.0mm, datum_z())", "an Axis region"),
+            ("fillet_in(b, 1.0mm)", "a missing region"),
+            ("chamfer_in(1.0mm, b, b)", "a Length where the solid goes"),
+        ] {
+            let src = format!(
+                r#"
+                fn part() -> Solid {{
+                    let b = box(10.0mm, 10.0mm, 10.0mm);
+                    return {bad};
+                }}
+                fn main() {{ process fdm; emit part(); }}
+            "#
+            );
+            let r = typeck(&src);
+            assert!(
+                error_codes(&r).iter().any(|c| c == "E0100"),
+                "{why} must be rejected by typeck (E0100), got: {:?}",
+                error_messages(&r)
+            );
+        }
     }
 
     #[test]

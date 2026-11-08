@@ -841,6 +841,44 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Round the edges of solid `h` that lie ENTIRELY inside-or-on the `region` solid
+    /// with a uniform `radius` (mm) — the REGION-SELECTED fillet (`fillet_in`). Unlike
+    /// [`fillet_edges`](Self::fillet_edges) (resolved construction tags of a primitive
+    /// box), the selection is GEOMETRIC, so it works on any solid, including the result
+    /// of booleans. The containment rule (implemented by the OCCT backend, documented in
+    /// LANGUAGE.md): an edge is selected iff it is non-degenerate, is a SHARP manifold
+    /// edge (exactly two distinct adjacent faces that are not tangent at the edge
+    /// midpoint — seams and already-smooth edges are skipped), and all 9 evenly spaced
+    /// sample points along it (both endpoints included) classify IN or ON some solid of
+    /// `region` (tolerance 1e-4 mm). Edges are visited in the kernel's deterministic
+    /// map order for the given shape.
+    ///
+    /// Errors: an `Err` with code `E0483` when the region selects NO edge (never a
+    /// silent no-op); any other `Err` is a kernel fillet failure (mapped to E0430
+    /// upstream, its message naming the selected edge count). The default errors so
+    /// focused test mocks need not provide it; the real backends implement it.
+    fn fillet_in(&mut self, _h: Handle, _region: Handle, _radius: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support region-selected filleting (fillet_in unimplemented)",
+        ))
+    }
+
+    /// Bevel the edges of solid `h` lying ENTIRELY inside-or-on the `region` solid with
+    /// a uniform setback `distance` (mm) — the REGION-SELECTED chamfer (`chamfer_in`).
+    /// The selection rule and error contract are exactly those of
+    /// [`fillet_in`](Self::fillet_in) (`E0483` for an empty selection; any other `Err`
+    /// maps to E0433 upstream).
+    fn chamfer_in(
+        &mut self,
+        _h: Handle,
+        _region: Handle,
+        _distance: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support region-selected chamfering (chamfer_in unimplemented)",
+        ))
+    }
+
     /// Drag profile face `h` along `path` (a deterministic polyline computed by the
     /// lowerer), producing a swept solid — a pipe / elbow / spring (Pillar 2 Phase
     /// 3). The OCCT backend builds the path WIRE through the [`PathSpec`] points and
@@ -1159,6 +1197,20 @@ pub enum StubNode {
     ChamferEdges {
         inner: Handle,
         edges: usize,
+        distance: f64,
+    },
+    /// `fillet_in(h, region, radius)` — the edges of `inner` inside `region` rounded at
+    /// `radius` (the stub has no geometry, so it records the call, not a selection).
+    FilletIn {
+        inner: Handle,
+        region: Handle,
+        radius: f64,
+    },
+    /// `chamfer_in(h, region, distance)` — the edges of `inner` inside `region` bevelled
+    /// at `distance` (recorded, not selected).
+    ChamferIn {
+        inner: Handle,
+        region: Handle,
         distance: f64,
     },
     /// `sweep(profile, path)` — the profile face `inner` swept along a path (the stub
@@ -1501,6 +1553,40 @@ impl GeometryBackend for StubBackend {
         }))
     }
 
+    fn fillet_in(&mut self, h: Handle, region: Handle, radius: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        self.require(region)?;
+        // The lowerer already rejected a degenerate radius (E0429); the stub mirrors the
+        // kernel floor so a direct caller cannot record a degenerate round. With no
+        // geometry it cannot SELECT edges, so it records the call (the E0483 empty-
+        // selection guard is a real-kernel check).
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: fillet_in() radius must be positive and finite",
+            ));
+        }
+        Ok(self.push(StubNode::FilletIn {
+            inner: h,
+            region,
+            radius,
+        }))
+    }
+
+    fn chamfer_in(&mut self, h: Handle, region: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        self.require(region)?;
+        if !distance.is_finite() || distance <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: chamfer_in() distance must be positive and finite",
+            ));
+        }
+        Ok(self.push(StubNode::ChamferIn {
+            inner: h,
+            region,
+            distance,
+        }))
+    }
+
     fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {
         self.require(h)?;
         // The lowerer already rejected a degenerate path (E0440); the stub mirrors the
@@ -1784,6 +1870,15 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> GeometryResult<()> {
 /// localized lowering diagnostic (and hence an *indeterminate* discharge) instead
 /// of a process crash. The shim's own `isfinite` guards remain the authoritative
 /// defense for any other trait caller.
+/// Which edge treatment a region-selected `fillet_in` / `chamfer_in` applies — picks the
+/// backend op and the E-code family (E0429/E0430 vs E0432/E0433) in
+/// [`Lowerer::lower_round_in`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RoundKind {
+    Fillet,
+    Chamfer,
+}
+
 fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
     if value.is_finite() {
         Ok(())
@@ -2992,6 +3087,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Chamfer { distance } => {
                 self.lower_chamfer(shape, distance.value, span)?
             }
+            ShapeKind::FilletIn { radius } => {
+                self.lower_round_in(shape, RoundKind::Fillet, radius.value, span)?
+            }
+            ShapeKind::ChamferIn { distance } => {
+                self.lower_round_in(shape, RoundKind::Chamfer, distance.value, span)?
+            }
             ShapeKind::Translate { dx, dy, dz } => {
                 self.lower_translate(shape, dx.value, dy.value, dz.value, span)?
             }
@@ -3526,6 +3627,92 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 span,
             )
             .with_code("E0433")
+        })
+    }
+
+    /// Lower a `fillet_in(solid, radius, region)` / `chamfer_in(solid, distance, region)`
+    /// ([`ShapeKind::FilletIn`] / [`ShapeKind::ChamferIn`]) to the backend's
+    /// REGION-SELECTED [`GeometryBackend::fillet_in`] / [`GeometryBackend::chamfer_in`].
+    /// The base solid is `inputs[0]`, the selecting region `inputs[1]`; both are built
+    /// first, then the backend rounds/bevels exactly the edges of the base lying entirely
+    /// inside-or-on the region (the geometric containment rule documented on the trait).
+    ///
+    /// Every failure is a localized E-code (the all-edges `fillet`/`chamfer` family):
+    ///  - a non-finite size => E0408; a non-positive one => E0429 (fillet) / E0432
+    ///    (chamfer), rejected before the kernel;
+    ///  - a region that selects NO edge => E0483 (the backend tags its `Err` with the
+    ///    code), never a silent no-op;
+    ///  - a kernel round/bevel failure => E0430 (fillet) / E0433 (chamfer), naming the
+    ///    size and (via the kernel message) the selected edge count.
+    fn lower_round_in(
+        &mut self,
+        shape: &crate::ir::Shape,
+        kind: RoundKind,
+        size: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        let (op, what, size_code, fail_code) = match kind {
+            RoundKind::Fillet => ("fillet_in", "radius", "E0429", "E0430"),
+            RoundKind::Chamfer => ("chamfer_in", "distance", "E0432", "E0433"),
+        };
+        finite_param(size, &format!("{op} {what}"), span)?;
+        if size <= 0.0 {
+            return Err(Diagnostic::error(
+                format!("{op}'s {what} must be positive"),
+                span,
+            )
+            .with_code(size_code));
+        }
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error(format!("{op} has no base solid"), span).with_code(size_code)
+        })?;
+        let region_id = *shape.inputs.get(1).ok_or_else(|| {
+            Diagnostic::error(format!("{op} has no region solid"), span).with_code("E0483")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(format!("{op}'s base is a construction datum, not a solid"), span)
+                .with_code("E0407")
+        })?;
+        let region = self.lower_shape(region_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                format!("{op}'s region is a construction datum, not a solid"),
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        let result = match kind {
+            RoundKind::Fillet => self.backend.fillet_in(base, region, size),
+            RoundKind::Chamfer => self.backend.chamfer_in(base, region, size),
+        };
+        result.map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            if e.code.as_deref() == Some("E0483") {
+                return Diagnostic::error(
+                    format!(
+                        "{op}: the region selects no edges of the solid — an edge is selected only \
+                         if it lies ENTIRELY inside-or-on the region and is a sharp edge between \
+                         two faces; enlarge or move the region so it fully encloses the edges to \
+                         round ({})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0483");
+            }
+            let verb = match kind {
+                RoundKind::Fillet => "fillet",
+                RoundKind::Chamfer => "chamfer",
+            };
+            Diagnostic::error(
+                format!(
+                    "could not {verb} the region-selected edges at {what} {size}mm — the {what} is \
+                     likely too large for the shortest selected edge or its adjacent faces \
+                     (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code(fail_code)
         })
     }
 
@@ -4263,6 +4450,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 ShapeKind::Shell { .. }
                 | ShapeKind::Fillet { .. }
                 | ShapeKind::Chamfer { .. }
+                | ShapeKind::FilletIn { .. }
+                | ShapeKind::ChamferIn { .. }
                 | ShapeKind::FilletEdges { .. }
                 | ShapeKind::ChamferEdges { .. }
                 | ShapeKind::BoreHole { .. }
@@ -6586,6 +6775,148 @@ mod tests {
     }
 
     #[test]
+    fn fillet_in_lowers_to_one_region_selected_node_over_a_cut_and_its_region() {
+        // `fillet_in(cut(...), r, region)` is ONE IR node with inputs [base, region],
+        // lowering to ONE backend `fillet_in` whose base is the built `cut` and whose
+        // region is the built (moved) region box — the selection itself is the kernel's.
+        let src = r#"
+            fn main() { process fdm; emit tub(); }
+            fn tub() -> Solid {
+                let slotted = cut(box(40.0mm, 30.0mm, 20.0mm),
+                                  move(box(20.0mm, 6.0mm, 16.0mm), 10.0mm, 12.0mm, 5.0mm));
+                let mouth = move(box(24.0mm, 10.0mm, 4.0mm), 8.0mm, 10.0mm, 18.0mm);
+                return fillet_in(slotted, 1.5mm, mouth);
+            }
+        "#;
+        let design = design_of(src);
+        let node = design
+            .shapes
+            .iter()
+            .find(|s| matches!(s.kind, ShapeKind::FilletIn { .. }))
+            .expect("a FilletIn IR node");
+        assert_eq!(node.inputs.len(), 2, "inputs are [base, region]");
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("fillet_in lowers");
+        let Some(StubNode::FilletIn { inner, region, radius }) = b.node(root) else {
+            panic!("expected a fillet_in node, got {:?}", b.node(root));
+        };
+        assert_eq!(*radius, 1.5);
+        assert!(matches!(b.node(*inner), Some(StubNode::Cut { .. })), "base is the cut");
+        assert!(
+            matches!(b.node(*region), Some(StubNode::Translate { dz, .. }) if *dz == 18.0),
+            "region is the moved box"
+        );
+    }
+
+    #[test]
+    fn chamfer_in_lowers_to_a_region_selected_chamfer_node() {
+        let src = r#"
+            fn main() { process fdm; emit p(); }
+            fn p() -> Solid {
+                return chamfer_in(box(10.0mm, 10.0mm, 10.0mm), 0.5mm, box(20.0mm, 20.0mm, 20.0mm));
+            }
+        "#;
+        let mut b = StubBackend::new();
+        let root = lower(&design_of(src), &mut b).expect("chamfer_in lowers");
+        assert!(
+            matches!(b.node(root), Some(StubNode::ChamferIn { distance, .. }) if *distance == 0.5),
+            "got {:?}",
+            b.node(root)
+        );
+    }
+
+    #[test]
+    fn nonpositive_fillet_in_and_chamfer_in_sizes_reuse_e0429_and_e0432() {
+        for (call, code) in [
+            ("fillet_in(box(10.0mm, 10.0mm, 10.0mm), 0.0mm, box(20.0mm, 20.0mm, 20.0mm))", "E0429"),
+            ("fillet_in(box(10.0mm, 10.0mm, 10.0mm), -1.0mm, box(20.0mm, 20.0mm, 20.0mm))", "E0429"),
+            ("chamfer_in(box(10.0mm, 10.0mm, 10.0mm), 0.0mm, box(20.0mm, 20.0mm, 20.0mm))", "E0432"),
+        ] {
+            let src = format!("fn main() {{ process fdm; emit p(); }}\nfn p() -> Solid {{ return {call}; }}");
+            let mut b = StubBackend::new();
+            let err = lower(&design_of(&src), &mut b).expect_err("a degenerate size is rejected");
+            assert!(
+                err.iter().any(|d| d.code.as_deref() == Some(code)),
+                "{call}: expected {code}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_backend_e0483_is_surfaced_as_the_region_selects_no_edges_diagnostic() {
+        // The empty-selection guard is the kernel's (the stub cannot classify); the
+        // lowerer must turn a backend `Err` coded E0483 into the localized E0483, and any
+        // other backend failure into the E0430 fillet-failure family.
+        struct Refuses(StubBackend, Option<&'static str>);
+        impl GeometryBackend for Refuses {
+            fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+                self.0.cylinder(d, h)
+            }
+            fn cone(&mut self, a: f64, b: f64, h: f64) -> GeometryResult<Handle> {
+                self.0.cone(a, b, h)
+            }
+            fn box3(&mut self, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+                self.0.box3(x, y, z)
+            }
+            fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+                self.0.cut(a, b)
+            }
+            fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+                self.0.fuse(a, b)
+            }
+            fn translate(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+                self.0.translate(h, x, y, z)
+            }
+            fn compound(&mut self, p: &[Handle]) -> GeometryResult<Handle> {
+                self.0.compound(p)
+            }
+            fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+                self.0.distance(a, b)
+            }
+            fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+                self.0.common_volume(a, b)
+            }
+            fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+                self.0.volume(h)
+            }
+            fn bounding_extent(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<f64> {
+                self.0.bounding_extent(h, x, y, z)
+            }
+            fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+                self.0.write_step(h, p)
+            }
+            fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+                self.0.write_stl(h, p, d)
+            }
+            fn fillet_in(&mut self, _h: Handle, _r: Handle, _s: f64) -> GeometryResult<Handle> {
+                let e = GeometryError::new("fillet_in on 4 selected edge(s): did not converge");
+                Err(match self.1 {
+                    Some(code) => e.with_code(code),
+                    None => e,
+                })
+            }
+        }
+        let src = r#"
+            fn main() { process fdm; emit p(); }
+            fn p() -> Solid {
+                return fillet_in(box(10.0mm, 10.0mm, 10.0mm), 1.0mm, box(20.0mm, 20.0mm, 20.0mm));
+            }
+        "#;
+        let design = design_of(src);
+        let err = lower(&design, &mut Refuses(StubBackend::new(), Some("E0483")))
+            .expect_err("an empty selection fails");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0483")
+                && d.message.contains("region selects no edges")),
+            "got {err:?}"
+        );
+        let err = lower(&design, &mut Refuses(StubBackend::new(), None))
+            .expect_err("a kernel failure fails");
+        let d = err.iter().find(|d| d.code.as_deref() == Some("E0430")).expect("E0430");
+        assert!(d.message.contains("radius 1mm") && d.message.contains("4 selected edge"), "{d:?}");
+    }
+
+    #[test]
     fn lowering_an_edge_between_fillet_records_one_edge() {
         // fillet_edges(edge_between(b.face_top, b.face_xmin), 3mm) resolves to EXACTLY
         // one edge (Approach C) — proving the edge_between operator names a single edge.
@@ -7237,6 +7568,8 @@ mod tests {
                 StubNode::Shell { .. } => "shell",
                 StubNode::FilletEdges { .. } => "fillet_edges",
                 StubNode::ChamferEdges { .. } => "chamfer_edges",
+                StubNode::FilletIn { .. } => "fillet_in",
+                StubNode::ChamferIn { .. } => "chamfer_in",
                 StubNode::Sweep { .. } => "sweep",
                 StubNode::Loft { .. } => "loft",
                 StubNode::Imported { .. } => "imported",

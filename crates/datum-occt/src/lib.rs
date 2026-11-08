@@ -194,6 +194,18 @@ mod ffi {
             edges: &[f64],
             distance: f64,
         ) -> Result<usize>;
+        // REGION-SELECTED fillet (`chamfer` false) / chamfer (`chamfer` true): round or
+        // bevel the edges of `h` lying entirely inside-or-on `region` at `size`. An empty
+        // selection throws "E0483: …" (lifted into the GeometryError code by the wrapper).
+        fn round_in(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            region: usize,
+            size: f64,
+            chamfer: bool,
+        ) -> Result<usize>;
+        // How many edges of `h` the region selection would pick (a measurement).
+        fn edges_in_region(self: Pin<&mut OcctCtx>, h: usize, region: usize) -> Result<usize>;
         fn sweep(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -318,6 +330,29 @@ fn assembly_err(e: cxx::Exception) -> GeometryError {
         }
     }
     GeometryError::new(msg)
+}
+
+/// Map a shim exception to a [`GeometryError`], lifting a leading `<CODE>:` tag (one of
+/// `codes`) into the error's `code` — the same convention as [`mate_err`] /
+/// [`assembly_err`], for the newer coded shim calls (`round_in`'s `E0483`). An untagged
+/// message keeps no code (the lowerer maps it to its default failure code).
+fn coded_err(e: cxx::Exception, codes: &[&str]) -> GeometryError {
+    let msg = e.what();
+    for code in codes {
+        if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
+            return GeometryError::new(rest.trim()).with_code(*code);
+        }
+    }
+    GeometryError::new(msg)
+}
+
+impl OcctBackend {
+    /// How many edges of `h` a `fillet_in`/`chamfer_in` with `region` would select (the
+    /// containment rule documented on [`GeometryBackend::fillet_in`]) — a measurement for
+    /// tests and diagnostics; it builds nothing. An empty/non-solid region is an `Err`.
+    pub fn edges_in_region(&mut self, h: Handle, region: Handle) -> GeometryResult<usize> {
+        self.ctx.pin_mut().edges_in_region(h.0, region.0).map_err(err)
+    }
 }
 
 /// A `Path` must be valid UTF-8 to cross the cxx boundary as `&str`.
@@ -612,6 +647,22 @@ impl GeometryBackend for OcctBackend {
             .chamfer_edges(h.0, &flat, distance)
             .map(Handle)
             .map_err(err)
+    }
+
+    fn fillet_in(&mut self, h: Handle, region: Handle, radius: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .round_in(h.0, region.0, radius, false)
+            .map(Handle)
+            .map_err(|e| coded_err(e, &["E0483"]))
+    }
+
+    fn chamfer_in(&mut self, h: Handle, region: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .round_in(h.0, region.0, distance, true)
+            .map(Handle)
+            .map_err(|e| coded_err(e, &["E0483"]))
     }
 
     fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {

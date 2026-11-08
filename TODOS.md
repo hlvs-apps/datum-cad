@@ -352,8 +352,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   and the base boundary), reusing the backend measurement path._
   _Source: `cut` extension eng-review (NOT-in-scope)._
 
-- **[P2] No selective chamfer/fillet on the edges of a post-boolean (cut/union) solid**
-  **Priority:** P2
+- **[DONE] No selective chamfer/fillet on the edges of a post-boolean (cut/union) solid** —
+  resolved by the REGION-SELECTED `fillet_in(solid, r, region)` / `chamfer_in(solid, d, region)`
+  builtins: they round/bevel exactly the sharp edges lying entirely inside-or-on a `region` solid
+  (9/33-point sampled containment per region solid, tangent-chain escape refused as `E0483`), so a
+  finished, multiply-cut part's hole rims / channel mouth can be treated after the cuts. The
+  tag-tracking fix below (edge identity through booleans) remains a possible future refinement but
+  is no longer blocking. Original entry:
+  **Priority:** P2 (was)
   `chamfer(solid, d)` / `fillet(solid, d)` are ALL-edges only, and on a finished part
   (many cuts) the all-edges op fails at ANY size (`E0433`) because cut/lip-retract slivers
   leave un-chamferable edges. The SELECTIVE `chamfer_edges`/`fillet_edges` only resolve

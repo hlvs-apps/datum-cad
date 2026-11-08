@@ -357,6 +357,8 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `shell(solid: Solid, open: FaceSet \| [FaceSet], thickness: Length)` | `Solid` | `shell(b, b.face_top, 2.0mm)` — **hollow** `solid` to a uniform wall `thickness`, removing the named open faces (an open-top cup). The open faces are **face sets** from `.face_<tag>` on a `box`: `top` / `bottom` / `xmin` / `xmax` / `ymin` / `ymax` / `all`. A tag naming no face → `E0434`; thickness **positive** and under half the smallest extent else `E0437`; the open set non-empty and not all faces else `E0438` |
 | `fillet_edges(edges: EdgeSet, radius: Length)` | `Solid` | `fillet_edges(b.edge_vertical, 5.0mm)` — round **only** the named edges of a solid at a uniform `radius` (the **selective** fillet). `edges` is an **edge set** from `.edge_<tag>` on a `box`: `top` (4 top-rim) / `bottom` (4 bottom-rim) / `vertical` (4 uprights) / `all` (12) — or an `edge_between(...)`. A tag naming no edge → `E0434`; radius **positive** else `E0435`; too large for the smallest selected edge → `E0436` |
 | `chamfer_edges(edges: EdgeSet, distance: Length)` | `Solid` | `chamfer_edges(b.edge_top, 2.0mm)` — bevel **only** the named edges at a uniform setback `distance` (the **selective** chamfer). Same edge sets and error codes as `fillet_edges` |
+| `fillet_in(solid: Solid, radius: Length, region: Solid)` | `Solid` | `fillet_in(carved, 2.0mm, move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm))` — round **only the edges of `solid` lying entirely inside-or-on the `region` solid** (the **region-selected** fillet). Works on **any** solid — after `cut`/`fuse`, on imports — where `fillet_edges` (box tags) cannot. An edge is selected iff it is a sharp edge between two faces and every sample point along it lies inside-or-on ONE region solid; partly-inside edges are left alone. radius **positive** else `E0429`; region selects nothing (or the round would propagate along a tangent chain past it) → `E0483`; kernel failure → `E0430` |
+| `chamfer_in(solid: Solid, distance: Length, region: Solid)` | `Solid` | `chamfer_in(part, 1.0mm, rim_region)` — bevel **only** the edges inside `region` (the region-selected chamfer). Same selection rule; `E0432` / `E0483` / `E0433` |
 | `edge_between(a: FaceSet, b: FaceSet)` | `EdgeSet` | `edge_between(b.face_top, b.face_xmin)` — the single edge **shared by two adjacent faces** (Approach C). The two faces must be **adjacent** and on the **same** solid (else `E0444`); pass the result to `fillet_edges`/`chamfer_edges` |
 | `spur_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length)` | `Solid` | `spur_gear(2.0mm, 17, 20deg, 6.0mm)` — real involute teeth |
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle)` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)` |
@@ -766,6 +768,37 @@ fn dims() -> (Length, Length) {
     return (24.0mm, 12.0mm);
 }
 ```
+
+### 6.8 Round the slot entry — `fillet_in` on a finished (cut) part
+
+`fillet_edges` only names the edges of a *primitive* `box`; once you `cut` a slot the tags are gone
+(`E0434`), and the all-edges `fillet` fails on a multi-cut part (`E0430`). Select the edges
+**geometrically** instead: a thin `box` region hugging exactly the edges you want, passed to
+`fillet_in` / `chamfer_in`. Only edges lying **entirely** inside the region are touched.
+
+```datum
+fn main() {
+    process fdm;
+    emit holder();
+}
+
+fn holder(slot_w: Length = 12.0mm, lead_in: Length = 2.0mm) -> Solid {
+    let body = box(80.0mm, 40.0mm, 50.0mm);
+    let slot = move(box(70.0mm, slot_w, 41.0mm), 5.0mm, 20.0mm - slot_w / 2.0, 10.0mm);
+    let carved = cut(body, slot);
+    // A 4mm-thick box around the slot opening at z = 50, 2mm past every mouth edge:
+    // it holds the 4 mouth edges whole, but not the outer rim (x 0..80 pokes out) nor
+    // the slot's vertical corners (they run down to z = 10).
+    let mouth = move(box(74.0mm, slot_w + 4.0mm, 4.0mm), 3.0mm, 18.0mm - slot_w / 2.0, 48.0mm);
+    return fillet_in(carved, lead_in, mouth);
+}
+```
+
+Region tips: make the region **a couple of mm longer than each edge** (an edge poking out by any
+amount is not selected); keep it **thin across** the edges so it doesn't swallow neighbours; a
+`union(...)` of boxes selects edges inside any ONE of them; a hollow frame `cut(box, box)` selects a
+rim. `E0483` means nothing qualified (or a rounded-end slot's tangent mouth loop runs out of the
+region — cover the whole loop).
 
 ---
 

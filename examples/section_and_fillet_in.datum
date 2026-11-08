@@ -1,0 +1,42 @@
+// section_and_fillet_in.datum — a phone dock with an INTERNAL slot, a hidden PCB
+// pocket and a cable channel; the slot mouth gets a lead-in round, the rim a bevel.
+//
+// `fillet_in(solid, radius, region)` / `chamfer_in(solid, distance, region)` round /
+// bevel ONLY the edges of `solid` that lie ENTIRELY inside-or-on the `region` solid.
+// The selection is GEOMETRIC, so — unlike `fillet_edges` (a `box` construction tag,
+// E0434 after any boolean) — it works on a FINISHED, multiply-cut part. The region is
+// usually a thin `move(box(...), ...)` hugging the edges you mean; it may be any solid
+// (here the rim region is a hollow frame `cut(box, box)`).
+//
+// Containment rule: an edge is selected iff it is a sharp edge between two faces and
+// every sample point along it lies inside-or-on ONE solid of the region. Edges only
+// partly inside (the slot's vertical corners, the outer top edges for the mouth
+// region) are left alone. A region selecting nothing is E0483.
+//
+// The internal features (slot, pocket, channel) are invisible in the four outside
+// views of `datum draw` — draw it with section views to verify them.
+
+fn main() {
+    process fdm;
+    emit dock();
+}
+
+fn dock(slot_w: Length = 12.0mm, lead_in: Length = 2.0mm, rim_bevel: Length = 1.0mm) -> Solid {
+    let body = box(80.0mm, 40.0mm, 50.0mm);
+    // The vertical phone slot, open at the top (z 10..50), centred in y.
+    let slot = move(box(70.0mm, slot_w, 41.0mm), 5.0mm, 20.0mm - slot_w / 2.0, 10.0mm);
+    // A hidden pocket for the charger PCB under the slot floor (z 3..7) ...
+    let pocket = move(box(50.0mm, 30.0mm, 4.0mm), 15.0mm, 5.0mm, 3.0mm);
+    // ... and a cable channel from the pocket out through the back face (y = 40).
+    let channel = move(box(6.0mm, 11.0mm, 4.0mm), 37.0mm, 30.0mm, 3.0mm);
+    let carved = cut(cut(cut(body, slot), pocket), channel);
+
+    // Lead-in round on the four slot-mouth edges only: a thin box around the opening.
+    let mouth = move(box(74.0mm, slot_w + 4.0mm, 4.0mm), 3.0mm, 18.0mm - slot_w / 2.0, 48.0mm);
+    let rounded = fillet_in(carved, lead_in, mouth);
+
+    // Bevel the four outer top-rim edges: a hollow frame that holds them but not the slot.
+    let rim = cut(move(box(84.0mm, 44.0mm, 4.0mm), -2.0mm, -2.0mm, 48.0mm),
+                  move(box(76.0mm, 36.0mm, 6.0mm), 2.0mm, 2.0mm, 47.0mm));
+    return chamfer_in(rounded, rim_bevel, rim);
+}

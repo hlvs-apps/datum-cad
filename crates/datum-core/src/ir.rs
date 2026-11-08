@@ -355,6 +355,23 @@ pub enum ShapeKind {
     /// result is always SMALLER in volume than the raw solid (material is removed at
     /// the bevelled edges).
     Chamfer { distance: Quantity },
+    /// `fillet_in(solid, radius, region)` — round ONLY the edges of the base solid
+    /// (`inputs[0]`) that lie ENTIRELY inside-or-on the `region` solid (`inputs[1]`),
+    /// with a uniform `radius`. Unlike [`FilletEdges`](ShapeKind::FilletEdges) (a
+    /// construction TAG on a primitive `box`), the selection is GEOMETRIC, so it works
+    /// on any solid — after `cut`/`fuse`, on an import, through a `move`. Lowers to
+    /// [`crate::geom::GeometryBackend::fillet_in`]; the containment rule (sharp manifold
+    /// edges whose 9 evenly spaced sample points all classify IN/ON the region) lives in
+    /// the backend. A non-positive `radius` is E0429, a region selecting no edge is
+    /// E0483, and a kernel fillet failure is E0430 — the all-edges `fillet` family.
+    FilletIn { radius: Quantity },
+    /// `chamfer_in(solid, distance, region)` — bevel ONLY the edges of the base solid
+    /// (`inputs[0]`) lying entirely inside-or-on the `region` solid (`inputs[1]`), with a
+    /// uniform setback `distance`. The chamfer analogue of
+    /// [`FilletIn`](ShapeKind::FilletIn), lowering to
+    /// [`crate::geom::GeometryBackend::chamfer_in`]. A non-positive `distance` is E0432,
+    /// a region selecting no edge is E0483, and a kernel chamfer failure is E0433.
+    ChamferIn { distance: Quantity },
     /// `move(solid, dx, dy, dz)` — rigidly TRANSLATE the base solid (`inputs[0]`)
     /// by `(dx, dy, dz)` mm in its own construction frame. Lowers to
     /// [`crate::geom::GeometryBackend::translate`] (a `gp_Trsf` translation in the

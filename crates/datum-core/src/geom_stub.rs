@@ -118,6 +118,35 @@ pub fn chamfer(design: &mut Design, solid: ShapeId, distance: Quantity, span: Sp
     design.add_shape(ShapeKind::Chamfer { distance }, span, vec![solid])
 }
 
+/// `fillet_in(solid, radius, region)` — round ONLY the edges of `solid` lying entirely
+/// inside-or-on `region`. Returns the new shape's id, construction-history-linked to the
+/// base solid (`inputs[0]`) and the region (`inputs[1]`), like a `cut`'s base + tool.
+/// Records the radius for lowering; positivity (E0429), the empty-selection guard
+/// (E0483) and the kernel failure (E0430) are enforced at geometry lowering.
+pub fn fillet_in(
+    design: &mut Design,
+    solid: ShapeId,
+    radius: Quantity,
+    region: ShapeId,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::FilletIn { radius }, span, vec![solid, region])
+}
+
+/// `chamfer_in(solid, distance, region)` — bevel ONLY the edges of `solid` lying entirely
+/// inside-or-on `region`. Same input layout as [`fillet_in`] (`[solid, region]`);
+/// positivity (E0432), the empty-selection guard (E0483) and the kernel failure (E0433)
+/// are enforced at geometry lowering.
+pub fn chamfer_in(
+    design: &mut Design,
+    solid: ShapeId,
+    distance: Quantity,
+    region: ShapeId,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::ChamferIn { distance }, span, vec![solid, region])
+}
+
 /// `move(solid, dx, dy, dz)` — rigidly TRANSLATE `solid` by `(dx, dy, dz)`. Returns
 /// the new shape's id, construction-history-linked to the base solid (`inputs[0]`) —
 /// the same single-shape-input shape a `fillet`/`chamfer` uses. Records the deltas
@@ -622,6 +651,10 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             | ShapeKind::Cut
             | ShapeKind::Fillet { .. }
             | ShapeKind::Chamfer { .. }
+            // A region-selected round/bevel follows its base (`inputs[0]`); the region
+            // (`inputs[1]`) only SELECTS edges and contributes no material.
+            | ShapeKind::FilletIn { .. }
+            | ShapeKind::ChamferIn { .. }
             // A rigid `move`/`rotate` follows the base solid (`inputs[0]`) for the
             // outer size — a translation/rotation is volume- and shape-preserving, so
             // the intrinsic (pitch) diameter the solid presents is unchanged.

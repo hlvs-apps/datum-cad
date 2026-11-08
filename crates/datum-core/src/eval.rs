@@ -1909,6 +1909,27 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::chamfer(&mut self.design, solid, distance, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `fillet_in(solid, radius, region)` / `chamfer_in(solid, distance, region)`
+            // round/bevel ONLY the edges of `solid` lying entirely inside-or-on the
+            // `region` solid — a single IR node with inputs `[solid, region]`, lowering to
+            // the backend's region-selected `fillet_in`/`chamfer_in`. The selection is
+            // GEOMETRIC (works after any boolean), done by the kernel at lowering. A
+            // non-positive size (E0429/E0432), a region selecting no edge (E0483), or a
+            // kernel failure (E0430/E0433) is rejected/failed at lowering.
+            "fillet_in" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let radius = self.arg_number(name, argv, 1, span)?;
+                let region = self.arg_shape(name, argv, 2, span)?;
+                let id = geom_stub::fillet_in(&mut self.design, solid, radius, region, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "chamfer_in" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let distance = self.arg_number(name, argv, 1, span)?;
+                let region = self.arg_shape(name, argv, 2, span)?;
+                let id = geom_stub::chamfer_in(&mut self.design, solid, distance, region, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `move(solid, dx, dy, dz)` rigidly TRANSLATES `solid` by the three
             // Length deltas — a single IR node like `fillet`, lowering to the OCCT
             // `gp_Trsf` translation. The `(0,0,0)` identity is valid; a non-finite
@@ -3986,6 +4007,8 @@ fn is_builtin(name: &str) -> bool {
             | "cut"
             | "fillet"
             | "chamfer"
+            | "fillet_in"
+            | "chamfer_in"
             | "move"
             | "rotate"
             | "rect_profile"

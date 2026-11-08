@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -39,6 +40,10 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass3d.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <Geom2d_Curve.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <gp_Pnt2d.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
@@ -1671,6 +1676,325 @@ std::size_t OcctCtx::chamfer_edges(std::size_t h, rust::Slice<const double> edge
     throw std::runtime_error(std::string("chamfer_edges: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT chamfer_edges: unknown C++ exception");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// REGION-SELECTED edge treatment (`fillet_in` / `chamfer_in`).
+//
+// The CONTAINMENT RULE (documented in LANGUAGE.md / the GeometryBackend trait): an edge
+// of the solid is selected iff
+//   1. it is not degenerate and has a 3D curve;
+//   2. it is a SHARP MANIFOLD edge — exactly two DISTINCT adjacent faces (a cylinder's
+//      seam, a free or a non-manifold edge is skipped) that are NOT tangent along it
+//      (outward normals within REGION_TANGENT_ANGLE at all of t = 1/4, 1/2, 3/4 of the
+//      edge means smooth/G1 — e.g. the boundary of an earlier fillet — which has nothing
+//      to round and makes the kernel fail);
+//   3. all of its sample points lie IN or ON ONE solid of the region
+//      (BRepClass3d_SolidClassifier, tolerance REGION_TOL): REGION_SAMPLES_LINE evenly
+//      spaced points (both endpoints included) for a straight edge, REGION_SAMPLES_CURVE
+//      for a curved one. Requiring the SAME region solid makes the rule exact for a
+//      straight edge in a convex region solid (a box, a cylinder) even when the region
+//      is a `union` with gaps; for curved edges / non-convex regions it is sampled.
+// Edges are enumerated with TopExp::MapShapesAndAncestors — each edge ONCE, in the
+// map's first-encounter order, a deterministic function of the shape (no hash-ordered
+// iteration leaks into the selection or the kernel call order).
+//
+// Region problems are E0483 (coded for the Rust wrapper): no solid in the region, a
+// region solid with no positive volume (inverted/open), a sample the classifier cannot
+// decide (UNKNOWN), an empty selection, or a selection whose round the kernel would
+// PROPAGATE along a tangent chain to edges outside the region.
+// ---------------------------------------------------------------------------
+
+static const double REGION_TOL = 1e-4;            // mm — IN/ON classification tolerance
+static const int REGION_SAMPLES_LINE = 9;         // points per straight edge (endpoints incl.)
+static const int REGION_SAMPLES_CURVE = 33;       // points per curved edge (endpoints incl.)
+static const double REGION_TANGENT_ANGLE = 1e-2;  // rad — below this the faces are tangent
+
+// The OUTWARD unit normal of `face` at the point of `edge` with pcurve parameter at the
+// fraction `frac` of the edge's range. Returns false when it cannot be evaluated (no
+// pcurve, a singular surface point) — the caller then treats the edge as SHARP (it never
+// skips an edge on a guess).
+static bool face_normal_on_edge(const TopoDS_Edge& edge, const TopoDS_Face& face,
+                                double frac, gp_Vec& normal) {
+  Standard_Real f = 0.0, l = 0.0;
+  Handle(Geom2d_Curve) pc = BRep_Tool::CurveOnSurface(edge, face, f, l);
+  if (pc.IsNull()) {
+    return false;
+  }
+  const gp_Pnt2d uv = pc->Value(f + frac * (l - f));
+  BRepAdaptor_Surface surf(face, Standard_False);
+  gp_Pnt p;
+  gp_Vec du, dv;
+  surf.D1(uv.X(), uv.Y(), p, du, dv);
+  gp_Vec n = du.Crossed(dv);
+  const double m = n.Magnitude();
+  if (!(m > 1e-12)) {
+    return false;
+  }
+  n.Divide(m);
+  if (face.Orientation() == TopAbs_REVERSED) {
+    n.Reverse();
+  }
+  normal = n;
+  return true;
+}
+
+// True iff the two faces meet TANGENTIALLY along `edge` (smooth at all three probes).
+static bool edge_is_smooth(const TopoDS_Edge& edge, const TopoDS_Face& f1,
+                           const TopoDS_Face& f2) {
+  static const double fracs[3] = {0.25, 0.5, 0.75};
+  for (double frac : fracs) {
+    gp_Vec n1, n2;
+    if (!face_normal_on_edge(edge, f1, frac, n1) || !face_normal_on_edge(edge, f2, frac, n2)) {
+      return false;  // undecidable -> treat as sharp
+    }
+    if (n1.Angle(n2) >= REGION_TANGENT_ANGLE) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// One solid of the region, with its classifier loaded once and a conservative bbox for
+// a cheap point rejection (a BRepBndLib box is never smaller than the shape).
+struct RegionSolid {
+  std::unique_ptr<BRepClass3d_SolidClassifier> classifier;
+  Bnd_Box box;
+};
+
+// Select the edges of `solid` lying entirely inside-or-on ONE solid of `region` (the
+// rule above). Throws "E0483: …" for an unusable region.
+static std::vector<TopoDS_Edge> select_edges_in_region(const TopoDS_Shape& solid,
+                                                       const TopoDS_Shape& region) {
+  std::vector<RegionSolid> rsolids;
+  for (TopExp_Explorer ex(region, TopAbs_SOLID); ex.More(); ex.Next()) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(ex.Current(), props);
+    const double vol = props.Mass();
+    if (!std::isfinite(vol) || !(vol > 0.0)) {
+      throw std::runtime_error(
+          "E0483: a region solid has no positive volume (it is open or inverted)");
+    }
+    RegionSolid rs;
+    rs.classifier.reset(new BRepClass3d_SolidClassifier(ex.Current()));
+    BRepBndLib::Add(ex.Current(), rs.box);
+    rs.box.Enlarge(REGION_TOL);
+    rsolids.push_back(std::move(rs));
+  }
+  if (rsolids.empty()) {
+    throw std::runtime_error("E0483: the region is not a solid (it encloses no volume)");
+  }
+
+  TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+  TopExp::MapShapesAndAncestors(solid, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+
+  std::vector<TopoDS_Edge> selected;
+  for (Standard_Integer i = 1; i <= edge_faces.Extent(); ++i) {
+    const TopoDS_Edge edge = TopoDS::Edge(edge_faces.FindKey(i));
+    if (edge.IsNull() || BRep_Tool::Degenerated(edge)) {
+      continue;
+    }
+    // Rule 2a: exactly two DISTINCT adjacent faces. The ancestor list is NOT
+    // deduplicated (a seam lists its face twice), so compare with IsSame.
+    TopoDS_Face f1, f2;
+    int distinct = 0;
+    for (TopTools_ListOfShape::Iterator it(edge_faces.FindFromIndex(i)); it.More();
+         it.Next()) {
+      const TopoDS_Face face = TopoDS::Face(it.Value());
+      if (distinct == 0) {
+        f1 = face;
+        distinct = 1;
+      } else if (!face.IsSame(f1) && (distinct == 1 || !face.IsSame(f2))) {
+        if (distinct == 1) {
+          f2 = face;
+        }
+        ++distinct;
+      }
+    }
+    if (distinct != 2) {
+      continue;
+    }
+    // Rule 3: every sample IN/ON the SAME region solid.
+    BRepAdaptor_Curve curve;
+    try {
+      curve = BRepAdaptor_Curve(edge);
+    } catch (const Standard_Failure&) {
+      continue;  // no 3D curve: not a roundable edge
+    }
+    const double a = curve.FirstParameter();
+    const double b = curve.LastParameter();
+    if (!std::isfinite(a) || !std::isfinite(b)) {
+      continue;
+    }
+    const int nsamples =
+        curve.GetType() == GeomAbs_Line ? REGION_SAMPLES_LINE : REGION_SAMPLES_CURVE;
+    bool inside_some = false;
+    for (RegionSolid& rs : rsolids) {
+      bool inside = true;
+      for (int k = 0; k < nsamples; ++k) {
+        const double t =
+            a + (b - a) * static_cast<double>(k) / static_cast<double>(nsamples - 1);
+        const gp_Pnt p = curve.Value(t);
+        if (rs.box.IsOut(p)) {
+          inside = false;
+          break;
+        }
+        rs.classifier->Perform(p, REGION_TOL);
+        const TopAbs_State st = rs.classifier->State();
+        if (st == TopAbs_UNKNOWN) {
+          throw std::runtime_error(
+              "E0483: a point could not be classified against the region (the region solid "
+              "is likely malformed)");
+        }
+        if (st != TopAbs_IN && st != TopAbs_ON) {
+          inside = false;
+          break;
+        }
+      }
+      if (inside) {
+        inside_some = true;
+        break;
+      }
+    }
+    if (!inside_some) {
+      continue;
+    }
+    // Rule 2b: skip a SMOOTH edge (the two faces meet tangentially).
+    if (edge_is_smooth(edge, f1, f2)) {
+      continue;
+    }
+    selected.push_back(edge);
+  }
+  return selected;
+}
+
+// O1 (tangent-chain escape): BRepFilletAPI propagates a round along TANGENT-continuous
+// edge chains, so the kernel contour of a selected seed may include edges OUTSIDE the
+// region. Count the contour edges that were not selected; the caller rejects any.
+template <typename Builder>
+static std::size_t count_propagated_edges(Builder& mk,
+                                          const std::vector<TopoDS_Edge>& selected) {
+  std::size_t escaped = 0;
+  for (Standard_Integer ic = 1; ic <= mk.NbContours(); ++ic) {
+    for (Standard_Integer ie = 1; ie <= mk.NbEdges(ic); ++ie) {
+      const TopoDS_Edge& e = mk.Edge(ic, ie);
+      bool known = false;
+      for (const TopoDS_Edge& s : selected) {
+        if (s.IsSame(e)) {
+          known = true;
+          break;
+        }
+      }
+      if (!known) {
+        ++escaped;
+      }
+    }
+  }
+  return escaped;
+}
+
+std::size_t OcctCtx::edges_in_region(std::size_t h, std::size_t region) {
+  try {
+    const TopoDS_Shape& solid = at(h);
+    const TopoDS_Shape& reg = at(region);
+    if (solid.IsNull() || reg.IsNull()) {
+      throw std::runtime_error("the solid or the region is null");
+    }
+    return select_edges_in_region(solid, reg).size();
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT edges_in_region: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("edges_in_region: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT edges_in_region: unknown C++ exception");
+  }
+}
+
+// Add every selected edge to the builder, reject a tangent-chain escape, build, and
+// return the result (or throw). Shared by the fillet and chamfer branches.
+template <typename Builder>
+static TopoDS_Shape build_round(Builder& mk, const std::vector<TopoDS_Edge>& selected,
+                                double size) {
+  for (const TopoDS_Edge& e : selected) {
+    mk.Add(size, e);  // a chamfer's single-size Add is symmetric (same setback both faces)
+  }
+  const std::size_t escaped = count_propagated_edges(mk, selected);
+  if (escaped > 0) {
+    throw std::runtime_error(
+        "E0483: the round would propagate along a tangent chain to " +
+        std::to_string(escaped) +
+        " edge(s) outside the region — enlarge the region to cover the whole tangent chain");
+  }
+  mk.Build();
+  if (!mk.IsDone()) {
+    throw std::runtime_error("the kernel operation did not converge");
+  }
+  return mk.Shape();
+}
+
+std::size_t OcctCtx::round_in(std::size_t h, std::size_t region, double size,
+                              bool chamfer) {
+  const std::string op = chamfer ? "chamfer_in" : "fillet_in";
+  // The selected-edge count, kept outside the try so every failure message names it.
+  std::size_t nsel = 0;
+  try {
+    if (!std::isfinite(size) || size <= 0.0) {
+      throw std::runtime_error("the size must be positive and finite");
+    }
+    const TopoDS_Shape& solid = at(h);
+    const TopoDS_Shape& reg = at(region);
+    if (solid.IsNull() || reg.IsNull()) {
+      throw std::runtime_error("the solid or the region is null");
+    }
+    const std::vector<TopoDS_Edge> selected = select_edges_in_region(solid, reg);
+    nsel = selected.size();
+    if (selected.empty()) {
+      // Coded for the Rust wrapper (lifted into GeometryError.code) — never a silent
+      // no-op round.
+      throw std::runtime_error(
+          "E0483: no edge of the solid lies entirely inside-or-on the region");
+    }
+    // A round over an INVALID input cannot be trusted; say so distinctly rather than
+    // blaming the radius.
+    if (!BRepCheck_Analyzer(solid).IsValid()) {
+      throw std::runtime_error(
+          "the input solid is not a valid B-rep (BRepCheck), so it cannot be rounded "
+          "reliably");
+    }
+    TopoDS_Shape result;
+    if (chamfer) {
+      BRepFilletAPI_MakeChamfer mk(solid);
+      result = build_round(mk, selected, size);
+    } else {
+      BRepFilletAPI_MakeFillet mk(solid);
+      result = build_round(mk, selected, size);
+    }
+    if (result.IsNull()) {
+      throw std::runtime_error("the operation produced a null shape");
+    }
+    TopExp_Explorer has_solid(result, TopAbs_SOLID);
+    if (!has_solid.More()) {
+      throw std::runtime_error("the operation produced no solid");
+    }
+    // No silent garbage: the result must ALWAYS be a valid B-rep.
+    if (!BRepCheck_Analyzer(result).IsValid()) {
+      throw std::runtime_error("the operation produced an invalid solid");
+    }
+    shapes.push_back(result);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error("OCCT " + op + " on " + std::to_string(nsel) +
+                             " selected edge(s): " + e.GetMessageString());
+  } catch (const std::exception& e) {
+    const std::string msg = e.what();
+    if (msg.rfind("E0483:", 0) == 0) {
+      throw;  // keep the leading code tag intact for the Rust wrapper
+    }
+    throw std::runtime_error(op + " on " + std::to_string(nsel) + " selected edge(s): " +
+                             msg);
+  } catch (...) {
+    throw std::runtime_error("OCCT " + op + ": unknown C++ exception");
   }
 }
 

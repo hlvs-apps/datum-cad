@@ -737,6 +737,8 @@ All take **positional arguments only**.
 | `rotate(solid, ax, ay, az, angle)` | `(Solid, Number, Number, Number, Angle)` | `Solid` |
 | `fillet_edges(edges, radius)` | `(EdgeSet, Length)` | `Solid` |
 | `chamfer_edges(edges, distance)` | `(EdgeSet, Length)` | `Solid` |
+| `fillet_in(solid, radius, region)` | `(Solid, Length, Solid)` | `Solid` |
+| `chamfer_in(solid, distance, region)` | `(Solid, Length, Solid)` | `Solid` |
 | `edge_between(a, b)` | `(FaceSet, FaceSet)` | `EdgeSet` |
 | `shell(solid, open, thickness)` | `(Solid, FaceSet \| [FaceSet], Length)` | `Solid` |
 | `rect_profile(w, h)` | `(Length, Length)` | `Profile` |
@@ -855,6 +857,23 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   `.edge_<tag>` access or `edge_between(...)`. radius/distance **positive** (`E0435`); too large
   for the smallest *selected* edge → `E0436`; a tag naming no edge → `E0434`. Example:
   `fillet_edges(box(50.0mm, 30.0mm, 20.0mm).edge_vertical, 5.0mm)`.
+- `fillet_in(solid, radius, region)` / `chamfer_in(solid, distance, region)` round/bevel **only the
+  edges of `solid` that lie entirely inside-or-on the `region` solid** — the **region-selected** form.
+  Unlike `fillet_edges` (construction tags of a primitive `box`, `E0434` after any boolean), the
+  selection is **geometric**, so it works on **any** solid: after `cut`/`fuse`, on an import, through a
+  `move`. The region is usually a thin `move(box(...), ...)` hugging the edges you mean; it may be any
+  solid (a `union` of boxes, a hollow `cut(box, box)` frame). **Containment rule** (deterministic): an
+  edge is selected iff (1) it is a **sharp manifold edge** — exactly two distinct adjacent faces that are
+  not tangent along it (cylinder seams and already-rounded/smooth edges are skipped), and (2) **every
+  sample point** along it — 9 evenly spaced points for a straight edge, 33 for a curved one, both
+  endpoints included — lies inside-or-on **one** solid of the region (tolerance `1e-4` mm). This is
+  exact for straight edges in a convex region solid (a box); an edge only *partly* inside (it pokes out
+  of the region) is **not** selected. radius/distance **positive** (`E0429` / `E0432`); a region that
+  selects **no** edge — or whose round the kernel would **propagate** along a tangent-continuous chain
+  to edges outside the region, or that is not a valid closed solid — is `E0483`; a kernel failure
+  (radius too large for the shortest selected edge or its faces) is `E0430` / `E0433`, naming the size
+  and the selected-edge count. Example — the lead-in round on a slot's mouth:
+  `fillet_in(cut(body, slot), 2.0mm, move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm))`.
 - `edge_between(a, b)` (Approach C) names the **single edge shared by two adjacent faces** — pass
   it to `fillet_edges`/`chamfer_edges`. The faces must be adjacent and on the same solid, sharing
   exactly one edge (else `E0444`). Example: `edge_between(b.face_top, b.face_xmin)`.
@@ -1257,7 +1276,9 @@ degenerate `shell` thickness / open-face set, `E0439` degenerate profile dimensi
 `E0440` degenerate-or-runaway `arc_path`/`helix_path`, `E0441` non-positive `extrude`/`loft` height,
 `E0442` a `loft` with fewer than 2 (or more than the 256-section cap) profiles, `E0443` an
 `extrude`/`sweep`/`loft` kernel build failure (self-intersecting sweep, incompatible loft sections),
-`E0444` an `edge_between(...)` that does not name exactly one shared edge.
+`E0444` an `edge_between(...)` that does not name exactly one shared edge, `E0483` a
+`fillet_in`/`chamfer_in` region that selects no edge (or whose round would propagate past it, or that
+is not a valid closed solid).
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no

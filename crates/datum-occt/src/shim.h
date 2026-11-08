@@ -214,6 +214,20 @@ struct OcctCtx {
   std::size_t chamfer_edges(std::size_t h, rust::Slice<const double> edges,
                             double distance);
 
+  // REGION-SELECTED edge treatment (`fillet_in` / `chamfer_in`). Selects the edges of
+  // solid `h` lying ENTIRELY inside-or-on the `region` solid(s) — a sharp manifold edge
+  // (two distinct, non-tangent adjacent faces) whose 9 evenly spaced sample points all
+  // classify IN/ON (BRepClass3d_SolidClassifier, tol 1e-4 mm) — then rounds them with
+  // BRepFilletAPI_MakeFillet (`chamfer` false) or bevels them with
+  // BRepFilletAPI_MakeChamfer (`chamfer` true) at `size`, REQUIRING IsDone() and (for a
+  // valid input) a valid result. An empty selection throws "E0483: …" (the Rust wrapper
+  // lifts the code); a kernel failure throws a message naming the selected edge count.
+  std::size_t round_in(std::size_t h, std::size_t region, double size, bool chamfer);
+
+  // The NUMBER of edges of `h` the region selection above would pick (no kernel op) —
+  // a measurement for tests / diagnostics. Throws on a null shape or an empty region.
+  std::size_t edges_in_region(std::size_t h, std::size_t region);
+
   // Sweep + loft (Pillar 2 Phase 3).
   // Drag the planar profile FACE `h` along an EXACT spine the lowerer parameterized:
   //   `kind` 0 = ARC: a true circular-arc edge of `radius` swept through `angle`

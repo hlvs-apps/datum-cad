@@ -648,11 +648,11 @@ disambiguation.
 | E0426 | — | `a circular_pattern's radius must be positive` |
 | E0427 | — | `a revolve's width and height must both be positive` |
 | E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` |
-| E0429 | — | `a fillet's radius must be positive` |
-| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` |
+| E0429 | — | `a fillet's radius must be positive` / `fillet_in's radius must be positive` |
+| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count) |
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
-| E0432 | — | `a chamfer's distance must be positive` |
-| E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` |
+| E0432 | — | `a chamfer's distance must be positive` / `chamfer_in's distance must be positive` |
+| E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` / `could not chamfer the region-selected edges at distance …` (`chamfer_in`) |
 | E0434 | — | `.face_… / .edge_… names no faces/edges on this solid` (a zero-match face/edge tag) |
 | E0435 | — | `a fillet's radius must be positive` / `a chamfer's distance must be positive` (selective `fillet_edges`/`chamfer_edges`) |
 | E0436 | — | `could not fillet/chamfer the selected edges … — the radius/distance is likely too large for the smallest selected edge` |
@@ -684,6 +684,7 @@ disambiguation.
 | E0462 | — | `insertion_channel` **breaches the far wall** of the base (the seat depth ≥ the body extent along the entry normal) without `insertion_channel_through` |
 | E0463 | — | `insertion_channel`'s **insert is an STL mesh** (no reliable analytic offset/sweep — supply a STEP solid), or its `insertion_channel_fit` class has **no positive clearance** (an interference/transition fit — use a clearance shaft class g6/f7) |
 | E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
+| E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -1008,6 +1009,20 @@ disambiguation.
   collision is a *trapped* joint handed to the M3 twist search, not this error). **Fix:** not a source bug in
   the datum sense — measure on a real kernel, or give the parts a cleaner mating feature so a straight
   separation is unambiguous; a genuinely trapped bayonet is expected to be *Trapped*, not `E0482`.
+- **`E0483` (geom): a `fillet_in` / `chamfer_in` region selects no usable edge set.** The region-selected
+  round/bevel only touches edges that lie **entirely** inside-or-on **one** solid of the `region` (every one of
+  the 9 — or, for a curved edge, 33 — evenly spaced sample points along the edge, endpoints included, within
+  `1e-4` mm) **and** are sharp edges between two distinct faces (cylinder seams and already-smooth edges, e.g.
+  an earlier fillet's boundary, are skipped). It fires when (a) **no** edge qualifies — the region misses the
+  part, is too small to enclose a whole edge, or straddles the edge's ends; (b) the kernel would **propagate**
+  the round along a **tangent-continuous chain** (a rounded-end slot's mouth: line → arc → line) to edges
+  **outside** the region — never rounded silently; or (c) the region is not a valid closed solid (no volume,
+  inverted, or unclassifiable). **Fix:** (a) enlarge/move the region box so it fully encloses the edges you
+  mean (a thin box hugging them, a couple of mm past each end, is the idiom), e.g.
+  `move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm)` around a 70×12 slot mouth at `z = 50`; (b)
+  enlarge the region to cover the **whole** tangent chain (the entire mouth loop); (c) build the region from
+  `box`/`cylinder` solids. A kernel failure on a non-empty selection is `E0430` (fillet) / `E0433` (chamfer),
+  not `E0483` — reduce the size; a non-positive size is `E0429` / `E0432`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
