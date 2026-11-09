@@ -34,26 +34,34 @@ use std::fmt::Write as _;
 const PX_PER_MM: f64 = 4.0;
 
 /// A standard orthographic / pictorial view direction. Fixed set for Phase 1.
+///
+/// The sheet is a **third-angle projection** (the layout puts TOP directly above FRONT
+/// and RIGHT directly right of FRONT, and the title block says so): each view is the part
+/// as seen FROM the side it is named after. The backend's HLR projector and the shaded
+/// renderer's camera both put the EYE on the `+dir` side of [`ViewDir::dir`] — verified
+/// with a blind hole: `dir = +Z` draws a top-face hole VISIBLE, `dir = -Z` draws it hidden.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ViewDir {
-    /// Looking along `-Y` at the XZ face.
+    /// Seen from the FRONT (eye at `-Y`, looking toward `+Y`) — the XZ face.
     Front,
-    /// Looking along `-Z` at the XY face.
+    /// Seen from ABOVE (eye at `+Z`, looking down) — the XY face.
     Top,
-    /// Looking along `-X` at the YZ face.
+    /// Seen from the RIGHT (eye at `+X`, looking toward `-X`) — the YZ face.
     Right,
-    /// A pictorial isometric view (looking along `+X+Y+Z`).
+    /// A pictorial isometric view from front-right-above (eye at `+X -Y +Z`), showing the
+    /// same three faces as FRONT / TOP / RIGHT.
     Iso,
 }
 
 impl ViewDir {
-    /// The HLR projection direction (looking ALONG this vector toward the part).
+    /// The HLR projection direction: the vector from the part TOWARD the eye (the
+    /// backend's projector and camera sit on the `+dir` side).
     pub fn dir(self) -> (f64, f64, f64) {
         match self {
-            ViewDir::Front => (0.0, -1.0, 0.0), // look along -Y (the XZ face)
-            ViewDir::Top => (0.0, 0.0, -1.0),   // look along -Z (the XY face)
-            ViewDir::Right => (-1.0, 0.0, 0.0), // look along -X (the YZ face)
-            ViewDir::Iso => (1.0, 1.0, 1.0),    // pictorial
+            ViewDir::Front => (0.0, -1.0, 0.0), // eye at -Y (the XZ face)
+            ViewDir::Top => (0.0, 0.0, 1.0),    // eye above, at +Z (the XY face)
+            ViewDir::Right => (1.0, 0.0, 0.0),  // eye at +X (the YZ face)
+            ViewDir::Iso => (1.0, -1.0, 1.0),   // pictorial, eye front-right-above
         }
     }
 
@@ -64,13 +72,15 @@ impl ViewDir {
     /// every `up` is non-parallel to its `dir` so the page-X cross product is well-defined:
     ///
     /// - FRONT `dir=(0,-1,0)`, `up=(0,0,1)` ⇒ page-X=+X, page-up=+Z (X-horizontal, Z-vertical).
-    /// - TOP `dir=(0,0,-1)`, `up=(0,-1,0)` ⇒ page-X=+X (aligns with FRONT on X), page-up=-Y.
-    /// - RIGHT `dir=(-1,0,0)`, `up=(0,0,1)` ⇒ page-up=+Z (aligns with FRONT on Z).
-    /// - ISO `up=(0,0,1)` ⇒ Z up, the conventional pictorial.
+    /// - TOP `dir=(0,0,1)`, `up=(0,1,0)` ⇒ page-X=+X (aligns with FRONT on X), page-up=+Y:
+    ///   the part's front edge (`-Y`) is the view's bottom edge, nearest the FRONT view.
+    /// - RIGHT `dir=(1,0,0)`, `up=(0,0,1)` ⇒ page-X=+Y, page-up=+Z (aligns with FRONT on
+    ///   Z): the part's front edge (`-Y`) is the view's left edge, nearest the FRONT view.
+    /// - ISO `dir=(1,-1,1)`, `up=(0,0,1)` ⇒ Z up, the conventional pictorial.
     pub fn up(self) -> (f64, f64, f64) {
         match self {
             ViewDir::Front => (0.0, 0.0, 1.0),
-            ViewDir::Top => (0.0, -1.0, 0.0),
+            ViewDir::Top => (0.0, 1.0, 0.0),
             ViewDir::Right => (0.0, 0.0, 1.0),
             ViewDir::Iso => (0.0, 0.0, 1.0),
         }
@@ -388,8 +398,9 @@ pub struct ProjectedSection {
 /// at least one view projects. But all-views-empty is the hard error **E0470**
 /// ("drawing projection produced no visible edges"), never a blank SVG.
 ///
-/// Overall extents come from three `bounding_extent` measures (X, Y, Z); if ANY errors
-/// (the stub / no-kernel path), `overall` is `None` and the title block shows "—" — the
+/// Overall extents come from the TIGHT box
+/// ([`measure_bbox_tight`](GeometryBackend::measure_bbox_tight)); if it errors (the
+/// stub / no-kernel path), `overall` is `None` and the title block shows "—" — the
 /// discharge-engine Indeterminate policy, never a fabricated dimension.
 pub fn project_drawing(
     backend: &mut impl GeometryBackend,
@@ -544,21 +555,19 @@ pub fn project_drawing_with(
         }
     }
 
-    // Overall extents along X/Y/Z. Any unmeasurable axis ⇒ no overall (the title block
-    // shows "—"); never a fabricated number from a partial measure.
-    let overall = match (
-        backend.bounding_extent(root, 1.0, 0.0, 0.0),
-        backend.bounding_extent(root, 0.0, 1.0, 0.0),
-        backend.bounding_extent(root, 0.0, 0.0, 1.0),
-    ) {
-        // Quantize the measured extents (the same 1e-4 mm determinism knob the
-        // segments use): a raw OCCT `bounding_extent` carries ~1e-7 kernel noise
-        // (e.g. 60.0000002), which the title block must not show verbatim.
-        (Ok(x), Ok(y), Ok(z)) => {
-            Some((crate::geom::quantize(x), crate::geom::quantize(y), crate::geom::quantize(z)))
-        }
-        _ => None,
-    };
+    // Overall extents along X/Y/Z from the TIGHT box (a reported dimension: the
+    // conservative `bounding_extent` box over-states filleted / tilted parts by
+    // millimetres). Unmeasurable or non-finite ⇒ no overall (the title block shows "—");
+    // never a fabricated number.
+    let overall = backend.measure_bbox_tight(root).ok().and_then(|bb| {
+        // Quantize the measured extents (the same 1e-4 mm determinism knob the segments
+        // use): a raw OCCT box carries ~1e-7 kernel noise (e.g. 60.0000002), which the
+        // title block must not show verbatim.
+        let q = |i: usize| crate::geom::quantize(bb.max[i] - bb.min[i]);
+        let (x, y, z) = (q(0), q(1), q(2));
+        let ok = |v: f64| v.is_finite() && v >= 0.0;
+        (ok(x) && ok(y) && ok(z)).then_some((x, y, z))
+    });
 
     let drawing = Drawing {
         title,
@@ -612,7 +621,8 @@ pub fn project_sections(
         ))
         .with_code("E0484"));
     }
-    let bbox = backend.measure_bbox(root).map_err(|e| {
+    // The TIGHT box: a plane in the conservative box's slack would cut nothing.
+    let bbox = backend.measure_bbox_tight(root).map_err(|e| {
         GeometryError::new(format!(
             "section views need the part's measured extent, which is unavailable: {}",
             e.message
@@ -1551,7 +1561,13 @@ impl Drawing {
                 x: tx,
                 y: row(2.0),
                 size: 3.0,
-                content: format!("scale: {}:1   units: {}", format_value(scale), self.units),
+                // The projection method is part of the sheet (ISO 5456-2): the views are
+                // laid out and seen third-angle (see `ViewDir`).
+                content: format!(
+                    "scale: {}:1   units: {}   3rd-angle projection",
+                    format_value(scale),
+                    self.units
+                ),
             },
             TextP {
                 x: tx,
@@ -1984,6 +2000,14 @@ mod tests {
         ) -> GeometryResult<f64> {
             match self.extent {
                 Some(e) => Ok(e),
+                None => Err(GeometryError::new("mock: unmeasurable")),
+            }
+        }
+        // The drawing's `overall` reads the (tight) box: a cube of side `extent` at the
+        // origin, or unmeasurable.
+        fn measure_bbox(&mut self, _h: Handle) -> GeometryResult<crate::geom::BBox> {
+            match self.extent {
+                Some(e) => Ok(crate::geom::BBox { min: [0.0; 3], max: [e; 3] }),
                 None => Err(GeometryError::new("mock: unmeasurable")),
             }
         }
@@ -2864,7 +2888,14 @@ mod tests {
         assert_eq!(ViewDir::Front.up(), (0.0, 0.0, 1.0));
         assert_eq!(ViewDir::Right.up(), (0.0, 0.0, 1.0));
         assert_eq!(ViewDir::Iso.up(), (0.0, 0.0, 1.0));
-        assert_eq!(ViewDir::Top.up(), (0.0, -1.0, 0.0));
+        assert_eq!(ViewDir::Top.up(), (0.0, 1.0, 0.0));
+        // Third-angle: every view is seen FROM the side it is named after (the backend's
+        // eye sits on the +dir side) — TOP from above, RIGHT from +X, FRONT from -Y, and
+        // the ISO from front-right-above so it shows those same three faces.
+        assert_eq!(ViewDir::Front.dir(), (0.0, -1.0, 0.0));
+        assert_eq!(ViewDir::Top.dir(), (0.0, 0.0, 1.0));
+        assert_eq!(ViewDir::Right.dir(), (1.0, 0.0, 0.0));
+        assert_eq!(ViewDir::Iso.dir(), (1.0, -1.0, 1.0));
 
         // For every view, up × dir is non-zero (up not parallel to dir), so page-X is
         // well-defined.
@@ -2960,13 +2991,18 @@ mod tests {
         // `--section`) sheet must stay BYTE-identical in all three formats. A change here
         // means the default drawing output changed — never update these constants to make
         // a feature pass unless the default output is MEANT to change.
+        //
+        // Re-baselined ONCE, deliberately: the title block now states the projection
+        // method (`3rd-angle projection`, ISO 5456-2) alongside the TOP/RIGHT/ISO view
+        // direction fix (the fixture's segments are fixed 2D data, so only that text row
+        // moved the bytes).
         let d = frozen_fixture_drawing();
         let svg = crate::geom::fnv1a_hex(d.render_svg().as_bytes());
         let pdf = crate::geom::fnv1a_hex(&d.render_pdf());
         let png = crate::geom::fnv1a_hex(&d.render_png());
         assert_eq!(
             (svg.as_str(), pdf.as_str(), png.as_str()),
-            ("5cd5c48db53e85b6", "391bc730c3dd2cc0", "3c7b91def56c7bee"),
+            ("5d3a4b69307ca1fc", "a6c6e702bbc747e5", "2625f345096ede22"),
             "the default sheet bytes changed"
         );
     }

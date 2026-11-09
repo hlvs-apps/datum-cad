@@ -1090,11 +1090,20 @@ pub trait GeometryBackend {
     /// This is a MEASUREMENT (like [`GeometryBackend::volume`]): a backend that
     /// cannot measure (the dependency-free [`StubBackend`]) returns an `Err`, never a
     /// fabricated number. The returned value is guaranteed finite and non-negative.
+    ///
+    /// The box is CONSERVATIVE, not tight: `BRepBndLib::Add` boxes B-spline control
+    /// poles, a planar face's UV rectangle and the shape tolerances, so on filleted /
+    /// tilted / post-boolean geometry it can over-state the extent by millimetres. That
+    /// is the safe direction for the ALGORITHMIC callers (sweep, insertion and retraction
+    /// lengths); a REPORTED dimension uses [`GeometryBackend::measure_bbox_tight`].
     fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64>;
 
     /// The axis-aligned bounding box (mm) of solid `h`. The OCCT backend builds the
     /// exact-geometry box (`Bnd_Box` + `BRepBndLib::Add`, like
-    /// [`GeometryBackend::bounding_extent`]) and returns its `min`/`max` corners.
+    /// [`GeometryBackend::bounding_extent`]) and returns its `min`/`max` corners. Like
+    /// `bounding_extent` it is a fast CONSERVATIVE enclosure (it may be looser than the
+    /// part) — right for safety bounds (robot grasp clearance, motion-inference radii);
+    /// a dimension shown to the user comes from [`GeometryBackend::measure_bbox_tight`].
     ///
     /// The default errors so a backend that measures no boxes need not provide it — an
     /// unmeasurable `measure_bbox` surfaces as a clean `Err` (mapped to *indeterminate*
@@ -1104,6 +1113,21 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not support bounding-box measurement (measure_bbox unimplemented)",
         ))
+    }
+
+    /// The TIGHT axis-aligned bounding box (mm) of solid `h` — the box a REPORTED
+    /// dimension uses (the `datum draw` title block's `overall`, the `--section` extent
+    /// check). The OCCT backend uses `BRepBndLib::AddOptimal` on the exact geometry with
+    /// no tolerance inflation (a mesh-only shape such as an imported STL falls back to
+    /// its triangulation), so a filleted or tilted part reports its true extent instead of
+    /// [`measure_bbox`](Self::measure_bbox)'s conservative one. Deterministic for a given
+    /// shape; callers quantize before display.
+    ///
+    /// The default delegates to [`measure_bbox`](Self::measure_bbox), so a backend (or a
+    /// focused test mock) with a single box notion need not provide both; an
+    /// unmeasurable box is an `Err`, never a fabricated one.
+    fn measure_bbox_tight(&mut self, h: Handle) -> GeometryResult<BBox> {
+        self.measure_bbox(h)
     }
 
     /// The world-space VOLUMETRIC centroid (mm) — the true center of mass — of solid `h`.

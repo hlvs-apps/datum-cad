@@ -1316,8 +1316,17 @@ Subcommands (each accepts a `.datum` file or a module directory):
   single emitted deliverable, and write a **deterministic 2D engineering drawing** (M11). The
   emitted solid is HLR-projected from the OCCT B-rep into the **four** standard views —
   **front, top, right, iso** — and laid out in a fixed 2×2 grid on a 297×210 (A4) sheet, with
-  view labels and a **title block** (part name, measured overall W×D×H mm, scale, units,
-  `datum cad v<VERSION>`, sheet 1/1). The **output format is chosen by the extension**:
+  view labels and a **title block** (part name, measured overall W×D×H mm, scale, units, the
+  projection method, `datum cad v<VERSION>`, sheet 1/1). The sheet is a **third-angle projection**
+  (stated in the title block): every view is the part seen **from** the side it is named after —
+  **FRONT** from `−Y` (`+X` right, `+Z` up), **TOP** from **above** (`+Z`; `+X` right, `+Y` up, so
+  the part's front edge is the view's bottom edge, next to FRONT), **RIGHT** from `+X` (`+Y` right,
+  `+Z` up, front edge on the left, next to FRONT), and **ISO** from front-right-above (`+X −Y +Z`),
+  showing those same three faces. A feature on the top face is therefore **solid** in TOP, not dashed.
+  The **overall** W×D×H is the part's **tight** bounding box (OCCT `BRepBndLib::AddOptimal`, exact
+  geometry, no tolerance inflation), so a filleted or tilted part reports its true size (the fast
+  conservative box the solver uses internally for sweep / insertion / grasp bounds can be millimetres
+  larger). The **output format is chosen by the extension**:
   - **`.svg`** — the Phase-1 deterministic SVG vector sheet.
   - **`.pdf`** — a deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14
     Helvetica) — the literal Pillar-1 "vector PDF drawing" (validated with `qpdf --check`).

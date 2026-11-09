@@ -364,6 +364,13 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code);
 // void-box shape throws (-> a Rust Err), never a fabricated box.
 BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h);
 
+// The TIGHT axis-aligned bounding box (mm) — what a REPORTED dimension uses (the drawing
+// title block, the section extent check). BRepBndLib::AddOptimal on the exact geometry,
+// no tolerance inflation (measure_bbox's BRepBndLib::Add boxes B-spline poles / planar UV
+// rectangles / tolerances and can be millimetres loose); a mesh-only STL falls back to its
+// triangulation. A null / void-box shape throws (-> a Rust Err).
+BBoxResult measure_bbox_tight(OcctCtx& ctx, std::size_t h);
+
 // Measure a solid's VOLUMETRIC centroid (center of mass, mm). A FREE function (returns
 // the shared `CentroidResult` struct, like `measure_bbox`). Uses BRepGProp::VolumeProperties
 // + GProp_GProps::CentreOfMass — the SAME machinery `volume` and the assembly-member

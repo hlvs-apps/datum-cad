@@ -256,6 +256,9 @@ mod ffi {
         // importers / `measure_mate`) because it returns the shared `BBoxResult` struct.
         // A null / void-box shape -> Err.
         fn measure_bbox(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<BBoxResult>;
+        // The TIGHT box (BRepBndLib::AddOptimal, no tolerance inflation) for REPORTED
+        // dimensions; `measure_bbox` stays the fast conservative enclosure.
+        fn measure_bbox_tight(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<BBoxResult>;
         // Measure a solid's VOLUMETRIC centroid (center of mass). A FREE function (like
         // `measure_bbox`) because it returns the shared `CentroidResult` struct. Feeds the
         // assembly-motion inference mating-axis SIGN. A null / zero-volume shape -> Err.
@@ -813,6 +816,14 @@ impl GeometryBackend for OcctBackend {
 
     fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
         let r = ffi::measure_bbox(self.ctx.pin_mut(), h.0).map_err(err)?;
+        Ok(BBox {
+            min: [r.min_x, r.min_y, r.min_z],
+            max: [r.max_x, r.max_y, r.max_z],
+        })
+    }
+
+    fn measure_bbox_tight(&mut self, h: Handle) -> GeometryResult<BBox> {
+        let r = ffi::measure_bbox_tight(self.ctx.pin_mut(), h.0).map_err(err)?;
         Ok(BBox {
             min: [r.min_x, r.min_y, r.min_z],
             max: [r.max_x, r.max_y, r.max_z],

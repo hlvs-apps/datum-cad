@@ -219,8 +219,14 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Effort: human ~1 wk → CC a session (deterministic 2D dimension-line layout is the bulk of it)._  
   _Source: M11 drawings spec §7(d)._
 
-- **[P2] The standard TOP and RIGHT views are seen from the WRONG side (BOTTOM / LEFT)**  
-  **Priority:** P2  
+- **[DONE] The standard TOP and RIGHT views are seen from the WRONG side (BOTTOM / LEFT)**  
+  _Done: `ViewDir::Top` is now `dir = (0,0,1), up = (0,1,0)` (seen from above), `ViewDir::Right`
+  `dir = (1,0,0), up = (0,0,1)` (seen from +X), and the ISO moved from `(1,1,1)` (back-right-top) to
+  `(1,-1,1)` (front-right-top) so it shows the same three faces. The title block now states
+  `3rd-angle projection`; the frozen-sheet fixture was re-baselined for that text row (its 2D
+  segments are fixed data, so the flip itself does not move it; the CLI determinism tests compare
+  two runs, not goldens). New OCCT test `drawing_views.rs` pins TOP/RIGHT pocket mouths as VISIBLE.
+  The configure GUI plans and robot-plan sheets follow automatically (same `ViewDir`)._  
   Found while building `--section`: the HLR projector's eye sits on the `+dir` side of
   `project_hlr`'s view direction (verified: `dir = (0,0,1)` sees a top blind hole as 35 visible /
   0 hidden segments, `dir = (0,0,-1)` as 4 visible / 31 hidden). `ViewDir::Top` uses

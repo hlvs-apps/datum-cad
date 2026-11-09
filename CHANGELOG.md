@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## Unreleased
+
+### Changed
+
+- **`datum draw` views are now seen from the correct side (third-angle) — intentional
+  default-output change.** TOP was really seen from below and RIGHT from the left, so top-face
+  slots/pockets drew dashed. TOP is now seen from above (`+Y` up), RIGHT from `+X` (`+Y` right),
+  ISO from front-right-above (was back-right-above), FRONT unchanged; the title block states
+  `3rd-angle projection`. Every default sheet (svg/pdf/png), the configure GUI plans and the
+  robot-plan sheets change accordingly; still byte-deterministic.
+
+### Fixed
+
+- **Drawing title-block `overall` is the TIGHT bounding box** (new backend op
+  `measure_bbox_tight`, OCCT `BRepBndLib::AddOptimal`, no tolerance inflation): the E90 phone
+  bin now reads 59.53 mm tall instead of 66.5 mm. The `--section` extent check uses it too.
+  Internal safety bounds (sweep/insertion/retraction lengths, grasp boxes) keep the fast
+  conservative box.
+- **Clippy gate:** two `collapsible_match` errors from the newer clippy in `history.rs`.
+
 ## [0.9.0.0] - 2026-07-07
 
 This release brings the whole **robot-assembly** line of work onto `main`: the declared

@@ -776,7 +776,8 @@ mod tests {
         let (design, root) = configure(src, "part", &[]);
         let dims = driven_dimensions(&design, root);
 
-        // dz runs along +Z. In TOP (looking along -Z) it foreshortens ⇒ dropped.
+        // dz runs along +Z. In TOP (seen from above, along the Z axis) it foreshortens ⇒
+        // dropped.
         let top = project_dims(&dims, ViewDir::Top);
         // The dz value (40) must not survive as a linear dim in TOP.
         assert!(
@@ -787,7 +788,7 @@ mod tests {
         assert!(top.iter().any(|p| p.value.value == 20.0));
         assert!(top.iter().any(|p| p.value.value == 30.0));
 
-        // In FRONT (looking along -Y) dz is vertical ⇒ present; dy foreshortens.
+        // In FRONT (seen from -Y) dz is vertical ⇒ present; dy foreshortens.
         let front = project_dims(&dims, ViewDir::Front);
         let dz_front = front
             .iter()

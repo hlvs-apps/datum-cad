@@ -882,7 +882,10 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    purchasable parts, run **`datum bom <path>`** — a deterministic, counted, sorted
    bill of materials (`Qty | Norm | Designation | Kind`) of its standard parts (an
    empty BOM is still exit 0).
-6. **Look at it.** `datum draw <path> -o part.png` renders the four outside views; add
+6. **Look at it.** `datum draw <path> -o part.png` renders the four outside views
+   (third-angle: FRONT from `−Y`, TOP from above, RIGHT from `+X`, ISO from
+   front-right-above — a top-face slot is solid in TOP, dashed only where material
+   hides it; the title block's `overall` is the tight W×D×H); add
    `--section <axis>=<offset>` (repeatable: `--section x=40 --section z=5mm`) for hatched
    cut-plane views that show **internal** features (slots, pockets, channels, wall
    thickness) the outside views hide. Read the PNG back — don't design blind. A plane
