@@ -59,6 +59,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **`require` / `ensure` messages keep the source's parentheses.** One precedence-aware printer
+  (`datum_core::pretty`) renders predicates and `configure` formulas: `require((a + b) * 2 <= 5mm)`
+  now reports `(a + b) * 2 <= 5mm`, not `a + b * 2 <= 5mm`.
 - **Diagnostics from imported files name that file and its own line.** A module compile renders
   each caret through a source map (one entry per loaded file), so an error / warning (`W0491`) /
   failed `require` inside an imported helper shows `helpers/lib.datum:3:12`, not a line past the

@@ -3582,3 +3582,27 @@ fn profiles_trig_mirror_example_compiles_with_every_new_construct() {
     let root = r.emits[0].shape.expect("a made solid");
     assert!(matches!(design.shapes[root.0].kind, ShapeKind::Mirror { .. }));
 }
+
+#[test]
+fn a_failed_require_message_keeps_the_source_grouping_parentheses() {
+    // G5: `(a + b) * 2` must not print as `a + b * 2` (which means something else).
+    let src = r#"
+        fn main() { process fdm; emit part(); }
+        fn part(a: Length = 1.0mm, b: Length = 2.0mm, lean: Angle = 30deg) -> Solid {
+            require((a + b) * 2 <= 5.0mm);
+            ensure((a + b / 2) * cos(lean) - 1.0mm >= 0.0mm);
+            return box(10.0mm, 10.0mm, 10.0mm);
+        }
+    "#;
+    let r = compile(src);
+    assert!(!r.accepted(), "(1+2)*2 = 6 > 5: the requirement fails");
+    let msgs: Vec<&str> = r.diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert!(
+        msgs.iter().any(|m| m.contains("`(a + b) * 2 <= 5mm`")),
+        "the predicate prints with its parentheses: {msgs:?}"
+    );
+    assert!(
+        !msgs.iter().any(|m| m.contains("a + b * 2")),
+        "never the regrouped form: {msgs:?}"
+    );
+}

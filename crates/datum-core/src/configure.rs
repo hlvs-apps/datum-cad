@@ -164,75 +164,11 @@ fn const_eval_default(expr: &Expr, resolved: &BTreeMap<String, Quantity>) -> Opt
     }
 }
 
-/// The binding precedence of an arithmetic operator (higher binds tighter): used by
-/// [`format_expr`] to parenthesize only where required.
-fn bin_prec(op: &BinOp) -> u8 {
-    match op {
-        BinOp::Mul | BinOp::Div => 2,
-        BinOp::Add | BinOp::Sub => 1,
-        // Comparisons never appear in a numeric default; lowest precedence.
-        _ => 0,
-    }
-}
-
-/// The source spelling of a binary operator.
-fn bin_op_str(op: &BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Eq => "==",
-    }
-}
-
 /// Pretty-print a derived-default expression for the configure-table formula
-/// tooltip (`cav_w + 2 * side_wall`). Numeric literals keep their unit suffix;
-/// binary sub-expressions are parenthesized only where precedence requires it. Pure.
+/// tooltip (`cav_w + 2 * side_wall`) — the SHARED precedence-aware printer
+/// ([`crate::pretty::format_expr`]) that also renders `require` predicates.
 fn format_expr(expr: &Expr) -> String {
-    format_expr_prec(expr, 0)
-}
-
-fn format_expr_prec(expr: &Expr, parent_prec: u8) -> String {
-    match expr {
-        Expr::Number { value, unit, .. } => format!("{value}{unit}"),
-        Expr::Int { value, .. } => value.to_string(),
-        Expr::Ident { name, .. } => name.clone(),
-        Expr::Unary {
-            op: UnOp::Neg,
-            operand,
-            ..
-        } => format!("-{}", format_expr_prec(operand, 3)),
-        Expr::Binary { op, lhs, rhs, .. } => {
-            let p = bin_prec(op);
-            let inner = format!(
-                "{} {} {}",
-                format_expr_prec(lhs, p),
-                bin_op_str(op),
-                format_expr_prec(rhs, p + 1),
-            );
-            if p < parent_prec {
-                format!("({inner})")
-            } else {
-                inner
-            }
-        }
-        // A math call keeps its source spelling (`tan(draft)`).
-        Expr::Call { callee, args, .. } => {
-            let name = match callee.as_ref() {
-                Expr::Ident { name, .. } => name.clone(),
-                other => format_expr_prec(other, 3),
-            };
-            let argv: Vec<String> = args.iter().map(|a| format_expr_prec(&a.value, 0)).collect();
-            format!("{name}({})", argv.join(", "))
-        }
-        // No other expr shape is valid in a numeric default; a readable fallback.
-        other => format!("{other:?}"),
-    }
+    crate::pretty::format_expr(expr)
 }
 
 /// Find a top-level function declaration by name.

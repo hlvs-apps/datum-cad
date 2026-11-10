@@ -41,6 +41,8 @@ pub mod parser;
 
 // AST and semantic types.
 pub mod ast;
+/// Precedence-aware expression printer (diagnostic predicates, configure formulas).
+pub mod pretty;
 pub mod types;
 pub mod units;
 

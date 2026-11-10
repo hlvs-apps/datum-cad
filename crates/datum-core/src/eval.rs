@@ -4597,54 +4597,11 @@ pub(crate) fn unmangle_name(name: &str) -> &str {
     }
 }
 
-/// Render an expression back to compact source-like text for diagnostics.
+/// Render an expression back to source text for diagnostics — the SHARED
+/// precedence-aware printer ([`crate::pretty::format_expr`]), so a failing
+/// predicate's message keeps the source's grouping (`(a + b) * 2`, not `a + b * 2`).
 fn describe_expr(expr: &Expr) -> String {
-    match expr {
-        Expr::Number { value, unit, .. } => {
-            if unit.is_empty() {
-                crate::ir::trim_float(*value)
-            } else {
-                format!("{}{}", crate::ir::trim_float(*value), unit)
-            }
-        }
-        Expr::Int { value, .. } => value.to_string(),
-        Expr::Ident { name, .. } => name.clone(),
-        Expr::Path { module, name, .. } => format!("{}::{}", module.node, name.node),
-        Expr::Unary { operand, .. } => format!("-{}", describe_expr(operand)),
-        Expr::Binary { op, lhs, rhs, .. } => {
-            format!(
-                "{} {} {}",
-                describe_expr(lhs),
-                op.symbol(),
-                describe_expr(rhs)
-            )
-        }
-        Expr::Call { callee, args, .. } => {
-            let cs = describe_expr(callee);
-            let parts: Vec<String> = args
-                .iter()
-                .map(|a| match &a.name {
-                    Some(n) => format!("{}: {}", n.node, describe_expr(&a.value)),
-                    None => describe_expr(&a.value),
-                })
-                .collect();
-            format!("{}({})", cs, parts.join(", "))
-        }
-        Expr::Field { base, field, .. } => format!("{}.{}", describe_expr(base), field.node),
-        Expr::StructLit { name, .. } => format!("{}{{..}}", name.node),
-        Expr::List { elems, .. } => {
-            let parts: Vec<String> = elems.iter().map(describe_expr).collect();
-            format!("[{}]", parts.join(", "))
-        }
-        Expr::Index { base, index, .. } => {
-            format!("{}[{}]", describe_expr(base), describe_expr(index))
-        }
-        Expr::Tuple { elems, .. } => {
-            let parts: Vec<String> = elems.iter().map(describe_expr).collect();
-            format!("({})", parts.join(", "))
-        }
-        Expr::Spread { list, .. } => format!("..{}", describe_expr(list)),
-    }
+    crate::pretty::format_expr(expr)
 }
 
 #[cfg(test)]
