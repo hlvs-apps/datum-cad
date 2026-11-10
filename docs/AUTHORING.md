@@ -83,6 +83,22 @@ Pass the **directory** to the CLI: `datum check gear_pair`. Imports are sandboxe
 the project root: an absolute path, a `..` escape, or a symlink out is `E0389`; an
 import cycle is `E0387`.
 
+**Sharing helpers between single-file deliverables.** A single file is a module too:
+`import "common.datum";` binds the alias `common`. Keep the shared builders in one file
+(mark them `pub`) and import it from each deliverable:
+
+```
+brackets/
+  left.datum     # import "common.datum";  fn main() { ... emit common::bracket(20.0mm); }
+  right.datum    # import "common.datum";  fn main() { ... emit common::bracket(30.0mm); }
+  common.datum   # pub fn bracket(w: Length) -> Solid { ... }   (no fn main)
+```
+
+`datum build brackets/left.datum -o left.step` builds one deliverable (a folder whose
+files each declare `fn main` is a folder of scripts, so each compiles alone). A missing
+or misspelled import is one `E0381` at the `import`; importing a non-`.datum` file is
+`E0381` (use `import_geometry` for STEP/STL); a non-`pub` helper is `E0385`.
+
 ### Importing foreign geometry (`import_geometry`)
 
 `import_geometry <name> "path";` references an external **STEP/STL** B-rep as an

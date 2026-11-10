@@ -2295,3 +2295,89 @@ fn build_reports_a_missing_cut_opt_as_w0491_and_still_exits_zero() {
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&out);
 }
+
+#[test]
+fn two_single_file_deliverables_build_from_one_shared_helper_file() {
+    // The "share helpers between single-file deliverables" idiom: a folder of
+    // deliverables, each `import "common.datum";` and calling `common::…`.
+    let dir = unique_tmp("shared_helper", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("common.datum"),
+        "pub fn plate(w: Length) -> Solid { return box(w, w, 3.0mm); }\n",
+    )
+    .unwrap();
+    for (name, w) in [("left", "20.0mm"), ("right", "30.0mm")] {
+        std::fs::write(
+            dir.join(format!("{name}.datum")),
+            format!("import \"common.datum\";\nfn main() {{ process fdm; emit common::plate({w}); }}\n"),
+        )
+        .unwrap();
+    }
+    for name in ["left", "right"] {
+        let out = dir.join(format!("{name}.step"));
+        let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args([
+                "build",
+                dir.join(format!("{name}.datum")).to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run datum build");
+        assert!(
+            run.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(out.exists(), "{name}.step written");
+    }
+    // A typo'd import is ONE E0381 at the import line (exit 1) — also when the entry is
+    // given RELATIVE to the working directory (it was once misreported as a sandbox
+    // escape, E0389, because the missing path never became absolute).
+    std::fs::write(
+        dir.join("left.datum"),
+        "import \"comon.datum\";\nfn main() { process fdm; emit comon::plate(20.0mm); }\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .current_dir(&dir)
+        .args(["check", "left.datum"])
+        .output()
+        .expect("run datum check");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("E0381").count(), 1, "{stderr}");
+    assert!(!stderr.contains("E0380"), "no second, mislocated I/O error: {stderr}");
+    assert!(!stderr.contains("E0389"), "a missing file is not a root escape: {stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_relative_entry_file_inside_its_module_dir_still_sees_its_siblings() {
+    // `cd gear_pair && datum check main.datum`: the bare relative file name has an
+    // EMPTY `Path::parent`, which used to defeat the entry-file → module promotion, so
+    // the sibling `pub fn` was an unknown function. It must behave like the absolute
+    // path (and like passing the directory).
+    let dir = unique_tmp("rel_entry", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.datum"), "fn main() { process fdm; emit widget(); }\n").unwrap();
+    std::fs::write(
+        dir.join("lib.datum"),
+        "pub fn widget() -> Solid { return box(10.0mm, 10.0mm, 2.0mm); }\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .current_dir(&dir)
+        .args(["check", "main.datum"])
+        .output()
+        .expect("run datum check");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

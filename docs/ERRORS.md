@@ -546,21 +546,24 @@ file-consuming subcommand (`check`/`build`/`verify`/`assembly`/`bom`/`lex`). `E0
 missing/unreadable module reached _from inside_ a loadable design (a broken `import`, or a directory
 member that vanished) — a genuine compile rejection (exit `1`). See §8.
 
-### E0380 — I/O error reading a module
-Cannot read a file/dir (metadata/read/read_dir error) while loading a module REFERENCED from a
-design that was itself read — a broken `import "…";`, or a directory module whose member became
-unreadable. (A missing top-level `<PATH>` never reaches here; the CLI's `missing_file_guard` returns
-exit `2` first — §8.) Message: `` cannot read module `P`: E `` / `` cannot read `P`: E `` /
+### E0380 — I/O error reading the entry module
+Cannot read the ENTRY file/dir (metadata/read/read_dir error) or one of an entry directory's member
+files. (A missing top-level `<PATH>` never reaches here; the CLI's `missing_file_guard` returns
+exit `2` first — §8.) A broken `import "…";` is reported as `E0381` at the `import` instead.
+Message: `` cannot read module `P`: E `` / `` cannot read `P`: E `` /
 `` cannot read module directory `P`: E ``.
-```
-$ datum check existing_entry_with_a_dangling_import.datum
-[E0380] cannot read module `./missing_sibling.datum`: No such file or directory (os error 2)
-```
-**Fix:** point the `import` (or directory member) at a real file or module directory.
+**Fix:** make the entry (and its directory's `.datum` files) readable.
 
 ### E0381 — cannot load an imported module
-An import resolved but `read_module` returned None. Message: `` cannot load imported module `X` ``.
-**Fix:** ensure the imported path exists and contains `.datum` files.
+An `import "…";` names a path that does not exist or cannot be read, or a FILE that is not a
+`.datum` source (refused before it is read). ONE diagnostic, with its caret on the `import`.
+Message: `` cannot load imported module `X`: <reason> `` — e.g.
+```
+$ datum check part.datum
+[E0381] cannot load imported module `comon.datum`: cannot read module `./comon.datum`: No such file or directory (os error 2)
+```
+**Fix:** point the `import` at a real `.datum` file or module directory (check the spelling and that
+the path is relative to the importing file); import STEP/STL assets with `import_geometry`.
 
 ### E0382 — empty module directory
 A directory module has no `.datum` files. Message: `` module directory `P` contains no `.datum`

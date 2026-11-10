@@ -24,6 +24,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   non-fatal warning `W0491` (printed by `build -o`, `draw`, `verify`) instead of `E0468`. Lowering now
   carries non-fatal warnings (`geom::lower_shape_to_with_warnings`, `DischargeReport::warnings`).
 
+### Fixed
+
+- **Single-file imports** (`import "common.datum";`, the way single-file deliverables share
+  helpers): a missing/unreadable import is now ONE `E0381` at the `import` with the I/O reason
+  (it was a mislocated `E0380` at line 1 plus a reasonless `E0381`), and importing a non-`.datum`
+  file is refused with `E0381` before its bytes are read or parsed.
+- A bare relative entry (`cd part && datum check main.datum`) had an empty parent directory: a
+  missing import there was misreported as the sandbox escape `E0389`, and the file was never
+  promoted to its module directory (siblings were unknown). Both now behave like the absolute path.
+
 ## [0.9.0.0] - 2026-07-07
 
 This release brings the whole **robot-assembly** line of work onto `main`: the declared

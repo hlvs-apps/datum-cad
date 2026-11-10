@@ -265,6 +265,14 @@ absolute path, a `../..` that climbs out, or a symlink pointing outside — is r
 see each other's top-level items with no import — the Go package model). The **entry module**
 is the one containing `fn main`. The CLI accepts a single `.datum` file or a directory.
 
+**A single file is a module too.** `import "common.datum";` loads just that file (alias
+`common`) — the way **several single-file deliverables share helpers**: in a folder of scripts
+that each declare `fn main` (so each is compiled alone), every script imports the shared helper
+file and calls its `pub` items as `common::plate(...)`. A private item is `E0385`. An imported
+path that does not exist or cannot be read is **one** `E0381` at the `import` (carrying the I/O
+reason); an imported file that is not a `.datum` source is `E0381` too (it is never read — a
+STEP/STL asset belongs in `import_geometry`, §3.5).
+
 ### 3.2 `struct`
 
 ```ebnf
