@@ -2255,3 +2255,43 @@ fn draw_malformed_or_too_many_sections_exit_two_before_compiling() {
         assert!(!out.exists());
     }
 }
+
+#[test]
+fn build_reports_a_missing_cut_opt_as_w0491_and_still_exits_zero() {
+    // `cut_opt` whose tool misses the base: the base is exported unchanged, the
+    // W0491 warning is rendered (with its caret) on stderr, and the build succeeds.
+    let src = unique_tmp("cut_opt_miss", "datum");
+    let out = unique_tmp("cut_opt_miss", "step");
+    std::fs::write(
+        &src,
+        "fn main() { process fdm; emit plate(); }\n\
+         fn plate() -> Solid {\n\
+             let blank = box(30.0mm, 20.0mm, 4.0mm);\n\
+             return cut_opt(blank, move(cylinder(5.0mm, 10.0mm, datum_z()), 80.0mm, 0.0mm, 0.0mm));\n\
+         }\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .output()
+        .expect("run datum build");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "a cut_opt miss is a warning, not an error: {stderr}");
+    assert!(stderr.contains("W0491"), "the warning must be printed: {stderr}");
+    assert!(stderr.contains("cut_opt removed no material"), "{stderr}");
+    assert!(out.exists(), "the base is still exported");
+    // The SAME program with `cut` is the hard E0468 (the strict form is unchanged).
+    std::fs::write(
+        &src,
+        std::fs::read_to_string(&src).unwrap().replace("cut_opt(", "cut("),
+    )
+    .unwrap();
+    let strict = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .output()
+        .expect("run datum build");
+    assert_eq!(strict.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("E0468"));
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&out);
+}

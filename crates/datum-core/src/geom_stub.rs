@@ -545,6 +545,12 @@ pub fn cut(design: &mut Design, base: ShapeId, tool: ShapeId, span: Span) -> Sha
     design.add_shape(ShapeKind::Cut, span, vec![base, tool])
 }
 
+/// Symbolically OPTIONALLY cut `tool` out of `base` (`cut_opt`): like [`cut`], but a
+/// tool that misses the base yields the base + a W0491 warning at lowering.
+pub fn cut_opt(design: &mut Design, base: ShapeId, tool: ShapeId, span: Span) -> ShapeId {
+    design.add_shape(ShapeKind::CutOpt, span, vec![base, tool])
+}
+
 /// Symbolically INTERSECT `a` and `b` (the boolean common volume). An empty result
 /// (the operands do not overlap) is rejected at lowering (E0490).
 pub fn intersect(design: &mut Design, a: ShapeId, b: ShapeId, span: Span) -> ShapeId {
@@ -688,6 +694,7 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // tool (`inputs[1]`) does not grow the (pitch) diameter the shape
             // presents.
             | ShapeKind::Cut
+            | ShapeKind::CutOpt
             | ShapeKind::Fillet { .. }
             | ShapeKind::Chamfer { .. }
             // A region-selected round/bevel follows its base (`inputs[0]`); the region

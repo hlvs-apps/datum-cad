@@ -2390,6 +2390,14 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::cut(&mut self.design, base, tool, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `cut_opt(base, tool)` is the OPTIONAL cut: like `cut`, but a tool that
+            // misses the base leaves it unchanged with the warning W0491 (lowering).
+            "cut_opt" => {
+                let base = self.arg_shape(name, argv, 0, span)?;
+                let tool = self.arg_shape(name, argv, 1, span)?;
+                let id = geom_stub::cut_opt(&mut self.design, base, tool, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `intersect(a, b)` keeps only the material inside BOTH solids (the boolean
             // common) — a single IR node like `cut`. An empty result (no overlap) is
             // E0490 at lowering, never a silent empty solid.
@@ -4245,6 +4253,7 @@ fn is_builtin(name: &str) -> bool {
             | "polygon_profile"
             | "mirror"
             | "intersect"
+            | "cut_opt"
             | "offset_profile"
             | "fillet_profile"
             | "extrude"

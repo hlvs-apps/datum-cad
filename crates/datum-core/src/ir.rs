@@ -564,6 +564,13 @@ pub enum ShapeKind {
     /// (E0467); a `tool` that misses the `base` (or an operand OCCT silently no-ops
     /// on, e.g. a compound) removes nothing and is the hard error E0468.
     Cut,
+    /// `cut_opt(base, tool)` — the OPTIONAL difference `base − tool` (`inputs[0]`,
+    /// `inputs[1]`): lowers exactly like [`Cut`](ShapeKind::Cut), except that a tool
+    /// which genuinely MISSES the base (zero common volume) yields the base unchanged
+    /// plus the warning W0491 instead of the hard E0468. A tool that overlaps the
+    /// base yet removes nothing (a compound operand) is still E0468; one that swallows
+    /// the base is still E0467.
+    CutOpt,
     /// `intersect(a, b)` — the boolean INTERSECTION (common volume) of the solids
     /// `a` (`inputs[0]`) and `b` (`inputs[1]`): only the material inside BOTH. Lowers
     /// to [`crate::geom::GeometryBackend::intersect`] (a `BRepAlgoAPI_Common` in the

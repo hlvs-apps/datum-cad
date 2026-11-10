@@ -692,6 +692,7 @@ disambiguation.
 | E0488 | — | a **`fillet_profile` radius is unusable**: non-positive (negative per-corner), all `0mm`, a per-corner list whose length ≠ the corner count, a positive radius on a straight-through vertex, a radius that **does not fit** its edges, an already-round base (`circle_profile`/`rounded_rect_profile`), a per-corner list on an offset/fillet result, no sharp corner left, or the kernel fillet failed |
 | E0489 | — | a **`mirror` plane normal is zero** — `(0, 0, 0)` names no mirror plane |
 | E0490 | — | `intersect is empty`: the two solids **do not overlap** (disjoint, or only touching), so no material is inside both |
+| W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -1071,6 +1072,11 @@ disambiguation.
 - **`E0490` (geom): an `intersect` is empty.** The two operands are disjoint or only share a face/edge,
   so their common volume is zero — never returned as an empty solid. **Fix:** move the operands so they
   overlap (check the `move` offsets — a common slip is offsetting by the full size instead of half).
+- **`W0491` (geom, warning): a `cut_opt` removed nothing.** `cut_opt(base, tool)` is the optional cut:
+  when the tool's measured overlap with the base is zero it returns the base unchanged and warns
+  instead of failing. **Fix:** nothing, if the miss is intended (that is what `cut_opt` is for);
+  otherwise move the tool so it reaches the base — and use plain `cut` to make a miss the hard `E0468`.
+  A `cut_opt` that overlaps the base yet removes nothing (a compound operand) is still `E0468`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**

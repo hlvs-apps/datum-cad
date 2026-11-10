@@ -731,6 +731,7 @@ All take **positional arguments only**.
 | `revolve(width, height, angle, axis)` | `(Length, Length, Angle, Axis)` | `Solid` |
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
+| `cut_opt(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `fillet(solid, radius)` | `(Solid, Length)` | `Solid` |
 | `chamfer(solid, distance)` | `(Solid, Length)` | `Solid` |
 | `move(solid, dx, dy, dz)` | `(Solid, Length, Length, Length)` | `Solid` |
@@ -801,6 +802,14 @@ All take **positional arguments only**.
   the boolean engine silently no-ops on) or **everything** (the tool swallows the base) is degenerate
   and rejected with `E0468`. Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))`
   notches a 10×10 corner column out of the block.
+- `cut_opt(base, tool)` is the **optional** cut: exactly `cut`, except that a `tool` which
+  genuinely **misses** the base (their measured common volume is zero — a parametric feature that
+  only sometimes reaches, a drain hole a smaller variant does not need) leaves `base` **unchanged**
+  and reports the non-fatal warning **`W0491`** (exit code unaffected) instead of `E0468`. A tool that
+  overlaps the base yet removes nothing (a compound operand the kernel no-op'd on) is still `E0468`,
+  and one that swallows the base is still `E0467`. W0491 is printed whenever the geometry is built:
+  `build -o`, `draw`, and `verify` (when it has obligations to measure). Prefer plain `cut` whenever
+  the tool must always reach — a miss is then a hard error, which is what you want.
 - `intersect(a, b)` is the **boolean intersection** `a ∩ b`: only the material inside **both**
   solids — clip a part to an envelope, or build a shape as the overlap of two simpler ones (a
   rounded-end tab = a `box` ∩ a `cylinder`). Either operand may be a `union` compound (each body's
@@ -1348,7 +1357,8 @@ is not a valid closed solid). (The drawing verb's `--section` plane errors are `
 `atan2(0mm, 0mm)` (§8.4). `E0486` (eval) an invalid `polygon_profile` outline, `E0487` an
 `offset_profile` that collapses/splits the outline, `E0488` a `fillet_profile` radius that is
 non-positive, mis-counted or does not fit (§8.1), `E0489` a `mirror` with a zero plane
-normal, `E0490` an `intersect` whose operands do not overlap (empty result).
+normal, `E0490` an `intersect` whose operands do not overlap (empty result). `W0491` (a
+**warning**, never fatal) a `cut_opt` whose tool missed the base, which is used unchanged.
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no

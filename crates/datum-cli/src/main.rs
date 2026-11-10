@@ -921,12 +921,15 @@ fn run_build(
     emit_layout_warnings(design, &filename, &source);
 
     match export(design, emitted, output, deflection) {
-        Ok(message) => {
+        Ok((message, warnings)) => {
+            render_warnings(&warnings, &filename, &source);
             println!("{message}");
             // Discharge obligations against the built geometry (Milestone 2). The
-            // file is already written; a hard FAIL still flips the exit code.
+            // file is already written; a hard FAIL still flips the exit code. The
+            // export already reported the build warnings, so discharge must not
+            // repeat them.
             if check_obligations {
-                discharge_obligations(design, &filename, &source)
+                discharge_obligations(design, &filename, &source, false)
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1032,7 +1035,7 @@ fn run_verify(file: &Path) -> ExitCode {
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
     emit_layout_warnings(design, &filename, &source);
-    discharge_obligations(design, &filename, &source)
+    discharge_obligations(design, &filename, &source, true)
 }
 
 /// Compile, derive the connector-based assembly, and report it (Milestone 4):
@@ -1452,7 +1455,8 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
     );
 
     match draw(design, emitted, output, &title, color, &sections, emit_span) {
-        Ok(message) => {
+        Ok((message, warnings)) => {
+            render_warnings(&warnings, &filename, &source);
             println!("{message}");
             ExitCode::SUCCESS
         }
@@ -1487,14 +1491,17 @@ fn draw(
     color: bool,
     sections: &[datum_core::draw::SectionSpec],
     emit_span: datum_core::Span,
-) -> Result<String, Vec<datum_core::Diagnostic>> {
-    use datum_core::geom::{lower_shape_to, lower_standard_part};
+) -> Result<Built, Vec<datum_core::Diagnostic>> {
+    use datum_core::geom::{lower_shape_to_with_warnings, lower_standard_part};
     use datum_core::{Diagnostic, Span};
     use datum_occt::OcctBackend;
 
     let mut backend = OcctBackend::new();
-    let handle = match emitted {
-        Some(root) => lower_shape_to(design, &mut backend, root).map(|(h, _placements)| h)?,
+    let (handle, build_warnings) = match emitted {
+        Some(root) => {
+            let lowered = lower_shape_to_with_warnings(design, &mut backend, root)?;
+            (lowered.handle, lowered.warnings)
+        }
         None => {
             let Some(part) = design.standard_parts.last() else {
                 return Err(vec![Diagnostic::error(
@@ -1503,7 +1510,9 @@ fn draw(
                 )
                 .with_code("E0403")]);
             };
-            lower_standard_part(part, &mut backend).map_err(|e| vec![e.into_diagnostic(part.span)])?
+            let h = lower_standard_part(part, &mut backend)
+                .map_err(|e| vec![e.into_diagnostic(part.span)])?;
+            (h, Vec::new())
         }
     };
 
@@ -1575,7 +1584,7 @@ fn draw(
             )]);
         }
     };
-    Ok(format!(
+    let message = format!(
         "OK: wrote {} ({}, {}){}{}",
         output.display(),
         label,
@@ -1586,7 +1595,8 @@ fn draw(
             1 => " (1 section view)".to_string(),
             n => format!(" ({n} section views)"),
         }
-    ))
+    );
+    Ok((message, build_warnings))
 }
 
 /// Without the `occt` feature there is no kernel to project the drawing.
@@ -1599,7 +1609,7 @@ fn draw(
     _color: bool,
     _sections: &[datum_core::draw::SectionSpec],
     _emit_span: datum_core::Span,
-) -> Result<String, Vec<datum_core::Diagnostic>> {
+) -> Result<Built, Vec<datum_core::Diagnostic>> {
     eprintln!(
         "error: this `datum` was built without OCCT (--no-default-features); \
          `draw` needs the `occt` feature"
@@ -2772,9 +2782,9 @@ fn export(
     emitted: Option<datum_core::ir::ShapeId>,
     output: &Path,
     deflection: f64,
-) -> Result<String, Vec<datum_core::Diagnostic>> {
+) -> Result<Built, Vec<datum_core::Diagnostic>> {
     use datum_core::geom::{
-        lower_shape_to, lower_standard_part, GeometryBackend, GeometryError,
+        lower_shape_to_with_warnings, lower_standard_part, GeometryBackend, GeometryError,
     };
     use datum_occt::OcctBackend;
 
@@ -2782,8 +2792,11 @@ fn export(
     // Export EXACTLY the emitted deliverable. A made-solid emit lowers its recorded
     // shape; a pure purchased part (no made solid: `emitted` is `None`) exports its
     // envelope. We never fall back to the design's last unconsumed shape.
-    let handle = match emitted {
-        Some(root) => lower_shape_to(design, &mut backend, root).map(|(h, _placements)| h)?,
+    let (handle, warnings) = match emitted {
+        Some(root) => {
+            let lowered = lower_shape_to_with_warnings(design, &mut backend, root)?;
+            (lowered.handle, lowered.warnings)
+        }
         None => {
             let Some(part) = design.standard_parts.last() else {
                 return Err(vec![datum_core::Diagnostic::error(
@@ -2792,8 +2805,9 @@ fn export(
                 )
                 .with_code("E0403")]);
             };
-            lower_standard_part(part, &mut backend)
-                .map_err(|e| vec![e.into_diagnostic(part.span)])?
+            let h = lower_standard_part(part, &mut backend)
+                .map_err(|e| vec![e.into_diagnostic(part.span)])?;
+            (h, Vec::new())
         }
     };
 
@@ -2808,20 +2822,18 @@ fn export(
     match ext.as_str() {
         "stl" => {
             let tris = backend.write_stl(handle, output, deflection).map_err(to_diag)?;
-            Ok(format!(
+            let message = format!(
                 "OK: wrote {} ({} triangles, {})",
                 output.display(),
                 tris,
                 file_size(output)
-            ))
+            );
+            Ok((message, warnings))
         }
         "step" | "stp" => {
             backend.write_step(handle, output).map_err(to_diag)?;
-            Ok(format!(
-                "OK: wrote {} (STEP, {})",
-                output.display(),
-                file_size(output)
-            ))
+            let message = format!("OK: wrote {} (STEP, {})", output.display(), file_size(output));
+            Ok((message, warnings))
         }
         other => {
             eprintln!(
@@ -2839,12 +2851,24 @@ fn export(
     _emitted: Option<datum_core::ir::ShapeId>,
     _output: &Path,
     _deflection: f64,
-) -> Result<String, Vec<datum_core::Diagnostic>> {
+) -> Result<Built, Vec<datum_core::Diagnostic>> {
     eprintln!(
         "error: this `datum` was built without OCCT (--no-default-features); \
          `build -o` needs the `occt` feature"
     );
     Err(vec![])
+}
+
+/// A successful geometry build: the `OK: wrote …` line plus the lowering's non-fatal
+/// warnings (W0491 — a `cut_opt` whose tool removed nothing), which the caller renders
+/// with source carets.
+type Built = (String, Vec<datum_core::Diagnostic>);
+
+/// Render non-fatal build warnings (with carets) on stderr; never changes the exit code.
+fn render_warnings(warnings: &[datum_core::Diagnostic], filename: &str, source: &str) {
+    if !warnings.is_empty() {
+        eprint!("{}", render_all(warnings, filename, source));
+    }
 }
 
 /// Surface any TILTED gear-chain layout warning (W0420) from the solved assembly,
@@ -2878,6 +2902,7 @@ fn discharge_obligations(
     design: &datum_core::ir::Design,
     filename: &str,
     source: &str,
+    print_build_warnings: bool,
 ) -> ExitCode {
     use datum_occt::OcctBackend;
 
@@ -2888,6 +2913,11 @@ fn discharge_obligations(
 
     let mut backend = OcctBackend::new();
     let report = datum_core::discharge::discharge(design, &mut backend);
+    // `verify` builds the geometry ONLY here, so its build warnings (W0491) surface
+    // here; `build -o` already printed them from the export.
+    if print_build_warnings {
+        render_warnings(&report.warnings, filename, source);
+    }
 
     // Render each obligation result as a localized diagnostic (caret at the
     // predicate). A hard FAIL is an error, indeterminate a warning, pass a note.
@@ -2966,6 +2996,7 @@ fn discharge_obligations(
     design: &datum_core::ir::Design,
     _filename: &str,
     _source: &str,
+    _print_build_warnings: bool,
 ) -> ExitCode {
     let n = design.obligations.len();
     if n == 0 {

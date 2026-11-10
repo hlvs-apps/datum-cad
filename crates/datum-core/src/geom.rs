@@ -3089,6 +3089,7 @@ pub fn build_channel(
         backend,
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
+        warnings: Vec::new(),
     };
     lowerer.channel_build(
         shape,
@@ -3141,6 +3142,7 @@ pub fn explode_imported_assembly(
         backend,
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
+        warnings: Vec::new(),
     };
     lowerer.explode_assembly_members(asset, shape.span)
 }
@@ -3163,6 +3165,27 @@ pub fn lower_with_placements(
     design: &Design,
     backend: &mut impl GeometryBackend,
 ) -> Result<(Handle, Placements), Vec<Diagnostic>> {
+    lower_with_placements_with_warnings(design, backend).map(|l| (l.handle, l.placements))
+}
+
+/// A successful lowering together with its NON-FATAL warnings.
+#[derive(Debug)]
+pub struct Lowered {
+    /// The lowered root's backend handle.
+    pub handle: Handle,
+    /// The placed handle of each top-level assembly member (see [`Placements`]).
+    pub placements: Placements,
+    /// Non-fatal diagnostics raised while lowering (`W0491` — a `cut_opt` whose tool
+    /// removed nothing), in lowering order. The geometry is valid; callers print these.
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// [`lower_with_placements`], also returning the lowering's non-fatal warnings (the
+/// discharge engine reports them, so `datum verify` never hides a no-op `cut_opt`).
+pub fn lower_with_placements_with_warnings(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+) -> Result<Lowered, Vec<Diagnostic>> {
     let root = match crate::history::assembly_root(design) {
         Some(r) => r,
         None => {
@@ -3178,7 +3201,11 @@ pub fn lower_with_placements(
             // measure.)
             if let Some(part) = design.standard_parts.last() {
                 return lower_standard_part(part, backend)
-                    .map(|h| (h, Vec::new()))
+                    .map(|handle| Lowered {
+                        handle,
+                        placements: Vec::new(),
+                        warnings: Vec::new(),
+                    })
                     .map_err(|e| vec![e.into_diagnostic(part.span)]);
             }
             return Err(vec![Diagnostic::error(
@@ -3202,6 +3229,16 @@ pub fn lower_shape_to(
     backend: &mut impl GeometryBackend,
     root: ShapeId,
 ) -> Result<(Handle, Placements), Vec<Diagnostic>> {
+    lower_shape_to_with_warnings(design, backend, root).map(|l| (l.handle, l.placements))
+}
+
+/// [`lower_shape_to`], also returning the lowering's non-fatal warnings — what
+/// `build -o` / `draw` use so a no-op `cut_opt` (W0491) is reported, not silent.
+pub fn lower_shape_to_with_warnings(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+) -> Result<Lowered, Vec<Diagnostic>> {
     if root.0 >= design.shapes.len() {
         return Err(vec![Diagnostic::error(
             "internal: the emitted deliverable references a shape that was never built",
@@ -3220,13 +3257,14 @@ fn lower_root(
     design: &Design,
     backend: &mut impl GeometryBackend,
     root: ShapeId,
-) -> Result<(Handle, Placements), Vec<Diagnostic>> {
+) -> Result<Lowered, Vec<Diagnostic>> {
     let mut lowerer = Lowerer {
         design,
         backend,
         // `cache[i]` is the lowered handle for shape `ShapeId(i)`, once built.
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
+        warnings: Vec::new(),
     };
     match lowerer.lower_shape(root) {
         Ok(Some(h)) => {
@@ -3242,7 +3280,11 @@ fn lower_root(
             // handle the discharge engine can measure. This is the load-bearing step that
             // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
             lowerer.place_fit_obligation_operands();
-            Ok((h, lowerer.placements))
+            Ok(Lowered {
+                handle: h,
+                placements: lowerer.placements,
+                warnings: lowerer.warnings,
+            })
         }
         Ok(None) => Err(vec![Diagnostic::error(
             "the design's root shape is a construction datum, not a solid",
@@ -3410,6 +3452,9 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// The placed handle of each top-level union member, recorded as the union is
     /// lowered (see [`Placements`]). Empty for a design with no union root.
     placements: Placements,
+    /// NON-FATAL diagnostics raised while lowering (e.g. a `cut_opt` whose tool removed
+    /// nothing, W0491), in lowering order. Surfaced by the `*_with_warnings` entry points.
+    warnings: Vec<Diagnostic>,
 }
 
 impl<B: GeometryBackend> Lowerer<'_, B> {
@@ -3592,6 +3637,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::Fuse => self.lower_fuse(shape, span)?,
             ShapeKind::Cut => self.lower_cut(shape, span)?,
+            ShapeKind::CutOpt => self.lower_cut_opt(shape, span)?,
             ShapeKind::Intersect => self.lower_intersect(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
@@ -5989,6 +6035,88 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
 
         Ok(result)
+    }
+
+    /// Lower a `cut_opt(base, tool)` ([`ShapeKind::CutOpt`]): the OPTIONAL cut. Exactly
+    /// [`lower_cut`](Self::lower_cut) — same backend `cut`, same E0467 when the tool
+    /// swallows the base — except when the cut removes NOTHING:
+    ///  - the tool genuinely MISSES the base (their measured common volume is ~0) =>
+    ///    the BASE is returned unchanged and W0491 is recorded (a non-fatal warning —
+    ///    the author asked for "cut if it reaches");
+    ///  - the tool DOES overlap the base yet nothing was removed (the kernel no-op'd on
+    ///    a compound operand) => the hard E0468, exactly like `cut`: that is silently
+    ///    wrong geometry, not an optional miss.
+    ///
+    /// Only a real kernel measures volumes; on the stub every measurement is an `Err`,
+    /// so the cut node is returned as-is.
+    fn lower_cut_opt(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        const EMPTY_EPS: f64 = 1e-6;
+        const NOOP_REL: f64 = 1e-6;
+        const NOOP_ABS: f64 = 1e-6;
+        let operand = |i: usize| {
+            shape.inputs.get(i).copied().ok_or_else(|| {
+                Diagnostic::error("cut_opt needs a base and a tool solid", span).with_code("E0467")
+            })
+        };
+        let (base_id, tool_id) = (operand(0)?, operand(1)?);
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: cut_opt's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let tool = self.lower_shape(tool_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: cut_opt's tool is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let result = self
+            .backend
+            .cut(base, tool)
+            .map_err(|e| e.into_diagnostic(span))?;
+        let (Ok(vr), Ok(vb)) = (self.backend.volume(result), self.backend.volume(base)) else {
+            return Ok(result);
+        };
+        if vr <= EMPTY_EPS {
+            return Err(Diagnostic::error(
+                "cut_opt removed all material: the tool fully contains the base (empty result)",
+                span,
+            )
+            .with_code("E0467"));
+        }
+        let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
+        if (vb - vr).abs() > tol {
+            return Ok(result);
+        }
+        // Nothing was removed. Decide WHY by measuring the overlap directly.
+        let overlap = self.backend.common_volume(base, tool).unwrap_or(f64::NAN);
+        if overlap.is_finite() && overlap <= tol {
+            self.warnings.push(
+                Diagnostic::warning(
+                    "cut_opt removed no material: the tool does not reach the base, so the base \
+                     is used unchanged (this is cut_opt's optional behaviour; use `cut` to make \
+                     a miss an error)",
+                    span,
+                )
+                .with_code("W0491"),
+            );
+            return Ok(base);
+        }
+        Err(Diagnostic::error(
+            "cut_opt removed no material although the tool overlaps the base: an operand is a \
+             compound (a `union` of disjoint solids, or a pattern) which OCCT cannot boolean. \
+             Build the body so the pieces overlap into one solid (`fuse`), or cut one solid at \
+             a time.",
+            span,
+        )
+        .with_code("E0468"))
     }
 
     /// Lower an `intersect(a, b)` ([`ShapeKind::Intersect`]) to a
@@ -8737,5 +8865,98 @@ mod tests {
         let design = design_of(src);
         let err = lower(&design, &mut StubBackend::new()).expect_err("zero normal");
         assert!(err.iter().any(|d| d.code.as_deref() == Some("E0489")), "{err:?}");
+    }
+
+    // ---- cut_opt ---------------------------------------------------------------
+
+    /// A stub that MEASURES: every solid has volume 1000, and the common volume of any
+    /// two is the scripted `overlap` — enough to drive `cut_opt`'s "removed nothing"
+    /// branch both ways (a genuine miss vs. a kernel no-op on an overlapping operand).
+    struct NoopCut {
+        inner: StubBackend,
+        overlap: f64,
+    }
+    impl GeometryBackend for NoopCut {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, a: f64, b: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(a, b, h)
+        }
+        fn box3(&mut self, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+            self.inner.box3(x, y, z)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, x, y, z)
+        }
+        fn compound(&mut self, p: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(p)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(self.overlap)
+        }
+        fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
+            Ok(1000.0)
+        }
+        fn bounding_extent(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, x, y, z)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    const CUT_OPT_SRC: &str = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            return cut_opt(box(10.0mm, 10.0mm, 10.0mm), box(1.0mm, 1.0mm, 1.0mm));
+        }
+    "#;
+
+    #[test]
+    fn cut_opt_that_misses_returns_the_base_handle_and_warns_w0491() {
+        let design = design_of(CUT_OPT_SRC);
+        let root = ShapeId(design.shapes.len() - 1);
+        let mut b = NoopCut { inner: StubBackend::new(), overlap: 0.0 };
+        let lowered = lower_shape_to_with_warnings(&design, &mut b, root).expect("a miss is fine");
+        // The BASE (the first box, handle 0) is the result — not the no-op cut node.
+        assert_eq!(lowered.handle, Handle(0));
+        assert_eq!(lowered.warnings.len(), 1);
+        assert_eq!(lowered.warnings[0].code.as_deref(), Some("W0491"));
+        assert_eq!(lowered.warnings[0].severity, crate::diag::Severity::Warning);
+        // The plain entry point still succeeds (warnings are additive, not errors).
+        let mut b = NoopCut { inner: StubBackend::new(), overlap: 0.0 };
+        assert!(lower(&design, &mut b).is_ok());
+    }
+
+    #[test]
+    fn cut_opt_that_overlaps_yet_removes_nothing_stays_a_hard_e0468() {
+        // The tool reaches the base (overlap 8 mm³) but the "cut" removed nothing: the
+        // kernel no-op'd (a compound operand) — silently wrong geometry, not an
+        // optional miss, so it must stay the loud E0468.
+        let design = design_of(CUT_OPT_SRC);
+        let mut b = NoopCut { inner: StubBackend::new(), overlap: 8.0 };
+        let err = lower(&design, &mut b).expect_err("a kernel no-op is an error");
+        assert!(err.iter().any(|d| d.code.as_deref() == Some("E0468")), "{err:?}");
+    }
+
+    #[test]
+    fn cut_opt_on_the_stub_is_a_plain_cut_node() {
+        let design = design_of(CUT_OPT_SRC);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("cut_opt lowers on the stub");
+        assert!(matches!(b.node(root), Some(StubNode::Cut { .. })));
     }
 }

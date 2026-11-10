@@ -2071,6 +2071,8 @@ fn builtin(name: &str) -> Option<Builtin> {
         ),
         // `intersect(a, b)` -> the boolean common volume (E0490 if empty).
         "intersect" => b(vec![Type::Solid, Type::Solid], Type::Solid),
+        // `cut_opt(base, tool)` -> the OPTIONAL difference (a missing tool is W0491).
+        "cut_opt" => b(vec![Type::Solid, Type::Solid], Type::Solid),
         // --- Selective fillet/chamfer + edge sets (Pillar 2 Phase 2) ------------
         // `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)` -> a Solid
         // with ONLY the named edges rounded/bevelled. `edges` is an `EdgeSet` (a
@@ -3116,11 +3118,12 @@ mod tests {
     }
 
     #[test]
-    fn mirror_and_intersect_type_check() {
+    fn mirror_intersect_and_cut_opt_type_check() {
         let ok = r#"
             fn part() -> Solid {
                 let a = box(10.0mm, 10.0mm, 10.0mm);
-                return intersect(mirror(a, 0.0, 1.0, 0.0), move(a, 5.0mm, 0.0mm, 0.0mm));
+                let both = intersect(mirror(a, 0.0, 1.0, 0.0), move(a, 5.0mm, 0.0mm, 0.0mm));
+                return cut_opt(both, box(1.0mm, 1.0mm, 1.0mm));
             }
             fn main() { process fdm; emit part(); }
         "#;
@@ -3131,6 +3134,7 @@ mod tests {
             "mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0, 0.0)",
             "intersect(box(1.0mm, 1.0mm, 1.0mm), 1.0mm)",
             "intersect(box(1.0mm, 1.0mm, 1.0mm))",
+            "cut_opt(box(1.0mm, 1.0mm, 1.0mm), 2.0mm)",
         ] {
             let src = format!(
                 "fn f() {{ let x = {bad}; }}\nfn main() {{ process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }}"

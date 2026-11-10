@@ -238,3 +238,75 @@ fn intersect_with_a_multi_body_union_keeps_each_bodys_overlap() {
     );
     close(v, 2.0 * 10.0 * 10.0 * 2.0, 1e-9, "both bodies' slab overlaps");
 }
+
+// ---- cut_opt -----------------------------------------------------------------------
+
+/// Lower the EMITTED deliverable with warnings (what `build -o` does).
+fn build_with_warnings(body: &str) -> (f64, Vec<Diagnostic>, String) {
+    let src = format!(
+        "fn main() {{ process fdm; emit part(); }}\nfn part() -> Solid {{\n{body}\n}}"
+    );
+    let result = compile(&src);
+    assert!(result.accepted(), "{body}\n{:?}", result.diagnostics);
+    let root = result.emits[0].shape.expect("a made solid");
+    let mut b = OcctBackend::new();
+    let lowered = datum_core::geom::lower_shape_to_with_warnings(
+        result.design.as_ref().expect("design"),
+        &mut b,
+        root,
+    )
+    .unwrap_or_else(|e| panic!("{body}\n{e:?}"));
+    let v = b.volume(lowered.handle).expect("volume");
+    (v, lowered.warnings, src)
+}
+
+#[test]
+fn cut_opt_whose_tool_misses_returns_the_base_with_a_w0491_warning() {
+    let (v, warnings, src) = build_with_warnings(
+        "let base = box(10.0mm, 10.0mm, 10.0mm);\n\
+         return cut_opt(base, move(box(5.0mm, 5.0mm, 5.0mm), 100.0mm, 0.0mm, 0.0mm));",
+    );
+    close(v, 1000.0, 1e-12, "the untouched base");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let w = &warnings[0];
+    assert_eq!(w.code.as_deref(), Some("W0491"));
+    assert_eq!(w.severity, datum_core::Severity::Warning);
+    // The caret points at the `cut_opt(...)` call.
+    assert!(src[w.span.start..w.span.end].starts_with("cut_opt("), "span {:?}", w.span);
+    // A tool that merely TOUCHES the base face-to-face also removes nothing: W0491.
+    let (v, warnings, _) = build_with_warnings(
+        "return cut_opt(box(10.0mm, 10.0mm, 10.0mm), move(box(5.0mm, 5.0mm, 5.0mm), 10.0mm, 0.0mm, 0.0mm));",
+    );
+    close(v, 1000.0, 1e-12, "a touching tool removes nothing");
+    assert_eq!(warnings.len(), 1);
+}
+
+#[test]
+fn cut_opt_that_reaches_the_base_is_exactly_cut() {
+    let body = |op: &str| {
+        format!(
+            "return {op}(box(10.0mm, 10.0mm, 10.0mm), move(box(4.0mm, 4.0mm, 20.0mm), 3.0mm, 3.0mm, -5.0mm));"
+        )
+    };
+    let (v_opt, warnings, _) = build_with_warnings(&body("cut_opt"));
+    let v_cut = volume_of(&body("cut"));
+    close(v_opt, 1000.0 - 160.0, 1e-9, "cut_opt through-hole");
+    assert_eq!(v_opt.to_bits(), v_cut.to_bits(), "cut_opt == cut when the tool reaches");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // A union base: each body is cut where the tool reaches it.
+    let (v, warnings, _) = build_with_warnings(
+        "let pair = union(box(10.0mm, 10.0mm, 10.0mm), move(box(10.0mm, 10.0mm, 10.0mm), 20.0mm, 0.0mm, 0.0mm));\n\
+         return cut_opt(pair, move(box(4.0mm, 4.0mm, 20.0mm), 3.0mm, 3.0mm, -5.0mm));",
+    );
+    close(v, 2000.0 - 160.0, 1e-9, "a union base is cut where the tool reaches");
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn cut_opt_that_swallows_the_base_is_still_e0467() {
+    let d = lower_err(
+        "return cut_opt(box(5.0mm, 5.0mm, 5.0mm), move(box(20.0mm, 20.0mm, 20.0mm), -5.0mm, -5.0mm, -5.0mm));",
+        "E0467",
+    );
+    assert!(d.message.contains("cut_opt removed all material"), "{}", d.message);
+}

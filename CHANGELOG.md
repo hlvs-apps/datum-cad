@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`mirror(solid, nx, ny, nz)`** — the opposite-hand copy (reflection across the plane through the
   origin; zero normal `E0489`) — and **`intersect(a, b)`** — the boolean common volume (an empty
   result is `E0490`, never a silent empty solid).
+- **`cut_opt(base, tool)`** — the optional cut: a tool that misses the base leaves it unchanged with the
+  non-fatal warning `W0491` (printed by `build -o`, `draw`, `verify`) instead of `E0468`. Lowering now
+  carries non-fatal warnings (`geom::lower_shape_to_with_warnings`, `DischargeReport::warnings`).
 
 ## [0.9.0.0] - 2026-07-07
 
