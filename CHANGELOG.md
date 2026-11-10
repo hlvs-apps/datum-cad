@@ -59,6 +59,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Intermittent SIGSEGV in the parallel `datum-occt` tests (~3 % of runs).** Two threads building
+  their first STEP reader/writer at once raced OCCT's unlocked `STEPControl_Controller::Init()`
+  registry insert (`XSControl_Controller::Record`, caught under gdb). The STEP/XCAF registries are
+  now initialized once inside `new_ctx()`'s mutex and every STEP/XCAF entry point runs under one
+  process-wide lock: 0 crashes in 150 repeated runs (was 2 in 60).
 - **`datum configure` goes through the module loader.** A part that calls into an imported module
   no longer fails with `E0376`; `emit alias::part()` and `--fn alias::part` are accepted (no
   `E0473`), and the wrapper then carries the one `import` it needs. `datum configure

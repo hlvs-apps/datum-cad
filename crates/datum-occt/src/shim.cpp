@@ -114,7 +114,9 @@
 #include <STEPControl_Writer.hxx>
 // Assembled multi-body STEP (XCAF): named products + colours.
 #include <APIHeaderSection_MakeHeader.hxx>
+#include <STEPCAFControl_Controller.hxx>
 #include <STEPCAFControl_Writer.hxx>
+#include <STEPControl_Controller.hxx>
 #include <StepData_StepModel.hxx>
 #include <TCollection_ExtendedString.hxx>
 #include <TCollection_HAsciiString.hxx>
@@ -155,6 +157,20 @@
 namespace datum_occt {
 
 static std::string to_std(rust::Str s) { return std::string(s.data(), s.size()); }
+
+// OCCT's DATA-EXCHANGE layer (STEP reader/writer, the XCAF application) is not safe to
+// drive from several threads at once: the STEP controller registry is a lazily-built
+// process-global (`STEPControl_Controller::Init()` -> `XSControl_Controller::Record`,
+// an unlocked check-then-insert — two threads building their first reader/writer at
+// once corrupt it; that was the ~3-8 % segfault of the parallel `cargo test` run), the
+// read/write ACTORS live on that shared controller, and the XCAF application keeps one
+// process-wide document list. `new_ctx()` warms the registries once (under its own
+// mutex), and every STEP / XCAF entry point below additionally runs under this one
+// process-wide lock. A CLI run is single-threaded, so the lock costs it nothing.
+static std::mutex& exchange_mutex() {
+  static std::mutex m;
+  return m;
+}
 
 const TopoDS_Shape& OcctCtx::at(std::size_t h) const {
   if (h >= shapes.size()) {
@@ -3277,6 +3293,7 @@ ImportResult import_step(OcctCtx& ctx, rust::Str path) {
     // Hash the BYTES first (also validates the file is openable) — the content
     // hash pins the exact asset that is built (Pillar 5 §4.2).
     std::string hash = hash_file_bytes(p);
+    std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
     STEPControl_Reader reader;
     // ReadFile -> gate on IFSelect_RetDone: a missing/unreadable/malformed STEP
     // never proceeds (throws -> a Rust Err), never a half/null shape.
@@ -3386,6 +3403,7 @@ static bool solid_key_equal(const SolidKey& a, const SolidKey& b) {
 rust::Vec<std::size_t> OcctCtx::import_assembly(rust::Str path) {
   try {
     const std::string p = to_std(path);
+    std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
     STEPControl_Reader reader;
     // Read + gate exactly like `import_step`: a missing/unreadable/malformed STEP never
     // proceeds (throws -> a Rust Err), never a half/null shape.
@@ -3757,6 +3775,7 @@ CentroidResult centroid(OcctCtx& ctx, std::size_t h) {
 
 void OcctCtx::write_step(std::size_t h, rust::Str path) {
   try {
+    std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
     STEPControl_Writer writer;
     if (writer.Transfer(at(h), STEPControl_AsIs) != IFSelect_RetDone) {
       throw std::runtime_error("STEP transfer failed");
@@ -3805,6 +3824,7 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
     if (name_list.size() != n) {
       throw std::runtime_error("assembly STEP: one name per member is required");
     }
+    std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
     Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
     Handle(TDocStd_Document) doc;
     app->NewDocument("MDTV-XCAF", doc);
@@ -4015,6 +4035,15 @@ std::unique_ptr<OcctCtx> new_ctx() {
     // positivity, above) remains the authoritative defense. `Standard_False` =
     // do not also set the floating-point exception mask.
     OSD::SetSignal(Standard_False);
+    // Build OCCT's lazily-initialized data-exchange registries HERE, once, under
+    // `ctx_init_mutex`: `STEPControl_Controller::Init()` (and its XCAF twin) is an
+    // unlocked check-then-insert into a process-global controller registry, so the
+    // first STEP reader/writer constructed on two test threads at once corrupted it
+    // (the intermittent SIGSEGV in `XSControl_Controller::Record`). Every OCCT call
+    // needs a context first, so after this the registries are only ever read.
+    STEPControl_Controller::Init();
+    STEPCAFControl_Controller::Init();
+    (void)XCAFApp_Application::GetApplication();
     return true;
   }();
   (void)messenger_silenced;
