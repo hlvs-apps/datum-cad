@@ -26,6 +26,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (a pocket floor, a step) is cut 0.01 mm past it (`+axis` first, then `−axis`), labelled
   `SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)` with a `note:`; `E0484` only when neither
   nudge sections the part (the message lists each plane tried).
+- **`fillet_in` / `chamfer_in` errors name the edges:** every E0483 / E0430 / E0433 lists the
+  edges by midpoint + length (geometric order): an empty selection names the sharp edges crossing
+  the region's boundary, a tangent-chain escape says where the chain leaves the region, a kernel
+  failure names the failing tangent chain(s) and corners (fillet: the kernel's fault report;
+  chamfer / several chains: each chain tried alone, diagnostic only).
 - **Robot-plan grasp uses the tight box** (the grip point sits on the part, not on a loose
   box above a curved top); configure-GUI dimension projection uses the projector's page-Y.
 - **Clippy gate:** two `collapsible_match` errors from the newer clippy in `history.rs`.

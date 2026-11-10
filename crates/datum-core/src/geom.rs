@@ -914,9 +914,17 @@ pub trait GeometryBackend {
     /// the given shape.
     ///
     /// Errors: an `Err` with code `E0483` when the region selects NO edge (never a
-    /// silent no-op); any other `Err` is a kernel fillet failure (mapped to E0430
-    /// upstream, its message naming the selected edge count). The default errors so
-    /// focused test mocks need not provide it; the real backends implement it.
+    /// silent no-op), when the kernel declines a selected edge as too smooth, or when the
+    /// round would propagate along a tangent chain to edges OUTSIDE the region (the kernel
+    /// rounds whole tangent chains; it cannot stop part-way). The E0483 message is
+    /// COMPLETE — the caller only prefixes the op — and names the edges involved by
+    /// midpoint + length (for an empty selection, the sharp edges poking out of the
+    /// region; for an escape, where the chain leaves it). Any other `Err` is a kernel
+    /// fillet failure (mapped to E0430 upstream), its message naming the selected edge
+    /// count and edges plus the diagnosis: the fillet builder's faulty tangent chains and
+    /// problem corners, else — for several chains — which chain fails on its own (or that
+    /// each works alone and they fail where they meet). The default errors so focused test
+    /// mocks need not provide it; the real backends implement it.
     fn fillet_in(&mut self, _h: Handle, _region: Handle, _radius: f64) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not support region-selected filleting (fillet_in unimplemented)",
@@ -3771,18 +3779,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         };
         result.map_err(|e| {
             let span = e.span.unwrap_or(span);
+            // The backend writes the COMPLETE E0483 explanation — an empty selection (the
+            // containment rule + the sharp edges poking out of the region), a tangent-chain
+            // escape (where the chain leaves the region), kernel-declined seeds (which
+            // edges) — so only the op is added here; never re-worded by guessing the case.
             if e.code.as_deref() == Some("E0483") {
-                return Diagnostic::error(
-                    format!(
-                        "{op}: the region selects no edges of the solid — an edge is selected only \
-                         if it lies ENTIRELY inside-or-on the region and is a sharp edge between \
-                         two faces; enlarge or move the region so it fully encloses the edges to \
-                         round ({})",
-                        e.message
-                    ),
-                    span,
-                )
-                .with_code("E0483");
+                return Diagnostic::error(format!("{op}: {}", e.message), span).with_code("E0483");
             }
             let verb = match kind {
                 RoundKind::Fillet => "fillet",
@@ -6973,11 +6975,16 @@ mod tests {
             fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
                 self.0.write_stl(h, p, d)
             }
+            // The backend owns the message text: a coded E0483 carries its complete
+            // explanation; an uncoded kernel failure names the selected-edge count.
             fn fillet_in(&mut self, _h: Handle, _r: Handle, _s: f64) -> GeometryResult<Handle> {
-                let e = GeometryError::new("fillet_in on 4 selected edge(s): did not converge");
                 Err(match self.1 {
-                    Some(code) => e.with_code(code),
-                    None => e,
+                    Some(code) => GeometryError::new(
+                        "the region selects no edges of the solid — an edge is selected only if \
+                         it lies ENTIRELY inside-or-on the region",
+                    )
+                    .with_code(code),
+                    None => GeometryError::new("fillet_in on 4 selected edge(s): did not converge"),
                 })
             }
         }
@@ -6992,8 +6999,8 @@ mod tests {
             .expect_err("an empty selection fails");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0483")
-                && d.message.contains("region selects no edges")),
-            "got {err:?}"
+                && d.message.starts_with("fillet_in: the region selects no edges")),
+            "the backend's E0483 text is passed through, prefixed with the op: {err:?}"
         );
         let err = lower(&design, &mut Refuses(StubBackend::new(), None))
             .expect_err("a kernel failure fails");

@@ -383,7 +383,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   kernel-declined seeds refused as `E0483`), so a
   finished, multiply-cut part's hole rims / channel mouth can be treated after the cuts. The
   tag-tracking fix below (edge identity through booleans) remains a possible future refinement but
-  is no longer blocking. Original entry:
+  is no longer blocking. Every E0483/E0430/E0433 now names the edges (midpoint + length) and, for a
+  kernel failure, the failing tangent chain(s) / corner (2026-11-10).
+  _Known limitation (not planned):_ `BRepFilletAPI_MakeFillet` always rounds a whole tangent chain;
+  the public API has no way to END a round at an interior vertex of a chain (only whole-contour
+  removal or variable radius > 0), so a region covering part of a rounded-end slot's mouth stays an
+  `E0483` (cover the whole loop). A sequential per-chain retry was considered and rejected in review:
+  it would not fix a single-chain failure, and its corner geometry would depend on the order.
+  Original entry:
   **Priority:** P2 (was)
   `chamfer(solid, d)` / `fillet(solid, d)` are ALL-edges only, and on a finished part
   (many cuts) the all-edges op fails at ANY size (`E0433`) because cut/lip-retract slivers

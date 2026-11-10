@@ -1036,8 +1036,17 @@ disambiguation.
   mean (a thin box hugging them, a couple of mm past each end, is the idiom), e.g.
   `move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm)` around a 70×12 slot mouth at `z = 50`; (b)
   enlarge the region to cover the **whole** tangent chain (the entire mouth loop); (c) build the region from
-  `box`/`cylinder` solids. A kernel failure on a non-empty selection is `E0430` (fillet) / `E0433` (chamfer),
-  not `E0483` — reduce the size; a non-positive size is `E0429` / `E0432`.
+  `box`/`cylinder` solids. The message names the edges involved by midpoint and length (e.g.
+  `(20, 12, 20) L=20mm`, fixed geometric order, at most 8): for (a) the sharp edges that **cross** the region's
+  boundary — the edges to cover — or "no sharp edge of the solid even touches the region"; for (b) the edge
+  where the chain **leaves** the region plus the edges outside it, or the declined edges. The kernel cannot
+  end a round part-way along a tangent chain, so (b) is fixed by covering the chain, never by shrinking it.
+  A kernel failure on a non-empty selection is `E0430` (fillet) / `E0433` (chamfer), not `E0483` — its message
+  lists the selected edges and diagnoses the failure: the fillet kernel's failing tangent chain(s) (with
+  status, e.g. `no start solution`) and problem corners, or — when the kernel names none and there are several
+  chains — which chain fails on its own, or that each rounds alone and they fail where they meet (split the
+  region into one call per chain). Reduce the size for the chain named; a non-positive size is `E0429` /
+  `E0432`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**

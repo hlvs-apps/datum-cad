@@ -873,7 +873,15 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   selects **no** edge — or whose round the kernel would **propagate** along a tangent-continuous chain
   to edges outside the region, or that is not a valid closed solid — is `E0483`; a kernel failure
   (radius too large for the shortest selected edge or its faces) is `E0430` / `E0433`, naming the size
-  and the selected-edge count. Example — the lead-in round on a slot's mouth:
+  and the selected-edge count. Every one of these messages **names the edges** by midpoint and length
+  (`(20, 12, 20) L=20mm`, in a fixed geometric order, at most 8 listed): an empty selection lists the
+  sharp edges that cross the region's boundary (the ones you probably meant), a tangent-chain escape
+  says where the chain leaves the region, and a kernel failure names the failing tangent chain(s) and
+  problem corner — or, for several chains, which one fails on its own, or that each rounds alone and
+  they fail where they meet (then split the region into separate calls). **Limitation:** the kernel
+  rounds a tangent-continuous chain as a whole — a round cannot stop part-way along a chain, so the
+  region must cover the entire chain (e.g. the whole mouth loop of a rounded-end slot). Example — the
+  lead-in round on a slot's mouth:
   `fillet_in(cut(body, slot), 2.0mm, move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm))`.
 - `edge_between(a, b)` (Approach C) names the **single edge shared by two adjacent faces** — pass
   it to `fillet_edges`/`chamfer_edges`. The faces must be adjacent and on the same solid, sharing

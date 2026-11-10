@@ -798,7 +798,10 @@ Region tips: make the region **a couple of mm longer than each edge** (an edge p
 amount is not selected); keep it **thin across** the edges so it doesn't swallow neighbours; a
 `union(...)` of boxes selects edges inside any ONE of them; a hollow frame `cut(box, box)` selects a
 rim. `E0483` means nothing qualified (or a rounded-end slot's tangent mouth loop runs out of the
-region — cover the whole loop). Verify the result — and every internal feature — with a section
+region — cover the whole loop; the kernel cannot stop a round mid-loop). Read the edge list in the
+message: `(x, y, z) L=…mm` is each edge's midpoint and length, so "2 sharp edge(s) cross the region's
+boundary: [(20, 12, 20) L=20mm; …]" tells you exactly which edges to enclose, and an `E0430` names the
+tangent chain that fails (shrink the radius for it, or split the region). Verify the result — and every internal feature — with a section
 view: `datum draw part.datum -o part.png --section x=40 --section z=5` hatches the cut faces so the
 slot, its rounded mouth and any hidden pocket are visible (§10).
 
