@@ -461,7 +461,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `provide(face: Face, sig: struct, locator: Solid)` | a LOCATED interface: its mate frame is the locator's construction frame | `provide(body.coil_seat, Coil { d: 45.0mm }, pocket_cutter);` |
 | `glue(a: Face, b: Face)` | adhesive bond of two located faces (all 6 DOF) | `glue(lid.pad_spot, pad.bottom);` |
 | `nest(pocket: Face, part: Face)` | form-fit nest — located, NOT fastened; must be retained by a part closed over it | `nest(bin.coil_seat, coil.seat);` |
-| `panel_mount(hole: Face, part: Face)` | bought part through a panel hole, clamped by its own nut (all 6 DOF) | `panel_mount(bin.socket_hole, socket.flange);` |
+| `panel_mount(hole: Face, part: Face[, nut])` | bought part through a panel hole, clamped by its own nut (all 6 DOF); the optional `nut` (`hex_nut(M…)` or a nut `Solid`) is placed under the panel, exported and collision-checked — needs `t: Length` in the hole's signature | `panel_mount(bin.socket_hole, socket.flange, hex_nut(M8));` |
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
 | `bolt(a: Face, b: Face, fastener: StandardPart)` | join two interfaces through a fastener | `bolt(plate_a.inner, plate_b.inner, screw);` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
@@ -754,7 +754,11 @@ The connector then makes the two **mate frames** coincide. Rules of thumb:
 - provide on the part's FINAL solid (apply its final `rotate` to the locator as well);
 - `nest` = located, not fastened: something constrained must close over it (`E0366` otherwise);
   `glue` = bonded (adhesive shows in `datum bom` as a consumable); `panel_mount` = a bought part
-  clamped through a panel hole by its own nut.
+  clamped through a panel hole by its own nut — pass the nut as a 3rd argument
+  (`panel_mount(hole, part, hex_nut(M8))` or a nut solid standing on `+Z`) and give the hole's
+  signature the panel thickness `t` to have `datum assembly` place, export and collision-check it
+  (it never blocks the insertion order: it is threaded on from behind). See
+  `examples/panel_mount_nut.datum`.
 
 ```datum
 struct Disc { d: Length }

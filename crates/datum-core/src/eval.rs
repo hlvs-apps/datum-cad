@@ -34,7 +34,8 @@ use crate::geom_stub;
 use crate::ir::{
     CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface,
     MateKind, Metric, Obligation, ObligationPredicate, PartId, PartKind, PathId, Process,
-    ProfileId, ShapeId, Signature, SubShapeKind, SubShapeRef,
+    NutRef, PanelNut, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind,
+    SubShapeRef,
 };
 use crate::process::{is_process, seed_targets};
 use crate::span::{Span, Spanned};
@@ -3596,13 +3597,17 @@ impl<'a> Evaluator<'a> {
         scope: &mut Scope,
     ) -> EvalOut<Value> {
         let exprs = self.positional_exprs(form, args)?;
-        if exprs.len() != 2 {
+        // `panel_mount` alone takes an optional 3rd argument: the part's own nut.
+        let max_args = if kind == ConnectorKind::PanelMount { 3 } else { 2 };
+        if exprs.len() < 2 || exprs.len() > max_args {
+            let takes = if max_args == 3 {
+                "2 or 3 arguments (the panel hole's interface, the part's interface, then \
+                 optionally the part's panel nut)"
+            } else {
+                "2 arguments (the receiving interface, then the mating part's interface)"
+            };
             self.fatal(
-                format!(
-                    "`{form}` takes 2 arguments (the receiving interface, then the mating part's \
-                     interface), found {}",
-                    exprs.len()
-                ),
+                format!("`{form}` takes {takes}, found {}", exprs.len()),
                 span,
                 "E0357",
             );
@@ -3610,9 +3615,102 @@ impl<'a> Evaluator<'a> {
         }
         let a = self.resolve_connect_operand(exprs[0], scope)?;
         let b = self.resolve_connect_operand(exprs[1], scope)?;
+        let nut = match exprs.get(2) {
+            Some(nut_expr) => Some(self.eval_panel_nut(nut_expr, a, b, span, scope)?),
+            None => None,
+        };
         self.check_located_pair(form, a, b, span, true, false)?;
-        self.design.add_connector(Connector::new(kind, a, b, span));
+        self.design
+            .add_connector(Connector::new(kind, a, b, span).with_panel_nut(nut));
         Ok(Value::Unit)
+    }
+
+    /// The optional 3rd argument of `panel_mount(hole, part, nut)`: the part's own
+    /// panel NUT — a nut standard part (`hex_nut(M…)`) or a custom nut `Solid`
+    /// (`E0505` otherwise) — plus the PANEL THICKNESS it clamps, read from the `t:
+    /// Length` field of the hole interface's signature (else the part's), finite and
+    /// positive (`E0506` otherwise). Kernel-free, so `datum check` rejects a bad nut.
+    fn eval_panel_nut(
+        &mut self,
+        nut_expr: &Expr,
+        hole: usize,
+        part: usize,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<PanelNut> {
+        let not_a_nut = |what: &str| {
+            format!(
+                "the 3rd argument of `panel_mount` must be the part's panel nut — a nut standard \
+                 part (`hex_nut(M…)`) or a nut `Solid` — found {what}"
+            )
+        };
+        let nut = match self.eval_expr(nut_expr, scope)? {
+            Value::StandardPart(idx) => {
+                match self.design.standard_parts.get(idx).map(|p| p.kind) {
+                    Some(StandardPartKind::HexNut) => NutRef::Standard(idx),
+                    Some(other) => {
+                        self.fatal(not_a_nut(&format!("a {}", other.name())), nut_expr.span(), "E0505");
+                        return Err(Abort);
+                    }
+                    None => {
+                        self.fatal(not_a_nut("an unknown standard part"), nut_expr.span(), "E0505");
+                        return Err(Abort);
+                    }
+                }
+            }
+            Value::Shape(id)
+            | Value::Part {
+                shape: id,
+                part: None,
+                ..
+            } if !matches!(
+                self.design.shapes.get(id.0).map(|s| &s.kind),
+                Some(ShapeKind::Axis) | None
+            ) =>
+            {
+                NutRef::Solid(id)
+            }
+            other => {
+                self.fatal(not_a_nut(other.kind_name()), nut_expr.span(), "E0505");
+                return Err(Abort);
+            }
+        };
+        let thickness = |iface: usize| -> Option<f64> {
+            match self.design.interfaces.get(iface).map(|i| &i.signature) {
+                Some(Signature::Generic { fields, .. }) => fields
+                    .get("t")
+                    .filter(|q| q.dim == crate::units::Dimension::Length)
+                    .map(|q| q.value),
+                _ => None,
+            }
+        };
+        let panel_t = match thickness(hole).or_else(|| thickness(part)) {
+            Some(t) if t.is_finite() && t > 0.0 => t,
+            Some(t) => {
+                self.fatal(
+                    format!(
+                        "`panel_mount` with a nut needs a positive, finite panel thickness; the \
+                         interface signature's `t` is {}",
+                        crate::ir::format_value(t)
+                    ),
+                    span,
+                    "E0506",
+                );
+                return Err(Abort);
+            }
+            None => {
+                self.fatal(
+                    "`panel_mount` with a nut needs the PANEL THICKNESS the nut clamps: give the \
+                     hole's interface signature a `t: Length` field (e.g. `Panel { d: 27.8mm, t: \
+                     1.8mm }`) — the nut is placed on the panel's far side, `t` below the hole's \
+                     mate frame",
+                    span,
+                    "E0506",
+                );
+                return Err(Abort);
+            }
+        };
+        Ok(PanelNut { nut, panel_t })
     }
 
     /// Enforce the located-interface pairing rule for connector `form` joining

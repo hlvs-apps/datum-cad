@@ -1414,8 +1414,34 @@ pub struct Connector {
     /// or closer (interference) — used to exercise the clearance/interference/collision
     /// checks with REAL toothed gears (which, at the nominal distance, simply mesh).
     pub cd_override: Option<f64>,
+    /// The part's own PANEL NUT for a `panel_mount(hole, part, nut)` (the optional 3rd
+    /// argument); `None` for every other connector and for a 2-argument panel mount.
+    /// The nut is not an assembly member: it is placed coaxially under the panel
+    /// (like a bolted fastener's envelope), exported as its own named solid,
+    /// collision-checked against the members, and kept out of the insertion sweep.
+    pub panel_nut: Option<PanelNut>,
     /// The source span of the call that created this connector (`connect`/`bolt`).
     pub span: Span,
+}
+
+/// What a panel nut is made of (see [`PanelNut`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NutRef {
+    /// A purchased norm nut (`hex_nut(M…)`), by index into [`Design::standard_parts`];
+    /// lowered as its simplified envelope.
+    Standard(usize),
+    /// A custom nut solid (modelled coaxial with its local `+Z`), by its [`ShapeId`].
+    Solid(ShapeId),
+}
+
+/// The panel nut of a `panel_mount(hole, part, nut)`: what it is, and the PANEL
+/// THICKNESS it clamps (mm, from the `t: Length` field of the hole's — else the
+/// part's — interface signature). The nut sits coaxially on the panel's far side:
+/// its top (local max `Z`) on the plane `−panel_t` of the hole's mate frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelNut {
+    pub nut: NutRef,
+    pub panel_t: f64,
 }
 
 impl Connector {
@@ -1449,8 +1475,15 @@ impl Connector {
             b,
             intended_free: Connector::default_intended_free(kind),
             cd_override: None,
+            panel_nut: None,
             span,
         }
+    }
+
+    /// Attach a panel mount's own nut (builder style).
+    pub fn with_panel_nut(mut self, nut: Option<PanelNut>) -> Connector {
+        self.panel_nut = nut;
+        self
     }
 
     /// Set an explicit gear-mesh center-distance override (builder style).

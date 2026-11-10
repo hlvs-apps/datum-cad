@@ -1223,6 +1223,16 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
             p.detail
         );
     }
+    // A `panel_mount(hole, part, nut)`'s nut against every member but its own part.
+    for n in &collision.nuts {
+        println!(
+            "{}: panel nut of part #{} / part #{} — {}",
+            n.status.tag(),
+            n.part,
+            n.member,
+            n.detail
+        );
+    }
     println!(
         "collision: {} pair(s) clear, {} colliding, {} indeterminate",
         collision.passed(),
@@ -2811,8 +2821,13 @@ fn assembly_step(
         out,
         &mut backend,
     )?;
+    let nuts = if plan.nuts > 0 {
+        format!(" + {} panel nut(s)", plan.nuts)
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "OK: wrote {} (assembled STEP: {} part(s) + {} fastener(s) as named solids, {})",
+        "OK: wrote {} (assembled STEP: {} part(s) + {} fastener(s){nuts} as named solids, {})",
         out.display(),
         plan.members,
         plan.fasteners,

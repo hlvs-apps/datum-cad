@@ -15,6 +15,9 @@
 //! is `Indeterminate` (never a silent pass). datum-core therefore tests the logic
 //! with no OCCT; the real-kernel collision tests live in `datum-occt`.
 //!
+//! A `panel_mount(hole, part, nut)`'s NUT is measured too: against every member
+//! except the part it is threaded onto (see [`NutCollision`] for the decision).
+//!
 //! Determinism: pairs are measured in `(i, j)` member order with `i < j` (a `Vec`,
 //! never a `HashMap`), so the report is reproducible. Finiteness is validated at
 //! the lowering boundary before any coordinate reaches the kernel (a NaN/Inf
@@ -47,37 +50,62 @@ pub struct PairCollision {
     pub detail: String,
 }
 
+/// One panel nut (`panel_mount(hole, part, nut)`) measured against one member.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NutCollision {
+    /// The panel mount's connector (index into [`Design::connectors`]).
+    pub connector: usize,
+    /// The panel-mounted part member the nut is threaded onto.
+    pub part: usize,
+    /// The member the nut is measured against (never `part` itself).
+    pub member: usize,
+    /// The measured common volume (mm³), when a measurement was obtained.
+    pub measured: Option<f64>,
+    /// The lattice verdict.
+    pub status: Status,
+    /// A human-readable detail line.
+    pub detail: String,
+}
+
 /// The full assembly-collision report over every measured pair, in `(i, j)` order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CollisionReport {
     /// Per-pair results, in deterministic `(i, j)` member order.
     pub pairs: Vec<PairCollision>,
+    /// Every panel nut against every member except its own part (connector order,
+    /// then member order). Counted in the tallies and the verdict like a pair.
+    pub nuts: Vec<NutCollision>,
 }
 
 impl CollisionReport {
+    /// Every verdict: member pairs, then panel nuts.
+    fn statuses(&self) -> impl Iterator<Item = Status> + '_ {
+        self.pairs
+            .iter()
+            .map(|p| p.status)
+            .chain(self.nuts.iter().map(|n| n.status))
+    }
+
     /// Whether any pair is a confident collision FAIL. The CLI exits nonzero iff
     /// this holds (an indeterminate pair is a soft fail, like M2).
     pub fn has_collision(&self) -> bool {
-        self.pairs.iter().any(|p| p.status == Status::Fail)
+        self.statuses().any(|s| s == Status::Fail)
     }
 
     /// How many pairs could not be confidently decided (backend error /
     /// near-boundary).
     pub fn indeterminate(&self) -> usize {
-        self.pairs
-            .iter()
-            .filter(|p| p.status == Status::Indeterminate)
-            .count()
+        self.statuses().filter(|s| *s == Status::Indeterminate).count()
     }
 
     /// How many pairs confidently passed (no meaningful overlap).
     pub fn passed(&self) -> usize {
-        self.pairs.iter().filter(|p| p.status == Status::Pass).count()
+        self.statuses().filter(|s| *s == Status::Pass).count()
     }
 
     /// How many pairs confidently failed (collision).
     pub fn failed(&self) -> usize {
-        self.pairs.iter().filter(|p| p.status == Status::Fail).count()
+        self.statuses().filter(|s| *s == Status::Fail).count()
     }
 }
 
@@ -117,7 +145,8 @@ pub fn check_collisions(
                     });
                 }
             }
-            return CollisionReport { pairs };
+            let nuts = unmeasured_nuts(design, graph, &detail);
+            return CollisionReport { pairs, nuts };
         }
     };
 
@@ -136,7 +165,106 @@ pub fn check_collisions(
             pairs.push(measure_pair(graph, &placements, i, j, seated, backend));
         }
     }
-    CollisionReport { pairs }
+    let nuts = check_panel_nuts(design, graph, &placements, backend);
+    CollisionReport { pairs, nuts }
+}
+
+/// Measure every PANEL NUT (`panel_mount(hole, part, nut)`) against every member in
+/// the solved positions. The nut is placed exactly as the assembled STEP places it
+/// ([`crate::assembly_export::place_panel_nut`]: coaxial, its top on the panel's
+/// far side).
+///
+/// DECISION — the nut is NOT measured against its OWN panel-mounted part: the nut is
+/// threaded onto that part's body, so their overlap (a norm nut's envelope has no
+/// bore) IS the intended thread engagement — exactly as a bolt's screw is never
+/// measured against the holes it passes through. Against every OTHER member —
+/// chiefly the panel itself, whose nut room must clear the nut — the common volume
+/// decides PASS / FAIL / INDETERMINATE on the same [`PRESS_FIT_ALLOWANCE`] as a
+/// member pair (the nut bearing on the panel's underside is face contact: zero
+/// volume). A nut that cannot be placed or measured is INDETERMINATE, never a pass.
+fn check_panel_nuts(
+    design: &Design,
+    graph: &AssemblyGraph,
+    placements: &crate::geom::Placements,
+    backend: &mut impl GeometryBackend,
+) -> Vec<NutCollision> {
+    let sites = crate::assembly_export::panel_nut_sites(design, graph);
+    if sites.is_empty() {
+        return Vec::new();
+    }
+    let solved = crate::assembly::solve(design, graph);
+    let mut out = Vec::new();
+    for site in &sites {
+        let placed =
+            crate::assembly_export::place_panel_nut(design, graph, &solved, site, backend);
+        for member in 0..graph.parts.len() {
+            if member == site.part {
+                continue;
+            }
+            let row = |measured: Option<f64>, status: Status, detail: String| NutCollision {
+                connector: site.connector,
+                part: site.part,
+                member,
+                measured,
+                status,
+                detail,
+            };
+            let nut = match &placed {
+                Ok(h) => *h,
+                Err(why) => {
+                    out.push(row(
+                        None,
+                        Status::Indeterminate,
+                        format!("the panel nut could not be placed: {why}; left indeterminate"),
+                    ));
+                    continue;
+                }
+            };
+            let Some(hm) = placement_of(placements, graph.parts[member].shape) else {
+                out.push(row(
+                    None,
+                    Status::Indeterminate,
+                    "could not resolve the member to built geometry; left indeterminate"
+                        .to_string(),
+                ));
+                continue;
+            };
+            match backend.common_volume(nut, hm) {
+                Ok(v) => {
+                    let status = decide(v);
+                    out.push(row(Some(v), status, detail_line(status, v)));
+                }
+                Err(e) => out.push(row(
+                    None,
+                    Status::Indeterminate,
+                    format!(
+                        "could not measure common volume: {}; left indeterminate, not silently \
+                         passed",
+                        e.message
+                    ),
+                )),
+            }
+        }
+    }
+    out
+}
+
+/// Every panel-nut row marked INDETERMINATE (the geometry could not be built).
+fn unmeasured_nuts(design: &Design, graph: &AssemblyGraph, detail: &str) -> Vec<NutCollision> {
+    let mut out = Vec::new();
+    for site in crate::assembly_export::panel_nut_sites(design, graph) {
+        for member in (0..graph.parts.len()).filter(|&m| m != site.part) {
+            out.push(NutCollision {
+                connector: site.connector,
+                part: site.part,
+                member,
+                measured: None,
+                status: Status::Indeterminate,
+                detail: detail.to_string(),
+            });
+        }
+    }
+    out
 }
 
 /// Whether members `i` and `j` are directly joined by a [`ConnectorKind::Coaxial`]

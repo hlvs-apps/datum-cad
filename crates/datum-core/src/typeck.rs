@@ -1768,7 +1768,45 @@ impl Checker {
                     }
                 }
             }
-            "glue" | "nest" | "panel_mount" => {
+            "panel_mount" => {
+                // `panel_mount(hole, part)` or `panel_mount(hole, part, nut)`: the optional
+                // 3rd argument is the part's own panel NUT — a nut standard part
+                // (`hex_nut(M…)`) or a custom nut `Solid` (E0505 otherwise).
+                if !(2..=3).contains(&arg_types.len()) {
+                    self.error(
+                        format!(
+                            "`panel_mount` takes 2 or 3 argument(s) (hole, part[, nut]), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                    );
+                }
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Face | Type::Error) {
+                        self.error(
+                            format!(
+                                "`panel_mount` operands must be provided interfaces, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+                if let Some((t, s)) = arg_types.get(2) {
+                    if !matches!(t, Type::StandardPart | Type::Solid | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "third argument of `panel_mount` must be the part's panel nut — a \
+                                 nut standard part (`hex_nut(M…)`) or a nut `Solid` — found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0505",
+                        );
+                    }
+                }
+            }
+            "glue" | "nest" => {
                 self.expect_arity(name, 2, &arg_types, span);
                 // Both operands are provided (and, checked at eval, LOCATED) interfaces.
                 for (t, s) in arg_types.iter().take(2) {

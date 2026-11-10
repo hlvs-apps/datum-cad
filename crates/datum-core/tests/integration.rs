@@ -3718,3 +3718,82 @@ fn configure_resolves_a_part_in_an_imported_module_through_the_loader() {
     assert!(check.accepted(), "the wrapper compiles as a sibling: {:?}", check.diagnostics);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A panel + socket with `panel_mount(plate.hole, socket.flange, <nut>)`; `sig` is
+/// the hole's signature literal, `nut` the third argument (empty = 2-argument form).
+fn panel_nut_src(sig: &str, nut: &str) -> String {
+    let third = if nut.is_empty() { String::new() } else { format!(", {nut}") };
+    format!(
+        r#"
+        struct Panel {{ d: Length, t: Length }}
+        struct Hole {{ d: Length }}
+        fn main() {{ emit a(); }}
+        fn a() -> Part {{
+            let z: Axis = datum_z();
+            let plate = cut(box(40.0mm, 40.0mm, 2.0mm), move(cylinder(8.4mm, 4.0mm, z), 20.0mm, 20.0mm, -1.0mm));
+            provide(plate.hole, {sig}, move(cylinder(8.4mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm));
+            let socket = fuse(cylinder(14.0mm, 1.5mm, z), move(cylinder(8.0mm, 15.0mm, z), 0.0mm, 0.0mm, -15.0mm));
+            provide(socket.flange, Hole {{ d: 8.4mm }}, cylinder(14.0mm, 1.5mm, z));
+            let nut_solid = cut(extrude(regular_profile(6, 13.0mm), 6.0mm, z), move(cylinder(8.0mm, 8.0mm, z), 0.0mm, 0.0mm, -1.0mm));
+            panel_mount(plate.hole, socket.flange{third});
+            return assembly(plate, socket);
+        }}
+    "#
+    )
+}
+
+#[test]
+fn panel_mount_carries_an_optional_nut_and_the_panel_thickness() {
+    use datum_core::ir::{ConnectorKind, NutRef};
+    // A norm nut: recorded on the connector with the hole signature's `t`.
+    let r = compile(&panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "hex_nut(M8)"));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.unwrap();
+    let c = d
+        .connectors
+        .iter()
+        .find(|c| c.kind == ConnectorKind::PanelMount)
+        .expect("a panel mount");
+    let nut = c.panel_nut.expect("the nut is recorded");
+    assert!(matches!(nut.nut, NutRef::Standard(_)));
+    assert_eq!(nut.panel_t, 2.0);
+    // A custom nut SOLID works too, and never becomes the deliverable root.
+    let r = compile(&panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "nut_solid"));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.unwrap();
+    let c = d.connectors.iter().find(|c| c.kind == ConnectorKind::PanelMount).unwrap();
+    let NutRef::Solid(nut_id) = c.panel_nut.unwrap().nut else {
+        panic!("a solid nut");
+    };
+    assert_ne!(r.emits[0].shape, Some(nut_id), "the nut is not the deliverable");
+    // The 2-argument form is unchanged (no nut).
+    let r = compile(&panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", ""));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.unwrap();
+    assert!(d.connectors.iter().all(|c| c.panel_nut.is_none()));
+}
+
+#[test]
+fn a_panel_nut_that_is_not_a_nut_is_e0505_and_a_missing_thickness_is_e0506() {
+    let codes = |src: String| -> Vec<String> {
+        compile(&src)
+            .diagnostics
+            .iter()
+            .filter_map(|d| d.code.clone())
+            .collect()
+    };
+    // A screw is not a nut (eval), a number is not a nut (typeck).
+    let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "cap_screw(M8, 20)"));
+    assert!(c.contains(&"E0505".to_string()), "{c:?}");
+    let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "3.0mm"));
+    assert!(c.contains(&"E0505".to_string()), "{c:?}");
+    // No `t` on either signature: the nut cannot be placed under the panel.
+    let c = codes(panel_nut_src("Hole { d: 8.4mm }", "hex_nut(M8)"));
+    assert!(c.contains(&"E0506".to_string()), "{c:?}");
+    // A zero thickness is rejected too.
+    let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 0.0mm }", "hex_nut(M8)"));
+    assert!(c.contains(&"E0506".to_string()), "{c:?}");
+    // Four arguments: an arity error.
+    let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "hex_nut(M8), hex_nut(M8)"));
+    assert!(!c.is_empty(), "four arguments are rejected");
+}

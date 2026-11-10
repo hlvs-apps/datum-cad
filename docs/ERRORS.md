@@ -495,7 +495,29 @@ marker solid moved/rotated with the same helpers that built the feature, e.g.
 
 #### E0357 — `glue` / `nest` / `panel_mount` arity *(typeck pre-empts → `E0100`)*
 **Fix:** exactly two provided interfaces: the RECEIVING one first (pocket, hole, bond spot), then
-the mating part's.
+the mating part's — plus, for `panel_mount` only, an optional third argument: the part's panel nut.
+
+#### E0505 — a `panel_mount` nut that is not a nut (genuinely fires)
+The optional 3rd argument of `panel_mount(hole, part, nut)` must be a nut standard part
+(`hex_nut(M…)`) or a nut `Solid`. A cap screw / bearing, a number, a profile or an axis is rejected
+(typeck reports a non-`StandardPart`/`Solid` type with this code too).
+```
+panel_mount(bin.socket_hole, socket.flange, cap_screw(M8, 20));   // [E0505] a cap screw is not a nut
+```
+**Fix:** pass `hex_nut(M8)` (the norm nut) or the nut solid itself, modelled standing on its local
+`+Z` (e.g. `cut(extrude(regular_profile(6, 32.0mm), 5.0mm, z), bore)`).
+
+#### E0506 — a `panel_mount` nut without a panel thickness (genuinely fires)
+The nut is placed on the panel's far side, `t` below the hole's mate frame, so the joint needs the
+panel thickness: the `t: Length` field of the hole interface's signature (else the part's). Fires
+when neither signature has a `t` of dimension Length, or it is not finite and positive.
+```
+struct Hole { d: Length }
+provide(plate.hole, Hole { d: 8.4mm }, marker);
+panel_mount(plate.hole, stud.flange, hex_nut(M8));               // [E0506] no `t`
+```
+**Fix:** `struct Panel { d: Length, t: Length }` and `provide(plate.hole, Panel { d: 8.4mm, t:
+2.0mm }, marker)`.
 
 #### E0358 — located / un-located interfaces mixed (genuinely fires)
 Fires when (a) `glue`/`nest`/`panel_mount` names an interface with no locator — these joints are
@@ -1204,6 +1226,7 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
 | E0502 | the STEP writer failed (kernel / XCAF / file-system error), or this backend cannot write one | 1 |
 | E0503 | a member has no derived pose (no connector path to ground) or did not build — the file is NOT written | 1 |
 | E0504 | a bolted fastener's envelope could not be placed (its mate frame, or the clamped part's extent along the bolt axis, is unmeasurable) | 1 |
+| E0507 | a `panel_mount(hole, part, nut)` nut could not be placed (the hole's mate frame, or the nut's own extent, is unmeasurable / the nut solid did not build) | 1 |
 
 **Fix (E0503):** connect every member (see `LOOSE: … no path to ground`). **Fix (E0501):** name the
 output `*.step`. The STEP is still written when a CHECK fails (it pictures the solved assembly); the

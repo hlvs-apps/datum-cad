@@ -282,6 +282,7 @@ pub(crate) fn construction_frame(
 ///
 /// A located interface's LOCATOR solid (`provide(face, sig, locator)`) counts as
 /// consumed: a frame marker built after the deliverable must never become the root.
+/// So does a panel mount's custom nut solid (`panel_mount(hole, part, nut)`).
 pub(crate) fn assembly_root(design: &Design) -> Option<ShapeId> {
     if design.shapes.is_empty() {
         return None;
@@ -298,6 +299,19 @@ pub(crate) fn assembly_root(design: &Design) -> Option<ShapeId> {
     for iface in &design.interfaces {
         if let Some(slot) = iface.locator.and_then(|l| consumed.get_mut(l.0)) {
             *slot = true;
+        }
+    }
+    // A `panel_mount(hole, part, nut)`'s custom nut SOLID is consumed by its connector
+    // (it is placed under the panel, never the deliverable itself).
+    for conn in &design.connectors {
+        if let Some(crate::ir::PanelNut {
+            nut: crate::ir::NutRef::Solid(id),
+            ..
+        }) = conn.panel_nut
+        {
+            if let Some(slot) = consumed.get_mut(id.0) {
+                *slot = true;
+            }
         }
     }
     // The last un-consumed shape is the deliverable.

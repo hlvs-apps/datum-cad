@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **`panel_mount(hole, part, nut)`** — the optional 3rd argument models the part's own panel nut
+  (`hex_nut(M…)` or a nut `Solid`). `datum assembly` places it coaxially under the panel (thickness
+  from the hole signature's `t`), exports it as its own named solid in the assembled STEP,
+  collision-checks it against every member but its own part (thread engagement), and keeps it out of
+  the insertion sweep. `E0505` not a nut, `E0506` no panel thickness, `E0507` unplaceable in the
+  export. New `examples/panel_mount_nut.datum`.
 - **Small fasteners: ISO 4762 M2 / M2.5 cap screws and ISO 4032 M2 / M2.5 nuts.** `cap_screw(M2, 6)`,
   `cap_screw(M2_5, 8)` (M2.5 is spelled `M2_5` — `M2.5` is not one token — and designated `M2.5x8`),
   `hex_nut(M2)`; M2 lengths 3–20, M2.5 lengths 4–25.

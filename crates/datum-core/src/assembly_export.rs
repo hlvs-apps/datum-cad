@@ -23,9 +23,13 @@
 //!   backend pins the STEP header (time stamp, author, name), so the same design
 //!   writes byte-identical files.
 //!
+//! - **Panel nuts** — a `panel_mount(hole, part, nut)`'s nut is its own named solid
+//!   (`ISO 4032 M8`, or `<part> nut` for a custom nut solid), coaxial with the hole,
+//!   its top on the panel's far side ([`place_panel_nut`]).
+//!
 //! Refusals are localized diagnostics, never a silently partial file: a member with
 //! no derived pose (`E0503`), a fastener envelope that cannot be placed (`E0504`), a
-//! kernel / writer failure (`E0502`).
+//! panel nut that cannot be placed (`E0507`), a kernel / writer failure (`E0502`).
 
 use crate::assembly::{member_display_names, world_interface_frame, AssemblyGraph, SolveResult};
 use crate::assembly::Transform;
@@ -34,7 +38,7 @@ use crate::geom::{
     lower_standard_part, lower_with_placements, placement_of, AssemblyStepItem, GeometryBackend,
     GeometryResult, Handle,
 };
-use crate::ir::{ConnectorKind, Design, StandardPartKind};
+use crate::ir::{ConnectorKind, Design, NutRef, PanelNut, StandardPartKind};
 use crate::span::Span;
 
 /// The member colour palette (linear RGB), indexed by member order — the same soft
@@ -55,12 +59,120 @@ pub const FASTENER_RGB: [f64; 3] = [0.55, 0.57, 0.60];
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportPlan {
     /// The components, in order: members (member order), then fasteners (connector
-    /// order).
+    /// order), then panel nuts (connector order).
     pub items: Vec<AssemblyStepItem>,
     /// How many of `items` are assembly members.
     pub members: usize,
     /// How many are fastener envelopes.
     pub fasteners: usize,
+    /// How many are panel nuts (`panel_mount(hole, part, nut)`).
+    pub nuts: usize,
+}
+
+/// A `panel_mount(hole, part, nut)` whose nut must be placed: which edge, which
+/// members, and the nut (see [`panel_nut_sites`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NutSite {
+    /// The connector (index into [`Design::connectors`]).
+    pub connector: usize,
+    /// The PANEL member (the hole side — the connector's first operand).
+    pub panel: usize,
+    /// The panel-mounted PART member (the nut is threaded onto it).
+    pub part: usize,
+    /// The nut and the panel thickness it clamps.
+    pub nut: PanelNut,
+}
+
+/// Every panel nut of the assembly, in connector (edge) order — deterministic.
+pub fn panel_nut_sites(design: &Design, graph: &AssemblyGraph) -> Vec<NutSite> {
+    graph
+        .edges
+        .iter()
+        .filter_map(|e| {
+            let conn = design.connectors.get(e.connector)?;
+            if conn.kind != ConnectorKind::PanelMount {
+                return None;
+            }
+            Some(NutSite {
+                connector: e.connector,
+                panel: e.a,
+                part: e.b,
+                nut: conn.panel_nut?,
+            })
+        })
+        .collect()
+}
+
+/// The display name of a panel nut (not yet de-duplicated): a norm nut by its
+/// designation (`ISO 4032 M8`), a custom nut solid as `<part member> nut`.
+pub fn panel_nut_name(design: &Design, graph: &AssemblyGraph, site: &NutSite) -> String {
+    match site.nut.nut {
+        NutRef::Standard(i) => match design.standard_parts.get(i) {
+            Some(p) => format!("{} {}", p.kind.norm_reference(), p.designation),
+            None => "panel nut".to_string(),
+        },
+        NutRef::Solid(_) => {
+            let names = member_display_names(design, graph);
+            match names.get(site.part) {
+                Some(n) => format!("{n} nut"),
+                None => "panel nut".to_string(),
+            }
+        }
+    }
+}
+
+/// Place one panel nut at its SOLVED pose: lowered in its own local frame (a norm
+/// nut's envelope, or the custom nut solid), then put COAXIAL with the hole's world
+/// mate frame `W` with its TOP (local max `Z`, measured) on the panel's far side —
+/// the plane `−panel_t` of `W`: `pose = W ∘ T(0, 0, −panel_t − zmax)`. The hole frame's
+/// `+Z` points out of the panel toward the part, so the nut hangs below the panel,
+/// exactly where it clamps. `Err` carries the reason (the caller localizes it).
+pub fn place_panel_nut(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    site: &NutSite,
+    backend: &mut impl GeometryBackend,
+) -> Result<Handle, String> {
+    let conn = design
+        .connectors
+        .get(site.connector)
+        .ok_or_else(|| "its connector is missing".to_string())?;
+    let w = world_interface_frame(design, graph, solved, conn.a, site.panel)
+        .ok_or_else(|| "the panel hole's mate frame could not be derived".to_string())?;
+    let local = match site.nut.nut {
+        NutRef::Standard(i) => {
+            let part = design
+                .standard_parts
+                .get(i)
+                .ok_or_else(|| "the nut standard part is missing".to_string())?;
+            lower_standard_part(part, backend).map_err(|e| e.message)?
+        }
+        NutRef::Solid(id) => match crate::geom::lower_shape_to(design, backend, id) {
+            Ok((h, _)) => h,
+            Err(diags) => {
+                return Err(diags
+                    .first()
+                    .map(|d| d.message.clone())
+                    .unwrap_or_else(|| "the nut solid did not build".to_string()))
+            }
+        },
+    };
+    let zmax = backend.measure_bbox(local).map_err(|e| e.message)?.max[2];
+    let off = -site.nut.panel_t - zmax;
+    if !off.is_finite() {
+        return Err("the nut's extent is not finite".to_string());
+    }
+    let d = w.z_axis();
+    let pose = Transform {
+        rot: w.rot,
+        trans: [
+            w.trans[0] + d[0] * off,
+            w.trans[1] + d[1] * off,
+            w.trans[2] + d[2] * off,
+        ],
+    };
+    place(backend, local, &pose).map_err(|e| e.message)
 }
 
 /// Build the components of the assembled export: every member's placed solid and
@@ -215,10 +327,40 @@ pub fn plan_assembly_export(
         });
     }
     let fasteners = items.len() - members;
+    // Every panel mount's own nut, as its own named solid (connector order).
+    for site in panel_nut_sites(design, graph) {
+        let span = design
+            .connectors
+            .get(site.connector)
+            .map(|c| c.span)
+            .unwrap_or(Span::new(0, 0));
+        let base = panel_nut_name(design, graph, &site);
+        let placed = place_panel_nut(design, graph, solved, &site, backend).map_err(|why| {
+            vec![Diagnostic::error(
+                format!("cannot place the panel nut `{base}` in the assembled STEP: {why}"),
+                span,
+            )
+            .with_code("E0507")]
+        })?;
+        let mut name = base.clone();
+        let mut k = 2;
+        while used.contains(&name) {
+            name = format!("{base}-{k}");
+            k += 1;
+        }
+        used.push(name.clone());
+        items.push(AssemblyStepItem {
+            handle: placed,
+            name,
+            rgb: FASTENER_RGB,
+        });
+    }
+    let nuts = items.len() - members - fasteners;
     Ok(ExportPlan {
         items,
         members,
         fasteners,
+        nuts,
     })
 }
 

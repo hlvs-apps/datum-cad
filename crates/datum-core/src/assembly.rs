@@ -2012,10 +2012,25 @@ fn mate_step(
             )
         }
         ConnectorKind::PanelMount => {
-            return format!(
-                "Insert {who} through {onto_name} at `{iface}` and tighten its panel nut \
-                 from behind (panel mount)."
-            )
+            // A modelled nut (`panel_mount(hole, part, nut)`) is named in the step.
+            let nut = conn.and_then(|c| c.panel_nut).map(|n| match n.nut {
+                crate::ir::NutRef::Standard(i) => design
+                    .standard_parts
+                    .get(i)
+                    .map(|p| format!(" ({})", fastener_designation(p)))
+                    .unwrap_or_default(),
+                crate::ir::NutRef::Solid(_) => String::new(),
+            });
+            return match nut {
+                Some(designation) => format!(
+                    "Insert {who} through {onto_name} at `{iface}`, then thread its panel \
+                     nut{designation} on from behind and tighten (panel mount)."
+                ),
+                None => format!(
+                    "Insert {who} through {onto_name} at `{iface}` and tighten its panel nut \
+                     from behind (panel mount)."
+                ),
+            };
         }
         _ => {}
     }

@@ -1192,7 +1192,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
-| `panel_mount(hole, part)` | 2 | `Face`, `Face` (both **located**) | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF |
+| `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
 
 Key semantics:
 
@@ -1255,6 +1255,18 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
 - **`panel_mount`** — the flange + the part's own panel nut clamp the panel; the spin about the part's
   own axis is preload-held and does not move an axisymmetric (or keyed) body, so it removes all 6 DOF.
   It is distinct from `bolt`, whose 3rd arg is an ISO fastener through both parts.
+- **`panel_mount(hole, part, nut)`** — the optional 3rd argument models the part's own panel nut: a
+  nut standard part (`hex_nut(M8)`) or a custom nut `Solid` modelled standing on its local `+Z`
+  (e.g. `cut(extrude(regular_profile(6, 32.0mm), 5.0mm, z), bore)`); anything else is `E0505`. The
+  nut needs the PANEL THICKNESS it clamps: the `t: Length` field of the hole's interface signature
+  (else the part's), e.g. `Panel { d: 27.8mm, t: 1.8mm }` — missing / not positive is `E0506`. The
+  nut is NOT an assembly member: `datum assembly` places it coaxially on the panel's far side (its
+  top, local max `Z`, on the plane `−t` of the hole's mate frame), exports it in the assembled STEP
+  as its own named solid (`ISO 4032 M8`, or `<part> nut` for a solid), collision-checks it against
+  every member except its own part (the nut–part overlap is the intended thread engagement, like a
+  screw in its hole; the panel's nut room must clear it), and keeps it out of the straight-line
+  insertion sweep (it is threaded on from behind, as bolted fasteners are tightened). A nut that
+  cannot be placed in the export is `E0507`. A standard nut is listed by `datum bom`.
 - **`glue`** has no glue-line gap argument (arity 2): an intentional standoff is expressed exactly by
   the locator position.
 - **Insertion order** — each located part inserts along its mate axis (not `+Z`); the search is a
@@ -1439,6 +1451,7 @@ name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` buil
 `E0332` duplicate interface on a face, `E0340`–`E0345` standard-part builders (`E0343` =
 unknown size/designation), `E0350`/`E0351` `bolt`, `E0352`–`E0354` `bayonet`, `E0356` locator
 frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/un-located mix,
+`E0505`/`E0506` a `panel_mount` nut that is not a nut / has no panel thickness,
 `E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0366`
 nested part not retained (`datum assembly`), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,
