@@ -601,6 +601,18 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// Spend `n` units of fuel at once — for a builtin whose own work is super-linear
+    /// in its input (`polygon_profile`'s O(n²) validation). Exhaustion is the same
+    /// E0300 as [`Self::spend`].
+    fn spend_n(&mut self, n: u64, span: Span) -> EvalOut<()> {
+        if self.fuel < n {
+            self.fuel = 0;
+            return self.spend(span);
+        }
+        self.fuel -= n;
+        Ok(())
+    }
+
     fn fatal(&mut self, message: impl Into<String>, span: Span, code: &str) {
         self.diagnostics
             .push(Diagnostic::error(message, span).with_code(code));
@@ -2019,6 +2031,50 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 1, span)?;
                 let r = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::rounded_rect_profile(&mut self.design, w, h, r);
+                Ok(Some(Value::Profile(id)))
+            }
+            // `polygon_profile([(x, y), …])` — an arbitrary simple polygon through
+            // SECTION-LOCAL points. Validated HERE (so `datum check` reports E0486 at the
+            // call) by the same pure `geom::polygon_points` lowering re-runs. The O(n²)
+            // self-intersection test is CHARGED to fuel (`1 + n²/256`, n capped at the
+            // point limit) so a loop of big outlines cannot outrun the budget.
+            "polygon_profile" => {
+                let points = self.arg_point_list(name, argv, 0, span)?;
+                let n = points.len().min(crate::geom::MAX_POLYGON_POINTS) as u64;
+                self.spend_n(1 + n * n / 256, span)?;
+                let raw: Vec<(f64, f64)> = points.iter().map(|(x, y)| (x.value, y.value)).collect();
+                if let Err(m) = crate::geom::polygon_points(&raw) {
+                    self.fatal(format!("invalid polygon_profile: {m}"), span, "E0486");
+                    return Err(Abort);
+                }
+                let id = geom_stub::polygon_profile(&mut self.design, points);
+                Ok(Some(Value::Profile(id)))
+            }
+            // `offset_profile(profile, distance)` — grow (`> 0`) or shrink (`< 0`) a
+            // profile with round joins. A collapsing/splitting inward offset is only
+            // knowable by the kernel: E0487 at lowering.
+            "offset_profile" => {
+                let base = self.arg_profile(name, argv, 0, span)?;
+                let distance = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::offset_profile(&mut self.design, base, distance);
+                Ok(Some(Value::Profile(id)))
+            }
+            // `fillet_profile(profile, radius | [radius, …])` — round sharp corners. The
+            // radius sign / per-corner arity / exact fit on a corner-addressable base is
+            // decided by the pure `geom::fillet_corners` (E0488 here, at the call); a
+            // degenerate BASE is its own lowering error (E0439), so only E0488 is
+            // reported early.
+            "fillet_profile" => {
+                let base = self.arg_profile(name, argv, 0, span)?;
+                let radii = self.arg_fillet_radii(name, argv, 1, span)?;
+                if let Err(d) = crate::geom::fillet_corners(&self.design, base, &radii, span) {
+                    if d.code.as_deref() == Some("E0488") {
+                        self.diagnostics.push(d);
+                        self.aborted = true;
+                        return Err(Abort);
+                    }
+                }
+                let id = geom_stub::fillet_profile(&mut self.design, base, radii);
                 Ok(Some(Value::Profile(id)))
             }
             // `extrude(profile, height, axis)` drags the 2D `profile` straight along
@@ -3722,6 +3778,122 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Fetch argument `i` as a list of `(Length, Length)` points — the outline of a
+    /// `polygon_profile([(x, y), …])`. The static type checker already rejects anything
+    /// else in the slot; this is the runtime safety net (mirrors `arg_profile_list`).
+    fn arg_point_list(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<Vec<(Quantity, Quantity)>> {
+        let bad = |this: &mut Self, found: String, at: Span| {
+            this.fatal(
+                format!(
+                    "argument {} of `{}` must be a list of (Length, Length) points, found {}",
+                    i + 1,
+                    fname,
+                    found
+                ),
+                at,
+                "E0329",
+            );
+            Err(Abort)
+        };
+        match argv.get(i) {
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match v {
+                        Value::Tuple(xy) => match xy.as_slice() {
+                            [Value::Number(x), Value::Number(y)]
+                                if x.dim == crate::units::Dimension::Length
+                                    && y.dim == crate::units::Dimension::Length =>
+                            {
+                                out.push((*x, *y))
+                            }
+                            _ => return bad(self, "a non-(Length, Length) tuple".into(), *aspan),
+                        },
+                        other => {
+                            return bad(self, format!("a list containing {}", other.kind_name()), *aspan)
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            Some((other, aspan)) => bad(self, other.kind_name().to_string(), *aspan),
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` of `fillet_profile` as its radius spec: a single `Length`
+    /// (every sharp corner) or a `[Length]` (one per corner). Runtime safety net for
+    /// the overloaded typeck slot.
+    fn arg_fillet_radii(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<crate::ir::FilletRadii> {
+        use crate::ir::FilletRadii;
+        match argv.get(i) {
+            Some((Value::Number(q), _)) => Ok(FilletRadii::Uniform(*q)),
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match v {
+                        Value::Number(q) => out.push(*q),
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `{}` must be a radius or a list of radii, \
+                                     found a list containing {}",
+                                    i + 1,
+                                    fname,
+                                    other.kind_name()
+                                ),
+                                *aspan,
+                                "E0329",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+                Ok(FilletRadii::PerCorner(out))
+            }
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a radius or a list of radii, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
     /// Fetch argument `i` as a single `FaceSet` (`b.face_top`) — its base `ShapeId`
     /// and bare construction tag. Used by `edge_between(faces_a, faces_b)` (Approach
     /// C). The static type checker already rejects a non-`FaceSet` in the slot; this
@@ -4049,6 +4221,9 @@ fn is_builtin(name: &str) -> bool {
             | "circle_profile"
             | "regular_profile"
             | "rounded_rect_profile"
+            | "polygon_profile"
+            | "offset_profile"
+            | "fillet_profile"
             | "extrude"
             | "arc_path"
             | "helix_path"
@@ -6627,5 +6802,125 @@ mod tests {
                 r.diagnostics
             );
         }
+    }
+
+    // ---- polygon_profile / offset_profile / fillet_profile -----------------------
+
+    #[test]
+    fn polygon_profile_records_the_authored_points_with_trig_computed_vertices() {
+        let r = eval(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part(w: Length = 40.0mm, h: Length = 30.0mm, lean: Angle = 10deg) -> Solid {
+                let p = polygon_profile([(0.0mm, 0.0mm), (w, 0.0mm),
+                                         (w - h * tan(lean), h), (0.0mm, h)]);
+                return extrude(p, 5.0mm, datum_z());
+            }
+        "#,
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let Some(crate::ir::Profile::Polygon { points }) = r.design.profiles.first() else {
+            panic!("expected a polygon profile, got {:?}", r.design.profiles);
+        };
+        assert_eq!(points.len(), 4);
+        let x2 = points[2].0.value;
+        assert!((x2 - (40.0 - 30.0 * 10f64.to_radians().tan())).abs() < 1e-9, "x2 = {x2}");
+    }
+
+    #[test]
+    fn an_invalid_polygon_profile_is_e0486_at_check_time() {
+        for (pts, why) in [
+            ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm)]", "at least 3"),
+            ("[(0.0mm, 0.0mm), (10.0mm, 10.0mm), (10.0mm, 0.0mm), (0.0mm, 5.0mm)]", "self-intersects"),
+            ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (20.0mm, 0.0mm)]", "zero area"),
+            ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (0.0mm, 10.0mm), (0.0mm, 0.0mm)]", "repeats the first"),
+        ] {
+            let src = format!(
+                "fn main() {{ process fdm; emit part(); }}\n\
+                 fn part() -> Solid {{ return extrude(polygon_profile({pts}), 1.0mm, datum_z()); }}"
+            );
+            let r = eval(&src);
+            let d = r
+                .diagnostics
+                .iter()
+                .find(|d| d.code.as_deref() == Some("E0486"))
+                .unwrap_or_else(|| panic!("{pts}: expected E0486, got {:?}", r.diagnostics));
+            assert!(d.message.contains(why), "{pts}: `{}`", d.message);
+        }
+    }
+
+    #[test]
+    fn polygon_profile_validation_is_charged_to_fuel() {
+        // The O(n²) validation costs `1 + n²/256` fuel. Measure the MINIMUM budget that
+        // evaluates an n-point outline for the EQUALLY SPACED n = 100, 200, 300: every
+        // per-point cost is linear and cancels in the second difference
+        // f(300) − 2·f(200) + f(100), which leaves exactly the quadratic charge
+        // ⌊300²/256⌋ − 2·⌊200²/256⌋ + ⌊100²/256⌋ = 351 − 312 + 39 = 78.
+        fn src(n: usize) -> String {
+            let pts: Vec<String> = (0..n)
+                .map(|i| {
+                    let t = std::f64::consts::TAU * i as f64 / n as f64;
+                    format!("({:.6}mm, {:.6}mm)", 10.0 * t.cos(), 10.0 * t.sin())
+                })
+                .collect();
+            format!(
+                "fn main() {{ process fdm; emit part(); }}\n\
+                 fn part() -> Solid {{ return extrude(polygon_profile([{}]), 1.0mm, datum_z()); }}",
+                pts.join(", ")
+            )
+        }
+        let min_fuel = |n: usize| {
+            let s = src(n);
+            assert!(!eval(&s).has_errors(), "the {n}-point outline is valid");
+            let (mut lo, mut hi) = (1u64, DEFAULT_FUEL);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if eval_fuel(&s, mid).has_errors() {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            let short = eval_fuel(&s, lo - 1);
+            assert!(short.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0300")));
+            lo as i64
+        };
+        let (f1, f2, f3) = (min_fuel(100), min_fuel(200), min_fuel(300));
+        assert_eq!(f3 - 2 * f2 + f1, 78, "fuel f(100)={f1} f(200)={f2} f(300)={f3}");
+    }
+
+    #[test]
+    fn fillet_profile_misfits_are_e0488_at_check_time() {
+        for (expr, why) in [
+            ("fillet_profile(rect_profile(10.0mm, 10.0mm), 6.0mm)", "does not fit"),
+            ("fillet_profile(rect_profile(10.0mm, 10.0mm), [1.0mm, 1.0mm])", "2 radii"),
+            ("fillet_profile(rect_profile(10.0mm, 10.0mm), 0.0mm)", "positive"),
+            ("fillet_profile(circle_profile(10.0mm), 1.0mm)", "already round"),
+            (
+                "fillet_profile(offset_profile(rect_profile(10.0mm, 10.0mm), 1.0mm), [1.0mm, 1.0mm, 1.0mm, 1.0mm])",
+                "corner-addressable",
+            ),
+        ] {
+            let src = format!(
+                "fn main() {{ process fdm; emit part(); }}\n\
+                 fn part() -> Solid {{ return extrude({expr}, 1.0mm, datum_z()); }}"
+            );
+            let r = eval(&src);
+            let d = r
+                .diagnostics
+                .iter()
+                .find(|d| d.code.as_deref() == Some("E0488"))
+                .unwrap_or_else(|| panic!("{expr}: expected E0488, got {:?}", r.diagnostics));
+            assert!(d.message.contains(why), "{expr}: `{}`", d.message);
+        }
+        // A fitting per-corner list and an offset chain evaluate cleanly.
+        let ok = eval(
+            "fn main() { process fdm; emit part(); }\n\
+             fn part() -> Solid {\n\
+               let p = fillet_profile(rect_profile(20.0mm, 10.0mm), [2.0mm, 0.0mm, 5.0mm, 0.0mm]);\n\
+               return extrude(fillet_profile(offset_profile(p, -1.0mm), 0.5mm), 1.0mm, datum_z());\n\
+             }",
+        );
+        assert!(!ok.has_errors() && !has_code(&ok, "E0488"), "{:?}", ok.diagnostics);
     }
 }

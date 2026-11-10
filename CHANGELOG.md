@@ -13,6 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   shown live in `datum configure`) and `require`/`ensure`. Domain errors (`tan` at a pole, `sqrt` of
   a negative, `atan2(0, 0)`) are `E0485`. A user `fn` named like a builtin is now `E0100` (it could
   never be called — builtins win at the call site).
+- **Custom 2D sections**: `polygon_profile([(x, y), …])` (an arbitrary simple outline, validated at
+  `datum check` — `E0486`), `offset_profile(p, d)` (round-join grow / shrink — collapse is `E0487`)
+  and `fillet_profile(p, r | [r, …])` (exact tangent-arc corners, uniform or per corner; the fit is
+  checked exactly — `E0488`). They compose and feed `extrude`/`sweep`/`loft` unchanged.
 
 ## [0.9.0.0] - 2026-07-07
 

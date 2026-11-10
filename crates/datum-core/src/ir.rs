@@ -49,18 +49,24 @@ pub struct Shape {
 pub struct ProfileId(pub usize);
 
 /// A 2D section produced by a profile-builder builtin (`rect_profile`,
-/// `circle_profile`, `regular_profile`, `rounded_rect_profile`). It is INHERENTLY
-/// CLOSED and lives in its own local `Z = 0` plane, centred on the local origin —
-/// "closed" is guaranteed by construction (the author can never get it wrong),
-/// the same trick `revolve`'s hard-coded rectangular section already uses. A
-/// `Profile` carries ONLY dimensioned builder parameters (a small parameter enum,
-/// the same shape [`Envelope`] takes) — never authored coordinates — so the
-/// absolute-coordinate ban (LANGUAGE §0) is preserved.
+/// `circle_profile`, `regular_profile`, `rounded_rect_profile`, `polygon_profile`)
+/// or a profile OPERATION over another profile (`offset_profile`, `fillet_profile`).
+/// It is INHERENTLY CLOSED and lives in its own local `Z = 0` section plane — "closed"
+/// is guaranteed by construction (the author can never get it wrong), the same trick
+/// `revolve`'s hard-coded rectangular section already uses.
 ///
-/// The DETERMINISM-CRITICAL discretization (turning a profile into a concrete
-/// closed polygon for the kernel) lives in [`crate::geom`] (owned by `datum-core`),
-/// NOT the backend, so the same source yields the same polygon across OCCT
-/// versions.
+/// `polygon_profile` is the one variant that carries AUTHORED coordinates — but they
+/// are SECTION-LOCAL outline points (a 2D sketch drawn in the profile's own plane,
+/// placed later by `extrude`/`sweep`/`loft` along a datum), never a part's position
+/// in space, so the absolute-coordinate ban on PART PLACEMENT (LANGUAGE §0) holds.
+///
+/// Determinism: the primitive builders discretize to a concrete closed polygon in
+/// [`crate::geom`] (owned by `datum-core`), NOT the backend, so the same source yields
+/// the same polygon across OCCT versions. `Offset`/`Fillet` are applied by the kernel
+/// as EXACT lines + arcs (no discretization, the same stance as the 3D `fillet`/`cut`);
+/// every VALIDATION that decides whether a profile is legal (polygon validity, a
+/// fillet radius that fits its corners) is a pure `datum-core` function, so the error
+/// surface is kernel-independent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Profile {
     /// `rect_profile(w, h)` — a `w` x `h` rectangle centred on the local origin.
@@ -78,6 +84,30 @@ pub enum Profile {
         h: Quantity,
         r: Quantity,
     },
+    /// `polygon_profile([(x, y), …])` — an arbitrary simple polygon through the
+    /// authored section-local `(x, y)` points, in AUTHORED order (either winding; the
+    /// lowerer normalizes to CCW). Validated (≥ 3 and ≤ `MAX_POLYGON_POINTS` points, no
+    /// zero-length edge, non-zero area, no self-intersection) by
+    /// [`crate::geom::polygon_points`] at evaluation AND at lowering (E0486).
+    Polygon { points: Vec<(Quantity, Quantity)> },
+    /// `offset_profile(base, distance)` — `base` grown OUTWARD by `distance` (inward
+    /// when negative) with ROUND joins at convex corners (`GeomAbs_Arc`). An inward
+    /// offset that collapses or splits the outline is E0487 at lowering.
+    Offset { base: ProfileId, distance: Quantity },
+    /// `fillet_profile(base, radius | [radius, …])` — `base`'s sharp corners rounded
+    /// with exact tangent arcs. A radius that does not fit is E0488.
+    Fillet { base: ProfileId, radii: FilletRadii },
+}
+
+/// The radius spec of a [`Profile::Fillet`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilletRadii {
+    /// One radius for EVERY sharp corner (collinear vertices are skipped).
+    Uniform(Quantity),
+    /// One radius PER CORNER of a corner-addressable base (`polygon_profile` in
+    /// authored point order, `rect_profile` CCW from the lower-left corner,
+    /// `regular_profile` CCW from the `+Y` vertex); `0mm` keeps that corner sharp.
+    PerCorner(Vec<Quantity>),
 }
 
 /// A stable index into [`Design::paths`] — the path arena (Pillar 2 Phase 3).

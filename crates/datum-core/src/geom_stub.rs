@@ -222,6 +222,26 @@ pub fn rounded_rect_profile(
     design.add_profile(Profile::RoundedRect { w, h, r })
 }
 
+/// `polygon_profile([(x, y), …])` — a simple polygon through section-local points in
+/// authored order (validated by the evaluator before recording, E0486).
+pub fn polygon_profile(design: &mut Design, points: Vec<(Quantity, Quantity)>) -> ProfileId {
+    design.add_profile(Profile::Polygon { points })
+}
+
+/// `offset_profile(base, distance)` — `base` offset outward (`distance > 0`) or inward.
+pub fn offset_profile(design: &mut Design, base: ProfileId, distance: Quantity) -> ProfileId {
+    design.add_profile(Profile::Offset { base, distance })
+}
+
+/// `fillet_profile(base, radius | [radius])` — `base`'s sharp corners rounded.
+pub fn fillet_profile(
+    design: &mut Design,
+    base: ProfileId,
+    radii: crate::ir::FilletRadii,
+) -> ProfileId {
+    design.add_profile(Profile::Fillet { base, radii })
+}
+
 /// `extrude(profile, height, axis)` — drag a 2D `profile` straight along `axis`
 /// for `height`, producing a prism. Returns the new shape's id, linked to the axis
 /// datum (`inputs[0]`, the same single-axis input shape `cylinder`/`revolve` use).

@@ -48,6 +48,10 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepFilletAPI_MakeFillet2d.hxx>
+#include <ChFi2d_ConstructionError.hxx>
+#include <gp_Pln.hxx>
+#include <vector>
 #include <BRepOffset_Mode.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
@@ -622,6 +626,210 @@ std::size_t OcctCtx::profile(rust::Slice<const double> pts) {
     throw std::runtime_error(std::string("profile: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT profile: unknown C++ exception");
+  }
+}
+
+namespace {
+
+// The tangent of edge `e` at its vertex `v` (the curve's first derivative there).
+gp_Vec profile_edge_tangent_at(const TopoDS_Edge& e, const TopoDS_Vertex& v) {
+  const double p = BRep_Tool::Parameter(v, e);
+  BRepAdaptor_Curve c(e);
+  gp_Pnt pt;
+  gp_Vec d1;
+  c.D1(p, pt, d1);
+  return d1;
+}
+
+}  // namespace
+
+// Validate a profile-op result face and normalize it to the shared section
+// convention: a VALID planar face in z = 0 with exactly ONE wire, its normal facing
+// +Z (so a +Z prism of it has positive volume, like a primitive section), and a
+// positive area. Throws (-> a Rust Err) otherwise; returns the arena handle.
+std::size_t OcctCtx::finish_profile_face(TopoDS_Face face, const char* what) {
+  if (face.IsNull()) {
+    throw std::runtime_error(std::string(what) + ": produced a null face");
+  }
+  int wires = 0;
+  for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next()) {
+    ++wires;
+  }
+  if (wires != 1) {
+    throw std::runtime_error(std::string(what) + ": the result is not a single closed outline (" +
+                             std::to_string(wires) + " loops)");
+  }
+  BRepAdaptor_Surface surf(face);
+  if (surf.GetType() != GeomAbs_Plane) {
+    throw std::runtime_error(std::string(what) + ": the result face is not planar");
+  }
+  gp_Dir n = surf.Plane().Axis().Direction();
+  if (face.Orientation() == TopAbs_REVERSED) {
+    n.Reverse();
+  }
+  if (std::fabs(std::fabs(n.Z()) - 1.0) > 1e-9) {
+    throw std::runtime_error(std::string(what) + ": the result face left the section plane");
+  }
+  if (n.Z() < 0.0) {
+    face.Reverse();
+  }
+  if (!BRepCheck_Analyzer(face).IsValid()) {
+    throw std::runtime_error(std::string(what) + ": the result face is invalid (self-intersecting)");
+  }
+  GProp_GProps props;
+  BRepGProp::SurfaceProperties(face, props);
+  if (!(std::fabs(props.Mass()) > 1e-9)) {
+    throw std::runtime_error(std::string(what) + ": the result has no area");
+  }
+  shapes.push_back(face);
+  return shapes.size() - 1;
+}
+
+std::size_t OcctCtx::offset_profile(std::size_t h, double distance) {
+  try {
+    if (!std::isfinite(distance) || distance == 0.0) {
+      throw std::runtime_error("the offset distance must be finite and non-zero");
+    }
+    const TopoDS_Shape& s = at(h);
+    if (s.IsNull() || s.ShapeType() != TopAbs_FACE) {
+      throw std::runtime_error("the profile is not a face");
+    }
+    // GeomAbs_Arc: convex corners of an outward offset become exact round arcs (the
+    // "grow with a clearance" shape), not mitred spikes.
+    BRepOffsetAPI_MakeOffset mk(TopoDS::Face(s), GeomAbs_Arc);
+    mk.Perform(distance);
+    if (!mk.IsDone()) {
+      throw std::runtime_error("the offset could not be computed (the outline collapses)");
+    }
+    const TopoDS_Shape res = mk.Shape();
+    std::vector<TopoDS_Wire> wires;
+    if (!res.IsNull()) {
+      for (TopExp_Explorer ex(res, TopAbs_WIRE); ex.More(); ex.Next()) {
+        wires.push_back(TopoDS::Wire(ex.Current()));
+      }
+    }
+    if (wires.empty()) {
+      throw std::runtime_error("the outline collapses to nothing");
+    }
+    if (wires.size() > 1) {
+      throw std::runtime_error("the outline splits into " + std::to_string(wires.size()) +
+                               " separate loops");
+    }
+    if (!BRep_Tool::IsClosed(wires[0])) {
+      throw std::runtime_error("the offset outline is not closed");
+    }
+    BRepBuilderAPI_MakeFace mf(wires[0], /*OnlyPlane=*/true);
+    if (!mf.IsDone()) {
+      throw std::runtime_error("could not build the offset face");
+    }
+    return finish_profile_face(mf.Face(), "offset_profile");
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT offset_profile: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("offset_profile: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT offset_profile: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::fillet_profile(std::size_t h, double radius,
+                                    rust::Slice<const double> corners) {
+  try {
+    const TopoDS_Shape& s = at(h);
+    if (s.IsNull() || s.ShapeType() != TopAbs_FACE) {
+      throw std::runtime_error("the profile is not a face");
+    }
+    if ((corners.size() % 3) != 0) {
+      throw std::runtime_error("corners must be (x, y, r) triples");
+    }
+    const TopoDS_Face face = TopoDS::Face(s);
+    BRepFilletAPI_MakeFillet2d mk(face);
+    if (mk.Status() != ChFi2d_Ready) {
+      throw std::runtime_error("the profile face cannot be filleted (not a planar face)");
+    }
+    char buf[160];
+    int added = 0;
+    if (corners.size() > 0) {
+      TopTools_IndexedMapOfShape verts;
+      TopExp::MapShapes(face, TopAbs_VERTEX, verts);
+      for (std::size_t i = 0; i < corners.size(); i += 3) {
+        const double x = corners[i], y = corners[i + 1], r = corners[i + 2];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(r) || r <= 0.0) {
+          throw std::runtime_error("a corner radius must be positive and finite");
+        }
+        int found = 0;
+        TopoDS_Vertex hit;
+        for (int k = 1; k <= verts.Extent(); ++k) {
+          const TopoDS_Vertex& v = TopoDS::Vertex(verts(k));
+          const gp_Pnt p = BRep_Tool::Pnt(v);
+          if (std::hypot(p.X() - x, p.Y() - y) <= 1e-6) {
+            ++found;
+            hit = v;
+          }
+        }
+        if (found != 1) {
+          std::snprintf(buf, sizeof buf, "(%.4f, %.4f) is not a single vertex of the profile", x, y);
+          throw std::runtime_error(buf);
+        }
+        mk.AddFillet(hit, r);
+        if (mk.Status() != ChFi2d_IsDone) {
+          std::snprintf(buf, sizeof buf, "the radius %.4fmm does not fit at the corner (%.4f, %.4f)",
+                        r, x, y);
+          throw std::runtime_error(buf);
+        }
+        ++added;
+      }
+    } else {
+      if (!std::isfinite(radius) || radius <= 0.0) {
+        throw std::runtime_error("the fillet radius must be positive and finite");
+      }
+      TopTools_IndexedDataMapOfShapeListOfShape v2e;
+      TopExp::MapShapesAndAncestors(face, TopAbs_VERTEX, TopAbs_EDGE, v2e);
+      for (int k = 1; k <= v2e.Extent(); ++k) {
+        const TopoDS_Vertex& v = TopoDS::Vertex(v2e.FindKey(k));
+        const TopTools_ListOfShape& edges = v2e(k);
+        if (edges.Extent() != 2) {
+          continue;
+        }
+        const TopoDS_Edge e1 = TopoDS::Edge(edges.First());
+        const TopoDS_Edge e2 = TopoDS::Edge(edges.Last());
+        if (e1.IsSame(e2)) {
+          continue;  // a closed edge's own seam vertex: no corner
+        }
+        const gp_Vec t1 = profile_edge_tangent_at(e1, v);
+        const gp_Vec t2 = profile_edge_tangent_at(e2, v);
+        const double m = t1.Magnitude() * t2.Magnitude();
+        if (m <= 0.0 || (t1 ^ t2).Magnitude() / m < 1e-6) {
+          continue;  // a tangent (G1) vertex — already smooth, nothing to round
+        }
+        mk.AddFillet(v, radius);
+        if (mk.Status() != ChFi2d_IsDone) {
+          const gp_Pnt p = BRep_Tool::Pnt(v);
+          std::snprintf(buf, sizeof buf, "the radius %.4fmm does not fit at the corner (%.4f, %.4f)",
+                        radius, p.X(), p.Y());
+          throw std::runtime_error(buf);
+        }
+        ++added;
+      }
+      if (added == 0) {
+        throw std::runtime_error("the profile has no sharp corner to round");
+      }
+    }
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error("the rounded outline could not be built");
+    }
+    const TopoDS_Shape res = mk.Shape();
+    if (res.IsNull() || res.ShapeType() != TopAbs_FACE) {
+      throw std::runtime_error("the rounded outline is not a face");
+    }
+    return finish_profile_face(TopoDS::Face(res), "fillet_profile");
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT fillet_profile: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("fillet_profile: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT fillet_profile: unknown C++ exception");
   }
 }
 

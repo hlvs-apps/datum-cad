@@ -125,6 +125,13 @@ mod ffi {
         fn fillet(self: Pin<&mut OcctCtx>, h: usize, radius: f64) -> Result<usize>;
         fn chamfer(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn profile(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn offset_profile(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
+        fn fillet_profile(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            radius: f64,
+            corners: &[f64],
+        ) -> Result<usize>;
         fn extrude(self: Pin<&mut OcctCtx>, h: usize, height: f64) -> Result<usize>;
         fn prism_solid(
             self: Pin<&mut OcctCtx>,
@@ -481,6 +488,32 @@ impl GeometryBackend for OcctBackend {
             flat.push(*y);
         }
         self.ctx.pin_mut().profile(&flat).map(Handle).map_err(err)
+    }
+
+    fn offset_profile(&mut self, face: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .offset_profile(face.0, distance)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn fillet_profile(
+        &mut self,
+        face: Handle,
+        radius: f64,
+        corners: &[(f64, f64, f64)],
+    ) -> GeometryResult<Handle> {
+        // Flatten (x, y, r) triples to the interleaved [x0, y0, r0, …] the shim takes.
+        let mut flat = Vec::with_capacity(corners.len() * 3);
+        for (x, y, r) in corners {
+            flat.extend_from_slice(&[*x, *y, *r]);
+        }
+        self.ctx
+            .pin_mut()
+            .fillet_profile(face.0, radius, &flat)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {

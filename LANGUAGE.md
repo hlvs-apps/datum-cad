@@ -745,6 +745,9 @@ All take **positional arguments only**.
 | `circle_profile(diameter)` | `(Length)` | `Profile` |
 | `regular_profile(sides, across_flats)` | `(Count, Length)` | `Profile` |
 | `rounded_rect_profile(w, h, corner_radius)` | `(Length, Length, Length)` | `Profile` |
+| `polygon_profile(points)` | `([(Length, Length)])` | `Profile` |
+| `offset_profile(profile, distance)` | `(Profile, Length)` | `Profile` |
+| `fillet_profile(profile, radius)` | `(Profile, Length \| [Length])` | `Profile` |
 | `extrude(profile, height, axis)` | `(Profile, Length, Axis)` | `Solid` |
 | `arc_path(radius, angle)` | `(Length, Angle)` | `Path` |
 | `helix_path(radius, pitch, turns)` | `(Length, Length, Count)` | `Path` |
@@ -848,9 +851,11 @@ holds).
 
 **Deep-modeling vocabulary (Pillar 2).** The next four operations name a *subset* of a solid's
 faces/edges (`shell`, selective fillet/chamfer) or build from a 2D **`Profile`** dragged/blended
-along an axis or **`Path`** (`extrude`, `sweep`, `loft`). A `Profile`/`Path` is **opaque,
-inherently closed, and built only from dimensioned scalars** — never authored coordinates (the
-absolute-coordinate ban holds); see the tag catalog in §8.3.
+along an axis or **`Path`** (`extrude`, `sweep`, `loft`). A `Profile`/`Path` is **opaque and
+inherently closed**. The only authored coordinates are a `polygon_profile`'s **section-local**
+outline points — a 2D sketch in the profile's own plane, placed later by `extrude`/`sweep`/`loft`
+along a datum — never a part's position in space (the absolute-coordinate ban on *part placement*
+holds); see the tag catalog in §8.3.
 
 - `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)` round/bevel **only** the named
   `EdgeSet` (the **selective** form, vs. `fillet`/`chamfer`'s all-edges). `edges` comes from a
@@ -890,6 +895,33 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   A non-positive/degenerate dimension → `E0439`. A circle/rounded corner is discretized in
   `datum-core` at a **fixed segment count**, so the same source yields the same polygon across
   OCCT versions.
+- `polygon_profile([(x, y), …])` builds an **arbitrary simple polygon** through section-local
+  `(Length, Length)` points in authored order (either winding — it is normalized to CCW keeping
+  point 0 first). The first point is **not** repeated at the end. Vertices may be computed
+  (`(w - h * tan(lean), h)`). Validated by the evaluator, so plain `datum check` reports `E0486`
+  for: fewer than 3 or more than **1024** points, two consecutive points that coincide (incl. a
+  repeated closing point), zero area (collinear points), or a **self-intersection** (two edges
+  that cross or touch, or a zero-width fold-back spike). The O(n²) check is charged to fuel.
+  Example: `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])`.
+- `offset_profile(profile, distance)` grows a profile **outward** by `distance` (inward when
+  negative) with **round joins** at convex corners (an exact arc of radius `distance`); an inward
+  offset keeps convex corners sharp. `0mm` is the identity. An inward offset deeper than the
+  outline's narrowest half-width — the outline **collapses** or **splits** into several loops — is
+  `E0487` (lowering). Example: `offset_profile(outline, 0.4mm)` — a clearance pocket section.
+- `fillet_profile(profile, radius)` rounds the profile's **sharp corners** with exact tangent arcs.
+  `radius` is either one `Length` (**every** sharp corner; straight-through vertices are skipped)
+  or a `[Length]` with **one radius per corner** in order — `polygon_profile`: authored point
+  order; `rect_profile`: CCW from the lower-left corner; `regular_profile`: CCW from the `+Y`
+  vertex — where `0mm` keeps that corner sharp. On a corner-addressable base the fit is exact and
+  checked at `datum check`: a corner whose edges meet at angle `α` uses `r / tan(α/2)` of **both**
+  its edges, and each edge must hold the setbacks of both its ends (the limit — e.g. `r = 5mm` on a
+  `20×10` rect — is allowed and makes a stadium). `E0488` for: a non-positive radius (negative
+  per-corner), all radii `0mm`, a radius list whose length is not the corner count, a positive
+  radius on a straight-through vertex, a radius that does not fit, a `circle_profile` /
+  `rounded_rect_profile` base (already round), a per-corner list on an `offset_profile` /
+  `fillet_profile` result (not corner-addressable — give one radius), or such a result with no
+  sharp vertex left. Example: `fillet_profile(rect_profile(40.0mm, 20.0mm), [3.0mm, 3.0mm, 0.0mm, 0.0mm])`.
+  Profile ops compose: `fillet_profile(offset_profile(outline, 1.0mm), 0.5mm)`.
 - `extrude(profile, height, axis)` drags a `Profile` straight along `axis` (`+Z`) for `height`
   (a prism) — the degenerate, path-free sweep. height **positive** (`E0441`); a kernel build
   failure → `E0443`. Example: `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — a hex post.
@@ -903,6 +935,9 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
 - `loft(profiles, height, axis)` **blends** between 2+ `Profile`s placed evenly along `axis` (`+Z`)
   over `height` — a square-to-round transition. Fewer than 2 (or more than the **256**-section cap,
   the runaway guard) → `E0442`; height **positive** (`E0441`); incompatible sections → `E0443`.
+  Sections are blended outline-to-outline; sections with the **same corner structure** (the same
+  point count / builder, the same ops) blend corner-to-corner in order, so author them starting
+  from the corresponding corner. Mixed structures are matched by the kernel (may twist).
   Example: `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())`.
 - `linear_pattern(solid, count, spacing, axis)` makes a **compound** of `count` copies of `solid`,
   copy `k` translated `k·spacing` along `axis` (`+Z`) — a row. It is a compound (never a boolean
@@ -1296,7 +1331,9 @@ degenerate `shell` thickness / open-face set, `E0439` degenerate profile dimensi
 `fillet_in`/`chamfer_in` region that selects no edge (or whose round would propagate past it, or that
 is not a valid closed solid). (The drawing verb's `--section` plane errors are `E0484`, §14.)
 `E0485` (eval) a math-function **domain** error: `tan` at a pole, `sqrt` of a negative,
-`atan2(0mm, 0mm)` (§8.4).
+`atan2(0mm, 0mm)` (§8.4). `E0486` (eval) an invalid `polygon_profile` outline, `E0487` an
+`offset_profile` that collapses/splits the outline, `E0488` a `fillet_profile` radius that is
+non-positive, mis-counted or does not fit (§8.1).
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no

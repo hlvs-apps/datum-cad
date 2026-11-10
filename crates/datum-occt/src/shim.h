@@ -14,6 +14,7 @@
 
 #include "rust/cxx.h"
 
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 
 namespace datum_occt {
@@ -93,6 +94,19 @@ struct OcctCtx {
   // success (IsDone) before returning. The DETERMINISTIC discretization (a circle ->
   // a fixed polygon) is done in datum-core; this only builds the face.
   std::size_t profile(rust::Slice<const double> pts);
+
+  // Offset the planar profile FACE `h` by `distance` mm in its plane (outward for a
+  // positive distance, with ROUND joins — BRepOffsetAPI_MakeOffset/GeomAbs_Arc).
+  // REQUIRES exactly one closed result wire, a valid +Z face and a positive area: a
+  // collapsing (no loop) or splitting (several loops) inward offset throws.
+  std::size_t offset_profile(std::size_t h, double distance);
+
+  // Round corners of the planar profile FACE `h` (BRepFilletAPI_MakeFillet2d).
+  // `corners` is interleaved [x0, y0, r0, …]: the vertex at (x, y) is rounded at r
+  // (it must exist exactly once). EMPTY = round every NON-TANGENT vertex at the
+  // uniform `radius`. Every fillet must report ChFi2d_IsDone and the result must be a
+  // valid +Z face with a positive area, else it throws.
+  std::size_t fillet_profile(std::size_t h, double radius, rust::Slice<const double> corners);
 
   // Extrude a planar profile face `h` straight along +Z by `height` mm (a prism).
   // Uses BRepPrimAPI_MakePrism and REQUIRES a non-null solid before returning. A
@@ -330,6 +344,10 @@ struct OcctCtx {
 
   // Bounds-checked arena access (throws std::runtime_error if out of range).
   const TopoDS_Shape& at(std::size_t h) const;
+
+  // Validate a profile-op result face (one wire, planar in z = 0, valid, positive
+  // area), turn its normal to +Z, push it and return its handle (throws otherwise).
+  std::size_t finish_profile_face(TopoDS_Face face, const char* what);
 };
 
 std::unique_ptr<OcctCtx> new_ctx();

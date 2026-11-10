@@ -1215,6 +1215,14 @@ impl Checker {
             return self.check_shell(&name, args, span, scope);
         }
 
+        // `fillet_profile(profile, radius | [radius, …]) -> Profile`: the radius slot
+        // is OVERLOADED — one `Length` for every sharp corner, or a `[Length]` with one
+        // radius per corner. Checked inline like `shell`; the sign / arity / fit checks
+        // are the evaluator's E0488.
+        if name == "fillet_profile" {
+            return self.check_fillet_profile(&name, args, span, scope);
+        }
+
         // Reserved contract forms get bespoke handling.
         if is_reserved_callee(&name) {
             return self.check_reserved(&name, args, span, scope);
@@ -1310,6 +1318,61 @@ impl Checker {
             );
         }
         Type::Solid
+    }
+
+    /// Type-check `fillet_profile(profile, radius | [radius, …]) -> Profile`. Every
+    /// argument is typed (so its own errors surface); the result is always `Profile`.
+    fn check_fillet_profile(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if args.iter().any(|a| a.is_named()) {
+            self.error(format!("`{}` does not take named arguments", name), span);
+        }
+        if args.len() != 2 {
+            self.error(
+                format!(
+                    "`{}` takes 2 arguments (profile, radius or [radius, …]), but {} were given",
+                    name,
+                    args.len()
+                ),
+                span,
+            );
+            return Type::Profile;
+        }
+        let (t0, s0) = &arg_types[0];
+        if !t0.assignable_to(&Type::Profile) {
+            self.error(
+                format!(
+                    "argument 1 of `{}` must be a `Profile`, found `{}`",
+                    name,
+                    t0.display()
+                ),
+                *s0,
+            );
+        }
+        let (t1, s1) = &arg_types[1];
+        let radius_ok = t1.assignable_to(&Type::length())
+            || matches!(t1, Type::List(inner) if inner.assignable_to(&Type::length()));
+        if !radius_ok {
+            self.error(
+                format!(
+                    "argument 2 of `{}` must be a `Length` radius or a `[Length]` list (one \
+                     per corner), found `{}`",
+                    name,
+                    t1.display()
+                ),
+                *s1,
+            );
+        }
+        Type::Profile
     }
 
     /// Check a call against a USER function's parameter specs, supporting POSITIONAL
@@ -1866,7 +1929,7 @@ fn join(a: &Type, b: &Type) -> Option<Type> {
 /// then every builtin) — the call-site resolution the declaration can never win.
 fn shadows_builtin(name: &str) -> bool {
     builtin(name).is_some()
-        || matches!(name, "len" | "shell")
+        || matches!(name, "len" | "shell" | "fillet_profile")
         || is_reserved_callee(name)
         || is_standard_builder(name)
 }
@@ -2021,6 +2084,20 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::length(), Type::length()],
             Type::Profile,
         ),
+        // `polygon_profile([(x, y), …])` -> an arbitrary simple polygon through
+        // SECTION-LOCAL points; validity (≥ 3 points, no self-intersection, …) is the
+        // evaluator's E0486. `offset_profile(p, d)` grows (`d > 0`) / shrinks a
+        // profile with round joins (a collapse is E0487 at lowering).
+        // (`fillet_profile`'s radius slot is overloaded `Length | [Length]` and is
+        // checked inline, like `shell`.)
+        "polygon_profile" => b(
+            vec![Type::List(Box::new(Type::Tuple(vec![
+                Type::length(),
+                Type::length(),
+            ])))],
+            Type::Profile,
+        ),
+        "offset_profile" => b(vec![Type::Profile, Type::length()], Type::Profile),
         // `extrude(profile, height, axis)` -> a Solid: the 2D `profile` dragged
         // straight along `axis` (the `+Z` datum) for `height`. `height` is a Length. A
         // non-positive height (E0441), a degenerate profile (E0439), or a kernel build
@@ -2983,6 +3060,45 @@ mod tests {
              fn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }",
         );
         assert!(!error_messages(&r).is_empty(), "Length + Dimensionless must be rejected");
+    }
+
+    #[test]
+    fn profile_builders_type_check_and_reject_bad_shapes() {
+        let ok = r#"
+            fn part(w: Length = 40.0mm) -> Solid {
+                let p = polygon_profile([(0.0mm, 0.0mm), (w, 0.0mm), (w / 2, w * sin(60deg))]);
+                let q: Profile = fillet_profile(offset_profile(p, 2.0mm), 1.0mm);
+                let r = fillet_profile(rect_profile(w, 10.0mm), [1.0mm, 0.0mm, 1.0mm, 0.0mm]);
+                return extrude(q, 5.0mm, datum_z());
+            }
+            fn main() { process fdm; emit part(); }
+        "#;
+        let r = typeck(ok);
+        assert!(error_messages(&r).is_empty(), "{:?}", error_messages(&r));
+
+        for (bad, why) in [
+            ("polygon_profile([(0, 0), (1, 0), (0, 1)])", "bare-number points"),
+            ("polygon_profile([0.0mm, 1.0mm, 2.0mm])", "a list of Lengths, not points"),
+            ("polygon_profile((0.0mm, 0.0mm))", "a single tuple"),
+            ("offset_profile(rect_profile(1.0mm, 1.0mm), 10deg)", "an Angle offset"),
+            ("offset_profile(box(1.0mm, 1.0mm, 1.0mm), 1.0mm)", "a Solid base"),
+            ("fillet_profile(rect_profile(1.0mm, 1.0mm), 10deg)", "an Angle radius"),
+            ("fillet_profile(rect_profile(1.0mm, 1.0mm), [1, 2])", "a bare-number list"),
+            ("fillet_profile(rect_profile(1.0mm, 1.0mm))", "a missing radius"),
+        ] {
+            let src = format!(
+                r#"
+                fn f() {{ let x = {bad}; }}
+                fn main() {{ process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }}
+            "#
+            );
+            let r = typeck(&src);
+            assert!(
+                error_codes(&r).iter().any(|c| c == "E0100"),
+                "{why} must be E0100, got {:?}",
+                error_messages(&r)
+            );
+        }
     }
 
     #[test]

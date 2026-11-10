@@ -350,6 +350,9 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `circle_profile(d: Length)` | `Profile` | `circle_profile(12.0mm)` — a closed circle of **diameter** `d`. `d` **positive** else `E0439` |
 | `regular_profile(n: Count, across_flats: Length)` | `Profile` | `regular_profile(6, 18.0mm)` — a regular `n`-gon sized by its **across-flats** distance (the hex-bar spanner size). `n >= 3` else `E0439` |
 | `rounded_rect_profile(w: Length, h: Length, r: Length)` | `Profile` | `rounded_rect_profile(40.0mm, 20.0mm, 5.0mm)` — a `w`x`h` rectangle with corner radius `r` (a slot). dims **positive**, `2r <= w` and `2r <= h`, else `E0439` |
+| `polygon_profile(points: [(Length, Length)])` | `Profile` | `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])` — an **arbitrary** closed outline through section-local points (either winding; do **not** repeat the first point). Vertices may be computed (`(w - h * tan(lean), h)`). < 3 / > 1024 points, a repeated point, zero area or a self-intersection → `E0486` at `datum check` |
+| `offset_profile(p: Profile, d: Length)` | `Profile` | `offset_profile(outline, 0.4mm)` — grow `p` outward by `d` (round convex corners), shrink when `d < 0`. An inward offset that collapses/splits the outline → `E0487` |
+| `fillet_profile(p: Profile, r: Length \| [Length])` | `Profile` | `fillet_profile(rect_profile(40.0mm, 20.0mm), 3.0mm)` rounds every sharp corner; `fillet_profile(poly, [0.0mm, 2.0mm, 2.0mm, 0.0mm])` one radius **per corner** in order (polygon: authored order; rect: CCW from lower-left; `0mm` = sharp). A radius that does not fit, a wrong count, or a round base → `E0488` |
 | `extrude(profile: Profile, height: Length, axis: Axis)` | `Solid` | `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — drag a 2D `profile` straight along `axis` (`+Z`) for `height` (a prism). height **positive** else `E0441`; a kernel build failure → `E0443` |
 | `arc_path(radius: Length, angle: Angle)` | `Path` | `arc_path(30.0mm, 90deg)` — a **circular-arc** sweep path of `radius` through `angle` (an elbow/bend). radius **positive**, angle in `(0, 2π]`, else `E0440` |
 | `helix_path(radius: Length, pitch: Length, turns: Count)` | `Path` | `helix_path(20.0mm, 8.0mm, 5)` — a **helical** sweep path of `radius`, axial rise `pitch` per turn, for `turns` revolutions (a spring/thread). radius/pitch/turns **positive** (and not a runaway turn count) else `E0440` |
@@ -815,6 +818,26 @@ slot, its rounded mouth and any hidden pocket are visible (§10).
 
 ---
 
+### 6.9 A custom section — polygon + trig + rounded corners
+
+Sketch the outline as a `polygon_profile` (section-local points, computed with trig where the
+geometry is an angle), round it with `fillet_profile`, then `extrude` it. Every check
+(self-intersection `E0486`, a radius that does not fit `E0488`) fires at `datum check`.
+
+```datum
+fn main() { process fdm; emit wedge_cleat(); }
+
+pub fn wedge_cleat(len: Length = 40.0mm, h: Length = 20.0mm, lean: Angle = 15deg,
+                   r: Length = 2.0mm) -> Solid {
+    // A trapezoid whose back face leans by `lean`: the top is shorter by h·tan(lean).
+    let outline = polygon_profile([(0.0mm, 0.0mm), (len, 0.0mm),
+                                   (len - h * tan(lean), h), (0.0mm, h)]);
+    // Round only the two top corners (authored order: 0 bottom-left, 1 bottom-right, ...).
+    let section = fillet_profile(outline, [0.0mm, 0.0mm, r, r]);
+    return extrude(section, 12.0mm, datum_z());
+}
+```
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
@@ -954,7 +977,9 @@ no GearMesh, `E0312`/`E0313` accessor misuse (`E0313` = clearance/interference o
 face, `E0343` standard-part outside the modeled subset, `E0390` no `fn main`, `E0391`
 `main` emits nothing, `E0394` non-integer `for` range bound, `E0403` an `ensure` that
 does not hold, `E0485` a math-function domain error (`tan(90deg)`, `sqrt` of a negative,
-`atan2(0mm, 0mm)`). Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+`atan2(0mm, 0mm)`), `E0486` an invalid `polygon_profile` (self-intersecting, < 3
+points, a repeated point), `E0488` a `fillet_profile` radius that does not fit / is
+mis-counted. Geometry: `E0487` an `offset_profile` that collapses the outline. Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
 
 Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exit 1),
 `D0002` INDETERMINATE (exit 3), `D0003` PASS (exit 0).
