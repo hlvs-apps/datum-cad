@@ -632,6 +632,8 @@ mod tests {
     fn model() -> ArgModel {
         ArgModel {
             fn_name: "part".into(),
+            callee: "part".into(),
+            import: None,
             ret: Some("Solid".into()),
             rows: vec![
                 ArgRow {

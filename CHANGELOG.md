@@ -59,6 +59,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **`datum configure` goes through the module loader.** A part that calls into an imported module
+  no longer fails with `E0376`; `emit alias::part()` and `--fn alias::part` are accepted (no
+  `E0473`), and the wrapper then carries the one `import` it needs. `datum configure
+  examples/e90_phone_bin.datum --headless -o x.gen.datum --set case_t=10.8mm` works again.
 - **A file with `fn main` is importable.** Only the entry file's `main` counts; an imported
   module's `fn main` is inert (its `process` / `emit` neither run nor raise `E0100`), so a part file
   is both a buildable deliverable and a library an assembly reuses (LANGUAGE §3.1).

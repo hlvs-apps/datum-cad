@@ -84,6 +84,32 @@ pub struct LoadedModule {
     /// file's name with a line counted through the concatenation. In concatenation
     /// (ascending offset) order.
     pub files: Vec<SourceFile>,
+    /// The ENTRY module's `import`s, one per alias (first binding wins, source
+    /// order): how the entry file spells a cross-module name (`alias::name`) and which
+    /// mangled prefix that alias maps to in [`LoadedModule::program`]. `datum
+    /// configure` uses it to resolve `--fn alias::name` / a qualified `emit` target
+    /// and to write the `import` a generated wrapper needs.
+    pub entry_imports: Vec<EntryImport>,
+}
+
+/// One `import` of the ENTRY module, resolved (see [`LoadedModule::entry_imports`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryImport {
+    /// The alias the entry file names the module by (`drivetrain` in
+    /// `drivetrain::gear_pair`).
+    pub alias: String,
+    /// The import path exactly as written (`"../drivetrain"`), relative to the entry
+    /// module's directory.
+    pub path: String,
+    /// The mangling prefix of the imported module's names in the flat program.
+    pub prefix: String,
+}
+
+impl EntryImport {
+    /// The flat-program symbol of `name` declared in this imported module.
+    pub fn symbol(&self, name: &str) -> String {
+        mangle(&self.prefix, name)
+    }
 }
 
 impl LoadedModule {
@@ -111,6 +137,22 @@ impl LoadedModule {
 /// (a missing path, an unreadable file) are reported as diagnostics, never panics.
 pub fn load(entry: &Path) -> LoadedModule {
     let mut loader = Loader::new();
+    let resolved = resolve_entry(entry);
+    loader.load_entry(&resolved);
+    loader.finish()
+}
+
+/// Load `entry` exactly like [`load`], with ONE extra in-memory file joined to the
+/// ENTRY module as a sibling (`sibling` = its path, `text` = its source). A file
+/// already on disk at the same path is REPLACED by `text` (so re-checking a
+/// regenerated file never declares its symbols twice).
+///
+/// `datum configure` compile-checks a generated wrapper this way: the wrapper sees
+/// the entry module's names (Go-style sibling visibility) and its own `import`s
+/// resolve against the entry module's directory, exactly as when it is saved there.
+pub fn load_with_sibling(entry: &Path, sibling: &Path, text: &str) -> LoadedModule {
+    let mut loader = Loader::new();
+    loader.sibling = Some((sibling.to_path_buf(), text.to_string()));
     let resolved = resolve_entry(entry);
     loader.load_entry(&resolved);
     loader.finish()
@@ -217,6 +259,10 @@ struct Loader {
     /// the entry module when discovery begins (`None` until then, so a not-yet-rooted
     /// loader rejects nothing it cannot bound).
     root: Option<PathBuf>,
+    /// An extra in-memory file joined to the ENTRY module ([`load_with_sibling`]).
+    sibling: Option<(PathBuf, String)>,
+    /// The entry module's resolved imports (filled while collecting aliases).
+    entry_imports: Vec<EntryImport>,
 }
 
 impl Loader {
@@ -228,6 +274,8 @@ impl Loader {
             next_prefix: 0,
             import_edges: Vec::new(),
             root: None,
+            sibling: None,
+            entry_imports: Vec::new(),
         }
     }
 
@@ -264,13 +312,22 @@ impl Loader {
     fn load_entry(&mut self, entry: &Path) {
         // The entry module is unmangled (prefix ""), so `fn main` keeps its name. The
         // entry has no `import` to point at, so its read error sits at the file start.
-        let unit = match self.read_module(entry, String::new()) {
+        let mut unit = match self.read_module(entry, String::new()) {
             Ok(unit) => unit,
             Err((message, code)) => {
                 self.error(message, Span::new(0, 0), code);
                 return;
             }
         };
+        // `load_with_sibling`: join the in-memory file to the entry module, replacing
+        // an on-disk file at the same path, then restore the sorted file order.
+        if let Some((path, text)) = self.sibling.take() {
+            let key = canonicalize_existing_prefix(&path);
+            unit.files
+                .retain(|(p, _)| canonicalize_existing_prefix(p) != key);
+            unit.files.push((path, text));
+            unit.files.sort_by(|a, b| a.0.cmp(&b.0));
+        }
         // Establish the PROJECT ROOT every import must stay inside (BUG D3). The
         // entry module's directory is the boundary's INNER edge; sibling modules
         // (`import "../widgets"`) are a normal, supported shape, so the root is the
@@ -601,6 +658,7 @@ impl Loader {
                 source,
                 diagnostics: self.diagnostics,
                 files,
+                entry_imports: Vec::new(),
             };
         }
         let aliases = self.collect_aliases(&bases);
@@ -613,6 +671,7 @@ impl Loader {
                 source,
                 diagnostics: self.diagnostics,
                 files,
+                entry_imports: Vec::new(),
             };
         }
 
@@ -670,6 +729,7 @@ impl Loader {
             source,
             diagnostics: self.diagnostics,
             files,
+            entry_imports: self.entry_imports,
         }
     }
 
@@ -827,6 +887,13 @@ impl Loader {
                             }
                             None => {
                                 aliases.insert(d.module.clone(), idx);
+                                if mi == 0 {
+                                    self.entry_imports.push(EntryImport {
+                                        alias: d.module.clone(),
+                                        path: d.path.node.clone(),
+                                        prefix: self.modules[idx].prefix.clone(),
+                                    });
+                                }
                             }
                         }
                     }

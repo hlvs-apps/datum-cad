@@ -302,6 +302,27 @@ pub fn compile_path_up_to_with_overrides(
     result
 }
 
+/// Compile `entry` (a file or directory) through the full pipeline with ONE extra
+/// in-memory file joined to the entry module as a sibling
+/// ([`crate::module::load_with_sibling`]). `datum configure` uses it to
+/// compile-check a generated wrapper against the module it will be saved into.
+pub fn compile_path_with_sibling(entry: &Path, sibling: &Path, text: &str) -> CompileResult {
+    let loaded = crate::module::load_with_sibling(entry, sibling, text);
+    let mut result = CompileResult {
+        program: loaded.program,
+        source: loaded.source,
+        diagnostics: loaded.diagnostics,
+        files: loaded.files,
+        ..CompileResult::default()
+    };
+    result.reached = Some(Phase::Parse);
+    if result.has_errors() {
+        return result;
+    }
+    run_semantic_phases(&mut result, Phase::Check, &BTreeMap::new());
+    result
+}
+
 /// Run the module-aware pipeline up to a chosen [`Phase`] (no overrides).
 pub fn compile_path_up_to(entry: &Path, up_to: Phase) -> CompileResult {
     let empty = BTreeMap::new();

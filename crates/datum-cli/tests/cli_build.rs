@@ -2605,3 +2605,74 @@ fn an_error_and_a_failed_require_inside_an_imported_file_name_that_file() {
     assert!(!plain.contains("uses.datum:9"), "never a line past the entry's end:\n{plain}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- `datum configure` through the module loader (a part in an imported module) ----
+
+#[test]
+fn configure_the_e90_bin_entry_writes_an_importing_wrapper_and_round_trips_a_set() {
+    // `e90_phone_bin.datum` only emits `e90_phone_bin_parts::e90_phone_bin()`; its
+    // builders call into `e90_common`. Configure must load the modules (no E0376),
+    // accept the qualified emit target (no E0473), and write a wrapper that imports
+    // what it calls.
+    let dir = unique_tmp("datum_cli_cfg_e90", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("bin.gen.datum");
+    let (code, stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        &example("e90_phone_bin.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--set",
+        "case_t=10.8mm",
+    ]);
+    assert_eq!(code, Some(0), "configure exits 0\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    let text = std::fs::read_to_string(&out).expect("wrapper written");
+    assert!(text.contains("import \"e90_phone_bin_parts.datum\";"), "{text}");
+    assert!(text.contains("fn e90_phone_bin_configured() -> Solid {"), "{text}");
+    assert!(text.contains("return e90_phone_bin_parts::e90_phone_bin("), "{text}");
+    assert!(text.contains("        case_t: 10.8mm,\n"), "the --set is pinned:\n{text}");
+    assert!(!text.contains("        slot_gap:"), "a derived row stays live:\n{text}");
+
+    // Re-running over our own wrapper is allowed (it is recognized as generated) and
+    // the new pin replaces the old one.
+    let (code, _stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        &example("e90_phone_bin.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--set",
+        "case_t=11mm",
+    ]);
+    assert_eq!(code, Some(0), "re-run over the generated wrapper: {stderr}");
+    let text = std::fs::read_to_string(&out).expect("wrapper rewritten");
+    assert!(text.contains("        case_t: 11mm,\n"), "{text}");
+
+    // `--fn alias::name` from the assembly entry (which imports the parts module).
+    let out2 = dir.join("cover.gen.datum");
+    let (code, _stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        &example("e90_phone_bin_assembly.datum"),
+        "--fn",
+        "e90_phone_bin_parts::e90_phone_bin",
+        "-o",
+        out2.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "--fn alias::name resolves: {stderr}");
+    // A private / unknown qualified name is the usage error E0473 (exit 2).
+    let (code, _stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        &example("e90_phone_bin_assembly.datum"),
+        "--fn",
+        "e90_phone_bin_parts::no_such_fn",
+        "-o",
+        out2.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("E0473"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

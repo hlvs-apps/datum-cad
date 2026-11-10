@@ -3650,3 +3650,71 @@ fn a_file_with_its_own_fn_main_is_importable_and_its_main_is_inert() {
     assert!(!bad.accepted(), "`alias::main` names nothing");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn configure_resolves_a_part_in_an_imported_module_through_the_loader() {
+    // G3: `datum configure` loads through the module loader, so a part that lives in
+    // (and calls into) an imported module resolves, and its wrapper carries the ONE
+    // import it needs.
+    use datum_core::configure::{
+        discover_args, parse_generated_wrapper, render_wrapper, resolve_target,
+    };
+    use datum_core::units::Quantity;
+    let dir = std::env::temp_dir().join(format!("datum_g3_cfg_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(
+        dir.join("lib").join("parts.datum"),
+        "pub fn widget(w: Length = 20.0mm, h: Length = w / 2) -> Solid {\n    \
+         return slab(w, h);\n}\n\
+         fn slab(w: Length, h: Length) -> Solid { return box(w, w, h); }\n",
+    )
+    .unwrap();
+    let entry = dir.join("main.datum");
+    std::fs::write(
+        &entry,
+        "import \"lib/parts.datum\";\nfn main() {\n    process fdm;\n    emit parts::widget();\n}\n\
+         fn local_part(t: Length = 3.0mm) -> Solid { return box(t, t, t); }\n",
+    )
+    .unwrap();
+
+    let loaded = datum_core::module::load(&entry);
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    let program = &loaded.program;
+    let imports = &loaded.entry_imports;
+
+    // The default target is the first emit, mapped back to the entry's spelling.
+    let t = resolve_target(program, imports, None).expect("default target");
+    assert_eq!(t.callee, "parts::widget");
+    assert_eq!(t.import.as_deref(), Some("lib/parts.datum"));
+    assert_ne!(t.symbol, "widget", "the evaluator runs the mangled symbol");
+    // `--fn alias::name` resolves the same function; a private one does not.
+    assert_eq!(resolve_target(program, imports, Some("parts::widget")).unwrap(), t);
+    assert!(resolve_target(program, imports, Some("parts::slab")).is_err());
+    assert!(resolve_target(program, imports, Some("nope::widget")).is_err());
+    let local = resolve_target(program, imports, Some("local_part")).unwrap();
+    assert_eq!((local.callee.as_str(), local.import.as_deref()), ("local_part", None));
+
+    // Discover + render: the wrapper names `widget_configured`, calls `parts::widget`
+    // and carries exactly its import; it round-trips and compiles as a sibling.
+    let model = discover_args(program, &t.symbol).expect("tunable").for_target(&t);
+    assert_eq!(model.fn_name, "widget");
+    let mut pins = std::collections::BTreeMap::new();
+    pins.insert("w".to_string(), Quantity::mm(25.0));
+    let text = render_wrapper(&model, &pins);
+    assert!(text.contains("import \"lib/parts.datum\";\n"), "{text}");
+    assert!(text.contains("fn widget_configured() -> Solid {"), "{text}");
+    assert!(text.contains("    return parts::widget(\n        w: 25mm,\n"), "{text}");
+    assert!(!text.contains("pub ") && !text.contains("fn main"), "{text}");
+    assert_eq!(parse_generated_wrapper(&text, &model), Some(pins));
+    let eval = datum_core::eval::evaluate_for_configure(program, &t.symbol, &Default::default());
+    assert!(
+        eval.diagnostics.iter().all(|d| d.severity != Severity::Error),
+        "the imported part evaluates (no E0376): {:?}",
+        eval.diagnostics
+    );
+    let wrapper = dir.join("tuned.gen.datum");
+    let check = datum_core::pipeline::compile_path_with_sibling(&entry, &wrapper, &text);
+    assert!(check.accepted(), "the wrapper compiles as a sibling: {:?}", check.diagnostics);
+    let _ = std::fs::remove_dir_all(&dir);
+}

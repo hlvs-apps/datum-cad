@@ -1051,7 +1051,7 @@ disambiguation.
 - **`E0473`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479` (configure): usage errors of `datum configure` (exit `2`).** These
   are CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
-  determined — pass `--fn <name>`, or ensure the **first** `emit` in `fn main` names a user function. **`E0475`**:
+  determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` names a user function (local or `alias::name`). **`E0475`**:
   the chosen function has a parameter that is not `Length`/`Angle`/`Count` (a `Solid`/`Profile`/`Axis` arg the
   GUI cannot tune) — `configure` pins **every** argument to a value, so a geometry-typed parameter makes the
   function non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the

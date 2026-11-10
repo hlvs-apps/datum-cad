@@ -537,11 +537,13 @@ fn run_compile(file: &Path) -> ExitCode {
 
 /// Generate a Go-style configured wrapper for a part function's arguments.
 ///
-/// Pipeline: parse the entry file → resolve the part function (`--fn` or the
-/// `fn main` emit target, else E0473) → discover its tunable args (E0475 on a
-/// non-dimensional parameter) → pin each to its default overridden by `--set`
-/// (E0477 on a bad spec) → render the wrapper → COMPILE-CHECK it against the
-/// original (E0476 if it cannot resolve the part) → write `-o`.
+/// Pipeline: LOAD the entry through the module loader (the same path `build` uses,
+/// so a part that calls into — or lives in — an imported module evaluates) →
+/// resolve the part function (`--fn name` / `--fn alias::name`, or the `fn main`
+/// emit target — local or qualified — else E0473) → discover its tunable args
+/// (E0475 on a non-dimensional parameter) → pin each to its default overridden by
+/// `--set` (E0477 on a bad spec) → render the wrapper → COMPILE-CHECK it as a sibling
+/// of the entry module (E0476 if it cannot resolve the part) → write `-o`.
 fn run_configure(
     file: &Path,
     fn_name: Option<&str>,
@@ -550,42 +552,48 @@ fn run_configure(
     headless: bool,
     render: Option<&Path>,
 ) -> ExitCode {
-    use datum_core::configure::{default_emit_target, discover_args, render_wrapper};
+    use datum_core::configure::{discover_args, render_wrapper, resolve_target};
 
     if let Some(code) = missing_file_guard(file) {
         return code;
     }
     let filename = file.display().to_string();
-    let src = match read_source(file) {
-        Ok(s) => s,
-        Err(c) => return c,
-    };
 
-    let parsed = datum_core::parser::parse_source(&src);
-    if !parsed.errors.is_empty() {
-        eprint!("{}", render_all(&parsed.errors, &filename, &src));
-        eprintln!("error: `{}` rejected at parse time", filename);
+    // The module loader: every `import` resolved, imported names mangled, cross-module
+    // paths rewritten — the flat program `build` would evaluate.
+    let loaded = datum_core::module::load(file);
+    let sources = SourceMap::new(
+        filename.clone(),
+        loaded.source.clone(),
+        loaded.files.clone(),
+    );
+    if loaded.has_errors() {
+        eprint!("{}", render_all_mapped(&loaded.diagnostics, &sources));
+        eprintln!("error: `{}` rejected at load/parse time", filename);
         return ExitCode::FAILURE;
     }
-    let program = parsed.program;
+    let program = loaded.program;
 
-    // Resolve the part function: `--fn`, else the single `fn main` emit target.
-    let chosen = match fn_name {
-        Some(n) => n.to_string(),
-        None => match default_emit_target(&program) {
-            Some(n) => n,
-            None => {
-                eprintln!(
+    // Resolve the part function: `--fn` (local or `alias::name`), else the FIRST
+    // `emit` in `fn main` (local or `alias::name`).
+    let target = match resolve_target(&program, &loaded.entry_imports, fn_name) {
+        Ok(t) => t,
+        Err(e) => {
+            match fn_name {
+                Some(_) => eprintln!("error: [{}] {}", e.code(), e.message()),
+                None => eprintln!(
                     "error: [E0473] no `--fn <name>` given and the first `emit` in \
                      `fn main` does not name a user function to configure"
-                );
-                return ExitCode::from(2);
+                ),
             }
+            return ExitCode::from(2);
         }
     };
+    // The evaluator runs the flat-program symbol (mangled for an imported module).
+    let chosen = target.symbol.clone();
 
     let model = match discover_args(&program, &chosen) {
-        Ok(m) => m,
+        Ok(m) => m.for_target(&target),
         Err(e) => {
             eprintln!("error: [{}] {}", e.code(), e.message());
             return ExitCode::from(2);
@@ -684,7 +692,7 @@ fn run_configure(
         .cloned()
         .collect();
     if !cfg_errors.is_empty() {
-        eprint!("{}", render_all(&cfg_errors, &filename, &src));
+        eprint!("{}", render_all_mapped(&cfg_errors, &sources));
         eprintln!(
             "error: `{}` rejected — a parameter default failed to evaluate",
             filename
@@ -694,24 +702,11 @@ fn run_configure(
 
     let text = render_wrapper(&model, &pinned);
 
-    // Compile-check the wrapper as a same-module sibling of the original (simulates
-    // the Go-style folder). A wrapper that cannot resolve the part is E0476.
-    let combined = format!("{src}\n{text}");
-    let check = datum_core::pipeline::compile(&combined);
-    if !check.accepted() {
-        eprint!("{}", render_all(&check.diagnostics, &filename, &check.source));
-        eprintln!(
-            "error: [E0476] the generated wrapper does not compile against `{}` — put \
-             the part in its own single-module directory so the Go-style sibling resolves it",
-            filename
-        );
-        return ExitCode::FAILURE;
-    }
-
-    // Same guard as the interactive path (above): a `-o` that already exists and is
-    // NOT one of our generated wrappers is a hand-written user file (or the input
-    // source itself — `configure part.datum --headless -o part.datum`). REFUSE to
-    // clobber it (E0479) rather than destroy source with the wrapper text.
+    // A `-o` that already exists and is NOT one of our generated wrappers is a
+    // hand-written user file (or the input source itself — `configure part.datum
+    // --headless -o part.datum`). REFUSE to clobber it (E0479) rather than destroy
+    // source with the wrapper text. Checked BEFORE the compile-check, which would
+    // otherwise judge the wrapper standing in for that very file.
     if let Ok(existing) = std::fs::read_to_string(output) {
         if datum_core::configure::parse_generated_wrapper(&existing, &model).is_none() {
             eprintln!(
@@ -722,6 +717,22 @@ fn run_configure(
             );
             return ExitCode::from(2);
         }
+    }
+
+    // Compile-check the wrapper as a SIBLING file of the entry module (the Go-style
+    // folder, through the same module loader): its call resolves the part and its
+    // `import` (an imported part) resolves against the entry's directory. A wrapper
+    // that cannot resolve the part is E0476.
+    let check = datum_core::pipeline::compile_path_with_sibling(file, output, &text);
+    if !check.accepted() {
+        let check_sources = check.source_map(&filename);
+        eprint!("{}", render_all_mapped(&check.diagnostics, &check_sources));
+        eprintln!(
+            "error: [E0476] the generated wrapper does not compile against `{}` — put \
+             the part in its own single-module directory so the Go-style sibling resolves it",
+            filename
+        );
+        return ExitCode::FAILURE;
     }
 
     if let Err(e) = std::fs::write(output, &text) {

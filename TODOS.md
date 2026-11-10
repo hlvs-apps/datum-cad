@@ -504,8 +504,11 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the configure ship pre-landing review (2026-07-06, branch hlvs-apps/cabinet-hinge-mount)
 
-- **[P2] `datum configure` bypasses the module loader (single-file only)**
+- **[DONE] [P2] `datum configure` bypasses the module loader (single-file only)**
   **Priority:** P2
+  _Done (FIX-3, E90 gap G3): `run_configure` loads through `module::load`, resolves
+  `--fn alias::name` / a qualified emit target, writes the one `import` the wrapper needs, and
+  compile-checks the wrapper as a real sibling (`pipeline::compile_path_with_sibling`)._
   `run_configure` reads the input with `std::fs::read_to_string` and parses only that
   text, then compile-checks the wrapper by concatenating `src + wrapper`. So a part that
   lives in a multi-file module DIRECTORY (Go-style, siblings + `import`) is rejected as an
