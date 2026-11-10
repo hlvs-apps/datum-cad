@@ -710,6 +710,26 @@ fn standard_part_dimension_field_reads_a_norm_dimension() {
 }
 
 #[test]
+fn small_metric_sizes_compile_from_source_tokens() {
+    // M2 and M2.5 cap screws / nuts are reachable from source; M2.5 is spelled
+    // `M2_5` (one identifier token) and canonicalizes to the `M2.5` designation.
+    let src = r#"
+        fn main() { emit f(); }
+        fn f() -> StandardPart {
+            let a = cap_screw(M2, 6);
+            let n = hex_nut(M2_5);
+            let _k: Length = n.thickness;
+            return cap_screw(M2_5, 10);
+        }
+    "#;
+    let r = compile(src);
+    assert!(r.accepted(), "M2 / M2_5 compile: {:?}", error_messages(&r));
+    let d = r.design.expect("an IR");
+    let desig: Vec<&str> = d.standard_parts.iter().map(|p| p.designation.as_str()).collect();
+    assert_eq!(desig, vec!["M2x6", "M2.5", "M2.5x10"]);
+}
+
+#[test]
 fn unknown_norm_designation_is_a_localized_error_not_a_panic() {
     // An out-of-table designation is rejected with a localized diagnostic pointing
     // at the builder call — never a panic, never a fabricated part.

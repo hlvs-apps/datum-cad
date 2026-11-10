@@ -1,0 +1,641 @@
+//! NEST RETENTION — proving a form-fit part cannot fall out (or turn) with real
+//! geometry.
+//!
+//! A `nest(pocket, part)` locates a part (in-plane translation, tilt) but does NOT
+//! hold it against lifting OUT of its pocket, nor — for a round pocket — against
+//! spinning about its axis. The kernel-free DOF check ([`crate::assembly::loose_parts`])
+//! therefore leaves such a part [`LooseReason::PendingRetention`] with explicit
+//! [`RetentionClaim`]s. This module discharges them against the SOLVED geometry:
+//!
+//!  - **Lift.** The part is swept from just off its seat (`ε = 0.05 mm`) out along
+//!    the claim axis until it is clear of the whole assembly (its bounding-box
+//!    projection), in steps no larger than half its own extent along the axis
+//!    (≤ 2 mm). Every OTHER member whose placed solid it hits (common volume beyond
+//!    the press-fit allowance) is a BLOCKER. The claim holds iff some blocker is
+//!    itself constrained (see below).
+//!  - **Spin.** The part is turned ±10° about the claim axis through the frame
+//!    origin. The claim holds if the part is AXISYMMETRIC about that axis (its turned
+//!    copy overlaps itself in full volume — a round coil in a round pocket: turning it
+//!    changes nothing), or if turning it GROWS its overlap with some constrained
+//!    member in both directions (a square board form-locked by its pocket).
+//!
+//! **Which blockers count (no false pass).**
+//!  - never the nest partner (the pocket's own body): retention must come from
+//!    something closed OVER the part, not the pocket that is open toward the lift;
+//!  - never a member that already overlaps the seated part beyond
+//!    [`MOTION_CLEARANCE_ALLOWANCE`] (a modeled interference would otherwise read as
+//!    "blocked" all along the sweep);
+//!  - only a member that is the GROUND or still reaches ground through the connector
+//!    graph with the claimant REMOVED (a cover bolted only to the part itself moves
+//!    with it), and is itself constrained — not loose, or a pending part proven
+//!    retained in an earlier round of the deterministic fixpoint.
+//!
+//! **Lattice.** Every measurement is decided on [`Status`]; any unmeasured sample
+//! (the dependency-free stub has no kernel, a near-boundary value, a failed
+//! transform) taints the claim INDETERMINATE — never a pass. A claim with no
+//! qualifying blocker and no taint is a confident FAIL → the part is loose (`E0366`).
+//! Sampling under-estimates the swept volume, so a missed thin blocker can only
+//! report a part loose that is in fact retained — the safe direction.
+//!
+//! Determinism: members are scanned in member order, samples in a fixed order, the
+//! fixpoint in member order; everything is a `Vec`.
+
+use crate::assembly::{
+    reach_avoiding, AssemblyGraph, ClaimKind, LoosePart, LooseReason, LooseReport, RetentionClaim,
+    SolveResult,
+};
+use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
+use crate::diag::Diagnostic;
+use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
+use crate::geom::{lower_with_placements, placement_of, BBox, GeometryBackend, Handle};
+use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
+use crate::ir::Design;
+use crate::span::Span;
+
+/// The lift-off before the first sample (mm): moves the part off its pocket floor so
+/// the seat contact itself is never read as a block.
+const LIFT_EPSILON_MM: f64 = 0.05;
+/// The largest sweep step (mm).
+const MAX_STEP_MM: f64 = 2.0;
+/// The smallest sweep step (mm) — a floor so a razor-thin part cannot explode the
+/// sample count.
+const MIN_STEP_MM: f64 = 0.25;
+/// The sample ceiling per lift claim (the step grows past it — still the safe
+/// direction: fewer samples can only miss a blocker, reporting loose).
+const MAX_SAMPLES: usize = 2000;
+/// The spin probe angle (radians, 10°): large enough that a square board in a
+/// clearance pocket jams, small enough to stay a local probe.
+const SPIN_PROBE_RAD: f64 = 10.0 * std::f64::consts::PI / 180.0;
+/// The extra travel beyond the assembly's extent along the lift axis (mm).
+const CLEAR_MARGIN_MM: f64 = 1.0;
+
+/// The verdict on one retention claim.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClaimResult {
+    /// The member the claim is about.
+    pub member: usize,
+    /// The claim itself.
+    pub claim: RetentionClaim,
+    /// Pass (retained), Fail (free — loose), Indeterminate (unmeasured).
+    pub status: Status,
+    /// The members found in the way (lift) / form-locking it (spin), in member
+    /// order — whether or not they qualified.
+    pub blockers: Vec<usize>,
+    /// A human detail line.
+    pub detail: String,
+}
+
+/// Every claim's verdict, in loose-report order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RetentionReport {
+    /// One result per claim.
+    pub results: Vec<ClaimResult>,
+}
+
+/// The raw measurement of one claim before the constrained-blocker fixpoint.
+struct Probe {
+    member: usize,
+    claim: RetentionClaim,
+    /// Spin only: the part is axisymmetric about the axis (the claim holds outright).
+    symmetric: bool,
+    /// Members confidently in the way / form-locking.
+    hits: Vec<usize>,
+    /// Some measurement could not be made.
+    tainted: bool,
+}
+
+/// PROVE (or disprove) every [`LooseReason::PendingRetention`] claim in `loose`
+/// against the solved geometry. Generic over any [`GeometryBackend`]; with the
+/// stub every claim is `Indeterminate` (never a silent pass). See the module docs.
+pub fn prove_retention(
+    design: &Design,
+    graph: &AssemblyGraph,
+    _solved: &SolveResult,
+    loose: &LooseReport,
+    backend: &mut impl GeometryBackend,
+) -> RetentionReport {
+    let pending: Vec<&LoosePart> = loose
+        .loose
+        .iter()
+        .filter(|l| l.reason == LooseReason::PendingRetention)
+        .collect();
+    if pending.is_empty() {
+        return RetentionReport::default();
+    }
+    let n = graph.parts.len();
+    let indeterminate_all = |why: &str| RetentionReport {
+        results: pending
+            .iter()
+            .flat_map(|l| {
+                l.claims.iter().map(move |c| ClaimResult {
+                    member: l.member,
+                    claim: *c,
+                    status: Status::Indeterminate,
+                    blockers: Vec::new(),
+                    detail: why.to_string(),
+                })
+            })
+            .collect(),
+    };
+    let placements = match lower_with_placements(design, backend) {
+        Ok((_, p)) => p,
+        Err(d) => {
+            let why = d
+                .first()
+                .map(|d| format!("geometry could not be built: {}", d.message))
+                .unwrap_or_else(|| "geometry could not be built".into());
+            return indeterminate_all(&why);
+        }
+    };
+    let handles: Vec<Option<Handle>> = graph
+        .parts
+        .iter()
+        .map(|p| placement_of(&placements, p.shape))
+        .collect();
+    let bboxes: Vec<Option<BBox>> = handles
+        .iter()
+        .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
+        .collect();
+
+    // The constrained base set: ground + every member not flagged at all.
+    let flagged: Vec<usize> = loose.loose.iter().map(|l| l.member).collect();
+    let mut retained: Vec<bool> = (0..n).map(|m| m == 0 || !flagged.contains(&m)).collect();
+
+    let mut probes: Vec<Probe> = Vec::new();
+    for lp in &pending {
+        for claim in &lp.claims {
+            let probe = match claim.kind {
+                ClaimKind::Lift => probe_lift(backend, &handles, &bboxes, lp.member, claim),
+                ClaimKind::Spin => probe_spin(backend, &handles, lp.member, claim),
+            };
+            probes.push(probe);
+        }
+    }
+
+    // Ground reachability with each claimant removed (a blocker must not depend on it).
+    let reach_without: Vec<Vec<bool>> = (0..n).map(|m| reach_avoiding(graph, m)).collect();
+    let qualifies = |probe: &Probe, b: usize, retained: &[bool]| {
+        b != probe.member
+            && retained.get(b).copied().unwrap_or(false)
+            && reach_without[probe.member].get(b).copied().unwrap_or(false)
+    };
+    // Deterministic fixpoint: at most n rounds, each admitting newly-retained members.
+    for _ in 0..n {
+        let mut changed = false;
+        for lp in &pending {
+            if retained[lp.member] {
+                continue;
+            }
+            let all_hold = probes.iter().filter(|p| p.member == lp.member).all(|p| {
+                p.symmetric || p.hits.iter().any(|&b| qualifies(p, b, &retained))
+            });
+            if all_hold {
+                retained[lp.member] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let results = probes
+        .iter()
+        .map(|p| {
+            let holding: Vec<usize> = p
+                .hits
+                .iter()
+                .copied()
+                .filter(|&b| qualifies(p, b, &retained))
+                .collect();
+            let (status, detail) = if p.symmetric {
+                (
+                    Status::Pass,
+                    "axisymmetric about the nest axis — turning it changes nothing".to_string(),
+                )
+            } else if let Some(&b) = holding.first() {
+                let what = match p.claim.kind {
+                    ClaimKind::Lift => "retained by",
+                    ClaimKind::Spin => "form-locked against spin by",
+                };
+                (Status::Pass, format!("{what} part #{b}"))
+            } else if p.tainted {
+                (
+                    Status::Indeterminate,
+                    "could not be confidently measured (no kernel, a near-boundary overlap, or \
+                     an unbuildable probe); not reported retained"
+                        .to_string(),
+                )
+            } else {
+                let why = match p.claim.kind {
+                    ClaimKind::Lift if p.hits.is_empty() => {
+                        "nothing blocks it from lifting out".to_string()
+                    }
+                    ClaimKind::Lift => format!(
+                        "only parts {} are in the way, and none of them is constrained \
+                         independently of it",
+                        list(&p.hits)
+                    ),
+                    ClaimKind::Spin => "it is free to spin in its nest (not axisymmetric, and \
+                                         nothing constrained form-locks it)"
+                        .to_string(),
+                };
+                (Status::Fail, why)
+            };
+            ClaimResult {
+                member: p.member,
+                claim: p.claim,
+                status,
+                blockers: p.hits.clone(),
+                detail,
+            }
+        })
+        .collect();
+    RetentionReport { results }
+}
+
+/// Fold a [`RetentionReport`] into the loose report: a member whose every claim
+/// PASSED is removed (it is constrained); a member with a FAILED claim becomes
+/// [`LooseReason::Unretained`]; anything else stays pending (indeterminate).
+pub fn apply_retention(loose: &mut LooseReport, report: &RetentionReport) {
+    loose.loose.retain_mut(|lp| {
+        if lp.reason != LooseReason::PendingRetention {
+            return true;
+        }
+        let mine: Vec<&ClaimResult> = report
+            .results
+            .iter()
+            .filter(|r| r.member == lp.member)
+            .collect();
+        if mine.is_empty() {
+            return true;
+        }
+        if let Some(fail) = mine.iter().find(|r| r.status == Status::Fail) {
+            lp.reason = LooseReason::Unretained;
+            lp.detail = Some(fail.detail.clone());
+            return true;
+        }
+        if mine.iter().all(|r| r.status == Status::Pass) {
+            return false;
+        }
+        true
+    });
+}
+
+/// One `E0366` per FAILED claim, at the `nest(...)` call, naming the free motion in
+/// world terms.
+pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<Diagnostic> {
+    report
+        .results
+        .iter()
+        .filter(|r| r.status == Status::Fail)
+        .map(|r| {
+            let span = design
+                .connectors
+                .get(r.claim.connector)
+                .map(|c| c.span)
+                .unwrap_or(Span::new(0, 0));
+            let [x, y, z] = r.claim.axis;
+            let motion = match r.claim.kind {
+                ClaimKind::Lift => format!("lifting out along ({x:.3}, {y:.3}, {z:.3})"),
+                ClaimKind::Spin => format!("spinning about ({x:.3}, {y:.3}, {z:.3})"),
+            };
+            Diagnostic::error(
+                format!(
+                    "part #{} is not retained in its nest: it is free against {motion} — {}. \
+                     Close something constrained over it (a bolted cover), or bond it with \
+                     `glue(...)`",
+                    r.member, r.detail
+                ),
+                span,
+            )
+            .with_code("E0366")
+        })
+        .collect()
+}
+
+/// Sweep the member out along a lift claim and collect every member it hits.
+fn probe_lift(
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    member: usize,
+    claim: &RetentionClaim,
+) -> Probe {
+    let mut probe = Probe {
+        member,
+        claim: *claim,
+        symmetric: false,
+        hits: Vec::new(),
+        tainted: false,
+    };
+    let (Some(h), Some(bb)) = (
+        handles.get(member).copied().flatten(),
+        bboxes.get(member).copied().flatten(),
+    ) else {
+        probe.tainted = true;
+        return probe;
+    };
+    let d = claim.axis;
+    let (lo, hi) = project(&bb, d);
+    // How far to travel: until the part's trailing face clears the far side of every
+    // member's projection.
+    let mut far = hi;
+    for b in bboxes.iter() {
+        match b {
+            Some(b) => far = far.max(project(b, d).1),
+            None => probe.tainted = true,
+        }
+    }
+    let travel = far - lo + CLEAR_MARGIN_MM;
+    let extent = (hi - lo).max(0.0);
+    let mut step = (extent / 2.0).clamp(MIN_STEP_MM, MAX_STEP_MM);
+    if travel / step > MAX_SAMPLES as f64 {
+        step = travel / MAX_SAMPLES as f64;
+    }
+    if !(travel.is_finite() && step.is_finite() && step > 0.0) {
+        probe.tainted = true;
+        return probe;
+    }
+    // Candidates: every other member except the nest partner, minus any that already
+    // overlaps the seated part (an interference would read as a block everywhere).
+    let mut candidates: Vec<usize> = Vec::new();
+    for (c, (ch, cb)) in handles.iter().zip(bboxes.iter()).enumerate() {
+        if c == member || c == claim.partner {
+            continue;
+        }
+        let (Some(ch), Some(cb)) = (*ch, *cb) else {
+            probe.tainted = true;
+            continue;
+        };
+        if boxes_overlap(&bb, &cb) {
+            match backend.common_volume(h, ch) {
+                Ok(v) if v.is_finite() && v <= MOTION_CLEARANCE_ALLOWANCE => {}
+                Ok(v) if v.is_finite() => continue, // pre-existing overlap: never a blocker
+                _ => {
+                    probe.tainted = true;
+                    continue;
+                }
+            }
+        }
+        candidates.push(c);
+    }
+    let mut offset = LIFT_EPSILON_MM;
+    while offset <= travel + 1e-9 && !candidates.is_empty() {
+        let shift = [d[0] * offset, d[1] * offset, d[2] * offset];
+        let moved_bb = BBox {
+            min: [bb.min[0] + shift[0], bb.min[1] + shift[1], bb.min[2] + shift[2]],
+            max: [bb.max[0] + shift[0], bb.max[1] + shift[1], bb.max[2] + shift[2]],
+        };
+        let touching: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|&c| bboxes[c].is_some_and(|cb| boxes_overlap(&moved_bb, &cb)))
+            .collect();
+        if !touching.is_empty() {
+            match backend.translate(h, shift[0], shift[1], shift[2]) {
+                Ok(moved) => {
+                    for c in touching {
+                        let Some(ch) = handles[c] else { continue };
+                        match backend.common_volume(moved, ch).map(decide_block) {
+                            Ok(Status::Fail) => {
+                                probe.hits.push(c);
+                                candidates.retain(|&x| x != c);
+                            }
+                            Ok(Status::Pass) => {}
+                            _ => probe.tainted = true,
+                        }
+                    }
+                }
+                Err(_) => probe.tainted = true,
+            }
+        }
+        offset += step;
+    }
+    probe.hits.sort_unstable();
+    probe
+}
+
+/// Turn the member ±10° about a spin claim's axis: axisymmetric, or form-locked.
+fn probe_spin(
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    member: usize,
+    claim: &RetentionClaim,
+) -> Probe {
+    let mut probe = Probe {
+        member,
+        claim: *claim,
+        symmetric: false,
+        hits: Vec::new(),
+        tainted: false,
+    };
+    let Some(h) = handles.get(member).copied().flatten() else {
+        probe.tainted = true;
+        return probe;
+    };
+    let turned: Vec<Handle> = [SPIN_PROBE_RAD, -SPIN_PROBE_RAD]
+        .iter()
+        .filter_map(|&a| match turn_about(backend, h, claim.point, claim.axis, a) {
+            Ok(t) => Some(t),
+            Err(()) => {
+                probe.tainted = true;
+                None
+            }
+        })
+        .collect();
+    if turned.len() != 2 {
+        probe.tainted = true;
+        return probe;
+    }
+    // Axisymmetric: each turned copy still fills the part's own volume.
+    match backend.volume(h) {
+        Ok(v) if v.is_finite() && v > 0.0 => {
+            let mut symmetric = true;
+            for &t in &turned {
+                match backend.common_volume(h, t) {
+                    Ok(c) if c.is_finite() => {
+                        if c < v * (1.0 - 1e-6) - 1e-6 {
+                            symmetric = false;
+                        }
+                    }
+                    _ => {
+                        probe.tainted = true;
+                        symmetric = false;
+                    }
+                }
+            }
+            if symmetric {
+                probe.symmetric = true;
+                return probe;
+            }
+        }
+        _ => probe.tainted = true,
+    }
+    // Form-locked: turning either way GROWS the overlap with another member.
+    for (c, ch) in handles.iter().enumerate() {
+        if c == member {
+            continue;
+        }
+        let Some(ch) = *ch else {
+            probe.tainted = true;
+            continue;
+        };
+        let base = match backend.common_volume(h, ch) {
+            Ok(v) if v.is_finite() => v,
+            _ => {
+                probe.tainted = true;
+                continue;
+            }
+        };
+        let mut locks = true;
+        for &t in &turned {
+            match backend.common_volume(t, ch) {
+                Ok(v) if v.is_finite() => {
+                    if decide_block(v - base) != Status::Fail {
+                        locks = false;
+                    }
+                }
+                _ => {
+                    probe.tainted = true;
+                    locks = false;
+                }
+            }
+        }
+        if locks {
+            probe.hits.push(c);
+        }
+    }
+    probe
+}
+
+/// `h` rotated by `angle` about the line through `point` along `axis`.
+fn turn_about(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    point: [f64; 3],
+    axis: [f64; 3],
+    angle: f64,
+) -> Result<Handle, ()> {
+    let a = backend
+        .translate(h, -point[0], -point[1], -point[2])
+        .map_err(|_| ())?;
+    let b = backend
+        .rotate(a, axis[0], axis[1], axis[2], angle)
+        .map_err(|_| ())?;
+    backend
+        .translate(b, point[0], point[1], point[2])
+        .map_err(|_| ())
+}
+
+/// An overlap that physically BLOCKS: beyond the press-fit allowance (tangent /
+/// boolean fuzz is not a block); a near-boundary value is indeterminate.
+fn decide_block(v: f64) -> Status {
+    if !v.is_finite() {
+        return Status::Indeterminate;
+    }
+    if (v - PRESS_FIT_ALLOWANCE).abs() <= NEAR_BOUNDARY_EPSILON {
+        Status::Indeterminate
+    } else if v > PRESS_FIT_ALLOWANCE {
+        Status::Fail
+    } else {
+        Status::Pass
+    }
+}
+
+/// The `[min, max]` of a box's 8 corners projected onto the unit direction `d`.
+fn project(b: &BBox, d: [f64; 3]) -> (f64, f64) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for &x in &[b.min[0], b.max[0]] {
+        for &y in &[b.min[1], b.max[1]] {
+            for &z in &[b.min[2], b.max[2]] {
+                let p = x * d[0] + y * d[1] + z * d[2];
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+    }
+    (lo, hi)
+}
+
+/// Whether two axis-aligned boxes intersect (touching counts, 1 µm slack).
+fn boxes_overlap(a: &BBox, b: &BBox) -> bool {
+    (0..3).all(|k| a.min[k] <= b.max[k] + 1e-3 && b.min[k] <= a.max[k] + 1e-3)
+}
+
+fn list(members: &[usize]) -> String {
+    members
+        .iter()
+        .map(|m| format!("#{m}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly::{build_graph, loose_parts, solve};
+    use crate::geom::StubBackend;
+    use crate::pipeline::compile;
+
+    const NESTED: &str = r#"
+        struct Seat { d: Length }
+        fn main() { emit tray_and_disc(); }
+        fn tray_and_disc() -> Part {
+            let axis: Axis = datum_z();
+            let pocket = move(cylinder(20.0mm, 10.0mm, axis), 25.0mm, 20.0mm, 7.0mm);
+            let tray = cut(box(50.0mm, 40.0mm, 10.0mm), pocket);
+            provide(tray.pocket, Seat { d: 20.0mm }, pocket);
+            let disc = cylinder(19.0mm, 2.0mm, axis);
+            provide(disc.seat, Seat { d: 20.0mm }, disc);
+            nest(tray.pocket, disc.seat);
+            return assembly(tray, disc);
+        }
+    "#;
+
+    #[test]
+    fn without_a_kernel_every_claim_is_indeterminate_never_retained() {
+        let r = compile(NESTED);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.unwrap();
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let mut loose = loose_parts(&d, &g, &s);
+        let report = prove_retention(&d, &g, &s, &loose, &mut StubBackend::new());
+        assert_eq!(report.results.len(), 2, "lift + spin");
+        assert!(report
+            .results
+            .iter()
+            .all(|r| r.status == Status::Indeterminate));
+        apply_retention(&mut loose, &report);
+        assert!(loose.has_loose(), "still loose (pending) — never a silent pass");
+        assert!(!loose.has_definite_loose());
+        assert!(retention_diagnostics(&d, &report).is_empty());
+    }
+
+    #[test]
+    fn reachability_avoiding_a_member_cuts_dependents() {
+        let r = compile(NESTED);
+        let d = r.design.unwrap();
+        let g = build_graph(&d);
+        assert_eq!(reach_avoiding(&g, 1), vec![true, false]);
+        assert_eq!(reach_avoiding(&g, 0), vec![true, false]);
+    }
+
+    #[test]
+    fn projection_and_box_overlap_are_exact() {
+        let b = BBox {
+            min: [0.0, 0.0, 0.0],
+            max: [1.0, 2.0, 3.0],
+        };
+        assert_eq!(project(&b, [0.0, 0.0, 1.0]), (0.0, 3.0));
+        assert_eq!(project(&b, [0.0, -1.0, 0.0]), (-2.0, 0.0));
+        let far = BBox {
+            min: [5.0, 0.0, 0.0],
+            max: [6.0, 1.0, 1.0],
+        };
+        assert!(!boxes_overlap(&b, &far));
+        assert!(boxes_overlap(&b, &b));
+    }
+}

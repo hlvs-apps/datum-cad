@@ -40,6 +40,12 @@ const TK_LIBS: &[&str] = &[
     "TKDE",
     "TKDESTEP",
     "TKDESTL",
+    // XCAF (named + coloured assembled STEP: STEPCAFControl_Writer, XCAFDoc_*,
+    // TDocStd_Document, TDataStd_Name).
+    "TKXCAF",
+    "TKLCAF",
+    "TKCAF",
+    "TKCDF",
 ];
 
 /// Toolkits to link ONLY IF the OCCT packaging actually ships them as distinct
@@ -49,7 +55,7 @@ const TK_LIBS: &[&str] = &[
 /// unconditionally fails the link. Other OCCT packagings DO split GProp into its
 /// own toolkit. We link it iff it is present, so the dependency is satisfied on
 /// both kinds of packaging without breaking the reference environment.
-const OPTIONAL_TK_LIBS: &[&str] = &["TKGProp"];
+const OPTIONAL_TK_LIBS: &[&str] = &["TKGProp", "TKVCAF"];
 
 fn occt_prefix() -> String {
     if let Ok(p) = env::var("DATUM_OCCT_PREFIX") {

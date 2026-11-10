@@ -55,6 +55,11 @@ pub struct BomLine {
 pub struct Bom {
     /// The line items, in deterministic `(designation, norm, kind-name)` order.
     pub lines: Vec<BomLine>,
+    /// How many `glue(a, b)` ADHESIVE BONDS the design declares. Adhesive is a
+    /// CONSUMABLE (bought by the tube, not counted per part), so it is reported as a
+    /// trailing `consumables:` note — never a line item, never in the part total.
+    /// `0` (the common case) renders nothing extra, so a glue-free BOM is unchanged.
+    pub adhesive_joints: usize,
 }
 
 impl Bom {
@@ -80,7 +85,26 @@ impl Bom {
             })
             .collect();
 
-        Bom { lines }
+        let adhesive_joints = design
+            .connectors
+            .iter()
+            .filter(|c| c.kind == crate::ir::ConnectorKind::Glued)
+            .count();
+        Bom {
+            lines,
+            adhesive_joints,
+        }
+    }
+
+    /// The trailing consumables note (adhesive), or `""` when there is none.
+    fn consumables_line(&self) -> String {
+        match self.adhesive_joints {
+            0 => String::new(),
+            n => format!(
+                "consumables: adhesive for {n} bonded joint{} (`glue`; not a counted part)\n",
+                if n == 1 { "" } else { "s" }
+            ),
+        }
     }
 
     /// The number of distinct line items (counted groups).
@@ -107,7 +131,10 @@ impl Bom {
     /// across runs of the same design.
     pub fn render(&self) -> String {
         if self.is_empty() {
-            return "Bill of materials: (empty — no purchasable standard parts)\n".to_string();
+            return format!(
+                "Bill of materials: (empty — no purchasable standard parts)\n{}",
+                self.consumables_line()
+            );
         }
 
         // Column headers; the table widths fit the header AND every cell.
@@ -159,6 +186,7 @@ impl Bom {
             out,
             "total: {items} line item{item_plural}, {total} part{part_plural}",
         );
+        out.push_str(&self.consumables_line());
 
         out
     }
@@ -311,5 +339,31 @@ mod tests {
         assert!(lines[1].chars().all(|c| c == '-' || c == ' '));
         assert!(lines[2].contains('2') && lines[2].contains("M8x20"));
         assert_eq!(lines[3], "total: 1 line item, 2 parts");
+    }
+
+    #[test]
+    fn adhesive_bonds_are_a_consumables_note_not_a_line_item() {
+        let mut design = design_with(vec![cap_screw("M8x20")]);
+        let glued = crate::ir::Connector::new(
+            crate::ir::ConnectorKind::Glued,
+            0,
+            1,
+            crate::span::Span::new(0, 0),
+        );
+        design.connectors.push(glued.clone());
+        design.connectors.push(glued);
+        let bom = Bom::of(&design);
+        assert_eq!(bom.adhesive_joints, 2);
+        assert_eq!(bom.total_qty(), 1, "adhesive is never a counted part");
+        let table = bom.render();
+        assert!(
+            table.ends_with(
+                "total: 1 line item, 1 part\nconsumables: adhesive for 2 bonded joints (`glue`; not a counted part)\n"
+            ),
+            "{table}"
+        );
+        // A glue-free BOM renders exactly as before (no consumables line).
+        let plain = Bom::of(&design_with(vec![cap_screw("M8x20")])).render();
+        assert!(!plain.contains("consumables"));
     }
 }

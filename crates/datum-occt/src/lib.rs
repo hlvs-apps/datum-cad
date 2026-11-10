@@ -278,6 +278,17 @@ mod ffi {
         // cannot be ordered -> Err (E0466); a malformed read -> Err.
         fn import_assembly(self: Pin<&mut OcctCtx>, path: &str) -> Result<Vec<usize>>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
+        // One assembled STEP (XCAF): a named, coloured product per handle (names
+        // '\n'-joined, 3 RGB doubles per handle) under a `top_name` assembly product;
+        // the FILE_NAME header is pinned so the bytes are deterministic.
+        fn write_step_assembly(
+            self: Pin<&mut OcctCtx>,
+            handles: &[usize],
+            names: &str,
+            rgb: &[f64],
+            top_name: &str,
+            path: &str,
+        ) -> Result<()>;
         fn write_stl(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -853,6 +864,36 @@ impl GeometryBackend for OcctBackend {
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
         let p = path_str(path)?;
         self.ctx.pin_mut().write_step(h.0, p).map_err(err)
+    }
+
+    fn write_step_assembly(
+        &mut self,
+        items: &[datum_core::geom::AssemblyStepItem],
+        top_name: &str,
+        path: &Path,
+    ) -> GeometryResult<()> {
+        let p = path_str(path)?;
+        let handles: Vec<usize> = items.iter().map(|i| i.handle.0).collect();
+        // A name never carries a newline (the FFI separator) — flatten defensively.
+        let names: Vec<String> = items
+            .iter()
+            .map(|i| i.name.replace(['\n', '\r'], " "))
+            .collect();
+        let rgb: Vec<f64> = items.iter().flat_map(|i| i.rgb).collect();
+        self.ctx
+            .pin_mut()
+            .write_step_assembly(&handles, &names.join("\n"), &rgb, top_name, p)
+            .map_err(err)?;
+        // The XCAF writer lists colour styles in a memory-address order; rewrite that
+        // block canonically so the file is byte-deterministic.
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| GeometryError::new(format!("could not re-read the STEP: {e}")))?;
+        let canonical = datum_core::assembly_export::canonicalize_step_styles(&text);
+        if canonical != text {
+            std::fs::write(path, canonical)
+                .map_err(|e| GeometryError::new(format!("could not rewrite the STEP: {e}")))?;
+        }
+        Ok(())
     }
 
     fn write_stl(&mut self, h: Handle, path: &Path, linear_deflection: f64) -> GeometryResult<usize> {

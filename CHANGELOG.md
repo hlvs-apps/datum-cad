@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+### Added
+
+- **Small fasteners: ISO 4762 M2 / M2.5 cap screws and ISO 4032 M2 / M2.5 nuts.** `cap_screw(M2, 6)`,
+  `cap_screw(M2_5, 8)` (M2.5 is spelled `M2_5` — `M2.5` is not one token — and designated `M2.5x8`),
+  `hex_nut(M2)`; M2 lengths 3–20, M2.5 lengths 4–25.
+- **Located interfaces.** `provide(face, Sig { .. }, locator)` gives an interface a mate frame (the
+  locator solid's construction frame); connectors joining located interfaces make the frames
+  coincide, so parts land in tilted pockets and on multi-hole bolt patterns exactly. A misaligned
+  redundant mate (a mis-drilled hole) is `E0365`; mixing located and un-located is `E0358`.
+- **`glue(a, b)`** — an adhesive bond (all 6 DOF); `datum bom` adds a `consumables:` adhesive line.
+- **`nest(pocket, part)`** — a form-fit nest that `datum assembly` PROVES retained with real
+  geometry (lift-out blocked by a constrained member, spin axisymmetric or form-locked); otherwise the
+  part is LOOSE with `E0366` naming the free direction.
+- **`panel_mount(hole, part)`** — a bought part clamped through a panel hole by its own nut.
+- **World-frame DOF + general-axis insertion order.** Located parts are checked by the rank of their
+  constraints in world coordinates and insert along their own mate axis (disassembly search, so
+  "nest first, then close the cover" is found in any member order); located bolts check tool access
+  along their axis.
+- **`datum assembly <path> -o out.step`** — ONE assembled STEP: every member at its solved pose as a
+  named, coloured solid (names from the `assembly(a, b, …)` bindings) plus every bolted fastener's
+  envelope, byte-deterministic (`E0501`–`E0504`). Instructions now name members by their binding.
+- **`examples/glued_assembly.datum`** — tray + nested disc and board retained by a lid bolted with
+  3 × M2x6, plus a glued pad.
+
 ### Changed
 
 - **`datum draw` views are now seen from the correct side (third-angle) — intentional

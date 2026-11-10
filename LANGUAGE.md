@@ -1088,10 +1088,13 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality |
 | `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process` |
-| `provide(face, signature)` | 2 | `Face`, `Struct(_)` | registers an interface on a face (one per face; duplicate → `E0332`) |
+| `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face (one per face; duplicate → `E0332`); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
+| `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
+| `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
+| `panel_mount(hole, part)` | 2 | `Face`, `Face` (both **located**) | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF |
 
 Key semantics:
 
@@ -1113,6 +1116,71 @@ Key semantics:
 - `require`/`ensure` predicates are `Bool` — i.e. comparison expressions
   (`teeth >= 8`, `center_distance(g1,g2) == module*(z1+z2)/2`).
 
+### 9.1 Located interfaces and frame-mated connectors
+
+Without a locator, connectors place parts by `+Z` closed forms (a bolted/face-mated part stacks on
+top of its mate by the mate's height; a coaxial/bayonet seat is coincident at the origin). That
+cannot put a coil in a pocket on a tilted face or a lid on three separate screw holes. A **located**
+interface carries a **mate frame**, and every connector joining two located interfaces places the
+part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
+
+- **The mate frame is the locator's construction frame**: the frame its base primitive was built
+  in, carried through every `move`/`rotate` applied to it; frame-preserving ops (`cut`, `fuse`,
+  `fillet`, `bore_hole`, `shell`, …) are followed through their **first** operand. Primitive frames:
+  `cylinder`/`cone`/`revolve`/`extrude`/gears — **base centre on the axis, `+Z` = axis**; `box` — its
+  **min corner**, `+Z` up; an import — the vendor origin. A `union` / pattern on that chain is `E0356`.
+- **Convention.** The origin lies **on the contact plane**. On the RECEIVING part (pocket, hole, the
+  face a lid sits on) `+Z` points **out of its material toward the mate**; on the MATING part `+Z`
+  points **into its own body** from its contact face. So: a pocket cutter built from the pocket floor
+  upward is its own locator; a part built standing on `Z = 0` is its own locator; a hole uses a small
+  marker solid on the contact plane (a hole cutter usually overshoots the surface).
+- **Part positions are still never coordinates.** The locator is a FEATURE location inside the
+  part's own construction (exactly like a `cut` tool); the part itself is placed only by connectors.
+- **Pairing rule (`E0358`).** Both interfaces of a connector are located, or neither. `glue`, `nest`
+  and `panel_mount` require both. A gear mesh is never located. A part may not mix located and
+  un-located connectors.
+- **Consistency (`E0364`, `E0365`, checked by `datum check`).** A frame must be carried into its
+  assembly member (provide on the member's final solid); a REDUNDANT located connector — the 2nd and
+  3rd bolt of a lid — must line up with the pose the first one derived (a mis-drilled hole pattern is
+  `E0365`, with the offset).
+- **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
+  removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
+  fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
+  do not. A connector only counts if its partner reaches ground WITHOUT the part (a cover glued only
+  to a nested disc rides out with it).
+- **`nest` retention.** A nest removes the in-plane translations, the tilts and the into-pocket
+  direction; its **lift-out** and **spin** are claims `datum assembly` proves with real geometry: the
+  part swept out along the nest axis must hit a member anchored to ground without it (never the
+  pocket's own body); and it must be axisymmetric about the axis (a round coil — turning it changes
+  nothing) or form-locked by its pocket (a square board jams when turned ±10°). A disproven claim is
+  LOOSE with `E0366` naming the free direction; an unmeasured one (no kernel) is indeterminate, exit 3.
+- **`panel_mount`** — the flange + the part's own panel nut clamp the panel; the spin about the part's
+  own axis is preload-held and does not move an axisymmetric (or keyed) body, so it removes all 6 DOF.
+  It is distinct from `bolt`, whose 3rd arg is an ISO fastener through both parts.
+- **`glue`** has no glue-line gap argument (arity 2): an intentional standoff is expressed exactly by
+  the locator position.
+- **Insertion order** — each located part inserts along its mate axis (not `+Z`); the search is a
+  disassembly greedy, so "seat the nested parts, then close the cover" is found whatever order the
+  members were written in. A located bolt's tool-access check uses its mate axis. `robot-plan` does
+  not yet plan located connectors (`E0367`).
+
+```datum
+struct Coil { d: Length }
+fn bin() -> Solid {
+    let pocket = move(cylinder(45.0mm, 6.0mm, datum_z()), 20.0mm, 30.0mm, 4.0mm);  // floor at z = 4
+    let body = cut(box(80.0mm, 60.0mm, 10.0mm), pocket);
+    provide(body.coil_seat, Coil { d: 45.0mm }, pocket);   // the cutter IS the locator
+    return body;
+}
+fn main() {
+    let b = bin();
+    let coil = cylinder(43.0mm, 2.5mm, datum_z());           // bought part, standing on z = 0
+    provide(coil.seat, Coil { d: 45.0mm }, coil);
+    glue(b.coil_seat, coil.seat);                            // or nest(...) + a cover over it
+    emit assembly(b, coil);
+}
+```
+
 ---
 
 ## 10. Standard (norm) parts
@@ -1129,12 +1197,16 @@ fractional/negative number is rejected (`E0344`/`E0345`). They return `StandardP
 
 Only the modeled subsets exist; outside them is `E0343` at eval/check.
 
-- **Cap screws (ISO 4762), M3–M12.** Each size has a stocked set of standard lengths; an
+- **Cap screws (ISO 4762), M2–M12.** Each size has a stocked set of standard lengths; an
   unlisted length is rejected (e.g. `M8x20` is valid, `M8x23` is not). `cap_screw` requires a
-  length. Sizes and standard lengths (mm):
+  length. **M2.5 is spelled `M2_5`** in source (`M2.5` is not a single token; the underscore is
+  the decimal separator, like DIN's `M2,5`) — `cap_screw(M2_5, 6)` is designated `M2.5x6`.
+  Sizes and standard lengths (mm):
 
   | M | dk | k | s | pitch | standard lengths |
   |---|---|---|---|---|---|
+  | 2 | 3.8 | 2 | 1.5 | 0.4 | 3,4,5,6,8,10,12,16,20 |
+  | 2.5 (`M2_5`) | 4.5 | 2.5 | 2.0 | 0.45 | 4,5,6,8,10,12,16,20,25 |
   | 3 | 5.5 | 3 | 2.5 | 0.5 | 6,8,10,12,16,20,25,30 |
   | 4 | 7.0 | 4 | 3.0 | 0.7 | 6,8,10,12,16,20,25,30,35,40 |
   | 5 | 8.5 | 5 | 4.0 | 0.8 | 8,10,12,16,20,25,30,35,40,50 |
@@ -1143,10 +1215,12 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   | 10 | 16.0 | 10 | 8.0 | 1.5 | 16,20,25,30,35,40,50,60,70,80,100 |
   | 12 | 18.0 | 12 | 10.0 | 1.75 | 20,25,30,35,40,50,60,70,80,100,120 |
 
-- **Hex nuts (ISO 4032), M3–M12.** A nut must **not** carry a length.
+- **Hex nuts (ISO 4032), M2–M12.** A nut must **not** carry a length.
 
   | M | s (AF) | m (thickness) | pitch |
   |---|---|---|---|
+  | 2 | 4.0 | 1.6 | 0.4 |
+  | 2.5 (`M2_5`) | 5.0 | 2.0 | 0.45 |
   | 3 | 5.5 | 2.4 | 0.5 |
   | 4 | 7.0 | 3.2 | 0.7 |
   | 5 | 8.0 | 4.7 | 0.8 |
@@ -1265,7 +1339,11 @@ collection / control-flow band carries precise codes:
 name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` builder/accessor,
 `E0315` recursion depth, `E0316`–`E0332` contract forms, `E0331` non-positive center distance,
 `E0332` duplicate interface on a face, `E0340`–`E0345` standard-part builders (`E0343` =
-unknown size/designation), `E0350`/`E0351` `bolt`, `E0372`–`E0378` assignment / named-arg,
+unknown size/designation), `E0350`/`E0351` `bolt`, `E0352`–`E0354` `bayonet`, `E0356` locator
+frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/un-located mix,
+`E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0366`
+nested part not retained (`datum assembly`), `E0367` robot-plan on located connectors,
+`E0372`–`E0378` assignment / named-arg,
 `E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0390` no
 `fn main`, `E0391` `main` emits nothing, `E0392`/`E0393`/`E0394` `if`/`for` eval,
 `E0395` bad spread, `E0396`–`E0398` index/list eval, `E0399` empty tuple.
@@ -1319,7 +1397,15 @@ Subcommands (each accepts a `.datum` file or a module directory):
 - `datum check FILE` — compile + static checks (runs typeck and eval; no output written).
 - `datum build FILE -o out.stl|.step` — compile, lower, export, discharge obligations.
 - `datum verify FILE` — compile + measure obligations (no export).
-- `datum assembly FILE` — solve the assembly and print derived member positions.
+- `datum assembly FILE [-o out.step]` — solve the assembly: instructions, no-loose-parts (DOF +
+  the `nest` retention proof), collision, fastener access, insertion order. With `-o` it also writes
+  ONE **assembled STEP** (`.step`/`.stp`, else `E0501`, exit 2): every member at its solved pose as a
+  separate named, coloured solid (product names from the `assembly(a, b, …)` bindings, nested as
+  `br/a`; fallback `part-<i>`) plus every bolted fastener's norm envelope (`ISO 4762 M2x6`, `-2`, …)
+  under a top assembly product named after the emitted function — byte-deterministic (pinned header,
+  canonical style block). The file is written even when a check fails; the exit code reports the
+  checks. Refusals: `E0503` an unplaced member, `E0504` an unplaceable fastener, `E0502` a writer
+  failure.
 - `datum draw FILE -o out.{svg|pdf|png}` — compile a part (the same path as `build`), select the
   single emitted deliverable, and write a **deterministic 2D engineering drawing** (M11). The
   emitted solid is HLR-projected from the OCCT B-rep into the **four** standard views —

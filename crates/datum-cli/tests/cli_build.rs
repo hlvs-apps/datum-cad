@@ -2280,3 +2280,95 @@ fn draw_malformed_or_too_many_sections_exit_two_before_compiling() {
         assert!(!out.exists());
     }
 }
+
+// ---- `datum assembly -o out.step`: the assembled multi-body STEP ---------------
+
+/// Run `datum assembly <example> [extra…]`, returning (exit code, stdout, stderr).
+fn assembly_run(extra: &[&str]) -> (Option<i32>, String, String) {
+    let mut args = vec!["assembly".to_string(), example("glued_assembly.datum")];
+    args.extend(extra.iter().map(|s| s.to_string()));
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(&args)
+        .output()
+        .expect("run datum");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn assembly_writes_a_named_byte_deterministic_assembled_step() {
+    let a = unique_tmp("datum_cli_glued_a", "step");
+    let b = unique_tmp("datum_cli_glued_b", "step");
+    let (code, stdout, stderr) = assembly_run(&["-o", a.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.contains("RETAINED: part #1 nest lift-out"), "{stdout}");
+    assert!(
+        stdout.contains("assembled STEP: 5 part(s) + 3 fastener(s)"),
+        "{stdout}"
+    );
+    let (code_b, _, _) = assembly_run(&["-o", b.to_str().unwrap()]);
+    assert_eq!(code_b, Some(0));
+    let ta = std::fs::read(&a).expect("first STEP");
+    let tb = std::fs::read(&b).expect("second STEP");
+    assert_eq!(ta, tb, "two exports of the same assembly are byte-identical");
+    let text = String::from_utf8_lossy(&ta);
+    assert!(text.contains("FILE_NAME('glued_assembly','1970-01-01T00:00:00'"));
+    for name in ["'base'", "'disc'", "'board'", "'cover'", "'pad'", "'ISO 4762 M2x6-3'"] {
+        assert!(text.contains(&format!("PRODUCT({name}")), "missing product {name}");
+    }
+    assert_eq!(text.matches("MANIFOLD_SOLID_BREP").count(), 8);
+    let _ = std::fs::remove_file(&a);
+    let _ = std::fs::remove_file(&b);
+}
+
+#[test]
+fn assembly_output_must_be_step_e0501_exit_2() {
+    let out = unique_tmp("datum_cli_glued_bad", "stl");
+    let (code, _stdout, stderr) = assembly_run(&["-o", out.to_str().unwrap()]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("E0501"), "{stderr}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn an_unretained_nest_is_loose_with_e0366_and_exit_1() {
+    // The glued_assembly tray with its lid removed: nothing holds the disc/board in.
+    let src = std::fs::read_to_string(example("glued_assembly.datum"))
+        .unwrap()
+        .replace("    bolt(base.h1, cover.h1, cap_screw(M2, 6));\n", "")
+        .replace("    bolt(base.h2, cover.h2, cap_screw(M2, 6));\n", "")
+        .replace("    bolt(base.h3, cover.h3, cap_screw(M2, 6));\n", "")
+        .replace("    glue(cover.pad_spot, pad.bottom);       // adhesive bond\n", "")
+        .replace("assembly(base, disc, board, cover, pad)", "assembly(base, disc, board)");
+    let file = unique_tmp("datum_cli_unretained", "datum");
+    std::fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["assembly", file.to_str().unwrap()])
+        .output()
+        .expect("run datum");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains("E0366"), "{stderr}");
+    assert!(stderr.contains("not retained in its nest"), "{stderr}");
+    assert!(stdout.contains("NOT RETAINED: part #1 nest lift-out"), "{stdout}");
+    let _ = std::fs::remove_file(&file);
+}
+
+#[test]
+fn bom_lists_adhesive_as_a_consumable() {
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["bom", &example("glued_assembly.datum")])
+        .output()
+        .expect("run datum");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("M2x6"), "{stdout}");
+    assert!(
+        stdout.contains("consumables: adhesive for 1 bonded joint"),
+        "{stdout}"
+    );
+}

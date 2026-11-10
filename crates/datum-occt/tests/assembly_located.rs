@@ -1,0 +1,264 @@
+//! LOCATED connectors against the REAL OCCT kernel: frame-mated placement, the
+//! `nest` retention proof (lift + spin), `glue` / `panel_mount`, the generalized
+//! insertion order and located-bolt accessibility.
+//!
+//! Measured values are asserted with tolerance bands (OCCT geometry is not promised
+//! bit-reproducible across platforms).
+
+use datum_core::accessibility::check_accessibility;
+use datum_core::assembly::{build_graph, loose_parts, solve, ClaimKind, LooseReason};
+use datum_core::assembly_collision::check_collisions;
+use datum_core::discharge::Status;
+use datum_core::insertion::{solve_order, OrderOutcome};
+use datum_core::ir::Design;
+use datum_core::pipeline::{compile, compile_path};
+use datum_core::retention::{apply_retention, prove_retention, retention_diagnostics};
+use datum_occt::OcctBackend;
+use std::path::PathBuf;
+
+fn example_source() -> String {
+    let path = PathBuf::from(format!(
+        "{}/../../examples/glued_assembly.datum",
+        env!("CARGO_MANIFEST_DIR")
+    ));
+    std::fs::read_to_string(path).expect("the glued_assembly example exists")
+}
+
+fn design_of(src: &str) -> Design {
+    let r = compile(src);
+    assert!(r.accepted(), "front end rejected: {:?}", r.diagnostics);
+    r.design.expect("an IR")
+}
+
+#[test]
+fn the_glued_assembly_example_is_fully_constrained_clear_ordered_and_reachable() {
+    let path = PathBuf::from(format!(
+        "{}/../../examples/glued_assembly.datum",
+        env!("CARGO_MANIFEST_DIR")
+    ));
+    let r = compile_path(&path);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.unwrap();
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    // The disc sits on the round pocket floor, the board in its pocket corner, the
+    // lid on the tray top, the pad on the lid top — all derived from the frames.
+    assert_eq!(s.placement(1).unwrap().trans, [18.0, 20.0, 9.0]);
+    assert_eq!(s.placement(2).unwrap().trans, [36.0, 13.8, 10.0]);
+    assert_eq!(s.placement(3).unwrap().trans, [0.0, 0.0, 12.0]);
+    assert_eq!(s.placement(4).unwrap().trans, [40.0, 26.0, 14.0]);
+
+    let mut b = OcctBackend::new();
+    let mut loose = loose_parts(&d, &g, &s);
+    assert!(!loose.has_definite_loose());
+    let report = prove_retention(&d, &g, &s, &loose, &mut b);
+    assert_eq!(report.results.len(), 4, "disc + board, lift + spin each");
+    for r in &report.results {
+        assert_eq!(r.status, Status::Pass, "{r:?}");
+    }
+    let disc_spin = report
+        .results
+        .iter()
+        .find(|r| r.member == 1 && r.claim.kind == ClaimKind::Spin)
+        .unwrap();
+    assert!(disc_spin.detail.contains("axisymmetric"), "{}", disc_spin.detail);
+    let board_spin = report
+        .results
+        .iter()
+        .find(|r| r.member == 2 && r.claim.kind == ClaimKind::Spin)
+        .unwrap();
+    assert_eq!(board_spin.blockers, vec![0], "the square pocket form-locks the board");
+    apply_retention(&mut loose, &report);
+    assert!(!loose.has_loose(), "{loose:?}");
+
+    let collisions = check_collisions(&d, &g, &mut b);
+    assert!(!collisions.has_collision());
+    assert_eq!(collisions.indeterminate(), 0);
+
+    let access = check_accessibility(&d, &g, &s, &mut b);
+    assert_eq!(access.reachable(), 3, "{:?}", access.fasteners);
+
+    let order = solve_order(&d, &g, &s, &mut b);
+    assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+    let pos = |m: usize| order.order.iter().position(|&x| x == m).unwrap();
+    assert!(pos(1) < pos(3) && pos(2) < pos(3), "seat disc + board before the lid");
+    assert!(pos(3) < pos(4), "the pad goes on the lid");
+}
+
+#[test]
+fn insertion_order_is_found_whatever_order_the_members_are_written_in() {
+    // Lid listed FIRST: an insertion-greedy would place it and strand the nested
+    // parts; the disassembly search still finds "nest first, then close the lid".
+    let src = example_source().replace(
+        "assembly(base, disc, board, cover, pad)",
+        "assembly(base, cover, pad, disc, board)",
+    );
+    let d = design_of(&src);
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    let order = solve_order(&d, &g, &s, &mut OcctBackend::new());
+    assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+    let pos = |m: usize| order.order.iter().position(|&x| x == m).unwrap();
+    // members: 0 base, 1 cover, 2 pad, 3 disc, 4 board
+    assert!(pos(3) < pos(1) && pos(4) < pos(1), "{:?}", order.order);
+}
+
+#[test]
+fn without_the_lid_the_nested_parts_are_not_retained_e0366() {
+    let src = example_source()
+        .replace("    bolt(base.h1, cover.h1, cap_screw(M2, 6));\n", "")
+        .replace("    bolt(base.h2, cover.h2, cap_screw(M2, 6));\n", "")
+        .replace("    bolt(base.h3, cover.h3, cap_screw(M2, 6));\n", "")
+        .replace("    glue(cover.pad_spot, pad.bottom);       // adhesive bond\n", "")
+        .replace("assembly(base, disc, board, cover, pad)", "assembly(base, disc, board)");
+    let d = design_of(&src);
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    let mut loose = loose_parts(&d, &g, &s);
+    let report = prove_retention(&d, &g, &s, &loose, &mut OcctBackend::new());
+    let disc_lift = report
+        .results
+        .iter()
+        .find(|r| r.member == 1 && r.claim.kind == ClaimKind::Lift)
+        .unwrap();
+    assert_eq!(disc_lift.status, Status::Fail);
+    assert!(disc_lift.detail.contains("nothing blocks"), "{}", disc_lift.detail);
+    apply_retention(&mut loose, &report);
+    assert!(loose.has_definite_loose());
+    assert!(loose
+        .loose
+        .iter()
+        .all(|l| l.reason == LooseReason::Unretained));
+    let diags = retention_diagnostics(&d, &report);
+    assert!(diags.iter().all(|d| d.code.as_deref() == Some("E0366")));
+    assert!(
+        diags[0].message.contains("lifting out along (0.000, 0.000, 1.000)"),
+        "{}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn a_cover_fastened_only_to_the_nested_part_does_not_retain_it() {
+    // The lid is bolted to the DISC, not the tray: it would lift out with the disc,
+    // so it cannot count as the disc's retainer.
+    let src = example_source()
+        .replace("bolt(base.h1, cover.h1, cap_screw(M2, 6));", "glue(disc.top, cover.under);")
+        .replace("    bolt(base.h2, cover.h2, cap_screw(M2, 6));\n", "")
+        .replace("    bolt(base.h3, cover.h3, cap_screw(M2, 6));\n", "")
+        .replace(
+            "provide(disc.seat,   Disc  { d: 20.0mm }, disc);",
+            "provide(disc.seat,   Disc  { d: 20.0mm }, disc);
+             provide(disc.top, Disc { d: 20.0mm }, move(disc, 0.0mm, 0.0mm, 2.5mm));
+             provide(cover.under, Disc { d: 20.0mm }, move(cylinder(2.0mm, 1.0mm, datum_z()), 18.0mm, 20.0mm, 0.0mm));",
+        );
+    let d = design_of(&src);
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    let loose = loose_parts(&d, &g, &s);
+    let report = prove_retention(&d, &g, &s, &loose, &mut OcctBackend::new());
+    let disc_lift = report
+        .results
+        .iter()
+        .find(|r| r.member == 1 && r.claim.kind == ClaimKind::Lift)
+        .unwrap();
+    assert_eq!(disc_lift.status, Status::Fail, "{disc_lift:?}");
+    assert!(disc_lift.blockers.contains(&3), "the lid IS in the way: {disc_lift:?}");
+}
+
+#[test]
+fn a_square_board_in_a_round_pocket_is_free_to_spin() {
+    let src = r#"
+        struct Seat { d: Length }
+        fn main() { emit a(); }
+        fn a() -> Part {
+            let z: Axis = datum_z();
+            let pocket = move(cylinder(30.0mm, 5.0mm, z), 25.0mm, 25.0mm, 8.0mm);
+            let tray = cut(box(50.0mm, 50.0mm, 10.0mm), pocket);
+            provide(tray.seat, Seat { d: 30.0mm }, pocket);
+            let board = move(box(12.0mm, 12.0mm, 1.6mm), -6.0mm, -6.0mm, 0.0mm);
+            provide(board.seat, Seat { d: 30.0mm }, cylinder(1.0mm, 1.0mm, z));
+            nest(tray.seat, board.seat);
+            return assembly(tray, board);
+        }
+    "#;
+    let d = design_of(src);
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    let loose = loose_parts(&d, &g, &s);
+    let report = prove_retention(&d, &g, &s, &loose, &mut OcctBackend::new());
+    let spin = report
+        .results
+        .iter()
+        .find(|r| r.claim.kind == ClaimKind::Spin)
+        .unwrap();
+    assert_eq!(spin.status, Status::Fail, "{spin:?}");
+    assert!(spin.detail.contains("free to spin"));
+}
+
+#[test]
+fn a_panel_mounted_socket_passes_through_its_hole_and_is_fully_constrained() {
+    let src = r#"
+        struct Panel { d: Length }
+        fn main() { emit a(); }
+        fn a() -> Part {
+            let z: Axis = datum_z();
+            let plate = cut(box(40.0mm, 40.0mm, 2.0mm), move(cylinder(10.0mm, 4.0mm, z), 20.0mm, 20.0mm, -1.0mm));
+            provide(plate.hole, Panel { d: 10.0mm }, move(cylinder(10.0mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm));
+            // flange (above the contact plane) + body (below it, through the hole)
+            let socket = fuse(cylinder(14.0mm, 1.5mm, z), move(cylinder(9.6mm, 15.0mm, z), 0.0mm, 0.0mm, -15.0mm));
+            provide(socket.flange, Panel { d: 10.0mm }, cylinder(14.0mm, 1.5mm, z));
+            panel_mount(plate.hole, socket.flange);
+            return assembly(plate, socket);
+        }
+    "#;
+    let d = design_of(src);
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    assert_eq!(s.placement(1).unwrap().trans, [20.0, 20.0, 2.0]);
+    assert!(!loose_parts(&d, &g, &s).has_loose());
+    let mut b = OcctBackend::new();
+    let col = check_collisions(&d, &g, &mut b);
+    assert!(!col.has_collision() && col.indeterminate() == 0, "{:?}", col.pairs);
+    let order = solve_order(&d, &g, &s, &mut b);
+    assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+}
+
+#[test]
+fn a_part_nested_in_a_tilted_pocket_is_placed_and_collision_free() {
+    // A 30°-tilted round pocket (the cutter is the locator) in a thick block.
+    let src = r#"
+        struct Seat { d: Length }
+        fn main() { emit a(); }
+        fn a() -> Part {
+            let z: Axis = datum_z();
+            let cutter = move(rotate(cylinder(20.4mm, 30.0mm, z), 1, 0, 0, 30deg), 30.0mm, 30.0mm, 10.0mm);
+            let block = cut(box(60.0mm, 60.0mm, 30.0mm), cutter);
+            provide(block.seat, Seat { d: 20.0mm }, cutter);
+            let disc = cylinder(20.0mm, 3.0mm, z);
+            provide(disc.seat, Seat { d: 20.0mm }, disc);
+            nest(block.seat, disc.seat);
+            return assembly(block, disc);
+        }
+    "#;
+    let d = design_of(src);
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    let mut b = OcctBackend::new();
+    let col = check_collisions(&d, &g, &mut b);
+    assert!(!col.has_collision(), "{:?}", col.pairs);
+    assert_eq!(col.indeterminate(), 0);
+    let order = solve_order(&d, &g, &s, &mut b);
+    assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+    // Nothing closes over it: lifting out along the tilted axis is free.
+    let loose = loose_parts(&d, &g, &s);
+    let report = prove_retention(&d, &g, &s, &loose, &mut b);
+    let lift = report
+        .results
+        .iter()
+        .find(|r| r.claim.kind == ClaimKind::Lift)
+        .unwrap();
+    assert_eq!(lift.status, Status::Fail);
+    let [_, y, zz] = lift.claim.axis;
+    assert!((y + 0.5).abs() < 1e-9 && (zz - 0.75f64.sqrt()).abs() < 1e-9);
+}

@@ -116,6 +116,136 @@ impl Transform {
         out
     }
 
+    /// The rotation by `angle` radians about the axis direction `(ax, ay, az)`
+    /// through the origin (right-hand rule; Rodrigues' formula) — the same rigid
+    /// motion `rotate(solid, ax, ay, az, angle)` applies. `None` for a zero /
+    /// non-finite axis.
+    pub fn rotation(ax: f64, ay: f64, az: f64, angle: f64) -> Option<Transform> {
+        let n = (ax * ax + ay * ay + az * az).sqrt();
+        if !(n.is_finite() && n > 1e-12 && angle.is_finite()) {
+            return None;
+        }
+        let (x, y, z) = (ax / n, ay / n, az / n);
+        let (s, c) = angle.sin_cos();
+        let t = 1.0 - c;
+        Some(Transform {
+            rot: [
+                [c + x * x * t, x * y * t - z * s, x * z * t + y * s],
+                [y * x * t + z * s, c + y * y * t, y * z * t - x * s],
+                [z * x * t - y * s, z * y * t + x * s, c + z * z * t],
+            ],
+            trans: [0.0, 0.0, 0.0],
+        })
+    }
+
+    /// The inverse rigid transform (`R^T`, `-R^T t`). Exact for an orthonormal `R`.
+    pub fn inverse(&self) -> Transform {
+        let mut rot = [[0.0; 3]; 3];
+        for (r, row) in rot.iter_mut().enumerate() {
+            for (c, v) in row.iter_mut().enumerate() {
+                *v = self.rot[c][r];
+            }
+        }
+        let mut trans = [0.0; 3];
+        for (r, t) in trans.iter_mut().enumerate() {
+            *t = -(0..3).map(|k| rot[r][k] * self.trans[k]).sum::<f64>();
+        }
+        Transform { rot, trans }
+    }
+
+    /// Rotate a direction vector (no translation).
+    pub fn apply_dir(&self, v: [f64; 3]) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for (r, o) in out.iter_mut().enumerate() {
+            *o = (0..3).map(|k| self.rot[r][k] * v[k]).sum();
+        }
+        out
+    }
+
+    /// The frame's `+Z` axis (the rotation's third column).
+    pub fn z_axis(&self) -> [f64; 3] {
+        [self.rot[0][2], self.rot[1][2], self.rot[2][2]]
+    }
+
+    /// This transform as a [`crate::ir::MateFrame`] (same rotation, origin = translation).
+    pub fn to_frame(&self) -> crate::ir::MateFrame {
+        crate::ir::MateFrame {
+            rot: self.rot,
+            origin: self.trans,
+        }
+    }
+
+    /// The transform mapping a frame's local coordinates into its parent's.
+    pub fn from_frame(f: &crate::ir::MateFrame) -> Transform {
+        Transform {
+            rot: f.rot,
+            trans: f.origin,
+        }
+    }
+
+    /// The rotation as an `(axis, angle)` pair for a backend `rotate` call, or `None`
+    /// when the matrix is not a proper rotation (not orthonormal / det ≠ +1 / non-
+    /// finite). An identity rotation yields angle `0`. Near `π` the axis is read from
+    /// the diagonal (the skew part vanishes there). Deterministic closed form.
+    pub fn axis_angle(&self) -> Option<([f64; 3], f64)> {
+        let m = &self.rot;
+        if !m.iter().flatten().all(|v| v.is_finite()) {
+            return None;
+        }
+        // Orthonormality + right-handedness check (tolerant of float noise).
+        const ORTHO_EPS: f64 = 1e-9;
+        for i in 0..3 {
+            for j in 0..3 {
+                let dot: f64 = (0..3).map(|k| m[k][i] * m[k][j]).sum();
+                let want = if i == j { 1.0 } else { 0.0 };
+                if (dot - want).abs() > ORTHO_EPS {
+                    return None;
+                }
+            }
+        }
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if (det - 1.0).abs() > ORTHO_EPS {
+            return None;
+        }
+        let trace = m[0][0] + m[1][1] + m[2][2];
+        let angle = ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos();
+        if angle < 1e-12 {
+            return Some(([0.0, 0.0, 1.0], 0.0));
+        }
+        let skew = [m[2][1] - m[1][2], m[0][2] - m[2][0], m[1][0] - m[0][1]];
+        let skew_n = (skew[0] * skew[0] + skew[1] * skew[1] + skew[2] * skew[2]).sqrt();
+        if skew_n > 1e-6 {
+            return Some((
+                [skew[0] / skew_n, skew[1] / skew_n, skew[2] / skew_n],
+                angle,
+            ));
+        }
+        // angle ≈ π: R = 2nnᵀ − I, so n_i² = (R_ii + 1)/2; pick the largest component
+        // positive and read the others' signs from the symmetric off-diagonals.
+        let d = [m[0][0], m[1][1], m[2][2]];
+        let i = if d[0] >= d[1] && d[0] >= d[2] {
+            0
+        } else if d[1] >= d[2] {
+            1
+        } else {
+            2
+        };
+        let ni = ((d[i] + 1.0) / 2.0).max(0.0).sqrt();
+        if ni < 1e-12 {
+            return None;
+        }
+        let mut n = [0.0; 3];
+        n[i] = ni;
+        for (j, nj) in n.iter_mut().enumerate() {
+            if j != i {
+                *nj = (m[i][j] + m[j][i]) / (4.0 * ni);
+            }
+        }
+        Some((n, angle))
+    }
+
     /// The translation magnitude (mm) from the origin — a handy scalar for tests
     /// and reports (e.g. "placed 48mm from ground").
     pub fn distance_from_origin(&self) -> f64 {
@@ -495,6 +625,11 @@ fn relative_transform(
     let Some(conn) = design.connectors.get(edge.connector) else {
         return Transform::IDENTITY;
     };
+    // LOCATED interfaces (both sides carry a mate frame): the frames COINCIDE —
+    // `rel = F_from ∘ K ∘ F_to⁻¹` — instead of the legacy `+Z` closed forms below.
+    if let Some(rel) = located_relative(design, graph, edge, from, conn) {
+        return rel.also_finite();
+    }
     match conn.kind {
         ConnectorKind::GearMesh => {
             // An explicit override (connect's 3rd arg) wins over the nominal meshing
@@ -540,6 +675,12 @@ fn relative_transform(
             rot: rot_z(lock_angle),
             trans: [0.0, 0.0, 0.0],
         },
+        // The frame-only connectors are ALWAYS located (eval rejects an un-located
+        // operand with E0358), so they are placed by `located_relative` above; this
+        // arm is unreachable in a well-formed design and stays a finite identity.
+        ConnectorKind::Glued | ConnectorKind::Nested | ConnectorKind::PanelMount => {
+            Transform::IDENTITY
+        }
     }
     .also_finite()
 }
@@ -761,6 +902,398 @@ fn gear_params(sig: &Signature) -> Option<(f64, f64)> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Located interfaces (mate frames)
+// ---------------------------------------------------------------------------
+
+/// The transform `T` mapping the coordinates of `target` (a shape in `member`'s
+/// construction history) into `member`'s coordinates, so a frame `F` expressed in
+/// `target` is `T ∘ F` in the member. Composes every `move`/`rotate` on the way
+/// down; frame-preserving ops pass through. Computed by a forward pass over shape
+/// ids (an input always has a smaller id than its consumer), so it is iterative and
+/// bounded. `Err` when `target` is reached only through a `union`/pattern (its
+/// members/copies sit at different poses), through two operands with DIFFERENT
+/// transforms (ambiguous), or not at all.
+pub(crate) fn path_transform(
+    design: &Design,
+    member: ShapeId,
+    target: ShapeId,
+) -> Result<Transform, String> {
+    #[derive(Clone)]
+    enum Reach {
+        No,
+        Yes(Transform),
+        Bad(String),
+    }
+    if member == target {
+        return Ok(Transform::IDENTITY);
+    }
+    if target.0 > member.0 || member.0 >= design.shapes.len() {
+        return Err("the interface's shape is not part of this member's construction".into());
+    }
+    let mut reach = vec![Reach::No; member.0 + 1];
+    reach[target.0] = Reach::Yes(Transform::IDENTITY);
+    for id in (target.0 + 1)..=member.0 {
+        let shape = &design.shapes[id];
+        let mut found: Option<Transform> = None;
+        let mut bad: Option<String> = None;
+        for inp in &shape.inputs {
+            match reach.get(inp.0) {
+                Some(Reach::Yes(t)) => match found {
+                    None => found = Some(*t),
+                    Some(prev) if !transforms_agree(&prev, t) => {
+                        bad = Some(
+                            "the interface's shape is reached through two operands with \
+                             different transforms, so its frame is ambiguous"
+                                .into(),
+                        )
+                    }
+                    Some(_) => {}
+                },
+                Some(Reach::Bad(e)) => bad = Some(e.clone()),
+                _ => {}
+            }
+        }
+        reach[id] = match (bad, found) {
+            (Some(e), _) => Reach::Bad(e),
+            (None, None) => Reach::No,
+            (None, Some(t)) => match &shape.kind {
+                crate::ir::ShapeKind::Translate { dx, dy, dz } => {
+                    Reach::Yes(Transform::translation(dx.value, dy.value, dz.value).compose(&t))
+                }
+                crate::ir::ShapeKind::Rotate {
+                    ax, ay, az, angle, ..
+                } => match Transform::rotation(ax.value, ay.value, az.value, angle.value) {
+                    Some(r) => Reach::Yes(r.compose(&t)),
+                    None => Reach::Bad("a `rotate` on the way has a zero axis".into()),
+                },
+                crate::ir::ShapeKind::Union
+                | crate::ir::ShapeKind::LinearPattern { .. }
+                | crate::ir::ShapeKind::CircularPattern { .. } => Reach::Bad(
+                    "the interface's shape sits inside a `union`/pattern of this member, whose \
+                     pieces have no single frame"
+                        .into(),
+                ),
+                _ => Reach::Yes(t),
+            },
+        };
+    }
+    match &reach[member.0] {
+        Reach::Yes(t) => Ok(*t),
+        Reach::Bad(e) => Err(e.clone()),
+        Reach::No => Err("the interface's shape is not part of this member's construction".into()),
+    }
+}
+
+/// Whether two transforms agree within float noise (rotation entries 1e-9, offsets
+/// 1e-6 mm).
+fn transforms_agree(a: &Transform, b: &Transform) -> bool {
+    a.rot
+        .iter()
+        .flatten()
+        .zip(b.rot.iter().flatten())
+        .all(|(x, y)| (x - y).abs() <= 1e-9)
+        && a.trans.iter().zip(b.trans.iter()).all(|(x, y)| (x - y).abs() <= 1e-6)
+}
+
+/// The mate frame of interface `iface` expressed in the coordinates of the member
+/// whose root shape is `member_shape`: `path_transform(member, face.shape) ∘ F`.
+/// `Ok(None)` for an un-located interface.
+pub(crate) fn interface_member_frame(
+    design: &Design,
+    iface: usize,
+    member_shape: ShapeId,
+) -> Result<Option<Transform>, String> {
+    let Some(i) = design.interfaces.get(iface) else {
+        return Ok(None);
+    };
+    let Some(frame) = i.frame else {
+        return Ok(None);
+    };
+    let path = path_transform(design, member_shape, i.face.shape)?;
+    Ok(Some(path.compose(&Transform::from_frame(&frame))))
+}
+
+/// Whether a connector joins two LOCATED interfaces (both carry a mate frame) and
+/// is a kind that places by frames (every kind but the gear mesh, which is placed
+/// by its center distance — eval rejects a located gear mesh, `E0358`).
+pub fn connector_is_located(design: &Design, conn: &Connector) -> bool {
+    conn.kind != ConnectorKind::GearMesh
+        && design.interfaces.get(conn.a).is_some_and(|i| i.frame.is_some())
+        && design.interfaces.get(conn.b).is_some_and(|i| i.frame.is_some())
+}
+
+/// The connector's twist `K` between the two coincident frames, oriented a → b:
+/// `Rz(lock)` for a bayonet, the identity for every other located kind.
+fn located_twist(conn: &Connector) -> Transform {
+    match conn.kind {
+        ConnectorKind::Bayonet { lock_angle } => Transform {
+            rot: rot_z(lock_angle),
+            trans: [0.0, 0.0, 0.0],
+        },
+        _ => Transform::IDENTITY,
+    }
+}
+
+/// The two interfaces of `edge`'s connector as `(on_from, on_to)` — `edge.a` was
+/// built from `conn.a`, so the side matching `from` decides the order — plus
+/// whether `from` is the connector's FIRST (`a`) operand.
+fn edge_sides(edge: &AssemblyEdge, from: usize, conn: &Connector) -> (usize, usize, bool) {
+    if edge.a == from {
+        (conn.a, conn.b, true)
+    } else {
+        (conn.b, conn.a, false)
+    }
+}
+
+/// The located relative transform placing the `to` member w.r.t. `from` for a
+/// connector joining two located interfaces: the frames COINCIDE (up to the
+/// connector twist `K`). `W_b = W_a ∘ K` ⇒ `rel(a→b) = F_a ∘ K ∘ F_b⁻¹` and
+/// `rel(b→a) = F_b ∘ K⁻¹ ∘ F_a⁻¹`. `None` when the connector is not located or a
+/// frame cannot be derived (those are reported by [`frame_diagnostics`]; the
+/// callers reject before geometry is built).
+fn located_relative(
+    design: &Design,
+    graph: &AssemblyGraph,
+    edge: &AssemblyEdge,
+    from: usize,
+    conn: &Connector,
+) -> Option<Transform> {
+    if !connector_is_located(design, conn) {
+        return None;
+    }
+    let to = if edge.a == from { edge.b } else { edge.a };
+    let (i_from, i_to, from_is_a) = edge_sides(edge, from, conn);
+    let f_from = interface_member_frame(design, i_from, graph.parts.get(from)?.shape).ok()??;
+    let f_to = interface_member_frame(design, i_to, graph.parts.get(to)?.shape).ok()??;
+    let k = located_twist(conn);
+    let k = if from_is_a { k } else { k.inverse() };
+    Some(f_from.compose(&k).compose(&f_to.inverse()))
+}
+
+/// The WORLD-space mate frame of member `member`'s side of a located connector
+/// (`placement ∘ F`), or `None` when un-located / unplaced / underivable.
+pub fn world_interface_frame(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    iface: usize,
+    member: usize,
+) -> Option<Transform> {
+    let place = solved.placement(member)?;
+    let f = interface_member_frame(design, iface, graph.parts.get(member)?.shape).ok()??;
+    Some(place.compose(&f))
+}
+
+/// The BFS parent EDGE (index into `graph.edges`) of each member, propagating from
+/// ground exactly as [`solve`] does: the first edge to reach a member placed it.
+/// `None` for the ground and for a disconnected member. Deterministic.
+pub fn parent_edges(graph: &AssemblyGraph) -> Vec<Option<usize>> {
+    let n = graph.parts.len();
+    let mut parent = vec![None; n];
+    if n == 0 {
+        return parent;
+    }
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (ei, e) in graph.edges.iter().enumerate() {
+        if e.a < n && e.b < n {
+            adj[e.a].push((e.b, ei));
+            adj[e.b].push((e.a, ei));
+        }
+    }
+    let mut placed = vec![false; n];
+    placed[0] = true;
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(0usize);
+    while let Some(cur) = queue.pop_front() {
+        for &(other, ei) in &adj[cur] {
+            if placed[other] {
+                continue;
+            }
+            placed[other] = true;
+            parent[other] = Some(ei);
+            queue.push_back(other);
+        }
+    }
+    parent
+}
+
+/// The WORLD unit direction member `member` is WITHDRAWN along (the reverse of how
+/// it is inserted), read from its BFS parent edge when that connector is LOCATED:
+/// the part body lies on the mate frame's `+Z` side, so the connector's second
+/// operand withdraws along `+Z`, its first along `−Z`. `None` for the ground, an
+/// un-located parent edge, or an underivable frame.
+pub fn located_withdrawal_axis(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    parents: &[Option<usize>],
+    member: usize,
+) -> Option<[f64; 3]> {
+    let edge = graph.edges.get(parents.get(member).copied().flatten()?)?;
+    let conn = design.connectors.get(edge.connector)?;
+    if !connector_is_located(design, conn) {
+        return None;
+    }
+    let (iface, is_b) = if edge.b == member {
+        (conn.b, true)
+    } else {
+        (conn.a, false)
+    };
+    let z = world_interface_frame(design, graph, solved, iface, member)?.z_axis();
+    Some(if is_b { z } else { [-z[0], -z[1], -z[2]] })
+}
+
+/// The member index that owns interface `iface` in this graph (or `None`).
+pub fn interface_owner(design: &Design, iface: usize) -> Option<usize> {
+    let owner = member_owner_map(design, &top_level_members(design));
+    interface_member(design, iface, &owner)
+}
+
+/// Kernel-free diagnostics for LOCATED connectors, in connector order:
+///
+///  - `E0364` — a located interface's frame cannot be carried into its member
+///    (the interface sits inside a `union`/pattern of the member, or is reached
+///    through two operands with different transforms);
+///  - `E0365` — a REDUNDANT (loop-closing) located connector does not agree with the
+///    placement the first connector path derived: its two mate frames are not
+///    coincident in the solved assembly (a mis-placed hole in a bolt pattern, a
+///    pocket that does not line up). Origins must agree within 1 µm and the mate
+///    axes within 1e-6 rad; the spin about the mate axis is NOT compared (a round
+///    hole's locator X axis is arbitrary).
+///
+/// Never silent: either is a hard error the check phase and the lowering surface.
+pub fn frame_diagnostics(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    let mut reported_iface: Vec<usize> = Vec::new();
+    for e in &graph.edges {
+        let Some(conn) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        if !connector_is_located(design, conn) {
+            continue;
+        }
+        for (iface, member) in [(conn.a, e.a), (conn.b, e.b)] {
+            let Some(part) = graph.parts.get(member) else {
+                continue;
+            };
+            if let Err(why) = interface_member_frame(design, iface, part.shape) {
+                if !reported_iface.contains(&iface) {
+                    reported_iface.push(iface);
+                    let i = &design.interfaces[iface];
+                    diags.push(
+                        Diagnostic::error(
+                            format!(
+                                "the mate frame of interface `{}` cannot be carried into its \
+                                 assembly member: {why}. Provide the interface on the member's \
+                                 final solid (with the locator transformed the same way)",
+                                i.face.name
+                            ),
+                            i.span,
+                        )
+                        .with_code("E0364"),
+                    );
+                }
+            }
+        }
+    }
+    // A non-ground member held by BOTH located and un-located connectors has no
+    // coherent placement (frames vs the legacy +Z stack) or DOF frame: reject.
+    for member in 1..graph.parts.len() {
+        let mut located = false;
+        let mut legacy: Option<&Connector> = None;
+        for e in graph.edges.iter().filter(|e| e.a == member || e.b == member) {
+            if let Some(c) = design.connectors.get(e.connector) {
+                if connector_is_located(design, c) {
+                    located = true;
+                } else if legacy.is_none() {
+                    legacy = Some(c);
+                }
+            }
+        }
+        if let (true, Some(c)) = (located, legacy) {
+            diags.push(
+                Diagnostic::error(
+                    format!(
+                        "part #{member} is joined by both located (frame-mated) and un-located \
+                         (legacy +Z stack) connectors; give every interface of this part a \
+                         locator, or none"
+                    ),
+                    c.span,
+                )
+                .with_code("E0358"),
+            );
+        }
+    }
+    if !diags.is_empty() {
+        return diags;
+    }
+    for &ci in &solved.redundant_connectors {
+        let Some(conn) = design.connectors.get(ci) else {
+            continue;
+        };
+        if !connector_is_located(design, conn) {
+            continue;
+        }
+        let Some(edge) = graph.edges.iter().find(|e| e.connector == ci) else {
+            continue;
+        };
+        let (Some(wa), Some(wb)) = (
+            world_interface_frame(design, graph, solved, conn.a, edge.a),
+            world_interface_frame(design, graph, solved, conn.b, edge.b),
+        ) else {
+            continue;
+        };
+        let want = wa.compose(&located_twist(conn));
+        let d = [
+            want.trans[0] - wb.trans[0],
+            want.trans[1] - wb.trans[1],
+            want.trans[2] - wb.trans[2],
+        ];
+        let off = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let (za, zb) = (want.z_axis(), wb.z_axis());
+        let dot = (za[0] * zb[0] + za[1] * zb[1] + za[2] * zb[2]).clamp(-1.0, 1.0);
+        let mut tilt = dot.acos();
+        // A BOND fixes the full orientation: compare the spin too (the relative
+        // rotation angle), not just the axis.
+        if conn.kind == ConnectorKind::Glued {
+            if let Some((_, a)) = want.inverse().compose(&wb).axis_angle() {
+                tilt = tilt.max(a);
+            }
+        }
+        if off > 1e-3 || tilt > 1e-6 {
+            let name = |i: usize| {
+                design
+                    .interfaces
+                    .get(i)
+                    .map(|x| x.face.name.clone())
+                    .unwrap_or_default()
+            };
+            diags.push(
+                Diagnostic::error(
+                    format!(
+                        "`{}` / `{}` do not line up in the assembled pose: this connector is \
+                         redundant (the part is already placed by an earlier connector) and its \
+                         two mate frames are {:.4}mm apart with axes {:.4}° apart. Move the \
+                         feature (or its locator) so the mates coincide",
+                        name(conn.a),
+                        name(conn.b),
+                        off,
+                        tilt.to_degrees()
+                    ),
+                    conn.span,
+                )
+                .with_code("E0365"),
+            );
+        }
+    }
+    diags
+}
+
 /// The intrinsic axial height (mm) of a member's solid, read from the IR — the stack
 /// offset a bolted joint uses. Read via the CONSERVATIVE [`crate::history::shape_height`]
 /// (a Z-rotated or identity-moved member reports its intrinsic height; a non-identity
@@ -783,6 +1316,15 @@ pub enum LooseReason {
     /// its connectors' removed DOF, minus declared intentional freedoms, leaves
     /// some of the six rigid-body DOF free).
     ResidualFreedom,
+    /// The part is held by one or more `nest` connectors whose OUT-of-pocket lift
+    /// and/or spin about the nest axis is the ONLY remaining freedom. That is not yet
+    /// a pass: [`crate::retention::prove_retention`] must PROVE each
+    /// [`RetentionClaim`] with real geometry. Until it does the part counts as loose
+    /// (fail-safe: a caller that skips the proof never sees a false pass).
+    PendingRetention,
+    /// A `nest`'s lift or spin claim was DISPROVEN: nothing constrained blocks the
+    /// part from lifting out (or turning) — `E0366`.
+    Unretained,
 }
 
 impl LooseReason {
@@ -791,8 +1333,37 @@ impl LooseReason {
         match self {
             LooseReason::NoGroundPath => "no path to ground",
             LooseReason::ResidualFreedom => "residual free motion",
+            LooseReason::PendingRetention => "nest retention not yet proven",
+            LooseReason::Unretained => "not retained in its nest",
         }
     }
+}
+
+/// What a nest leaves free that geometry must rule out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimKind {
+    /// Lifting OUT of the pocket along the (signed, world) extraction axis.
+    Lift,
+    /// Spinning about the nest axis through the frame origin.
+    Spin,
+}
+
+/// One retention obligation a `nest` leaves on a member: the motion that must be
+/// shown BLOCKED by geometry (lift: another constrained member sits in the way;
+/// spin: the part is axisymmetric about the axis or form-locked by its pocket).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RetentionClaim {
+    /// The `nest` connector (index into [`Design::connectors`]).
+    pub connector: usize,
+    /// Lift or spin.
+    pub kind: ClaimKind,
+    /// The WORLD unit axis: for a lift, the direction the part would move OUT of its
+    /// pocket; for a spin, the nest axis.
+    pub axis: [f64; 3],
+    /// The WORLD frame origin (a point on the spin axis / the pocket floor).
+    pub point: [f64; 3],
+    /// The nest partner member (the other side of the connector).
+    pub partner: usize,
 }
 
 /// One flagged sub-part: which member, why, and the residual free DOF (for the
@@ -805,8 +1376,15 @@ pub struct LoosePart {
     pub shape: ShapeId,
     /// Why it is loose.
     pub reason: LooseReason,
-    /// The residual UNDECLARED free DOF, for `ResidualFreedom`.
+    /// The residual UNDECLARED free DOF, for `ResidualFreedom` (connector-local
+    /// labels for a legacy member; for a LOCATED member the world-frame rank
+    /// analysis reports `ALL` minus the rank and spells the motion in `detail`).
     pub residual: DofSet,
+    /// A human detail line (located members: the free motion in world terms; nest
+    /// claims: what must be / was not proven). `None` for the legacy reasons.
+    pub detail: Option<String>,
+    /// The nest retention claims left to PROVE ([`LooseReason::PendingRetention`]).
+    pub claims: Vec<RetentionClaim>,
 }
 
 /// The outcome of the no-loose-parts check over an assembly.
@@ -817,9 +1395,25 @@ pub struct LooseReport {
 }
 
 impl LooseReport {
-    /// Whether any sub-part is loose. The CLI exits nonzero iff this holds.
+    /// Whether any sub-part is loose — INCLUDING a nest whose retention is still
+    /// unproven (fail-safe). The CLI exits nonzero iff this holds.
     pub fn has_loose(&self) -> bool {
         !self.loose.is_empty()
+    }
+
+    /// Whether any sub-part is DEFINITELY loose (anything but a pending nest
+    /// retention proof). Pending parts only are an INDETERMINATE result (exit 3).
+    pub fn has_definite_loose(&self) -> bool {
+        self.loose
+            .iter()
+            .any(|l| l.reason != LooseReason::PendingRetention)
+    }
+
+    /// Whether any part still waits for a retention proof.
+    pub fn has_pending(&self) -> bool {
+        self.loose
+            .iter()
+            .any(|l| l.reason == LooseReason::PendingRetention)
     }
 }
 
@@ -912,7 +1506,18 @@ pub fn loose_parts(design: &Design, graph: &AssemblyGraph, solved: &SolveResult)
                 shape,
                 reason: LooseReason::NoGroundPath,
                 residual: DofSet::EMPTY,
+                detail: None,
+                claims: Vec::new(),
             });
+            continue;
+        }
+        // A member held by LOCATED connectors is analysed in WORLD coordinates (the
+        // connector-local DOF labels of differently-oriented frames cannot be merged
+        // by set-union without false passes) — see `located_dof`.
+        if let Some(verdict) = located_dof(design, graph, solved, member) {
+            if let Some(lp) = verdict {
+                loose.push(lp);
+            }
             continue;
         }
         // A connected part with no incident edge cannot happen (it would be
@@ -930,11 +1535,312 @@ pub fn loose_parts(design: &Design, graph: &AssemblyGraph, solved: &SolveResult)
                 shape,
                 reason: LooseReason::ResidualFreedom,
                 residual,
+                detail: None,
+                claims: Vec::new(),
             });
         }
     }
 
     LooseReport { loose }
+}
+
+/// One constraint ROW over the 6D twist `(ω·L, v)` at the reference point (see
+/// [`located_dof`]).
+type TwistRow = [f64; 6];
+
+/// The WORLD-FRAME DOF analysis of a member held by LOCATED connectors.
+///
+/// Returns `None` when the member has no located incident connector (the caller
+/// then runs the legacy label tally, unchanged). Otherwise `Some(verdict)`, where
+/// `verdict` is `None` (fully constrained) or the [`LoosePart`] to report.
+///
+/// Each located connector, at its world mate frame `(R, p)`, contributes one row per
+/// DOF it removes: a removed translation along local axis `r = R·e_i` forbids
+/// `r · (v + ω × (p − c))`, a removed rotation forbids `r · ω` (twist at the
+/// reference point `c`, the first frame origin; `ω` scaled by the member's
+/// characteristic length so every entry is O(1)). The member is fully constrained
+/// iff those rows have rank 6 (deterministic Gaussian elimination, partial
+/// pivoting, tolerance `1e-9`). Two bolts at distinct holes reach rank 6 by
+/// geometry — no "distinct site" heuristic.
+///
+/// A `nest` contributes its four hard rows (in-plane translation, tilts) and two
+/// CLAIMS (lift out along its axis, spin about it). If the hard rows plus all claim
+/// rows reach rank 6 but the hard rows alone do not, the part is
+/// [`LooseReason::PendingRetention`] with exactly the claims whose removal drops the
+/// rank (the ones geometry must prove). If even the claims cannot reach rank 6, the
+/// part is definitely loose ([`LooseReason::ResidualFreedom`]).
+fn located_dof(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    member: usize,
+) -> Option<Option<LoosePart>> {
+    let n = graph.parts.len();
+    let incident: Vec<&AssemblyEdge> = graph
+        .edges
+        .iter()
+        .filter(|e| (e.a == member || e.b == member) && e.a < n && e.b < n)
+        .collect();
+    let located: Vec<&AssemblyEdge> = incident
+        .iter()
+        .copied()
+        .filter(|e| {
+            design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| connector_is_located(design, c))
+        })
+        .collect();
+    if located.is_empty() {
+        return None;
+    }
+    let shape = graph.parts[member].shape;
+    // A connector only holds this member if its partner is anchored to ground
+    // INDEPENDENTLY of it: a cover glued only to a nested disc rides out with the
+    // disc, so it must not count as fixing the disc (the "neighbours are fixed" tally
+    // would otherwise false-pass the pair).
+    let reach = reach_avoiding(graph, member);
+    let located: Vec<&AssemblyEdge> = located
+        .into_iter()
+        .filter(|e| {
+            let partner = if e.a == member { e.b } else { e.a };
+            reach.get(partner).copied().unwrap_or(false)
+        })
+        .collect();
+    if located.is_empty() {
+        return Some(Some(LoosePart {
+            member,
+            shape,
+            reason: LooseReason::ResidualFreedom,
+            residual: DofSet::ALL,
+            detail: Some(
+                "it is only attached to parts that themselves hang on it (no independent \
+                 path to ground)"
+                    .into(),
+            ),
+            claims: Vec::new(),
+        }));
+    }
+    // Gather each located connector's world frame on THIS member's side.
+    let mut frames: Vec<(usize, Transform, &Connector, usize, bool)> = Vec::new();
+    for e in &located {
+        let conn = &design.connectors[e.connector];
+        let (iface, partner, member_is_b) = if e.b == member {
+            (conn.b, e.a, true)
+        } else {
+            (conn.a, e.b, false)
+        };
+        let Some(w) = world_interface_frame(design, graph, solved, iface, member) else {
+            // An underivable frame is reported by `frame_diagnostics` (E0364); here
+            // the safe direction is to flag the member loose, never pass it.
+            return Some(Some(LoosePart {
+                member,
+                shape,
+                reason: LooseReason::ResidualFreedom,
+                residual: DofSet::ALL,
+                detail: Some("a located mate frame could not be derived".into()),
+                claims: Vec::new(),
+            }));
+        };
+        frames.push((e.connector, w, conn, partner, member_is_b));
+    }
+    let c = frames[0].1.trans;
+    let scale = frames
+        .iter()
+        .map(|(_, w, ..)| {
+            let d = [w.trans[0] - c[0], w.trans[1] - c[1], w.trans[2] - c[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        })
+        .fold(1.0_f64, f64::max);
+    let row_t = |w: &Transform, axis: usize| -> TwistRow {
+        let r = [w.rot[0][axis], w.rot[1][axis], w.rot[2][axis]];
+        let p = [
+            (w.trans[0] - c[0]) / scale,
+            (w.trans[1] - c[1]) / scale,
+            (w.trans[2] - c[2]) / scale,
+        ];
+        // r · (ω × p) = ω · (p × r)
+        let pxr = [
+            p[1] * r[2] - p[2] * r[1],
+            p[2] * r[0] - p[0] * r[2],
+            p[0] * r[1] - p[1] * r[0],
+        ];
+        [pxr[0], pxr[1], pxr[2], r[0], r[1], r[2]]
+    };
+    let row_r = |w: &Transform, axis: usize| -> TwistRow {
+        [w.rot[0][axis], w.rot[1][axis], w.rot[2][axis], 0.0, 0.0, 0.0]
+    };
+    let mut hard: Vec<TwistRow> = Vec::new();
+    let mut claims: Vec<(RetentionClaim, TwistRow)> = Vec::new();
+    for (ci, w, conn, partner, member_is_b) in &frames {
+        let removed = match conn.kind {
+            ConnectorKind::Nested => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry]),
+            k => k.removed_dof(),
+        };
+        for (axis, dof) in [(0, Dof::Tx), (1, Dof::Ty), (2, Dof::Tz)] {
+            if removed.contains(dof) {
+                hard.push(row_t(w, axis));
+            }
+        }
+        for (axis, dof) in [(0, Dof::Rx), (1, Dof::Ry), (2, Dof::Rz)] {
+            if removed.contains(dof) {
+                hard.push(row_r(w, axis));
+            }
+        }
+        if conn.kind == ConnectorKind::Nested {
+            let z = w.z_axis();
+            // The part body lies on the frame's +Z side; the RECEIVER (first operand)
+            // on the −Z side. So the member lifts out along +Z if it is the part.
+            let lift = if *member_is_b { z } else { [-z[0], -z[1], -z[2]] };
+            claims.push((
+                RetentionClaim {
+                    connector: *ci,
+                    kind: ClaimKind::Lift,
+                    axis: lift,
+                    point: w.trans,
+                    partner: *partner,
+                },
+                row_t(w, 2),
+            ));
+            claims.push((
+                RetentionClaim {
+                    connector: *ci,
+                    kind: ClaimKind::Spin,
+                    axis: z,
+                    point: w.trans,
+                    partner: *partner,
+                },
+                row_r(w, 2),
+            ));
+        }
+    }
+    let hard_rank = twist_rank(&hard);
+    if hard_rank == 6 {
+        return Some(None);
+    }
+    let mut all = hard.clone();
+    all.extend(claims.iter().map(|(_, r)| *r));
+    let full_rank = twist_rank(&all);
+    let free = 6 - full_rank;
+    if full_rank < 6 {
+        return Some(Some(LoosePart {
+            member,
+            shape,
+            reason: LooseReason::ResidualFreedom,
+            residual: DofSet::ALL.difference(rank_label_set(full_rank)),
+            detail: Some(format!(
+                "{free} rigid-body freedom(s) are not removed by its located connectors \
+                 (world-frame rank {full_rank}/6)"
+            )),
+            claims: Vec::new(),
+        }));
+    }
+    // Only the nest claims stand between this part and full constraint: keep the
+    // claims whose removal drops the rank (the ones geometry must prove).
+    let needed: Vec<RetentionClaim> = (0..claims.len())
+        .filter(|&k| {
+            let mut rows = hard.clone();
+            rows.extend(
+                claims
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != k)
+                    .map(|(_, (_, r))| *r),
+            );
+            twist_rank(&rows) < 6
+        })
+        .map(|k| claims[k].0)
+        .collect();
+    let what: Vec<&str> = needed
+        .iter()
+        .map(|c| match c.kind {
+            ClaimKind::Lift => "lifting out of its nest",
+            ClaimKind::Spin => "spinning in its nest",
+        })
+        .collect();
+    Some(Some(LoosePart {
+        member,
+        shape,
+        reason: LooseReason::PendingRetention,
+        residual: DofSet::EMPTY,
+        detail: Some(format!(
+            "held by a form-fit nest; geometry must prove it is retained against {}",
+            what.join(" and ")
+        )),
+        claims: needed,
+    }))
+}
+
+/// Members reachable from ground (member 0) through the connector graph without
+/// passing through `avoid` (`avoid == 0` yields only the ground). Deterministic DFS
+/// over the edge list.
+pub fn reach_avoiding(graph: &AssemblyGraph, avoid: usize) -> Vec<bool> {
+    let n = graph.parts.len();
+    let mut seen = vec![false; n];
+    if n == 0 {
+        return seen;
+    }
+    seen[0] = true;
+    if avoid == 0 {
+        return seen;
+    }
+    let mut stack = vec![0usize];
+    while let Some(cur) = stack.pop() {
+        for e in &graph.edges {
+            let other = if e.a == cur {
+                e.b
+            } else if e.b == cur {
+                e.a
+            } else {
+                continue;
+            };
+            if other < n && other != avoid && !seen[other] {
+                seen[other] = true;
+                stack.push(other);
+            }
+        }
+    }
+    seen
+}
+
+/// A deterministic stand-in label set of size `rank` (the first `rank` DOF in
+/// [`Dof::ALL`] order) so `residual.count()` reports `6 − rank` for a located member,
+/// whose free motions are not axis-labelled.
+fn rank_label_set(rank: usize) -> DofSet {
+    DofSet::from_slice(&Dof::ALL[..rank.min(6)])
+}
+
+/// The numeric rank of a set of 6-column rows: Gaussian elimination with partial
+/// pivoting, in row order (deterministic), pivot tolerance `1e-9`.
+fn twist_rank(rows: &[TwistRow]) -> usize {
+    let mut m: Vec<TwistRow> = rows.to_vec();
+    let mut rank = 0;
+    for col in 0..6 {
+        let mut best = None;
+        let mut best_abs = 1e-9;
+        for (r, row) in m.iter().enumerate().skip(rank) {
+            if row[col].abs() > best_abs {
+                best_abs = row[col].abs();
+                best = Some(r);
+            }
+        }
+        let Some(p) = best else {
+            continue;
+        };
+        m.swap(rank, p);
+        let pivot = m[rank];
+        for row in m.iter_mut().skip(rank + 1) {
+            let f = row[col] / pivot[col];
+            for k in col..6 {
+                row[k] -= f * pivot[k];
+            }
+        }
+        rank += 1;
+        if rank == 6 {
+            break;
+        }
+    }
+    rank
 }
 
 /// The interface ATTACHMENT SITE a connector mates at ON `member`'s side: the
@@ -1017,7 +1923,7 @@ pub fn instructions(design: &Design, graph: &AssemblyGraph) -> AssemblyInstructi
         return AssemblyInstructions { steps };
     }
 
-    steps.push(format!("Place {} (ground).", member_name(graph, 0)));
+    steps.push(format!("Place {} (ground).", member_name(design, graph, 0)));
 
     // BFS from ground, recording each mate as it is first reached (topological,
     // deterministic). Mirrors `solve`'s propagation order.
@@ -1049,7 +1955,7 @@ pub fn instructions(design: &Design, graph: &AssemblyGraph) -> AssemblyInstructi
         if !is_placed {
             steps.push(format!(
                 "{} is NOT constrained to the assembly (no connector path to ground).",
-                member_name(graph, member)
+                member_name(design, graph, member)
             ));
         }
     }
@@ -1073,12 +1979,44 @@ fn mate_step(
         .and_then(|c| design.interfaces.get(c.b).or_else(|| design.interfaces.get(c.a)))
         .map(|i| i.face.name.as_str())
         .unwrap_or("interface");
+    let (who, onto_name) = (
+        member_name(design, graph, member),
+        member_name(design, graph, onto),
+    );
+    // The frame-only connectors read as the physical operation they are, named at the
+    // RECEIVING interface (the pocket / hole / bond spot — the connector's first
+    // operand).
+    let iface = match kind {
+        ConnectorKind::Glued | ConnectorKind::Nested | ConnectorKind::PanelMount => conn
+            .and_then(|c| design.interfaces.get(c.a))
+            .map(|i| i.face.name.as_str())
+            .unwrap_or(iface),
+        _ => iface,
+    };
+    match kind {
+        ConnectorKind::Glued => {
+            return format!(
+                "Bond {who} to {onto_name} at `{iface}` with adhesive (adhesive bond — \
+                 place, then let it cure)."
+            )
+        }
+        ConnectorKind::Nested => {
+            return format!(
+                "Seat {who} in {onto_name} at `{iface}` (form-fit nest — not fastened; it \
+                 must be retained by the parts fitted over it)."
+            )
+        }
+        ConnectorKind::PanelMount => {
+            return format!(
+                "Insert {who} through {onto_name} at `{iface}` and tighten its panel nut \
+                 from behind (panel mount)."
+            )
+        }
+        _ => {}
+    }
     let base = format!(
-        "Mate {} to {} via {} at `{}`.",
-        member_name(graph, member),
-        member_name(graph, onto),
-        kind.name(),
-        iface
+        "Mate {who} to {onto_name} via {} at `{iface}`.",
+        kind.name()
     );
     // For a bolted joint, append the fastener's ISO designation.
     if let Some(fastener) = conn.and_then(|c| c.fastener()) {
@@ -1100,13 +2038,47 @@ fn fastener_designation(part: &StandardPart) -> String {
     )
 }
 
-/// A stable, human name for member `i` (e.g. `part #0`). The surface has no part
-/// names yet (v2), so we name by member index — deterministic and unambiguous.
-fn member_name(graph: &AssemblyGraph, i: usize) -> String {
+/// A stable, human name for member `i` (e.g. `part #0 \`coil\` (shape 7)`): the
+/// member index (unambiguous, deterministic), plus its source binding name when the
+/// `assembly(...)` call recorded one ([`member_display_name`]).
+fn member_name(design: &Design, graph: &AssemblyGraph, i: usize) -> String {
     match graph.parts.get(i) {
-        Some(p) => format!("part #{} (shape {})", p.index, p.shape.0),
+        Some(p) => match source_member_name(design, p.shape) {
+            Some(name) => format!("part #{} `{}` (shape {})", p.index, name, p.shape.0),
+            None => format!("part #{} (shape {})", p.index, p.shape.0),
+        },
         None => format!("part #{i}"),
     }
+}
+
+/// The source binding name recorded for a member shape, if any.
+fn source_member_name(design: &Design, shape: ShapeId) -> Option<&str> {
+    design
+        .member_names
+        .iter()
+        .rev()
+        .find(|(s, _)| *s == shape)
+        .map(|(_, n)| n.as_str())
+}
+
+/// The UNIQUE display name of every member, in member order: the source binding name
+/// (`coil`, `br/a`) or `part-<i>`, de-duplicated deterministically by appending
+/// `-2`, `-3`, … in member order. Used as the product name of the assembled STEP.
+pub fn member_display_names(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(graph.parts.len());
+    for p in &graph.parts {
+        let base = source_member_name(design, p.shape)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("part-{}", p.index));
+        let mut name = base.clone();
+        let mut k = 2;
+        while out.contains(&name) {
+            name = format!("{base}-{k}");
+            k += 1;
+        }
+        out.push(name);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1748,5 +2720,356 @@ mod tests {
         let i = instructions(&d, &g);
         assert_eq!(i.steps.len(), 2);
         assert!(i.steps[1].contains("gear-mesh"));
+    }
+
+    // ---- Located interfaces (mate frames) -----------------------------------
+
+    fn assert_vec_close(a: [f64; 3], b: [f64; 3], what: &str) {
+        for k in 0..3 {
+            assert!((a[k] - b[k]).abs() < 1e-9, "{what}: {a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn transform_axis_angle_round_trips_general_and_half_turn_rotations() {
+        for (axis, angle) in [
+            ([1.0, 0.0, 0.0], 0.6),
+            ([0.3, -0.5, 0.8], 2.2),
+            ([0.0, 1.0, 0.0], std::f64::consts::PI),
+            ([1.0, 1.0, 0.0], std::f64::consts::PI),
+        ] {
+            let r = Transform::rotation(axis[0], axis[1], axis[2], angle).expect("valid axis");
+            let (n, a) = r.axis_angle().expect("a proper rotation");
+            let back = Transform::rotation(n[0], n[1], n[2], a).expect("valid");
+            for i in 0..3 {
+                assert_vec_close(back.rot[i], r.rot[i], "rotation row");
+            }
+            // inverse ∘ self = identity
+            let id = r.inverse().compose(&r);
+            assert!(id.rotation_is_identity());
+        }
+        assert!(Transform::rotation(0.0, 0.0, 0.0, 1.0).is_none());
+    }
+
+    /// A tray (ground) with a TILTED pocket whose cutter is also its locator, and a
+    /// disc located on its own base: the face mate makes the frames coincide, so the
+    /// disc lands exactly on the pocket floor with the pocket's tilt.
+    const LOCATED_TILTED: &str = r#"
+        struct Seat { d: Length }
+        fn main() { emit tray_and_disc(); }
+        fn tray_and_disc() -> Part {
+            let axis: Axis = datum_z();
+            let cutter = move(rotate(cylinder(20.0mm, 30.0mm, axis), 1, 0, 0, 30deg), 25.0mm, 20.0mm, 4.0mm);
+            let tray = cut(box(50.0mm, 40.0mm, 20.0mm), cutter);
+            provide(tray.pocket, Seat { d: 20.0mm }, cutter);
+            let disc = cylinder(18.0mm, 3.0mm, axis);
+            provide(disc.seat, Seat { d: 20.0mm }, disc);
+            connect(tray.pocket, disc.seat);
+            return assembly(tray, disc);
+        }
+    "#;
+
+    #[test]
+    fn construction_frame_follows_move_and_rotate_through_cut() {
+        let d = design_of(LOCATED_TILTED);
+        let tray_iface = d.interfaces.iter().find(|i| i.face.name == "pocket").unwrap();
+        let f = tray_iface.frame.expect("the tray interface is located");
+        assert_vec_close(f.origin, [25.0, 20.0, 4.0], "frame origin = the cutter's move");
+        // +Z of the cutter rotated 30° about +X: (0, -sin30, cos30).
+        let z = [f.rot[0][2], f.rot[1][2], f.rot[2][2]];
+        assert_vec_close(z, [0.0, -0.5, 3f64.sqrt() / 2.0], "frame +Z");
+        let disc_iface = d.interfaces.iter().find(|i| i.face.name == "seat").unwrap();
+        let fd = disc_iface.frame.expect("disc located on itself");
+        assert_vec_close(fd.origin, [0.0, 0.0, 0.0], "identity frame");
+    }
+
+    #[test]
+    fn located_face_mate_places_the_part_on_the_tilted_pocket_floor() {
+        let d = design_of(LOCATED_TILTED);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let p = s.placement(1).expect("the disc is placed");
+        assert_vec_close(p.trans, [25.0, 20.0, 4.0], "disc origin on the pocket floor");
+        assert_vec_close(p.z_axis(), [0.0, -0.5, 3f64.sqrt() / 2.0], "disc axis = pocket axis");
+        assert!(!p.rotation_is_identity(), "a real 3D rotation, not a +Z stack");
+        assert!(frame_diagnostics(&d, &g, &s).is_empty());
+    }
+
+    #[test]
+    fn located_placement_is_symmetric_when_the_receiver_is_placed_second() {
+        // Same mate, but the DISC is the ground: the tray must then be placed so the
+        // frames still coincide (rel(b→a) = F_b ∘ F_a⁻¹).
+        let src = LOCATED_TILTED.replace("assembly(tray, disc)", "assembly(disc, tray)");
+        let d = design_of(&src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let tray_place = s.placement(1).expect("tray placed");
+        let tray_iface = d.interfaces.iter().position(|i| i.face.name == "pocket").unwrap();
+        let w = world_interface_frame(&d, &g, &s, tray_iface, 1).expect("located");
+        assert!(w.rotation_is_identity(), "the pocket frame lands on the disc's identity frame");
+        assert_vec_close(w.trans, [0.0, 0.0, 0.0], "pocket origin at the disc origin");
+        assert!(!tray_place.rotation_is_identity());
+    }
+
+    #[test]
+    fn mixed_located_and_unlocated_interfaces_are_e0358() {
+        let src = LOCATED_TILTED.replace(
+            "provide(disc.seat, Seat { d: 20.0mm }, disc);",
+            "provide(disc.seat, Seat { d: 20.0mm });",
+        );
+        let r = compile(&src);
+        assert!(!r.accepted());
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0358")),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_union_locator_is_e0356() {
+        let src = LOCATED_TILTED.replace(
+            "provide(disc.seat, Seat { d: 20.0mm }, disc);",
+            "provide(disc.seat, Seat { d: 20.0mm }, union(disc, move(disc, 1.0mm, 0.0mm, 0.0mm)));",
+        );
+        let r = compile(&src);
+        assert!(!r.accepted());
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0356")),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    /// Two plates joined by TWO located bolts. With matching hole positions the
+    /// second (redundant) bolt agrees; with a mis-placed hole it is E0365.
+    fn two_bolt_plates(second_hole_x: &str) -> String {
+        format!(
+            r#"
+            struct Hole {{ d: Length }}
+            fn main() {{ emit plates(); }}
+            fn plates() -> Part {{
+                let axis: Axis = datum_z();
+                let base = box(60.0mm, 30.0mm, 6.0mm);
+                let h1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 6.0mm);
+                let h2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 6.0mm);
+                provide(base.h1, Hole {{ d: 3.0mm }}, h1);
+                provide(base.h2, Hole {{ d: 3.0mm }}, h2);
+                let lid = box(60.0mm, 30.0mm, 2.0mm);
+                let k1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 0.0mm);
+                let k2 = move(cylinder(3.0mm, 1.0mm, axis), {second_hole_x}, 15.0mm, 0.0mm);
+                provide(lid.h1, Hole {{ d: 3.0mm }}, k1);
+                provide(lid.h2, Hole {{ d: 3.0mm }}, k2);
+                bolt(base.h1, lid.h1, cap_screw(M3, 10));
+                bolt(base.h2, lid.h2, cap_screw(M3, 10));
+                return assembly(base, lid);
+            }}
+            "#
+        )
+    }
+
+    #[test]
+    fn located_bolts_stack_the_lid_on_the_base_and_agree() {
+        let d = design_of(&two_bolt_plates("50.0mm"));
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let p = s.placement(1).expect("lid placed");
+        assert_vec_close(p.trans, [0.0, 0.0, 6.0], "lid sits on the base top");
+        assert!(p.rotation_is_identity());
+        assert_eq!(s.redundant_connectors.len(), 1);
+        assert!(frame_diagnostics(&d, &g, &s).is_empty());
+        // Two distinct hole sites pin the spin: not loose.
+        assert!(!loose_parts(&d, &g, &s).has_loose());
+    }
+
+    /// A tray (ground) with a round pocket on its top face; `JOIN` is replaced by the
+    /// connector under test joining the pocket to a disc located on its own base.
+    const NEST_TRAY: &str = r#"
+        struct Seat { d: Length }
+        fn main() { emit tray_and_disc(); }
+        fn tray_and_disc() -> Part {
+            let axis: Axis = datum_z();
+            let pocket = move(cylinder(20.0mm, 10.0mm, axis), 25.0mm, 20.0mm, 7.0mm);
+            let tray = cut(box(50.0mm, 40.0mm, 10.0mm), pocket);
+            provide(tray.pocket, Seat { d: 20.0mm }, pocket);
+            let disc = cylinder(19.0mm, 2.0mm, axis);
+            provide(disc.seat, Seat { d: 20.0mm }, disc);
+            JOIN;
+            return assembly(tray, disc);
+        }
+    "#;
+
+    fn nest_tray(join: &str) -> Design {
+        design_of(&NEST_TRAY.replace("JOIN", join))
+    }
+
+    #[test]
+    fn one_glue_fully_constrains_the_part() {
+        let d = nest_tray("glue(tray.pocket, disc.seat)");
+        assert_eq!(d.connectors[0].kind, ConnectorKind::Glued);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        assert_vec_close(s.placement(1).unwrap().trans, [25.0, 20.0, 7.0], "disc on the floor");
+        assert!(!loose_parts(&d, &g, &s).has_loose(), "a bond removes all 6 DOF");
+        let steps = instructions(&d, &g);
+        assert!(steps.steps[1].contains("Bond part #1 `disc`"), "{:?}", steps.steps);
+        assert!(steps.steps[1].contains("adhesive"));
+        assert!(steps.steps[0].contains("`tray`"));
+    }
+
+    #[test]
+    fn one_panel_mount_fully_constrains_the_part() {
+        let d = nest_tray("panel_mount(tray.pocket, disc.seat)");
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        assert!(!loose_parts(&d, &g, &s).has_loose());
+        assert!(instructions(&d, &g).steps[1].contains("panel nut"));
+    }
+
+    #[test]
+    fn a_nest_alone_is_pending_lift_and_spin_retention_never_a_pass() {
+        let d = nest_tray("nest(tray.pocket, disc.seat)");
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        assert!(report.has_loose(), "an unproven nest is fail-safe loose");
+        assert!(!report.has_definite_loose(), "but only pending, not definite");
+        let lp = &report.loose[0];
+        assert_eq!(lp.reason, LooseReason::PendingRetention);
+        let kinds: Vec<ClaimKind> = lp.claims.iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, vec![ClaimKind::Lift, ClaimKind::Spin]);
+        assert_vec_close(lp.claims[0].axis, [0.0, 0.0, 1.0], "lifts out along +Z");
+        assert_vec_close(lp.claims[0].point, [25.0, 20.0, 7.0], "claim at the pocket floor");
+        assert_eq!(lp.claims[0].partner, 0);
+        assert!(instructions(&d, &g).steps[1].contains("form-fit nest"));
+    }
+
+    #[test]
+    fn a_nest_plus_a_bond_needs_no_retention_proof() {
+        let src = NEST_TRAY
+            .replace(
+                "JOIN",
+                "nest(tray.pocket, disc.seat); glue(tray.lip, disc.top)",
+            )
+            .replace(
+                "provide(disc.seat, Seat { d: 20.0mm }, disc);",
+                "provide(disc.seat, Seat { d: 20.0mm }, disc);
+                 provide(tray.lip, Seat { d: 20.0mm }, move(pocket, 0.0mm, 0.0mm, 2.0mm));
+                 provide(disc.top, Seat { d: 20.0mm }, move(disc, 0.0mm, 0.0mm, 2.0mm));",
+            );
+        let d = design_of(&src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        assert!(frame_diagnostics(&d, &g, &s).is_empty());
+        assert!(!loose_parts(&d, &g, &s).has_loose());
+    }
+
+    #[test]
+    fn a_part_glued_only_to_a_nested_part_does_not_fix_it() {
+        // The cap is bonded to the DISC only: it rides out with the disc, so the bond
+        // must not count as holding the disc (the disc stays pending retention).
+        let src = NEST_TRAY
+            .replace("JOIN", "nest(tray.pocket, disc.seat); glue(disc.top, cap.under)")
+            .replace(
+                "provide(disc.seat, Seat { d: 20.0mm }, disc);",
+                "provide(disc.seat, Seat { d: 20.0mm }, disc);
+                 provide(disc.top, Seat { d: 20.0mm }, move(disc, 0.0mm, 0.0mm, 2.0mm));
+                 let cap = box(30.0mm, 30.0mm, 2.0mm);
+                 provide(cap.under, Seat { d: 20.0mm }, cap);",
+            )
+            .replace("assembly(tray, disc)", "assembly(tray, disc, cap)");
+        let d = design_of(&src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        let disc = report.loose.iter().find(|l| l.member == 1).expect("disc flagged");
+        assert_eq!(disc.reason, LooseReason::PendingRetention);
+        assert!(report.loose.iter().all(|l| l.member != 2), "the cap itself is held by the disc");
+    }
+
+    #[test]
+    fn two_located_bolts_through_the_same_hole_leave_the_spin_free() {
+        // Both bolts share ONE hole position (different interface names): the
+        // world-frame rank is 5 (spin about the shared axis) — loose, never a pass.
+        let src = two_bolt_plates("10.0mm")
+            .replace("50.0mm, 15.0mm, 6.0mm", "10.0mm, 15.0mm, 6.0mm");
+        let d = design_of(&src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        assert!(report.has_definite_loose(), "{report:?}");
+        assert_eq!(report.loose[0].reason, LooseReason::ResidualFreedom);
+    }
+
+    #[test]
+    fn frame_only_connectors_require_located_interfaces() {
+        let src = NEST_TRAY
+            .replace("JOIN", "nest(tray.pocket, disc.seat)")
+            .replace(
+                "provide(tray.pocket, Seat { d: 20.0mm }, pocket);",
+                "provide(tray.pocket, Seat { d: 20.0mm });",
+            );
+        let r = compile(&src);
+        assert!(!r.accepted());
+        let e = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0358"))
+            .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
+        assert!(e.message.contains("`pocket` has no locator"), "{}", e.message);
+    }
+
+    #[test]
+    fn member_display_names_come_from_source_bindings_and_dedupe() {
+        let d = nest_tray("glue(tray.pocket, disc.seat)");
+        let g = build_graph(&d);
+        assert_eq!(member_display_names(&d, &g), vec!["tray", "disc"]);
+        // Nested sub-assemblies prefix their leaves.
+        let nested = design_of(SUB_ASSEMBLY_SRC);
+        let gn = build_graph(&nested);
+        assert_eq!(
+            member_display_names(&nested, &gn),
+            vec!["br/a", "br/b", "cover"]
+        );
+    }
+
+    const SUB_ASSEMBLY_SRC: &str = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn plate() -> Solid {
+            let axis: Axis = datum_z();
+            let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
+            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+            provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+            return body;
+        }
+        fn bracket() -> Part {
+            let a = plate();
+            let b = plate();
+            bolt(a.inner, b.inner, cap_screw(M8, 40));
+            bolt(a.left,  b.left,  cap_screw(M8, 40));
+            provide(b.deck,  Bore { d: 8.0mm, fit: H12 });
+            provide(b.mount, Bore { d: 8.0mm, fit: H12 });
+            return assembly(a, b);
+        }
+        fn product() -> Part {
+            let br = bracket();
+            let cover = plate();
+            bolt(br.deck,  cover.inner, cap_screw(M8, 40));
+            bolt(br.mount, cover.left,  cap_screw(M8, 40));
+            return assembly(br, cover);
+        }
+        fn main() { emit product(); }
+    "#;
+
+    #[test]
+    fn a_misplaced_hole_in_a_located_bolt_pattern_is_e0365() {
+        let r = compile(&two_bolt_plates("49.5mm"));
+        assert!(!r.accepted(), "a 0.5mm hole-pattern mismatch must be rejected");
+        let d = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0365"))
+            .unwrap_or_else(|| panic!("E0365 expected: {:?}", r.diagnostics));
+        assert!(d.message.contains("0.5000mm"), "{}", d.message);
     }
 }

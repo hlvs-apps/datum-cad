@@ -108,6 +108,18 @@
 #include <StlAPI_Reader.hxx>
 #include <STEPControl_StepModelType.hxx>
 #include <STEPControl_Writer.hxx>
+// Assembled multi-body STEP (XCAF): named products + colours.
+#include <APIHeaderSection_MakeHeader.hxx>
+#include <STEPCAFControl_Writer.hxx>
+#include <StepData_StepModel.hxx>
+#include <TCollection_ExtendedString.hxx>
+#include <TCollection_HAsciiString.hxx>
+#include <TDataStd_Name.hxx>
+#include <TDocStd_Document.hxx>
+#include <XCAFApp_Application.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 #include <Standard_Failure.hxx>
 #include <StlAPI_Writer.hxx>
 #include <TopAbs_ShapeEnum.hxx>
@@ -3487,6 +3499,101 @@ void OcctCtx::write_step(std::size_t h, rust::Str path) {
                              e.GetMessageString());
   } catch (...) {
     throw std::runtime_error("OCCT STEP export: unknown C++ exception");
+  }
+}
+
+// Write ONE assembled STEP: a top assembly product `top_name` with one component per
+// shape in `handles` (already at its assembled pose — identity instance location),
+// each a NAMED product (`names`, '\n'-separated, same order) carrying its colour
+// (`rgb`, 3 doubles per item). A fresh XCAF document per call (no process-wide
+// state is touched — `Interface_Static` stays untouched so `build -o` is unaffected).
+// The FILE_NAME header is PINNED (name / time stamp / author / organisation) so the
+// same assembly writes byte-identical files.
+void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::Str names,
+                                  rust::Slice<const double> rgb, rust::Str top_name,
+                                  rust::Str path) {
+  try {
+    const std::size_t n = handles.size();
+    if (n == 0) {
+      throw std::runtime_error("an assembly STEP needs at least one member");
+    }
+    if (rgb.size() != 3 * n) {
+      throw std::runtime_error("assembly STEP: one RGB triple per member is required");
+    }
+    std::vector<std::string> name_list;
+    {
+      std::string all = to_std(names);
+      std::size_t start = 0;
+      while (true) {
+        std::size_t nl = all.find('\n', start);
+        name_list.push_back(all.substr(start, nl == std::string::npos ? std::string::npos
+                                                                       : nl - start));
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+      }
+    }
+    if (name_list.size() != n) {
+      throw std::runtime_error("assembly STEP: one name per member is required");
+    }
+    Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+    Handle(TDocStd_Document) doc;
+    app->NewDocument("MDTV-XCAF", doc);
+    if (doc.IsNull()) {
+      throw std::runtime_error("could not create an XCAF document");
+    }
+    Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+    Handle(XCAFDoc_ColorTool) colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+    const std::string top = to_std(top_name);
+    TDF_Label top_label = shapes->NewShape();
+    TDataStd_Name::Set(top_label, TCollection_ExtendedString(top.c_str(), Standard_True));
+    for (std::size_t i = 0; i < n; ++i) {
+      const TopoDS_Shape& s = at(handles[i]);
+      if (s.IsNull()) {
+        throw std::runtime_error("assembly STEP: a member shape is null");
+      }
+      const TCollection_ExtendedString nm(name_list[i].c_str(), Standard_True);
+      TDF_Label part = shapes->AddShape(s, Standard_False);
+      TDataStd_Name::Set(part, nm);
+      colors->SetColor(part, Quantity_Color(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2],
+                                            Quantity_TOC_RGB),
+                       XCAFDoc_ColorGen);
+      TDF_Label comp = shapes->AddComponent(top_label, part, TopLoc_Location());
+      if (comp.IsNull()) {
+        throw std::runtime_error("assembly STEP: could not add a component");
+      }
+      TDataStd_Name::Set(comp, nm);
+    }
+    shapes->UpdateAssemblies();
+
+    STEPCAFControl_Writer writer;
+    writer.SetNameMode(Standard_True);
+    writer.SetColorMode(Standard_True);
+    if (!writer.Transfer(doc, STEPControl_AsIs)) {
+      app->Close(doc);
+      throw std::runtime_error("STEP assembly transfer failed");
+    }
+    // Pin the header so the bytes depend only on the assembly.
+    Handle(StepData_StepModel) model = writer.ChangeWriter().Model();
+    if (!model.IsNull()) {
+      APIHeaderSection_MakeHeader header(model);
+      header.SetName(new TCollection_HAsciiString(top.c_str()));
+      header.SetTimeStamp(new TCollection_HAsciiString("1970-01-01T00:00:00"));
+      header.SetAuthorValue(1, new TCollection_HAsciiString("datum"));
+      header.SetOrganizationValue(1, new TCollection_HAsciiString("datum"));
+      header.SetOriginatingSystem(new TCollection_HAsciiString("datum cad"));
+      header.SetAuthorisation(new TCollection_HAsciiString(""));
+    }
+    const IFSelect_ReturnStatus st = writer.Write(to_std(path).c_str());
+    app->Close(doc);
+    if (st != IFSelect_RetDone) {
+      throw std::runtime_error("STEP assembly write failed");
+    }
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT STEP assembly export: ") + e.GetMessageString());
+  } catch (const std::runtime_error&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT STEP assembly export: unknown C++ exception");
   }
 }
 

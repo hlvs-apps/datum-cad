@@ -195,6 +195,19 @@ fn run_semantic_phases(
     result.deferred_obligations = check.deferred_obligations;
     result.diagnostics.extend(check.diagnostics);
 
+    // Located-interface consistency (kernel-free): a mate frame that cannot be
+    // carried into its member (E0364) or a redundant located connector whose frames
+    // do not coincide in the solved pose (E0365) is rejected by `check` itself.
+    {
+        let graph = crate::assembly::build_graph(&eval.design);
+        let solved = crate::assembly::solve(&eval.design, &graph);
+        result.diagnostics.extend(crate::assembly::frame_diagnostics(
+            &eval.design,
+            &graph,
+            &solved,
+        ));
+    }
+
     // --- Phase: Check / DFM ---
     // Design-for-manufacture obligations (buildability pillar): measure each
     // emitted deliverable against its DECLARED process and reject an
