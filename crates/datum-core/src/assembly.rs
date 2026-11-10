@@ -1085,6 +1085,65 @@ pub fn world_interface_frame(
     Some(place.compose(&f))
 }
 
+/// The BFS parent EDGE (index into `graph.edges`) of each member, propagating from
+/// ground exactly as [`solve`] does: the first edge to reach a member placed it.
+/// `None` for the ground and for a disconnected member. Deterministic.
+pub fn parent_edges(graph: &AssemblyGraph) -> Vec<Option<usize>> {
+    let n = graph.parts.len();
+    let mut parent = vec![None; n];
+    if n == 0 {
+        return parent;
+    }
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (ei, e) in graph.edges.iter().enumerate() {
+        if e.a < n && e.b < n {
+            adj[e.a].push((e.b, ei));
+            adj[e.b].push((e.a, ei));
+        }
+    }
+    let mut placed = vec![false; n];
+    placed[0] = true;
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(0usize);
+    while let Some(cur) = queue.pop_front() {
+        for &(other, ei) in &adj[cur] {
+            if placed[other] {
+                continue;
+            }
+            placed[other] = true;
+            parent[other] = Some(ei);
+            queue.push_back(other);
+        }
+    }
+    parent
+}
+
+/// The WORLD unit direction member `member` is WITHDRAWN along (the reverse of how
+/// it is inserted), read from its BFS parent edge when that connector is LOCATED:
+/// the part body lies on the mate frame's `+Z` side, so the connector's second
+/// operand withdraws along `+Z`, its first along `−Z`. `None` for the ground, an
+/// un-located parent edge, or an underivable frame.
+pub fn located_withdrawal_axis(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    parents: &[Option<usize>],
+    member: usize,
+) -> Option<[f64; 3]> {
+    let edge = graph.edges.get(parents.get(member).copied().flatten()?)?;
+    let conn = design.connectors.get(edge.connector)?;
+    if !connector_is_located(design, conn) {
+        return None;
+    }
+    let (iface, is_b) = if edge.b == member {
+        (conn.b, true)
+    } else {
+        (conn.a, false)
+    };
+    let z = world_interface_frame(design, graph, solved, iface, member)?.z_axis();
+    Some(if is_b { z } else { [-z[0], -z[1], -z[2]] })
+}
+
 /// The member index that owns interface `iface` in this graph (or `None`).
 pub fn interface_owner(design: &Design, iface: usize) -> Option<usize> {
     let owner = member_owner_map(design, &top_level_members(design));
@@ -1536,6 +1595,32 @@ fn located_dof(
         return None;
     }
     let shape = graph.parts[member].shape;
+    // A connector only holds this member if its partner is anchored to ground
+    // INDEPENDENTLY of it: a cover glued only to a nested disc rides out with the
+    // disc, so it must not count as fixing the disc (the "neighbours are fixed" tally
+    // would otherwise false-pass the pair).
+    let reach = reach_avoiding(graph, member);
+    let located: Vec<&AssemblyEdge> = located
+        .into_iter()
+        .filter(|e| {
+            let partner = if e.a == member { e.b } else { e.a };
+            reach.get(partner).copied().unwrap_or(false)
+        })
+        .collect();
+    if located.is_empty() {
+        return Some(Some(LoosePart {
+            member,
+            shape,
+            reason: LooseReason::ResidualFreedom,
+            residual: DofSet::ALL,
+            detail: Some(
+                "it is only attached to parts that themselves hang on it (no independent \
+                 path to ground)"
+                    .into(),
+            ),
+            claims: Vec::new(),
+        }));
+    }
     // Gather each located connector's world frame on THIS member's side.
     let mut frames: Vec<(usize, Transform, &Connector, usize, bool)> = Vec::new();
     for e in &located {
@@ -1684,6 +1769,38 @@ fn located_dof(
         )),
         claims: needed,
     }))
+}
+
+/// Members reachable from ground (member 0) through the connector graph without
+/// passing through `avoid` (`avoid == 0` yields only the ground). Deterministic DFS
+/// over the edge list.
+pub fn reach_avoiding(graph: &AssemblyGraph, avoid: usize) -> Vec<bool> {
+    let n = graph.parts.len();
+    let mut seen = vec![false; n];
+    if n == 0 {
+        return seen;
+    }
+    seen[0] = true;
+    if avoid == 0 {
+        return seen;
+    }
+    let mut stack = vec![0usize];
+    while let Some(cur) = stack.pop() {
+        for e in &graph.edges {
+            let other = if e.a == cur {
+                e.b
+            } else if e.b == cur {
+                e.a
+            } else {
+                continue;
+            };
+            if other < n && other != avoid && !seen[other] {
+                seen[other] = true;
+                stack.push(other);
+            }
+        }
+    }
+    seen
 }
 
 /// A deterministic stand-in label set of size `rank` (the first `rank` DOF in
@@ -1866,7 +1983,16 @@ fn mate_step(
         member_name(design, graph, member),
         member_name(design, graph, onto),
     );
-    // The frame-only connectors read as the physical operation they are.
+    // The frame-only connectors read as the physical operation they are, named at the
+    // RECEIVING interface (the pocket / hole / bond spot — the connector's first
+    // operand).
+    let iface = match kind {
+        ConnectorKind::Glued | ConnectorKind::Nested | ConnectorKind::PanelMount => conn
+            .and_then(|c| design.interfaces.get(c.a))
+            .map(|i| i.face.name.as_str())
+            .unwrap_or(iface),
+        _ => iface,
+    };
     match kind {
         ConnectorKind::Glued => {
             return format!(
@@ -2836,6 +2962,29 @@ mod tests {
         let s = solve(&d, &g);
         assert!(frame_diagnostics(&d, &g, &s).is_empty());
         assert!(!loose_parts(&d, &g, &s).has_loose());
+    }
+
+    #[test]
+    fn a_part_glued_only_to_a_nested_part_does_not_fix_it() {
+        // The cap is bonded to the DISC only: it rides out with the disc, so the bond
+        // must not count as holding the disc (the disc stays pending retention).
+        let src = NEST_TRAY
+            .replace("JOIN", "nest(tray.pocket, disc.seat); glue(disc.top, cap.under)")
+            .replace(
+                "provide(disc.seat, Seat { d: 20.0mm }, disc);",
+                "provide(disc.seat, Seat { d: 20.0mm }, disc);
+                 provide(disc.top, Seat { d: 20.0mm }, move(disc, 0.0mm, 0.0mm, 2.0mm));
+                 let cap = box(30.0mm, 30.0mm, 2.0mm);
+                 provide(cap.under, Seat { d: 20.0mm }, cap);",
+            )
+            .replace("assembly(tray, disc)", "assembly(tray, disc, cap)");
+        let d = design_of(&src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let report = loose_parts(&d, &g, &s);
+        let disc = report.loose.iter().find(|l| l.member == 1).expect("disc flagged");
+        assert_eq!(disc.reason, LooseReason::PendingRetention);
+        assert!(report.loose.iter().all(|l| l.member != 2), "the cap itself is held by the disc");
     }
 
     #[test]

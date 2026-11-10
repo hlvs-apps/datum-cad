@@ -303,6 +303,22 @@ where
     P: FnMut(usize, Option<usize>, &Transform) -> Vec<MotionStep>,
 {
     let n = graph.parts.len();
+    // The planned motions are straight −Z inserts (+ a bayonet twist). A LOCATED
+    // (frame-mated) connector seats its part along its own mate axis, which this
+    // planner does not model yet — refuse loudly rather than emit a wrong path.
+    if let Some(c) = design
+        .connectors
+        .iter()
+        .find(|c| crate::assembly::connector_is_located(design, c))
+    {
+        return Err(Diagnostic::error(
+            "robot-plan does not yet plan LOCATED (frame-mated) connectors: their parts seat \
+             along their own mate axis, not the planner's straight −Z insert; use \
+             `datum assembly` for the order and the assembled STEP",
+            c.span,
+        )
+        .with_code("E0367"));
+    }
     // The BFS parent edge of each member (mirrors `assembly::solve`), so a part's
     // connector to its already-placed parent classifies its motion (bayonet ⇒ twist).
     let parents = parent_edges(graph);

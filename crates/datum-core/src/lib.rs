@@ -138,6 +138,10 @@ pub mod accessibility;
 // generic over the `geom::GeometryBackend` trait, so it builds and tests with no OCCT
 // (the stub yields Indeterminate — never a silent "assemblable").
 pub mod insertion;
+// NEST RETENTION: proves (or disproves) with real geometry that a form-fit `nest`
+// part cannot lift out of — or spin in — its pocket, discharging the
+// `PendingRetention` claims the kernel-free DOF check leaves (E0366).
+pub mod retention;
 // `channel` is the build-time INSERTION-CHANNEL verification check: for every
 // `insertion_channel` node it rebuilds the carved body + seated insert via the SAME
 // `geom::build_channel` derivation the lowering uses, then VERIFIES (not hopes) the

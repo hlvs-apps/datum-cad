@@ -1128,19 +1128,43 @@ fn run_assembly(file: &Path) -> ExitCode {
         );
     }
 
-    // (2) No-loose-parts (DOF) check.
-    let loose = loose_parts(design, &graph, &solved);
+    // (2) No-loose-parts (DOF) check, then the geometric RETENTION proof for every
+    // form-fit `nest` (lift out / spin) the DOF tally could not settle by itself.
+    let mut loose = loose_parts(design, &graph, &solved);
+    let retention = retention_report(design, &graph, &solved, &loose);
+    for r in &retention.results {
+        let what = match r.claim.kind {
+            datum_core::assembly::ClaimKind::Lift => "lift-out",
+            datum_core::assembly::ClaimKind::Spin => "spin",
+        };
+        let tag = match r.status {
+            datum_core::discharge::Status::Pass => "RETAINED",
+            datum_core::discharge::Status::Fail => "NOT RETAINED",
+            datum_core::discharge::Status::Indeterminate => "INDETERMINATE",
+        };
+        println!("{tag}: part #{} nest {what} — {}", r.member, r.detail);
+    }
+    datum_core::retention::apply_retention(&mut loose, &retention);
+    let retention_diags = datum_core::retention::retention_diagnostics(design, &retention);
+    if !retention_diags.is_empty() {
+        eprint!("{}", render_all(&retention_diags, &filename, &source));
+    }
     if loose.has_loose() {
         for l in &loose.loose {
+            let residual = if l.residual.is_empty() || l.detail.is_some() {
+                String::new()
+            } else {
+                format!(": residual free DOF {}", l.residual.describe())
+            };
+            let detail = l
+                .detail
+                .as_ref()
+                .map(|d| format!(": {d}"))
+                .unwrap_or_default();
             eprintln!(
-                "LOOSE: part #{} ({}){}",
+                "LOOSE: part #{} ({}){residual}{detail}",
                 l.member,
                 l.reason.label(),
-                if l.residual.is_empty() {
-                    String::new()
-                } else {
-                    format!(": residual free DOF {}", l.residual.describe())
-                }
             );
         }
     } else {
@@ -1232,7 +1256,7 @@ fn run_assembly(file: &Path) -> ExitCode {
     // `OK:` line and exit 0 — we never print "all clear" while a result is unmeasured
     // (that would be self-contradictory and could green-light CI on an un-checked
     // collision/order/channel).
-    if loose.has_loose() {
+    if loose.has_definite_loose() {
         eprintln!("error: the assembly has loose (under-constrained) part(s)");
         ExitCode::FAILURE
     } else if collision.has_collision() {
@@ -1254,8 +1278,15 @@ fn run_assembly(file: &Path) -> ExitCode {
         let indeterminate = collision.indeterminate() > 0
             || access.indeterminate() > 0
             || order.is_indeterminate()
-            || channels.indeterminate() > 0;
+            || channels.indeterminate() > 0
+            || loose.has_pending();
         if indeterminate {
+            if loose.has_pending() {
+                eprintln!(
+                    "warning: a nested part's retention could not be confidently proven \
+                     (indeterminate)"
+                );
+            }
             if collision.indeterminate() > 0 {
                 eprintln!(
                     "warning: {} collision pair(s) could not be confidently measured (indeterminate)",
@@ -2676,6 +2707,34 @@ fn collision_report(
     use datum_core::geom::StubBackend;
     let mut backend = StubBackend::new();
     datum_core::assembly_collision::check_collisions(design, graph, &mut backend)
+}
+
+/// PROVE every pending `nest` retention claim against the best available backend:
+/// the real OCCT kernel under the `occt` feature, else the stub (every claim
+/// indeterminate — a nested part is never silently reported retained).
+#[cfg(feature = "occt")]
+fn retention_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+    loose: &datum_core::assembly::LooseReport,
+) -> datum_core::retention::RetentionReport {
+    use datum_occt::OcctBackend;
+    let mut backend = OcctBackend::new();
+    datum_core::retention::prove_retention(design, graph, solved, loose, &mut backend)
+}
+
+/// Without OCCT a nest retention claim cannot be measured: indeterminate, never a pass.
+#[cfg(not(feature = "occt"))]
+fn retention_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+    loose: &datum_core::assembly::LooseReport,
+) -> datum_core::retention::RetentionReport {
+    use datum_core::geom::StubBackend;
+    let mut backend = StubBackend::new();
+    datum_core::retention::prove_retention(design, graph, solved, loose, &mut backend)
 }
 
 /// Run the fastener/tool ACCESSIBILITY check against the best available backend:

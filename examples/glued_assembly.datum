@@ -1,0 +1,93 @@
+// glued_assembly.datum — LOCATED connectors: a form-fit nest retained by a bolted
+// lid, a bonded pad, and an assembled multi-body STEP.
+//
+// A printed TRAY (ground) carries two pockets: a round one for a bought DISC (think: a
+// charger coil) and a square one for a bought BOARD (a small PCB). Neither is glued or
+// screwed — they simply `nest` in their pockets. A LID, bolted to the tray by three
+// ISO 4762 M2x6 cap screws, closes over both and is what RETAINS them: `datum assembly`
+// proves with real geometry that neither can lift out (the lid is in the way) or turn
+// (the disc is round — turning it changes nothing; the square board jams against its
+// pocket walls). A rubber PAD is `glue`d onto the lid (an adhesive bond — the BOM
+// lists the adhesive as a consumable).
+//
+// Every interface is LOCATED: `provide(face, Sig { .. }, locator)` names a solid whose
+// construction frame sits on the mating face — the pocket CUTTER itself for a pocket
+// (its frame is on the pocket floor, +Z out of the pocket), the part itself for a part
+// built standing on Z = 0, and a small marker for a hole (its frame on the contact
+// plane). The connector makes the two frames COINCIDE. No part position is written
+// anywhere: the disc lands on the round pocket's floor, the board in its pocket, the
+// lid on the tray top, the pad on the lid — all derived from those frames.
+//
+//   datum check    examples/glued_assembly.datum
+//   datum assembly examples/glued_assembly.datum -o /tmp/glued.step   # exit 0 + STEP
+//   datum bom      examples/glued_assembly.datum     # 3 × M2x6 + adhesive consumable
+
+struct Disc  { d: Length }
+struct Board { w: Length }
+struct Hole  { d: Length }
+struct Pad   { w: Length }
+
+fn main() {
+    process fdm;
+    emit glued_assembly();
+}
+
+// A hole MARKER: a tiny cylinder whose base centre (its frame) sits at (x, y, z) on the
+// contact plane, +Z up. Only its frame matters; it is never built into a part.
+fn hole_at(x: Length, y: Length, z: Length) -> Solid {
+    return move(cylinder(2.0mm, 1.0mm, datum_z()), x, y, z);
+}
+
+fn tray(depth: Length = 12.0mm) -> Solid {
+    let axis: Axis = datum_z();
+    // The pocket cutters ARE the locators: each is built from the pocket floor upward.
+    let disc_pocket  = move(cylinder(20.4mm, 5.0mm, axis), 18.0mm, 20.0mm, depth - 3.0mm);
+    let board_pocket = move(box(12.4mm, 12.4mm, 5.0mm), 36.0mm, 13.8mm, depth - 2.0mm);
+    let t1 = cut(box(60.0mm, 40.0mm, depth), disc_pocket);
+    let t2 = cut(t1, board_pocket);
+    // M2 pilot holes for the lid screws.
+    let t3 = cut(t2, move(cylinder(1.6mm, 8.0mm, axis), 5.0mm, 5.0mm, depth - 7.5mm));
+    let t4 = cut(t3, move(cylinder(1.6mm, 8.0mm, axis), 55.0mm, 5.0mm, depth - 7.5mm));
+    let body = cut(t4, move(cylinder(1.6mm, 8.0mm, axis), 30.0mm, 35.0mm, depth - 7.5mm));
+    provide(body.disc_seat,  Disc  { d: 20.0mm }, disc_pocket);
+    provide(body.board_seat, Board { w: 12.0mm }, board_pocket);
+    provide(body.h1, Hole { d: 2.0mm }, hole_at(5.0mm, 5.0mm, depth));
+    provide(body.h2, Hole { d: 2.0mm }, hole_at(55.0mm, 5.0mm, depth));
+    provide(body.h3, Hole { d: 2.0mm }, hole_at(30.0mm, 35.0mm, depth));
+    return body;
+}
+
+fn lid(t: Length = 2.0mm) -> Solid {
+    let axis: Axis = datum_z();
+    let l1 = cut(box(60.0mm, 40.0mm, t), move(cylinder(2.4mm, 4.0mm, axis), 5.0mm, 5.0mm, -1.0mm));
+    let l2 = cut(l1, move(cylinder(2.4mm, 4.0mm, axis), 55.0mm, 5.0mm, -1.0mm));
+    let body = cut(l2, move(cylinder(2.4mm, 4.0mm, axis), 30.0mm, 35.0mm, -1.0mm));
+    // The lid's hole frames sit on its UNDERSIDE (the contact plane with the tray).
+    provide(body.h1, Hole { d: 2.0mm }, hole_at(5.0mm, 5.0mm, 0.0mm));
+    provide(body.h2, Hole { d: 2.0mm }, hole_at(55.0mm, 5.0mm, 0.0mm));
+    provide(body.h3, Hole { d: 2.0mm }, hole_at(30.0mm, 35.0mm, 0.0mm));
+    // Where the pad is bonded: a marker on the lid's TOP face.
+    provide(body.pad_spot, Pad { w: 10.0mm }, move(box(10.0mm, 10.0mm, 1.0mm), 40.0mm, 26.0mm, t));
+    return body;
+}
+
+pub fn glued_assembly() -> Part {
+    let base  = tray();
+    let cover = lid();
+    // Bought parts, modeled as simple solids standing on Z = 0 (their own frames).
+    let disc  = cylinder(20.0mm, 2.5mm, datum_z());
+    let board = box(12.0mm, 12.0mm, 1.6mm);
+    let pad   = box(10.0mm, 10.0mm, 2.0mm);
+    provide(disc.seat,   Disc  { d: 20.0mm }, disc);
+    provide(board.seat,  Board { w: 12.0mm }, board);
+    provide(pad.bottom,  Pad   { w: 10.0mm }, pad);
+
+    nest(base.disc_seat, disc.seat);        // form-fit: retained by the lid
+    nest(base.board_seat, board.seat);      // form-fit: retained by the lid
+    bolt(base.h1, cover.h1, cap_screw(M2, 6));
+    bolt(base.h2, cover.h2, cap_screw(M2, 6));
+    bolt(base.h3, cover.h3, cap_screw(M2, 6));
+    glue(cover.pad_spot, pad.bottom);       // adhesive bond
+
+    return assembly(base, disc, board, cover, pad);
+}
