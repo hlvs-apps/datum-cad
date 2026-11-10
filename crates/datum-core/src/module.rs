@@ -650,6 +650,14 @@ impl Loader {
                     diagnostics: &mut self.diagnostics,
                 };
                 for item in parsed.program {
+                    // An IMPORTED module's `fn main` is INERT: only the entry file's main
+                    // counts, so a deliverable file (its own `fn main` + `emit`) is also
+                    // an importable library. Its main is dropped before rewriting, so its
+                    // `process` / `emit` neither run nor error (E0100) here — they are
+                    // checked when that file is itself the entry.
+                    if !prefix.is_empty() && matches!(&item, Item::Fn(f) if f.is_main()) {
+                        continue;
+                    }
                     if let Some(item) = rw.rewrite_item(item) {
                         program.push(item);
                     }
@@ -690,6 +698,9 @@ impl Loader {
                 let parsed = crate::parser::parse_source(&text);
                 for item in &parsed.program {
                     let (name, span, is_pub) = match item {
+                        // A non-entry module's `fn main` is inert (dropped from the flat
+                        // program), so it is not a symbol importers could name either.
+                        Item::Fn(f) if f.is_main() && !prefix.is_empty() => continue,
                         Item::Fn(f) => (f.name.node.clone(), f.name.span, f.vis.is_public()),
                         Item::Struct(s) => (s.name.node.clone(), s.name.span, s.vis.is_public()),
                         // `import_geometry <name> "path";` binds a module-scoped

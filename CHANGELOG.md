@@ -59,6 +59,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **A file with `fn main` is importable.** Only the entry file's `main` counts; an imported
+  module's `fn main` is inert (its `process` / `emit` neither run nor raise `E0100`), so a part file
+  is both a buildable deliverable and a library an assembly reuses (LANGUAGE §3.1).
 - **`require` / `ensure` messages keep the source's parentheses.** One precedence-aware printer
   (`datum_core::pretty`) renders predicates and `configure` formulas: `require((a + b) * 2 <= 5mm)`
   now reports `(a + b) * 2 <= 5mm`, not `a + b * 2 <= 5mm`.

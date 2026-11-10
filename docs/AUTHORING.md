@@ -99,6 +99,11 @@ files each declare `fn main` is a folder of scripts, so each compiles alone). A 
 or misspelled import is one `E0381` at the `import`; importing a non-`.datum` file is
 `E0381` (use `import_geometry` for STEP/STL); a non-`pub` helper is `E0385`.
 
+A deliverable can ALSO be the library: importing a file that has its own `fn main` is
+fine — only the entry file's `main` runs (the imported one is inert), so `bracket.datum`
+(`fn main` + `pub fn bracket`) builds on its own AND an assembly file can
+`import "bracket.datum";` and call `bracket::bracket(...)`.
+
 ### Importing foreign geometry (`import_geometry`)
 
 `import_geometry <name> "path";` references an external **STEP/STL** B-rep as an

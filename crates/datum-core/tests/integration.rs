@@ -3606,3 +3606,47 @@ fn a_failed_require_message_keeps_the_source_grouping_parentheses() {
         "never the regrouped form: {msgs:?}"
     );
 }
+
+#[test]
+fn a_file_with_its_own_fn_main_is_importable_and_its_main_is_inert() {
+    // G1: a deliverable file (its own `fn main` + `pub fn`) is also a library. The
+    // imported main neither runs nor raises E0100; only the entry's emit counts.
+    let dir = std::env::temp_dir().join(format!("datum_g1_inert_main_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("part_with_main.datum"),
+        "fn main() {\n    process cnc_mill;\n    emit plate(w: 5.0mm);\n}\n\
+         pub fn plate(w: Length = 20.0mm) -> Solid {\n    return box(w, w, 2.0mm);\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("uses_part.datum"),
+        "import \"part_with_main.datum\";\nfn main() {\n    process fdm;\n    \
+         emit part_with_main::plate(w: 30.0mm);\n}\n",
+    )
+    .unwrap();
+
+    let r = compile_path(&dir.join("uses_part.datum"));
+    assert!(r.accepted(), "the importer compiles: {:?}", r.diagnostics);
+    assert_eq!(r.emits.len(), 1, "only the entry's emit is a deliverable");
+    assert_eq!(r.emits[0].name, "plate");
+    assert_eq!(r.default_process.as_deref(), Some("fdm"), "only the entry's process");
+
+    // The imported file still builds on its own (its main is the entry there).
+    let own = compile_path(&dir.join("part_with_main.datum"));
+    assert!(own.accepted(), "the part file builds alone: {:?}", own.diagnostics);
+    assert_eq!(own.emits.len(), 1);
+    assert_eq!(own.default_process.as_deref(), Some("cnc_mill"));
+
+    // An imported `main` is not a nameable item.
+    std::fs::write(
+        dir.join("uses_part.datum"),
+        "import \"part_with_main.datum\";\nfn main() {\n    process fdm;\n    \
+         part_with_main::main();\n    emit part_with_main::plate();\n}\n",
+    )
+    .unwrap();
+    let bad = compile_path(&dir.join("uses_part.datum"));
+    assert!(!bad.accepted(), "`alias::main` names nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}

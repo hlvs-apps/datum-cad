@@ -273,6 +273,22 @@ path that does not exist or cannot be read is **one** `E0381` at the `import` (c
 reason); an imported file that is not a `.datum` source is `E0381` too (it is never read — a
 STEP/STL asset belongs in `import_geometry`, §3.5).
 
+**A deliverable file is importable.** Only the ENTRY file's `fn main` counts. An imported
+file (or directory) may declare its own `fn main` — it is **inert** there: its `process` /
+`emit` neither run nor error, it adds no deliverable, and `alias::main` names nothing. So one
+file can be both a buildable part (`datum build bracket.datum`) and a library an assembly
+reuses:
+
+```datum
+// bracket.datum — buildable on its own
+fn main() { process fdm; emit bracket(); }
+pub fn bracket(w: Length = 40.0mm) -> Solid { return box(w, 20.0mm, 3.0mm); }
+
+// rig.datum — reuses it; only THIS main's emit is a deliverable
+import "bracket.datum";
+fn main() { process fdm; emit bracket::bracket(w: 60.0mm); }
+```
+
 ### 3.2 `struct`
 
 ```ebnf
@@ -335,7 +351,8 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> So
 
 `pub fn` / `pub struct` are exported. `fn main` is the entry point (detected by name). `main`
 takes no parameters, returns unit, and is the **only** function that may contain `process` /
-`emit` statements.
+`emit` statements. Only the entry module's `main` runs; an imported module's `main` is inert
+(§3.1).
 
 ### 3.5 `import_geometry` (Pillar 5)
 
