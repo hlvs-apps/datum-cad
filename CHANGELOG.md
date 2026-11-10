@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## Unreleased
+
+### Added
+
+- **Small fasteners: ISO 4762 M2 / M2.5 cap screws and ISO 4032 M2 / M2.5 nuts.** `cap_screw(M2, 6)`,
+  `cap_screw(M2_5, 8)` (M2.5 is spelled `M2_5` — `M2.5` is not one token — and designated `M2.5x8`),
+  `hex_nut(M2)`; M2 lengths 3–20, M2.5 lengths 4–25.
+
 ## [0.9.0.0] - 2026-07-07
 
 This release brings the whole **robot-assembly** line of work onto `main`: the declared

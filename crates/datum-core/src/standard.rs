@@ -87,7 +87,7 @@ const BEARING_HOUSING_FIT: &str = "H7";
 /// at the nominal diameter) in the made part. Its envelope is a coarse two-segment
 /// stack (shank cylinder + head cylinder) — explicitly NOT a thread.
 ///
-/// Errors (never panics) when the size is outside the modeled M3..M12 subset, the
+/// Errors (never panics) when the size is outside the modeled M2..M12 subset, the
 /// designation carries no length, or the length is not a listed standard length.
 pub fn cap_screw(designation: &str, span: Span) -> Result<StandardPart, BuildError> {
     let thread = norms::parse_metric_thread(designation).ok_or_else(|| {
@@ -102,7 +102,7 @@ pub fn cap_screw(designation: &str, span: Span) -> Result<StandardPart, BuildErr
     })?;
     let cs = norms::cap_screw(thread.nominal).ok_or_else(|| {
         BuildError::new(format!(
-            "cap screw size {} is not in the modeled ISO 4762 subset (M3..M12)",
+            "cap screw size {} is not in the modeled ISO 4762 subset (M2..M12)",
             thread.size_designation()
         ))
     })?;
@@ -163,7 +163,7 @@ pub fn cap_screw(designation: &str, span: Span) -> Result<StandardPart, BuildErr
 /// conservative cylinder of the across-CORNERS diameter over the nut thickness —
 /// a coarse outer bound on the true hex prism.
 ///
-/// Errors (never panics) when the size is outside the modeled M3..M12 subset, or
+/// Errors (never panics) when the size is outside the modeled M2..M12 subset, or
 /// a length was supplied (a nut has no length).
 pub fn hex_nut(designation: &str, span: Span) -> Result<StandardPart, BuildError> {
     let thread = norms::parse_metric_thread(designation).ok_or_else(|| {
@@ -178,7 +178,7 @@ pub fn hex_nut(designation: &str, span: Span) -> Result<StandardPart, BuildError
     }
     let nut = norms::hex_nut(thread.nominal).ok_or_else(|| {
         BuildError::new(format!(
-            "hex nut size {} is not in the modeled ISO 4032 subset (M3..M12)",
+            "hex nut size {} is not in the modeled ISO 4032 subset (M2..M12)",
             thread.size_designation()
         ))
     })?;
@@ -400,6 +400,26 @@ mod tests {
         assert!(cap_screw("M8", span()).is_err());
         // Garbage.
         assert!(cap_screw("nonsense", span()).is_err());
+    }
+
+    #[test]
+    fn small_cap_screws_and_nuts_canonicalize_their_designation() {
+        // M2 and M2.5 (source spelling `M2_5`) are in the ISO 4762 / ISO 4032 tables.
+        let m2 = cap_screw("M2x6", span()).expect("M2x6 builds");
+        assert_eq!(m2.designation, "M2x6");
+        assert_eq!(m2.dimensions["head_diameter"].value, 3.8);
+        assert_eq!(m2.dimensions["key_size"].value, 1.5);
+        assert_eq!(m2.dimensions["pitch"].value, 0.4);
+        let m25 = cap_screw("M2_5x8", span()).expect("M2_5x8 builds");
+        assert_eq!(m25.designation, "M2.5x8");
+        assert_eq!(m25.dimensions["nominal"].value, 2.5);
+        assert_eq!(m25.dimensions["head_height"].value, 2.5);
+        // M2x25 is past the M2 stocked range (3..20).
+        assert!(cap_screw("M2x25", span()).is_err());
+        let nut = hex_nut("M2_5", span()).expect("M2.5 nut builds");
+        assert_eq!(nut.designation, "M2.5");
+        assert_eq!(nut.dimensions["width_across_flats"].value, 5.0);
+        assert_eq!(nut.dimensions["thickness"].value, 2.0);
     }
 
     // -- hex nut ------------------------------------------------------------

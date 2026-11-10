@@ -422,14 +422,14 @@ know).
 #### E0343 — standard part build failure (genuinely fires)
 The norm factory rejected the designation: an unknown/unmodeled size, an unstocked length, a nut
 given a length, etc. Message comes from the standard-part layer, e.g. `cap screw size M7 is not in the
-modeled ISO 4762 subset (M3..M12)`.
+modeled ISO 4762 subset (M2..M12)`.
 ```
 fn main() { let s = cap_screw(M7, 20); emit s; }   // [E0343] M7 not in the modeled subset
 ```
 **Fix:** stay inside the modeled subsets:
-- **`cap_screw(size, length)`** — sizes **M3–M12**, and `length` must be a **stocked** standard
+- **`cap_screw(size, length)`** — sizes **M2–M12**, and `length` must be a **stocked** standard
   length for that size (e.g. `M8x20` valid; `M8x23` rejected). A cap screw **requires** a length.
-- **`hex_nut(size)`** — sizes **M3–M12**, **no** length.
+- **`hex_nut(size)`** — sizes **M2–M12**, **no** length.
 - **`ball_bearing(designation)`** — exactly one of `623 625 608 6000 6200 6201`.
 
 Other standard-part codes (`E0340` `cap_screw` arity, `E0341` `hex_nut` arity, `E0342`
@@ -1255,7 +1255,7 @@ change the design so the obligation's measured predicate holds.
 | `clearance(a,b)` bound to a `let` | E0313 | use it only inside `obligation(pred, proc)` |
 | `assembly(a, screw)` | E0314 | join purchased parts via `bolt(…)`, not directly |
 | `provide(f, …)` twice on the same face | E0332 | one interface per face |
-| `cap_screw(M7, 20)` / `M8x23` | E0343 | use the modeled subset (M3–M12; stocked lengths) |
+| `cap_screw(M7, 20)` / `M8x23` | E0343 | use the modeled subset (M2–M12; stocked lengths) |
 | no `fn main` | E0390 | add `fn main() { … emit …; }` |
 | `fn main` with no `emit` | E0391 | add at least one `emit <deliverable>;` |
 | `import "../x"` / absolute path | E0389 | import only inside the project tree |

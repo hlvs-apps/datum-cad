@@ -1121,12 +1121,16 @@ fractional/negative number is rejected (`E0344`/`E0345`). They return `StandardP
 
 Only the modeled subsets exist; outside them is `E0343` at eval/check.
 
-- **Cap screws (ISO 4762), M3–M12.** Each size has a stocked set of standard lengths; an
+- **Cap screws (ISO 4762), M2–M12.** Each size has a stocked set of standard lengths; an
   unlisted length is rejected (e.g. `M8x20` is valid, `M8x23` is not). `cap_screw` requires a
-  length. Sizes and standard lengths (mm):
+  length. **M2.5 is spelled `M2_5`** in source (`M2.5` is not a single token; the underscore is
+  the decimal separator, like DIN's `M2,5`) — `cap_screw(M2_5, 6)` is designated `M2.5x6`.
+  Sizes and standard lengths (mm):
 
   | M | dk | k | s | pitch | standard lengths |
   |---|---|---|---|---|---|
+  | 2 | 3.8 | 2 | 1.5 | 0.4 | 3,4,5,6,8,10,12,16,20 |
+  | 2.5 (`M2_5`) | 4.5 | 2.5 | 2.0 | 0.45 | 4,5,6,8,10,12,16,20,25 |
   | 3 | 5.5 | 3 | 2.5 | 0.5 | 6,8,10,12,16,20,25,30 |
   | 4 | 7.0 | 4 | 3.0 | 0.7 | 6,8,10,12,16,20,25,30,35,40 |
   | 5 | 8.5 | 5 | 4.0 | 0.8 | 8,10,12,16,20,25,30,35,40,50 |
@@ -1135,10 +1139,12 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   | 10 | 16.0 | 10 | 8.0 | 1.5 | 16,20,25,30,35,40,50,60,70,80,100 |
   | 12 | 18.0 | 12 | 10.0 | 1.75 | 20,25,30,35,40,50,60,70,80,100,120 |
 
-- **Hex nuts (ISO 4032), M3–M12.** A nut must **not** carry a length.
+- **Hex nuts (ISO 4032), M2–M12.** A nut must **not** carry a length.
 
   | M | s (AF) | m (thickness) | pitch |
   |---|---|---|---|
+  | 2 | 4.0 | 1.6 | 0.4 |
+  | 2.5 (`M2_5`) | 5.0 | 2.0 | 0.45 |
   | 3 | 5.5 | 2.4 | 0.5 |
   | 4 | 7.0 | 3.2 | 0.7 |
   | 5 | 8.0 | 4.7 | 0.8 |
