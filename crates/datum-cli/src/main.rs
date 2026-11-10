@@ -1534,6 +1534,15 @@ fn draw(
     for w in &warnings {
         println!("note: {w}");
     }
+    // Nor is a nudged section plane: the sheet's label says so, and so does the CLI.
+    for sec in drawing.sections.iter().filter(|s| s.nudged()) {
+        println!(
+            "note: {} lies on a planar face of the part; cut at {}={} instead (the label says so)",
+            sec.spec.label(),
+            sec.spec.axis.letter(),
+            datum_core::ir::format_value(sec.cut_offset),
+        );
+    }
 
     // Dispatch on the output extension (already validated by `run_draw` to be one of
     // svg/pdf/png). All three render the SAME `drawing`, so the formats can never
@@ -2145,7 +2154,7 @@ fn robot_plan_infer(
             &solve,
             DEFAULT_JAW_MAX_MM,
             |i| {
-                backend_ref.measure_bbox(base[i]).map_err(|e| {
+                backend_ref.measure_bbox_tight(base[i]).map_err(|e| {
                     let mut d = e.into_diagnostic(span);
                     if d.code.is_none() {
                         d = d.with_code("E0602");

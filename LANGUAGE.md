@@ -1355,8 +1355,11 @@ Subcommands (each accepts a `.datum` file or a module directory):
   right, `+Z` up); `Z` sections from `+Z`, a plan view looking down (`+X` right, `+Y` up). Sections share
   the four-view scale unless one would not fit its slot (then one smaller shared scale, named in each
   label). The line drawing stays **byte-deterministic** in all three formats, and a sheet **without**
-  `--section` is byte-for-byte unchanged. A plane outside the part's extent, lying on a planar face, or
-  cutting no material is **`E0484`** (exit **1**, never a blank view); a malformed spec or more than 8
+  `--section` is byte-for-byte unchanged. A plane lying exactly **on a planar face** (a pocket floor, a
+  step) is cut **0.01 mm past it** instead — `+axis` first, then `−axis` — and the view is labeled
+  `SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)` with a `note:` on stdout (the section keeps its requested
+  identity, e.g. SVG `data-section="SECTION Z=10"`). A plane outside the part's extent, cutting no material,
+  or on a face where neither nudge sections the part is **`E0484`** (exit **1**, never a blank view); a malformed spec or more than 8
   sections is a usage error (exit **2**). On a `--color` sheet, sections stay line views.
 
   **Hidden (dashed) lines.** A feature occluded behind material — e.g. a through-bore in an edge-on

@@ -771,6 +771,21 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Whether the axis-aligned plane `p[axis] = offset` lies ON a planar face of solid
+    /// `h` (the face's trimmed extent sits on the plane within 1e-6 mm) — the probe
+    /// `datum draw --section` uses to NUDGE such a plane off the face (see
+    /// [`crate::draw::project_sections`]) instead of failing. A measurement: it builds
+    /// nothing. The default answers `false`, which is safe — [`section`](Self::section)
+    /// itself still refuses an on-face plane with `E0484`, never cutting ambiguously.
+    fn section_plane_on_face(
+        &mut self,
+        _h: Handle,
+        _axis: usize,
+        _offset: f64,
+    ) -> GeometryResult<bool> {
+        Ok(false)
+    }
+
     /// Triangulate solid `h` into a [`TriMesh`] for in-process 3D preview ("Lane A" of
     /// the `datum configure` GUI) — the built solid as a triangle mesh the viewport
     /// renders directly, WITHOUT round-tripping through an STL file on disk. The mesh
@@ -1102,8 +1117,9 @@ pub trait GeometryBackend {
     /// exact-geometry box (`Bnd_Box` + `BRepBndLib::Add`, like
     /// [`GeometryBackend::bounding_extent`]) and returns its `min`/`max` corners. Like
     /// `bounding_extent` it is a fast CONSERVATIVE enclosure (it may be looser than the
-    /// part) — right for safety bounds (robot grasp clearance, motion-inference radii);
-    /// a dimension shown to the user comes from [`GeometryBackend::measure_bbox_tight`].
+    /// part) — right for safety bounds (motion-inference radii); a dimension shown to
+    /// the user, or a point placed ON the part (the robot-plan grip), comes from
+    /// [`GeometryBackend::measure_bbox_tight`].
     ///
     /// The default errors so a backend that measures no boxes need not provide it — an
     /// unmeasurable `measure_bbox` surfaces as a clean `Err` (mapped to *indeterminate*

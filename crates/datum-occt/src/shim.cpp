@@ -1361,8 +1361,9 @@ rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double 
       ctx->Display(ais, Standard_False);
     }
 
-    // Orient the camera from the requested view direction + page-up. SetProj points the
-    // eye along `(dx,dy,dz)`; SetUp sets the page-up. A degenerate up (parallel to the
+    // Orient the camera from the requested view direction + page-up. SetProj places the
+    // EYE on the `+(dx,dy,dz)` side, looking back at the part (the same side as the HLR
+    // projector — `draw::ViewDir` relies on it); SetUp sets the page-up. A degenerate up (parallel to the
     // direction) makes V3d throw — fall back to the standard iso orientation so a bad up
     // never aborts the render. Then frame the part (FitAll) and draw.
     try {
@@ -2300,6 +2301,36 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
     throw std::runtime_error(std::string("section: ") + msg);
   } catch (...) {
     throw std::runtime_error("OCCT section: unknown C++ exception");
+  }
+}
+
+bool OcctCtx::section_plane_on_face(std::size_t h, std::size_t axis, double offset) {
+  try {
+    if (axis > 2) {
+      throw std::runtime_error("the section axis must be 0 (X), 1 (Y) or 2 (Z)");
+    }
+    if (!std::isfinite(offset)) {
+      throw std::runtime_error("the section offset must be finite");
+    }
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("the shape to probe is null");
+    }
+    // The SAME test `section` refuses with (face_on_plane), so a plane this probe calls
+    // off-face is never refused by `section` as on-face.
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+      if (face_on_plane(TopoDS::Face(ex.Current()), axis, offset)) {
+        return true;
+      }
+    }
+    return false;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT section_plane_on_face: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("section_plane_on_face: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT section_plane_on_face: unknown C++ exception");
   }
 }
 

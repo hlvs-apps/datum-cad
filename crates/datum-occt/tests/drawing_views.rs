@@ -85,22 +85,31 @@ fn top_is_seen_from_above_and_right_from_plus_x() {
 
 #[test]
 fn the_title_block_overall_is_the_tight_extent() {
-    // A Ø20 cylinder rotated 30° about X: its exact extents are analytic, and the
-    // conservative `BRepBndLib::Add` box is looser than them on a tilted curved solid.
+    // A Ø20×40 cylinder with both rims filleted R2, tilted 30° about X. Its exact extents
+    // are analytic: the filleted cylinder is an R8 cylinder over z 2..38 grown by an R2
+    // ball, so along a unit direction u its support is
+    //   max(u·c0, u·c1) + 8·|u⊥| + 2   (c0 = 2a, c1 = 38a, a the tilted axis).
+    // The fillet tori make the conservative `BRepBndLib::Add` box visibly loose (it boxes
+    // their B-spline/UV extent), which is exactly the reported bug.
     let mut b = OcctBackend::new();
     let cyl = b.cylinder(20.0, 40.0).expect("cylinder");
-    let tilted = b.rotate(cyl, 1.0, 0.0, 0.0, 30f64.to_radians()).expect("tilt");
+    let rounded = b.fillet(cyl, 2.0).expect("fillet the rims");
+    let part = b.rotate(rounded, 1.0, 0.0, 0.0, 30f64.to_radians()).expect("tilt");
+
+    // Guard: the fixture really separates the two boxes, so this test proves something.
+    let loose = b.measure_bbox(part).expect("loose bbox");
+    assert!(
+        loose.max[0] - loose.min[0] > 20.05,
+        "the conservative box must be loose on this fixture: {loose:?}"
+    );
+
     let (drawing, _) =
-        project_drawing(&mut b, tilted, "tilted".to_string(), "test".to_string()).expect("draw");
+        project_drawing(&mut b, part, "tilted".to_string(), "test".to_string()).expect("draw");
     let (w, d, h) = drawing.overall.expect("measured overall");
     let (s, c) = (30f64.to_radians().sin(), 30f64.to_radians().cos());
-    // Axis along (0, -sin, cos) after the +30° X rotation; radius 10, height 40.
-    let ey = 40.0 * s + 2.0 * 10.0 * c;
-    let ez = 40.0 * c + 2.0 * 10.0 * s;
+    let ey = 36.0 * s + 16.0 * c + 4.0;
+    let ez = 36.0 * c + 16.0 * s + 4.0;
     assert!((w - 20.0).abs() < 1e-3, "X extent {w} vs 20");
     assert!((d - ey).abs() < 1e-3, "Y extent {d} vs {ey}");
     assert!((h - ez).abs() < 1e-3, "Z extent {h} vs {ez}");
-    // The tight box agrees with the backend's tight measurement.
-    let bb = b.measure_bbox_tight(tilted).expect("tight bbox");
-    assert!(((bb.max[2] - bb.min[2]) - ez).abs() < 1e-3);
 }

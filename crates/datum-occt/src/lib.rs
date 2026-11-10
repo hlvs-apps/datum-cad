@@ -219,6 +219,14 @@ mod ffi {
             keep_above: bool,
             out_faces: &mut Vec<f64>,
         ) -> Result<usize>;
+        // True iff the plane p[axis] = offset lies ON a planar face of `h` (the same test
+        // `section` refuses with) — the probe `datum draw --section` nudges on.
+        fn section_plane_on_face(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            axis: usize,
+            offset: f64,
+        ) -> Result<bool>;
         fn sweep(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -714,6 +722,13 @@ impl GeometryBackend for OcctBackend {
             remainder: Handle(remainder),
             faces,
         })
+    }
+
+    fn section_plane_on_face(&mut self, h: Handle, axis: usize, offset: f64) -> GeometryResult<bool> {
+        self.ctx
+            .pin_mut()
+            .section_plane_on_face(h.0, axis, offset)
+            .map_err(err)
     }
 
     fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {

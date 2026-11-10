@@ -22,6 +22,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   bin now reads 59.53 mm tall instead of 66.5 mm. The `--section` extent check uses it too.
   Internal safety bounds (sweep/insertion/retraction lengths, grasp boxes) keep the fast
   conservative box.
+- **`datum draw --section` on a face no longer fails:** a plane lying exactly on a planar face
+  (a pocket floor, a step) is cut 0.01 mm past it (`+axis` first, then `−axis`), labelled
+  `SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)` with a `note:`; `E0484` only when neither
+  nudge sections the part (the message lists each plane tried).
+- **Robot-plan grasp uses the tight box** (the grip point sits on the part, not on a loose
+  box above a curved top); configure-GUI dimension projection uses the projector's page-Y.
 - **Clippy gate:** two `collapsible_match` errors from the newer clippy in `history.rs`.
 
 ## [0.9.0.0] - 2026-07-07

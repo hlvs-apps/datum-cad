@@ -242,6 +242,11 @@ struct OcctCtx {
   std::size_t section(std::size_t h, std::size_t axis, double offset, bool keep_above,
                       rust::Vec<double>& out_faces);
 
+  // True iff the plane p[axis] = offset lies ON a planar face of `h` (the face's tight
+  // trimmed extent along `axis` within 1e-6 mm of the plane at both ends) — the probe
+  // `datum draw --section` uses to nudge such a plane off the face. Builds nothing.
+  bool section_plane_on_face(std::size_t h, std::size_t axis, double offset);
+
   // Sweep + loft (Pillar 2 Phase 3).
   // Drag the planar profile FACE `h` along an EXACT spine the lowerer parameterized:
   //   `kind` 0 = ARC: a true circular-arc edge of `radius` swept through `angle`

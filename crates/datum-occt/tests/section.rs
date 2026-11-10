@@ -119,15 +119,23 @@ fn y_section_keeps_y_above_the_plane_seen_from_the_front() {
 }
 
 #[test]
-fn a_plane_on_a_face_or_outside_the_part_is_e0484() {
+fn a_plane_on_a_face_is_nudged_and_one_outside_the_part_is_e0484() {
     let mut b = OcctBackend::new();
     let part = holed_block(&mut b);
-    // z = 8 is the hole's floor: an ambiguous cut, refused by the kernel op.
-    let err = project_sections(&mut b, part, &[SectionSpec { axis: SectionAxis::Z, offset: 8.0 }])
-        .expect_err("a plane on a face is ambiguous");
+    // z = 8 is the hole's floor: the raw kernel op refuses the ambiguous cut ...
+    assert!(b.section_plane_on_face(part, 2, 8.0).expect("probe"));
+    assert!(!b.section_plane_on_face(part, 2, 12.0).expect("probe"));
+    let err = b.section(part, 2, 8.0, false).expect_err("the raw op refuses an on-face plane");
     assert_eq!(err.code.as_deref(), Some("E0484"), "{err:?}");
     assert!(err.message.contains("coincides with a planar face"), "{}", err.message);
-    // Outside the extent: refused before any cut, naming the extent.
+    // ... and `project_sections` nudges it to z = 8.01, which cuts through the bottom of
+    // the hole: a rectangle with the round hole in it.
+    let sec = one(&mut b, part, SectionAxis::Z, 8.0);
+    assert!(sec.nudged() && (sec.cut_offset - 8.01).abs() < 1e-12, "{}", sec.cut_offset);
+    assert_eq!(sec.label(), "SECTION Z=8 (CUT AT Z=8.01: PLANE ON A FACE)");
+    let area: f64 = sec.faces.iter().map(|f| face_area(f).abs()).sum();
+    assert!((area - (1200.0 - PI * 25.0)).abs() < 0.5, "the ring around the hole: {area}");
+    // Outside the extent: refused before any cut, naming the extent (never nudged in).
     let err = project_sections(&mut b, part, &[SectionSpec { axis: SectionAxis::X, offset: 41.0 }])
         .expect_err("outside the part");
     assert_eq!(err.code.as_deref(), Some("E0484"));
@@ -153,6 +161,12 @@ fn a_compound_is_sectioned_per_solid_and_a_gap_cuts_no_material() {
         .expect_err("a gap cuts nothing");
     assert_eq!(err.code.as_deref(), Some("E0484"));
     assert!(err.message.contains("cuts no material"), "{}", err.message);
+    // x = 10 lies on box `a`'s +X face: the +0.01 nudge lands in the GAP (no material),
+    // so the plane falls back to x = 9.99 and cuts `a`.
+    let sec = one(&mut b, both, SectionAxis::X, 10.0);
+    assert!((sec.cut_offset - 9.99).abs() < 1e-12, "{}", sec.cut_offset);
+    let area: f64 = sec.faces.iter().map(|f| face_area(f).abs()).sum();
+    assert!((area - 100.0).abs() < 1e-6, "one 10x10 cut face of box a: {area}");
 }
 
 #[test]

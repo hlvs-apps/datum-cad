@@ -379,6 +379,9 @@ pub type FaceSegment = ((f64, f64), (f64, f64));
 pub struct ProjectedSection {
     /// The requested plane.
     pub spec: SectionSpec,
+    /// The offset (mm) the part was ACTUALLY cut at: `spec.offset`, unless the requested
+    /// plane lay exactly on a planar face and was nudged by [`SECTION_NUDGE_MM`].
+    pub cut_offset: f64,
     /// The VISIBLE edges of the kept half in the section view's page frame (canonical
     /// order). Hidden edges are omitted — the drafting convention for section views (the
     /// hatching already shows what is cut; dashed lines behind it would only clutter).
@@ -386,6 +389,30 @@ pub struct ProjectedSection {
     /// The cut faces, each as its boundary segments in the page frame (quantized). The
     /// layout hatches each face with an even-odd fill, so holes stay clear.
     pub faces: Vec<Vec<FaceSegment>>,
+}
+
+impl ProjectedSection {
+    /// Whether the requested plane lay on a planar face and the part was cut at a nudged
+    /// offset instead.
+    pub fn nudged(&self) -> bool {
+        self.cut_offset != self.spec.offset
+    }
+
+    /// The label drawn under the view: the requested plane (`SECTION X=65`), plus — when
+    /// nudged — where it was actually cut and why (`… (CUT AT X=65.01: PLANE ON A FACE)`),
+    /// so the sheet never silently shows a different plane than the one asked for.
+    pub fn label(&self) -> String {
+        let base = self.spec.label();
+        if self.nudged() {
+            format!(
+                "{base} (CUT AT {}={}: PLANE ON A FACE)",
+                self.spec.axis.letter(),
+                format_value(self.cut_offset)
+            )
+        } else {
+            base
+        }
+    }
 }
 
 /// Project the four Phase-1 views of `root` and measure its overall extents, returning
@@ -649,43 +676,126 @@ pub fn project_sections(
             ))
             .with_code("E0484"));
         }
-        let wrap = |what: &str, e: GeometryError| {
-            let code = e.code.clone().unwrap_or_else(|| "E0484".to_string());
-            GeometryError::new(format!("{label}: {what}: {}", e.message)).with_code(code)
+        // A plane exactly ON a planar face of the part (a pocket floor, a step) is an
+        // ambiguous cut the backend refuses; the drafter's intent is "just past that
+        // face", so NUDGE it by SECTION_NUDGE_MM — first toward +axis, then −axis
+        // (deterministic) — and say so in the label. Off a face: cut exactly as asked.
+        let probe_err = |e: GeometryError| {
+            GeometryError::new(format!("{label}: could not probe the plane: {}", e.message))
+                .with_code(e.code.clone().unwrap_or_else(|| "E0484".to_string()))
         };
-        let cut = backend
-            .section(root, i, spec.offset, spec.axis.keep_above())
-            .map_err(|e| wrap("could not cut the part", e))?;
-        let (dx, dy, dz) = spec.axis.dir();
-        let (ux, uy, uz) = spec.axis.up();
-        let segments: Vec<Segment2D> = backend
-            .project_hlr(cut.remainder, dx, dy, dz, ux, uy, uz)
-            .map_err(|e| wrap("could not project the section", e))?
-            .into_iter()
-            .filter(|s| s.kind == EdgeKind::Visible)
-            .collect();
-        let q = crate::geom::quantize;
-        let faces: Vec<Vec<FaceSegment>> = cut
-            .faces
-            .iter()
-            .map(|face| {
-                face.iter()
-                    .map(|[a, b]| {
-                        let (ax, ay) = frame_project(spec.axis.dir(), spec.axis.up(), *a);
-                        let (bx, by) = frame_project(spec.axis.dir(), spec.axis.up(), *b);
-                        ((q(ax), q(ay)), (q(bx), q(by)))
-                    })
-                    .collect()
-            })
-            .filter(|f: &Vec<_>| !f.is_empty())
-            .collect();
-        if faces.is_empty() {
-            return Err(GeometryError::new(format!("{label}: the plane cuts no material"))
-                .with_code("E0484"));
+        let on_face = backend.section_plane_on_face(root, i, spec.offset).map_err(probe_err)?;
+        if !on_face {
+            let (segments, faces) =
+                section_at(backend, root, spec, spec.offset, &label).map_err(|(e, _)| e)?;
+            out.push(ProjectedSection { spec: *spec, cut_offset: spec.offset, segments, faces });
+            continue;
         }
-        out.push(ProjectedSection { spec: *spec, segments, faces });
+        let mut tried: Vec<String> = Vec::new();
+        let mut done = false;
+        for sign in [1.0, -1.0] {
+            // Quantized so the label (and the bytes) never carry float noise.
+            let cand = crate::geom::quantize(spec.offset + sign * SECTION_NUDGE_MM);
+            let shown = format!("{}={}", spec.axis.letter(), format_value(cand));
+            if !(cand > lo + SECTION_EXTENT_EPS && cand < hi - SECTION_EXTENT_EPS) {
+                tried.push(format!("{shown} (outside the part)"));
+                continue;
+            }
+            if backend.section_plane_on_face(root, i, cand).map_err(probe_err)? {
+                tried.push(format!("{shown} (also on a face)"));
+                continue;
+            }
+            match section_at(backend, root, spec, cand, &label) {
+                Ok((segments, faces)) => {
+                    out.push(ProjectedSection { spec: *spec, cut_offset: cand, segments, faces });
+                    done = true;
+                    break;
+                }
+                // The nudged PLANE was refused or cut nothing (e.g. it lands in the gap
+                // beside a body) — try the other side. A kernel failure is reported as
+                // is, never hidden behind a retry.
+                Err((e, true)) => {
+                    let why = e.message.strip_prefix(&format!("{label}: ")).unwrap_or(&e.message);
+                    tried.push(format!("{shown} ({why})"));
+                }
+                Err((e, false)) => return Err(e),
+            }
+        }
+        if !done {
+            return Err(GeometryError::new(format!(
+                "{label}: the plane lies on a planar face of the part, and neither nudged plane \
+                 sections it: {} — pick an offset clearly inside the material",
+                tried.join(", ")
+            ))
+            .with_code("E0484"));
+        }
     }
     Ok(out)
+}
+
+/// How far (mm) `project_sections` moves a plane that lies exactly ON a planar face —
+/// far beyond the 1e-6 mm on-plane tolerance, the 1e-4 mm quantum and the face
+/// tolerances of filleted / imported parts (where a cut 1 µm off a face is unreliable),
+/// yet invisible at any drawing scale. (The value the old E0484 hint recommended.)
+pub const SECTION_NUDGE_MM: f64 = 0.01;
+
+/// One section attempt: the kept half's visible edges + the page-frame cut faces, or the
+/// error plus whether the PLANE was the problem (see [`section_at`]).
+type SectionAttempt = Result<(Vec<Segment2D>, Vec<Vec<FaceSegment>>), (GeometryError, bool)>;
+
+/// Section `root` by `spec`'s axis at `offset` (the requested plane or its nudge), HLR
+/// the kept half keeping only VISIBLE edges, and project the cut faces into the section
+/// view's page frame (quantized). A plane that cuts no material is `E0484`; a backend
+/// failure keeps the backend's code (default `E0484`), prefixed with `label`.
+///
+/// The error's flag is `true` when the PLANE itself was the problem — the backend's own
+/// coded `E0484` refusal (on a face, no material on the kept side) or no cut face — so
+/// the nudge may try the other side; `false` for a kernel / projection failure.
+fn section_at(
+    backend: &mut impl GeometryBackend,
+    root: Handle,
+    spec: &SectionSpec,
+    offset: f64,
+    label: &str,
+) -> SectionAttempt {
+    let wrap = |what: &str, e: GeometryError| {
+        let plane_refused = e.code.as_deref() == Some("E0484");
+        let code = e.code.clone().unwrap_or_else(|| "E0484".to_string());
+        (GeometryError::new(format!("{label}: {what}: {}", e.message)).with_code(code), plane_refused)
+    };
+    let cut = backend
+        .section(root, spec.axis.index(), offset, spec.axis.keep_above())
+        .map_err(|e| wrap("could not cut the part", e))?;
+    let (dx, dy, dz) = spec.axis.dir();
+    let (ux, uy, uz) = spec.axis.up();
+    let segments: Vec<Segment2D> = backend
+        .project_hlr(cut.remainder, dx, dy, dz, ux, uy, uz)
+        .map_err(|e| (wrap("could not project the section", e).0, false))?
+        .into_iter()
+        .filter(|s| s.kind == EdgeKind::Visible)
+        .collect();
+    let q = crate::geom::quantize;
+    let faces: Vec<Vec<FaceSegment>> = cut
+        .faces
+        .iter()
+        .map(|face| {
+            face.iter()
+                .map(|[a, b]| {
+                    let (ax, ay) = frame_project(spec.axis.dir(), spec.axis.up(), *a);
+                    let (bx, by) = frame_project(spec.axis.dir(), spec.axis.up(), *b);
+                    ((q(ax), q(ay)), (q(bx), q(by)))
+                })
+                .collect()
+        })
+        .filter(|f: &Vec<_>| !f.is_empty())
+        .collect();
+    if faces.is_empty() {
+        return Err((
+            GeometryError::new(format!("{label}: the plane cuts no material")).with_code("E0484"),
+            true,
+        ));
+    }
+    Ok((segments, faces))
 }
 
 // ---------------------------------------------------------------------------
@@ -1733,11 +1843,13 @@ impl Drawing {
                     crate::geom::quantize(hy - ly),
                 )
             });
+            // The section's identity (`SectionKind`, SVG `data-section`) stays the
+            // REQUESTED plane; the drawn text also says where a nudged plane was cut.
             let label = sec.spec.label();
             let text = if sec_scale < main_scale {
-                format!("{label}  (scale {}:1)", format_value(sec_scale))
+                format!("{}  (scale {}:1)", sec.label(), format_value(sec_scale))
             } else {
-                label.clone()
+                sec.label()
             };
             let label_size = 3.0_f64;
             let (label_cx, label_bottom) = match placed_bbox {
@@ -3119,6 +3231,7 @@ mod tests {
         let v = EdgeKind::Visible;
         ProjectedSection {
             spec: SectionSpec { axis, offset },
+            cut_offset: offset,
             segments: vec![
                 Segment2D { a: (0.0, 0.0), b: (40.0, 0.0), kind: v },
                 Segment2D { a: (40.0, 0.0), b: (40.0, 20.0), kind: v },
@@ -3198,8 +3311,19 @@ mod tests {
 
     /// A backend that sections a 40×30×20 block (bbox [0,40]×[0,30]×[0,20]): `section`
     /// returns a rectangle cut face in 3D and `project_hlr` a visible + a hidden segment.
+    #[derive(Default)]
     struct SectionMock {
         calls: Vec<(usize, f64, bool)>,
+        /// Planes `(axis, offset)` the on-face probe reports as lying ON a planar face.
+        on_face: Vec<(usize, f64)>,
+        /// Planes whose cut is the shim's coded "cuts no material" refusal.
+        no_material: Vec<(usize, f64)>,
+        /// Planes whose cut is a plain (uncoded) kernel failure.
+        kernel_fail: Vec<(usize, f64)>,
+    }
+
+    fn plane_in(list: &[(usize, f64)], axis: usize, offset: f64) -> bool {
+        list.iter().any(|&(a, o)| a == axis && (o - offset).abs() < 1e-9)
     }
 
     impl GeometryBackend for SectionMock {
@@ -3247,6 +3371,12 @@ mod tests {
             keep_above: bool,
         ) -> GeometryResult<crate::geom::SectionCut> {
             self.calls.push((axis, offset, keep_above));
+            if plane_in(&self.no_material, axis, offset) {
+                return Err(GeometryError::new("the section plane cuts no material").with_code("E0484"));
+            }
+            if plane_in(&self.kernel_fail, axis, offset) {
+                return Err(GeometryError::new("OCCT section: BOP failed"));
+            }
             let p = |a: f64, b: f64| -> [f64; 3] {
                 match axis {
                     0 => [offset, a, b],
@@ -3261,6 +3391,9 @@ mod tests {
                 [p(0.0, 5.0), p(0.0, 0.0)],
             ];
             Ok(crate::geom::SectionCut { remainder: Handle(7), faces: vec![face] })
+        }
+        fn section_plane_on_face(&mut self, _h: Handle, axis: usize, offset: f64) -> GeometryResult<bool> {
+            Ok(plane_in(&self.on_face, axis, offset))
         }
         #[allow(clippy::too_many_arguments)]
         fn project_hlr(
@@ -3289,7 +3422,7 @@ mod tests {
 
     #[test]
     fn project_sections_cuts_projects_and_drops_hidden_edges() {
-        let mut b = SectionMock { calls: Vec::new() };
+        let mut b = SectionMock::default();
         let specs = [
             SectionSpec { axis: SectionAxis::X, offset: 20.0 },
             SectionSpec { axis: SectionAxis::Y, offset: 15.0 },
@@ -3310,7 +3443,7 @@ mod tests {
 
     #[test]
     fn a_section_plane_outside_the_part_is_e0484_naming_the_extent() {
-        let mut b = SectionMock { calls: Vec::new() };
+        let mut b = SectionMock::default();
         for (axis, offset) in [
             (SectionAxis::X, 999.0),
             (SectionAxis::Z, 20.0), // ON the top face: cuts nothing
@@ -3333,5 +3466,84 @@ mod tests {
         let too_many = vec![SectionSpec { axis: SectionAxis::X, offset: 1.0 }; MAX_SECTIONS + 1];
         let err = project_sections(&mut b, Handle(0), &too_many).unwrap_err();
         assert_eq!(err.code.as_deref(), Some("E0484"));
+    }
+
+    fn one_section(b: &mut SectionMock, axis: SectionAxis, offset: f64) -> GeometryResult<ProjectedSection> {
+        project_sections(b, Handle(0), &[SectionSpec { axis, offset }]).map(|mut v| v.remove(0))
+    }
+
+    #[test]
+    fn a_plane_on_a_face_is_nudged_plus_first_and_labelled() {
+        // z = 10 lies on a pocket floor: cut just above it instead, and SAY so.
+        let mut b = SectionMock { on_face: vec![(2, 10.0)], ..Default::default() };
+        let sec = one_section(&mut b, SectionAxis::Z, 10.0).expect("an on-face plane is nudged");
+        assert_eq!(b.calls.len(), 1, "{:?}", b.calls);
+        assert!((b.calls[0].1 - 10.01).abs() < 1e-12, "cut at +0.01: {:?}", b.calls);
+        assert!(sec.nudged());
+        assert_eq!(sec.spec.offset, 10.0, "the REQUESTED plane is kept");
+        assert_eq!(sec.label(), "SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)");
+        // Off a face: cut exactly as asked, plain label.
+        let mut b = SectionMock::default();
+        let sec = one_section(&mut b, SectionAxis::Z, 10.0).expect("plain cut");
+        assert_eq!(b.calls, vec![(2, 10.0, false)]);
+        assert!(!sec.nudged());
+        assert_eq!(sec.label(), "SECTION Z=10");
+    }
+
+    #[test]
+    fn a_nudge_that_cuts_nothing_falls_back_to_the_other_side() {
+        // x = 20 on a face, x = 20.01 in a gap beside the body: cut at 19.99.
+        let mut b = SectionMock {
+            on_face: vec![(0, 20.0)],
+            no_material: vec![(0, 20.01)],
+            ..Default::default()
+        };
+        let sec = one_section(&mut b, SectionAxis::X, 20.0).expect("the minus nudge sections it");
+        assert_eq!(b.calls.len(), 2, "{:?}", b.calls);
+        assert!((sec.cut_offset - 19.99).abs() < 1e-12, "{}", sec.cut_offset);
+        assert_eq!(sec.label(), "SECTION X=20 (CUT AT X=19.99: PLANE ON A FACE)");
+    }
+
+    #[test]
+    fn both_nudges_failing_is_e0484_naming_each_plane_tried() {
+        let mut b = SectionMock {
+            on_face: vec![(0, 20.0), (0, 19.99)],
+            no_material: vec![(0, 20.01)],
+            ..Default::default()
+        };
+        let err = one_section(&mut b, SectionAxis::X, 20.0).expect_err("no nudge works");
+        assert_eq!(err.code.as_deref(), Some("E0484"), "{err:?}");
+        let m = &err.message;
+        assert!(m.contains("lies on a planar face"), "{m}");
+        assert!(m.contains("X=20.01 (could not cut the part: the section plane cuts no material)"), "{m}");
+        assert!(m.contains("X=19.99 (also on a face)"), "{m}");
+        // A nudge past the extent is skipped, never cut (x extent 0..40).
+        let mut b = SectionMock { on_face: vec![(0, 39.995)], ..Default::default() };
+        let sec = one_section(&mut b, SectionAxis::X, 39.995).expect("the inward nudge");
+        assert_eq!(b.calls.len(), 1, "the outward candidate is never cut: {:?}", b.calls);
+        assert!((sec.cut_offset - 39.985).abs() < 1e-12, "{}", sec.cut_offset);
+    }
+
+    #[test]
+    fn a_kernel_failure_on_a_nudge_is_reported_not_retried() {
+        let mut b = SectionMock {
+            on_face: vec![(0, 20.0)],
+            kernel_fail: vec![(0, 20.01)],
+            ..Default::default()
+        };
+        let err = one_section(&mut b, SectionAxis::X, 20.0).expect_err("a kernel failure surfaces");
+        assert!(err.message.contains("BOP failed"), "{}", err.message);
+        assert_eq!(b.calls.len(), 1, "the other side is NOT tried: {:?}", b.calls);
+    }
+
+    #[test]
+    fn a_nudged_section_keeps_its_requested_identity_on_the_sheet() {
+        let mut d = frozen_fixture_drawing();
+        let mut sec = fixture_section(SectionAxis::Z, 10.0);
+        sec.cut_offset = 10.01;
+        d.sections.push(sec);
+        let svg = d.render_svg();
+        assert!(svg.contains(r#"<g data-section="SECTION Z=10">"#), "{svg}");
+        assert!(svg.contains("SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)"), "{svg}");
     }
 }

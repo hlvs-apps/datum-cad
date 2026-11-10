@@ -889,7 +889,8 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    `--section <axis>=<offset>` (repeatable: `--section x=40 --section z=5mm`) for hatched
    cut-plane views that show **internal** features (slots, pockets, channels, wall
    thickness) the outside views hide. Read the PNG back — don't design blind. A plane
-   outside the part, exactly on a face, or through empty space is `E0484`: move it.
+   exactly on a face (a slot floor) is cut 0.01 mm past it, and the label says so; a
+   plane outside the part or through empty space is `E0484`: move it.
 
 CLI exit codes: `0` accepted (and all obligations measured + passing); `1` rejected
 (hard errors) **or** a measured obligation/collision hard-FAILs; `2` usage/I/O (file

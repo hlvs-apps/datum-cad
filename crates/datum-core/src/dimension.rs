@@ -556,7 +556,7 @@ pub struct ProjectedDim {
 }
 
 /// Orthographically project `dims` into one drawing `view`, matching the `draw.rs`
-/// HLR convention `page = (p·(up×dir), p·up)`. A dimension whose MEASURED direction
+/// HLR convention `page = (p·x, p·(dir×x))` with `x = up×dir`. A dimension whose MEASURED direction
 /// (`b - a`) is nearly parallel to the view direction is dropped — it foreshortens
 /// to (near) a point and is unreadable in this view. A [`DimKind::Count`] dim has
 /// no geometry (both endpoints at the origin) and is ALWAYS kept (it is a label).
@@ -564,7 +564,10 @@ pub fn project_dims(dims: &[DrivenDim], view: ViewDir) -> Vec<ProjectedDim> {
     let dir = norm(view.dir());
     let up = norm(view.up());
     let vx = norm3(cross(up, dir)); // page-X
-    let page = |p: [f64; 3]| (dot(p, vx), dot(p, up));
+    // page-Y = dir × page-X — the projector's frame (`draw::frame_project`). It equals
+    // `up` only when `up ⊥ dir` (the orthographic views); for the ISO it does not.
+    let vy = cross(dir, vx);
+    let page = |p: [f64; 3]| (dot(p, vx), dot(p, vy));
 
     let mut out = Vec::new();
     for d in dims {
