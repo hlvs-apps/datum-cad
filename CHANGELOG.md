@@ -29,6 +29,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   envelope, byte-deterministic (`E0501`–`E0504`). Instructions now name members by their binding.
 - **`examples/glued_assembly.datum`** — tray + nested disc and board retained by a lid bolted with
   3 × M2x6, plus a glued pad.
+- **Math functions** `sin`/`cos`/`tan(Angle) -> Dimensionless`, `atan2(Length, Length) -> Angle`,
+  `sqrt(Dimensionless)` — usable in `let`, parameter defaults (`inset: Length = h * tan(draft)`,
+  shown live in `datum configure`) and `require`/`ensure`. Domain errors (`tan` at a pole, `sqrt` of
+  a negative, `atan2(0, 0)`) are `E0485`. A user `fn` named like a builtin is now `E0100` (it could
+  never be called — builtins win at the call site).
+- **Custom 2D sections**: `polygon_profile([(x, y), …])` (an arbitrary simple outline, validated at
+  `datum check` — `E0486`), `offset_profile(p, d)` (round-join grow / shrink — collapse is `E0487`)
+  and `fillet_profile(p, r | [r, …])` (exact tangent-arc corners, uniform or per corner; the fit is
+  checked exactly — `E0488`). They compose and feed `extrude`/`sweep`/`loft` unchanged.
+- **`mirror(solid, nx, ny, nz)`** — the opposite-hand copy (reflection across the plane through the
+  origin; zero normal `E0489`) — and **`intersect(a, b)`** — the boolean common volume (an empty
+  result is `E0490`, never a silent empty solid).
+- **`cut_opt(base, tool)`** — the optional cut: a tool that misses the base leaves it unchanged with the
+  non-fatal warning `W0491` (printed by `build -o`, `draw`, `verify`) instead of `E0468`. Lowering now
+  carries non-fatal warnings (`geom::lower_shape_to_with_warnings`, `DischargeReport::warnings`).
+- **`examples/profiles_trig_mirror.datum`** — a sketched shelf cleat using all of the above (a
+  `tan`-computed polygon section, per-corner fillets, an inward-offset recess, an `intersect` heel,
+  an optional `cut_opt` notch) and emitted as the `mirror`ed left-hand part.
 
 ### Changed
 
@@ -62,6 +80,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   a virtual display; it now uses a hidden `Xw_Window`, so `xvfb-run` makes the 15 display tests
   (and `datum draw --color` on a headless box) pass.
 - **Clippy gate:** two `collapsible_match` errors from the newer clippy in `history.rs`.
+- **Single-file imports** (`import "common.datum";`, the way single-file deliverables share
+  helpers): a missing/unreadable import is now ONE `E0381` at the `import` with the I/O reason
+  (it was a mislocated `E0380` at line 1 plus a reasonless `E0381`), and importing a non-`.datum`
+  file is refused with `E0381` before its bytes are read or parsed.
+- A bare relative entry (`cd part && datum check main.datum`) had an empty parent directory: a
+  missing import there was misreported as the sandbox escape `E0389`, and the file was never
+  promoted to its module directory (siblings were unknown). Both now behave like the absolute path.
 
 ## [0.9.0.0] - 2026-07-07
 

@@ -484,7 +484,8 @@ connector joining two located interfaces places the part so the two frames **coi
 #### E0356 — a locator's mate frame cannot be derived (genuinely fires)
 The 3rd argument of `provide` must be a solid built from ONE primitive by `move`/`rotate` (and
 frame-preserving ops — `cut`, `fuse`, `fillet`, … — on its first operand). A `union`, a
-`linear_pattern`/`circular_pattern`, or an `import_assembly` on that chain has no single frame.
+`linear_pattern`/`circular_pattern`, or an `import_assembly` on that chain has no single frame; a
+`mirror` has no RIGID frame (the reflection flips handedness).
 ```
 provide(disc.seat, Seat { d: 20.0mm }, union(disc, move(disc, 1.0mm, 0.0mm, 0.0mm)));  // [E0356]
 ```
@@ -509,8 +510,8 @@ nest(tray.pocket, disc.seat);                        // [E0358] `pocket` has no 
 `+Z` stack.
 
 #### E0364 — a mate frame cannot be carried into its assembly member (genuinely fires, `check`)
-The interface was provided on a shape inside a `union`/pattern of the member, or on a shape reached
-through two operands with different transforms. **Fix:** provide the interface on the member's
+The interface was provided on a shape inside a `union`/pattern or a `mirror` of the member, or on a
+shape reached through two operands with different transforms. **Fix:** provide the interface on the member's
 FINAL solid, with the locator transformed the same way (e.g. apply the part's final `rotate` to the
 locator too).
 
@@ -613,21 +614,24 @@ file-consuming subcommand (`check`/`build`/`verify`/`assembly`/`bom`/`lex`). `E0
 missing/unreadable module reached _from inside_ a loadable design (a broken `import`, or a directory
 member that vanished) — a genuine compile rejection (exit `1`). See §8.
 
-### E0380 — I/O error reading a module
-Cannot read a file/dir (metadata/read/read_dir error) while loading a module REFERENCED from a
-design that was itself read — a broken `import "…";`, or a directory module whose member became
-unreadable. (A missing top-level `<PATH>` never reaches here; the CLI's `missing_file_guard` returns
-exit `2` first — §8.) Message: `` cannot read module `P`: E `` / `` cannot read `P`: E `` /
+### E0380 — I/O error reading the entry module
+Cannot read the ENTRY file/dir (metadata/read/read_dir error) or one of an entry directory's member
+files. (A missing top-level `<PATH>` never reaches here; the CLI's `missing_file_guard` returns
+exit `2` first — §8.) A broken `import "…";` is reported as `E0381` at the `import` instead.
+Message: `` cannot read module `P`: E `` / `` cannot read `P`: E `` /
 `` cannot read module directory `P`: E ``.
-```
-$ datum check existing_entry_with_a_dangling_import.datum
-[E0380] cannot read module `./missing_sibling.datum`: No such file or directory (os error 2)
-```
-**Fix:** point the `import` (or directory member) at a real file or module directory.
+**Fix:** make the entry (and its directory's `.datum` files) readable.
 
 ### E0381 — cannot load an imported module
-An import resolved but `read_module` returned None. Message: `` cannot load imported module `X` ``.
-**Fix:** ensure the imported path exists and contains `.datum` files.
+An `import "…";` names a path that does not exist or cannot be read, or a FILE that is not a
+`.datum` source (refused before it is read). ONE diagnostic, with its caret on the `import`.
+Message: `` cannot load imported module `X`: <reason> `` — e.g.
+```
+$ datum check part.datum
+[E0381] cannot load imported module `comon.datum`: cannot read module `./comon.datum`: No such file or directory (os error 2)
+```
+**Fix:** point the `import` at a real `.datum` file or module directory (check the spelling and that
+the path is relative to the importing file); import STEP/STL assets with `import_geometry`.
 
 ### E0382 — empty module directory
 A directory module has no `.datum` files. Message: `` module directory `P` contains no `.datum`
@@ -753,6 +757,13 @@ disambiguation.
 | E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
+| E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, or `atan2(0mm, 0mm)` (a zero vector has no direction) — never a silent `inf`/`NaN` |
+| E0486 | — | (eval) an **invalid `polygon_profile`**: fewer than 3 / more than 1024 points, two consecutive points coincide (incl. repeating the first point at the end), zero area (collinear points), or the outline **self-intersects** (edges cross/touch, or a zero-width fold-back spike) — the message names the point/edge indices |
+| E0487 | — | `offset_profile by <d>mm failed`: an **inward offset collapses** the outline (deeper than its narrowest half-width) or **splits** it into several loops, or the kernel offset failed |
+| E0488 | — | a **`fillet_profile` radius is unusable**: non-positive (negative per-corner), all `0mm`, a per-corner list whose length ≠ the corner count, a positive radius on a straight-through vertex, a radius that **does not fit** its edges, an already-round base (`circle_profile`/`rounded_rect_profile`), a per-corner list on an offset/fillet result, no sharp corner left, or the kernel fillet failed |
+| E0489 | — | a **`mirror` plane normal is zero** — `(0, 0, 0)` names no mirror plane |
+| E0490 | — | `intersect is empty`: the two solids **do not overlap** (disjoint, or only touching), so no material is inside both |
+| W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -1115,6 +1126,41 @@ disambiguation.
   chains — which chain fails on its own, or that each rounds alone and they fail where they meet (split the
   region into one call per chain). Reduce the size for the chain named; a non-positive size is `E0429` /
   `E0432`.
+- **`E0485` (eval): a math function was called outside its domain.** Fired by the evaluator (so plain
+  `datum check` reports it, at the call) for `tan(θ)` with `|cos θ| < 1e-12` (a pole: `tan(90deg)`,
+  `tan(-270deg)` — in f64 `cos(π/2)` is `6e-17`, so an exact-zero test would silently return `1.6e16`),
+  `sqrt(x)` with `x < 0`, and `atan2(0mm, 0mm)`. **Fix:** the angle/argument is usually a derived value
+  that crossed a limit — guard it with a `require(...)` on the driver (`require(draft < 89deg);`) or
+  restate the geometry (`atan2(rise, run)` instead of `tan` when the run can be zero). A wrong argument
+  *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)`) is typeck `E0100`, not `E0485`.
+- **`E0486` (eval): an invalid `polygon_profile`.** Fired at the call (plain `datum check` reports it) by
+  the same pure validator lowering re-runs (`geom::polygon_points`). The message names the 0-based point or
+  edge indices (`edges 0–1 and 2–3 … cross or touch`). **Fix:** list each corner ONCE (do not close the loop
+  by repeating point 0); keep the outline a single simple loop — no figure-eight, no vertex resting on
+  another edge, no spike that doubles back along itself; ≤ 1024 points.
+- **`E0487` (geom): an `offset_profile` collapses or splits the outline.** An inward (negative) offset
+  deeper than the outline's narrowest half-width leaves no loop, or pinches a waist into several loops.
+  **Fix:** reduce `|distance|`, or offset a wider outline. (An outward offset never collapses.)
+- **`E0488` (eval / geom): a `fillet_profile` radius is unusable.** On a corner-addressable base
+  (`polygon_profile`, `rect_profile`, `regular_profile`) the fit is exact and checked at the call: a
+  corner whose edges meet at angle `α` consumes `r / tan(α/2)` of both edges (`r` at a 90° corner), and
+  each edge must hold the setbacks of both its ends — the message names the two corners and the edge
+  length. Per-corner lists go in authored point order (rect: CCW from the lower-left; regular: CCW from
+  the `+Y` vertex), `0mm` keeps a corner sharp. **Fix:** reduce the radius (or round only some corners);
+  give exactly one radius per corner; use one radius on an `offset_profile`/`fillet_profile` result;
+  don't fillet a `circle_profile`/`rounded_rect_profile`.
+- **`E0489` (geom): a `mirror` with a zero plane normal.** `mirror(s, nx, ny, nz)` reflects across the
+  plane through the origin whose normal is `(nx, ny, nz)`; `(0, 0, 0)` has no direction. **Fix:** name
+  the normal of the mirror plane — `1, 0, 0` mirrors `x → −x` (across the YZ plane), `0, 0, 1` mirrors
+  `z → −z`.
+- **`E0490` (geom): an `intersect` is empty.** The two operands are disjoint or only share a face/edge,
+  so their common volume is zero — never returned as an empty solid. **Fix:** move the operands so they
+  overlap (check the `move` offsets — a common slip is offsetting by the full size instead of half).
+- **`W0491` (geom, warning): a `cut_opt` removed nothing.** `cut_opt(base, tool)` is the optional cut:
+  when the tool's measured overlap with the base is zero it returns the base unchanged and warns
+  instead of failing. **Fix:** nothing, if the miss is intended (that is what `cut_opt` is for);
+  otherwise move the tool so it reaches the base — and use plain `cut` to make a miss the hard `E0468`.
+  A `cut_opt` that overlaps the base yet removes nothing (a compound operand) is still `E0468`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**

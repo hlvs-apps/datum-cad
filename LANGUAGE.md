@@ -265,6 +265,14 @@ absolute path, a `../..` that climbs out, or a symlink pointing outside — is r
 see each other's top-level items with no import — the Go package model). The **entry module**
 is the one containing `fn main`. The CLI accepts a single `.datum` file or a directory.
 
+**A single file is a module too.** `import "common.datum";` loads just that file (alias
+`common`) — the way **several single-file deliverables share helpers**: in a folder of scripts
+that each declare `fn main` (so each is compiled alone), every script imports the shared helper
+file and calls its `pub` items as `common::plate(...)`. A private item is `E0385`. An imported
+path that does not exist or cannot be read is **one** `E0381` at the `import` (carrying the I/O
+reason); an imported file that is not a `.datum` source is `E0381` too (it is never read — a
+STEP/STL asset belongs in `import_geometry`, §3.5).
+
 ### 3.2 `struct`
 
 ```ebnf
@@ -731,10 +739,13 @@ All take **positional arguments only**.
 | `revolve(width, height, angle, axis)` | `(Length, Length, Angle, Axis)` | `Solid` |
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
+| `cut_opt(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `fillet(solid, radius)` | `(Solid, Length)` | `Solid` |
 | `chamfer(solid, distance)` | `(Solid, Length)` | `Solid` |
 | `move(solid, dx, dy, dz)` | `(Solid, Length, Length, Length)` | `Solid` |
 | `rotate(solid, ax, ay, az, angle)` | `(Solid, Number, Number, Number, Angle)` | `Solid` |
+| `mirror(solid, nx, ny, nz)` | `(Solid, Number, Number, Number)` | `Solid` |
+| `intersect(a, b)` | `(Solid, Solid)` | `Solid` |
 | `fillet_edges(edges, radius)` | `(EdgeSet, Length)` | `Solid` |
 | `chamfer_edges(edges, distance)` | `(EdgeSet, Length)` | `Solid` |
 | `fillet_in(solid, radius, region)` | `(Solid, Length, Solid)` | `Solid` |
@@ -745,6 +756,9 @@ All take **positional arguments only**.
 | `circle_profile(diameter)` | `(Length)` | `Profile` |
 | `regular_profile(sides, across_flats)` | `(Count, Length)` | `Profile` |
 | `rounded_rect_profile(w, h, corner_radius)` | `(Length, Length, Length)` | `Profile` |
+| `polygon_profile(points)` | `([(Length, Length)])` | `Profile` |
+| `offset_profile(profile, distance)` | `(Profile, Length)` | `Profile` |
+| `fillet_profile(profile, radius)` | `(Profile, Length \| [Length])` | `Profile` |
 | `extrude(profile, height, axis)` | `(Profile, Length, Axis)` | `Solid` |
 | `arc_path(radius, angle)` | `(Length, Angle)` | `Path` |
 | `helix_path(radius, pitch, turns)` | `(Length, Length, Count)` | `Path` |
@@ -796,6 +810,20 @@ All take **positional arguments only**.
   the boolean engine silently no-ops on) or **everything** (the tool swallows the base) is degenerate
   and rejected with `E0468`. Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))`
   notches a 10×10 corner column out of the block.
+- `cut_opt(base, tool)` is the **optional** cut: exactly `cut`, except that a `tool` which
+  genuinely **misses** the base (their measured common volume is zero — a parametric feature that
+  only sometimes reaches, a drain hole a smaller variant does not need) leaves `base` **unchanged**
+  and reports the non-fatal warning **`W0491`** (exit code unaffected) instead of `E0468`. A tool that
+  overlaps the base yet removes nothing (a compound operand the kernel no-op'd on) is still `E0468`,
+  and one that swallows the base is still `E0467`. W0491 is printed whenever the geometry is built:
+  `build -o`, `draw`, and `verify` (when it has obligations to measure). Prefer plain `cut` whenever
+  the tool must always reach — a miss is then a hard error, which is what you want.
+- `intersect(a, b)` is the **boolean intersection** `a ∩ b`: only the material inside **both**
+  solids — clip a part to an envelope, or build a shape as the overlap of two simpler ones (a
+  rounded-end tab = a `box` ∩ a `cylinder`). Either operand may be a `union` compound (each body's
+  overlap is kept). An **empty** result — the solids are disjoint or only touch — is `E0490`, never a
+  silent empty solid. Example: `intersect(cylinder(10.0mm, 20.0mm, datum_z()), move(box(20.0mm,
+  20.0mm, 4.0mm), -10.0mm, -10.0mm, 3.0mm))` — a 4 mm disc.
 - `fuse(a, b, …)` is the **boolean-weld** counterpart of `union`: it fuses 2+ overlapping solids into
   **ONE connected body** (a single welded solid), where `union` keeps its members as **separable**
   geometry in a **compound**. The distinction is real: a part built with `union` renders as *many*
@@ -840,6 +868,12 @@ holds).
   non-finite component/angle is `E0408`. To rotate about a point other than the origin, compose:
   `move(rotate(move(s, -cx, -cy, -cz), 1,0,0, 90deg), cx, cy, cz)`. Example:
   `rotate(widget, 1, 0, 0, 90deg)` stands the part upright (a quarter-turn about `+X`).
+- `mirror(solid, nx, ny, nz)` **reflects** `solid` across the plane through the **origin** with
+  normal `(nx, ny, nz)` (a unitless ratio like `rotate`'s axis; normalized) — the **opposite-hand**
+  copy of a part (`mirror(s, 1, 0, 0)` maps `x → −x`). The result is a proper solid (positive volume,
+  usable in any boolean). A zero normal names no plane → `E0489`; non-finite → `E0408`. To mirror
+  across another plane, compose with `move` as for `rotate`. Example: `emit mirror(left_bracket(),
+  1, 0, 0);` ships the right-hand bracket from the same source.
 - **Face/edge tags do not pass through a transform.** A `box`'s `.face_top` / `.edge_vertical`
   selectors (§8.3) resolve only on the *primitive* `box`, not on a `move`/`rotate` of it (a
   rotation would change which face is "top"). Apply a tag-based op (`shell`, `fillet_edges`,
@@ -848,9 +882,11 @@ holds).
 
 **Deep-modeling vocabulary (Pillar 2).** The next four operations name a *subset* of a solid's
 faces/edges (`shell`, selective fillet/chamfer) or build from a 2D **`Profile`** dragged/blended
-along an axis or **`Path`** (`extrude`, `sweep`, `loft`). A `Profile`/`Path` is **opaque,
-inherently closed, and built only from dimensioned scalars** — never authored coordinates (the
-absolute-coordinate ban holds); see the tag catalog in §8.3.
+along an axis or **`Path`** (`extrude`, `sweep`, `loft`). A `Profile`/`Path` is **opaque and
+inherently closed**. The only authored coordinates are a `polygon_profile`'s **section-local**
+outline points — a 2D sketch in the profile's own plane, placed later by `extrude`/`sweep`/`loft`
+along a datum — never a part's position in space (the absolute-coordinate ban on *part placement*
+holds); see the tag catalog in §8.3.
 
 - `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)` round/bevel **only** the named
   `EdgeSet` (the **selective** form, vs. `fillet`/`chamfer`'s all-edges). `edges` comes from a
@@ -898,6 +934,33 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   A non-positive/degenerate dimension → `E0439`. A circle/rounded corner is discretized in
   `datum-core` at a **fixed segment count**, so the same source yields the same polygon across
   OCCT versions.
+- `polygon_profile([(x, y), …])` builds an **arbitrary simple polygon** through section-local
+  `(Length, Length)` points in authored order (either winding — it is normalized to CCW keeping
+  point 0 first). The first point is **not** repeated at the end. Vertices may be computed
+  (`(w - h * tan(lean), h)`). Validated by the evaluator, so plain `datum check` reports `E0486`
+  for: fewer than 3 or more than **1024** points, two consecutive points that coincide (incl. a
+  repeated closing point), zero area (collinear points), or a **self-intersection** (two edges
+  that cross or touch, or a zero-width fold-back spike). The O(n²) check is charged to fuel.
+  Example: `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])`.
+- `offset_profile(profile, distance)` grows a profile **outward** by `distance` (inward when
+  negative) with **round joins** at convex corners (an exact arc of radius `distance`); an inward
+  offset keeps convex corners sharp. `0mm` is the identity. An inward offset deeper than the
+  outline's narrowest half-width — the outline **collapses** or **splits** into several loops — is
+  `E0487` (lowering). Example: `offset_profile(outline, 0.4mm)` — a clearance pocket section.
+- `fillet_profile(profile, radius)` rounds the profile's **sharp corners** with exact tangent arcs.
+  `radius` is either one `Length` (**every** sharp corner; straight-through vertices are skipped)
+  or a `[Length]` with **one radius per corner** in order — `polygon_profile`: authored point
+  order; `rect_profile`: CCW from the lower-left corner; `regular_profile`: CCW from the `+Y`
+  vertex — where `0mm` keeps that corner sharp. On a corner-addressable base the fit is exact and
+  checked at `datum check`: a corner whose edges meet at angle `α` uses `r / tan(α/2)` of **both**
+  its edges, and each edge must hold the setbacks of both its ends (the limit — e.g. `r = 5mm` on a
+  `20×10` rect — is allowed and makes a stadium). `E0488` for: a non-positive radius (negative
+  per-corner), all radii `0mm`, a radius list whose length is not the corner count, a positive
+  radius on a straight-through vertex, a radius that does not fit, a `circle_profile` /
+  `rounded_rect_profile` base (already round), a per-corner list on an `offset_profile` /
+  `fillet_profile` result (not corner-addressable — give one radius), or such a result with no
+  sharp vertex left. Example: `fillet_profile(rect_profile(40.0mm, 20.0mm), [3.0mm, 3.0mm, 0.0mm, 0.0mm])`.
+  Profile ops compose: `fillet_profile(offset_profile(outline, 1.0mm), 0.5mm)`.
 - `extrude(profile, height, axis)` drags a `Profile` straight along `axis` (`+Z`) for `height`
   (a prism) — the degenerate, path-free sweep. height **positive** (`E0441`); a kernel build
   failure → `E0443`. Example: `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — a hex post.
@@ -911,6 +974,9 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
 - `loft(profiles, height, axis)` **blends** between 2+ `Profile`s placed evenly along `axis` (`+Z`)
   over `height` — a square-to-round transition. Fewer than 2 (or more than the **256**-section cap,
   the runaway guard) → `E0442`; height **positive** (`E0441`); incompatible sections → `E0443`.
+  Sections are blended outline-to-outline; sections with the **same corner structure** (the same
+  point count / builder, the same ops) blend corner-to-corner in order, so author them starting
+  from the corresponding corner. Mixed structures are matched by the kernel (may twist).
   Example: `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())`.
 - `linear_pattern(solid, count, spacing, axis)` makes a **compound** of `count` copies of `solid`,
   copy `k` translated `k·spacing` along `axis` (`+Z`) — a row. It is a compound (never a boolean
@@ -1075,6 +1141,21 @@ A `.mate_*` that names **zero** features is `E0450` (the import analogue of `E04
 **ambiguous** one (two equally-dominant features of different size) is `E0451`; a `.mate_*` on a
 mesh with no clean analytic feature (an **STL** import) is `E0448`. These reuse the same
 `SubShapeRef` mechanism as the construction tags above — no new IR type.
+
+### 8.4 Math functions
+
+Pure functions over numbers (no geometry). They work everywhere an expression does — `let`,
+parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, loop bodies.
+
+| Builtin | Signature | Returns | Notes |
+|---|---|---|---|
+| `sin(a)` / `cos(a)` / `tan(a)` | `(Angle)` | `Dimensionless` | `w * sin(7deg)` is a `Length`. `tan` at a pole (`90deg + k·180deg`, `|cos| < 1e-12`) is `E0485` |
+| `atan2(y, x)` | `(Length, Length)` | `Angle` | the direction of the vector `(x, y)`, all four quadrants (`atan2(1.0mm, -1.0mm) == 135deg`). `atan2(0mm, 0mm)` is `E0485` |
+| `sqrt(x)` | `(Dimensionless)` | `Dimensionless` | a `Count` is accepted (`sqrt(2)`); a negative argument is `E0485`. There is no `sqrt` of a `Length` (datum has no `Length²`) |
+
+Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
+A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
+the builtin": the builtin always wins at the call site, so such a function could never run.
 
 ---
 
@@ -1366,6 +1447,12 @@ degenerate `shell` thickness / open-face set, `E0439` degenerate profile dimensi
 `E0444` an `edge_between(...)` that does not name exactly one shared edge, `E0483` a
 `fillet_in`/`chamfer_in` region that selects no edge (or whose round would propagate past it, or that
 is not a valid closed solid). (The drawing verb's `--section` plane errors are `E0484`, §14.)
+`E0485` (eval) a math-function **domain** error: `tan` at a pole, `sqrt` of a negative,
+`atan2(0mm, 0mm)` (§8.4). `E0486` (eval) an invalid `polygon_profile` outline, `E0487` an
+`offset_profile` that collapses/splits the outline, `E0488` a `fillet_profile` radius that is
+non-positive, mis-counted or does not fit (§8.1), `E0489` a `mirror` with a zero plane
+normal, `E0490` an `intersect` whose operands do not overlap (empty result). `W0491` (a
+**warning**, never fatal) a `cut_opt` whose tool missed the base, which is used unchanged.
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no

@@ -1,0 +1,58 @@
+// profiles_trig_mirror.datum — a hand-sketched shelf cleat, both hands from one source.
+//
+// The cleat's SIDE SECTION is sketched with `polygon_profile` (section-local points:
+// x along the shelf, y up; the back face x = 0 sits against the wall). Its front edge
+// leans back by `lean`, so that vertex is computed with `tan`. `fillet_profile` rounds
+// only the two top corners (one radius per corner, in authored order; 0mm keeps a corner
+// sharp), and `extrude` gives the section its depth along +Z.
+//
+//  - `intersect` rounds off the bottom-front HEEL: only the material within `len` of
+//    the wall's top edge is kept (the material inside BOTH the cleat and a cylinder),
+//    so the lower front sweeps back in an arc while the leaning face stays.
+//  - A shallow recess on the outer side keeps a uniform 5 mm rim: it is the section
+//    itself shrunk by 5 mm (an inward `offset_profile`, which follows the lean and the
+//    rounded corners exactly).
+//  - `cut_opt` adds an OPTIONAL cable notch 18 mm up the back face: a cleat lower than
+//    18 mm has nothing there, so the notch is left out with the warning W0491 instead
+//    of failing the build (a plain `cut` would be the hard error E0468).
+//  - The deliverable is the LEFT-hand cleat: the right-hand one `mirror`ed across the
+//    wall plane (x -> -x). Emit `right_cleat()` for the other hand.
+//
+// Every outline / fit / domain check runs at `datum check`: a self-intersecting sketch
+// is E0486, a corner radius that does not fit is E0488, `tan` at 90deg is E0485.
+
+fn main() {
+    process fdm;
+    emit left_cleat();
+}
+
+pub fn right_cleat(len: Length = 60.0mm, h: Length = 24.0mm, depth: Length = 16.0mm,
+                   lean: Angle = 12deg, r: Length = 3.0mm) -> Solid {
+    require(lean < 45deg);
+    // The side section: a trapezoid whose top is shorter by h·tan(lean).
+    let outline = polygon_profile([(0.0mm, 0.0mm), (len, 0.0mm),
+                                   (len - h * tan(lean), h), (0.0mm, h)]);
+    // Round the two top corners (2: front-top, 3: back-top); keep the floor corners sharp.
+    let section = fillet_profile(outline, [0.0mm, 0.0mm, r, r]);
+    let body = extrude(section, depth, datum_z());
+
+    // Round off the heel: keep what lies within `len` of the wall's top edge (0, h).
+    let nosed = intersect(body, move(cylinder(2 * len, depth, datum_z()), 0.0mm, h, 0.0mm));
+
+    // A 1 mm-deep recess on the outer side face (z = depth) with a uniform 5 mm rim.
+    let rim = offset_profile(section, -5.0mm);
+    let recessed = cut(nosed, move(extrude(rim, 2.0mm, datum_z()), 0.0mm, 0.0mm, depth - 1.0mm));
+
+    // A clearance bore for a 4 mm screw (4.4 mm), run along the shelf (z -> x).
+    let bore = rotate(cylinder(4.4mm, len + 2.0mm, datum_z()), 0, 1, 0, 90deg);
+    let drilled = cut(recessed, move(bore, -1.0mm, h / 2, depth / 2));
+
+    // The optional cable notch at the back, 18..22 mm up.
+    let notch = move(box(4.0mm, 4.0mm, depth + 2.0mm), -1.0mm, 18.0mm, -1.0mm);
+    return cut_opt(drilled, notch);
+}
+
+// The opposite hand: the right-hand cleat reflected across the wall plane (x -> -x).
+pub fn left_cleat() -> Solid {
+    return mirror(right_cleat(), 1, 0, 0);
+}

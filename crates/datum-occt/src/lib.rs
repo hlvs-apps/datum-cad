@@ -106,6 +106,8 @@ mod ffi {
         ) -> Result<usize>;
         fn cut(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
+        fn intersect(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
+        fn mirror(self: Pin<&mut OcctCtx>, h: usize, nx: f64, ny: f64, nz: f64) -> Result<usize>;
         fn translate(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -125,6 +127,13 @@ mod ffi {
         fn fillet(self: Pin<&mut OcctCtx>, h: usize, radius: f64) -> Result<usize>;
         fn chamfer(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn profile(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn offset_profile(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
+        fn fillet_profile(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            radius: f64,
+            corners: &[f64],
+        ) -> Result<usize>;
         fn extrude(self: Pin<&mut OcctCtx>, h: usize, height: f64) -> Result<usize>;
         fn prism_solid(
             self: Pin<&mut OcctCtx>,
@@ -458,6 +467,18 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().fuse(a.0, b.0).map(Handle).map_err(err)
     }
 
+    fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().intersect(a.0, b.0).map(Handle).map_err(err)
+    }
+
+    fn mirror(&mut self, h: Handle, nx: f64, ny: f64, nz: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .mirror(h.0, nx, ny, nz)
+            .map(Handle)
+            .map_err(err)
+    }
+
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
         self.ctx
             .pin_mut()
@@ -503,6 +524,32 @@ impl GeometryBackend for OcctBackend {
             flat.push(*y);
         }
         self.ctx.pin_mut().profile(&flat).map(Handle).map_err(err)
+    }
+
+    fn offset_profile(&mut self, face: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .offset_profile(face.0, distance)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn fillet_profile(
+        &mut self,
+        face: Handle,
+        radius: f64,
+        corners: &[(f64, f64, f64)],
+    ) -> GeometryResult<Handle> {
+        // Flatten (x, y, r) triples to the interleaved [x0, y0, r0, …] the shim takes.
+        let mut flat = Vec::with_capacity(corners.len() * 3);
+        for (x, y, r) in corners {
+            flat.extend_from_slice(&[*x, *y, *r]);
+        }
+        self.ctx
+            .pin_mut()
+            .fillet_profile(face.0, radius, &flat)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {

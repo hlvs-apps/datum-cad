@@ -974,6 +974,11 @@ pub(crate) fn path_transform(
                      pieces have no single frame"
                         .into(),
                 ),
+                crate::ir::ShapeKind::Mirror { .. } => Reach::Bad(
+                    "the interface's shape sits inside a `mirror` of this member, whose \
+                     reflection flips handedness, so it has no rigid mate frame"
+                        .into(),
+                ),
                 _ => Reach::Yes(t),
             },
         };
@@ -2836,6 +2841,40 @@ mod tests {
         assert!(!r.accepted());
         assert!(
             r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0356")),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_mirror_locator_is_e0356() {
+        // A reflection is not a rigid pose: refuse it loudly rather than drop it.
+        let src = LOCATED_TILTED.replace(
+            "provide(disc.seat, Seat { d: 20.0mm }, disc);",
+            "provide(disc.seat, Seat { d: 20.0mm }, mirror(disc, 1.0, 0.0, 0.0));",
+        );
+        let r = compile(&src);
+        assert!(!r.accepted());
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0356")),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_located_interface_inside_a_mirrored_member_is_e0364() {
+        // The tray member is the MIRROR of the located cut: its pocket frame would be
+        // reflected, so carrying it into the member must fail loudly, never silently
+        // use the un-reflected frame.
+        let src = LOCATED_TILTED.replace(
+            "return assembly(tray, disc);",
+            "return assembly(mirror(tray, 1.0, 0.0, 0.0), disc);",
+        );
+        let r = compile(&src);
+        assert!(!r.accepted());
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0364")),
             "{:?}",
             r.diagnostics
         );

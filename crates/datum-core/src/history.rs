@@ -244,6 +244,11 @@ pub(crate) fn construction_frame(
             ShapeKind::ImportedAssembly { .. } => {
                 return Err("the locator is a multi-body `import_assembly`".to_string())
             }
+            ShapeKind::Mirror { .. } => {
+                return Err("the locator is (or is built on) a `mirror`, whose reflection flips \
+                            handedness, so it has no rigid mate frame"
+                    .to_string())
+            }
             // Leaf primitives: built at the origin in their own frame.
             ShapeKind::Axis
             | ShapeKind::Cylinder { .. }

@@ -539,6 +539,18 @@ pub trait GeometryBackend {
     /// Boolean union `a ∪ b`: the solids fused into one.
     fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle>;
 
+    /// Boolean intersection `a ∩ b`: only the material inside both solids. The OCCT
+    /// backend builds it with `BRepAlgoAPI_Common`, REQUIRING the operation report
+    /// success and a non-null result. An EMPTY result is not an `Err` here — the
+    /// lowerer measures it and raises E0490.
+    ///
+    /// The default errors so a focused test mock need not provide it.
+    fn intersect(&mut self, _a: Handle, _b: Handle) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support intersect (intersect unimplemented)",
+        ))
+    }
+
     /// A copy of `h` translated by `(dx, dy, dz)` mm.
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle>;
 
@@ -573,6 +585,19 @@ pub trait GeometryBackend {
     ) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not support rotation (rotate unimplemented)",
+        ))
+    }
+
+    /// A copy of `h` REFLECTED across the plane through the origin with normal
+    /// `(nx, ny, nz)` (need not be unit length; MUST be non-zero). The OCCT backend uses
+    /// `gp_Trsf::SetMirror(gp_Ax2)` + `BRepBuilderAPI_Transform(copy)` and REQUIRES a
+    /// VALID solid of positive volume (an inside-out result is re-oriented, never
+    /// returned). Deterministic.
+    ///
+    /// The default errors so a focused test mock need not provide it.
+    fn mirror(&mut self, _h: Handle, _nx: f64, _ny: f64, _nz: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support mirroring (mirror unimplemented)",
         ))
     }
 
@@ -625,6 +650,40 @@ pub trait GeometryBackend {
     fn profile(&mut self, _polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not build profiles (profile unimplemented)",
+        ))
+    }
+
+    /// Offset the planar profile FACE `face` by `distance` mm in its own plane —
+    /// OUTWARD for a positive distance (convex corners become ROUND arcs), inward for a
+    /// negative one — returning a new planar face. The OCCT backend uses
+    /// `BRepOffsetAPI_MakeOffset(face, GeomAbs_Arc)` and REQUIRES exactly one closed
+    /// result wire, a valid face and a positive area, so an inward offset that
+    /// collapses (no loop) or splits the outline (several loops) is a clean `Err`
+    /// (the lowerer's E0487), never a silently-different section.
+    ///
+    /// The default errors so a focused test mock need not provide it.
+    fn offset_profile(&mut self, _face: Handle, _distance: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not offset profiles (offset_profile unimplemented)",
+        ))
+    }
+
+    /// Round corners of the planar profile FACE `face` with exact tangent arcs,
+    /// returning a new planar face. `corners` is the explicit `(x, y, r)` list the
+    /// lowerer decided (a vertex at `(x, y)` rounded at `r`); when it is EMPTY, every
+    /// NON-TANGENT vertex is rounded at the uniform `radius`. The OCCT backend uses
+    /// `BRepFilletAPI_MakeFillet2d` and REQUIRES every requested fillet to succeed and
+    /// the result to be a valid face with a positive area (the lowerer's E0488).
+    ///
+    /// The default errors so a focused test mock need not provide it.
+    fn fillet_profile(
+        &mut self,
+        _face: Handle,
+        _radius: f64,
+        _corners: &[(f64, f64, f64)],
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not fillet profiles (fillet_profile unimplemented)",
         ))
     }
 
@@ -1251,6 +1310,15 @@ pub enum StubNode {
     Cut { a: Handle, b: Handle },
     /// `fuse(a, b)`.
     Fuse { a: Handle, b: Handle },
+    /// `intersect(a, b)`.
+    Intersect { a: Handle, b: Handle },
+    /// `mirror(h, nx, ny, nz)` — reflection across the plane with normal `n`.
+    Mirror {
+        inner: Handle,
+        nx: f64,
+        ny: f64,
+        nz: f64,
+    },
     /// `translate(h, dx, dy, dz)`.
     Translate {
         inner: Handle,
@@ -1276,6 +1344,16 @@ pub enum StubNode {
     /// `profile(polygon)` — a planar face from a closed 2D polygon (the stub records
     /// the vertex count, not the geometry).
     Profile { points: usize },
+    /// `offset_profile(face, distance)` — the profile face offset in its plane.
+    OffsetProfile { inner: Handle, distance: f64 },
+    /// `fillet_profile(face, radius, corners)` — the profile face's corners rounded
+    /// (the stub records the explicit corner count; `0` = every non-tangent vertex at
+    /// the uniform `radius`).
+    FilletProfile {
+        inner: Handle,
+        radius: f64,
+        corners: usize,
+    },
     /// `extrude(profile, height)` — the profile face prismed `height` along `+Z`.
     Extrude { profile: Handle, height: f64 },
     /// `prism_solid(h, dx, dy, dz)` — the SOLID `inner` swept along the vector
@@ -1489,6 +1567,22 @@ impl GeometryBackend for StubBackend {
         Ok(self.push(StubNode::Fuse { a, b }))
     }
 
+    fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.require(a)?;
+        self.require(b)?;
+        Ok(self.push(StubNode::Intersect { a, b }))
+    }
+
+    fn mirror(&mut self, h: Handle, nx: f64, ny: f64, nz: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Mirror {
+            inner: h,
+            nx,
+            ny,
+            nz,
+        }))
+    }
+
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
         self.require(h)?;
         Ok(self.push(StubNode::Translate {
@@ -1543,6 +1637,28 @@ impl GeometryBackend for StubBackend {
         }
         Ok(self.push(StubNode::Profile {
             points: polygon.len(),
+        }))
+    }
+
+    fn offset_profile(&mut self, face: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.require(face)?;
+        Ok(self.push(StubNode::OffsetProfile {
+            inner: face,
+            distance,
+        }))
+    }
+
+    fn fillet_profile(
+        &mut self,
+        face: Handle,
+        radius: f64,
+        corners: &[(f64, f64, f64)],
+    ) -> GeometryResult<Handle> {
+        self.require(face)?;
+        Ok(self.push(StubNode::FilletProfile {
+            inner: face,
+            radius,
+            corners: corners.len(),
         }))
     }
 
@@ -2131,6 +2247,300 @@ pub const PATH_ARC_SEGMENTS_PER_QUARTER: u32 = 16;
 /// helix that long is better split) while bounding the lowering cost.
 pub const MAX_PATH_SEGMENTS: u32 = 100_000;
 
+/// The hard ceiling on a `polygon_profile`'s point count. The self-intersection test
+/// is `O(n²)` and runs at evaluation AND at (non-fuel-limited) lowering, so an
+/// untrusted outline is capped: 1024 points is far beyond any hand-authored or
+/// computed section while bounding the check to ~0.5 M segment pairs.
+pub const MAX_POLYGON_POINTS: usize = 1024;
+
+/// Validate a `polygon_profile` outline and normalize it to CCW winding — THE single
+/// source of truth used by the evaluator (so `datum check` reports `E0486` at the
+/// call) and by lowering (defense in depth). `points` are section-local `(x, y)` mm in
+/// AUTHORED order, the first point NOT repeated at the end.
+///
+/// Rejected (the `Err` message names the offending point/edge index, 0-based like
+/// list indexing):
+///  - fewer than 3 or more than [`MAX_POLYGON_POINTS`] points, or a non-finite point;
+///  - two consecutive points that coincide (a zero-length edge) — including the last
+///    point repeating the first;
+///  - a zero-area outline (all points collinear);
+///  - a self-intersection: two non-adjacent edges that cross OR touch (a pinch), or
+///    two adjacent edges that fold back over each other (a zero-width spike).
+///
+/// Tolerances are RELATIVE to the outline's bounding-box diagonal (`1e-9` of it for
+/// lengths, `1e-12` of its square for areas/orientations), so the verdict does not
+/// depend on the units' scale. A CW outline is reversed KEEPING point 0 first
+/// (`[p0, p(n-1), …, p1]`), so every authored vertex keeps its coordinates.
+pub fn polygon_points(points: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, String> {
+    let n = points.len();
+    if n < 3 {
+        return Err(format!(
+            "a polygon_profile needs at least 3 points (got {n}): an outline is a triangle or more"
+        ));
+    }
+    if n > MAX_POLYGON_POINTS {
+        return Err(format!(
+            "a polygon_profile has {n} points, more than the maximum of {MAX_POLYGON_POINTS}"
+        ));
+    }
+    if let Some(i) = points.iter().position(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return Err(format!("point {i} of the polygon_profile is not finite"));
+    }
+    let (mut minx, mut maxx) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut miny, mut maxy) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &(x, y) in points {
+        minx = minx.min(x);
+        maxx = maxx.max(x);
+        miny = miny.min(y);
+        maxy = maxy.max(y);
+    }
+    let scale = (maxx - minx).hypot(maxy - miny);
+    let len_eps = 1e-9 * scale;
+    let area_eps = 1e-12 * scale * scale;
+    let dist = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+
+    for i in 0..n {
+        let j = (i + 1) % n;
+        if dist(points[i], points[j]) <= len_eps {
+            if j == 0 {
+                return Err(format!(
+                    "the last point (point {i}) repeats the first: a polygon_profile closes \
+                     itself — do not repeat the first point at the end"
+                ));
+            }
+            return Err(format!(
+                "points {i} and {j} of the polygon_profile coincide (a zero-length edge)"
+            ));
+        }
+    }
+
+    // Twice the signed (shoelace) area: positive = CCW.
+    let mut area2 = 0.0;
+    for i in 0..n {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        area2 += a.0 * b.1 - b.0 * a.1;
+    }
+    if area2.abs() <= 2.0 * area_eps {
+        return Err(
+            "the polygon_profile has zero area (its points are collinear)".to_string(),
+        );
+    }
+
+    // Self-intersection: every edge pair. Edge `i` runs point i -> point i+1.
+    let edge = |i: usize| (points[i], points[(i + 1) % n]);
+    let name = |i: usize| format!("{i}–{}", (i + 1) % n);
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let adjacent = j == i + 1 || (i == 0 && j == n - 1);
+            if adjacent {
+                // The two edges share one vertex; they overlap only if they leave it
+                // in the SAME direction (a fold-back spike).
+                let (shared, p, q) = if j == i + 1 {
+                    (points[j], points[i], points[(j + 1) % n])
+                } else {
+                    (points[0], points[1], points[n - 1])
+                };
+                let u = (p.0 - shared.0, p.1 - shared.1);
+                let w = (q.0 - shared.0, q.1 - shared.1);
+                let cross = u.0 * w.1 - u.1 * w.0;
+                let dot = u.0 * w.0 + u.1 * w.1;
+                if dot > 0.0 && cross.abs() <= 1e-9 * u.0.hypot(u.1) * w.0.hypot(w.1) {
+                    return Err(format!(
+                        "edges {} and {} of the polygon_profile fold back over each other \
+                         (a zero-width spike at point {})",
+                        name(i),
+                        name(j),
+                        if j == i + 1 { j } else { 0 }
+                    ));
+                }
+                continue;
+            }
+            let (a, b) = edge(i);
+            let (c, d) = edge(j);
+            if segments_touch(a, b, c, d, area_eps) {
+                return Err(format!(
+                    "edges {} and {} of the polygon_profile cross or touch (the outline \
+                     self-intersects; a profile must be one simple closed loop)",
+                    name(i),
+                    name(j)
+                ));
+            }
+        }
+    }
+
+    if area2 < 0.0 {
+        let mut out = Vec::with_capacity(n);
+        out.push(points[0]);
+        out.extend(points[1..].iter().rev().copied());
+        Ok(out)
+    } else {
+        Ok(points.to_vec())
+    }
+}
+
+/// Whether segments `a–b` and `c–d` cross or touch, with an orientation tolerance
+/// `eps` (an area, like the cross products it bounds).
+fn segments_touch(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64), eps: f64) -> bool {
+    let orient = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
+        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+    };
+    // `p` (already ~collinear with `s–e`) lies within the segment's extent.
+    let within = |s: (f64, f64), e: (f64, f64), p: (f64, f64)| {
+        let len2 = (e.0 - s.0).powi(2) + (e.1 - s.1).powi(2);
+        let t = ((p.0 - s.0) * (e.0 - s.0) + (p.1 - s.1) * (e.1 - s.1)) / len2;
+        let slack = eps.sqrt() / len2.sqrt();
+        (-slack..=1.0 + slack).contains(&t)
+    };
+    let d1 = orient(c, d, a);
+    let d2 = orient(c, d, b);
+    let d3 = orient(a, b, c);
+    let d4 = orient(a, b, d);
+    let opposite = |x: f64, y: f64| (x > eps && y < -eps) || (x < -eps && y > eps);
+    if opposite(d1, d2) && opposite(d3, d4) {
+        return true;
+    }
+    (d1.abs() <= eps && within(c, d, a))
+        || (d2.abs() <= eps && within(c, d, b))
+        || (d3.abs() <= eps && within(a, b, c))
+        || (d4.abs() <= eps && within(a, b, d))
+}
+
+/// One explicitly rounded profile corner: the vertex `(x, y)` (mm) and its radius `r`.
+pub type FilletCorner = (f64, f64, f64);
+
+/// Decide the corners a `fillet_profile(base, radii)` rounds — THE single source of
+/// truth used by the evaluator (`datum check` reports a misfit at the call) and by
+/// lowering. Returns:
+///  - `Ok(Some(corners))` — `(x, y, r)` per rounded corner when `base` is a
+///    corner-addressable primitive (`polygon_profile` in authored order, `rect_profile`
+///    CCW from the lower-left, `regular_profile` CCW from the `+Y` vertex). The FIT is
+///    exact here: a corner whose two edges meet at angle `α` needs a setback
+///    `t = r / tan(α/2)` along both edges, and every edge must hold the setbacks of
+///    both its ends;
+///  - `Ok(None)` — `base` is itself an offset/fillet result: a UNIFORM radius rounds
+///    every non-tangent vertex the kernel finds (and the kernel reports a misfit).
+///
+/// Every rejection is `E0488`: a non-positive uniform / negative per-corner radius,
+/// all-zero per-corner radii, a per-corner list whose length is not the corner count
+/// (or on a base that is not corner-addressable), a positive radius on a collinear
+/// (straight-through) vertex, an already-round base (`circle_profile`,
+/// `rounded_rect_profile`), no sharp corner at all, or a radius that does not fit.
+/// A degenerate primitive base is its own `E0439` (from [`profile_polygon`]).
+pub fn fillet_corners(
+    design: &Design,
+    base: ProfileId,
+    radii: &crate::ir::FilletRadii,
+    span: Span,
+) -> Result<Option<Vec<FilletCorner>>, Diagnostic> {
+    use crate::ir::FilletRadii;
+    let fail = |m: String| Diagnostic::error(m, span).with_code("E0488");
+    match radii {
+        FilletRadii::Uniform(r) if r.value <= 0.0 => {
+            return Err(fail(format!(
+                "a fillet_profile radius must be positive (got {}mm)",
+                r.value
+            )));
+        }
+        FilletRadii::PerCorner(rs) => {
+            if let Some(k) = rs.iter().position(|r| r.value < 0.0) {
+                return Err(fail(format!(
+                    "fillet_profile corner {k}'s radius is negative ({}mm); use 0mm to keep a \
+                     corner sharp",
+                    rs[k].value
+                )));
+            }
+            if rs.iter().all(|r| r.value == 0.0) {
+                return Err(fail(
+                    "every fillet_profile corner radius is 0mm: nothing to round".to_string(),
+                ));
+            }
+        }
+        FilletRadii::Uniform(_) => {}
+    }
+    let profile = design.profiles.get(base.0).ok_or_else(|| {
+        Diagnostic::error(format!("internal error: dangling profile id {}", base.0), span)
+            .with_code("E0439")
+    })?;
+    let corners: Vec<(f64, f64)> = match profile {
+        Profile::Polygon { points } => points.iter().map(|(x, y)| (x.value, y.value)).collect(),
+        Profile::Rect { .. } | Profile::Regular { .. } => profile_polygon(profile, span)?,
+        Profile::Circle { .. } | Profile::RoundedRect { .. } => {
+            return Err(fail(
+                "fillet_profile's base is already round (a circle_profile / \
+                 rounded_rect_profile has no sharp corner to fillet)"
+                    .to_string(),
+            ));
+        }
+        Profile::Offset { .. } | Profile::Fillet { .. } => {
+            if matches!(radii, FilletRadii::PerCorner(_)) {
+                return Err(fail(
+                    "per-corner fillet_profile radii need a corner-addressable base \
+                     (polygon_profile, rect_profile or regular_profile); this base is an \
+                     offset/fillet result — give one radius for every sharp corner"
+                        .to_string(),
+                ));
+            }
+            return Ok(None);
+        }
+    };
+    let n = corners.len();
+    let rs: Vec<f64> = match radii {
+        FilletRadii::Uniform(r) => vec![r.value; n],
+        FilletRadii::PerCorner(rs) => {
+            if rs.len() != n {
+                return Err(fail(format!(
+                    "fillet_profile got {} radii but its base profile has {n} corners \
+                     (one radius per corner, in order; 0mm keeps a corner sharp)",
+                    rs.len()
+                )));
+            }
+            rs.iter().map(|r| r.value).collect()
+        }
+    };
+    let uniform = matches!(radii, FilletRadii::Uniform(_));
+    let mut setback = vec![0.0; n];
+    let mut out = Vec::new();
+    for k in 0..n {
+        let r = rs[k];
+        if r == 0.0 {
+            continue;
+        }
+        let (p, v, q) = (corners[(k + n - 1) % n], corners[k], corners[(k + 1) % n]);
+        let u = (p.0 - v.0, p.1 - v.1);
+        let w = (q.0 - v.0, q.1 - v.1);
+        // The angle between the two edges AT the vertex, in [0, π]. π = collinear.
+        let alpha = (u.0 * w.1 - u.1 * w.0).abs().atan2(u.0 * w.0 + u.1 * w.1);
+        if std::f64::consts::PI - alpha < 1e-9 {
+            if uniform {
+                continue;
+            }
+            return Err(fail(format!(
+                "fillet_profile corner {k} is not a corner (its two edges are collinear); \
+                 give it 0mm"
+            )));
+        }
+        setback[k] = r / (alpha / 2.0).tan();
+        out.push((v.0, v.1, r));
+    }
+    if out.is_empty() {
+        return Err(fail(
+            "fillet_profile's base has no sharp corner to round".to_string(),
+        ));
+    }
+    for k in 0..n {
+        let j = (k + 1) % n;
+        let len = (corners[j].0 - corners[k].0).hypot(corners[j].1 - corners[k].1);
+        if setback[k] + setback[j] > len * (1.0 + 1e-9) {
+            return Err(fail(format!(
+                "the fillet_profile radius does not fit: the rounds at corners {k} and {j} \
+                 need {:.4}mm + {:.4}mm of their {:.4}mm edge — reduce the radius",
+                setback[k], setback[j], len
+            )));
+        }
+    }
+    Ok(Some(out))
+}
+
 /// Discretize a 2D [`Profile`] into a CLOSED polygon — a CCW list of `(x, y)` mm
 /// vertices in the local `Z = 0` plane, centred on the origin, with the first point
 /// NOT repeated (the backend closes the wire). This is the DETERMINISM-CRITICAL step
@@ -2252,6 +2662,19 @@ fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Dia
             }
             Ok(pts)
         }
+        Profile::Polygon { points } => {
+            let raw: Vec<(f64, f64)> = points.iter().map(|(x, y)| (x.value, y.value)).collect();
+            polygon_points(&raw).map_err(|m| {
+                Diagnostic::error(format!("invalid polygon_profile: {m}"), span).with_code("E0486")
+            })
+        }
+        // An offset/fillet is an OPERATION on a face, not a polygon: the lowerer walks
+        // the chain in `Lowerer::profile_face` and only ever asks for a primitive here.
+        Profile::Offset { .. } | Profile::Fillet { .. } => Err(Diagnostic::error(
+            "internal error: an offset/fillet profile has no direct polygon",
+            span,
+        )
+        .with_code("E0439")),
     }
 }
 
@@ -2746,6 +3169,7 @@ pub fn build_channel(
         backend,
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
+        warnings: Vec::new(),
     };
     lowerer.channel_build(
         shape,
@@ -2798,6 +3222,7 @@ pub fn explode_imported_assembly(
         backend,
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
+        warnings: Vec::new(),
     };
     lowerer.explode_assembly_members(asset, shape.span)
 }
@@ -2820,6 +3245,27 @@ pub fn lower_with_placements(
     design: &Design,
     backend: &mut impl GeometryBackend,
 ) -> Result<(Handle, Placements), Vec<Diagnostic>> {
+    lower_with_placements_with_warnings(design, backend).map(|l| (l.handle, l.placements))
+}
+
+/// A successful lowering together with its NON-FATAL warnings.
+#[derive(Debug)]
+pub struct Lowered {
+    /// The lowered root's backend handle.
+    pub handle: Handle,
+    /// The placed handle of each top-level assembly member (see [`Placements`]).
+    pub placements: Placements,
+    /// Non-fatal diagnostics raised while lowering (`W0491` — a `cut_opt` whose tool
+    /// removed nothing), in lowering order. The geometry is valid; callers print these.
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// [`lower_with_placements`], also returning the lowering's non-fatal warnings (the
+/// discharge engine reports them, so `datum verify` never hides a no-op `cut_opt`).
+pub fn lower_with_placements_with_warnings(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+) -> Result<Lowered, Vec<Diagnostic>> {
     let root = match crate::history::assembly_root(design) {
         Some(r) => r,
         None => {
@@ -2835,7 +3281,11 @@ pub fn lower_with_placements(
             // measure.)
             if let Some(part) = design.standard_parts.last() {
                 return lower_standard_part(part, backend)
-                    .map(|h| (h, Vec::new()))
+                    .map(|handle| Lowered {
+                        handle,
+                        placements: Vec::new(),
+                        warnings: Vec::new(),
+                    })
                     .map_err(|e| vec![e.into_diagnostic(part.span)]);
             }
             return Err(vec![Diagnostic::error(
@@ -2859,6 +3309,16 @@ pub fn lower_shape_to(
     backend: &mut impl GeometryBackend,
     root: ShapeId,
 ) -> Result<(Handle, Placements), Vec<Diagnostic>> {
+    lower_shape_to_with_warnings(design, backend, root).map(|l| (l.handle, l.placements))
+}
+
+/// [`lower_shape_to`], also returning the lowering's non-fatal warnings — what
+/// `build -o` / `draw` use so a no-op `cut_opt` (W0491) is reported, not silent.
+pub fn lower_shape_to_with_warnings(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+) -> Result<Lowered, Vec<Diagnostic>> {
     if root.0 >= design.shapes.len() {
         return Err(vec![Diagnostic::error(
             "internal: the emitted deliverable references a shape that was never built",
@@ -2877,13 +3337,14 @@ fn lower_root(
     design: &Design,
     backend: &mut impl GeometryBackend,
     root: ShapeId,
-) -> Result<(Handle, Placements), Vec<Diagnostic>> {
+) -> Result<Lowered, Vec<Diagnostic>> {
     let mut lowerer = Lowerer {
         design,
         backend,
         // `cache[i]` is the lowered handle for shape `ShapeId(i)`, once built.
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
+        warnings: Vec::new(),
     };
     match lowerer.lower_shape(root) {
         Ok(Some(h)) => {
@@ -2899,7 +3360,11 @@ fn lower_root(
             // handle the discharge engine can measure. This is the load-bearing step that
             // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
             lowerer.place_fit_obligation_operands();
-            Ok((h, lowerer.placements))
+            Ok(Lowered {
+                handle: h,
+                placements: lowerer.placements,
+                warnings: lowerer.warnings,
+            })
         }
         Ok(None) => Err(vec![Diagnostic::error(
             "the design's root shape is a construction datum, not a solid",
@@ -3067,6 +3532,9 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// The placed handle of each top-level union member, recorded as the union is
     /// lowered (see [`Placements`]). Empty for a design with no union root.
     placements: Placements,
+    /// NON-FATAL diagnostics raised while lowering (e.g. a `cut_opt` whose tool removed
+    /// nothing, W0491), in lowering order. Surfaced by the `*_with_warnings` entry points.
+    warnings: Vec<Diagnostic>,
 }
 
 impl<B: GeometryBackend> Lowerer<'_, B> {
@@ -3227,6 +3695,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 az,
                 angle,
             } => self.lower_rotate(shape, ax.value, ay.value, az.value, angle.value, span)?,
+            ShapeKind::Mirror { nx, ny, nz } => {
+                self.lower_mirror(shape, nx.value, ny.value, nz.value, span)?
+            }
             ShapeKind::Extrude { profile, height } => {
                 self.lower_extrude(shape, *profile, height.value, span)?
             }
@@ -3246,6 +3717,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::Fuse => self.lower_fuse(shape, span)?,
             ShapeKind::Cut => self.lower_cut(shape, span)?,
+            ShapeKind::CutOpt => self.lower_cut_opt(shape, span)?,
+            ShapeKind::Intersect => self.lower_intersect(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
             }
@@ -3927,6 +4400,132 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .map_err(|e| e.into_diagnostic(span))
     }
 
+    /// Lower a `mirror(solid, nx, ny, nz)` ([`ShapeKind::Mirror`]) to a
+    /// [`GeometryBackend::mirror`]: the base solid (`inputs[0]`) reflected across the
+    /// plane through its local origin with normal `(nx, ny, nz)`. A non-finite
+    /// component is E0408; a zero (or vanishingly short) normal names no plane and is
+    /// E0489 — checked HERE so the diagnostic is uniform across backends.
+    fn lower_mirror(
+        &mut self,
+        shape: &crate::ir::Shape,
+        nx: f64,
+        ny: f64,
+        nz: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(nx, "mirror normal x", span)?;
+        finite_param(ny, "mirror normal y", span)?;
+        finite_param(nz, "mirror normal z", span)?;
+        if nx * nx + ny * ny + nz * nz <= f64::EPSILON {
+            return Err(Diagnostic::error(
+                "a mirror's plane normal (nx, ny, nz) must be non-zero — (0, 0, 0) names no \
+                 mirror plane (e.g. mirror(s, 1, 0, 0) reflects x → −x)",
+                span,
+            )
+            .with_code("E0489"));
+        }
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("mirror has no base solid to reflect", span).with_code("E0408")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("mirror's base is a construction datum, not a solid", span)
+                .with_code("E0407")
+        })?;
+        self.backend
+            .mirror(base, nx, ny, nz)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Build the planar section FACE of profile `pid`: walk its (linear) op chain —
+    /// `offset_profile`/`fillet_profile` nodes — ITERATIVELY down to the primitive base
+    /// (bounded by the arena size, so a malformed cycle cannot loop), build the
+    /// primitive face from its DETERMINISTIC `datum-core` polygon ([`profile_polygon`]),
+    /// then apply the ops innermost-first. A plain primitive makes exactly the single
+    /// `backend.profile` call it always did, so existing sections are unchanged.
+    ///
+    /// Errors: a degenerate primitive E0439 / invalid polygon E0486 (from
+    /// [`profile_polygon`]); the primitive face's kernel build E0443 (`what` names the
+    /// consumer, e.g. "the extrude profile face"); an offset that collapses/splits or
+    /// fails E0487; a fillet that does not fit or fails E0488 ([`fillet_corners`]
+    /// decides the corners and the exact fit for corner-addressable bases).
+    fn profile_face(
+        &mut self,
+        pid: ProfileId,
+        span: Span,
+        what: &str,
+    ) -> Result<Handle, Diagnostic> {
+        let design = self.design;
+        let dangling = |id: ProfileId| {
+            Diagnostic::error(format!("internal error: dangling profile id {}", id.0), span)
+                .with_code("E0439")
+        };
+        let mut ops: Vec<ProfileId> = Vec::new();
+        let mut cur = pid;
+        let mut guard = design.profiles.len() + 1;
+        let base = loop {
+            if guard == 0 {
+                return Err(Diagnostic::error(
+                    "internal error: a profile operation chain is cyclic",
+                    span,
+                )
+                .with_code("E0439"));
+            }
+            guard -= 1;
+            match design.profiles.get(cur.0).ok_or_else(|| dangling(cur))? {
+                Profile::Offset { base, .. } | Profile::Fillet { base, .. } => {
+                    ops.push(cur);
+                    cur = *base;
+                }
+                prim => break prim,
+            }
+        };
+        let polygon = profile_polygon(base, span)?;
+        let mut face = self.backend.profile(&polygon).map_err(|e| {
+            let span = e.span.unwrap_or(span);
+            Diagnostic::error(format!("could not build {what} (kernel: {})", e.message), span)
+                .with_code("E0443")
+        })?;
+        for &op in ops.iter().rev() {
+            match design.profiles.get(op.0).ok_or_else(|| dangling(op))? {
+                Profile::Offset { distance, .. } => {
+                    finite_param(distance.value, "offset_profile distance", span)?;
+                    // A zero offset is the identity (the kernel would reject it).
+                    if distance.value == 0.0 {
+                        continue;
+                    }
+                    face = self.backend.offset_profile(face, distance.value).map_err(|e| {
+                        Diagnostic::error(
+                            format!(
+                                "offset_profile by {}mm failed: {} (an inward offset deeper \
+                                 than the outline's narrowest half-width collapses or splits it)",
+                                distance.value, e.message
+                            ),
+                            e.span.unwrap_or(span),
+                        )
+                        .with_code("E0487")
+                    })?;
+                }
+                Profile::Fillet { base, radii } => {
+                    let corners = fillet_corners(design, *base, radii, span)?;
+                    let uniform = match radii {
+                        crate::ir::FilletRadii::Uniform(r) => r.value,
+                        crate::ir::FilletRadii::PerCorner(_) => 0.0,
+                    };
+                    let list = corners.unwrap_or_default();
+                    face = self.backend.fillet_profile(face, uniform, &list).map_err(|e| {
+                        Diagnostic::error(
+                            format!("fillet_profile failed: {}", e.message),
+                            e.span.unwrap_or(span),
+                        )
+                        .with_code("E0488")
+                    })?;
+                }
+                _ => return Err(dangling(op)),
+            }
+        }
+        Ok(face)
+    }
+
     /// Lower an `extrude(profile, height, axis)` to a [`GeometryBackend::profile`]
     /// (a planar face from the profile's deterministic discretized polygon) followed
     /// by a [`GeometryBackend::extrude`] (a prism `height` along `+Z`). The axis is
@@ -3958,31 +4557,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .with_code("E0441"),
             );
         }
-        // The DETERMINISM-CRITICAL discretization (the §3 contract) is done here, in
-        // datum-core: the same source yields the same polygon across OCCT versions. A
-        // degenerate profile is rejected as E0439 inside this call. We compute the
-        // owned polygon and release the `&Design` borrow before touching the backend.
-        let polygon = {
-            let profile = self.design.profiles.get(profile_id.0).ok_or_else(|| {
-                Diagnostic::error(
-                    format!("internal error: dangling profile id {}", profile_id.0),
-                    span,
-                )
-                .with_code("E0439")
-            })?;
-            profile_polygon(profile, span)?
-        };
-        // Build the planar face, then prism it. A kernel failure on either step
-        // (a self-touching wire, a non-planar face) surfaces as E0443 — a localized,
-        // fix-able diagnostic, never a raw kernel message or a crash.
-        let face = self.backend.profile(&polygon).map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            Diagnostic::error(
-                format!("could not build the extrude profile face (kernel: {})", e.message),
-                span,
-            )
-            .with_code("E0443")
-        })?;
+        // Build the planar section face (the deterministic primitive polygon + any
+        // offset/fillet ops — see `profile_face`), then prism it. A kernel failure
+        // surfaces as a localized E-code, never a raw kernel message or a crash.
+        let face = self.profile_face(profile_id, span, "the extrude profile face")?;
         self.backend.extrude(face, height).map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
@@ -4012,20 +4590,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         path_id: crate::ir::PathId,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
-        // The DETERMINISM-CRITICAL discretizations (the §3 contract) are done here, in
-        // datum-core. We compute the owned polygon + path polyline and release the
-        // `&Design` borrows before touching the backend. A degenerate profile is E0439;
-        // a degenerate path is E0440.
-        let polygon = {
-            let profile = self.design.profiles.get(profile_id.0).ok_or_else(|| {
-                Diagnostic::error(
-                    format!("internal error: dangling profile id {}", profile_id.0),
-                    span,
-                )
-                .with_code("E0439")
-            })?;
-            profile_polygon(profile, span)?
-        };
+        // The DETERMINISM-CRITICAL path discretization (the §3 contract) is done here,
+        // in datum-core. A degenerate path is E0440.
         let spec = {
             let path = self.design.paths.get(path_id.0).ok_or_else(|| {
                 Diagnostic::error(
@@ -4039,14 +4605,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // Build the planar section face, then sweep it along the path. A kernel failure
         // on either step (a self-touching section, a self-intersecting sweep) surfaces
         // as E0443 — a localized, fix-able diagnostic, never a raw kernel message.
-        let face = self.backend.profile(&polygon).map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            Diagnostic::error(
-                format!("could not build the sweep profile face (kernel: {})", e.message),
-                span,
-            )
-            .with_code("E0443")
-        })?;
+        let face = self.profile_face(profile_id, span, "the sweep profile face")?;
         self.backend.sweep(face, &spec).map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
@@ -4111,37 +4670,14 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 Diagnostic::error("a loft's height must be positive", span).with_code("E0441"),
             );
         }
-        // The DETERMINISM-CRITICAL discretization (the §3 contract) is done here, in
-        // datum-core: compute every section polygon up front (releasing the `&Design`
-        // borrow) so the backend only builds faces. A degenerate profile is E0439.
-        let polygons: Vec<Vec<(f64, f64)>> = {
-            let mut out = Vec::with_capacity(profiles.len());
-            for pid in profiles {
-                let profile = self.design.profiles.get(pid.0).ok_or_else(|| {
-                    Diagnostic::error(
-                        format!("internal error: dangling profile id {}", pid.0),
-                        span,
-                    )
-                    .with_code("E0439")
-                })?;
-                out.push(profile_polygon(profile, span)?);
-            }
-            out
-        };
-        // Build each section face and place it at its even height along `+Z`: section
+        // Build each section face (`profile_face`: the deterministic primitive polygon
+        // + any offset/fillet ops) and place it at its even height along `+Z`: section
         // `k` of `n` sits at `k/(n-1) · height`, so the first is at `Z = 0` and the
         // last at `Z = height`. A kernel failure on any step surfaces as E0443.
-        let n = polygons.len();
+        let n = profiles.len();
         let mut sections = Vec::with_capacity(n);
-        for (k, polygon) in polygons.iter().enumerate() {
-            let face = self.backend.profile(polygon).map_err(|e| {
-                let span = e.span.unwrap_or(span);
-                Diagnostic::error(
-                    format!("could not build a loft section face (kernel: {})", e.message),
-                    span,
-                )
-                .with_code("E0443")
-            })?;
+        for (k, &pid) in profiles.iter().enumerate() {
+            let face = self.profile_face(pid, span, "a loft section face")?;
             let z = height * (k as f64) / ((n - 1) as f64);
             let placed = self.backend.translate(face, 0.0, 0.0, z).map_err(|e| {
                 let span = e.span.unwrap_or(span);
@@ -5581,6 +6117,139 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
         }
 
+        Ok(result)
+    }
+
+    /// Lower a `cut_opt(base, tool)` ([`ShapeKind::CutOpt`]): the OPTIONAL cut. Exactly
+    /// [`lower_cut`](Self::lower_cut) — same backend `cut`, same E0467 when the tool
+    /// swallows the base — except when the cut removes NOTHING:
+    ///  - the tool genuinely MISSES the base (their measured common volume is ~0) =>
+    ///    the BASE is returned unchanged and W0491 is recorded (a non-fatal warning —
+    ///    the author asked for "cut if it reaches");
+    ///  - the tool DOES overlap the base yet nothing was removed (the kernel no-op'd on
+    ///    a compound operand) => the hard E0468, exactly like `cut`: that is silently
+    ///    wrong geometry, not an optional miss.
+    ///
+    /// Only a real kernel measures volumes; on the stub every measurement is an `Err`,
+    /// so the cut node is returned as-is.
+    fn lower_cut_opt(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        const EMPTY_EPS: f64 = 1e-6;
+        const NOOP_REL: f64 = 1e-6;
+        const NOOP_ABS: f64 = 1e-6;
+        let operand = |i: usize| {
+            shape.inputs.get(i).copied().ok_or_else(|| {
+                Diagnostic::error("cut_opt needs a base and a tool solid", span).with_code("E0467")
+            })
+        };
+        let (base_id, tool_id) = (operand(0)?, operand(1)?);
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: cut_opt's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let tool = self.lower_shape(tool_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: cut_opt's tool is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let result = self
+            .backend
+            .cut(base, tool)
+            .map_err(|e| e.into_diagnostic(span))?;
+        let (Ok(vr), Ok(vb)) = (self.backend.volume(result), self.backend.volume(base)) else {
+            return Ok(result);
+        };
+        if vr <= EMPTY_EPS {
+            return Err(Diagnostic::error(
+                "cut_opt removed all material: the tool fully contains the base (empty result)",
+                span,
+            )
+            .with_code("E0467"));
+        }
+        let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
+        if (vb - vr).abs() > tol {
+            return Ok(result);
+        }
+        // Nothing was removed. Decide WHY by measuring the overlap directly.
+        let overlap = self.backend.common_volume(base, tool).unwrap_or(f64::NAN);
+        if overlap.is_finite() && overlap <= tol {
+            self.warnings.push(
+                Diagnostic::warning(
+                    "cut_opt removed no material: the tool does not reach the base, so the base \
+                     is used unchanged (this is cut_opt's optional behaviour; use `cut` to make \
+                     a miss an error)",
+                    span,
+                )
+                .with_code("W0491"),
+            );
+            return Ok(base);
+        }
+        Err(Diagnostic::error(
+            "cut_opt removed no material although the tool overlaps the base: an operand is a \
+             compound (a `union` of disjoint solids, or a pattern) which OCCT cannot boolean. \
+             Build the body so the pieces overlap into one solid (`fuse`), or cut one solid at \
+             a time.",
+            span,
+        )
+        .with_code("E0468"))
+    }
+
+    /// Lower an `intersect(a, b)` ([`ShapeKind::Intersect`]) to a
+    /// [`GeometryBackend::intersect`] (a `BRepAlgoAPI_Common`): only the material inside
+    /// both operands (`inputs[0]`, `inputs[1]`).
+    ///
+    /// No-silent-failures guard (only with a real kernel — the stub's `volume` is an
+    /// `Err`, so it is skipped there): a result below `1e-6` mm³ means the operands do
+    /// not overlap (or merely touch) — the hard error E0490, never a silent empty
+    /// solid.
+    fn lower_intersect(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        const EMPTY_EPS: f64 = 1e-6;
+        let operand = |i: usize| {
+            shape.inputs.get(i).copied().ok_or_else(|| {
+                Diagnostic::error("intersect needs two solids", span).with_code("E0490")
+            })
+        };
+        let (a_id, b_id) = (operand(0)?, operand(1)?);
+        let a = self.lower_shape(a_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: intersect's first operand is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let b = self.lower_shape(b_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: intersect's second operand is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let result = self
+            .backend
+            .intersect(a, b)
+            .map_err(|e| e.into_diagnostic(span))?;
+        if let Ok(v) = self.backend.volume(result) {
+            if v <= EMPTY_EPS {
+                return Err(Diagnostic::error(
+                    "intersect is empty: the two solids do not overlap (they are disjoint or only \
+                     touch), so no material is inside both. Move them so they overlap.",
+                    span,
+                )
+                .with_code("E0490"));
+            }
+        }
         Ok(result)
     }
 
@@ -7697,6 +8366,8 @@ mod tests {
                 StubNode::Revolve { .. } => "revolve",
                 StubNode::Cut { .. } => "cut",
                 StubNode::Fuse { .. } => "fuse",
+                StubNode::Intersect { .. } => "intersect",
+                StubNode::Mirror { .. } => "mirror",
                 StubNode::Translate { .. } => "translate",
                 StubNode::Compound { .. } => "compound",
                 StubNode::GearPrism { .. } => "gear",
@@ -7705,6 +8376,8 @@ mod tests {
                 StubNode::Fillet { .. } => "fillet",
                 StubNode::Chamfer { .. } => "chamfer",
                 StubNode::Profile { .. } => "profile",
+                StubNode::OffsetProfile { .. } => "offset_profile",
+                StubNode::FilletProfile { .. } => "fillet_profile",
                 StubNode::Extrude { .. } => "extrude",
                 StubNode::PrismSolid { .. } => "prism_solid",
                 StubNode::SweptOutline { .. } => "swept_outline",
@@ -8045,5 +8718,344 @@ mod tests {
             .expect_err("the stub has no kernel to render");
         assert_eq!(err.code.as_deref(), Some("E0416"));
         assert!(err.message.contains("render_shaded"));
+    }
+
+    // ---- polygon_profile / offset_profile / fillet_profile (FIX-1) ----------------
+
+    fn sq(side: f64) -> Vec<(f64, f64)> {
+        vec![(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)]
+    }
+
+    #[test]
+    fn polygon_points_accepts_simple_outlines_and_normalizes_to_ccw() {
+        // A CCW square is returned unchanged.
+        assert_eq!(polygon_points(&sq(10.0)).unwrap(), sq(10.0));
+        // A CW square is reversed KEEPING point 0 first.
+        let cw = vec![(0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0)];
+        assert_eq!(
+            polygon_points(&cw).unwrap(),
+            vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+        );
+        // A concave L-shape and a collinear mid-edge point are both legal.
+        let l = vec![(0.0, 0.0), (20.0, 0.0), (20.0, 5.0), (5.0, 5.0), (5.0, 20.0), (0.0, 20.0)];
+        assert!(polygon_points(&l).is_ok());
+        let mid = vec![(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert!(polygon_points(&mid).is_ok());
+        // Determinism: the same outline validates to the identical vertex list.
+        assert_eq!(polygon_points(&l).unwrap(), polygon_points(&l).unwrap());
+    }
+
+    #[test]
+    fn polygon_points_rejects_every_degenerate_outline_with_a_named_reason() {
+        let cases: Vec<(Vec<(f64, f64)>, &str)> = vec![
+            (vec![(0.0, 0.0), (1.0, 0.0)], "at least 3"),
+            (vec![(0.0, 0.0), (1.0, 0.0), (1.0, 0.0), (0.0, 1.0)], "coincide"),
+            (
+                vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)],
+                "repeats the first",
+            ),
+            (vec![(0.0, 0.0), (5.0, 0.0), (10.0, 0.0)], "zero area"),
+            // A bow-tie: edges 0–1 and 2–3 cross.
+            // (asymmetric: a symmetric bow-tie has zero SIGNED area).
+            (vec![(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 5.0)], "cross or touch"),
+            // A pinch: vertex 4 touches edge 0–1 at its midpoint.
+            (
+                vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (6.0, 10.0), (5.0, 0.0), (4.0, 10.0), (0.0, 10.0)],
+                "cross or touch",
+            ),
+            // A fold-back spike: 1 -> 2 -> back along the same line.
+            (
+                vec![(0.0, 0.0), (10.0, 0.0), (15.0, 0.0), (12.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
+                "fold back",
+            ),
+        ];
+        for (pts, why) in cases {
+            let e = polygon_points(&pts).expect_err(&format!("{pts:?} must be rejected"));
+            assert!(e.contains(why), "{pts:?}: expected `{why}` in `{e}`");
+        }
+        let too_many: Vec<(f64, f64)> = (0..=MAX_POLYGON_POINTS)
+            .map(|i| {
+                let t = std::f64::consts::TAU * i as f64 / (MAX_POLYGON_POINTS + 1) as f64;
+                (t.cos(), t.sin())
+            })
+            .collect();
+        assert!(polygon_points(&too_many).unwrap_err().contains("maximum"));
+    }
+
+    fn profile_design(points: &[(f64, f64)]) -> (Design, ProfileId) {
+        let mut d = Design::default();
+        let pts = points
+            .iter()
+            .map(|&(x, y)| (Quantity::mm(x), Quantity::mm(y)))
+            .collect();
+        let id = d.add_profile(Profile::Polygon { points: pts });
+        (d, id)
+    }
+
+    #[test]
+    fn fillet_corners_computes_the_exact_fit_on_corner_addressable_bases() {
+        use crate::ir::FilletRadii;
+        let sp = Span::new(0, 0);
+        // A 10mm square: a 90° corner needs a setback t = r. r = 5 fits exactly
+        // (5 + 5 = 10, the stadium/circle limit); r = 5.01 does not.
+        let (d, sqid) = profile_design(&sq(10.0));
+        let c = fillet_corners(&d, sqid, &FilletRadii::Uniform(Quantity::mm(2.0)), sp)
+            .unwrap()
+            .expect("a polygon base is corner-addressable");
+        assert_eq!(c.len(), 4);
+        assert!(fillet_corners(&d, sqid, &FilletRadii::Uniform(Quantity::mm(5.0)), sp).is_ok());
+        let e = fillet_corners(&d, sqid, &FilletRadii::Uniform(Quantity::mm(5.01)), sp).unwrap_err();
+        assert_eq!(e.code.as_deref(), Some("E0488"));
+        assert!(e.message.contains("does not fit"), "{}", e.message);
+        // Per-corner: only corner 2 rounded; 0mm keeps the others sharp.
+        let per = FilletRadii::PerCorner(vec![
+            Quantity::mm(0.0),
+            Quantity::mm(0.0),
+            Quantity::mm(3.0),
+            Quantity::mm(0.0),
+        ]);
+        let c = fillet_corners(&d, sqid, &per, sp).unwrap().unwrap();
+        assert_eq!(c, vec![(10.0, 10.0, 3.0)]);
+        // A 60° triangle corner needs t = r / tan(30°) = r·√3.
+        let tri = vec![(0.0, 0.0), (10.0, 0.0), (5.0, 10.0 * 3f64.sqrt() / 2.0)];
+        let (dt, tid) = profile_design(&tri);
+        let lim = 5.0 / 3f64.sqrt(); // 2·t = 10 at the limit
+        assert!(fillet_corners(&dt, tid, &FilletRadii::Uniform(Quantity::mm(lim * 0.999)), sp).is_ok());
+        assert!(fillet_corners(&dt, tid, &FilletRadii::Uniform(Quantity::mm(lim * 1.01)), sp).is_err());
+    }
+
+    #[test]
+    fn fillet_corners_rejects_every_bad_radius_spec_as_e0488() {
+        use crate::ir::FilletRadii;
+        let sp = Span::new(0, 0);
+        let (mut d, sqid) = profile_design(&sq(10.0));
+        let circle = d.add_profile(Profile::Circle { d: Quantity::mm(10.0) });
+        let off = d.add_profile(Profile::Offset { base: sqid, distance: Quantity::mm(1.0) });
+        let mm = |v: f64| Quantity::mm(v);
+        let cases: Vec<(ProfileId, FilletRadii, &str)> = vec![
+            (sqid, FilletRadii::Uniform(mm(0.0)), "positive"),
+            (sqid, FilletRadii::Uniform(mm(-1.0)), "positive"),
+            (sqid, FilletRadii::PerCorner(vec![mm(1.0), mm(-1.0), mm(0.0), mm(0.0)]), "negative"),
+            (sqid, FilletRadii::PerCorner(vec![mm(0.0); 4]), "nothing to round"),
+            (sqid, FilletRadii::PerCorner(vec![mm(1.0); 3]), "3 radii"),
+            (circle, FilletRadii::Uniform(mm(1.0)), "already round"),
+            (off, FilletRadii::PerCorner(vec![mm(1.0); 4]), "corner-addressable"),
+        ];
+        for (base, radii, why) in cases {
+            let e = fillet_corners(&d, base, &radii, sp).expect_err(why);
+            assert_eq!(e.code.as_deref(), Some("E0488"), "{why}: {}", e.message);
+            assert!(e.message.contains(why), "expected `{why}` in `{}`", e.message);
+        }
+        // An offset base with ONE radius is kernel-decided (Ok(None)).
+        assert_eq!(fillet_corners(&d, off, &FilletRadii::Uniform(mm(1.0)), sp).unwrap(), None);
+        // A collinear mid-edge vertex: skipped by a uniform radius, rejected per-corner.
+        let (dm, mid) = profile_design(&[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let c = fillet_corners(&dm, mid, &FilletRadii::Uniform(mm(1.0)), sp).unwrap().unwrap();
+        assert_eq!(c.len(), 4, "the straight-through vertex is not a corner");
+        let e = fillet_corners(&dm, mid, &FilletRadii::PerCorner(vec![mm(0.0), mm(1.0), mm(0.0), mm(0.0), mm(0.0)]), sp)
+            .unwrap_err();
+        assert!(e.message.contains("collinear"), "{}", e.message);
+    }
+
+    #[test]
+    fn lowering_a_profile_chain_applies_the_ops_innermost_first() {
+        // extrude(fillet_profile(offset_profile(polygon), 2mm), 1mm): the primitive face,
+        // then the offset, then the (kernel-decided, uniform) fillet, then the prism.
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let outline = polygon_profile([(0.0mm, 0.0mm), (20.0mm, 0.0mm), (10.0mm, 15.0mm)]);
+                let grown = offset_profile(outline, 2.0mm);
+                return extrude(fillet_profile(grown, 1.0mm), 5.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("profile chain lowers");
+        assert_eq!(
+            b.nodes().to_vec(),
+            vec![
+                StubNode::Profile { points: 3 },
+                StubNode::OffsetProfile { inner: Handle(0), distance: 2.0 },
+                StubNode::FilletProfile { inner: Handle(1), radius: 1.0, corners: 0 },
+                StubNode::Extrude { profile: Handle(2), height: 5.0 },
+            ]
+        );
+        assert_eq!(root, Handle(3));
+
+        // A fillet DIRECTLY on a polygon passes the explicit corner list; a zero
+        // offset is the identity (no backend node).
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let p = fillet_profile(rect_profile(20.0mm, 10.0mm), [1.0mm, 0.0mm, 2.0mm, 0.0mm]);
+                return extrude(offset_profile(p, 0.0mm), 5.0mm, datum_z());
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        lower(&design, &mut b).expect("per-corner fillet lowers");
+        assert_eq!(
+            b.nodes().to_vec(),
+            vec![
+                StubNode::Profile { points: 4 },
+                StubNode::FilletProfile { inner: Handle(0), radius: 0.0, corners: 2 },
+                StubNode::Extrude { profile: Handle(1), height: 5.0 },
+            ]
+        );
+    }
+
+    #[test]
+    fn lowering_a_primitive_profile_is_unchanged_by_the_op_chain_walker() {
+        // REGRESSION: a plain primitive section is still exactly ONE profile node.
+        for (expr, points) in [
+            ("rect_profile(20.0mm, 10.0mm)", 4usize),
+            ("regular_profile(6, 12.0mm)", 6),
+            ("circle_profile(10.0mm)", PROFILE_ARC_SEGMENTS as usize),
+        ] {
+            let src = format!(
+                "fn main() {{ process fdm; emit b(); }}\n\
+                 fn b() -> Solid {{ return extrude({expr}, 4.0mm, datum_z()); }}"
+            );
+            let design = design_of(&src);
+            let mut b = StubBackend::new();
+            lower(&design, &mut b).expect("primitive extrude lowers");
+            assert_eq!(
+                b.nodes().to_vec(),
+                vec![
+                    StubNode::Profile { points },
+                    StubNode::Extrude { profile: Handle(0), height: 4.0 },
+                ],
+                "{expr}"
+            );
+        }
+    }
+
+    // ---- mirror / intersect ----------------------------------------------------
+
+    #[test]
+    fn lowering_mirror_and_intersect_emits_one_node_each() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let left = move(box(10.0mm, 4.0mm, 2.0mm), 5.0mm, 0.0mm, 0.0mm);
+                let right = mirror(left, 1.0, 0.0, 0.0);
+                return intersect(right, box(20.0mm, 20.0mm, 20.0mm));
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("mirror + intersect lower");
+        let Some(StubNode::Intersect { a, .. }) = b.node(root) else {
+            panic!("root must be an intersect, got {:?}", b.node(root));
+        };
+        assert!(matches!(
+            b.node(*a),
+            Some(StubNode::Mirror { nx, ny, nz, .. }) if *nx == 1.0 && *ny == 0.0 && *nz == 0.0
+        ));
+    }
+
+    #[test]
+    fn a_zero_mirror_normal_is_e0489() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return mirror(box(1.0mm, 1.0mm, 1.0mm), 0.0, 0.0, 0.0); }
+        "#;
+        let design = design_of(src);
+        let err = lower(&design, &mut StubBackend::new()).expect_err("zero normal");
+        assert!(err.iter().any(|d| d.code.as_deref() == Some("E0489")), "{err:?}");
+    }
+
+    // ---- cut_opt ---------------------------------------------------------------
+
+    /// A stub that MEASURES: every solid has volume 1000, and the common volume of any
+    /// two is the scripted `overlap` — enough to drive `cut_opt`'s "removed nothing"
+    /// branch both ways (a genuine miss vs. a kernel no-op on an overlapping operand).
+    struct NoopCut {
+        inner: StubBackend,
+        overlap: f64,
+    }
+    impl GeometryBackend for NoopCut {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, a: f64, b: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(a, b, h)
+        }
+        fn box3(&mut self, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+            self.inner.box3(x, y, z)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, x, y, z)
+        }
+        fn compound(&mut self, p: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(p)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(self.overlap)
+        }
+        fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
+            Ok(1000.0)
+        }
+        fn bounding_extent(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, x, y, z)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    const CUT_OPT_SRC: &str = r#"
+        fn main() { process fdm; emit b(); }
+        fn b() -> Solid {
+            return cut_opt(box(10.0mm, 10.0mm, 10.0mm), box(1.0mm, 1.0mm, 1.0mm));
+        }
+    "#;
+
+    #[test]
+    fn cut_opt_that_misses_returns_the_base_handle_and_warns_w0491() {
+        let design = design_of(CUT_OPT_SRC);
+        let root = ShapeId(design.shapes.len() - 1);
+        let mut b = NoopCut { inner: StubBackend::new(), overlap: 0.0 };
+        let lowered = lower_shape_to_with_warnings(&design, &mut b, root).expect("a miss is fine");
+        // The BASE (the first box, handle 0) is the result — not the no-op cut node.
+        assert_eq!(lowered.handle, Handle(0));
+        assert_eq!(lowered.warnings.len(), 1);
+        assert_eq!(lowered.warnings[0].code.as_deref(), Some("W0491"));
+        assert_eq!(lowered.warnings[0].severity, crate::diag::Severity::Warning);
+        // The plain entry point still succeeds (warnings are additive, not errors).
+        let mut b = NoopCut { inner: StubBackend::new(), overlap: 0.0 };
+        assert!(lower(&design, &mut b).is_ok());
+    }
+
+    #[test]
+    fn cut_opt_that_overlaps_yet_removes_nothing_stays_a_hard_e0468() {
+        // The tool reaches the base (overlap 8 mm³) but the "cut" removed nothing: the
+        // kernel no-op'd (a compound operand) — silently wrong geometry, not an
+        // optional miss, so it must stay the loud E0468.
+        let design = design_of(CUT_OPT_SRC);
+        let mut b = NoopCut { inner: StubBackend::new(), overlap: 8.0 };
+        let err = lower(&design, &mut b).expect_err("a kernel no-op is an error");
+        assert!(err.iter().any(|d| d.code.as_deref() == Some("E0468")), "{err:?}");
+    }
+
+    #[test]
+    fn cut_opt_on_the_stub_is_a_plain_cut_node() {
+        let design = design_of(CUT_OPT_SRC);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("cut_opt lowers on the stub");
+        assert!(matches!(b.node(root), Some(StubNode::Cut { .. })));
     }
 }

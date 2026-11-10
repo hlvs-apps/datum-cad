@@ -2372,3 +2372,149 @@ fn bom_lists_adhesive_as_a_consumable() {
         "{stdout}"
     );
 }
+
+#[test]
+fn build_reports_a_missing_cut_opt_as_w0491_and_still_exits_zero() {
+    // `cut_opt` whose tool misses the base: the base is exported unchanged, the
+    // W0491 warning is rendered (with its caret) on stderr, and the build succeeds.
+    let src = unique_tmp("cut_opt_miss", "datum");
+    let out = unique_tmp("cut_opt_miss", "step");
+    std::fs::write(
+        &src,
+        "fn main() { process fdm; emit plate(); }\n\
+         fn plate() -> Solid {\n\
+             let blank = box(30.0mm, 20.0mm, 4.0mm);\n\
+             return cut_opt(blank, move(cylinder(5.0mm, 10.0mm, datum_z()), 80.0mm, 0.0mm, 0.0mm));\n\
+         }\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .output()
+        .expect("run datum build");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "a cut_opt miss is a warning, not an error: {stderr}");
+    assert!(stderr.contains("W0491"), "the warning must be printed: {stderr}");
+    assert!(stderr.contains("cut_opt removed no material"), "{stderr}");
+    assert!(out.exists(), "the base is still exported");
+    // The SAME program with `cut` is the hard E0468 (the strict form is unchanged).
+    std::fs::write(
+        &src,
+        std::fs::read_to_string(&src).unwrap().replace("cut_opt(", "cut("),
+    )
+    .unwrap();
+    let strict = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .output()
+        .expect("run datum build");
+    assert_eq!(strict.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("E0468"));
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn two_single_file_deliverables_build_from_one_shared_helper_file() {
+    // The "share helpers between single-file deliverables" idiom: a folder of
+    // deliverables, each `import "common.datum";` and calling `common::…`.
+    let dir = unique_tmp("shared_helper", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("common.datum"),
+        "pub fn plate(w: Length) -> Solid { return box(w, w, 3.0mm); }\n",
+    )
+    .unwrap();
+    for (name, w) in [("left", "20.0mm"), ("right", "30.0mm")] {
+        std::fs::write(
+            dir.join(format!("{name}.datum")),
+            format!("import \"common.datum\";\nfn main() {{ process fdm; emit common::plate({w}); }}\n"),
+        )
+        .unwrap();
+    }
+    for name in ["left", "right"] {
+        let out = dir.join(format!("{name}.step"));
+        let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args([
+                "build",
+                dir.join(format!("{name}.datum")).to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run datum build");
+        assert!(
+            run.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(out.exists(), "{name}.step written");
+    }
+    // A typo'd import is ONE E0381 at the import line (exit 1) — also when the entry is
+    // given RELATIVE to the working directory (it was once misreported as a sandbox
+    // escape, E0389, because the missing path never became absolute).
+    std::fs::write(
+        dir.join("left.datum"),
+        "import \"comon.datum\";\nfn main() { process fdm; emit comon::plate(20.0mm); }\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .current_dir(&dir)
+        .args(["check", "left.datum"])
+        .output()
+        .expect("run datum check");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("E0381").count(), 1, "{stderr}");
+    assert!(!stderr.contains("E0380"), "no second, mislocated I/O error: {stderr}");
+    assert!(!stderr.contains("E0389"), "a missing file is not a root escape: {stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_relative_entry_file_inside_its_module_dir_still_sees_its_siblings() {
+    // `cd gear_pair && datum check main.datum`: the bare relative file name has an
+    // EMPTY `Path::parent`, which used to defeat the entry-file → module promotion, so
+    // the sibling `pub fn` was an unknown function. It must behave like the absolute
+    // path (and like passing the directory).
+    let dir = unique_tmp("rel_entry", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.datum"), "fn main() { process fdm; emit widget(); }\n").unwrap();
+    std::fs::write(
+        dir.join("lib.datum"),
+        "pub fn widget() -> Solid { return box(10.0mm, 10.0mm, 2.0mm); }\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .current_dir(&dir)
+        .args(["check", "main.datum"])
+        .output()
+        .expect("run datum check");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_profiles_trig_mirror_example_to_step_exits_zero_without_warnings() {
+    // The shipped example (polygon + trig + fillet/offset profiles, intersect, cut_opt,
+    // mirror) builds a valid STEP; with its defaults the optional notch REACHES, so no
+    // W0491 is printed.
+    let out = unique_tmp("datum_cli_profiles_example", "step");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "build",
+        &example("profiles_trig_mirror.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "build must exit 0; stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(!stderr.contains("W0491"), "the default notch reaches: {stderr}");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}

@@ -49,18 +49,24 @@ pub struct Shape {
 pub struct ProfileId(pub usize);
 
 /// A 2D section produced by a profile-builder builtin (`rect_profile`,
-/// `circle_profile`, `regular_profile`, `rounded_rect_profile`). It is INHERENTLY
-/// CLOSED and lives in its own local `Z = 0` plane, centred on the local origin —
-/// "closed" is guaranteed by construction (the author can never get it wrong),
-/// the same trick `revolve`'s hard-coded rectangular section already uses. A
-/// `Profile` carries ONLY dimensioned builder parameters (a small parameter enum,
-/// the same shape [`Envelope`] takes) — never authored coordinates — so the
-/// absolute-coordinate ban (LANGUAGE §0) is preserved.
+/// `circle_profile`, `regular_profile`, `rounded_rect_profile`, `polygon_profile`)
+/// or a profile OPERATION over another profile (`offset_profile`, `fillet_profile`).
+/// It is INHERENTLY CLOSED and lives in its own local `Z = 0` section plane — "closed"
+/// is guaranteed by construction (the author can never get it wrong), the same trick
+/// `revolve`'s hard-coded rectangular section already uses.
 ///
-/// The DETERMINISM-CRITICAL discretization (turning a profile into a concrete
-/// closed polygon for the kernel) lives in [`crate::geom`] (owned by `datum-core`),
-/// NOT the backend, so the same source yields the same polygon across OCCT
-/// versions.
+/// `polygon_profile` is the one variant that carries AUTHORED coordinates — but they
+/// are SECTION-LOCAL outline points (a 2D sketch drawn in the profile's own plane,
+/// placed later by `extrude`/`sweep`/`loft` along a datum), never a part's position
+/// in space, so the absolute-coordinate ban on PART PLACEMENT (LANGUAGE §0) holds.
+///
+/// Determinism: the primitive builders discretize to a concrete closed polygon in
+/// [`crate::geom`] (owned by `datum-core`), NOT the backend, so the same source yields
+/// the same polygon across OCCT versions. `Offset`/`Fillet` are applied by the kernel
+/// as EXACT lines + arcs (no discretization, the same stance as the 3D `fillet`/`cut`);
+/// every VALIDATION that decides whether a profile is legal (polygon validity, a
+/// fillet radius that fits its corners) is a pure `datum-core` function, so the error
+/// surface is kernel-independent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Profile {
     /// `rect_profile(w, h)` — a `w` x `h` rectangle centred on the local origin.
@@ -78,6 +84,30 @@ pub enum Profile {
         h: Quantity,
         r: Quantity,
     },
+    /// `polygon_profile([(x, y), …])` — an arbitrary simple polygon through the
+    /// authored section-local `(x, y)` points, in AUTHORED order (either winding; the
+    /// lowerer normalizes to CCW). Validated (≥ 3 and ≤ `MAX_POLYGON_POINTS` points, no
+    /// zero-length edge, non-zero area, no self-intersection) by
+    /// [`crate::geom::polygon_points`] at evaluation AND at lowering (E0486).
+    Polygon { points: Vec<(Quantity, Quantity)> },
+    /// `offset_profile(base, distance)` — `base` grown OUTWARD by `distance` (inward
+    /// when negative) with ROUND joins at convex corners (`GeomAbs_Arc`). An inward
+    /// offset that collapses or splits the outline is E0487 at lowering.
+    Offset { base: ProfileId, distance: Quantity },
+    /// `fillet_profile(base, radius | [radius, …])` — `base`'s sharp corners rounded
+    /// with exact tangent arcs. A radius that does not fit is E0488.
+    Fillet { base: ProfileId, radii: FilletRadii },
+}
+
+/// The radius spec of a [`Profile::Fillet`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilletRadii {
+    /// One radius for EVERY sharp corner (collinear vertices are skipped).
+    Uniform(Quantity),
+    /// One radius PER CORNER of a corner-addressable base (`polygon_profile` in
+    /// authored point order, `rect_profile` CCW from the lower-left corner,
+    /// `regular_profile` CCW from the `+Y` vertex); `0mm` keeps that corner sharp.
+    PerCorner(Vec<Quantity>),
 }
 
 /// A stable index into [`Design::paths`] — the path arena (Pillar 2 Phase 3).
@@ -406,6 +436,18 @@ pub enum ShapeKind {
         az: Quantity,
         angle: Quantity,
     },
+    /// `mirror(solid, nx, ny, nz)` — REFLECT the base solid (`inputs[0]`) across the
+    /// plane through its local origin with normal `(nx, ny, nz)` (Dimensionless,
+    /// normalized at lowering, like [`Rotate`](ShapeKind::Rotate)'s axis). Builds the
+    /// opposite-hand copy of a part (a left/right bracket pair). A zero normal is
+    /// rejected at lowering (E0489); a non-finite component is E0408. Volume- and
+    /// shape-preserving (an improper rigid motion). Like `move`/`rotate`, this
+    /// transforms a Solid's GEOMETRY, not a `Part`'s assembly placement.
+    Mirror {
+        nx: Quantity,
+        ny: Quantity,
+        nz: Quantity,
+    },
     /// `extrude(profile, height, axis)` — drag a 2D [`Profile`] (by `profile`, an
     /// index into [`Design::profiles`]) straight along the `axis` (`inputs[0]`, the
     /// `+Z` datum) for `height`, producing a prism. The degenerate ("straight")
@@ -522,6 +564,19 @@ pub enum ShapeKind {
     /// (E0467); a `tool` that misses the `base` (or an operand OCCT silently no-ops
     /// on, e.g. a compound) removes nothing and is the hard error E0468.
     Cut,
+    /// `cut_opt(base, tool)` — the OPTIONAL difference `base − tool` (`inputs[0]`,
+    /// `inputs[1]`): lowers exactly like [`Cut`](ShapeKind::Cut), except that a tool
+    /// which genuinely MISSES the base (zero common volume) yields the base unchanged
+    /// plus the warning W0491 instead of the hard E0468. A tool that overlaps the
+    /// base yet removes nothing (a compound operand) is still E0468; one that swallows
+    /// the base is still E0467.
+    CutOpt,
+    /// `intersect(a, b)` — the boolean INTERSECTION (common volume) of the solids
+    /// `a` (`inputs[0]`) and `b` (`inputs[1]`): only the material inside BOTH. Lowers
+    /// to [`crate::geom::GeometryBackend::intersect`] (a `BRepAlgoAPI_Common` in the
+    /// OCCT backend). An empty result (the operands do not overlap) is the hard error
+    /// E0490 — never a silent empty solid.
+    Intersect,
     /// `fuse(a, b, ...)` — the boolean UNION of its input solids (`inputs`) WELDED
     /// into ONE connected solid. `fuse` is the EXPLICIT variadic weld builtin: it
     /// requires 2+ operands and FOLDS them with the boolean

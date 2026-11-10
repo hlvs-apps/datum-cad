@@ -44,7 +44,9 @@
 //! `Indeterminate` — exercising the soft-fail path without a kernel. `datum-core`
 //! therefore builds and tests this engine with NO OCCT dependency.
 
-use crate::geom::{lower_with_placements, placement_of, GeometryBackend, Handle, Placements};
+use crate::geom::{
+    lower_with_placements_with_warnings, placement_of, GeometryBackend, Handle, Placements,
+};
 use crate::ir::{CompareOp, Design, Metric, Obligation, ObligationPredicate};
 use crate::span::Span;
 use crate::units::approx_eq;
@@ -122,6 +124,10 @@ pub struct ObligationResult {
 pub struct DischargeReport {
     /// Per-obligation results, in the order obligations appear in the IR.
     pub results: Vec<ObligationResult>,
+    /// NON-FATAL warnings raised while building the geometry the obligations were
+    /// measured on (W0491 — a `cut_opt` whose tool removed nothing), in lowering
+    /// order. They never change any obligation's status.
+    pub warnings: Vec<crate::diag::Diagnostic>,
 }
 
 impl DischargeReport {
@@ -173,8 +179,8 @@ impl DischargeReport {
 pub fn discharge(design: &Design, backend: &mut impl GeometryBackend) -> DischargeReport {
     // Build the assembly once, capturing each member's placed handle so parts are
     // measured in their assembled positions.
-    let placements = match lower_with_placements(design, backend) {
-        Ok((_root, placements)) => Some(placements),
+    let (placements, warnings) = match lower_with_placements_with_warnings(design, backend) {
+        Ok(lowered) => (Some(lowered.placements), lowered.warnings),
         Err(diags) => {
             // The geometry could not be built. We still emit one result per
             // obligation (never a silent pass): every one is indeterminate,
@@ -188,7 +194,10 @@ pub fn discharge(design: &Design, backend: &mut impl GeometryBackend) -> Dischar
                 .iter()
                 .map(|o| indeterminate_obligation(o, &detail))
                 .collect();
-            return DischargeReport { results };
+            return DischargeReport {
+                results,
+                warnings: Vec::new(),
+            };
         }
     };
     let placements = placements.unwrap_or_default();
@@ -197,7 +206,7 @@ pub fn discharge(design: &Design, backend: &mut impl GeometryBackend) -> Dischar
     for obligation in &design.obligations {
         results.push(discharge_one(obligation, &placements, backend));
     }
-    DischargeReport { results }
+    DischargeReport { results, warnings }
 }
 
 /// Discharge a single obligation against the (already-built) placed geometry.
