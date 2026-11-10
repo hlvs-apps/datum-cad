@@ -3529,3 +3529,36 @@ fn the_hinge_derived_defaults_resolve_to_the_old_literals() {
     assert!(datum_core::units::approx_eq(got("plate_len"), 60.0, 1e-9));
     assert!(datum_core::units::approx_eq(got("bp_width"), 25.1, 1e-9));
 }
+
+/// The shipped `profiles_trig_mirror.datum` (FIX-1 vocabulary end to end) compiles
+/// clean and its IR carries every new construct: a trig-computed polygon outline, a
+/// per-corner fillet and an inward offset of it, an `intersect`, a `cut_opt`, and the
+/// emitted `mirror`.
+#[test]
+fn profiles_trig_mirror_example_compiles_with_every_new_construct() {
+    use datum_core::ir::{FilletRadii, Profile};
+    let r = compile_example("profiles_trig_mirror.datum");
+    assert!(r.accepted(), "{:?}", error_messages(&r));
+    let design = r.design.as_ref().expect("IR");
+    let has = |f: &dyn Fn(&ShapeKind) -> bool| design.shapes.iter().any(|s| f(&s.kind));
+    assert!(has(&|k| matches!(k, ShapeKind::Mirror { .. })), "mirror");
+    assert!(has(&|k| matches!(k, ShapeKind::Intersect)), "intersect");
+    assert!(has(&|k| matches!(k, ShapeKind::CutOpt)), "cut_opt");
+    let Some(Profile::Polygon { points }) = design.profiles.first() else {
+        panic!("the first profile is the sketched outline: {:?}", design.profiles);
+    };
+    // The leaning front vertex: len − h·tan(lean) = 60 − 24·tan(12°).
+    let want = 60.0 - 24.0 * 12f64.to_radians().tan();
+    assert!((points[2].0.value - want).abs() < 1e-9, "x2 = {}", points[2].0.value);
+    assert!(design.profiles.iter().any(|p| matches!(
+        p,
+        Profile::Fillet { radii: FilletRadii::PerCorner(rs), .. } if rs.len() == 4
+    )));
+    assert!(design
+        .profiles
+        .iter()
+        .any(|p| matches!(p, Profile::Offset { distance, .. } if distance.value == -5.0)));
+    // The deliverable is the mirror (the left-hand cleat).
+    let root = r.emits[0].shape.expect("a made solid");
+    assert!(matches!(design.shapes[root.0].kind, ShapeKind::Mirror { .. }));
+}

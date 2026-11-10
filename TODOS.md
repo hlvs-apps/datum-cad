@@ -497,3 +497,25 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   _Fix: add a coincident-face union OCCT test; if it fails, glue/heal before the fuse
   (`BRepAlgoAPI_Fuse::SetGlue` / a sew pass) for face-mated members._
   _Source: configure ship review (adversarial, INVESTIGATE) — NOT-in-scope for this ship._
+
+## Deferred from FIX-1 (profiles / trig / mirror / intersect / cut_opt / single-file import, 2026-11)
+
+- **[P3] Inverse trig and `Length²` math**
+  **Priority:** P3
+  `sin`/`cos`/`tan`/`atan2`/`sqrt` shipped (E0485). There is no `asin`/`acos`/`atan(ratio)` and no
+  `hypot`/`sqrt` of a `Length` (datum has no `Length²` dimension), so a diagonal is written
+  `side * sqrt(2)` or `atan2` + `cos`. _Fix: add the inverse functions to `units::MATH_BUILTINS`
+  (domain `|x| ≤ 1` → E0485) and a `hypot(Length, Length) -> Length` builtin._
+- **[P3] Per-corner `fillet_profile` on an offset/fillet result**
+  **Priority:** P3
+  Per-corner radii need a corner-addressable base (`polygon_profile`/`rect_profile`/
+  `regular_profile`); on an `offset_profile`/`fillet_profile` result only a uniform radius is
+  accepted (E0488), because the kernel's vertex order is not an authored order. _Fix: carry the
+  authored corner ids through the offset (the convex corners become arcs, the concave ones keep
+  their index) so a list can address them._
+- **[P3] `W0491` is not surfaced by every consumer**
+  **Priority:** P3
+  `build -o`, `draw` and `verify` (when it has obligations) print a no-op `cut_opt`'s W0491;
+  `robot-plan`, `assembly` and the configure GUI lower through the warning-dropping entry points
+  (the geometry is the intended base, so nothing is wrong — but the author is not told).
+  _Fix: switch those callers to `geom::lower_shape_to_with_warnings` and render the warnings._

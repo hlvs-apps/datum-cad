@@ -2381,3 +2381,23 @@ fn a_relative_entry_file_inside_its_module_dir_still_sees_its_siblings() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_profiles_trig_mirror_example_to_step_exits_zero_without_warnings() {
+    // The shipped example (polygon + trig + fillet/offset profiles, intersect, cut_opt,
+    // mirror) builds a valid STEP; with its defaults the optional notch REACHES, so no
+    // W0491 is printed.
+    let out = unique_tmp("datum_cli_profiles_example", "step");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "build",
+        &example("profiles_trig_mirror.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "build must exit 0; stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(!stderr.contains("W0491"), "the default notch reaches: {stderr}");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}

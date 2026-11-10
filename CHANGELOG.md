@@ -23,6 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`cut_opt(base, tool)`** — the optional cut: a tool that misses the base leaves it unchanged with the
   non-fatal warning `W0491` (printed by `build -o`, `draw`, `verify`) instead of `E0468`. Lowering now
   carries non-fatal warnings (`geom::lower_shape_to_with_warnings`, `DischargeReport::warnings`).
+- **`examples/profiles_trig_mirror.datum`** — a sketched shelf cleat using all of the above (a
+  `tan`-computed polygon section, per-corner fillets, an inward-offset recess, an `intersect` heel,
+  an optional `cut_opt` notch) and emitted as the `mirror`ed left-hand part.
 
 ### Fixed
 
