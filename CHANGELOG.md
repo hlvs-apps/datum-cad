@@ -33,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   chamfer / several chains: each chain tried alone, diagnostic only).
 - **Robot-plan grasp uses the tight box** (the grip point sits on the part, not on a loose
   box above a curved top); configure-GUI dimension projection uses the projector's page-Y.
+- **`--color` / robot-plan shaded renders work under Xvfb:** the offscreen view was bound to a
+  native-handle-less `Aspect_NeutralWindow`, which OCCT's GLX path rejects (`BadWindow`) even on
+  a virtual display; it now uses a hidden `Xw_Window`, so `xvfb-run` makes the 15 display tests
+  (and `datum draw --color` on a headless box) pass.
 - **Clippy gate:** two `collapsible_match` errors from the newer clippy in `history.rs`.
 
 ## [0.9.0.0] - 2026-07-07

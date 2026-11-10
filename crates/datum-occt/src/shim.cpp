@@ -28,6 +28,10 @@
 #include <AIS_Shape.hxx>
 #include <Aspect_DisplayConnection.hxx>
 #include <Aspect_NeutralWindow.hxx>
+#if defined(__linux__) || defined(__FreeBSD__)
+#include <Xw_Window.hxx>
+#define DATUM_RENDER_XW 1
+#endif
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
@@ -1305,21 +1309,35 @@ rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double 
       throw std::runtime_error("render_shaded: base solid is null");
     }
 
-    // Offscreen viewer/view setup — EXACTLY the path /tmp/occt_render_test.cpp proved
-    // works in this environment: a headless display connection, a software/GL graphic
-    // driver with buffer-swap disabled (we read pixels, never present), a viewer with
-    // default lights on, and a V3d_View bound to a sizeless neutral window of (w, hgt).
+    // Offscreen viewer/view setup: an X display connection (DISPLAY — a real X server or
+    // Xvfb; with none, Aspect_DisplayConnection throws and the caller reports E0471), a
+    // GL graphic driver with buffer-swap disabled (we read pixels, never present), a
+    // viewer with default lights on, and a V3d_View bound to a HIDDEN (virtual, never
+    // mapped) window of (w, hgt). V3d_View::ToPixMap renders into an FBO, so the window
+    // only has to carry the GL context.
+    //
+    // On X11 the window must be a REAL X window: this OCCT is built for GLX, which reads
+    // the native window's attributes, so a sizeless Aspect_NeutralWindow (native handle
+    // 0) fails with "BadWindow (X_GetWindowAttributes)" even under Xvfb. The driver is
+    // initialized up front so it picks the GLX FB config and publishes the matching
+    // visual on the display connection, which the Xw_Window is then created with.
     Handle(Aspect_DisplayConnection) disp = new Aspect_DisplayConnection();
-    Handle(OpenGl_GraphicDriver) driver =
-        new OpenGl_GraphicDriver(disp, Standard_False);
+    Handle(OpenGl_GraphicDriver) driver = new OpenGl_GraphicDriver(disp, Standard_True);
     driver->ChangeOptions().buffersNoSwap = Standard_True;
     Handle(V3d_Viewer) viewer = new V3d_Viewer(driver);
     viewer->SetDefaultLights();
     viewer->SetLightOn();
     Handle(V3d_View) view = viewer->CreateView();
+#if defined(DATUM_RENDER_XW)
+    Handle(Xw_Window) win =
+        new Xw_Window(disp, "datum render", 0, 0, static_cast<Standard_Integer>(w),
+                      static_cast<Standard_Integer>(hgt));
+    win->SetVirtual(Standard_True);
+#else
     Handle(Aspect_NeutralWindow) win = new Aspect_NeutralWindow();
     win->SetSize(static_cast<Standard_Integer>(w),
                  static_cast<Standard_Integer>(hgt));
+#endif
     view->SetWindow(win);
     if (view->Window().IsNull()) {
       throw std::runtime_error("render_shaded: could not set the offscreen window");

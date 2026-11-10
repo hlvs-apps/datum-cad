@@ -1377,7 +1377,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
 
   **`--color` — OCCT shaded render.** Pass `--color` to render each view as a proper **shaded 3D
   solid** through OpenCascade's actual renderer (the V3d / OpenGl engine, offscreen via
-  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. You get real
+  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. It needs an X
+  display (the OCCT renderer is GLX); on a headless machine run it under a virtual one,
+  e.g. `xvfb-run -a datum draw part.datum -o part.png --color` (with no display at all it is
+  `E0471`). You get real
   shading, correct **hidden-surface removal**, and **holes that are real holes** (a through-bore reads
   as an actual hole, not a black edge over a solid fill). Each SOLID is drawn in its own per-part
   palette color, so the two gears of a pair read as distinct parts while surfaces *within* a part read

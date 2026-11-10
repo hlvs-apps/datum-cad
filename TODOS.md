@@ -164,6 +164,12 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Source: M11 drawings spec §7(c) / `.context/m11-hidden-lines-spec.md`._
 
 - **[DONE — Phase 2] OCCT shaded render (`datum draw --color`)** — ✅ `64febc4` (superseded `1813a24`)  
+  _2026-11-10: it now runs under Xvfb (`xvfb-run -a …`): the view was bound to an
+  `Aspect_NeutralWindow` with no native handle, which this GLX-only OCCT build rejects
+  (`BadWindow (X_GetWindowAttributes)`) even on a virtual display; it now creates a hidden
+  (virtual) `Xw_Window` after initializing the driver (so the window gets the GLX visual). All 15
+  display-dependent tests pass under `xvfb-run`. Rendering with NO X server at all would need an
+  EGL-built OCCT (pbuffer surface) — not available in the `datum-tight` image._  
   Opt-in `--color` is now a real **OpenCascade shaded render** — not face fills. Each view is rendered
   offscreen by the V3d / OpenGl engine (`V3d_View::ToPixMap`, orthographic, white bg) via the new
   `render_shaded` op: real shading, correct **hidden-surface removal**, **real holes** (a bore is an

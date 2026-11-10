@@ -948,8 +948,9 @@ disambiguation.
   typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
   a grayscale line drawing while reporting success, it errors, and the message carries the first
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
-  views surface as `note:` lines.) **Fix:** run where an OCCT/GL context is available, or drop `--color` to
-  emit the wireframe line drawing.
+  views surface as `note:` lines.) **Fix:** run where an X display is available — on a headless machine
+  under a virtual one (`xvfb-run -a datum draw … --color`; the OCCT renderer is GLX and renders offscreen
+  into an FBO behind a hidden window) — or drop `--color` to emit the wireframe line drawing.
 - **`E0484` (draw): a `--section` plane cannot produce a section view.** Fired by `datum draw --section
   <axis>=<offset>` (localized at the drawn part's `emit`), never a blank or silently-wrong view, when the plane
   `p[axis] = offset` (a) lies **outside** — or exactly on the boundary of — the part's measured extent along

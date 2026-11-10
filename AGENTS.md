@@ -196,6 +196,9 @@ requires **OpenCASCADE 7.9+** installed.
 ```sh
 cargo build --workspace
 cargo test --workspace               # 528 tests (per README; needs OCCT for datum-occt)
+# The shaded-render tests (`draw_color_*`, `cli_robot_plan`, `render_shaded_*`) need an X
+# display; on a headless box run the gate under a virtual one:
+xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace
 cargo clippy --all-targets -- -D warnings
 ```
 
