@@ -88,7 +88,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Diagnostics from imported files name that file and its own line.** A module compile renders
   each caret through a source map (one entry per loaded file), so an error / warning (`W0491`) /
   failed `require` inside an imported helper shows `helpers/lib.datum:3:12`, not a line past the
-  end of the entry file — under `check`, `build`, `draw`, `verify`, `assembly`, `configure`.
+  end of the entry file — under `check`, `build`, `draw`, `verify`, `assembly`, `configure`. So do
+  the loader's own `import` errors (`E0381`/`E0382`/`E0387`/`E0389`) raised in an imported file.
 - **Drawing title-block `overall` is the TIGHT bounding box** (new backend op
   `measure_bbox_tight`, OCCT `BRepBndLib::AddOptimal`, no tolerance inflation): the E90 phone
   bin now reads 59.53 mm tall instead of 66.5 mm. The `--section` extent check uses it too.

@@ -251,7 +251,7 @@ struct Loader {
     /// recorded as modules are discovered. Used AFTER discovery to detect a cyclic
     /// import graph (a directed cycle) — the `seen` set only dedupes a diamond, it
     /// does not distinguish a cycle, so the edges are tracked separately.
-    import_edges: Vec<(usize, PathBuf, Span)>,
+    import_edges: Vec<(usize, PathBuf, Span, usize)>,
     /// The PROJECT ROOT: the canonical directory every `import` must stay inside
     /// (BUG D3, path-traversal hardening). An import whose resolved canonical path
     /// is not a descendant of this root — an absolute path, a `../..` escape, or a
@@ -263,6 +263,10 @@ struct Loader {
     sibling: Option<(PathBuf, String)>,
     /// The entry module's resolved imports (filled while collecting aliases).
     entry_imports: Vec<EntryImport>,
+    /// Errors raised at an `import` during DISCOVERY, whose span is still local to
+    /// its file `(module, file)`: the combined-source bases are only known in
+    /// `finish`, which rebases them (so the caret lands in the importing file).
+    unrebased: Vec<(usize, usize, Diagnostic)>,
 }
 
 impl Loader {
@@ -276,7 +280,22 @@ impl Loader {
             root: None,
             sibling: None,
             entry_imports: Vec::new(),
+            unrebased: Vec::new(),
         }
+    }
+
+    /// An error at an `import` of module `midx`'s file `fi` (a FILE-LOCAL span),
+    /// rebased onto the combined source in `finish`.
+    fn import_error(
+        &mut self,
+        midx: usize,
+        fi: usize,
+        message: impl Into<String>,
+        span: Span,
+        code: &str,
+    ) {
+        self.unrebased
+            .push((midx, fi, Diagnostic::error(message, span).with_code(code)));
     }
 
     fn error(&mut self, message: impl Into<String>, span: Span, code: &str) {
@@ -343,7 +362,7 @@ impl Loader {
         // in source order; a directory's files are pre-sorted).
         while let Some(midx) = queue.pop_front() {
             let imports = self.collect_imports(midx);
-            for (import_path, span) in imports {
+            for (import_path, span, fi) in imports {
                 let dir = self.modules[midx].dir.clone();
                 let resolved = dir.join(&import_path);
                 // Canonicalize the deepest EXISTING ancestor (then append the missing
@@ -360,7 +379,9 @@ impl Loader {
                 // attacker-supplied `import "/etc/passwd"` or `import "../../secret"`
                 // can never read a file outside the project tree.
                 if !self.import_within_root(&import_path, &canonical) {
-                    self.error(
+                    self.import_error(
+                        midx,
+                        fi,
                         format!(
                             "import `{}` escapes the project root: imports must resolve to a file \
                              or directory INSIDE the project tree (no absolute paths, no `..` \
@@ -374,7 +395,7 @@ impl Loader {
                 }
                 // Record the directed import EDGE for cycle detection (a back-edge to
                 // an already-seen module must still be recorded — that IS the cycle).
-                self.import_edges.push((midx, canonical.clone(), span));
+                self.import_edges.push((midx, canonical.clone(), span, fi));
                 // A module already discovered (a diamond import OR a cycle's other
                 // leg) is reused, not reloaded — `seen` dedupes the WORK; whether it
                 // forms a cycle is decided after discovery from `import_edges`.
@@ -387,7 +408,9 @@ impl Loader {
                 if resolved.is_file()
                     && resolved.extension().and_then(|e| e.to_str()) != Some("datum")
                 {
-                    self.error(
+                    self.import_error(
+                        midx,
+                        fi,
                         format!(
                             "cannot load imported module `{import_path}`: it is not a `.datum` \
                              source file (`import` loads datum modules only; a STEP/STL asset \
@@ -407,7 +430,9 @@ impl Loader {
                     // ONE diagnostic, at the `import` (the caret under the statement
                     // that named it), carrying the reason. An empty module directory
                     // keeps its specific E0382; every other failure is E0381.
-                    Err((reason, code)) => self.error(
+                    Err((reason, code)) => self.import_error(
+                        midx,
+                        fi,
                         format!("cannot load imported module `{import_path}`: {reason}"),
                         span,
                         if code == "E0382" { "E0382" } else { "E0381" },
@@ -444,10 +469,10 @@ impl Loader {
         // import span (for a localized back-edge error). Deterministic order: edges
         // are recorded in discovery (sorted-file, source) order.
         let n = self.modules.len();
-        let mut adj: Vec<Vec<(usize, Span)>> = vec![Vec::new(); n];
-        for (from, target_key, span) in &self.import_edges {
+        let mut adj: Vec<Vec<(usize, Span, usize)>> = vec![Vec::new(); n];
+        for (from, target_key, span, fi) in &self.import_edges {
             if let Some(&to) = key_to_idx.get(target_key) {
-                adj[*from].push((to, *span));
+                adj[*from].push((to, *span, *fi));
             }
         }
 
@@ -469,7 +494,7 @@ impl Loader {
     fn dfs_find_cycle(
         &mut self,
         start: usize,
-        adj: &[Vec<(usize, Span)>],
+        adj: &[Vec<(usize, Span, usize)>],
         color: &mut [u8],
     ) -> bool {
         // Each stack frame: the node, and the index of the next neighbour to visit.
@@ -479,11 +504,13 @@ impl Loader {
             if next < adj[node].len() {
                 // Advance this frame's neighbour cursor, then visit the neighbour.
                 stack.last_mut().unwrap().1 += 1;
-                let (to, span) = adj[node][next];
+                let (to, span, fi) = adj[node][next];
                 match color[to] {
                     1 => {
                         // A back-edge into a node still on the stack: a cycle.
-                        self.error(
+                        self.import_error(
+                            node,
+                            fi,
                             "cyclic `import` graph: this import closes a module cycle (a module \
                              cannot transitively import itself)",
                             span,
@@ -608,16 +635,16 @@ impl Loader {
     /// all its files), each with the span of its `import` statement (for a localized
     /// "cannot load" error). Parses each file to find them; parse errors are
     /// deferred to the flatten pass (which re-parses with rebased spans).
-    fn collect_imports(&mut self, midx: usize) -> Vec<(String, Span)> {
+    fn collect_imports(&mut self, midx: usize) -> Vec<(String, Span, usize)> {
         let mut out = Vec::new();
         // Clone the file list so the borrow of `self.modules` is released before we
         // parse (parsing needs no `&mut self`).
         let files: Vec<(PathBuf, String)> = self.modules[midx].files.clone();
-        for (_path, text) in &files {
+        for (fi, (_path, text)) in files.iter().enumerate() {
             let parsed = crate::parser::parse_source(text);
             for item in &parsed.program {
                 if let Item::Import(d) = item {
-                    out.push((d.path.node.clone(), d.span));
+                    out.push((d.path.node.clone(), d.span, fi));
                 }
             }
         }
@@ -645,6 +672,12 @@ impl Loader {
                 // together and the combined source stays line-addressable.
                 source.push('\n');
             }
+        }
+        // Discovery-time `import` errors carry FILE-local spans: rebase them now that
+        // every file's base offset is known, so they render in the importing file.
+        for (mi, fi, mut d) in std::mem::take(&mut self.unrebased) {
+            shift_diagnostic(&mut d, bases.get(&(mi, fi)).copied().unwrap_or(0));
+            self.diagnostics.push(d);
         }
 
         // Resolve the export tables (what each module makes `pub`) and the alias

@@ -2694,3 +2694,20 @@ fn build_to_step_twice_writes_byte_identical_files() {
     assert!(runs[0] == runs[1], "two part STEP exports must be byte-identical");
     let _ = std::fs::remove_file(&out);
 }
+
+#[test]
+fn a_broken_import_inside_an_imported_file_names_that_file() {
+    // The `import` errors raised while DISCOVERING modules (E0381 here) carry spans
+    // local to the importing file — rebased so they render there, not in the entry.
+    let dir = imported_lib_dir(
+        "datum_cli_imported_bad_import",
+        "import \"helpers/lib.datum\";\nfn main() {\n    process fdm;\n    emit lib::plate();\n}\n",
+        "// helpers\nimport \"missing.datum\";\npub fn plate() -> Solid { return box(5.0mm, 5.0mm, 1.0mm); }\n",
+    );
+    let (code, _stdout, stderr) = run_full(&["check", dir.join("uses.datum").to_str().unwrap()]);
+    let plain = strip_ansi(&stderr);
+    assert_eq!(code, Some(1), "{plain}");
+    assert!(plain.contains("E0381"), "{plain}");
+    assert!(plain.contains("lib.datum:2:1"), "the error is at lib.datum line 2:\n{plain}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
