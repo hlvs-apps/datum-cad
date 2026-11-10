@@ -735,6 +735,8 @@ All take **positional arguments only**.
 | `chamfer(solid, distance)` | `(Solid, Length)` | `Solid` |
 | `move(solid, dx, dy, dz)` | `(Solid, Length, Length, Length)` | `Solid` |
 | `rotate(solid, ax, ay, az, angle)` | `(Solid, Number, Number, Number, Angle)` | `Solid` |
+| `mirror(solid, nx, ny, nz)` | `(Solid, Number, Number, Number)` | `Solid` |
+| `intersect(a, b)` | `(Solid, Solid)` | `Solid` |
 | `fillet_edges(edges, radius)` | `(EdgeSet, Length)` | `Solid` |
 | `chamfer_edges(edges, distance)` | `(EdgeSet, Length)` | `Solid` |
 | `fillet_in(solid, radius, region)` | `(Solid, Length, Solid)` | `Solid` |
@@ -799,6 +801,12 @@ All take **positional arguments only**.
   the boolean engine silently no-ops on) or **everything** (the tool swallows the base) is degenerate
   and rejected with `E0468`. Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))`
   notches a 10×10 corner column out of the block.
+- `intersect(a, b)` is the **boolean intersection** `a ∩ b`: only the material inside **both**
+  solids — clip a part to an envelope, or build a shape as the overlap of two simpler ones (a
+  rounded-end tab = a `box` ∩ a `cylinder`). Either operand may be a `union` compound (each body's
+  overlap is kept). An **empty** result — the solids are disjoint or only touch — is `E0490`, never a
+  silent empty solid. Example: `intersect(cylinder(10.0mm, 20.0mm, datum_z()), move(box(20.0mm,
+  20.0mm, 4.0mm), -10.0mm, -10.0mm, 3.0mm))` — a 4 mm disc.
 - `fuse(a, b, …)` is the **boolean-weld** counterpart of `union`: it fuses 2+ overlapping solids into
   **ONE connected body** (a single welded solid), where `union` keeps its members as **separable**
   geometry in a **compound**. The distinction is real: a part built with `union` renders as *many*
@@ -843,6 +851,12 @@ holds).
   non-finite component/angle is `E0408`. To rotate about a point other than the origin, compose:
   `move(rotate(move(s, -cx, -cy, -cz), 1,0,0, 90deg), cx, cy, cz)`. Example:
   `rotate(widget, 1, 0, 0, 90deg)` stands the part upright (a quarter-turn about `+X`).
+- `mirror(solid, nx, ny, nz)` **reflects** `solid` across the plane through the **origin** with
+  normal `(nx, ny, nz)` (a unitless ratio like `rotate`'s axis; normalized) — the **opposite-hand**
+  copy of a part (`mirror(s, 1, 0, 0)` maps `x → −x`). The result is a proper solid (positive volume,
+  usable in any boolean). A zero normal names no plane → `E0489`; non-finite → `E0408`. To mirror
+  across another plane, compose with `move` as for `rotate`. Example: `emit mirror(left_bracket(),
+  1, 0, 0);` ships the right-hand bracket from the same source.
 - **Face/edge tags do not pass through a transform.** A `box`'s `.face_top` / `.edge_vertical`
   selectors (§8.3) resolve only on the *primitive* `box`, not on a `move`/`rotate` of it (a
   rotation would change which face is "top"). Apply a tag-based op (`shell`, `fillet_edges`,
@@ -1333,7 +1347,8 @@ is not a valid closed solid). (The drawing verb's `--section` plane errors are `
 `E0485` (eval) a math-function **domain** error: `tan` at a pole, `sqrt` of a negative,
 `atan2(0mm, 0mm)` (§8.4). `E0486` (eval) an invalid `polygon_profile` outline, `E0487` an
 `offset_profile` that collapses/splits the outline, `E0488` a `fillet_profile` radius that is
-non-positive, mis-counted or does not fit (§8.1).
+non-positive, mis-counted or does not fit (§8.1), `E0489` a `mirror` with a zero plane
+normal, `E0490` an `intersect` whose operands do not overlap (empty result).
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no

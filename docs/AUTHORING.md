@@ -345,6 +345,8 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `fillet(solid: Solid, radius: Length)` | `Solid` | `fillet(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)` — round **all** edges of `solid` at a uniform `radius` (result is smaller in volume). radius **positive** else `E0429`; too large for the smallest edge → `E0430` |
 | `chamfer(solid: Solid, distance: Length)` | `Solid` | `chamfer(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)` — bevel **all** edges of `solid` at a uniform setback `distance` (result is smaller in volume). distance **positive** else `E0432`; too large for the smallest edge → `E0433` |
 | `move(solid: Solid, dx: Length, dy: Length, dz: Length)` | `Solid` | `move(widget, 0mm, 0mm, 10.0mm)` — rigidly **translate** `solid` by `(dx,dy,dz)` in its own frame (volume/shape preserved). Re-frame an imported B-rep, then `union`/`cut`/`emit` it. Any finite delta is valid (`0mm`/negative included); non-finite → `E0408`. **Transforms a `Solid`, not a part's assembly placement.** `.mate_*`/`pocket_to_fit` are invariant under `move`/`rotate`, so order is free there. `bore_hole` tolerates a **pure-`+Z`** move of its blank (the cutter follows it), but an **XY** move takes the blank off the `+Z` bore axis → `E0465`; for an off-axis bore, drill BEFORE the move. |
+| `mirror(solid: Solid, nx, ny, nz)` | `Solid` | `mirror(bracket, 1, 0, 0)` — **reflect** `solid` across the plane through the **origin** with normal `(nx,ny,nz)` (bare numbers like `rotate`): the **opposite-hand** copy (`1,0,0` maps `x → −x`). A proper solid, usable in any boolean. Zero normal → `E0489`; compose with `move` to mirror across another plane |
+| `intersect(a: Solid, b: Solid)` | `Solid` | `intersect(cylinder(10.0mm, 20.0mm, datum_z()), slab)` — keep only the material inside **both** (clip to an envelope; a tab = `box` ∩ `cylinder`). A `union` operand keeps each body's overlap. Disjoint / only-touching operands (empty result) → `E0490` |
 | `rotate(solid: Solid, ax, ay, az, angle: Angle)` | `Solid` | `rotate(widget, 1, 0, 0, 90deg)` — rigidly **rotate** `solid` by `angle` about the direction `(ax,ay,az)` through the **origin** (bare numbers: `1,0,0`=`+X`, `0,0,1`=`+Z`; need not be unit length). Zero axis `(0,0,0)` → `E0464`; `angle == 0` is a valid identity; non-finite → `E0408`. Compose with `move` to rotate about another point. `bore_hole` tolerates a rotation **about `+Z`** of its blank (it commutes with the bore), but a rotation **off `+Z`** tilts the blank → `E0465`; rotate about `+Z`, or drill BEFORE the rotation. |
 | `rect_profile(w: Length, h: Length)` | `Profile` | `rect_profile(40.0mm, 20.0mm)` — a closed 2D `w`x`h` rectangle centred on the origin. Dimensions **positive** else `E0439` |
 | `circle_profile(d: Length)` | `Profile` | `circle_profile(12.0mm)` — a closed circle of **diameter** `d`. `d` **positive** else `E0439` |
@@ -979,7 +981,8 @@ face, `E0343` standard-part outside the modeled subset, `E0390` no `fn main`, `E
 does not hold, `E0485` a math-function domain error (`tan(90deg)`, `sqrt` of a negative,
 `atan2(0mm, 0mm)`), `E0486` an invalid `polygon_profile` (self-intersecting, < 3
 points, a repeated point), `E0488` a `fillet_profile` radius that does not fit / is
-mis-counted. Geometry: `E0487` an `offset_profile` that collapses the outline. Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+mis-counted. Geometry: `E0487` an `offset_profile` that collapses the outline,
+`E0489` a `mirror` with a zero normal, `E0490` an `intersect` that is empty. Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
 
 Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exit 1),
 `D0002` INDETERMINATE (exit 3), `D0003` PASS (exit 0).

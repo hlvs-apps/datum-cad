@@ -168,3 +168,73 @@ fn a_filleted_polygon_sweeps_and_rebuilds_identically() {
     assert!(a > 0.0, "a swept rounded triangle has volume");
     assert_eq!(a.to_bits(), b.to_bits(), "the same source rebuilds the same solid");
 }
+
+// ---- mirror ------------------------------------------------------------------------
+
+#[test]
+fn mirror_reflects_the_bounding_box_and_keeps_a_valid_positive_volume() {
+    let (mut b, h) = build(
+        "return mirror(move(box(10.0mm, 4.0mm, 2.0mm), 5.0mm, 1.0mm, 0.0mm), 1.0, 0.0, 0.0);",
+    )
+    .expect("mirror lowers");
+    close(b.volume(h).expect("volume"), 80.0, 1e-9, "mirrored volume");
+    let bb = b.measure_bbox(h).expect("bbox");
+    for (got, want) in [(bb.min[0], -15.0), (bb.max[0], -5.0), (bb.min[1], 1.0), (bb.max[1], 5.0)] {
+        assert!((got - want).abs() < 1e-6, "mirrored bbox {bb:?}");
+    }
+}
+
+#[test]
+fn a_mirrored_part_is_a_proper_boolean_operand() {
+    // An inside-out reflection would ADD material when used as a cut tool; a proper
+    // one removes exactly its own (asymmetric L-shaped) volume.
+    let v = volume_of(&format!(
+        "let l = move(extrude(polygon_profile({L_SHAPE}), 4.0mm, datum_z()), 2.0mm, 2.0mm, 0.0mm);\n\
+         let block = move(box(30.0mm, 30.0mm, 4.0mm), -30.0mm, 0.0mm, 0.0mm);\n\
+         return cut(block, mirror(l, 1.0, 0.0, 0.0));"
+    ));
+    close(v, 30.0 * 30.0 * 4.0 - 700.0, 1e-9, "block minus the mirrored L");
+}
+
+// ---- intersect ---------------------------------------------------------------------
+
+#[test]
+fn intersect_keeps_only_the_common_volume() {
+    let v = volume_of(
+        "return intersect(box(10.0mm, 10.0mm, 10.0mm), \
+         move(box(10.0mm, 10.0mm, 10.0mm), 5.0mm, 5.0mm, 5.0mm));",
+    );
+    close(v, 125.0, 1e-9, "overlap cube");
+    // A cylinder clipped by a slab: π·5²·4.
+    let v = volume_of(
+        "return intersect(cylinder(10.0mm, 20.0mm, datum_z()), \
+         move(box(20.0mm, 20.0mm, 4.0mm), -10.0mm, -10.0mm, 3.0mm));",
+    );
+    close(v, PI * 25.0 * 4.0, 1e-6, "clipped cylinder");
+}
+
+#[test]
+fn intersect_of_disjoint_or_touching_solids_is_e0490() {
+    for tool in [
+        "move(box(5.0mm, 5.0mm, 5.0mm), 20.0mm, 0.0mm, 0.0mm)",
+        "move(box(5.0mm, 5.0mm, 5.0mm), 10.0mm, 0.0mm, 0.0mm)",
+    ] {
+        let d = lower_err(
+            &format!("return intersect(box(10.0mm, 10.0mm, 10.0mm), {tool});"),
+            "E0490",
+        );
+        assert!(d.message.contains("do not overlap"), "{}", d.message);
+    }
+}
+
+#[test]
+fn intersect_with_a_multi_body_union_keeps_each_bodys_overlap() {
+    // A union is a separable COMPOUND of two disjoint boxes; intersecting it with a slab
+    // must keep BOTH overlaps (never silently one, never none).
+    let v = volume_of(
+        "let pair = union(box(10.0mm, 10.0mm, 10.0mm), \
+         move(box(10.0mm, 10.0mm, 10.0mm), 20.0mm, 0.0mm, 0.0mm));\n\
+         return intersect(pair, move(box(40.0mm, 10.0mm, 2.0mm), -5.0mm, 0.0mm, 4.0mm));",
+    );
+    close(v, 2.0 * 10.0 * 10.0 * 2.0, 1e-9, "both bodies' slab overlaps");
+}

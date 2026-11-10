@@ -56,6 +56,13 @@ struct OcctCtx {
 
   // Booleans.
   std::size_t cut(std::size_t a, std::size_t b);
+  // Boolean intersection a ∩ b (BRepAlgoAPI_Common), REQUIRING IsDone + a non-null
+  // result. An empty result is returned (the lowerer measures it -> E0490).
+  std::size_t intersect(std::size_t a, std::size_t b);
+  // Reflect `h` across the plane through the origin with normal (nx, ny, nz)
+  // (gp_Trsf::SetMirror). Requires a non-zero finite normal and a VALID result of
+  // positive volume (an inside-out solid is re-oriented); throws otherwise.
+  std::size_t mirror(std::size_t h, double nx, double ny, double nz);
   std::size_t fuse(std::size_t a, std::size_t b);
 
   // Placement.

@@ -409,6 +409,68 @@ std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
   }
 }
 
+std::size_t OcctCtx::intersect(std::size_t a, std::size_t b) {
+  try {
+    // As in cut(): REQUIRE success before reading the result, so a failed Common can
+    // never hand a half-built shape to a later op.
+    BRepAlgoAPI_Common op(at(a), at(b));
+    op.Build();
+    if (!op.IsDone()) {
+      throw std::runtime_error("intersect: the boolean intersection failed");
+    }
+    TopoDS_Shape s = op.Shape();
+    if (s.IsNull()) {
+      throw std::runtime_error("intersect: produced a null shape");
+    }
+    shapes.push_back(s);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT intersect: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("intersect: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT intersect: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::mirror(std::size_t h, double nx, double ny, double nz) {
+  try {
+    if (!std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(nz)) {
+      throw std::runtime_error("mirror: the plane normal must be finite");
+    }
+    if (std::sqrt(nx * nx + ny * ny + nz * nz) < 1e-12) {
+      throw std::runtime_error("mirror: the plane normal must be non-zero");
+    }
+    gp_Trsf t;
+    t.SetMirror(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz)));
+    // copy = true: the reflected geometry is rebuilt (BRepTools_TrsfModification),
+    // so the arena original is untouched and the result owns its own surfaces.
+    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, /*copy=*/true).Shape();
+    if (s.IsNull()) {
+      throw std::runtime_error("mirror: the reflection produced a null shape");
+    }
+    // A reflection reverses handedness: REQUIRE the result to be a proper solid
+    // (positive volume, valid topology) — re-orient an inside-out one, reject an
+    // invalid one, never hand a negative-volume shape to a later boolean.
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(s, props);
+    if (props.Mass() < 0.0) {
+      s.Reverse();
+    }
+    if (!BRepCheck_Analyzer(s).IsValid()) {
+      throw std::runtime_error("mirror: the reflected shape is not a valid solid");
+    }
+    shapes.push_back(s);
+    return shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT mirror: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("mirror: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT mirror: unknown C++ exception");
+  }
+}
+
 std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
   try {
     // A non-finite offset would position the shape at a NaN/Infinity coordinate;

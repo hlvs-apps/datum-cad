@@ -436,6 +436,18 @@ pub enum ShapeKind {
         az: Quantity,
         angle: Quantity,
     },
+    /// `mirror(solid, nx, ny, nz)` — REFLECT the base solid (`inputs[0]`) across the
+    /// plane through its local origin with normal `(nx, ny, nz)` (Dimensionless,
+    /// normalized at lowering, like [`Rotate`](ShapeKind::Rotate)'s axis). Builds the
+    /// opposite-hand copy of a part (a left/right bracket pair). A zero normal is
+    /// rejected at lowering (E0489); a non-finite component is E0408. Volume- and
+    /// shape-preserving (an improper rigid motion). Like `move`/`rotate`, this
+    /// transforms a Solid's GEOMETRY, not a `Part`'s assembly placement.
+    Mirror {
+        nx: Quantity,
+        ny: Quantity,
+        nz: Quantity,
+    },
     /// `extrude(profile, height, axis)` — drag a 2D [`Profile`] (by `profile`, an
     /// index into [`Design::profiles`]) straight along the `axis` (`inputs[0]`, the
     /// `+Z` datum) for `height`, producing a prism. The degenerate ("straight")
@@ -552,6 +564,12 @@ pub enum ShapeKind {
     /// (E0467); a `tool` that misses the `base` (or an operand OCCT silently no-ops
     /// on, e.g. a compound) removes nothing and is the hard error E0468.
     Cut,
+    /// `intersect(a, b)` — the boolean INTERSECTION (common volume) of the solids
+    /// `a` (`inputs[0]`) and `b` (`inputs[1]`): only the material inside BOTH. Lowers
+    /// to [`crate::geom::GeometryBackend::intersect`] (a `BRepAlgoAPI_Common` in the
+    /// OCCT backend). An empty result (the operands do not overlap) is the hard error
+    /// E0490 — never a silent empty solid.
+    Intersect,
     /// `fuse(a, b, ...)` — the boolean UNION of its input solids (`inputs`) WELDED
     /// into ONE connected solid. `fuse` is the EXPLICIT variadic weld builtin: it
     /// requires 2+ operands and FOLDS them with the boolean

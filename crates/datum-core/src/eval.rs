@@ -2004,6 +2004,18 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::rotate_shape(&mut self.design, solid, ax, ay, az, angle, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `mirror(solid, nx, ny, nz)` REFLECTS `solid` across the plane through
+            // the origin with normal `(nx, ny, nz)` — the opposite-hand copy. A single
+            // IR node like `rotate`; a zero normal is E0489 at lowering, a non-finite
+            // component E0408.
+            "mirror" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let nx = self.arg_number(name, argv, 1, span)?;
+                let ny = self.arg_number(name, argv, 2, span)?;
+                let nz = self.arg_number(name, argv, 3, span)?;
+                let id = geom_stub::mirror_shape(&mut self.design, solid, nx, ny, nz, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // --- Profile builders (Pillar 2 Phase 0) -------------------------
             // Each records a 2D `Profile` in the profile arena and returns its id as
             // a `Value::Profile`. Degeneracy (a non-positive dimension; a polygon with
@@ -2376,6 +2388,15 @@ impl<'a> Evaluator<'a> {
                 let base = self.arg_shape(name, argv, 0, span)?;
                 let tool = self.arg_shape(name, argv, 1, span)?;
                 let id = geom_stub::cut(&mut self.design, base, tool, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `intersect(a, b)` keeps only the material inside BOTH solids (the boolean
+            // common) — a single IR node like `cut`. An empty result (no overlap) is
+            // E0490 at lowering, never a silent empty solid.
+            "intersect" => {
+                let a = self.arg_shape(name, argv, 0, span)?;
+                let b = self.arg_shape(name, argv, 1, span)?;
+                let id = geom_stub::intersect(&mut self.design, a, b, span);
                 Ok(Some(Value::Shape(id)))
             }
             // `linear_pattern(solid, count, spacing, axis)` builds a COMPOUND of
@@ -4222,6 +4243,8 @@ fn is_builtin(name: &str) -> bool {
             | "regular_profile"
             | "rounded_rect_profile"
             | "polygon_profile"
+            | "mirror"
+            | "intersect"
             | "offset_profile"
             | "fillet_profile"
             | "extrude"

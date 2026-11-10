@@ -690,6 +690,8 @@ disambiguation.
 | E0486 | — | (eval) an **invalid `polygon_profile`**: fewer than 3 / more than 1024 points, two consecutive points coincide (incl. repeating the first point at the end), zero area (collinear points), or the outline **self-intersects** (edges cross/touch, or a zero-width fold-back spike) — the message names the point/edge indices |
 | E0487 | — | `offset_profile by <d>mm failed`: an **inward offset collapses** the outline (deeper than its narrowest half-width) or **splits** it into several loops, or the kernel offset failed |
 | E0488 | — | a **`fillet_profile` radius is unusable**: non-positive (negative per-corner), all `0mm`, a per-corner list whose length ≠ the corner count, a positive radius on a straight-through vertex, a radius that **does not fit** its edges, an already-round base (`circle_profile`/`rounded_rect_profile`), a per-corner list on an offset/fillet result, no sharp corner left, or the kernel fillet failed |
+| E0489 | — | a **`mirror` plane normal is zero** — `(0, 0, 0)` names no mirror plane |
+| E0490 | — | `intersect is empty`: the two solids **do not overlap** (disjoint, or only touching), so no material is inside both |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -1062,6 +1064,13 @@ disambiguation.
   the `+Y` vertex), `0mm` keeps a corner sharp. **Fix:** reduce the radius (or round only some corners);
   give exactly one radius per corner; use one radius on an `offset_profile`/`fillet_profile` result;
   don't fillet a `circle_profile`/`rounded_rect_profile`.
+- **`E0489` (geom): a `mirror` with a zero plane normal.** `mirror(s, nx, ny, nz)` reflects across the
+  plane through the origin whose normal is `(nx, ny, nz)`; `(0, 0, 0)` has no direction. **Fix:** name
+  the normal of the mirror plane — `1, 0, 0` mirrors `x → −x` (across the YZ plane), `0, 0, 1` mirrors
+  `z → −z`.
+- **`E0490` (geom): an `intersect` is empty.** The two operands are disjoint or only share a face/edge,
+  so their common volume is zero — never returned as an empty solid. **Fix:** move the operands so they
+  overlap (check the `move` offsets — a common slip is offsetting by the full size instead of half).
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**

@@ -2057,6 +2057,20 @@ fn builtin(name: &str) -> Option<Builtin> {
             ],
             Type::Solid,
         ),
+        // `mirror(solid, nx, ny, nz)` -> the solid REFLECTED across the plane through
+        // the origin with normal `(nx, ny, nz)` (Dimensionless, like `rotate`'s axis).
+        // A zero normal is E0489 at lowering.
+        "mirror" => b(
+            vec![
+                Type::Solid,
+                Type::dimensionless(),
+                Type::dimensionless(),
+                Type::dimensionless(),
+            ],
+            Type::Solid,
+        ),
+        // `intersect(a, b)` -> the boolean common volume (E0490 if empty).
+        "intersect" => b(vec![Type::Solid, Type::Solid], Type::Solid),
         // --- Selective fillet/chamfer + edge sets (Pillar 2 Phase 2) ------------
         // `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)` -> a Solid
         // with ONLY the named edges rounded/bevelled. `edges` is an `EdgeSet` (a
@@ -3098,6 +3112,31 @@ mod tests {
                 "{why} must be E0100, got {:?}",
                 error_messages(&r)
             );
+        }
+    }
+
+    #[test]
+    fn mirror_and_intersect_type_check() {
+        let ok = r#"
+            fn part() -> Solid {
+                let a = box(10.0mm, 10.0mm, 10.0mm);
+                return intersect(mirror(a, 0.0, 1.0, 0.0), move(a, 5.0mm, 0.0mm, 0.0mm));
+            }
+            fn main() { process fdm; emit part(); }
+        "#;
+        let r = typeck(ok);
+        assert!(error_messages(&r).is_empty(), "{:?}", error_messages(&r));
+        for bad in [
+            "mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0mm, 0.0, 0.0)",
+            "mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0, 0.0)",
+            "intersect(box(1.0mm, 1.0mm, 1.0mm), 1.0mm)",
+            "intersect(box(1.0mm, 1.0mm, 1.0mm))",
+        ] {
+            let src = format!(
+                "fn f() {{ let x = {bad}; }}\nfn main() {{ process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }}"
+            );
+            let r = typeck(&src);
+            assert!(error_codes(&r).iter().any(|c| c == "E0100"), "{bad}: {:?}", error_messages(&r));
         }
     }
 

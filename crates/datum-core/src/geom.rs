@@ -526,6 +526,18 @@ pub trait GeometryBackend {
     /// Boolean union `a ∪ b`: the solids fused into one.
     fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle>;
 
+    /// Boolean intersection `a ∩ b`: only the material inside both solids. The OCCT
+    /// backend builds it with `BRepAlgoAPI_Common`, REQUIRING the operation report
+    /// success and a non-null result. An EMPTY result is not an `Err` here — the
+    /// lowerer measures it and raises E0490.
+    ///
+    /// The default errors so a focused test mock need not provide it.
+    fn intersect(&mut self, _a: Handle, _b: Handle) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support intersect (intersect unimplemented)",
+        ))
+    }
+
     /// A copy of `h` translated by `(dx, dy, dz)` mm.
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle>;
 
@@ -560,6 +572,19 @@ pub trait GeometryBackend {
     ) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not support rotation (rotate unimplemented)",
+        ))
+    }
+
+    /// A copy of `h` REFLECTED across the plane through the origin with normal
+    /// `(nx, ny, nz)` (need not be unit length; MUST be non-zero). The OCCT backend uses
+    /// `gp_Trsf::SetMirror(gp_Ax2)` + `BRepBuilderAPI_Transform(copy)` and REQUIRES a
+    /// VALID solid of positive volume (an inside-out result is re-oriented, never
+    /// returned). Deterministic.
+    ///
+    /// The default errors so a focused test mock need not provide it.
+    fn mirror(&mut self, _h: Handle, _nx: f64, _ny: f64, _nz: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support mirroring (mirror unimplemented)",
         ))
     }
 
@@ -1205,6 +1230,15 @@ pub enum StubNode {
     Cut { a: Handle, b: Handle },
     /// `fuse(a, b)`.
     Fuse { a: Handle, b: Handle },
+    /// `intersect(a, b)`.
+    Intersect { a: Handle, b: Handle },
+    /// `mirror(h, nx, ny, nz)` — reflection across the plane with normal `n`.
+    Mirror {
+        inner: Handle,
+        nx: f64,
+        ny: f64,
+        nz: f64,
+    },
     /// `translate(h, dx, dy, dz)`.
     Translate {
         inner: Handle,
@@ -1451,6 +1485,22 @@ impl GeometryBackend for StubBackend {
         self.require(a)?;
         self.require(b)?;
         Ok(self.push(StubNode::Fuse { a, b }))
+    }
+
+    fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.require(a)?;
+        self.require(b)?;
+        Ok(self.push(StubNode::Intersect { a, b }))
+    }
+
+    fn mirror(&mut self, h: Handle, nx: f64, ny: f64, nz: f64) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::Mirror {
+            inner: h,
+            nx,
+            ny,
+            nz,
+        }))
     }
 
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
@@ -3520,6 +3570,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 az,
                 angle,
             } => self.lower_rotate(shape, ax.value, ay.value, az.value, angle.value, span)?,
+            ShapeKind::Mirror { nx, ny, nz } => {
+                self.lower_mirror(shape, nx.value, ny.value, nz.value, span)?
+            }
             ShapeKind::Extrude { profile, height } => {
                 self.lower_extrude(shape, *profile, height.value, span)?
             }
@@ -3539,6 +3592,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Union => self.lower_union(shape, span)?,
             ShapeKind::Fuse => self.lower_fuse(shape, span)?,
             ShapeKind::Cut => self.lower_cut(shape, span)?,
+            ShapeKind::Intersect => self.lower_intersect(shape, span)?,
             ShapeKind::LinearPattern { count, spacing } => {
                 self.lower_linear_pattern(shape, count.value, spacing.value, span)?
             }
@@ -4223,6 +4277,42 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })?;
         self.backend
             .rotate(base, ax, ay, az, angle)
+            .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// Lower a `mirror(solid, nx, ny, nz)` ([`ShapeKind::Mirror`]) to a
+    /// [`GeometryBackend::mirror`]: the base solid (`inputs[0]`) reflected across the
+    /// plane through its local origin with normal `(nx, ny, nz)`. A non-finite
+    /// component is E0408; a zero (or vanishingly short) normal names no plane and is
+    /// E0489 — checked HERE so the diagnostic is uniform across backends.
+    fn lower_mirror(
+        &mut self,
+        shape: &crate::ir::Shape,
+        nx: f64,
+        ny: f64,
+        nz: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        finite_param(nx, "mirror normal x", span)?;
+        finite_param(ny, "mirror normal y", span)?;
+        finite_param(nz, "mirror normal z", span)?;
+        if nx * nx + ny * ny + nz * nz <= f64::EPSILON {
+            return Err(Diagnostic::error(
+                "a mirror's plane normal (nx, ny, nz) must be non-zero — (0, 0, 0) names no \
+                 mirror plane (e.g. mirror(s, 1, 0, 0) reflects x → −x)",
+                span,
+            )
+            .with_code("E0489"));
+        }
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("mirror has no base solid to reflect", span).with_code("E0408")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error("mirror's base is a construction datum, not a solid", span)
+                .with_code("E0407")
+        })?;
+        self.backend
+            .mirror(base, nx, ny, nz)
             .map_err(|e| e.into_diagnostic(span))
     }
 
@@ -5898,6 +5988,57 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
         }
 
+        Ok(result)
+    }
+
+    /// Lower an `intersect(a, b)` ([`ShapeKind::Intersect`]) to a
+    /// [`GeometryBackend::intersect`] (a `BRepAlgoAPI_Common`): only the material inside
+    /// both operands (`inputs[0]`, `inputs[1]`).
+    ///
+    /// No-silent-failures guard (only with a real kernel — the stub's `volume` is an
+    /// `Err`, so it is skipped there): a result below `1e-6` mm³ means the operands do
+    /// not overlap (or merely touch) — the hard error E0490, never a silent empty
+    /// solid.
+    fn lower_intersect(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        const EMPTY_EPS: f64 = 1e-6;
+        let operand = |i: usize| {
+            shape.inputs.get(i).copied().ok_or_else(|| {
+                Diagnostic::error("intersect needs two solids", span).with_code("E0490")
+            })
+        };
+        let (a_id, b_id) = (operand(0)?, operand(1)?);
+        let a = self.lower_shape(a_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: intersect's first operand is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let b = self.lower_shape(b_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "internal error: intersect's second operand is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0402")
+        })?;
+        let result = self
+            .backend
+            .intersect(a, b)
+            .map_err(|e| e.into_diagnostic(span))?;
+        if let Ok(v) = self.backend.volume(result) {
+            if v <= EMPTY_EPS {
+                return Err(Diagnostic::error(
+                    "intersect is empty: the two solids do not overlap (they are disjoint or only \
+                     touch), so no material is inside both. Move them so they overlap.",
+                    span,
+                )
+                .with_code("E0490"));
+            }
+        }
         Ok(result)
     }
 
@@ -7998,6 +8139,8 @@ mod tests {
                 StubNode::Revolve { .. } => "revolve",
                 StubNode::Cut { .. } => "cut",
                 StubNode::Fuse { .. } => "fuse",
+                StubNode::Intersect { .. } => "intersect",
+                StubNode::Mirror { .. } => "mirror",
                 StubNode::Translate { .. } => "translate",
                 StubNode::Compound { .. } => "compound",
                 StubNode::GearPrism { .. } => "gear",
@@ -8559,5 +8702,40 @@ mod tests {
                 "{expr}"
             );
         }
+    }
+
+    // ---- mirror / intersect ----------------------------------------------------
+
+    #[test]
+    fn lowering_mirror_and_intersect_emits_one_node_each() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid {
+                let left = move(box(10.0mm, 4.0mm, 2.0mm), 5.0mm, 0.0mm, 0.0mm);
+                let right = mirror(left, 1.0, 0.0, 0.0);
+                return intersect(right, box(20.0mm, 20.0mm, 20.0mm));
+            }
+        "#;
+        let design = design_of(src);
+        let mut b = StubBackend::new();
+        let root = lower(&design, &mut b).expect("mirror + intersect lower");
+        let Some(StubNode::Intersect { a, .. }) = b.node(root) else {
+            panic!("root must be an intersect, got {:?}", b.node(root));
+        };
+        assert!(matches!(
+            b.node(*a),
+            Some(StubNode::Mirror { nx, ny, nz, .. }) if *nx == 1.0 && *ny == 0.0 && *nz == 0.0
+        ));
+    }
+
+    #[test]
+    fn a_zero_mirror_normal_is_e0489() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return mirror(box(1.0mm, 1.0mm, 1.0mm), 0.0, 0.0, 0.0); }
+        "#;
+        let design = design_of(src);
+        let err = lower(&design, &mut StubBackend::new()).expect_err("zero normal");
+        assert!(err.iter().any(|d| d.code.as_deref() == Some("E0489")), "{err:?}");
     }
 }

@@ -189,6 +189,19 @@ pub fn rotate_shape(
     )
 }
 
+/// Symbolically MIRROR `solid` across the plane through its local origin with
+/// normal `(nx, ny, nz)`. A zero normal is rejected at lowering (E0489).
+pub fn mirror_shape(
+    design: &mut Design,
+    solid: ShapeId,
+    nx: Quantity,
+    ny: Quantity,
+    nz: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::Mirror { nx, ny, nz }, span, vec![solid])
+}
+
 // --- Profile builders (Pillar 2 Phase 0) ---------------------------------
 //
 // Each records a 2D [`Profile`] in the profile arena and returns its
@@ -532,6 +545,12 @@ pub fn cut(design: &mut Design, base: ShapeId, tool: ShapeId, span: Span) -> Sha
     design.add_shape(ShapeKind::Cut, span, vec![base, tool])
 }
 
+/// Symbolically INTERSECT `a` and `b` (the boolean common volume). An empty result
+/// (the operands do not overlap) is rejected at lowering (E0490).
+pub fn intersect(design: &mut Design, a: ShapeId, b: ShapeId, span: Span) -> ShapeId {
+    design.add_shape(ShapeKind::Intersect, span, vec![a, b])
+}
+
 /// Symbolically FUSE (boolean-union) two or more shapes into ONE welded solid.
 /// Returns the new shape's id, construction-history-linked to all its inputs. Unlike
 /// [`union`] (which compounds separable members), the inputs fold with the boolean
@@ -680,6 +699,9 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // the intrinsic (pitch) diameter the solid presents is unchanged.
             | ShapeKind::Translate { .. }
             | ShapeKind::Rotate { .. }
+            // A `mirror` is an (improper) rigid motion: the reflected solid presents
+            // the same (pitch) diameter as its base.
+            | ShapeKind::Mirror { .. }
             | ShapeKind::FilletEdges { .. }
             | ShapeKind::ChamferEdges { .. }
             | ShapeKind::Shell { .. }
@@ -727,6 +749,10 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }
             | ShapeKind::Loft { .. }
+            // An intersection's outer size is bounded by BOTH operands, so it has no
+            // IR-knowable pitch diameter of its own (it may cut a gear's teeth away):
+            // it contributes nothing rather than over-reporting a base's diameter.
+            | ShapeKind::Intersect
             | ShapeKind::Axis
             // A foreign imported B-rep (Pillar 5) is freeform geometry with no
             // inferable pitch diameter — like a box/extrude, it contributes nothing

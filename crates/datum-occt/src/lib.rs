@@ -106,6 +106,8 @@ mod ffi {
         ) -> Result<usize>;
         fn cut(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
+        fn intersect(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
+        fn mirror(self: Pin<&mut OcctCtx>, h: usize, nx: f64, ny: f64, nz: f64) -> Result<usize>;
         fn translate(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -441,6 +443,18 @@ impl GeometryBackend for OcctBackend {
 
     fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
         self.ctx.pin_mut().fuse(a.0, b.0).map(Handle).map_err(err)
+    }
+
+    fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().intersect(a.0, b.0).map(Handle).map_err(err)
+    }
+
+    fn mirror(&mut self, h: Handle, nx: f64, ny: f64, nz: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .mirror(h.0, nx, ny, nz)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {

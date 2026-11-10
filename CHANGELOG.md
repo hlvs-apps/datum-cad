@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `datum check` — `E0486`), `offset_profile(p, d)` (round-join grow / shrink — collapse is `E0487`)
   and `fillet_profile(p, r | [r, …])` (exact tangent-arc corners, uniform or per corner; the fit is
   checked exactly — `E0488`). They compose and feed `extrude`/`sweep`/`loft` unchanged.
+- **`mirror(solid, nx, ny, nz)`** — the opposite-hand copy (reflection across the plane through the
+  origin; zero normal `E0489`) — and **`intersect(a, b)`** — the boolean common volume (an empty
+  result is `E0490`, never a silent empty solid).
 
 ## [0.9.0.0] - 2026-07-07
 

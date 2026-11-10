@@ -163,6 +163,14 @@ fn walk(
                 walk(design, base, f, out, visited);
             }
         }
+        ShapeKind::Mirror { nx, ny, nz } => {
+            // Kernel `lower_mirror` reflects across the plane through the base's LOCAL
+            // origin (`frame ∘ M`) — compose the reflection on the RIGHT, like Rotate.
+            let f = frame.compose(&Xform::mirror(nx.value, ny.value, nz.value));
+            if let Some(&base) = shape.inputs.first() {
+                walk(design, base, f, out, visited);
+            }
+        }
 
         // --- Patterns: emit own dims, then re-walk the base once per copy. -------
         ShapeKind::LinearPattern { count, spacing } => {
@@ -902,6 +910,24 @@ mod tests {
         // a = R(T(0,0,0)) = R(7,0,0) = (0,7,0); b = R(9,0,0) = (0,9,0).
         assert!(close3(dx.a, [0.0, 7.0, 0.0]), "got a={:?}", dx.a);
         assert!(close3(dx.b, [0.0, 9.0, 0.0]), "got b={:?}", dx.b);
+    }
+
+    #[test]
+    fn mirror_of_move_box_anchor_matches_kernel() {
+        // mirror(move(box, 7, 0, 0), 1, 0, 0): reflect x → −x through the local origin
+        // (kernel order `frame ∘ M ∘ T`). The dx-dim runs (7,0,0)→(9,0,0) before the
+        // reflection, so (−7,0,0)→(−9,0,0) after it.
+        let src = r#"
+            fn part() -> Solid {
+                return mirror(move(box(2.0mm, 2.0mm, 2.0mm), 7.0mm, 0.0mm, 0.0mm),
+                              1.0, 0.0, 0.0);
+            }
+        "#;
+        let (design, root) = configure(src, "part", &[]);
+        let dims = driven_dimensions(&design, root);
+        let dx = find(&dims, 0, DimKind::Linear);
+        assert!(close3(dx.a, [-7.0, 0.0, 0.0]), "got a={:?}", dx.a);
+        assert!(close3(dx.b, [-9.0, 0.0, 0.0]), "got b={:?}", dx.b);
     }
 
     #[test]
