@@ -363,7 +363,7 @@ takes 1 argument(s)`). The eval codes below are the authoritative semantics; you
 | E0319 | `ensure` | argument is not `Bool` | usually `E0100` |
 | E0320 | `obligation` | not exactly 2 args | arity → `E0100` |
 | E0321 | `obligation` | 2nd arg is not a process | usually `E0100` |
-| E0322 | `provide` | not exactly 2 args | arity → `E0100` |
+| E0322 | `provide` | not 2 or 3 args (the optional 3rd is a locator solid) | arity → `E0100` |
 | E0323 | `provide` | 1st arg is not a named face | usually `E0100` |
 | E0324 | `provide` | 2nd arg is not an interface signature (struct literal) | usually `E0100` |
 | E0325 | `connect` | not 2 or 3 args | arity → `E0100` |
@@ -474,6 +474,73 @@ i.e. `360deg`), e.g. `30deg`.
 > only models straight axial drops — it soundly degrades to `INDETERMINATE` rather than claim a
 > straight `+Z` insertion exists. This is expected (not a source bug); the compound insert-then-twist
 > path is produced by the robot-plan module, not the insertion-order solver.
+
+### Located interfaces and the frame-mated connectors (`glue` / `nest` / `panel_mount`)
+
+A **located** interface is `provide(face, Sig { .. }, locator)` — the locator solid's construction
+frame (its primitive's frame carried through `move`/`rotate`) is the interface's **mate frame**. A
+connector joining two located interfaces places the part so the two frames **coincide**.
+
+#### E0356 — a locator's mate frame cannot be derived (genuinely fires)
+The 3rd argument of `provide` must be a solid built from ONE primitive by `move`/`rotate` (and
+frame-preserving ops — `cut`, `fuse`, `fillet`, … — on its first operand). A `union`, a
+`linear_pattern`/`circular_pattern`, or an `import_assembly` on that chain has no single frame.
+```
+provide(disc.seat, Seat { d: 20.0mm }, union(disc, move(disc, 1.0mm, 0.0mm, 0.0mm)));  // [E0356]
+```
+**Fix:** pass the pocket cutter itself, the part itself (built standing on `Z = 0`), or a small
+marker solid moved/rotated with the same helpers that built the feature, e.g.
+`move(cylinder(2.0mm, 1.0mm, datum_z()), x, y, z)` — its frame is its base centre, `+Z` up.
+
+#### E0357 — `glue` / `nest` / `panel_mount` arity *(typeck pre-empts → `E0100`)*
+**Fix:** exactly two provided interfaces: the RECEIVING one first (pocket, hole, bond spot), then
+the mating part's.
+
+#### E0358 — located / un-located interfaces mixed (genuinely fires)
+Fires when (a) `glue`/`nest`/`panel_mount` names an interface with no locator — these joints are
+defined by their mating faces, so there is no `+Z` fallback; (b) any connector joins a located and an
+un-located interface; (c) a gear mesh is located (it is placed by its center distance); or (d) a part
+is held by both located and un-located connectors (no coherent pose or DOF frame).
+```
+provide(tray.pocket, Seat { d: 20.0mm });           // no locator
+nest(tray.pocket, disc.seat);                        // [E0358] `pocket` has no locator
+```
+**Fix:** give every interface of the joint (and of the part) a locator — or none, for the legacy
+`+Z` stack.
+
+#### E0364 — a mate frame cannot be carried into its assembly member (genuinely fires, `check`)
+The interface was provided on a shape inside a `union`/pattern of the member, or on a shape reached
+through two operands with different transforms. **Fix:** provide the interface on the member's
+FINAL solid, with the locator transformed the same way (e.g. apply the part's final `rotate` to the
+locator too).
+
+#### E0365 — a redundant located connector does not line up (genuinely fires, `check`)
+A part already placed by an earlier connector is joined by another located connector whose two mate
+frames are NOT coincident in the solved pose — a mis-drilled hole in a bolt pattern, a pocket that
+does not meet its part. Origins must agree within 1 µm and the mate axes within 1e-6 rad (for `glue`
+the full orientation); the spin about the axis of a hole is not compared. The message prints the
+offset and angle.
+```
+bolt(base.h1, lid.h1, cap_screw(M3, 10));
+bolt(base.h2, lid.h2, cap_screw(M3, 10));   // [E0365] `h2` / `h2` … 0.5000mm apart
+```
+**Fix:** move the feature (or its locator) so the mates coincide.
+
+#### E0366 — a nested part is not retained (genuinely fires, `datum assembly`)
+`nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
+`datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
+member that is ground or anchored to ground WITHOUT the part (never the pocket's own body); and it
+must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
+The diagnostic names the free motion in world terms, e.g. `free against lifting out along
+(0.000, 0.000, 1.000) — nothing blocks it from lifting out`. Exit `1`. (Without OCCT the proof is
+`INDETERMINATE` — exit `3`, never a pass.)
+**Fix:** close something constrained over it (a bolted cover), key a non-round part, or bond it with
+`glue(...)`.
+
+#### E0367 — `robot-plan` on located connectors (genuinely fires)
+The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
+its part along its own mate axis, which the planner does not model yet. **Fix:** use
+`datum assembly` for the insertion order and the assembled STEP.
 
 ### Overrides / processes / emit / assignment (optimizer + main-body rules)
 
@@ -632,7 +699,7 @@ disambiguation.
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
 | E0408 | ISO fit pair has no defined interference (e.g. `H7/H7`) | `non-finite <what> (V); cannot build geometry` |
 | E0409 | `cannot connect `A` to `B`: different interfaces` | `non-finite assembly placement transform; cannot build geometry` |
-| E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | unsupported general 3D rotation; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
+| E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
@@ -1070,6 +1137,19 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
   (`>=` semantics). Only a bore drilled into a **plain cylinder** is measured — a gear-blank bore or a
   compound has no single wall and is conservatively skipped.
 
+### The assembled-STEP export band (`datum assembly <path> -o out.step`)
+
+| code | meaning | exit |
+|---|---|---|
+| E0501 | `-o` is not a `.step` / `.stp` path (the assembled export is STEP only) | 2 |
+| E0502 | the STEP writer failed (kernel / XCAF / file-system error), or this backend cannot write one | 1 |
+| E0503 | a member has no derived pose (no connector path to ground) or did not build — the file is NOT written | 1 |
+| E0504 | a bolted fastener's envelope could not be placed (its mate frame, or the clamped part's extent along the bolt axis, is unmeasurable) | 1 |
+
+**Fix (E0503):** connect every member (see `LOOSE: … no path to ground`). **Fix (E0501):** name the
+output `*.step`. The STEP is still written when a CHECK fails (it pictures the solved assembly); the
+exit code reports the checks.
+
 ---
 
 ## 6c. Phase: robot-plan — the assembly-plan `E06xx` band
@@ -1256,6 +1336,10 @@ change the design so the obligation's measured predicate holds.
 | `assembly(a, screw)` | E0314 | join purchased parts via `bolt(…)`, not directly |
 | `provide(f, …)` twice on the same face | E0332 | one interface per face |
 | `cap_screw(M7, 20)` / `M8x23` | E0343 | use the modeled subset (M2–M12; stocked lengths) |
+| `nest(…)` / `glue(…)` on an interface with no locator | E0358 | `provide(face, Sig { … }, locator)` on both sides |
+| 2nd bolt of a located lid "do not line up" | E0365 | move the hole (or its locator) so the mates coincide |
+| `datum assembly`: "not retained in its nest" | E0366 | close a constrained cover over it, or `glue` it |
+| `datum assembly -o x.stl` | E0501 | the assembled export is `.step` / `.stp` |
 | no `fn main` | E0390 | add `fn main() { … emit …; }` |
 | `fn main` with no `emit` | E0391 | add at least one `emit <deliverable>;` |
 | `import "../x"` / absolute path | E0389 | import only inside the project tree |

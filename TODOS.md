@@ -315,7 +315,32 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   parameter tweak._  
   _Source: plan-review NOT-in-scope; motion-model constraint._
 
+## Located connectors + assembled STEP (deferred, 2026-11-10)
+
+- **[P2] `robot-plan` does not plan located connectors (`E0367`)**  
+  The planner's motions are straight `−Z` inserts; a located part seats along its mate axis.
+  _Fix: take the Insert axis from `assembly::located_withdrawal_axis` and re-derive the feeder-frame
+  grasp for a tilted seat._
+- **[P3] Fastener envelopes are not in the collision / retention / insertion checks**  
+  They are written to the assembled STEP (head on the clamped part's outer face along the bolt axis,
+  measured in the mate frame — a raised boss near the hole can make the head float), but the checks
+  only see members. _Fix: add placed envelopes as statics in collision + insertion (excluding their
+  own clamped pair)._
+- **[P3] Thread-forming screws for plastics (DIN 7981 / ISO 7049, or a generic
+  `thread_forming(M2, 6)`)** — not modeled; `cap_screw(M2, 6)` into a pilot hole stands in.
+- **[P3] Legacy (un-located) bolts all export on the `+Z` stack axis** — two legacy bolts on
+  `a.inner` / `a.left` coincide in the assembled STEP (the legacy model carries no hole position).
+  _Fix: give those interfaces locators._
+- **[P3] Assembled STEP is a flat assembly of placed solids** — no shared prototypes / instance
+  transforms for repeated parts (three identical screws are three products).
+
 ## Completed
+
+- **Assemblies with bonds, form-fit nests and panel mounts, exported as one STEP** — located
+  interfaces (`provide(face, sig, locator)`), `glue` / `nest` / `panel_mount`, world-frame DOF, the
+  `nest` retention proof (`E0366`), general-axis insertion order + located bolt access, ISO 4762 /
+  ISO 4032 M2 / M2.5, and `datum assembly -o out.step` (named, coloured, byte-deterministic).
+  (2026-11-10)
 
 - **[P2] `bore_hole` cutter height fallback produced silent wrong geometry** — `lower_bore_hole`
   now sizes AND places its through-cutter from `datum_core::history::shape_z_interval` (the exact
