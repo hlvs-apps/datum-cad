@@ -1689,6 +1689,21 @@ impl Checker {
                     }
                 }
             }
+            "glue" | "nest" | "panel_mount" => {
+                self.expect_arity(name, 2, &arg_types, span);
+                // Both operands are provided (and, checked at eval, LOCATED) interfaces.
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Face | Type::Error) {
+                        self.error(
+                            format!(
+                                "`{name}` operands must be provided interfaces, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+            }
             "bayonet" => {
                 self.expect_arity(name, 3, &arg_types, span);
                 // The two operands are provided interfaces (like `connect`/`bolt`).
@@ -1838,7 +1853,16 @@ impl Scope {
 fn is_reserved_callee(name: &str) -> bool {
     matches!(
         name,
-        "require" | "ensure" | "obligation" | "provide" | "connect" | "bolt" | "bayonet"
+        "require"
+            | "ensure"
+            | "obligation"
+            | "provide"
+            | "connect"
+            | "bolt"
+            | "bayonet"
+            | "glue"
+            | "nest"
+            | "panel_mount"
     )
 }
 

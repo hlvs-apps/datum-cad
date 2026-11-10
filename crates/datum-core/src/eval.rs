@@ -373,6 +373,11 @@ struct Evaluator<'a> {
     /// and records it into [`Design::dim_provenance`]. `false` (the default) on
     /// every ordinary compile ⇒ ZERO IR change, ZERO overhead.
     prov_active: bool,
+    /// The SOURCE names of the arguments of the `assembly(...)` call being
+    /// evaluated (`a` for `assembly(a, …)`, `plate` for `assembly(plate(), …)`),
+    /// captured just before the builtin runs and consumed by it to fill
+    /// [`Design::member_names`]. `None` when a spread makes the arity unknown.
+    pending_assembly_names: Option<Vec<Option<String>>>,
     /// During `datum configure` ([`Evaluator::run_configure`]), the final bound
     /// value of each parameter of the configured function (V13) — including a param
     /// resolved via its DERIVED default. Read into [`ConfigureEval::resolved_args`].
@@ -428,6 +433,7 @@ impl<'a> Evaluator<'a> {
             require_entry_main: false,
             aborted: false,
             prov_active: false,
+            pending_assembly_names: None,
             resolved_args: BTreeMap::new(),
         }
     }
@@ -1632,6 +1638,17 @@ impl<'a> Evaluator<'a> {
             "connect" => return self.eval_connect(args, span, scope),
             "bolt" => return self.eval_bolt(args, span, scope),
             "bayonet" => return self.eval_bayonet(args, span, scope),
+            "glue" => return self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope),
+            "nest" => return self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope),
+            "panel_mount" => {
+                return self.eval_frame_connector(
+                    "panel_mount",
+                    ConnectorKind::PanelMount,
+                    args,
+                    span,
+                    scope,
+                )
+            }
             // Standard-part builders read bare designation tokens un-evaluated.
             "cap_screw" | "hex_nut" | "ball_bearing" => {
                 return self.eval_standard_builder(&name, args, span)
@@ -1646,6 +1663,31 @@ impl<'a> Evaluator<'a> {
             // reads scope tags and is index-aligned with the evaluated `argv`.
             let argprov = self.classify_builtin_args(args, scope);
             let argv = self.eval_positional_args(&name, args, scope)?;
+            if name == "assembly" {
+                // Member names for instructions + the assembled STEP export: the
+                // source binding each argument was written as. A spread hides the
+                // per-member expression, so it records none (members fall back to
+                // `part-<i>`).
+                self.pending_assembly_names = if args
+                    .iter()
+                    .any(|a| matches!(a.value, Expr::Spread { .. }))
+                {
+                    None
+                } else {
+                    Some(
+                        args.iter()
+                            .map(|a| match &a.value {
+                                Expr::Ident { name, .. } => Some(name.clone()),
+                                Expr::Call { callee, .. } => match callee.as_ref() {
+                                    Expr::Ident { name, .. } => Some(name.clone()),
+                                    _ => None,
+                                },
+                                _ => None,
+                            })
+                            .collect(),
+                    )
+                };
+            }
             if let Some(v) = self.eval_builtin(&name, &argv, &argprov, span)? {
                 return Ok(v);
             }
@@ -2341,7 +2383,42 @@ impl<'a> Evaluator<'a> {
                 }
                 let mut ids = Vec::with_capacity(argv.len());
                 let mut children = Vec::with_capacity(argv.len());
+                let arg_names = self
+                    .pending_assembly_names
+                    .take()
+                    .filter(|n| n.len() == argv.len())
+                    .unwrap_or_else(|| vec![None; argv.len()]);
                 for (i, (v, vspan)) in argv.iter().enumerate() {
+                    // Record the member's source name: a leaf gets the binding name; a
+                    // nested sub-assembly's leaves get it as a `outer/inner` prefix.
+                    if let Some(outer) = arg_names.get(i).cloned().flatten() {
+                        match v {
+                            Value::Part {
+                                part: Some(pid), ..
+                            } => {
+                                let mut leaves = Vec::new();
+                                self.part_leaf_shapes(*pid, &mut leaves);
+                                for leaf in leaves {
+                                    let inner = self
+                                        .design
+                                        .member_names
+                                        .iter()
+                                        .rev()
+                                        .find(|(s, _)| *s == leaf)
+                                        .map(|(_, n)| n.clone());
+                                    let full = match inner {
+                                        Some(n) => format!("{outer}/{n}"),
+                                        None => outer.clone(),
+                                    };
+                                    self.design.member_names.push((leaf, full));
+                                }
+                            }
+                            Value::Part { shape, .. } | Value::Shape(shape) => {
+                                self.design.member_names.push((*shape, outer));
+                            }
+                            _ => {}
+                        }
+                    }
                     let (sid, child) = match v {
                         // A composite-Part member: a NESTED assembly. Its union shape
                         // becomes an input of this assembly's union (the solver's
@@ -3384,6 +3461,38 @@ impl<'a> Evaluator<'a> {
         self.check_located_pair("bayonet", a, b, span, false, false)?;
         self.design
             .add_connector(Connector::new(ConnectorKind::Bayonet { lock_angle }, a, b, span));
+        Ok(Value::Unit)
+    }
+
+    /// `glue(a, b)` / `nest(pocket, part)` / `panel_mount(hole, part)` — the
+    /// FRAME-ONLY connectors. Exactly two positional operands (`E0357`), each a
+    /// provided interface (`E0326`/`E0327`), and BOTH located (`E0358`): these joints
+    /// are defined by their mating faces, so there is no legacy `+Z` fallback.
+    fn eval_frame_connector(
+        &mut self,
+        form: &str,
+        kind: ConnectorKind,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let exprs = self.positional_exprs(form, args)?;
+        if exprs.len() != 2 {
+            self.fatal(
+                format!(
+                    "`{form}` takes 2 arguments (the receiving interface, then the mating part's \
+                     interface), found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0357",
+            );
+            return Err(Abort);
+        }
+        let a = self.resolve_connect_operand(exprs[0], scope)?;
+        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        self.check_located_pair(form, a, b, span, true, false)?;
+        self.design.add_connector(Connector::new(kind, a, b, span));
         Ok(Value::Unit)
     }
 

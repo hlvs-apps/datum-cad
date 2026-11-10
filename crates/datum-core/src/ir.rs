@@ -1251,6 +1251,23 @@ pub enum ConnectorKind {
         /// The locking twist about the connector axis, in radians (`(0, 2π]`).
         lock_angle: f64,
     },
+    /// An ADHESIVE BOND (`glue(a, b)`): the two located mating faces are made
+    /// coincident and bonded, so the joint removes all 6 DOF. The adhesive is a
+    /// consumable (reported by the BOM's consumables line, not a counted part).
+    Glued,
+    /// A FORM-FIT NEST (`nest(pocket, part)`): the part sits in a pocket whose floor
+    /// and walls locate it — removing the in-plane translations, all three rotations
+    /// and the INTO-pocket direction. The OUT-of-pocket direction (the mate frame's
+    /// `+Z`) is NOT held by the nest itself: the no-loose-parts check must PROVE it
+    /// blocked by another constrained member ([`crate::retention`]), else the part
+    /// is loose (`E0366`).
+    Nested,
+    /// A PANEL MOUNT (`panel_mount(hole, part)`): a purchased part seated through a
+    /// panel hole on its flange and clamped by its OWN panel nut from behind. The
+    /// flange + nut clamp the panel (all translations and tilts); the spin about the
+    /// part's own axis is held by the nut preload and does not move an
+    /// axisymmetric (or keyed) body — so the joint removes all 6 DOF.
+    PanelMount,
 }
 
 impl ConnectorKind {
@@ -1262,6 +1279,9 @@ impl ConnectorKind {
             ConnectorKind::Bolted { .. } => "bolted",
             ConnectorKind::GearMesh => "gear-mesh",
             ConnectorKind::Bayonet { .. } => "bayonet",
+            ConnectorKind::Glued => "adhesive bond",
+            ConnectorKind::Nested => "form-fit nest",
+            ConnectorKind::PanelMount => "panel mount",
         }
     }
 
@@ -1277,6 +1297,9 @@ impl ConnectorKind {
     /// | bolted    | Tx Ty Tz Rx Ry          | Rz (spin about the bolt)     |
     /// | gear-mesh | Tx Ty Tz Rx Ry          | Rz (spin — INTENTIONAL)      |
     /// | bayonet   | Tx Ty Tz Rx Ry Rz       | — (fully locked by the twist)|
+    /// | glued     | Tx Ty Tz Rx Ry Rz       | — (bonded)                   |
+    /// | nested    | Tx Ty Rx Ry Rz          | Tz OUT of the pocket — must be PROVEN retained |
+    /// | panel     | Tx Ty Tz Rx Ry Rz       | — (flange + panel nut clamp) |
     pub fn removed_dof(self) -> DofSet {
         match self {
             ConnectorKind::Coaxial => {
@@ -1292,6 +1315,14 @@ impl ConnectorKind {
             // bayonet is enough to fully locate the mated part.
             ConnectorKind::Bayonet { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry, Dof::Rz])
+            }
+            // A bond and a clamped panel mount hold the part in every direction.
+            ConnectorKind::Glued | ConnectorKind::PanelMount => DofSet::ALL,
+            // A nest locates the part (in-plane, tilt, spin, and pressing INTO the
+            // pocket) but does NOT hold it against lifting OUT: Tz stays free here
+            // and the retention proof decides it.
+            ConnectorKind::Nested => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
             }
         }
     }
@@ -1347,7 +1378,10 @@ impl Connector {
             ConnectorKind::Coaxial
             | ConnectorKind::FaceMate
             | ConnectorKind::Bolted { .. }
-            | ConnectorKind::Bayonet { .. } => DofSet::EMPTY,
+            | ConnectorKind::Bayonet { .. }
+            | ConnectorKind::Glued
+            | ConnectorKind::Nested
+            | ConnectorKind::PanelMount => DofSet::EMPTY,
         }
     }
 
@@ -1711,6 +1745,13 @@ pub struct Design {
     /// ordinary compile; populated only when the evaluator runs in configure mode.
     /// No other pass reads this — adding it must not change any existing behavior.
     pub dim_provenance: Vec<DimProvenance>,
+    /// Human names of assembly members, recorded from the SOURCE binding each
+    /// `assembly(a, b, …)` argument was written as (`a`, a callee name for
+    /// `assembly(plate(), …)`), prefixed by the outer binding for a nested
+    /// sub-assembly (`br/a`). Keyed by the member's [`ShapeId`], in evaluation
+    /// order (a `Vec`, never a `HashMap`; a later assembly that re-names a shape
+    /// overwrites in place). Read by instructions + the assembled STEP export.
+    pub member_names: Vec<(ShapeId, String)>,
 }
 
 impl Design {
