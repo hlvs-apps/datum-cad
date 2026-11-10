@@ -560,8 +560,19 @@ fn run_configure(
     let filename = file.display().to_string();
 
     // The module loader: every `import` resolved, imported names mangled, cross-module
-    // paths rewritten — the flat program `build` would evaluate.
-    let loaded = datum_core::module::load(file);
+    // paths rewritten — the flat program `build` would evaluate. A PREVIOUS generated
+    // wrapper at `-o` (a sibling inside the entry module) is left out of this load, so
+    // a stale one (e.g. its `import` no longer resolves) can always be regenerated.
+    let stale_wrapper = std::fs::read_to_string(output)
+        .ok()
+        .filter(|t| t.contains(datum_core::configure::GENERATED_HEADER))
+        .is_some()
+        && !same_file(output, file);
+    let loaded = if stale_wrapper {
+        datum_core::module::load_with_sibling(file, output, "")
+    } else {
+        datum_core::module::load(file)
+    };
     let sources = SourceMap::new(
         filename.clone(),
         loaded.source.clone(),
@@ -745,7 +756,37 @@ fn run_configure(
         model.fn_name,
         pinned.len()
     );
+    // The wrapper is a Go-style SIBLING: its call (and its `import`, written relative
+    // to the entry module's directory) resolve only when it is saved in that folder.
+    let module_dir = if file.is_dir() {
+        Some(file.to_path_buf())
+    } else {
+        file.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }.to_path_buf())
+    };
+    let out_dir = output
+        .parent()
+        .map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }.to_path_buf());
+    if let (Some(m), Some(o)) = (module_dir, out_dir) {
+        if !same_file(&m, &o) {
+            eprintln!(
+                "note: `{}` is not in the entry module's folder `{}`: the wrapper is a Go-style \
+                 sibling — move it there for `{}_configured()` (and its import) to resolve",
+                output.display(),
+                m.display(),
+                model.fn_name
+            );
+        }
+    }
     ExitCode::SUCCESS
+}
+
+/// Whether two paths name the same file / directory on disk (canonicalized; a path
+/// that cannot be resolved is never "the same").
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
 }
 
 /// Open the interactive configure window for an already-validated part (OCCT build).

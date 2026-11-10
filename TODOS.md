@@ -579,3 +579,13 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   _Fix: allow a 2-segment withdrawal (axis A to a clearance point, then axis B) in
   `insertion.rs`'s located search, with both sweeps collision-checked._
   _Source: E90 phase-2 gap G4 (stretch goal, not done)._
+
+- **[P3] Panel-nut collision coverage**
+  **Priority:** P3
+  A `panel_mount(hole, part, nut)` nut is measured against every MEMBER except its own part. It
+  is not measured against other panel nuts or bolted fastener envelopes, and nothing proves the
+  part's body actually reaches through the nut (a too-short body passes, because the nut–part
+  overlap is skipped as thread engagement).
+  _Fix: add nut–nut / nut–fastener rows in `assembly_collision::check_panel_nuts`; flag a nut with
+  NO overlap with its own part (or no body inside its bore) as INDETERMINATE._
+  _Source: FIX-3 post-implementation review._

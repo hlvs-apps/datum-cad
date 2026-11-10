@@ -1793,7 +1793,9 @@ impl Checker {
                     }
                 }
                 if let Some((t, s)) = arg_types.get(2) {
-                    if !matches!(t, Type::StandardPart | Type::Solid | Type::Error) {
+                    // A `Part` (a solid carrying a `.process`) is allowed; eval rejects
+                    // a composite assembly part.
+                    if !matches!(t, Type::StandardPart | Type::Solid | Type::Part | Type::Error) {
                         self.error_code(
                             format!(
                                 "third argument of `panel_mount` must be the part's panel nut — a \

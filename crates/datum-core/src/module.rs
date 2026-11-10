@@ -145,7 +145,8 @@ pub fn load(entry: &Path) -> LoadedModule {
 /// Load `entry` exactly like [`load`], with ONE extra in-memory file joined to the
 /// ENTRY module as a sibling (`sibling` = its path, `text` = its source). A file
 /// already on disk at the same path is REPLACED by `text` (so re-checking a
-/// regenerated file never declares its symbols twice).
+/// regenerated file never declares its symbols twice); an empty `text` just leaves
+/// that on-disk file out.
 ///
 /// `datum configure` compile-checks a generated wrapper this way: the wrapper sees
 /// the entry module's names (Go-style sibling visibility) and its own `import`s
@@ -344,8 +345,12 @@ impl Loader {
             let key = canonicalize_existing_prefix(&path);
             unit.files
                 .retain(|(p, _)| canonicalize_existing_prefix(p) != key);
-            unit.files.push((path, text));
-            unit.files.sort_by(|a, b| a.0.cmp(&b.0));
+            // An EMPTY text only removes the on-disk file (configure loads the module
+            // without a previous, possibly stale, wrapper).
+            if !text.is_empty() {
+                unit.files.push((path, text));
+                unit.files.sort_by(|a, b| a.0.cmp(&b.0));
+            }
         }
         // Establish the PROJECT ROOT every import must stay inside (BUG D3). The
         // entry module's directory is the boundary's INNER edge; sibling modules
