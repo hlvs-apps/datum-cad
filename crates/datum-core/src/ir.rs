@@ -675,6 +675,31 @@ pub struct Interface {
     pub signature: Signature,
     /// The source span of the `provide(...)` call.
     pub span: Span,
+    /// The interface's MATE FRAME, when `provide(face, sig, locator)` named a
+    /// locator solid: the locator's construction frame (see
+    /// [`crate::history::construction_frame`]), expressed in the coordinates of the
+    /// shape the interface is provided on (`face.shape`). `None` for the classic
+    /// two-argument `provide` (an UN-located interface placed by the legacy `+Z`
+    /// closed forms).
+    pub frame: Option<MateFrame>,
+    /// The locator solid the frame was read from (`None` when un-located). Kept so
+    /// the deliverable-root inference treats a marker solid as CONSUMED (a locator
+    /// built last must never become the design's root).
+    pub locator: Option<ShapeId>,
+}
+
+/// A rigid MATE FRAME (Located interfaces): an origin plus a right-handed
+/// orthonormal rotation, in millimetres, in some shape's construction coordinates.
+/// The frame's `+Z` is the mating axis. Two located interfaces joined by a
+/// connector are placed so their frames COINCIDE: on the receiving part `+Z` points
+/// out of its material toward the mate, on the mating part `+Z` points into its own
+/// body from its contact face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MateFrame {
+    /// Row-major 3×3 rotation (`rot[r][c]`); column 2 is the frame's `+Z` axis.
+    pub rot: [[f64; 3]; 3],
+    /// The frame origin (mm).
+    pub origin: [f64; 3],
 }
 
 /// A reference to a symbolic named face/axis, e.g. `body.inner`. In M0 this is a

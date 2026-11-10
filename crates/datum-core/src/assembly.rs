@@ -116,6 +116,136 @@ impl Transform {
         out
     }
 
+    /// The rotation by `angle` radians about the axis direction `(ax, ay, az)`
+    /// through the origin (right-hand rule; Rodrigues' formula) — the same rigid
+    /// motion `rotate(solid, ax, ay, az, angle)` applies. `None` for a zero /
+    /// non-finite axis.
+    pub fn rotation(ax: f64, ay: f64, az: f64, angle: f64) -> Option<Transform> {
+        let n = (ax * ax + ay * ay + az * az).sqrt();
+        if !(n.is_finite() && n > 1e-12 && angle.is_finite()) {
+            return None;
+        }
+        let (x, y, z) = (ax / n, ay / n, az / n);
+        let (s, c) = angle.sin_cos();
+        let t = 1.0 - c;
+        Some(Transform {
+            rot: [
+                [c + x * x * t, x * y * t - z * s, x * z * t + y * s],
+                [y * x * t + z * s, c + y * y * t, y * z * t - x * s],
+                [z * x * t - y * s, z * y * t + x * s, c + z * z * t],
+            ],
+            trans: [0.0, 0.0, 0.0],
+        })
+    }
+
+    /// The inverse rigid transform (`R^T`, `-R^T t`). Exact for an orthonormal `R`.
+    pub fn inverse(&self) -> Transform {
+        let mut rot = [[0.0; 3]; 3];
+        for (r, row) in rot.iter_mut().enumerate() {
+            for (c, v) in row.iter_mut().enumerate() {
+                *v = self.rot[c][r];
+            }
+        }
+        let mut trans = [0.0; 3];
+        for (r, t) in trans.iter_mut().enumerate() {
+            *t = -(0..3).map(|k| rot[r][k] * self.trans[k]).sum::<f64>();
+        }
+        Transform { rot, trans }
+    }
+
+    /// Rotate a direction vector (no translation).
+    pub fn apply_dir(&self, v: [f64; 3]) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for (r, o) in out.iter_mut().enumerate() {
+            *o = (0..3).map(|k| self.rot[r][k] * v[k]).sum();
+        }
+        out
+    }
+
+    /// The frame's `+Z` axis (the rotation's third column).
+    pub fn z_axis(&self) -> [f64; 3] {
+        [self.rot[0][2], self.rot[1][2], self.rot[2][2]]
+    }
+
+    /// This transform as a [`crate::ir::MateFrame`] (same rotation, origin = translation).
+    pub fn to_frame(&self) -> crate::ir::MateFrame {
+        crate::ir::MateFrame {
+            rot: self.rot,
+            origin: self.trans,
+        }
+    }
+
+    /// The transform mapping a frame's local coordinates into its parent's.
+    pub fn from_frame(f: &crate::ir::MateFrame) -> Transform {
+        Transform {
+            rot: f.rot,
+            trans: f.origin,
+        }
+    }
+
+    /// The rotation as an `(axis, angle)` pair for a backend `rotate` call, or `None`
+    /// when the matrix is not a proper rotation (not orthonormal / det ≠ +1 / non-
+    /// finite). An identity rotation yields angle `0`. Near `π` the axis is read from
+    /// the diagonal (the skew part vanishes there). Deterministic closed form.
+    pub fn axis_angle(&self) -> Option<([f64; 3], f64)> {
+        let m = &self.rot;
+        if !m.iter().flatten().all(|v| v.is_finite()) {
+            return None;
+        }
+        // Orthonormality + right-handedness check (tolerant of float noise).
+        const ORTHO_EPS: f64 = 1e-9;
+        for i in 0..3 {
+            for j in 0..3 {
+                let dot: f64 = (0..3).map(|k| m[k][i] * m[k][j]).sum();
+                let want = if i == j { 1.0 } else { 0.0 };
+                if (dot - want).abs() > ORTHO_EPS {
+                    return None;
+                }
+            }
+        }
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if (det - 1.0).abs() > ORTHO_EPS {
+            return None;
+        }
+        let trace = m[0][0] + m[1][1] + m[2][2];
+        let angle = ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos();
+        if angle < 1e-12 {
+            return Some(([0.0, 0.0, 1.0], 0.0));
+        }
+        let skew = [m[2][1] - m[1][2], m[0][2] - m[2][0], m[1][0] - m[0][1]];
+        let skew_n = (skew[0] * skew[0] + skew[1] * skew[1] + skew[2] * skew[2]).sqrt();
+        if skew_n > 1e-6 {
+            return Some((
+                [skew[0] / skew_n, skew[1] / skew_n, skew[2] / skew_n],
+                angle,
+            ));
+        }
+        // angle ≈ π: R = 2nnᵀ − I, so n_i² = (R_ii + 1)/2; pick the largest component
+        // positive and read the others' signs from the symmetric off-diagonals.
+        let d = [m[0][0], m[1][1], m[2][2]];
+        let i = if d[0] >= d[1] && d[0] >= d[2] {
+            0
+        } else if d[1] >= d[2] {
+            1
+        } else {
+            2
+        };
+        let ni = ((d[i] + 1.0) / 2.0).max(0.0).sqrt();
+        if ni < 1e-12 {
+            return None;
+        }
+        let mut n = [0.0; 3];
+        n[i] = ni;
+        for (j, nj) in n.iter_mut().enumerate() {
+            if j != i {
+                *nj = (m[i][j] + m[j][i]) / (4.0 * ni);
+            }
+        }
+        Some((n, angle))
+    }
+
     /// The translation magnitude (mm) from the origin — a handy scalar for tests
     /// and reports (e.g. "placed 48mm from ground").
     pub fn distance_from_origin(&self) -> f64 {
@@ -495,6 +625,11 @@ fn relative_transform(
     let Some(conn) = design.connectors.get(edge.connector) else {
         return Transform::IDENTITY;
     };
+    // LOCATED interfaces (both sides carry a mate frame): the frames COINCIDE —
+    // `rel = F_from ∘ K ∘ F_to⁻¹` — instead of the legacy `+Z` closed forms below.
+    if let Some(rel) = located_relative(design, graph, edge, from, conn) {
+        return rel.also_finite();
+    }
     match conn.kind {
         ConnectorKind::GearMesh => {
             // An explicit override (connect's 3rd arg) wins over the nominal meshing
@@ -759,6 +894,304 @@ fn gear_params(sig: &Signature) -> Option<(f64, f64)> {
         }
         _ => None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Located interfaces (mate frames)
+// ---------------------------------------------------------------------------
+
+/// The transform `T` mapping the coordinates of `target` (a shape in `member`'s
+/// construction history) into `member`'s coordinates, so a frame `F` expressed in
+/// `target` is `T ∘ F` in the member. Composes every `move`/`rotate` on the way
+/// down; frame-preserving ops pass through. Computed by a forward pass over shape
+/// ids (an input always has a smaller id than its consumer), so it is iterative and
+/// bounded. `Err` when `target` is reached only through a `union`/pattern (its
+/// members/copies sit at different poses), through two operands with DIFFERENT
+/// transforms (ambiguous), or not at all.
+pub(crate) fn path_transform(
+    design: &Design,
+    member: ShapeId,
+    target: ShapeId,
+) -> Result<Transform, String> {
+    #[derive(Clone)]
+    enum Reach {
+        No,
+        Yes(Transform),
+        Bad(String),
+    }
+    if member == target {
+        return Ok(Transform::IDENTITY);
+    }
+    if target.0 > member.0 || member.0 >= design.shapes.len() {
+        return Err("the interface's shape is not part of this member's construction".into());
+    }
+    let mut reach = vec![Reach::No; member.0 + 1];
+    reach[target.0] = Reach::Yes(Transform::IDENTITY);
+    for id in (target.0 + 1)..=member.0 {
+        let shape = &design.shapes[id];
+        let mut found: Option<Transform> = None;
+        let mut bad: Option<String> = None;
+        for inp in &shape.inputs {
+            match reach.get(inp.0) {
+                Some(Reach::Yes(t)) => match found {
+                    None => found = Some(*t),
+                    Some(prev) if !transforms_agree(&prev, t) => {
+                        bad = Some(
+                            "the interface's shape is reached through two operands with \
+                             different transforms, so its frame is ambiguous"
+                                .into(),
+                        )
+                    }
+                    Some(_) => {}
+                },
+                Some(Reach::Bad(e)) => bad = Some(e.clone()),
+                _ => {}
+            }
+        }
+        reach[id] = match (bad, found) {
+            (Some(e), _) => Reach::Bad(e),
+            (None, None) => Reach::No,
+            (None, Some(t)) => match &shape.kind {
+                crate::ir::ShapeKind::Translate { dx, dy, dz } => {
+                    Reach::Yes(Transform::translation(dx.value, dy.value, dz.value).compose(&t))
+                }
+                crate::ir::ShapeKind::Rotate {
+                    ax, ay, az, angle, ..
+                } => match Transform::rotation(ax.value, ay.value, az.value, angle.value) {
+                    Some(r) => Reach::Yes(r.compose(&t)),
+                    None => Reach::Bad("a `rotate` on the way has a zero axis".into()),
+                },
+                crate::ir::ShapeKind::Union
+                | crate::ir::ShapeKind::LinearPattern { .. }
+                | crate::ir::ShapeKind::CircularPattern { .. } => Reach::Bad(
+                    "the interface's shape sits inside a `union`/pattern of this member, whose \
+                     pieces have no single frame"
+                        .into(),
+                ),
+                _ => Reach::Yes(t),
+            },
+        };
+    }
+    match &reach[member.0] {
+        Reach::Yes(t) => Ok(*t),
+        Reach::Bad(e) => Err(e.clone()),
+        Reach::No => Err("the interface's shape is not part of this member's construction".into()),
+    }
+}
+
+/// Whether two transforms agree within float noise (rotation entries 1e-9, offsets
+/// 1e-6 mm).
+fn transforms_agree(a: &Transform, b: &Transform) -> bool {
+    a.rot
+        .iter()
+        .flatten()
+        .zip(b.rot.iter().flatten())
+        .all(|(x, y)| (x - y).abs() <= 1e-9)
+        && a.trans.iter().zip(b.trans.iter()).all(|(x, y)| (x - y).abs() <= 1e-6)
+}
+
+/// The mate frame of interface `iface` expressed in the coordinates of the member
+/// whose root shape is `member_shape`: `path_transform(member, face.shape) ∘ F`.
+/// `Ok(None)` for an un-located interface.
+pub(crate) fn interface_member_frame(
+    design: &Design,
+    iface: usize,
+    member_shape: ShapeId,
+) -> Result<Option<Transform>, String> {
+    let Some(i) = design.interfaces.get(iface) else {
+        return Ok(None);
+    };
+    let Some(frame) = i.frame else {
+        return Ok(None);
+    };
+    let path = path_transform(design, member_shape, i.face.shape)?;
+    Ok(Some(path.compose(&Transform::from_frame(&frame))))
+}
+
+/// Whether a connector joins two LOCATED interfaces (both carry a mate frame) and
+/// is a kind that places by frames (every kind but the gear mesh, which is placed
+/// by its center distance — eval rejects a located gear mesh, `E0358`).
+pub fn connector_is_located(design: &Design, conn: &Connector) -> bool {
+    conn.kind != ConnectorKind::GearMesh
+        && design.interfaces.get(conn.a).is_some_and(|i| i.frame.is_some())
+        && design.interfaces.get(conn.b).is_some_and(|i| i.frame.is_some())
+}
+
+/// The connector's twist `K` between the two coincident frames, oriented a → b:
+/// `Rz(lock)` for a bayonet, the identity for every other located kind.
+fn located_twist(conn: &Connector) -> Transform {
+    match conn.kind {
+        ConnectorKind::Bayonet { lock_angle } => Transform {
+            rot: rot_z(lock_angle),
+            trans: [0.0, 0.0, 0.0],
+        },
+        _ => Transform::IDENTITY,
+    }
+}
+
+/// The two interfaces of `edge`'s connector as `(on_from, on_to)` — `edge.a` was
+/// built from `conn.a`, so the side matching `from` decides the order — plus
+/// whether `from` is the connector's FIRST (`a`) operand.
+fn edge_sides(edge: &AssemblyEdge, from: usize, conn: &Connector) -> (usize, usize, bool) {
+    if edge.a == from {
+        (conn.a, conn.b, true)
+    } else {
+        (conn.b, conn.a, false)
+    }
+}
+
+/// The located relative transform placing the `to` member w.r.t. `from` for a
+/// connector joining two located interfaces: the frames COINCIDE (up to the
+/// connector twist `K`). `W_b = W_a ∘ K` ⇒ `rel(a→b) = F_a ∘ K ∘ F_b⁻¹` and
+/// `rel(b→a) = F_b ∘ K⁻¹ ∘ F_a⁻¹`. `None` when the connector is not located or a
+/// frame cannot be derived (those are reported by [`frame_diagnostics`]; the
+/// callers reject before geometry is built).
+fn located_relative(
+    design: &Design,
+    graph: &AssemblyGraph,
+    edge: &AssemblyEdge,
+    from: usize,
+    conn: &Connector,
+) -> Option<Transform> {
+    if !connector_is_located(design, conn) {
+        return None;
+    }
+    let to = if edge.a == from { edge.b } else { edge.a };
+    let (i_from, i_to, from_is_a) = edge_sides(edge, from, conn);
+    let f_from = interface_member_frame(design, i_from, graph.parts.get(from)?.shape).ok()??;
+    let f_to = interface_member_frame(design, i_to, graph.parts.get(to)?.shape).ok()??;
+    let k = located_twist(conn);
+    let k = if from_is_a { k } else { k.inverse() };
+    Some(f_from.compose(&k).compose(&f_to.inverse()))
+}
+
+/// The WORLD-space mate frame of member `member`'s side of a located connector
+/// (`placement ∘ F`), or `None` when un-located / unplaced / underivable.
+pub fn world_interface_frame(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    iface: usize,
+    member: usize,
+) -> Option<Transform> {
+    let place = solved.placement(member)?;
+    let f = interface_member_frame(design, iface, graph.parts.get(member)?.shape).ok()??;
+    Some(place.compose(&f))
+}
+
+/// The member index that owns interface `iface` in this graph (or `None`).
+pub fn interface_owner(design: &Design, iface: usize) -> Option<usize> {
+    let owner = member_owner_map(design, &top_level_members(design));
+    interface_member(design, iface, &owner)
+}
+
+/// Kernel-free diagnostics for LOCATED connectors, in connector order:
+///
+///  - `E0364` — a located interface's frame cannot be carried into its member
+///    (the interface sits inside a `union`/pattern of the member, or is reached
+///    through two operands with different transforms);
+///  - `E0365` — a REDUNDANT (loop-closing) located connector does not agree with the
+///    placement the first connector path derived: its two mate frames are not
+///    coincident in the solved assembly (a mis-placed hole in a bolt pattern, a
+///    pocket that does not line up). Origins must agree within 1 µm and the mate
+///    axes within 1e-6 rad; the spin about the mate axis is NOT compared (a round
+///    hole's locator X axis is arbitrary).
+///
+/// Never silent: either is a hard error the check phase and the lowering surface.
+pub fn frame_diagnostics(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    let mut reported_iface: Vec<usize> = Vec::new();
+    for e in &graph.edges {
+        let Some(conn) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        if !connector_is_located(design, conn) {
+            continue;
+        }
+        for (iface, member) in [(conn.a, e.a), (conn.b, e.b)] {
+            let Some(part) = graph.parts.get(member) else {
+                continue;
+            };
+            if let Err(why) = interface_member_frame(design, iface, part.shape) {
+                if !reported_iface.contains(&iface) {
+                    reported_iface.push(iface);
+                    let i = &design.interfaces[iface];
+                    diags.push(
+                        Diagnostic::error(
+                            format!(
+                                "the mate frame of interface `{}` cannot be carried into its \
+                                 assembly member: {why}. Provide the interface on the member's \
+                                 final solid (with the locator transformed the same way)",
+                                i.face.name
+                            ),
+                            i.span,
+                        )
+                        .with_code("E0364"),
+                    );
+                }
+            }
+        }
+    }
+    if !diags.is_empty() {
+        return diags;
+    }
+    for &ci in &solved.redundant_connectors {
+        let Some(conn) = design.connectors.get(ci) else {
+            continue;
+        };
+        if !connector_is_located(design, conn) {
+            continue;
+        }
+        let Some(edge) = graph.edges.iter().find(|e| e.connector == ci) else {
+            continue;
+        };
+        let (Some(wa), Some(wb)) = (
+            world_interface_frame(design, graph, solved, conn.a, edge.a),
+            world_interface_frame(design, graph, solved, conn.b, edge.b),
+        ) else {
+            continue;
+        };
+        let want = wa.compose(&located_twist(conn));
+        let d = [
+            want.trans[0] - wb.trans[0],
+            want.trans[1] - wb.trans[1],
+            want.trans[2] - wb.trans[2],
+        ];
+        let off = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let (za, zb) = (want.z_axis(), wb.z_axis());
+        let dot = (za[0] * zb[0] + za[1] * zb[1] + za[2] * zb[2]).clamp(-1.0, 1.0);
+        let tilt = dot.acos();
+        if off > 1e-3 || tilt > 1e-6 {
+            let name = |i: usize| {
+                design
+                    .interfaces
+                    .get(i)
+                    .map(|x| x.face.name.clone())
+                    .unwrap_or_default()
+            };
+            diags.push(
+                Diagnostic::error(
+                    format!(
+                        "`{}` / `{}` do not line up in the assembled pose: this connector is \
+                         redundant (the part is already placed by an earlier connector) and its \
+                         two mate frames are {:.4}mm apart with axes {:.4}° apart. Move the \
+                         feature (or its locator) so the mates coincide",
+                        name(conn.a),
+                        name(conn.b),
+                        off,
+                        tilt.to_degrees()
+                    ),
+                    conn.span,
+                )
+                .with_code("E0365"),
+            );
+        }
+    }
+    diags
 }
 
 /// The intrinsic axial height (mm) of a member's solid, read from the IR — the stack
@@ -1748,5 +2181,177 @@ mod tests {
         let i = instructions(&d, &g);
         assert_eq!(i.steps.len(), 2);
         assert!(i.steps[1].contains("gear-mesh"));
+    }
+
+    // ---- Located interfaces (mate frames) -----------------------------------
+
+    fn assert_vec_close(a: [f64; 3], b: [f64; 3], what: &str) {
+        for k in 0..3 {
+            assert!((a[k] - b[k]).abs() < 1e-9, "{what}: {a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn transform_axis_angle_round_trips_general_and_half_turn_rotations() {
+        for (axis, angle) in [
+            ([1.0, 0.0, 0.0], 0.6),
+            ([0.3, -0.5, 0.8], 2.2),
+            ([0.0, 1.0, 0.0], std::f64::consts::PI),
+            ([1.0, 1.0, 0.0], std::f64::consts::PI),
+        ] {
+            let r = Transform::rotation(axis[0], axis[1], axis[2], angle).expect("valid axis");
+            let (n, a) = r.axis_angle().expect("a proper rotation");
+            let back = Transform::rotation(n[0], n[1], n[2], a).expect("valid");
+            for i in 0..3 {
+                assert_vec_close(back.rot[i], r.rot[i], "rotation row");
+            }
+            // inverse ∘ self = identity
+            let id = r.inverse().compose(&r);
+            assert!(id.rotation_is_identity());
+        }
+        assert!(Transform::rotation(0.0, 0.0, 0.0, 1.0).is_none());
+    }
+
+    /// A tray (ground) with a TILTED pocket whose cutter is also its locator, and a
+    /// disc located on its own base: the face mate makes the frames coincide, so the
+    /// disc lands exactly on the pocket floor with the pocket's tilt.
+    const LOCATED_TILTED: &str = r#"
+        struct Seat { d: Length }
+        fn main() { emit tray_and_disc(); }
+        fn tray_and_disc() -> Part {
+            let axis: Axis = datum_z();
+            let cutter = move(rotate(cylinder(20.0mm, 30.0mm, axis), 1, 0, 0, 30deg), 25.0mm, 20.0mm, 4.0mm);
+            let tray = cut(box(50.0mm, 40.0mm, 20.0mm), cutter);
+            provide(tray.pocket, Seat { d: 20.0mm }, cutter);
+            let disc = cylinder(18.0mm, 3.0mm, axis);
+            provide(disc.seat, Seat { d: 20.0mm }, disc);
+            connect(tray.pocket, disc.seat);
+            return assembly(tray, disc);
+        }
+    "#;
+
+    #[test]
+    fn construction_frame_follows_move_and_rotate_through_cut() {
+        let d = design_of(LOCATED_TILTED);
+        let tray_iface = d.interfaces.iter().find(|i| i.face.name == "pocket").unwrap();
+        let f = tray_iface.frame.expect("the tray interface is located");
+        assert_vec_close(f.origin, [25.0, 20.0, 4.0], "frame origin = the cutter's move");
+        // +Z of the cutter rotated 30° about +X: (0, -sin30, cos30).
+        let z = [f.rot[0][2], f.rot[1][2], f.rot[2][2]];
+        assert_vec_close(z, [0.0, -0.5, 3f64.sqrt() / 2.0], "frame +Z");
+        let disc_iface = d.interfaces.iter().find(|i| i.face.name == "seat").unwrap();
+        let fd = disc_iface.frame.expect("disc located on itself");
+        assert_vec_close(fd.origin, [0.0, 0.0, 0.0], "identity frame");
+    }
+
+    #[test]
+    fn located_face_mate_places_the_part_on_the_tilted_pocket_floor() {
+        let d = design_of(LOCATED_TILTED);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let p = s.placement(1).expect("the disc is placed");
+        assert_vec_close(p.trans, [25.0, 20.0, 4.0], "disc origin on the pocket floor");
+        assert_vec_close(p.z_axis(), [0.0, -0.5, 3f64.sqrt() / 2.0], "disc axis = pocket axis");
+        assert!(!p.rotation_is_identity(), "a real 3D rotation, not a +Z stack");
+        assert!(frame_diagnostics(&d, &g, &s).is_empty());
+    }
+
+    #[test]
+    fn located_placement_is_symmetric_when_the_receiver_is_placed_second() {
+        // Same mate, but the DISC is the ground: the tray must then be placed so the
+        // frames still coincide (rel(b→a) = F_b ∘ F_a⁻¹).
+        let src = LOCATED_TILTED.replace("assembly(tray, disc)", "assembly(disc, tray)");
+        let d = design_of(&src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let tray_place = s.placement(1).expect("tray placed");
+        let tray_iface = d.interfaces.iter().position(|i| i.face.name == "pocket").unwrap();
+        let w = world_interface_frame(&d, &g, &s, tray_iface, 1).expect("located");
+        assert!(w.rotation_is_identity(), "the pocket frame lands on the disc's identity frame");
+        assert_vec_close(w.trans, [0.0, 0.0, 0.0], "pocket origin at the disc origin");
+        assert!(!tray_place.rotation_is_identity());
+    }
+
+    #[test]
+    fn mixed_located_and_unlocated_interfaces_are_e0358() {
+        let src = LOCATED_TILTED.replace(
+            "provide(disc.seat, Seat { d: 20.0mm }, disc);",
+            "provide(disc.seat, Seat { d: 20.0mm });",
+        );
+        let r = compile(&src);
+        assert!(!r.accepted());
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0358")),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_union_locator_is_e0356() {
+        let src = LOCATED_TILTED.replace(
+            "provide(disc.seat, Seat { d: 20.0mm }, disc);",
+            "provide(disc.seat, Seat { d: 20.0mm }, union(disc, move(disc, 1.0mm, 0.0mm, 0.0mm)));",
+        );
+        let r = compile(&src);
+        assert!(!r.accepted());
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0356")),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    /// Two plates joined by TWO located bolts. With matching hole positions the
+    /// second (redundant) bolt agrees; with a mis-placed hole it is E0365.
+    fn two_bolt_plates(second_hole_x: &str) -> String {
+        format!(
+            r#"
+            struct Hole {{ d: Length }}
+            fn main() {{ emit plates(); }}
+            fn plates() -> Part {{
+                let axis: Axis = datum_z();
+                let base = box(60.0mm, 30.0mm, 6.0mm);
+                let h1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 6.0mm);
+                let h2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 6.0mm);
+                provide(base.h1, Hole {{ d: 3.0mm }}, h1);
+                provide(base.h2, Hole {{ d: 3.0mm }}, h2);
+                let lid = box(60.0mm, 30.0mm, 2.0mm);
+                let k1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 0.0mm);
+                let k2 = move(cylinder(3.0mm, 1.0mm, axis), {second_hole_x}, 15.0mm, 0.0mm);
+                provide(lid.h1, Hole {{ d: 3.0mm }}, k1);
+                provide(lid.h2, Hole {{ d: 3.0mm }}, k2);
+                bolt(base.h1, lid.h1, cap_screw(M3, 10));
+                bolt(base.h2, lid.h2, cap_screw(M3, 10));
+                return assembly(base, lid);
+            }}
+            "#
+        )
+    }
+
+    #[test]
+    fn located_bolts_stack_the_lid_on_the_base_and_agree() {
+        let d = design_of(&two_bolt_plates("50.0mm"));
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let p = s.placement(1).expect("lid placed");
+        assert_vec_close(p.trans, [0.0, 0.0, 6.0], "lid sits on the base top");
+        assert!(p.rotation_is_identity());
+        assert_eq!(s.redundant_connectors.len(), 1);
+        assert!(frame_diagnostics(&d, &g, &s).is_empty());
+        // Two distinct hole sites pin the spin: not loose.
+        assert!(!loose_parts(&d, &g, &s).has_loose());
+    }
+
+    #[test]
+    fn a_misplaced_hole_in_a_located_bolt_pattern_is_e0365() {
+        let r = compile(&two_bolt_plates("49.5mm"));
+        assert!(!r.accepted(), "a 0.5mm hole-pattern mismatch must be rejected");
+        let d = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0365"))
+            .unwrap_or_else(|| panic!("E0365 expected: {:?}", r.diagnostics));
+        assert!(d.message.contains("0.5000mm"), "{}", d.message);
     }
 }

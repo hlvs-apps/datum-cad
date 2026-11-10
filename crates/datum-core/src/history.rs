@@ -198,10 +198,91 @@ pub(crate) fn strip_rigid_transforms(design: &Design, id: ShapeId) -> ShapeId {
     }
 }
 
+/// The CONSTRUCTION FRAME of a shape (located interfaces): the frame its base
+/// primitive was built in — origin + axes at build, i.e. the identity — carried
+/// through every `move` / `rotate` applied on the way to `id`. Frame-preserving
+/// ops (`cut`, `fuse`, `fillet`, `bore_hole`, `shell`, …) are followed through
+/// their FIRST operand (`inputs[0]`, the base). The walk stops at a leaf primitive
+/// (`cylinder`/`cone`/`revolve`/`extrude`/`gear`: base centre on the axis, `+Z` =
+/// axis; `box`: the min corner; an import: the vendor origin).
+///
+/// A `union` or a `linear_pattern`/`circular_pattern` on the walk has no single
+/// frame (its members/copies sit at different poses) → `Err` with the reason, which
+/// the caller reports as `E0356`. Iterative, BOUNDED by `design.shapes.len() + 1`.
+pub(crate) fn construction_frame(
+    design: &Design,
+    id: ShapeId,
+) -> Result<crate::ir::MateFrame, String> {
+    use crate::assembly::Transform;
+    let mut acc = Transform::IDENTITY;
+    let mut cur = id;
+    let mut guard = design.shapes.len() + 1;
+    loop {
+        if guard == 0 {
+            return Err("the construction history is cyclic".to_string());
+        }
+        guard -= 1;
+        let s = design
+            .shapes
+            .get(cur.0)
+            .ok_or_else(|| "the locator references a shape that was never built".to_string())?;
+        match &s.kind {
+            ShapeKind::Translate { dx, dy, dz } => {
+                acc = acc.compose(&Transform::translation(dx.value, dy.value, dz.value));
+            }
+            ShapeKind::Rotate {
+                ax, ay, az, angle, ..
+            } => {
+                let r = Transform::rotation(ax.value, ay.value, az.value, angle.value)
+                    .ok_or_else(|| "a `rotate` on the locator has a zero axis".to_string())?;
+                acc = acc.compose(&r);
+            }
+            ShapeKind::Union => {
+                return Err("the locator is (or is built on) a `union`, whose members sit at \
+                            different poses"
+                    .to_string())
+            }
+            ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. } => {
+                return Err("the locator is (or is built on) a pattern, whose copies sit at \
+                            different poses"
+                    .to_string())
+            }
+            ShapeKind::ImportedAssembly { .. } => {
+                return Err("the locator is a multi-body `import_assembly`".to_string())
+            }
+            // Leaf primitives: built at the origin in their own frame.
+            ShapeKind::Axis
+            | ShapeKind::Cylinder { .. }
+            | ShapeKind::Cone { .. }
+            | ShapeKind::Box { .. }
+            | ShapeKind::Revolve { .. }
+            | ShapeKind::Extrude { .. }
+            | ShapeKind::Sweep { .. }
+            | ShapeKind::Loft { .. }
+            | ShapeKind::Gear { .. }
+            | ShapeKind::ImportedSolid { .. }
+            | ShapeKind::Opaque => break,
+            // Every other op keeps its base operand's coordinates.
+            _ => {}
+        }
+        match s.inputs.first() {
+            Some(&next) => cur = next,
+            None => break,
+        }
+    }
+    if !acc.is_finite() {
+        return Err("the locator's transforms are not finite".to_string());
+    }
+    Ok(acc.to_frame())
+}
+
 /// Find the assembly root: the LAST shape that is not consumed as an input by any
 /// other shape. The evaluator builds shapes in dependency order and appends the
 /// assembly entry-point's result last, so the final un-consumed shape is the
 /// deliverable. Returns `None` if the design has no shapes.
+///
+/// A located interface's LOCATOR solid (`provide(face, sig, locator)`) counts as
+/// consumed: a frame marker built after the deliverable must never become the root.
 pub(crate) fn assembly_root(design: &Design) -> Option<ShapeId> {
     if design.shapes.is_empty() {
         return None;
@@ -213,6 +294,11 @@ pub(crate) fn assembly_root(design: &Design) -> Option<ShapeId> {
             if let Some(slot) = consumed.get_mut(input.0) {
                 *slot = true;
             }
+        }
+    }
+    for iface in &design.interfaces {
+        if let Some(slot) = iface.locator.and_then(|l| consumed.get_mut(l.0)) {
+            *slot = true;
         }
     }
     // The last un-consumed shape is the deliverable.

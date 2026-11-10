@@ -1577,7 +1577,30 @@ impl Checker {
                 }
             }
             "provide" => {
-                self.expect_arity(name, 2, &arg_types, span);
+                if arg_types.len() != 2 && arg_types.len() != 3 {
+                    self.error(
+                        format!(
+                            "`provide` takes 2 or 3 arguments (the optional 3rd is a locator \
+                             solid), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                    );
+                }
+                // The optional 3rd argument is the LOCATOR: a solid whose construction
+                // frame is the interface's mate frame (located interfaces).
+                if let Some((t, s)) = arg_types.get(2) {
+                    if !matches!(t, Type::Solid | Type::Error) {
+                        self.error(
+                            format!(
+                                "the 3rd argument of `provide` (the locator) must be a `Solid`, \
+                                 found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
                 if let Some((t, s)) = arg_types.first() {
                     if !matches!(t, Type::Face | Type::Error) {
                         self.error(

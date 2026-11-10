@@ -3085,9 +3085,13 @@ impl<'a> Evaluator<'a> {
 
     fn eval_provide(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("provide", args)?;
-        if exprs.len() != 2 {
+        if exprs.len() != 2 && exprs.len() != 3 {
             self.fatal(
-                format!("`provide` takes 2 arguments, found {}", exprs.len()),
+                format!(
+                    "`provide` takes 2 or 3 arguments (the optional 3rd is a locator solid), \
+                     found {}",
+                    exprs.len()
+                ),
                 span,
                 "E0322",
             );
@@ -3144,10 +3148,53 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
+        // Optional 3rd argument: the LOCATOR solid whose construction frame is the
+        // interface's mate frame (located interfaces). Its frame is read now, so an
+        // underivable frame is a localized E0356 at the `provide` call.
+        let (frame, locator) = match exprs.get(2) {
+            None => (None, None),
+            Some(loc_expr) => {
+                let loc_id = match self.eval_expr(loc_expr, scope)? {
+                    Value::Shape(id) => id,
+                    Value::Part {
+                        shape, part: None, ..
+                    } => shape,
+                    other => {
+                        self.fatal(
+                            format!(
+                                "the 3rd argument of `provide` (the locator) must be a solid whose \
+                                 construction frame locates the interface, found {}",
+                                other.kind_name()
+                            ),
+                            loc_expr.span(),
+                            "E0356",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                match crate::history::construction_frame(&self.design, loc_id) {
+                    Ok(f) => (Some(f), Some(loc_id)),
+                    Err(why) => {
+                        self.fatal(
+                            format!(
+                                "cannot derive a mate frame from this locator: {why}. Pass a \
+                                 solid built from one primitive by `move`/`rotate` (and \
+                                 frame-preserving ops such as `cut`/`fuse` on its first operand)"
+                            ),
+                            loc_expr.span(),
+                            "E0356",
+                        );
+                        return Err(Abort);
+                    }
+                }
+            }
+        };
         self.design.interfaces.push(Interface {
             face,
             signature,
             span,
+            frame,
+            locator,
         });
         Ok(Value::Unit)
     }
@@ -3230,6 +3277,8 @@ impl<'a> Evaluator<'a> {
             self.design.interfaces.get(rhs),
         ) {
             let kind = Connector::classify(&a_if.signature, &b_if.signature);
+            let gear = kind == ConnectorKind::GearMesh;
+            self.check_located_pair("connect", lhs, rhs, span, false, gear)?;
             self.design
                 .add_connector(Connector::new(kind, lhs, rhs, span).with_cd_override(cd_override));
         }
@@ -3263,6 +3312,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        self.check_located_pair("bolt", a, b, span, false, false)?;
         self.design
             .add_connector(Connector::new(ConnectorKind::Bolted { fastener }, a, b, span));
         Ok(Value::Unit)
@@ -3331,9 +3381,70 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        self.check_located_pair("bayonet", a, b, span, false, false)?;
         self.design
             .add_connector(Connector::new(ConnectorKind::Bayonet { lock_angle }, a, b, span));
         Ok(Value::Unit)
+    }
+
+    /// Enforce the located-interface pairing rule for connector `form` joining
+    /// interfaces `a` and `b`: both located (frame mate) or both un-located (legacy
+    /// closed form) — a mixed pair has no defined placement. `require_located` (the
+    /// frame-only connectors `glue`/`nest`/`panel_mount`) demands both; `forbid`
+    /// (a gear mesh, placed by its center distance) rejects any locator. `E0358`.
+    fn check_located_pair(
+        &mut self,
+        form: &str,
+        a: usize,
+        b: usize,
+        span: Span,
+        require_located: bool,
+        forbid: bool,
+    ) -> EvalOut<()> {
+        let la = self.design.interfaces.get(a).is_some_and(|i| i.frame.is_some());
+        let lb = self.design.interfaces.get(b).is_some_and(|i| i.frame.is_some());
+        let name = |i: usize, d: &Design| {
+            d.interfaces
+                .get(i)
+                .map(|x| x.face.name.clone())
+                .unwrap_or_default()
+        };
+        let msg = if forbid && (la || lb) {
+            Some(format!(
+                "`{form}` joins gear meshes, which are placed by their center distance — provide \
+                 `{}` / `{}` without a locator",
+                name(a, &self.design),
+                name(b, &self.design)
+            ))
+        } else if require_located && !(la && lb) {
+            let missing: Vec<String> = [(a, la), (b, lb)]
+                .iter()
+                .filter(|(_, l)| !l)
+                .map(|(i, _)| format!("`{}`", name(*i, &self.design)))
+                .collect();
+            Some(format!(
+                "`{form}` places the part by its mating faces, so both interfaces must be LOCATED \
+                 — {} has no locator; write `provide(face, Sig {{ .. }}, locator)` with the solid \
+                 whose construction frame sits on the mating face",
+                missing.join(" and ")
+            ))
+        } else if la != lb {
+            Some(format!(
+                "`{form}` joins a located interface with an un-located one (`{}` is {}, `{}` is \
+                 {}); give both a locator (frame mate) or neither (legacy +Z stack)",
+                name(a, &self.design),
+                if la { "located" } else { "un-located" },
+                name(b, &self.design),
+                if lb { "located" } else { "un-located" }
+            ))
+        } else {
+            None
+        };
+        if let Some(m) = msg {
+            self.fatal(m, span, "E0358");
+            return Err(Abort);
+        }
+        Ok(())
     }
 
     fn resolve_connect_operand(&mut self, arg: &Expr, scope: &mut Scope) -> EvalOut<usize> {
