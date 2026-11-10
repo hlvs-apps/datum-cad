@@ -1495,6 +1495,35 @@ mod tests {
     }
 
     #[test]
+    fn a_part_step_export_is_byte_identical_across_two_writes() {
+        // `build -o part.step` must not stamp the wall clock: the FILE_NAME header is
+        // pinned (like the assembled export), so two exports of the same shape from two
+        // backends, a second apart, are byte-identical.
+        let step = tmp("deterministic_part.step");
+        let write = || -> Vec<u8> {
+            let mut b = OcctBackend::new();
+            let cube = b.box3(10.0, 12.0, 14.0).expect("box");
+            b.write_step(cube, &step).expect("write step");
+            std::fs::read(&step).expect("read back")
+        };
+        let first = write();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let second = write();
+        let text = String::from_utf8_lossy(&first);
+        assert!(text.contains("'1970-01-01T00:00:00'"), "pinned time stamp:\n{text}");
+        assert!(
+            text.contains("PRODUCT('datum_occt_test_deterministic_part'"),
+            "the product is named after the file, not a per-process counter:\n{text}"
+        );
+        assert!(
+            text.contains("FILE_NAME('datum_occt_test_deterministic_part.step'"),
+            "the header names the output file:\n{text}"
+        );
+        assert!(first == second, "two exports of the same part must be byte-identical");
+        let _ = std::fs::remove_file(&step);
+    }
+
+    #[test]
     fn import_content_hash_is_deterministic_across_two_reads() {
         // The content hash of the SAME file bytes is identical across two reads (the
         // determinism / content-addressing rule §4.2 — never a randomly-seeded

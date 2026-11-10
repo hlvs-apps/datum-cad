@@ -117,6 +117,7 @@
 #include <STEPCAFControl_Controller.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <STEPControl_Controller.hxx>
+#include <StepBasic_Product.hxx>
 #include <StepData_StepModel.hxx>
 #include <TCollection_ExtendedString.hxx>
 #include <TCollection_HAsciiString.hxx>
@@ -3773,6 +3774,48 @@ CentroidResult centroid(OcctCtx& ctx, std::size_t h) {
   }
 }
 
+// PIN a STEP file's FILE_NAME header (name / time stamp / author / organisation /
+// originating system / authorisation) so the bytes depend only on the model: OCCT
+// otherwise stamps the wall-clock time, and two exports of the same shape differ.
+// Shared by the part export (`write_step`) and the assembly export.
+static void pin_step_header(const Handle(StepData_StepModel)& model, const std::string& name) {
+  if (model.IsNull()) {
+    return;
+  }
+  APIHeaderSection_MakeHeader header(model);
+  header.SetName(new TCollection_HAsciiString(name.c_str()));
+  header.SetTimeStamp(new TCollection_HAsciiString("1970-01-01T00:00:00"));
+  header.SetAuthorValue(1, new TCollection_HAsciiString("datum"));
+  header.SetOrganizationValue(1, new TCollection_HAsciiString("datum"));
+  header.SetOriginatingSystem(new TCollection_HAsciiString("datum cad"));
+  header.SetAuthorisation(new TCollection_HAsciiString(""));
+}
+
+// The FILE_NAME `name` for a part export: the output's base file name (what the
+// slot names), so the same `-o` always writes the same header.
+static std::string step_file_base_name(const std::string& path) {
+  const std::size_t slash = path.find_last_of("/\\");
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+// Name every PRODUCT of a part export after the file (its stem). OCCT's default
+// product name, `Open CASCADE STEP translator 7.9 <n>`, carries a PROCESS-GLOBAL
+// counter, so the second export in one process wrote different bytes.
+static void name_step_products(const Handle(StepData_StepModel)& model, const std::string& name) {
+  if (model.IsNull()) {
+    return;
+  }
+  const Standard_Integer n = model->NbEntities();
+  for (Standard_Integer i = 1; i <= n; ++i) {
+    Handle(StepBasic_Product) product = Handle(StepBasic_Product)::DownCast(model->Value(i));
+    if (product.IsNull()) {
+      continue;
+    }
+    product->SetId(new TCollection_HAsciiString(name.c_str()));
+    product->SetName(new TCollection_HAsciiString(name.c_str()));
+  }
+}
+
 void OcctCtx::write_step(std::size_t h, rust::Str path) {
   try {
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
@@ -3780,7 +3823,14 @@ void OcctCtx::write_step(std::size_t h, rust::Str path) {
     if (writer.Transfer(at(h), STEPControl_AsIs) != IFSelect_RetDone) {
       throw std::runtime_error("STEP transfer failed");
     }
-    if (writer.Write(to_std(path).c_str()) != IFSelect_RetDone) {
+    // Byte-deterministic: pin the header exactly like the assembly export does, and
+    // name the product after the file (not OCCT's per-process counter).
+    const std::string p = to_std(path);
+    const std::string base = step_file_base_name(p);
+    const std::size_t dot = base.find_last_of('.');
+    pin_step_header(writer.Model(), base);
+    name_step_products(writer.Model(), dot == std::string::npos ? base : base.substr(0, dot));
+    if (writer.Write(p.c_str()) != IFSelect_RetDone) {
       throw std::runtime_error("STEP write failed");
     }
   } catch (const Standard_Failure& e) {
@@ -3863,16 +3913,7 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
       throw std::runtime_error("STEP assembly transfer failed");
     }
     // Pin the header so the bytes depend only on the assembly.
-    Handle(StepData_StepModel) model = writer.ChangeWriter().Model();
-    if (!model.IsNull()) {
-      APIHeaderSection_MakeHeader header(model);
-      header.SetName(new TCollection_HAsciiString(top.c_str()));
-      header.SetTimeStamp(new TCollection_HAsciiString("1970-01-01T00:00:00"));
-      header.SetAuthorValue(1, new TCollection_HAsciiString("datum"));
-      header.SetOrganizationValue(1, new TCollection_HAsciiString("datum"));
-      header.SetOriginatingSystem(new TCollection_HAsciiString("datum cad"));
-      header.SetAuthorisation(new TCollection_HAsciiString(""));
-    }
+    pin_step_header(writer.ChangeWriter().Model(), top);
     const IFSelect_ReturnStatus st = writer.Write(to_std(path).c_str());
     app->Close(doc);
     if (st != IFSelect_RetDone) {

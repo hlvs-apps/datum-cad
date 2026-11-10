@@ -59,6 +59,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Part STEP exports are byte-deterministic.** `datum build -o part.step` pins the FILE_NAME header
+  (name = the output file name, time stamp `1970-01-01T00:00:00`, author/organisation `datum`) with
+  the same helper the assembled export uses, and names the PRODUCT after the file stem (OCCT's default
+  carried a per-process counter), so re-exports no longer differ.
 - **Intermittent SIGSEGV in the parallel `datum-occt` tests (~3 % of runs).** Two threads building
   their first STEP reader/writer at once raced OCCT's unlocked `STEPControl_Controller::Init()`
   registry insert (`XSControl_Controller::Record`, caught under gdb). The STEP/XCAF registries are

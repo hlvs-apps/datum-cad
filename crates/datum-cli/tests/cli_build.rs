@@ -2676,3 +2676,21 @@ fn configure_the_e90_bin_entry_writes_an_importing_wrapper_and_round_trips_a_set
     assert!(stderr.contains("E0473"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_to_step_twice_writes_byte_identical_files() {
+    // A part STEP carries no wall-clock FILE_NAME time stamp: two `build -o` runs of
+    // the same source, a second apart, write the same bytes.
+    let out = unique_tmp("datum_cli_det_step", "step");
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let _ = std::fs::remove_file(&out);
+        let (code, _stdout, stderr) =
+            run_full(&["build", &example("bushing.datum"), "-o", out.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stderr}");
+        runs.push(std::fs::read(&out).expect("step written"));
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    }
+    assert!(runs[0] == runs[1], "two part STEP exports must be byte-identical");
+    let _ = std::fs::remove_file(&out);
+}
