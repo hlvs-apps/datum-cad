@@ -1495,6 +1495,36 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_first_step_io_does_not_race_occts_global_init() {
+        // Regression for the ~3 % parallel-test SIGSEGV: OCCT builds its STEP
+        // controller registry lazily (`STEPControl_Controller::Init()`, an unlocked
+        // check-then-insert), so the FIRST readers/writers constructed on several
+        // threads at once corrupted it. Every backend is created first, then all
+        // threads hit STEP write + read at the same instant. Run alone (a fresh
+        // process, so this IS the first STEP use) it crashed the old shim most runs.
+        const N: usize = 16;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(N));
+        let threads: Vec<_> = (0..N)
+            .map(|i| {
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut b = OcctBackend::new();
+                    let cube = b.box3(1.0 + i as f64, 2.0, 3.0).expect("box");
+                    let path = tmp(&format!("race_{}_{i}.step", std::process::id()));
+                    barrier.wait();
+                    b.write_step(cube, &path).expect("write step");
+                    let (_h, hash) = b.import_step(&path).expect("read step");
+                    assert_eq!(hash.len(), 16);
+                    let _ = std::fs::remove_file(&path);
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().expect("a STEP thread panicked");
+        }
+    }
+
+    #[test]
     fn a_part_step_export_is_byte_identical_across_two_writes() {
         // `build -o part.step` must not stamp the wall clock: the FILE_NAME header is
         // pinned (like the assembled export), so two exports of the same shape from two
