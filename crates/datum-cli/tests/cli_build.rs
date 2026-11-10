@@ -2518,3 +2518,90 @@ fn build_profiles_trig_mirror_example_to_step_exits_zero_without_warnings() {
     assert!(text.contains("ISO-10303-21"));
     let _ = std::fs::remove_file(&out);
 }
+
+// ---- Diagnostics raised inside an IMPORTED file name that file + its own line ----
+
+/// Strip ANSI CSI colour sequences so a test can match ariadne's plain text.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for n in chars.by_ref() {
+                if n == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A fresh directory holding an entry file `uses.datum` that imports
+/// `helpers/lib.datum` (a separate directory, so the entry stays a one-file module).
+fn imported_lib_dir(stem: &str, entry: &str, lib: &str) -> std::path::PathBuf {
+    let dir = unique_tmp(stem, "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("helpers")).unwrap();
+    std::fs::write(dir.join("uses.datum"), entry).unwrap();
+    std::fs::write(dir.join("helpers").join("lib.datum"), lib).unwrap();
+    dir
+}
+
+#[test]
+fn a_warning_inside_an_imported_helper_names_the_helper_file_and_line() {
+    // W0491 (a `cut_opt` that removes nothing) raised while lowering an IMPORTED
+    // helper must point at `lib.datum:3`, not at a line of the 5-line entry file —
+    // under `build -o` and under `draw` (each lowers the geometry itself).
+    let dir = imported_lib_dir(
+        "datum_cli_imported_warn",
+        "import \"helpers/lib.datum\";\nfn main() {\n    process fdm;\n    emit lib::notch(box(10.0mm, 10.0mm, 10.0mm));\n}\n",
+        "pub fn notch(s: Solid) -> Solid {\n    // a tool far away: removes nothing\n    return cut_opt(s, move(box(1.0mm, 1.0mm, 1.0mm), 50.0mm, 50.0mm, 50.0mm));\n}\n",
+    );
+    let entry = dir.join("uses.datum");
+    let out = dir.join("x.stl");
+    let (code, _stdout, stderr) =
+        run_full(&["build", entry.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    let plain = strip_ansi(&stderr);
+    assert_eq!(code, Some(0), "a warning never fails the build:\n{plain}");
+    assert!(plain.contains("W0491"), "the warning is reported:\n{plain}");
+    assert!(plain.contains("lib.datum:3:12"), "it names the helper's file + line:\n{plain}");
+    assert!(!plain.contains("uses.datum:"), "it must not name the entry file:\n{plain}");
+
+    let svg = dir.join("x.svg");
+    let (_code, _stdout, stderr) =
+        run_full(&["draw", entry.to_str().unwrap(), "-o", svg.to_str().unwrap()]);
+    let plain = strip_ansi(&stderr);
+    assert!(plain.contains("lib.datum:3:12"), "draw names the helper too:\n{plain}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_error_and_a_failed_require_inside_an_imported_file_name_that_file() {
+    // A failing `require` (E0402) inside an imported function, under `check`.
+    let dir = imported_lib_dir(
+        "datum_cli_imported_require",
+        "import \"helpers/lib.datum\";\nfn main() {\n    process fdm;\n    emit lib::plate(1.0mm);\n}\n",
+        "pub fn plate(t: Length) -> Solid {\n    // the plate must be thick enough\n    require(t >= 2.0mm);\n    return box(10.0mm, 10.0mm, t);\n}\n",
+    );
+    let entry = dir.join("uses.datum");
+    let (code, _stdout, stderr) = run_full(&["check", entry.to_str().unwrap()]);
+    let plain = strip_ansi(&stderr);
+    assert_eq!(code, Some(1), "the failed requirement rejects:\n{plain}");
+    assert!(plain.contains("lib.datum:3:"), "the require is in lib.datum line 3:\n{plain}");
+
+    // A type error (an unknown name) inside the imported file, under `check`.
+    std::fs::write(
+        dir.join("helpers").join("lib.datum"),
+        "pub fn plate(t: Length) -> Solid {\n    // typo below\n    return box(10.0mm, 10.0mm, thick);\n}\n",
+    )
+    .unwrap();
+    let (code, _stdout, stderr) = run_full(&["check", entry.to_str().unwrap()]);
+    let plain = strip_ansi(&stderr);
+    assert_eq!(code, Some(1), "the unknown name rejects:\n{plain}");
+    assert!(plain.contains("lib.datum:3:"), "the error is in lib.datum line 3:\n{plain}");
+    assert!(!plain.contains("uses.datum:9"), "never a line past the entry's end:\n{plain}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

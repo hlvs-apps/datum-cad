@@ -52,7 +52,7 @@ use crate::ast::{
     Arg, Block, Expr, FieldInit, FnDecl, FnParam, ForIter, Item, Program, Stmt, StructDecl,
     StructField, TypeExpr,
 };
-use crate::diag::Diagnostic;
+use crate::diag::{Diagnostic, SourceFile};
 use crate::span::{Span, Spanned};
 
 /// The character that joins a module prefix to a symbol when mangling an imported
@@ -78,6 +78,12 @@ pub struct LoadedModule {
     /// private name used across a boundary, a duplicate symbol). Lex/parse errors
     /// of the individual files are included here too.
     pub diagnostics: Vec<Diagnostic>,
+    /// The FILE TABLE of [`LoadedModule::source`]: where each loaded file's text sits
+    /// in the combined source, so a diagnostic renders under the path + line of the
+    /// file it came from ([`crate::diag::render_all_mapped`]) — not under the entry
+    /// file's name with a line counted through the concatenation. In concatenation
+    /// (ascending offset) order.
+    pub files: Vec<SourceFile>,
 }
 
 impl LoadedModule {
@@ -568,9 +574,15 @@ impl Loader {
         let mut source = String::new();
         // (module index, file index) -> base offset in `source`.
         let mut bases: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut files: Vec<SourceFile> = Vec::new();
         for (mi, m) in self.modules.iter().enumerate() {
-            for (fi, (_path, text)) in m.files.iter().enumerate() {
+            for (fi, (path, text)) in m.files.iter().enumerate() {
                 bases.insert((mi, fi), source.len());
+                files.push(SourceFile {
+                    path: path.display().to_string(),
+                    start: source.len(),
+                    len: text.len(),
+                });
                 source.push_str(text);
                 // A newline guard between files so adjacent spans never run
                 // together and the combined source stays line-addressable.
@@ -588,6 +600,7 @@ impl Loader {
                 program: Vec::new(),
                 source,
                 diagnostics: self.diagnostics,
+                files,
             };
         }
         let aliases = self.collect_aliases(&bases);
@@ -599,6 +612,7 @@ impl Loader {
                 program: Vec::new(),
                 source,
                 diagnostics: self.diagnostics,
+                files,
             };
         }
 
@@ -647,6 +661,7 @@ impl Loader {
             program,
             source,
             diagnostics: self.diagnostics,
+            files,
         }
     }
 

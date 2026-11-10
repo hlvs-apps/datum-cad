@@ -35,7 +35,7 @@
 //! Malformed *input* never panics — it is always reported as diagnostics.
 
 use clap::{Parser, Subcommand};
-use datum_core::diag::render_all;
+use datum_core::diag::{render_all, render_all_mapped, SourceMap};
 use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -482,7 +482,7 @@ fn run_compile(file: &Path) -> ExitCode {
     }
     let filename = file.display().to_string();
     let result = compile_input(file);
-    let source = result.source.clone();
+    let source = result.source_map(&filename);
 
     if result.accepted() {
         // The deferral note (if any) is informational; the success line below is
@@ -490,7 +490,7 @@ fn run_compile(file: &Path) -> ExitCode {
         // "N obligations deferred" note rendered with its source caret) so the
         // user sees where the deferral originates.
         if !result.diagnostics.is_empty() {
-            eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+            eprint!("{}", render_all_mapped(&result.diagnostics, &source));
         }
         // Report EVERY emitted deliverable with its name and EFFECTIVE process (the
         // per-part `process` if set, else `main`'s default), so the M6 per-part
@@ -520,7 +520,7 @@ fn run_compile(file: &Path) -> ExitCode {
     } else {
         // Render all diagnostics (errors + any notes) in deterministic source
         // order with ariadne carets, to stderr.
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
         let errors = result
             .diagnostics
             .iter()
@@ -882,10 +882,10 @@ fn run_build(
     }
     let filename = file.display().to_string();
     let result = compile_input(file);
-    let source = result.source.clone();
+    let source = result.source_map(&filename);
 
     if !result.accepted() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
         let errors = result
             .diagnostics
             .iter()
@@ -897,7 +897,7 @@ fn run_build(
     }
     // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
     if !result.diagnostics.is_empty() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
     }
 
     let Some(design) = result.design.as_ref() else {
@@ -928,18 +928,18 @@ fn run_build(
     // tilted the layout off-axis, warn BEFORE writing so the bent train isn't shipped
     // silently (the meshes are still interference-free — this is a pose, not a mesh,
     // defect).
-    emit_layout_warnings(design, &filename, &source);
+    emit_layout_warnings(design, &source);
 
     match export(design, emitted, output, deflection) {
         Ok((message, warnings)) => {
-            render_warnings(&warnings, &filename, &source);
+            render_warnings(&warnings, &source);
             println!("{message}");
             // Discharge obligations against the built geometry (Milestone 2). The
             // file is already written; a hard FAIL still flips the exit code. The
             // export already reported the build warnings, so discharge must not
             // repeat them.
             if check_obligations {
-                discharge_obligations(design, &filename, &source, false)
+                discharge_obligations(design, &source, false)
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -952,7 +952,7 @@ fn run_build(
         }
         Err(diags) => {
             if !diags.is_empty() {
-                eprint!("{}", render_all(&diags, &filename, &source));
+                eprint!("{}", render_all_mapped(&diags, &source));
             }
             eprintln!("error: geometry build failed");
             ExitCode::FAILURE
@@ -1014,10 +1014,10 @@ fn run_verify(file: &Path) -> ExitCode {
     }
     let filename = file.display().to_string();
     let result = compile_input(file);
-    let source = result.source.clone();
+    let source = result.source_map(&filename);
 
     if !result.accepted() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
         let errors = result
             .diagnostics
             .iter()
@@ -1028,7 +1028,7 @@ fn run_verify(file: &Path) -> ExitCode {
         return ExitCode::FAILURE;
     }
     if !result.diagnostics.is_empty() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
     }
     // Surface every deliverable + its effective process before discharging, so the
     // M6 per-part process is visible in `verify` too.
@@ -1044,8 +1044,8 @@ fn run_verify(file: &Path) -> ExitCode {
     };
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
-    emit_layout_warnings(design, &filename, &source);
-    discharge_obligations(design, &filename, &source, true)
+    emit_layout_warnings(design, &source);
+    discharge_obligations(design, &source, true)
 }
 
 /// Compile, derive the connector-based assembly, and report it (Milestone 4):
@@ -1087,10 +1087,10 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     }
     let filename = file.display().to_string();
     let result = compile_input(file);
-    let source = result.source.clone();
+    let source = result.source_map(&filename);
 
     if !result.accepted() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
         let errors = result
             .diagnostics
             .iter()
@@ -1101,7 +1101,7 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
         return ExitCode::FAILURE;
     }
     if !result.diagnostics.is_empty() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
     }
 
     // Surface every deliverable + its effective process (the M6 per-part process).
@@ -1125,7 +1125,7 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // localized diagnostic and exit nonzero instead. A single gear pair is fine.
     let train_diags = datum_core::assembly::gear_train_diagnostics(design, &graph);
     if !train_diags.is_empty() {
-        eprint!("{}", render_all(&train_diags, &filename, &source));
+        eprint!("{}", render_all_mapped(&train_diags, &source));
         eprintln!(
             "error: the assembly has a gear train that cannot be placed (needs an explicit \
              mesh bearing angle, not yet modeled)"
@@ -1177,7 +1177,7 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     datum_core::retention::apply_retention(&mut loose, &retention);
     let retention_diags = datum_core::retention::retention_diagnostics(design, &retention);
     if !retention_diags.is_empty() {
-        eprint!("{}", render_all(&retention_diags, &filename, &source));
+        eprint!("{}", render_all_mapped(&retention_diags, &source));
     }
     if loose.has_loose() {
         for l in &loose.loose {
@@ -1291,7 +1291,7 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
             Ok(summary) => println!("{summary}"),
             Err(diags) => {
                 if !diags.is_empty() {
-                    eprint!("{}", render_all(&diags, &filename, &source));
+                    eprint!("{}", render_all_mapped(&diags, &source));
                 }
                 eprintln!("error: the assembled STEP was not written");
                 return if diags.is_empty() {
@@ -1404,10 +1404,10 @@ fn run_bom(file: &Path) -> ExitCode {
 
     let filename = file.display().to_string();
     let result = compile_input(file);
-    let source = result.source.clone();
+    let source = result.source_map(&filename);
 
     if !result.accepted() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
         let errors = result
             .diagnostics
             .iter()
@@ -1419,7 +1419,7 @@ fn run_bom(file: &Path) -> ExitCode {
     }
     // Surface non-fatal diagnostics (warnings) to stderr, leaving stdout for the BOM.
     if !result.diagnostics.is_empty() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
     }
 
     let Some(design) = result.design.as_ref() else {
@@ -1490,10 +1490,10 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
 
     let filename = file.display().to_string();
     let result = compile_input(file);
-    let source = result.source.clone();
+    let source = result.source_map(&filename);
 
     if !result.accepted() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
         let errors = result
             .diagnostics
             .iter()
@@ -1505,7 +1505,7 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
     }
     // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
     if !result.diagnostics.is_empty() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
     }
 
     let Some(design) = result.design.as_ref() else {
@@ -1539,13 +1539,13 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
 
     match draw(design, emitted, output, &title, color, &sections, emit_span) {
         Ok((message, warnings)) => {
-            render_warnings(&warnings, &filename, &source);
+            render_warnings(&warnings, &source);
             println!("{message}");
             ExitCode::SUCCESS
         }
         Err(diags) => {
             if !diags.is_empty() {
-                eprint!("{}", render_all(&diags, &filename, &source));
+                eprint!("{}", render_all_mapped(&diags, &source));
             }
             eprintln!("error: drawing export failed");
             ExitCode::FAILURE
@@ -1725,10 +1725,10 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
     }
     let filename = file.display().to_string();
     let result = compile_input(file);
-    let source = result.source.clone();
+    let source = result.source_map(&filename);
 
     if !result.accepted() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
         let errors = result
             .diagnostics
             .iter()
@@ -1740,7 +1740,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
     }
     // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
     if !result.diagnostics.is_empty() {
-        eprint!("{}", render_all(&result.diagnostics, &filename, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
     }
 
     // Surface every deliverable + its effective process (the M6 per-part process).
@@ -1787,7 +1787,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
                 }
                 Err(err) => {
                     if !err.diags.is_empty() {
-                        eprint!("{}", render_all(&err.diags, &filename, &source));
+                        eprint!("{}", render_all_mapped(&err.diags, &source));
                     }
                     eprintln!("{}", err.message);
                     err.code
@@ -1801,7 +1801,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
             }
             Err(diags) => {
                 if !diags.is_empty() {
-                    eprint!("{}", render_all(&diags, &filename, &source));
+                    eprint!("{}", render_all_mapped(&diags, &source));
                 }
                 eprintln!("error: robot-plan failed");
                 ExitCode::FAILURE
@@ -3030,9 +3030,9 @@ fn export(
 type Built = (String, Vec<datum_core::Diagnostic>);
 
 /// Render non-fatal build warnings (with carets) on stderr; never changes the exit code.
-fn render_warnings(warnings: &[datum_core::Diagnostic], filename: &str, source: &str) {
+fn render_warnings(warnings: &[datum_core::Diagnostic], source: &SourceMap) {
     if !warnings.is_empty() {
-        eprint!("{}", render_all(warnings, filename, source));
+        eprint!("{}", render_all_mapped(warnings, source));
     }
 }
 
@@ -3041,13 +3041,13 @@ fn render_warnings(warnings: &[datum_core::Diagnostic], filename: &str, source: 
 /// driven gear phases the closed-form layout off-axis (only `datum assembly`'s
 /// insertion check noticed it before). Kernel-free; never flips the exit code (a
 /// warning, not an error) — the meshes themselves stay interference-free.
-fn emit_layout_warnings(design: &datum_core::ir::Design, filename: &str, source: &str) {
+fn emit_layout_warnings(design: &datum_core::ir::Design, source: &SourceMap) {
     use datum_core::assembly::{build_graph, layout_warnings, solve};
     let graph = build_graph(design);
     let solved = solve(design, &graph);
     let diags = layout_warnings(design, &graph, &solved);
     if !diags.is_empty() {
-        eprint!("{}", render_all(&diags, filename, source));
+        eprint!("{}", render_all_mapped(&diags, source));
     }
 }
 
@@ -3065,8 +3065,7 @@ fn emit_layout_warnings(design: &datum_core::ir::Design, filename: &str, source:
 #[cfg(feature = "occt")]
 fn discharge_obligations(
     design: &datum_core::ir::Design,
-    filename: &str,
-    source: &str,
+    source: &SourceMap,
     print_build_warnings: bool,
 ) -> ExitCode {
     use datum_occt::OcctBackend;
@@ -3081,14 +3080,14 @@ fn discharge_obligations(
     // `verify` builds the geometry ONLY here, so its build warnings (W0491) surface
     // here; `build -o` already printed them from the export.
     if print_build_warnings {
-        render_warnings(&report.warnings, filename, source);
+        render_warnings(&report.warnings, source);
     }
 
     // Render each obligation result as a localized diagnostic (caret at the
     // predicate). A hard FAIL is an error, indeterminate a warning, pass a note.
     let diags = obligation_diagnostics(&report);
     if !diags.is_empty() {
-        eprint!("{}", render_all(&diags, filename, source));
+        eprint!("{}", render_all_mapped(&diags, source));
     }
 
     // A deterministic, machine-readable per-obligation summary on stdout.
@@ -3159,8 +3158,7 @@ fn obligation_diagnostics(
 #[cfg(not(feature = "occt"))]
 fn discharge_obligations(
     design: &datum_core::ir::Design,
-    _filename: &str,
-    _source: &str,
+    _source: &SourceMap,
     _print_build_warnings: bool,
 ) -> ExitCode {
     let n = design.obligations.len();

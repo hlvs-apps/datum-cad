@@ -67,6 +67,11 @@ pub struct CompileResult {
     /// files concatenated). The CLI renders diagnostics against this so a module
     /// error still lands under the right bytes. Empty for the default result.
     pub source: String,
+    /// The FILE TABLE of [`CompileResult::source`] for a module compile (one entry per
+    /// loaded file, see [`crate::module::LoadedModule::files`]); empty for a
+    /// single-source compile. Render through [`CompileResult::source_map`] so a caret
+    /// raised inside an IMPORTED file shows that file's path and line.
+    pub files: Vec<crate::diag::SourceFile>,
 }
 
 impl CompileResult {
@@ -81,6 +86,14 @@ impl CompileResult {
     /// errors).
     pub fn accepted(&self) -> bool {
         !self.has_errors()
+    }
+
+    /// The [`crate::diag::SourceMap`] to render this result's diagnostics with
+    /// ([`crate::diag::render_all_mapped`]): the combined source + its file table, so
+    /// each caret lands in the file (and line) it came from. `name` is the fallback
+    /// header for a single-source compile (no file table) — the entry path.
+    pub fn source_map(&self, name: &str) -> crate::diag::SourceMap {
+        crate::diag::SourceMap::new(name, self.source.clone(), self.files.clone())
     }
 
     /// The name of the compiled part: the FIRST deliverable `fn main` emitted
@@ -276,6 +289,7 @@ pub fn compile_path_up_to_with_overrides(
         program: loaded.program,
         source: loaded.source,
         diagnostics: loaded.diagnostics,
+        files: loaded.files,
         ..CompileResult::default()
     };
     // The loader has done lex + parse + flatten. Treat that as having reached the
