@@ -127,10 +127,20 @@ enum Command {
     /// ordered part list, or the blocked parts), all in the solved positions, and
     /// prints a deterministic, ordered assembly instruction sequence. Exits nonzero
     /// if any part is LOOSE, any pair COLLIDES, any fastener is OBSTRUCTED, or no
-    /// insertion order exists.
+    /// insertion order exists. A form-fit `nest` is PROVEN retained (lift-out and
+    /// spin) with real geometry.
+    ///
+    /// With `-o out.step` it also writes ONE assembled STEP: every member at its
+    /// solved pose as a separate named, coloured solid (names from the
+    /// `assembly(a, b, …)` bindings) plus every bolted fastener's envelope, under a
+    /// top assembly product. The file is byte-deterministic. It is written even when
+    /// a check fails (it shows the solved assembly); the exit code reports the checks.
     Assembly {
         /// The .datum source file to analyze.
         file: PathBuf,
+        /// Write the assembled multi-body STEP here (`.step` / `.stp`).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
 
     /// Choose a design PARAM or a MATERIAL from declared constraints (Milestone 5).
@@ -313,7 +323,7 @@ fn main() -> ExitCode {
             no_check_obligations,
         } => run_build(&file, output.as_deref(), deflection, !no_check_obligations),
         Command::Verify { file, target: _ } => run_verify(&file),
-        Command::Assembly { file } => run_assembly(&file),
+        Command::Assembly { file, output } => run_assembly(&file, output.as_deref()),
         Command::Optimize {
             file,
             var,
@@ -1048,12 +1058,29 @@ fn run_verify(file: &Path) -> ExitCode {
 ///     result is not a pass, so it surfaces non-zero, mirroring `verify`/`build`
 ///     obligation discharge (which also exits `3` on indeterminate);
 ///   - `0` otherwise (genuinely all-clear: every result measured, none failing).
-fn run_assembly(file: &Path) -> ExitCode {
+fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
 
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
+    }
+    // The assembled export is STEP only — a wrong extension is a usage error (exit 2),
+    // caught before any compile work.
+    if let Some(out) = output {
+        let ext = out
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext != "step" && ext != "stp" {
+            eprintln!(
+                "[E0501] Error: `datum assembly -o` writes an assembled STEP; `{}` is not a \
+                 `.step` / `.stp` path",
+                out.display()
+            );
+            return ExitCode::from(2);
+        }
     }
     let filename = file.display().to_string();
     let result = compile_input(file);
@@ -1246,6 +1273,31 @@ fn run_assembly(file: &Path) -> ExitCode {
             channels.blocked(),
             channels.indeterminate()
         );
+    }
+
+    // (EXPORT) The assembled multi-body STEP, when asked for. Written even if a check
+    // failed (it is a faithful picture of the solve); a refusal (unplaced member,
+    // unplaceable fastener, writer failure) is its own hard error.
+    if let Some(out) = output {
+        let top = result
+            .part_name()
+            .map(str::to_string)
+            .or_else(|| file.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+            .unwrap_or_else(|| "assembly".to_string());
+        match assembly_step(design, &graph, &solved, &top, out) {
+            Ok(summary) => println!("{summary}"),
+            Err(diags) => {
+                if !diags.is_empty() {
+                    eprint!("{}", render_all(&diags, &filename, &source));
+                }
+                eprintln!("error: the assembled STEP was not written");
+                return if diags.is_empty() {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::FAILURE
+                };
+            }
+        }
     }
 
     // Exit nonzero on a loose part, a confident collision, an OBSTRUCTED fastener,
@@ -2707,6 +2759,51 @@ fn collision_report(
     use datum_core::geom::StubBackend;
     let mut backend = StubBackend::new();
     datum_core::assembly_collision::check_collisions(design, graph, &mut backend)
+}
+
+/// Write the ASSEMBLED STEP (members at their solved poses + fastener envelopes,
+/// named and coloured) with the real kernel. Returns the success line.
+#[cfg(feature = "occt")]
+fn assembly_step(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+    top: &str,
+    out: &Path,
+) -> Result<String, Vec<datum_core::Diagnostic>> {
+    use datum_occt::OcctBackend;
+    let mut backend = OcctBackend::new();
+    let plan = datum_core::assembly_export::write_assembly_step(
+        design,
+        graph,
+        solved,
+        top,
+        out,
+        &mut backend,
+    )?;
+    Ok(format!(
+        "OK: wrote {} (assembled STEP: {} part(s) + {} fastener(s) as named solids, {})",
+        out.display(),
+        plan.members,
+        plan.fasteners,
+        file_size(out)
+    ))
+}
+
+/// Without OCCT there is no kernel to build or write the assembly.
+#[cfg(not(feature = "occt"))]
+fn assembly_step(
+    _design: &datum_core::ir::Design,
+    _graph: &datum_core::assembly::AssemblyGraph,
+    _solved: &datum_core::assembly::SolveResult,
+    _top: &str,
+    _out: &Path,
+) -> Result<String, Vec<datum_core::Diagnostic>> {
+    eprintln!(
+        "error: this `datum` was built without OCCT (--no-default-features); \
+         `assembly -o` needs the `occt` feature"
+    );
+    Err(vec![])
 }
 
 /// PROVE every pending `nest` retention claim against the best available backend:

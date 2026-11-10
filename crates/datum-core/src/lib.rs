@@ -123,6 +123,9 @@ pub mod discharge;
 // positions, so it too builds and tests with no OCCT (the stub yields Indeterminate).
 pub mod assembly;
 pub mod assembly_collision;
+// The ASSEMBLED STEP export: every member at its solved pose + every bolted
+// fastener envelope as named, coloured solids in one STEP (E0502–E0504).
+pub mod assembly_export;
 // `accessibility` is the M4-CHECKS fastener/tool ACCESSIBILITY check: for each
 // bolted fastener it sweeps a conservative tool-clearance cylinder along the
 // fastener axis and measures `common_volume` against every other part in its solved

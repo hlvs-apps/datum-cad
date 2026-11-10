@@ -165,6 +165,19 @@ pub struct BBox {
     pub max: [f64; 3],
 }
 
+/// One component of an assembled STEP export
+/// ([`GeometryBackend::write_step_assembly`]): a placed solid, its product name, and
+/// its display colour (linear RGB in `0..=1`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssemblyStepItem {
+    /// The solid, already at its assembled pose.
+    pub handle: Handle,
+    /// The STEP product / instance name.
+    pub name: String,
+    /// The colour, `[r, g, b]` in `0..=1`.
+    pub rgb: [f64; 3],
+}
+
 /// The result of [`GeometryBackend::section`]: an axis-aligned SECTION of a solid (the
 /// `datum draw --section` view).
 ///
@@ -1131,6 +1144,25 @@ pub trait GeometryBackend {
 
     /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
+
+    /// Export an ASSEMBLY to ONE STEP file: a top assembly product named `top_name`
+    /// with one component per item — each a separate solid at its assembled pose, a
+    /// NAMED product carrying its colour. The OCCT backend writes it through XCAF
+    /// (`STEPCAFControl_Writer`) with the FILE_NAME header pinned, so the same items
+    /// write byte-identical files.
+    ///
+    /// The default errors so a backend without an assembly writer need not provide it
+    /// (the dependency-free stub cannot write STEP at all).
+    fn write_step_assembly(
+        &mut self,
+        _items: &[AssemblyStepItem],
+        _top_name: &str,
+        _path: &std::path::Path,
+    ) -> GeometryResult<()> {
+        Err(GeometryError::new(
+            "this backend cannot write an assembled STEP (write_step_assembly unimplemented)",
+        ))
+    }
 
     /// Export shape `h` to an STL file at `path`, meshing with the given linear
     /// deflection (mm) — smaller is finer. Returns the number of triangles

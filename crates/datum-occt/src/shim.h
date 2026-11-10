@@ -306,6 +306,10 @@ struct OcctCtx {
 
   // Export.
   void write_step(std::size_t h, rust::Str path);
+  // Assembled multi-body STEP (XCAF): one named, coloured product per handle under a
+  // top assembly product; header pinned for byte-determinism.
+  void write_step_assembly(rust::Slice<const std::size_t> handles, rust::Str names,
+                           rust::Slice<const double> rgb, rust::Str top_name, rust::Str path);
   std::size_t write_stl(std::size_t h, rust::Str path, double deflection);
 
   // TRIANGULATE solid `h` into an in-memory triangle mesh for in-process 3D preview

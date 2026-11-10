@@ -1,0 +1,580 @@
+//! The ASSEMBLED STEP export (`datum assembly <path> -o out.step`).
+//!
+//! Writes ONE STEP file holding every assembly member at its SOLVED pose as a
+//! separate, NAMED, coloured solid, plus every bolted fastener as its simplified norm
+//! ENVELOPE (shank + head — a space claim, not a thread), under a top assembly
+//! product. The geometry is exactly what the checks measured: members come from the
+//! same [`lower_with_placements`] the collision / insertion / retention checks use.
+//!
+//! - **Names** — a member is named by its source binding in `assembly(a, b, …)`
+//!   ([`crate::assembly::member_display_names`]: `base`, `br/a`, else `part-<i>`,
+//!   de-duplicated `-2`, `-3`); a fastener by its norm designation
+//!   (`ISO 4762 M2x6`, then `-2`, `-3` …).
+//! - **Colours** — a deterministic palette by member index (the soft hues the shaded
+//!   drawings use); fasteners steel grey.
+//! - **Fastener pose** — a LOCATED bolt's screw lies on its mate axis (the base
+//!   side's frame `+Z` points toward the head), its head bearing on the second
+//!   operand's outer face: the face is MEASURED as that part's extent along the axis
+//!   above the mating plane, in the mate frame (a raised boss near the hole can make
+//!   the head float — documented approximation). A legacy (un-located) bolt sits on
+//!   the `+Z` stack axis with its head on top of the stack — the same head seat the
+//!   accessibility check assumes.
+//! - **Determinism** — fixed member/connector order, a fixed palette, and the
+//!   backend pins the STEP header (time stamp, author, name), so the same design
+//!   writes byte-identical files.
+//!
+//! Refusals are localized diagnostics, never a silently partial file: a member with
+//! no derived pose (`E0503`), a fastener envelope that cannot be placed (`E0504`), a
+//! kernel / writer failure (`E0502`).
+
+use crate::assembly::{member_display_names, world_interface_frame, AssemblyGraph, SolveResult};
+use crate::assembly::Transform;
+use crate::diag::Diagnostic;
+use crate::geom::{
+    lower_standard_part, lower_with_placements, placement_of, AssemblyStepItem, GeometryBackend,
+    GeometryResult, Handle,
+};
+use crate::ir::{ConnectorKind, Design, StandardPartKind};
+use crate::span::Span;
+
+/// The member colour palette (linear RGB), indexed by member order — the same soft
+/// hues `datum draw --color` uses for its per-part shading.
+pub const MEMBER_PALETTE: [[f64; 3]; 6] = [
+    [0.62, 0.71, 0.86],
+    [0.86, 0.71, 0.62],
+    [0.70, 0.84, 0.66],
+    [0.86, 0.66, 0.72],
+    [0.80, 0.78, 0.60],
+    [0.72, 0.66, 0.84],
+];
+
+/// The colour of every fastener envelope (steel grey).
+pub const FASTENER_RGB: [f64; 3] = [0.55, 0.57, 0.60];
+
+/// What an assembled export contains.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportPlan {
+    /// The components, in order: members (member order), then fasteners (connector
+    /// order).
+    pub items: Vec<AssemblyStepItem>,
+    /// How many of `items` are assembly members.
+    pub members: usize,
+    /// How many are fastener envelopes.
+    pub fasteners: usize,
+}
+
+/// Build the components of the assembled export: every member's placed solid and
+/// every bolted fastener's placed envelope, named and coloured. See the module docs.
+pub fn plan_assembly_export(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+) -> Result<ExportPlan, Vec<Diagnostic>> {
+    if graph.parts.is_empty() {
+        return Err(vec![Diagnostic::error(
+            "nothing to export: the design has no assembly members",
+            Span::new(0, 0),
+        )
+        .with_code("E0503")]);
+    }
+    if !solved.disconnected.is_empty() {
+        let names = member_display_names(design, graph);
+        let list: Vec<String> = solved
+            .disconnected
+            .iter()
+            .map(|&m| format!("#{m} `{}`", names.get(m).map(String::as_str).unwrap_or("?")))
+            .collect();
+        let span = graph
+            .parts
+            .get(solved.disconnected[0])
+            .and_then(|p| design.shapes.get(p.shape.0))
+            .map(|s| s.span)
+            .unwrap_or(Span::new(0, 0));
+        return Err(vec![Diagnostic::error(
+            format!(
+                "cannot write the assembled STEP: part(s) {} have no connector path to ground, \
+                 so they have no derived pose — connect them first",
+                list.join(", ")
+            ),
+            span,
+        )
+        .with_code("E0503")]);
+    }
+    let (_root, placements) = lower_with_placements(design, backend)?;
+    let names = member_display_names(design, graph);
+    let mut items: Vec<AssemblyStepItem> = Vec::new();
+    for (i, part) in graph.parts.iter().enumerate() {
+        let Some(handle) = placement_of(&placements, part.shape) else {
+            return Err(vec![Diagnostic::error(
+                format!("cannot write the assembled STEP: part #{i} did not build to a solid"),
+                design
+                    .shapes
+                    .get(part.shape.0)
+                    .map(|s| s.span)
+                    .unwrap_or(Span::new(0, 0)),
+            )
+            .with_code("E0503")]);
+        };
+        items.push(AssemblyStepItem {
+            handle,
+            name: names[i].clone(),
+            rgb: MEMBER_PALETTE[i % MEMBER_PALETTE.len()],
+        });
+    }
+    let members = items.len();
+    let mut used: Vec<String> = names;
+    for e in &graph.edges {
+        let Some(conn) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        let ConnectorKind::Bolted { fastener } = conn.kind else {
+            continue;
+        };
+        let Some(part) = design.standard_parts.get(fastener) else {
+            continue;
+        };
+        let fail = |why: String| {
+            vec![Diagnostic::error(
+                format!(
+                    "cannot place the `{}` fastener envelope in the assembled STEP: {why}",
+                    part.designation
+                ),
+                conn.span,
+            )
+            .with_code("E0504")]
+        };
+        // The pose of the screw's local frame (shank along +Z from 0 to L, head above).
+        let length = part.dimensions.get("length").map(|q| q.value).unwrap_or(0.0);
+        let shank_offset = if part.kind == StandardPartKind::CapScrew {
+            length
+        } else {
+            0.0
+        };
+        let pose = if crate::assembly::connector_is_located(design, conn) {
+            let Some(w) = world_interface_frame(design, graph, solved, conn.a, e.a) else {
+                return Err(fail("its mate frame could not be derived".into()));
+            };
+            let Some(b_handle) = graph
+                .parts
+                .get(e.b)
+                .and_then(|p| placement_of(&placements, p.shape))
+            else {
+                return Err(fail("the clamped part did not build".into()));
+            };
+            // The clamped part's extent above the mating plane, measured IN the mate
+            // frame (exact for a part square to its own frame).
+            let local = place(backend, b_handle, &w.inverse())
+                .and_then(|h| backend.measure_bbox(h))
+                .map_err(|e| fail(e.message))?;
+            let seat = local.max[2];
+            if !seat.is_finite() {
+                return Err(fail("the clamped part's extent is not finite".into()));
+            }
+            let d = w.z_axis();
+            let off = seat - shank_offset;
+            Transform {
+                rot: w.rot,
+                trans: [
+                    w.trans[0] + d[0] * off,
+                    w.trans[1] + d[1] * off,
+                    w.trans[2] + d[2] * off,
+                ],
+            }
+        } else {
+            let top = |m: usize| -> Option<f64> {
+                let tf = solved.placement(m)?;
+                let h = graph
+                    .parts
+                    .get(m)
+                    .and_then(|p| crate::history::shape_height(design, p.shape))
+                    .unwrap_or(0.0);
+                Some(tf.trans[2] + h)
+            };
+            let head_z = match (top(e.a), top(e.b)) {
+                (Some(x), Some(y)) => x.max(y),
+                (Some(x), None) | (None, Some(x)) => x,
+                (None, None) => return Err(fail("the clamped parts have no pose".into())),
+            };
+            Transform::translation(0.0, 0.0, head_z - shank_offset)
+        };
+        let envelope = lower_standard_part(part, backend).map_err(|e| fail(e.message))?;
+        let placed = place(backend, envelope, &pose).map_err(|e| fail(e.message))?;
+        let base = format!("{} {}", part.kind.norm_reference(), part.designation);
+        let mut name = base.clone();
+        let mut k = 2;
+        while used.contains(&name) {
+            name = format!("{base}-{k}");
+            k += 1;
+        }
+        used.push(name.clone());
+        items.push(AssemblyStepItem {
+            handle: placed,
+            name,
+            rgb: FASTENER_RGB,
+        });
+    }
+    let fasteners = items.len() - members;
+    Ok(ExportPlan {
+        items,
+        members,
+        fasteners,
+    })
+}
+
+/// Plan the export and WRITE it to `path` as one STEP whose top product is
+/// `top_name`. Returns the plan (for the CLI's summary line).
+pub fn write_assembly_step(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    top_name: &str,
+    path: &std::path::Path,
+    backend: &mut impl GeometryBackend,
+) -> Result<ExportPlan, Vec<Diagnostic>> {
+    let plan = plan_assembly_export(design, graph, solved, backend)?;
+    backend
+        .write_step_assembly(&plan.items, top_name, path)
+        .map_err(|e| {
+            vec![Diagnostic::error(
+                format!("could not write the assembled STEP `{}`: {}", path.display(), e.message),
+                Span::new(0, 0),
+            )
+            .with_code("E0502")]
+        })?;
+    Ok(plan)
+}
+
+/// Canonicalize the PRESENTATION (colour) block of an ISO-10303-21 text so the file
+/// is byte-deterministic.
+///
+/// The XCAF STEP writer emits the colour styles in an order taken from an internal
+/// shape map keyed by memory address, so two writes of the same assembly can list the
+/// `MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION` groups (and the shared
+/// `COLOUR_RGB`s) in a different order. Everything before that block (the geometry
+/// and product structure) is already deterministic. This rewrites ONLY the trailing
+/// style block: its groups are sorted by the (deterministic) geometry entities they
+/// reference, then the block's entities are renumbered in a depth-first walk of the
+/// sorted groups (reusing exactly the same id set), each written on one line.
+///
+/// Conservative: if the text has no style block, or any entity OUTSIDE the block
+/// references one inside it (not the shape this writer produces), the input is
+/// returned unchanged. Pure text processing — no kernel.
+pub fn canonicalize_step_styles(text: &str) -> String {
+    const ROOT: &str = "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION";
+    let Some(data_start) = text.find("\nDATA;\n").map(|i| i + "\nDATA;\n".len()) else {
+        return text.to_string();
+    };
+    let Some(data_len) = text[data_start..].find("\nENDSEC;") else {
+        return text.to_string();
+    };
+    let data = &text[data_start..data_start + data_len + 1];
+    // Records: `#id = body;` (a body may span lines; it ends with `;` at a line end).
+    // Kept as (id, one-line body, original raw text).
+    let mut records: Vec<(u64, String)> = Vec::new();
+    let mut raws: Vec<String> = Vec::new();
+    let mut cur: Option<(u64, String, String)> = None;
+    for line in data.lines() {
+        if cur.is_none() {
+            let Some(rest) = line.strip_prefix('#') else {
+                return text.to_string();
+            };
+            let Some(eq) = rest.find(" = ") else {
+                return text.to_string();
+            };
+            let Ok(id) = rest[..eq].parse::<u64>() else {
+                return text.to_string();
+            };
+            cur = Some((id, rest[eq + 3..].to_string(), format!("{line}\n")));
+        } else if let Some((_, body, raw)) = cur.as_mut() {
+            body.push_str(line.trim_start());
+            raw.push_str(line);
+            raw.push('\n');
+        }
+        if line.ends_with(';') {
+            if let Some((id, body, raw)) = cur.take() {
+                records.push((id, body));
+                raws.push(raw);
+            }
+        }
+    }
+    if cur.is_some() {
+        return text.to_string();
+    }
+    // The NEXT_ASSEMBLY_USAGE_OCCURRENCE ids come from a PROCESS-global counter in
+    // the writer (a second export in the same process continues at 9, 10, …):
+    // renumber them 1, 2, … in file order, each record on one line.
+    const NAUO: &str = "NEXT_ASSEMBLY_USAGE_OCCURRENCE('";
+    let mut nauo = 0usize;
+    for (k, (id, body)) in records.iter_mut().enumerate() {
+        if let Some(rest) = body.strip_prefix(NAUO) {
+            if let Some(q) = rest.find('\'') {
+                nauo += 1;
+                *body = format!("{NAUO}{nauo}{}", &rest[q..]);
+                raws[k] = format!("#{id} = {body}\n");
+            }
+        }
+    }
+    let Some(first) = records.iter().position(|(_, b)| b.starts_with(ROOT)) else {
+        // No style block: still emit the NAUO-normalized records.
+        let mut out = String::with_capacity(text.len());
+        out.push_str(&text[..data_start]);
+        for raw in &raws {
+            out.push_str(raw);
+        }
+        out.push_str(&text[data_start + data_len + 1..]);
+        return out;
+    };
+    let region_ids: Vec<u64> = records[first..].iter().map(|(id, _)| *id).collect();
+    let in_region = |id: u64| region_ids.binary_search(&id).is_ok();
+    if region_ids.windows(2).any(|w| w[0] >= w[1]) {
+        return text.to_string();
+    }
+    // No entity before the block may point into it.
+    if records[..first]
+        .iter()
+        .any(|(_, b)| refs(b).into_iter().any(in_region))
+    {
+        return text.to_string();
+    }
+    let body_of = |id: u64| -> Option<&str> {
+        records[first..]
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, b)| b.as_str())
+    };
+    // Group roots, sorted by the geometry they style (out-of-block references, in
+    // depth-first order), then by their own text with block references blanked.
+    let mut roots: Vec<(Vec<u64>, u64)> = Vec::new();
+    for (id, body) in &records[first..] {
+        if !body.starts_with(ROOT) {
+            continue;
+        }
+        let mut key = Vec::new();
+        let mut seen = Vec::new();
+        let mut stack = vec![*id];
+        while let Some(n) = stack.pop() {
+            if seen.contains(&n) {
+                continue;
+            }
+            seen.push(n);
+            let Some(b) = body_of(n) else { continue };
+            let mut inner = Vec::new();
+            for r in refs(b) {
+                if in_region(r) {
+                    inner.push(r);
+                } else {
+                    key.push(r);
+                }
+            }
+            stack.extend(inner.into_iter().rev());
+        }
+        roots.push((key, *id));
+    }
+    roots.sort();
+    // Depth-first renumbering over the sorted groups.
+    let mut order: Vec<u64> = Vec::new();
+    for (_, root) in &roots {
+        let mut stack = vec![*root];
+        while let Some(n) = stack.pop() {
+            if order.contains(&n) || !in_region(n) {
+                continue;
+            }
+            order.push(n);
+            if let Some(b) = body_of(n) {
+                let inner: Vec<u64> = refs(b).into_iter().filter(|&r| in_region(r)).collect();
+                stack.extend(inner.into_iter().rev());
+            }
+        }
+    }
+    for &id in &region_ids {
+        if !order.contains(&id) {
+            order.push(id);
+        }
+    }
+    let new_id = |old: u64| -> u64 {
+        order
+            .iter()
+            .position(|&o| o == old)
+            .map(|p| region_ids[p])
+            .unwrap_or(old)
+    };
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..data_start]);
+    // The prefix records as they appeared (already deterministic, NAUO ids
+    // normalized above).
+    for raw in &raws[..first] {
+        out.push_str(raw);
+    }
+    for (pos, &old) in order.iter().enumerate() {
+        let body = body_of(old).unwrap_or("");
+        out.push_str(&format!("#{} = {}\n", region_ids[pos], renumber(body, &new_id, &in_region)));
+    }
+    out.push_str(&text[data_start + data_len + 1..]);
+    out
+}
+
+/// The `#n` entity references in a STEP record body, in textual order, skipping
+/// quoted strings.
+fn refs(body: &str) -> Vec<u64> {
+    let mut out = Vec::new();
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\'' {
+            in_str = !in_str;
+        } else if !in_str && c == b'#' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if let Ok(n) = body[start..j].parse::<u64>() {
+                out.push(n);
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `body` with every in-block `#n` reference replaced by its new id.
+fn renumber(body: &str, new_id: &impl Fn(u64) -> u64, in_region: &impl Fn(u64) -> bool) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut in_str = false;
+    let mut chars = body.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\'' {
+            in_str = !in_str;
+        }
+        if !in_str && c == '#' {
+            let start = i + 1;
+            let mut end = start;
+            while let Some(&(j, d)) = chars.peek() {
+                if d.is_ascii_digit() {
+                    end = j + 1;
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            match body[start..end].parse::<u64>() {
+                Ok(n) => {
+                    let m = if in_region(n) { new_id(n) } else { n };
+                    out.push_str(&format!("#{m}"));
+                }
+                Err(_) => out.push('#'),
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Apply a rigid [`Transform`] to a handle: the rotation (as an axis-angle `rotate`
+/// about the origin), then the translation.
+fn place(backend: &mut impl GeometryBackend, h: Handle, tf: &Transform) -> GeometryResult<Handle> {
+    let rotated = match tf.axis_angle() {
+        Some((_, a)) if a.abs() <= 1e-12 => h,
+        Some(([x, y, z], a)) => backend.rotate(h, x, y, z, a)?,
+        None => {
+            return Err(crate::geom::GeometryError::new(
+                "not a rigid rotation (non-orthonormal matrix)",
+            ))
+        }
+    };
+    let [dx, dy, dz] = tf.trans;
+    if dx == 0.0 && dy == 0.0 && dz == 0.0 {
+        return Ok(rotated);
+    }
+    backend.translate(rotated, dx, dy, dz)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly::{build_graph, solve};
+    use crate::geom::StubBackend;
+    use crate::pipeline::compile;
+
+    #[test]
+    fn a_disconnected_member_refuses_the_export_e0503() {
+        let src = r#"
+            fn main() { emit a(); }
+            fn a() -> Part {
+                let x = box(10.0mm, 10.0mm, 2.0mm);
+                let y = box(10.0mm, 10.0mm, 2.0mm);
+                return assembly(x, y);
+            }
+        "#;
+        let r = compile(src);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.unwrap();
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let err = plan_assembly_export(&d, &g, &s, &mut StubBackend::new()).unwrap_err();
+        assert_eq!(err[0].code.as_deref(), Some("E0503"));
+        assert!(err[0].message.contains("#1 `y`"), "{}", err[0].message);
+    }
+
+    /// Two writes of the same assembly whose style groups (and the shared colour)
+    /// came out in a different order canonicalize to the SAME bytes.
+    #[test]
+    fn style_blocks_in_any_order_canonicalize_identically() {
+        let head = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1 = SOLID('a');\n#2 = SOLID('b');\n";
+        let tail = "ENDSEC;\nEND-ISO-10303-21;\n";
+        let a = format!(
+            "{head}#3 = MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(\n    #4),#1);\n\
+             #4 = STYLED_ITEM('color',(#5),#1);\n#5 = COLOUR_RGB('',0.5,0.5,0.5);\n\
+             #6 = MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#7),#2);\n\
+             #7 = STYLED_ITEM('color',(#5),#2);\n{tail}"
+        );
+        let b = format!(
+            "{head}#3 = MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#4),#2);\n\
+             #4 = STYLED_ITEM('color',(#5),#2);\n#5 = COLOUR_RGB('',0.5,0.5,0.5);\n\
+             #6 = MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(\n    #7),#1);\n\
+             #7 = STYLED_ITEM('color',(#5),#1);\n{tail}"
+        );
+        let ca = canonicalize_step_styles(&a);
+        let cb = canonicalize_step_styles(&b);
+        assert_eq!(ca, cb);
+        assert!(ca.starts_with(head));
+        assert!(ca.ends_with(tail));
+        assert!(ca.contains(
+            "#3 = MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#4),#1);\n\
+             #4 = STYLED_ITEM('color',(#5),#1);\n#5 = COLOUR_RGB('',0.5,0.5,0.5);\n"
+        ));
+        // Idempotent, and a text without a style block is untouched.
+        assert_eq!(canonicalize_step_styles(&ca), ca);
+        let plain = format!("{head}{tail}");
+        assert_eq!(canonicalize_step_styles(&plain), plain);
+        // Process-global NAUO ids are renumbered 1, 2, … in file order (one line each).
+        let second_run = format!(
+            "{head}#3 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('9','a','',#1,\n  #2,$);\n\
+             #4 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('10','b','',#1,#2,$);\n{tail}"
+        );
+        let c = canonicalize_step_styles(&second_run);
+        assert!(c.contains("#3 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','a','',#1,#2,$);\n"), "{c}");
+        assert!(c.contains("#4 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','b','',#1,#2,$);\n"), "{c}");
+    }
+
+    #[test]
+    fn the_stub_cannot_write_an_assembled_step_e0502() {
+        let src = r#"
+            fn main() { emit a(); }
+            fn a() -> Part { return assembly(box(10.0mm, 10.0mm, 2.0mm)); }
+        "#;
+        let d = compile(src).design.unwrap();
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let path = std::env::temp_dir().join("datum_stub_assembly.step");
+        let err = write_assembly_step(&d, &g, &s, "a", &path, &mut StubBackend::new())
+            .unwrap_err();
+        assert_eq!(err[0].code.as_deref(), Some("E0502"));
+    }
+}
