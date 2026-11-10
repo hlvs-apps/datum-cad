@@ -86,14 +86,11 @@ pub(crate) fn shape_height(design: &Design, id: ShapeId) -> Option<f64> {
             // `rotate` keeps the axial height ONLY when it preserves the `+Z` axis;
             // a non-Z rotation tilts the part, so its Z-extent is no longer the
             // intrinsic height.
+            // (A rotation that does NOT preserve `+Z` falls through to `_ => None`.)
             ShapeKind::Rotate {
                 ax, ay, az, angle, ..
-            } => {
-                if rotation_preserves_z(ax.value, ay.value, az.value, angle.value) {
-                    cur = *s.inputs.first()?;
-                } else {
-                    return None;
-                }
+            } if rotation_preserves_z(ax.value, ay.value, az.value, angle.value) => {
+                cur = *s.inputs.first()?;
             }
             _ => return None,
         }
@@ -146,14 +143,11 @@ pub(crate) fn shape_z_interval(design: &Design, id: ShapeId) -> Option<(f64, f64
                     return None;
                 }
             }
+            // (A rotation that does NOT preserve `+Z` falls through to `_ => None`.)
             ShapeKind::Rotate {
                 ax, ay, az, angle, ..
-            } => {
-                if rotation_preserves_z(ax.value, ay.value, az.value, angle.value) {
-                    cur = *s.inputs.first()?;
-                } else {
-                    return None;
-                }
+            } if rotation_preserves_z(ax.value, ay.value, az.value, angle.value) => {
+                cur = *s.inputs.first()?;
             }
             // Union / ImportedSolid / … : no IR-knowable axial extent.
             _ => return None,

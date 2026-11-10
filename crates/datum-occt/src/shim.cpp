@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -27,6 +28,10 @@
 #include <AIS_Shape.hxx>
 #include <Aspect_DisplayConnection.hxx>
 #include <Aspect_NeutralWindow.hxx>
+#if defined(__linux__) || defined(__FreeBSD__)
+#include <Xw_Window.hxx>
+#define DATUM_RENDER_XW 1
+#endif
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
@@ -48,6 +53,7 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <ChFiDS_ErrorStatus.hxx>
 #include <BRepOffset_Mode.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
@@ -68,6 +74,7 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <GCPnts_UniformAbscissa.hxx>
 #include <GeomAbs_CurveType.hxx>
@@ -1302,21 +1309,35 @@ rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double 
       throw std::runtime_error("render_shaded: base solid is null");
     }
 
-    // Offscreen viewer/view setup — EXACTLY the path /tmp/occt_render_test.cpp proved
-    // works in this environment: a headless display connection, a software/GL graphic
-    // driver with buffer-swap disabled (we read pixels, never present), a viewer with
-    // default lights on, and a V3d_View bound to a sizeless neutral window of (w, hgt).
+    // Offscreen viewer/view setup: an X display connection (DISPLAY — a real X server or
+    // Xvfb; with none, Aspect_DisplayConnection throws and the caller reports E0471), a
+    // GL graphic driver with buffer-swap disabled (we read pixels, never present), a
+    // viewer with default lights on, and a V3d_View bound to a HIDDEN (virtual, never
+    // mapped) window of (w, hgt). V3d_View::ToPixMap renders into an FBO, so the window
+    // only has to carry the GL context.
+    //
+    // On X11 the window must be a REAL X window: this OCCT is built for GLX, which reads
+    // the native window's attributes, so a sizeless Aspect_NeutralWindow (native handle
+    // 0) fails with "BadWindow (X_GetWindowAttributes)" even under Xvfb. The driver is
+    // initialized up front so it picks the GLX FB config and publishes the matching
+    // visual on the display connection, which the Xw_Window is then created with.
     Handle(Aspect_DisplayConnection) disp = new Aspect_DisplayConnection();
-    Handle(OpenGl_GraphicDriver) driver =
-        new OpenGl_GraphicDriver(disp, Standard_False);
+    Handle(OpenGl_GraphicDriver) driver = new OpenGl_GraphicDriver(disp, Standard_True);
     driver->ChangeOptions().buffersNoSwap = Standard_True;
     Handle(V3d_Viewer) viewer = new V3d_Viewer(driver);
     viewer->SetDefaultLights();
     viewer->SetLightOn();
     Handle(V3d_View) view = viewer->CreateView();
+#if defined(DATUM_RENDER_XW)
+    Handle(Xw_Window) win =
+        new Xw_Window(disp, "datum render", 0, 0, static_cast<Standard_Integer>(w),
+                      static_cast<Standard_Integer>(hgt));
+    win->SetVirtual(Standard_True);
+#else
     Handle(Aspect_NeutralWindow) win = new Aspect_NeutralWindow();
     win->SetSize(static_cast<Standard_Integer>(w),
                  static_cast<Standard_Integer>(hgt));
+#endif
     view->SetWindow(win);
     if (view->Window().IsNull()) {
       throw std::runtime_error("render_shaded: could not set the offscreen window");
@@ -1361,8 +1382,9 @@ rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double 
       ctx->Display(ais, Standard_False);
     }
 
-    // Orient the camera from the requested view direction + page-up. SetProj points the
-    // eye along `(dx,dy,dz)`; SetUp sets the page-up. A degenerate up (parallel to the
+    // Orient the camera from the requested view direction + page-up. SetProj places the
+    // EYE on the `+(dx,dy,dz)` side, looking back at the part (the same side as the HLR
+    // projector — `draw::ViewDir` relies on it); SetUp sets the page-up. A degenerate up (parallel to the
     // direction) makes V3d throw — fall back to the standard iso orientation so a bad up
     // never aborts the render. Then frame the part (FitAll) and draw.
     try {
@@ -1824,9 +1846,13 @@ static bool edge_stays_inside(const TopoDS_Edge& edge, RegionSolid& rs) {
 }
 
 // Select the edges of `solid` lying entirely inside-or-on ONE solid of `region` (the
-// rule above). Throws "E0483: …" for an unusable region.
-static std::vector<TopoDS_Edge> select_edges_in_region(const TopoDS_Shape& solid,
-                                                       const TopoDS_Shape& region) {
+// rule above). Throws "E0483: …" for an unusable region. When `partial` is given, it also
+// collects the SHARP manifold edges that are only PARTLY inside a region solid (some
+// sample IN/ON, but not the whole edge) — the diagnostic for an empty selection ("these
+// edges poke out of your region"); the selection itself is unchanged.
+static std::vector<TopoDS_Edge> select_edges_in_region(
+    const TopoDS_Shape& solid, const TopoDS_Shape& region,
+    std::vector<TopoDS_Edge>* partial = nullptr) {
   std::vector<RegionSolid> rsolids;
   for (TopExp_Explorer ex(region, TopAbs_SOLID); ex.More(); ex.Next()) {
     GProp_GProps props;
@@ -1891,22 +1917,34 @@ static std::vector<TopoDS_Edge> select_edges_in_region(const TopoDS_Shape& solid
     const int nsamples =
         curve.GetType() == GeomAbs_Line ? REGION_SAMPLES_LINE : REGION_SAMPLES_CURVE;
     bool inside_some = false;
+    bool touches = false;  // some sample IN/ON some region solid (only tracked for `partial`)
     for (RegionSolid& rs : rsolids) {
       bool inside = true;
+      int nin = 0;
       for (int k = 0; k < nsamples; ++k) {
         const double t =
             a + (b - a) * static_cast<double>(k) / static_cast<double>(nsamples - 1);
-        if (!region_contains(rs, curve.Value(t))) {
+        if (region_contains(rs, curve.Value(t))) {
+          ++nin;
+        } else {
           inside = false;
-          break;
+          if (partial == nullptr || nin > 0) {
+            break;  // the selection only needs the first miss
+          }
         }
       }
       if (inside && edge_stays_inside(edge, rs)) {
         inside_some = true;
         break;
       }
+      if (nin > 0) {
+        touches = true;
+      }
     }
     if (!inside_some) {
+      if (partial != nullptr && touches && !edge_is_smooth(edge, f1, f2)) {
+        partial->push_back(edge);
+      }
       continue;
     }
     // Rule 2b: skip a SMOOTH edge (the two faces meet tangentially).
@@ -1918,29 +1956,255 @@ static std::vector<TopoDS_Edge> select_edges_in_region(const TopoDS_Shape& solid
   return selected;
 }
 
+// ---- fillet_in / chamfer_in DIAGNOSTICS ------------------------------------------
+// Every failure names the edges involved by their MIDPOINT and LENGTH (mm, 3 decimals,
+// locale-free), listed in a geometric order (quantized midpoint, then length) — never in
+// TopExp order — so the message is a deterministic function of the geometry.
+
+static const std::size_t ROUND_DIAG_LISTED = 8;      // edges listed per message
+static const Standard_Integer ROUND_DIAG_SOLO = 16;  // max per-chain solo trials
+
+// Millimetres to 3 decimals without a locale (snprintf "%.3f"), trailing zeros trimmed,
+// and never "-0".
+static std::string diag_mm(double v) {
+  double q = std::round(v * 1000.0) / 1000.0;
+  if (q == 0.0) {
+    q = 0.0;  // folds -0.0
+  }
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "%.3f", q);
+  std::string out(buf);
+  if (out.find('.') != std::string::npos) {
+    while (!out.empty() && out.back() == '0') {
+      out.pop_back();
+    }
+    if (!out.empty() && out.back() == '.') {
+      out.pop_back();
+    }
+  }
+  return out == "-0" ? "0" : out;
+}
+
+static std::string diag_point(const gp_Pnt& p) {
+  return "(" + diag_mm(p.X()) + ", " + diag_mm(p.Y()) + ", " + diag_mm(p.Z()) + ")";
+}
+
+struct EdgeDiag {
+  double key[4];  // quantized midpoint x, y, z, then length (the sort key)
+  std::string text;
+};
+
+static EdgeDiag edge_diag(const TopoDS_Edge& e) {
+  EdgeDiag d;
+  try {
+    BRepAdaptor_Curve c(e);
+    const double a = c.FirstParameter();
+    const double b = c.LastParameter();
+    if (std::isfinite(a) && std::isfinite(b)) {
+      const gp_Pnt m = c.Value(0.5 * (a + b));
+      const double len = GCPnts_AbscissaPoint::Length(c);
+      if (std::isfinite(len)) {
+        d.key[0] = std::round(m.X() * 1000.0);
+        d.key[1] = std::round(m.Y() * 1000.0);
+        d.key[2] = std::round(m.Z() * 1000.0);
+        d.key[3] = std::round(len * 1000.0);
+        d.text = diag_point(m) + " L=" + diag_mm(len) + "mm";
+        return d;
+      }
+    }
+  } catch (const Standard_Failure&) {
+    // fall through to the "unmeasurable" entry
+  }
+  for (double& k : d.key) {
+    k = std::numeric_limits<double>::max();
+  }
+  d.text = "(an edge with no measurable 3D curve)";
+  return d;
+}
+
+static std::vector<EdgeDiag> sorted_diags(const std::vector<TopoDS_Edge>& edges) {
+  std::vector<EdgeDiag> ds;
+  ds.reserve(edges.size());
+  for (const TopoDS_Edge& e : edges) {
+    ds.push_back(edge_diag(e));
+  }
+  std::sort(ds.begin(), ds.end(), [](const EdgeDiag& x, const EdgeDiag& y) {
+    for (int k = 0; k < 4; ++k) {
+      if (x.key[k] != y.key[k]) {
+        return x.key[k] < y.key[k];
+      }
+    }
+    return x.text < y.text;
+  });
+  return ds;
+}
+
+// "[(x, y, z) L=…mm; …; … and N more]" — edges as midpoint + length, geometric order.
+static std::string describe_edges(const std::vector<TopoDS_Edge>& edges) {
+  const std::vector<EdgeDiag> ds = sorted_diags(edges);
+  std::string out = "[";
+  for (std::size_t i = 0; i < ds.size() && i < ROUND_DIAG_LISTED; ++i) {
+    if (i > 0) {
+      out += "; ";
+    }
+    out += ds[i].text;
+  }
+  if (ds.size() > ROUND_DIAG_LISTED) {
+    out += "; … and " + std::to_string(ds.size() - ROUND_DIAG_LISTED) + " more";
+  }
+  return out + "]";
+}
+
+static bool contains_edge(const std::vector<TopoDS_Edge>& v, const TopoDS_Edge& e) {
+  for (const TopoDS_Edge& x : v) {
+    if (x.IsSame(e)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool edges_share_vertex(const TopoDS_Edge& a, const TopoDS_Edge& b) {
+  TopoDS_Vertex a1, a2, b1, b2;
+  TopExp::Vertices(a, a1, a2);
+  TopExp::Vertices(b, b1, b2);
+  const TopoDS_Vertex av[2] = {a1, a2};
+  const TopoDS_Vertex bv[2] = {b1, b2};
+  for (const TopoDS_Vertex& x : av) {
+    for (const TopoDS_Vertex& y : bv) {
+      if (!x.IsNull() && !y.IsNull() && x.IsSame(y)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// The edges of kernel contour `ic`, in contour order.
+template <typename Builder>
+static std::vector<TopoDS_Edge> contour_edges(Builder& mk, Standard_Integer ic) {
+  std::vector<TopoDS_Edge> out;
+  for (Standard_Integer ie = 1; ie <= mk.NbEdges(ic); ++ie) {
+    out.push_back(mk.Edge(ic, ie));
+  }
+  return out;
+}
+
 // O1 (tangent-chain escape): BRepFilletAPI propagates a round along TANGENT-continuous
 // edge chains, so the kernel contour of a selected seed may include edges OUTSIDE the
-// region. Count the contour edges that were not selected; the caller rejects any.
+// region. Collect the contour edges that were not selected; the caller rejects any.
 template <typename Builder>
-static std::size_t count_propagated_edges(Builder& mk,
-                                          const std::vector<TopoDS_Edge>& selected) {
-  std::size_t escaped = 0;
+static std::vector<TopoDS_Edge> propagated_edges(Builder& mk,
+                                                 const std::vector<TopoDS_Edge>& selected) {
+  std::vector<TopoDS_Edge> escaped;
   for (Standard_Integer ic = 1; ic <= mk.NbContours(); ++ic) {
-    for (Standard_Integer ie = 1; ie <= mk.NbEdges(ic); ++ie) {
-      const TopoDS_Edge& e = mk.Edge(ic, ie);
-      bool known = false;
-      for (const TopoDS_Edge& s : selected) {
-        if (s.IsSame(e)) {
-          known = true;
-          break;
-        }
-      }
-      if (!known) {
-        ++escaped;
+    for (const TopoDS_Edge& e : contour_edges(mk, ic)) {
+      if (!contains_edge(selected, e) && !contains_edge(escaped, e)) {
+        escaped.push_back(e);
       }
     }
   }
   return escaped;
+}
+
+static const char* stripe_status_text(ChFiDS_ErrorStatus st) {
+  switch (st) {
+    case ChFiDS_Ok:
+      return "ok";
+    case ChFiDS_WalkingFailure:
+      return "the rolling-ball walk failed";
+    case ChFiDS_StartsolFailure:
+      return "no start solution";
+    case ChFiDS_TwistedSurface:
+      return "the round surface twists";
+    case ChFiDS_Error:
+    default:
+      return "failed";
+  }
+}
+
+// What the FILLET builder itself reports after a failed build: the faulty tangent chains
+// (with their status, and their edges when there is more than one chain) and the corners
+// (vertices) it could not resolve. Never throws — a diagnostic must not mask the failure.
+static std::string kernel_fault_detail(BRepFilletAPI_MakeFillet& mk) {
+  std::string out;
+  try {
+    const Standard_Integer nc = mk.NbContours();
+    const Standard_Integer nf = mk.NbFaultyContours();
+    for (Standard_Integer i = 1; i <= nf && i <= 4; ++i) {
+      const Standard_Integer ic = mk.FaultyContour(i);
+      out += "; tangent chain " + std::to_string(ic) + " of " + std::to_string(nc) +
+             " fails (" + stripe_status_text(mk.StripeStatus(ic)) + ")";
+      if (nc > 1) {
+        out += ": " + describe_edges(contour_edges(mk, ic));
+      }
+    }
+    std::vector<gp_Pnt> corners;
+    for (Standard_Integer iv = 1; iv <= mk.NbFaultyVertices(); ++iv) {
+      corners.push_back(BRep_Tool::Pnt(mk.FaultyVertex(iv)));
+    }
+    std::sort(corners.begin(), corners.end(), [](const gp_Pnt& a, const gp_Pnt& b) {
+      if (a.X() != b.X()) return a.X() < b.X();
+      if (a.Y() != b.Y()) return a.Y() < b.Y();
+      return a.Z() < b.Z();
+    });
+    for (std::size_t i = 0; i < corners.size() && i < 4; ++i) {
+      out += "; problem corner at " + diag_point(corners[i]);
+    }
+  } catch (...) {
+    // no diagnostic rather than a masked failure
+  }
+  return out;
+}
+
+// The CHAMFER builder exposes no fault report.
+static std::string kernel_fault_detail(BRepFilletAPI_MakeChamfer&) { return std::string(); }
+
+// When the kernel names no culprit and the selection spans several tangent chains, try
+// each chain ALONE on the ORIGINAL solid (diagnostic only — every result is discarded)
+// to tell "chain k fails by itself" from "each works alone; they fail where they meet".
+template <typename Builder>
+static std::string solo_chain_detail(const TopoDS_Shape& solid, Builder& mk,
+                                     const std::vector<TopoDS_Edge>& selected, double size) {
+  std::string out;
+  try {
+    const Standard_Integer nc = mk.NbContours();
+    if (nc < 2 || nc > ROUND_DIAG_SOLO) {
+      return out;
+    }
+    std::vector<Standard_Integer> failing;
+    for (Standard_Integer ic = 1; ic <= nc; ++ic) {
+      bool ok = false;
+      try {
+        Builder solo(solid);
+        for (const TopoDS_Edge& e : selected) {
+          if (mk.Contour(e) == ic) {
+            solo.Add(size, e);
+          }
+        }
+        solo.Build();
+        ok = solo.IsDone() && !solo.Shape().IsNull() && BRepCheck_Analyzer(solo.Shape()).IsValid();
+      } catch (...) {
+        ok = false;
+      }
+      if (!ok) {
+        failing.push_back(ic);
+      }
+    }
+    if (failing.empty()) {
+      out = "; each of the " + std::to_string(nc) +
+            " tangent chains rounds on its own — they fail together where they meet, so "
+            "split the region into separate calls (one per chain)";
+    } else {
+      for (std::size_t i = 0; i < failing.size() && i < 4; ++i) {
+        out += "; tangent chain " + std::to_string(failing[i]) + " of " + std::to_string(nc) +
+               " fails on its own: " + describe_edges(contour_edges(mk, failing[i]));
+      }
+    }
+  } catch (...) {
+    out.clear();
+  }
+  return out;
 }
 
 std::size_t OcctCtx::edges_in_region(std::size_t h, std::size_t region) {
@@ -1960,47 +2224,89 @@ std::size_t OcctCtx::edges_in_region(std::size_t h, std::size_t region) {
   }
 }
 
-// Add every selected edge to the builder, reject a tangent-chain escape, build, and
-// return the result (or throw). Shared by the fillet and chamfer branches.
+// Add every selected edge to the builder, reject a declined seed or a tangent-chain
+// escape (naming the edges), build, and return a VALID solid — or throw with a diagnosis
+// of the failure (the kernel's faulty chains / corners, else per-chain solo trials).
+// Shared by the fillet and chamfer branches.
 template <typename Builder>
-static TopoDS_Shape build_round(Builder& mk, const std::vector<TopoDS_Edge>& selected,
-                                double size) {
+static TopoDS_Shape build_round(Builder& mk, const TopoDS_Shape& solid,
+                                const std::vector<TopoDS_Edge>& selected, double size) {
   for (const TopoDS_Edge& e : selected) {
     mk.Add(size, e);  // a chamfer's single-size Add is symmetric (same setback both faces)
   }
   // Add() SILENTLY declines a seed the kernel deems smooth; a selected edge missing from
   // every contour would otherwise be dropped from a "successful" result.
-  std::size_t declined = 0;
+  std::vector<TopoDS_Edge> declined;
   for (const TopoDS_Edge& e : selected) {
     if (mk.Contour(e) == 0) {
-      ++declined;
+      declined.push_back(e);
     }
   }
-  if (declined > 0) {
+  if (!declined.empty()) {
     throw std::runtime_error(
-        "E0483: the kernel declines " + std::to_string(declined) +
-        " selected edge(s) as too smooth to round (their faces meet almost tangentially) — "
-        "shrink the region to exclude them");
+        "E0483: the kernel declines " + std::to_string(declined.size()) +
+        " selected edge(s) as too smooth to round (their faces meet almost tangentially): " +
+        describe_edges(declined) + " — shrink the region to exclude them");
   }
-  const std::size_t escaped = count_propagated_edges(mk, selected);
-  if (escaped > 0) {
+  const std::vector<TopoDS_Edge> escaped = propagated_edges(mk, selected);
+  if (!escaped.empty()) {
+    // Where the chain LEAVES the region: an escaped edge touching a selected one (the
+    // first in geometric order); else the first escaped edge.
+    std::vector<TopoDS_Edge> exits;
+    for (const TopoDS_Edge& e : escaped) {
+      for (const TopoDS_Edge& s : selected) {
+        if (edges_share_vertex(e, s)) {
+          exits.push_back(e);
+          break;
+        }
+      }
+    }
+    const std::vector<EdgeDiag> first = sorted_diags(exits.empty() ? escaped : exits);
     throw std::runtime_error(
         "E0483: the round would propagate along a tangent chain to " +
-        std::to_string(escaped) +
-        " edge(s) outside the region — enlarge the region to cover the whole tangent chain");
+        std::to_string(escaped.size()) + " edge(s) outside the region — the chain leaves "
+        "the region at the edge " + first.front().text + "; outside: " +
+        describe_edges(escaped) + "; selected: " + describe_edges(selected) +
+        " — enlarge the region to cover the whole tangent chain (the kernel rounds a "
+        "tangent chain as a whole; it cannot stop part-way along it)");
   }
-  mk.Build();
-  if (!mk.IsDone()) {
-    throw std::runtime_error("the kernel operation did not converge");
+  std::string failure;
+  try {
+    mk.Build();
+    if (!mk.IsDone()) {
+      failure = "the kernel operation did not converge";
+    }
+  } catch (const Standard_Failure& e) {
+    failure = std::string("the kernel failed: ") + e.GetMessageString();
   }
-  return mk.Shape();
+  TopoDS_Shape result;
+  if (failure.empty()) {
+    result = mk.Shape();
+    if (result.IsNull()) {
+      failure = "the operation produced a null shape";
+    } else if (!TopExp_Explorer(result, TopAbs_SOLID).More()) {
+      failure = "the operation produced no solid";
+    } else if (!BRepCheck_Analyzer(result).IsValid()) {
+      // No silent garbage: the result must ALWAYS be a valid B-rep.
+      failure = "the operation produced an invalid solid";
+    }
+  }
+  if (!failure.empty()) {
+    std::string detail = kernel_fault_detail(mk);
+    if (detail.empty()) {
+      detail = solo_chain_detail(solid, mk, selected, size);
+    }
+    throw std::runtime_error(failure + detail);
+  }
+  return result;
 }
 
 std::size_t OcctCtx::round_in(std::size_t h, std::size_t region, double size,
                               bool chamfer) {
   const std::string op = chamfer ? "chamfer_in" : "fillet_in";
-  // The selected-edge count, kept outside the try so every failure message names it.
+  // The selected-edge count + list, kept outside the try so every failure names them.
   std::size_t nsel = 0;
+  std::string sel_desc;
   try {
     if (!std::isfinite(size) || size <= 0.0) {
       throw std::runtime_error("the size must be positive and finite");
@@ -2014,10 +2320,22 @@ std::size_t OcctCtx::round_in(std::size_t h, std::size_t region, double size,
     nsel = selected.size();
     if (selected.empty()) {
       // Coded for the Rust wrapper (lifted into GeometryError.code) — never a silent
-      // no-op round.
+      // no-op round. The message is COMPLETE (the wrapper only prefixes the op): the
+      // rule, plus the sharp edges that poke out of the region (a second, diagnostic-only
+      // pass — the empty case is already an error).
+      std::vector<TopoDS_Edge> partial;
+      select_edges_in_region(solid, reg, &partial);
+      std::string near = partial.empty()
+                             ? "; no sharp edge of the solid even touches the region"
+                             : "; " + std::to_string(partial.size()) +
+                                   " sharp edge(s) cross the region's boundary (partly "
+                                   "inside): " + describe_edges(partial);
       throw std::runtime_error(
-          "E0483: no edge of the solid lies entirely inside-or-on the region");
+          "E0483: the region selects no edges of the solid — an edge is selected only if it "
+          "lies ENTIRELY inside-or-on the region and is a sharp edge between two faces; "
+          "enlarge or move the region so it fully encloses the edges to round" + near);
     }
+    sel_desc = " " + describe_edges(selected);
     // A round over an INVALID input cannot be trusted; say so distinctly rather than
     // blaming the radius.
     if (!BRepCheck_Analyzer(solid).IsValid()) {
@@ -2025,37 +2343,27 @@ std::size_t OcctCtx::round_in(std::size_t h, std::size_t region, double size,
           "the input solid is not a valid B-rep (BRepCheck), so it cannot be rounded "
           "reliably");
     }
+    // build_round guarantees a non-null, VALID result containing a solid.
     TopoDS_Shape result;
     if (chamfer) {
       BRepFilletAPI_MakeChamfer mk(solid);
-      result = build_round(mk, selected, size);
+      result = build_round(mk, solid, selected, size);
     } else {
       BRepFilletAPI_MakeFillet mk(solid);
-      result = build_round(mk, selected, size);
-    }
-    if (result.IsNull()) {
-      throw std::runtime_error("the operation produced a null shape");
-    }
-    TopExp_Explorer has_solid(result, TopAbs_SOLID);
-    if (!has_solid.More()) {
-      throw std::runtime_error("the operation produced no solid");
-    }
-    // No silent garbage: the result must ALWAYS be a valid B-rep.
-    if (!BRepCheck_Analyzer(result).IsValid()) {
-      throw std::runtime_error("the operation produced an invalid solid");
+      result = build_round(mk, solid, selected, size);
     }
     shapes.push_back(result);
     return shapes.size() - 1;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error("OCCT " + op + " on " + std::to_string(nsel) +
-                             " selected edge(s): " + e.GetMessageString());
+                             " selected edge(s)" + sel_desc + ": " + e.GetMessageString());
   } catch (const std::exception& e) {
     const std::string msg = e.what();
     if (msg.rfind("E0483:", 0) == 0) {
       throw;  // keep the leading code tag intact for the Rust wrapper
     }
-    throw std::runtime_error(op + " on " + std::to_string(nsel) + " selected edge(s): " +
-                             msg);
+    throw std::runtime_error(op + " on " + std::to_string(nsel) + " selected edge(s)" +
+                             sel_desc + ": " + msg);
   } catch (...) {
     throw std::runtime_error("OCCT " + op + ": unknown C++ exception");
   }
@@ -2300,6 +2608,36 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
     throw std::runtime_error(std::string("section: ") + msg);
   } catch (...) {
     throw std::runtime_error("OCCT section: unknown C++ exception");
+  }
+}
+
+bool OcctCtx::section_plane_on_face(std::size_t h, std::size_t axis, double offset) {
+  try {
+    if (axis > 2) {
+      throw std::runtime_error("the section axis must be 0 (X), 1 (Y) or 2 (Z)");
+    }
+    if (!std::isfinite(offset)) {
+      throw std::runtime_error("the section offset must be finite");
+    }
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("the shape to probe is null");
+    }
+    // The SAME test `section` refuses with (face_on_plane), so a plane this probe calls
+    // off-face is never refused by `section` as on-face.
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+      if (face_on_plane(TopoDS::Face(ex.Current()), axis, offset)) {
+        return true;
+      }
+    }
+    return false;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT section_plane_on_face: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("section_plane_on_face: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT section_plane_on_face: unknown C++ exception");
   }
 }
 
@@ -3054,6 +3392,50 @@ BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h) {
     throw std::runtime_error(std::string("measure_bbox: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT measure_bbox: unknown C++ exception");
+  }
+}
+
+BBoxResult measure_bbox_tight(OcctCtx& ctx, std::size_t h) {
+  try {
+    const TopoDS_Shape& shape = ctx.at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("measure_bbox_tight: shape is null");
+    }
+    Bnd_Box box;
+    // The OPTIMAL box of the EXACT geometry (useTriangulation = false, so a mesh cached by
+    // a shaded render never leaks in) with NO tolerance inflation (useShapeTolerance =
+    // false): planar faces are boxed by their edges, curved ones by an extremum search on
+    // the surface — not by B-spline poles / UV rectangles as BRepBndLib::Add does. OCCT's
+    // search is deterministic (fixed-seed). A mesh-only shape (an imported STL) has no
+    // exact geometry -> a void box -> fall back to its triangulation, like measure_bbox.
+    BRepBndLib::AddOptimal(shape, box, Standard_False, Standard_False);
+    if (box.IsVoid()) {
+      BRepBndLib::Add(shape, box, Standard_True);
+    }
+    if (box.IsVoid()) {
+      throw std::runtime_error("measure_bbox_tight: the shape has an empty bounding box");
+    }
+    Standard_Real xmin, ymin, zmin, xmax, ymax, zmax;
+    box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+    if (!std::isfinite(xmin) || !std::isfinite(ymin) || !std::isfinite(zmin) ||
+        !std::isfinite(xmax) || !std::isfinite(ymax) || !std::isfinite(zmax)) {
+      throw std::runtime_error("measure_bbox_tight: measured a non-finite corner");
+    }
+    BBoxResult r;
+    r.min_x = xmin;
+    r.min_y = ymin;
+    r.min_z = zmin;
+    r.max_x = xmax;
+    r.max_y = ymax;
+    r.max_z = zmax;
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT measure_bbox_tight: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("measure_bbox_tight: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT measure_bbox_tight: unknown C++ exception");
   }
 }
 

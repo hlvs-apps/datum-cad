@@ -106,8 +106,33 @@ fn a_region_that_misses_every_edge_is_coded_e0483() {
     assert_eq!(b.edges_in_region(part, far).expect("classify"), 0);
     let err = b.fillet_in(part, far, 1.0).expect_err("an empty selection must fail");
     assert_eq!(err.code.as_deref(), Some("E0483"), "got: {err:?}");
+    // The message is complete (the rule) and says nothing is even close.
+    assert!(err.message.contains("region selects no edges"), "{}", err.message);
+    assert!(err.message.contains("no sharp edge of the solid even touches the region"), "{}", err.message);
     let err = b.chamfer_in(part, far, 1.0).expect_err("an empty selection must fail");
     assert_eq!(err.code.as_deref(), Some("E0483"), "got: {err:?}");
+}
+
+#[test]
+fn an_empty_selection_names_the_edges_poking_out_of_the_region() {
+    // A region x 12..28 is SHORTER than the mouth's long edges (x 10..30): nothing is
+    // selected, and the message names the two long mouth edges that cross its boundary
+    // (midpoint + length, geometric order) — the edges the author meant to cover.
+    let mut b = OcctBackend::new();
+    let part = slotted_block(&mut b);
+    let short = b.box3(16.0, 10.0, 4.0).expect("region");
+    let short = b.translate(short, 12.0, 10.0, 18.0).expect("place region");
+    assert_eq!(b.edges_in_region(part, short).expect("classify"), 0);
+    let err = b.fillet_in(part, short, 1.0).expect_err("nothing lies wholly inside");
+    assert_eq!(err.code.as_deref(), Some("E0483"), "got: {err:?}");
+    assert!(
+        err.message.contains(
+            "2 sharp edge(s) cross the region's boundary (partly inside): \
+             [(20, 12, 20) L=20mm; (20, 18, 20) L=20mm]"
+        ),
+        "{}",
+        err.message
+    );
 }
 
 #[test]
@@ -203,6 +228,18 @@ fn a_selection_that_would_propagate_along_a_tangent_chain_is_e0483() {
         "expected the E0483 tangent-chain refusal (not an empty selection), got {:?}",
         err.iter().map(|d| (&d.code, &d.message)).collect::<Vec<_>>()
     );
+    // The refusal says WHERE the chain leaves the region and names the selected edge
+    // (midpoint + length), with the op prefix added once by the lowering.
+    let d = err.iter().find(|d| d.code.as_deref() == Some("E0483")).expect("E0483");
+    assert!(d.message.starts_with("fillet_in: the round would propagate"), "{}", d.message);
+    assert!(d.message.contains("the chain leaves the region at the edge ("), "{}", d.message);
+    assert!(d.message.contains("selected: [(20, 19, 10) L=12mm]"), "{}", d.message);
+    assert!(d.message.contains("cannot stop part-way"), "{}", d.message);
+    // Deterministic: an independent backend produces the identical message.
+    let mut again = OcctBackend::new();
+    let err2 = lower(result.design.as_ref().unwrap(), &mut again).expect_err("same refusal");
+    let d2 = err2.iter().find(|d| d.code.as_deref() == Some("E0483")).expect("E0483");
+    assert_eq!(d.message, d2.message);
 }
 
 #[test]
@@ -235,6 +272,22 @@ fn fillet_in_end_to_end_on_a_cut_part_and_e0430_for_an_oversized_radius() {
         .unwrap_or_else(|| panic!("expected E0430, got {err:?}"));
     assert!(d.message.contains("radius 20mm"), "message names the radius: {}", d.message);
     assert!(d.message.contains("4 selected edge"), "message names the count: {}", d.message);
+    // ... and the edges themselves, by midpoint + length in geometric order ...
+    assert!(
+        d.message.contains(
+            "4 selected edge(s) [(10, 15, 20) L=6mm; (20, 12, 20) L=20mm; (20, 18, 20) L=20mm; \
+             (30, 15, 20) L=6mm]"
+        ),
+        "message lists the selected edges: {}",
+        d.message
+    );
+    // ... and a diagnosis: the kernel's failing tangent chain / corner, or (four separate
+    // chains here) which chain fails on its own.
+    assert!(
+        d.message.contains("tangent chain") || d.message.contains("problem corner"),
+        "message diagnoses the failure: {}",
+        d.message
+    );
 }
 
 #[test]
@@ -310,4 +363,57 @@ fn a_shallow_ridge_the_kernel_would_decline_is_treated_as_smooth() {
     assert_eq!(b.edges_in_region(prism, both).expect("classify"), 1);
     let rounded = b.fillet_in(prism, both, 1.0).expect("round the sharp corner only");
     assert!(b.volume(rounded).unwrap() < b.volume(prism).unwrap());
+}
+
+/// A 60×30×20 block with a roomy slot (x 5..25, y 10..20, 10 deep) and a NARROW 2×1 slot
+/// (x 35..55, y 14..16, z 19..20), plus one region covering both mouths.
+fn two_slot_block(b: &mut OcctBackend) -> (Handle, Handle) {
+    let block = b.box3(60.0, 30.0, 20.0).expect("block");
+    let roomy = b.box3(20.0, 10.0, 11.0).expect("roomy tool");
+    let roomy = b.translate(roomy, 5.0, 10.0, 10.0).expect("place roomy");
+    let narrow = b.box3(20.0, 2.0, 2.0).expect("narrow tool");
+    let narrow = b.translate(narrow, 35.0, 14.0, 19.0).expect("place narrow");
+    let part = b.cut(block, roomy).expect("cut roomy");
+    let part = b.cut(part, narrow).expect("cut narrow");
+    let region = b.box3(56.0, 16.0, 2.0).expect("region");
+    let region = b.translate(region, 2.0, 7.0, 19.0).expect("place region");
+    (part, region)
+}
+
+/// The part of a kernel-failure message AFTER the failure itself — the diagnosis.
+fn diagnosis_of(message: &str) -> &str {
+    message
+        .split_once("did not converge")
+        .unwrap_or_else(|| panic!("names the kernel failure: {message}"))
+        .1
+}
+
+#[test]
+fn a_failing_round_names_the_tangent_chains_that_fail() {
+    // A 1.5 mm round fits the roomy slot but not the narrow one, so the whole call fails —
+    // and the message must point at the NARROW slot's chains, never the roomy one's.
+    let mut b = OcctBackend::new();
+    let (part, region) = two_slot_block(&mut b);
+
+    // Fillet: the kernel's own fault report (faulty chains + their status).
+    let err = b.fillet_in(part, region, 1.5).expect_err("too big for the narrow slot");
+    assert_eq!(err.code, None, "a kernel failure (E0430 upstream), not a region error");
+    assert!(err.message.contains("selected edge(s) [("), "lists the selection: {}", err.message);
+    let diagnosis = diagnosis_of(&err.message);
+    assert!(diagnosis.contains("fails ("), "the kernel's chain status: {diagnosis}");
+    assert!(diagnosis.contains("(45, 14, 20) L=20mm"), "a narrow-slot edge: {diagnosis}");
+    assert!(!diagnosis.contains("(15, 10, 20)"), "never blames the roomy slot: {diagnosis}");
+
+    // Chamfer: no kernel fault report, so each chain is tried alone on the original solid.
+    let err = b.chamfer_in(part, region, 1.5).expect_err("too big for the narrow slot");
+    let diagnosis = diagnosis_of(&err.message);
+    assert!(diagnosis.contains("fails on its own"), "solo-trial verdict: {diagnosis}");
+    assert!(diagnosis.contains("(45, 14, 20) L=20mm"), "a narrow-slot edge: {diagnosis}");
+    assert!(!diagnosis.contains("(15, 10, 20)"), "never blames the roomy slot: {diagnosis}");
+
+    // Deterministic: an independent backend writes the identical message.
+    let mut again = OcctBackend::new();
+    let (p2, r2) = two_slot_block(&mut again);
+    let err2 = again.chamfer_in(p2, r2, 1.5).expect_err("same failure");
+    assert_eq!(err.message, err2.message);
 }

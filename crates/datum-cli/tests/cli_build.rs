@@ -2213,8 +2213,33 @@ fn draw_section_output_is_byte_identical_across_two_runs_in_every_format() {
 }
 
 #[test]
-fn draw_section_plane_outside_or_on_a_face_exits_one_with_e0484() {
-    for (spec, why) in [("x=999", "misses the part"), ("z=10", "coincides with a planar face")] {
+fn draw_section_plane_on_a_face_is_nudged_with_a_note() {
+    // z = 10 lies exactly on a planar face of the dock: the drawing still succeeds, cut
+    // just past the face, and both the CLI and the sheet say where it was cut.
+    let out = unique_tmp("datum_cli_draw_section_nudge", "svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("section_and_fillet_in.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--section",
+        "z=10",
+    ]);
+    assert_eq!(code, Some(0), "an on-face plane is nudged, not refused:\n{stdout}{stderr}");
+    assert!(
+        stdout.contains("note: SECTION Z=10 lies on a planar face of the part; cut at Z=10.01"),
+        "{stdout}"
+    );
+    let svg = std::fs::read_to_string(&out).expect("the drawing is written");
+    assert!(svg.contains(r#"data-section="SECTION Z=10""#), "{svg}");
+    assert!(svg.contains("SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)"), "{svg}");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_section_plane_outside_the_part_exits_one_with_e0484() {
+    for (spec, why) in [("x=999", "misses the part"), ("z=-999", "misses the part")] {
         let out = unique_tmp("datum_cli_draw_section_e0484", "svg");
         let _ = std::fs::remove_file(&out);
         let (code, stdout, stderr) = run_code(&[

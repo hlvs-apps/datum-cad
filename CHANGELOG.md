@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## Unreleased
+
+### Changed
+
+- **`datum draw` views are now seen from the correct side (third-angle) — intentional
+  default-output change.** TOP was really seen from below and RIGHT from the left, so top-face
+  slots/pockets drew dashed. TOP is now seen from above (`+Y` up), RIGHT from `+X` (`+Y` right),
+  ISO from front-right-above (was back-right-above), FRONT unchanged; the title block states
+  `3rd-angle projection`. Every default sheet (svg/pdf/png), the configure GUI plans and the
+  robot-plan sheets change accordingly; still byte-deterministic.
+
+### Fixed
+
+- **Drawing title-block `overall` is the TIGHT bounding box** (new backend op
+  `measure_bbox_tight`, OCCT `BRepBndLib::AddOptimal`, no tolerance inflation): the E90 phone
+  bin now reads 59.53 mm tall instead of 66.5 mm. The `--section` extent check uses it too.
+  Internal safety bounds (sweep/insertion/retraction lengths, grasp boxes) keep the fast
+  conservative box.
+- **`datum draw --section` on a face no longer fails:** a plane lying exactly on a planar face
+  (a pocket floor, a step) is cut 0.01 mm past it (`+axis` first, then `−axis`), labelled
+  `SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)` with a `note:`; `E0484` only when neither
+  nudge sections the part (the message lists each plane tried).
+- **`fillet_in` / `chamfer_in` errors name the edges:** every E0483 / E0430 / E0433 lists the
+  edges by midpoint + length (geometric order): an empty selection names the sharp edges crossing
+  the region's boundary, a tangent-chain escape says where the chain leaves the region, a kernel
+  failure names the failing tangent chain(s) and corners (fillet: the kernel's fault report;
+  chamfer / several chains: each chain tried alone, diagnostic only).
+- **Robot-plan grasp uses the tight box** (the grip point sits on the part, not on a loose
+  box above a curved top); configure-GUI dimension projection uses the projector's page-Y.
+- **`--color` / robot-plan shaded renders work under Xvfb:** the offscreen view was bound to a
+  native-handle-less `Aspect_NeutralWindow`, which OCCT's GLX path rejects (`BadWindow`) even on
+  a virtual display; it now uses a hidden `Xw_Window`, so `xvfb-run` makes the 15 display tests
+  (and `datum draw --color` on a headless box) pass.
+- **Clippy gate:** two `collapsible_match` errors from the newer clippy in `history.rs`.
+
 ## [0.9.0.0] - 2026-07-07
 
 This release brings the whole **robot-assembly** line of work onto `main`: the declared

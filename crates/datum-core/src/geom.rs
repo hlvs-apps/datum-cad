@@ -771,6 +771,21 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Whether the axis-aligned plane `p[axis] = offset` lies ON a planar face of solid
+    /// `h` (the face's trimmed extent sits on the plane within 1e-6 mm) — the probe
+    /// `datum draw --section` uses to NUDGE such a plane off the face (see
+    /// [`crate::draw::project_sections`]) instead of failing. A measurement: it builds
+    /// nothing. The default answers `false`, which is safe — [`section`](Self::section)
+    /// itself still refuses an on-face plane with `E0484`, never cutting ambiguously.
+    fn section_plane_on_face(
+        &mut self,
+        _h: Handle,
+        _axis: usize,
+        _offset: f64,
+    ) -> GeometryResult<bool> {
+        Ok(false)
+    }
+
     /// Triangulate solid `h` into a [`TriMesh`] for in-process 3D preview ("Lane A" of
     /// the `datum configure` GUI) — the built solid as a triangle mesh the viewport
     /// renders directly, WITHOUT round-tripping through an STL file on disk. The mesh
@@ -899,9 +914,17 @@ pub trait GeometryBackend {
     /// the given shape.
     ///
     /// Errors: an `Err` with code `E0483` when the region selects NO edge (never a
-    /// silent no-op); any other `Err` is a kernel fillet failure (mapped to E0430
-    /// upstream, its message naming the selected edge count). The default errors so
-    /// focused test mocks need not provide it; the real backends implement it.
+    /// silent no-op), when the kernel declines a selected edge as too smooth, or when the
+    /// round would propagate along a tangent chain to edges OUTSIDE the region (the kernel
+    /// rounds whole tangent chains; it cannot stop part-way). The E0483 message is
+    /// COMPLETE — the caller only prefixes the op — and names the edges involved by
+    /// midpoint + length (for an empty selection, the sharp edges poking out of the
+    /// region; for an escape, where the chain leaves it). Any other `Err` is a kernel
+    /// fillet failure (mapped to E0430 upstream), its message naming the selected edge
+    /// count and edges plus the diagnosis: the fillet builder's faulty tangent chains and
+    /// problem corners, else — for several chains — which chain fails on its own (or that
+    /// each works alone and they fail where they meet). The default errors so focused test
+    /// mocks need not provide it; the real backends implement it.
     fn fillet_in(&mut self, _h: Handle, _region: Handle, _radius: f64) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not support region-selected filleting (fillet_in unimplemented)",
@@ -1090,11 +1113,21 @@ pub trait GeometryBackend {
     /// This is a MEASUREMENT (like [`GeometryBackend::volume`]): a backend that
     /// cannot measure (the dependency-free [`StubBackend`]) returns an `Err`, never a
     /// fabricated number. The returned value is guaranteed finite and non-negative.
+    ///
+    /// The box is CONSERVATIVE, not tight: `BRepBndLib::Add` boxes B-spline control
+    /// poles, a planar face's UV rectangle and the shape tolerances, so on filleted /
+    /// tilted / post-boolean geometry it can over-state the extent by millimetres. That
+    /// is the safe direction for the ALGORITHMIC callers (sweep, insertion and retraction
+    /// lengths); a REPORTED dimension uses [`GeometryBackend::measure_bbox_tight`].
     fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64>;
 
     /// The axis-aligned bounding box (mm) of solid `h`. The OCCT backend builds the
     /// exact-geometry box (`Bnd_Box` + `BRepBndLib::Add`, like
-    /// [`GeometryBackend::bounding_extent`]) and returns its `min`/`max` corners.
+    /// [`GeometryBackend::bounding_extent`]) and returns its `min`/`max` corners. Like
+    /// `bounding_extent` it is a fast CONSERVATIVE enclosure (it may be looser than the
+    /// part) — right for safety bounds (motion-inference radii); a dimension shown to
+    /// the user, or a point placed ON the part (the robot-plan grip), comes from
+    /// [`GeometryBackend::measure_bbox_tight`].
     ///
     /// The default errors so a backend that measures no boxes need not provide it — an
     /// unmeasurable `measure_bbox` surfaces as a clean `Err` (mapped to *indeterminate*
@@ -1104,6 +1137,21 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not support bounding-box measurement (measure_bbox unimplemented)",
         ))
+    }
+
+    /// The TIGHT axis-aligned bounding box (mm) of solid `h` — the box a REPORTED
+    /// dimension uses (the `datum draw` title block's `overall`, the `--section` extent
+    /// check). The OCCT backend uses `BRepBndLib::AddOptimal` on the exact geometry with
+    /// no tolerance inflation (a mesh-only shape such as an imported STL falls back to
+    /// its triangulation), so a filleted or tilted part reports its true extent instead of
+    /// [`measure_bbox`](Self::measure_bbox)'s conservative one. Deterministic for a given
+    /// shape; callers quantize before display.
+    ///
+    /// The default delegates to [`measure_bbox`](Self::measure_bbox), so a backend (or a
+    /// focused test mock) with a single box notion need not provide both; an
+    /// unmeasurable box is an `Err`, never a fabricated one.
+    fn measure_bbox_tight(&mut self, h: Handle) -> GeometryResult<BBox> {
+        self.measure_bbox(h)
     }
 
     /// The world-space VOLUMETRIC centroid (mm) — the true center of mass — of solid `h`.
@@ -3731,18 +3779,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         };
         result.map_err(|e| {
             let span = e.span.unwrap_or(span);
+            // The backend writes the COMPLETE E0483 explanation — an empty selection (the
+            // containment rule + the sharp edges poking out of the region), a tangent-chain
+            // escape (where the chain leaves the region), kernel-declined seeds (which
+            // edges) — so only the op is added here; never re-worded by guessing the case.
             if e.code.as_deref() == Some("E0483") {
-                return Diagnostic::error(
-                    format!(
-                        "{op}: the region selects no edges of the solid — an edge is selected only \
-                         if it lies ENTIRELY inside-or-on the region and is a sharp edge between \
-                         two faces; enlarge or move the region so it fully encloses the edges to \
-                         round ({})",
-                        e.message
-                    ),
-                    span,
-                )
-                .with_code("E0483");
+                return Diagnostic::error(format!("{op}: {}", e.message), span).with_code("E0483");
             }
             let verb = match kind {
                 RoundKind::Fillet => "fillet",
@@ -6933,11 +6975,16 @@ mod tests {
             fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
                 self.0.write_stl(h, p, d)
             }
+            // The backend owns the message text: a coded E0483 carries its complete
+            // explanation; an uncoded kernel failure names the selected-edge count.
             fn fillet_in(&mut self, _h: Handle, _r: Handle, _s: f64) -> GeometryResult<Handle> {
-                let e = GeometryError::new("fillet_in on 4 selected edge(s): did not converge");
                 Err(match self.1 {
-                    Some(code) => e.with_code(code),
-                    None => e,
+                    Some(code) => GeometryError::new(
+                        "the region selects no edges of the solid — an edge is selected only if \
+                         it lies ENTIRELY inside-or-on the region",
+                    )
+                    .with_code(code),
+                    None => GeometryError::new("fillet_in on 4 selected edge(s): did not converge"),
                 })
             }
         }
@@ -6952,8 +6999,8 @@ mod tests {
             .expect_err("an empty selection fails");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0483")
-                && d.message.contains("region selects no edges")),
-            "got {err:?}"
+                && d.message.starts_with("fillet_in: the region selects no edges")),
+            "the backend's E0483 text is passed through, prefixed with the op: {err:?}"
         );
         let err = lower(&design, &mut Refuses(StubBackend::new(), None))
             .expect_err("a kernel failure fails");

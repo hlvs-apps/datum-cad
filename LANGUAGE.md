@@ -873,7 +873,15 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   selects **no** edge — or whose round the kernel would **propagate** along a tangent-continuous chain
   to edges outside the region, or that is not a valid closed solid — is `E0483`; a kernel failure
   (radius too large for the shortest selected edge or its faces) is `E0430` / `E0433`, naming the size
-  and the selected-edge count. Example — the lead-in round on a slot's mouth:
+  and the selected-edge count. Every one of these messages **names the edges** by midpoint and length
+  (`(20, 12, 20) L=20mm`, in a fixed geometric order, at most 8 listed): an empty selection lists the
+  sharp edges that cross the region's boundary (the ones you probably meant), a tangent-chain escape
+  says where the chain leaves the region, and a kernel failure names the failing tangent chain(s) and
+  problem corner — or, for several chains, which one fails on its own, or that each rounds alone and
+  they fail where they meet (then split the region into separate calls). **Limitation:** the kernel
+  rounds a tangent-continuous chain as a whole — a round cannot stop part-way along a chain, so the
+  region must cover the entire chain (e.g. the whole mouth loop of a rounded-end slot). Example — the
+  lead-in round on a slot's mouth:
   `fillet_in(cut(body, slot), 2.0mm, move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm))`.
 - `edge_between(a, b)` (Approach C) names the **single edge shared by two adjacent faces** — pass
   it to `fillet_edges`/`chamfer_edges`. The faces must be adjacent and on the same solid, sharing
@@ -1316,8 +1324,17 @@ Subcommands (each accepts a `.datum` file or a module directory):
   single emitted deliverable, and write a **deterministic 2D engineering drawing** (M11). The
   emitted solid is HLR-projected from the OCCT B-rep into the **four** standard views —
   **front, top, right, iso** — and laid out in a fixed 2×2 grid on a 297×210 (A4) sheet, with
-  view labels and a **title block** (part name, measured overall W×D×H mm, scale, units,
-  `datum cad v<VERSION>`, sheet 1/1). The **output format is chosen by the extension**:
+  view labels and a **title block** (part name, measured overall W×D×H mm, scale, units, the
+  projection method, `datum cad v<VERSION>`, sheet 1/1). The sheet is a **third-angle projection**
+  (stated in the title block): every view is the part seen **from** the side it is named after —
+  **FRONT** from `−Y` (`+X` right, `+Z` up), **TOP** from **above** (`+Z`; `+X` right, `+Y` up, so
+  the part's front edge is the view's bottom edge, next to FRONT), **RIGHT** from `+X` (`+Y` right,
+  `+Z` up, front edge on the left, next to FRONT), and **ISO** from front-right-above (`+X −Y +Z`),
+  showing those same three faces. A feature on the top face is therefore **solid** in TOP, not dashed.
+  The **overall** W×D×H is the part's **tight** bounding box (OCCT `BRepBndLib::AddOptimal`, exact
+  geometry, no tolerance inflation), so a filleted or tilted part reports its true size (the fast
+  conservative box the solver uses internally for sweep / insertion / grasp bounds can be millimetres
+  larger). The **output format is chosen by the extension**:
   - **`.svg`** — the Phase-1 deterministic SVG vector sheet.
   - **`.pdf`** — a deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14
     Helvetica) — the literal Pillar-1 "vector PDF drawing" (validated with `qpdf --check`).
@@ -1346,8 +1363,11 @@ Subcommands (each accepts a `.datum` file or a module directory):
   right, `+Z` up); `Z` sections from `+Z`, a plan view looking down (`+X` right, `+Y` up). Sections share
   the four-view scale unless one would not fit its slot (then one smaller shared scale, named in each
   label). The line drawing stays **byte-deterministic** in all three formats, and a sheet **without**
-  `--section` is byte-for-byte unchanged. A plane outside the part's extent, lying on a planar face, or
-  cutting no material is **`E0484`** (exit **1**, never a blank view); a malformed spec or more than 8
+  `--section` is byte-for-byte unchanged. A plane lying exactly **on a planar face** (a pocket floor, a
+  step) is cut **0.01 mm past it** instead — `+axis` first, then `−axis` — and the view is labeled
+  `SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)` with a `note:` on stdout (the section keeps its requested
+  identity, e.g. SVG `data-section="SECTION Z=10"`). A plane outside the part's extent, cutting no material,
+  or on a face where neither nudge sections the part is **`E0484`** (exit **1**, never a blank view); a malformed spec or more than 8
   sections is a usage error (exit **2**). On a `--color` sheet, sections stay line views.
 
   **Hidden (dashed) lines.** A feature occluded behind material — e.g. a through-bore in an edge-on
@@ -1357,7 +1377,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
 
   **`--color` — OCCT shaded render.** Pass `--color` to render each view as a proper **shaded 3D
   solid** through OpenCascade's actual renderer (the V3d / OpenGl engine, offscreen via
-  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. You get real
+  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. It needs an X
+  display (the OCCT renderer is GLX); on a headless machine run it under a virtual one,
+  e.g. `xvfb-run -a datum draw part.datum -o part.png --color` (with no display at all it is
+  `E0471`). You get real
   shading, correct **hidden-surface removal**, and **holes that are real holes** (a through-bore reads
   as an actual hole, not a black edge over a solid fill). Each SOLID is drawn in its own per-part
   palette color, so the two gears of a pair read as distinct parts while surfaces *within* a part read

@@ -685,7 +685,7 @@ disambiguation.
 | E0463 | — | `insertion_channel`'s **insert is an STL mesh** (no reliable analytic offset/sweep — supply a STEP solid), or its `insertion_channel_fit` class has **no positive clearance** (an interference/transition fit — use a clearance shaft class g6/f7) |
 | E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
-| E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **coincides with a planar face** of the part, or **cuts no material** (passes through a gap between bodies) — never a blank section view |
+| E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -948,17 +948,21 @@ disambiguation.
   typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
   a grayscale line drawing while reporting success, it errors, and the message carries the first
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
-  views surface as `note:` lines.) **Fix:** run where an OCCT/GL context is available, or drop `--color` to
-  emit the wireframe line drawing.
+  views surface as `note:` lines.) **Fix:** run where an X display is available — on a headless machine
+  under a virtual one (`xvfb-run -a datum draw … --color`; the OCCT renderer is GLX and renders offscreen
+  into an FBO behind a hidden window) — or drop `--color` to emit the wireframe line drawing.
 - **`E0484` (draw): a `--section` plane cannot produce a section view.** Fired by `datum draw --section
   <axis>=<offset>` (localized at the drawn part's `emit`), never a blank or silently-wrong view, when the plane
   `p[axis] = offset` (a) lies **outside** — or exactly on the boundary of — the part's measured extent along
-  that axis (the message names the extent, e.g. `its X extent is 0..80 mm`); (b) **coincides with a planar
-  face** of the part (e.g. `z=10` on a slot floor at `z = 10`: is that face cut material or an existing
-  boundary? — refused as ambiguous); or (c) **cuts no material** (it passes through a gap between separate
-  bodies of a `union`). More than 8 sections on one sheet is also `E0484` from the API (the CLI rejects it
-  earlier as a usage error, exit `2`, like a malformed spec such as `q=1`, `x=inf` or `x=3cm`). **Fix:** pick an
-  offset strictly inside the extent, nudge it off the face (`z=10.01`), or move it onto a body.
+  that axis (the message names the extent, e.g. `its X extent is 0..80 mm`); (b) **cuts no material** (it
+  passes through a gap between separate bodies of a `union`); or (c) lies **on a planar face** of the part
+  (e.g. `z=10` on a slot floor at `z = 10`) **and** neither nudged plane works. An on-face plane is normally
+  NOT an error: the drawing cuts 0.01 mm past the face instead — first toward `+axis`, then `−axis` — labels
+  the view `SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)` and prints a `note:`. Only when both nudges fail
+  (each is outside the part, also on a face, or cuts nothing) is it `E0484`, listing every plane tried and
+  why. More than 8 sections on one sheet is also `E0484` from the API (the CLI rejects it earlier as a usage
+  error, exit `2`, like a malformed spec such as `q=1`, `x=inf` or `x=3cm`). **Fix:** pick an offset strictly
+  inside the extent and clearly inside the material, or move it onto a body.
 - **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
   Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
   checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in
@@ -1033,8 +1037,17 @@ disambiguation.
   mean (a thin box hugging them, a couple of mm past each end, is the idiom), e.g.
   `move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm)` around a 70×12 slot mouth at `z = 50`; (b)
   enlarge the region to cover the **whole** tangent chain (the entire mouth loop); (c) build the region from
-  `box`/`cylinder` solids. A kernel failure on a non-empty selection is `E0430` (fillet) / `E0433` (chamfer),
-  not `E0483` — reduce the size; a non-positive size is `E0429` / `E0432`.
+  `box`/`cylinder` solids. The message names the edges involved by midpoint and length (e.g.
+  `(20, 12, 20) L=20mm`, fixed geometric order, at most 8): for (a) the sharp edges that **cross** the region's
+  boundary — the edges to cover — or "no sharp edge of the solid even touches the region"; for (b) the edge
+  where the chain **leaves** the region plus the edges outside it, or the declined edges. The kernel cannot
+  end a round part-way along a tangent chain, so (b) is fixed by covering the chain, never by shrinking it.
+  A kernel failure on a non-empty selection is `E0430` (fillet) / `E0433` (chamfer), not `E0483` — its message
+  lists the selected edges and diagnoses the failure: the fillet kernel's failing tangent chain(s) (with
+  status, e.g. `no start solution`) and problem corners, or — when the kernel names none and there are several
+  chains — which chain fails on its own, or that each rounds alone and they fail where they meet (split the
+  region into one call per chain). Reduce the size for the chain named; a non-positive size is `E0429` /
+  `E0432`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**

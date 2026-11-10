@@ -185,7 +185,9 @@ pub struct Manifest {
 }
 
 /// Build the robot-assembly [`Manifest`], measuring each part's OWN-FRAME grasp
-/// bounding box with `backend` via [`GeometryBackend::measure_bbox`].
+/// TIGHT bounding box with `backend` via [`GeometryBackend::measure_bbox_tight`] (the
+/// grip point and jaw width are reported measurements of the part; the conservative
+/// box can sit millimetres above a curved top and put the jaws in the air).
 ///
 /// Each member's own-frame geometry is lowered ([`lower_shape_to`]) at its CAD frame
 /// (NOT its assembled placement) and its AABB measured; the grasp is derived from
@@ -211,7 +213,7 @@ pub fn build_manifest(
                 .with_code("E0602")
             })
         })?;
-        backend.measure_bbox(handle).map_err(|e| {
+        backend.measure_bbox_tight(handle).map_err(|e| {
             let mut d = e.into_diagnostic(span);
             if d.code.is_none() {
                 d = d.with_code("E0602");

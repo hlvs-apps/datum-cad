@@ -242,6 +242,11 @@ struct OcctCtx {
   std::size_t section(std::size_t h, std::size_t axis, double offset, bool keep_above,
                       rust::Vec<double>& out_faces);
 
+  // True iff the plane p[axis] = offset lies ON a planar face of `h` (the face's tight
+  // trimmed extent along `axis` within 1e-6 mm of the plane at both ends) — the probe
+  // `datum draw --section` uses to nudge such a plane off the face. Builds nothing.
+  bool section_plane_on_face(std::size_t h, std::size_t axis, double offset);
+
   // Sweep + loft (Pillar 2 Phase 3).
   // Drag the planar profile FACE `h` along an EXACT spine the lowerer parameterized:
   //   `kind` 0 = ARC: a true circular-arc edge of `radius` swept through `angle`
@@ -363,6 +368,13 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code);
 // to the triangulation for a mesh-only STL) and returns its {min,max} corners. A null /
 // void-box shape throws (-> a Rust Err), never a fabricated box.
 BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h);
+
+// The TIGHT axis-aligned bounding box (mm) — what a REPORTED dimension uses (the drawing
+// title block, the section extent check). BRepBndLib::AddOptimal on the exact geometry,
+// no tolerance inflation (measure_bbox's BRepBndLib::Add boxes B-spline poles / planar UV
+// rectangles / tolerances and can be millimetres loose); a mesh-only STL falls back to its
+// triangulation. A null / void-box shape throws (-> a Rust Err).
+BBoxResult measure_bbox_tight(OcctCtx& ctx, std::size_t h);
 
 // Measure a solid's VOLUMETRIC centroid (center of mass, mm). A FREE function (returns
 // the shared `CentroidResult` struct, like `measure_bbox`). Uses BRepGProp::VolumeProperties

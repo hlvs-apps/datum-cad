@@ -164,6 +164,12 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Source: M11 drawings spec §7(c) / `.context/m11-hidden-lines-spec.md`._
 
 - **[DONE — Phase 2] OCCT shaded render (`datum draw --color`)** — ✅ `64febc4` (superseded `1813a24`)  
+  _2026-11-10: it now runs under Xvfb (`xvfb-run -a …`): the view was bound to an
+  `Aspect_NeutralWindow` with no native handle, which this GLX-only OCCT build rejects
+  (`BadWindow (X_GetWindowAttributes)`) even on a virtual display; it now creates a hidden
+  (virtual) `Xw_Window` after initializing the driver (so the window gets the GLX visual). All 15
+  display-dependent tests pass under `xvfb-run`. Rendering with NO X server at all would need an
+  EGL-built OCCT (pbuffer surface) — not available in the `datum-tight` image._  
   Opt-in `--color` is now a real **OpenCascade shaded render** — not face fills. Each view is rendered
   offscreen by the V3d / OpenGl engine (`V3d_View::ToPixMap`, orthographic, white bg) via the new
   `render_shaded` op: real shading, correct **hidden-surface removal**, **real holes** (a bore is an
@@ -219,8 +225,14 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Effort: human ~1 wk → CC a session (deterministic 2D dimension-line layout is the bulk of it)._  
   _Source: M11 drawings spec §7(d)._
 
-- **[P2] The standard TOP and RIGHT views are seen from the WRONG side (BOTTOM / LEFT)**  
-  **Priority:** P2  
+- **[DONE] The standard TOP and RIGHT views are seen from the WRONG side (BOTTOM / LEFT)**  
+  _Done: `ViewDir::Top` is now `dir = (0,0,1), up = (0,1,0)` (seen from above), `ViewDir::Right`
+  `dir = (1,0,0), up = (0,0,1)` (seen from +X), and the ISO moved from `(1,1,1)` (back-right-top) to
+  `(1,-1,1)` (front-right-top) so it shows the same three faces. The title block now states
+  `3rd-angle projection`; the frozen-sheet fixture was re-baselined for that text row (its 2D
+  segments are fixed data, so the flip itself does not move it; the CLI determinism tests compare
+  two runs, not goldens). New OCCT test `drawing_views.rs` pins TOP/RIGHT pocket mouths as VISIBLE.
+  The configure GUI plans and robot-plan sheets follow automatically (same `ViewDir`)._  
   Found while building `--section`: the HLR projector's eye sits on the `+dir` side of
   `project_hlr`'s view direction (verified: `dir = (0,0,1)` sees a top blind hole as 35 visible /
   0 hidden segments, `dir = (0,0,-1)` as 4 visible / 31 hidden). `ViewDir::Top` uses
@@ -377,7 +389,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   kernel-declined seeds refused as `E0483`), so a
   finished, multiply-cut part's hole rims / channel mouth can be treated after the cuts. The
   tag-tracking fix below (edge identity through booleans) remains a possible future refinement but
-  is no longer blocking. Original entry:
+  is no longer blocking. Every E0483/E0430/E0433 now names the edges (midpoint + length) and, for a
+  kernel failure, the failing tangent chain(s) / corner (2026-11-10).
+  _Known limitation (not planned):_ `BRepFilletAPI_MakeFillet` always rounds a whole tangent chain;
+  the public API has no way to END a round at an interior vertex of a chain (only whole-contour
+  removal or variable radius > 0), so a region covering part of a rounded-end slot's mouth stays an
+  `E0483` (cover the whole loop). A sequential per-chain retry was considered and rejected in review:
+  it would not fix a single-chain failure, and its corner geometry would depend on the order.
+  Original entry:
   **Priority:** P2 (was)
   `chamfer(solid, d)` / `fillet(solid, d)` are ALL-edges only, and on a finished part
   (many cuts) the all-edges op fails at ANY size (`E0433`) because cut/lip-retract slivers
