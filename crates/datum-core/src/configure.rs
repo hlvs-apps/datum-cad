@@ -58,7 +58,7 @@ impl ArgRow {
 /// and ordered rows. Drives the configure table and the generated wrapper.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArgModel {
-    /// The function's name as written in its own module (`e90_phone_bin`) — the
+    /// The function's name as written in its own module (`holder`) — the
     /// wrapper is `fn <fn_name>_configured()`.
     pub fn_name: String,
     /// How the wrapper CALLS it: `fn_name` for a part in the entry module,

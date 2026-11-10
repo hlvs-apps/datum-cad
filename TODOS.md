@@ -506,7 +506,7 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 - **[DONE] [P2] `datum configure` bypasses the module loader (single-file only)**
   **Priority:** P2
-  _Done (FIX-3, E90 gap G3): `run_configure` loads through `module::load`, resolves
+  _Done (FIX-3, gap G3): `run_configure` loads through `module::load`, resolves
   `--fn alias::name` / a qualified emit target, writes the one `import` the wrapper needs, and
   compile-checks the wrapper as a real sibling (`pipeline::compile_path_with_sibling`)._
   `run_configure` reads the input with `std::fs::read_to_string` and parses only that
@@ -567,18 +567,18 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   (the geometry is the intended base, so nothing is wrong — but the author is not told).
   _Fix: switch those callers to `geom::lower_shape_to_with_warnings` and render the warnings._
 
-## Deferred from FIX-3 (E90 phase-2 gaps, 2026-11-10)
+## Deferred from FIX-3 (located-assembly phase-2 gaps, 2026-11-10)
 
 - **[P3] Two-segment (dog-leg) withdrawal for nested parts**
   **Priority:** P3
   `panel_mount(hole, part, nut)` now models a panel nut without making it a member (placed,
   exported, collision-checked, excluded from the insertion sweep — it is threaded on from behind),
-  which covers the E90 socket nut. A part that really is a separate member and only leaves along an
+  which covers a panel socket's nut. A part that really is a separate member and only leaves along an
   L-shaped path (sideways out of a window, then up out of a well) is still reported trapped: the
   insertion search is straight-line per part.
   _Fix: allow a 2-segment withdrawal (axis A to a clearance point, then axis B) in
   `insertion.rs`'s located search, with both sweeps collision-checked._
-  _Source: E90 phase-2 gap G4 (stretch goal, not done)._
+  _Source: phase-2 gap G4 (stretch goal, not done)._
 
 - **[P3] Panel-nut collision coverage**
   **Priority:** P3

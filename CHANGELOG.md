@@ -77,8 +77,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   15 crashes on the old shim, 0 on the fixed one; the whole lib suite: 0 crashes in 150 runs.
 - **`datum configure` goes through the module loader.** A part that calls into an imported module
   no longer fails with `E0376`; `emit alias::part()` and `--fn alias::part` are accepted (no
-  `E0473`), and the wrapper then carries the one `import` it needs. `datum configure
-  examples/e90_phone_bin.datum --headless -o x.gen.datum --set case_t=10.8mm` works again.
+  `E0473`), and the wrapper then carries the one `import` it needs, so `datum configure
+  entry.datum --headless -o x.gen.datum --set case_t=10.8mm` works on an entry that only emits
+  an imported part.
 - **A file with `fn main` is importable.** Only the entry file's `main` counts; an imported
   module's `fn main` is inert (its `process` / `emit` neither run nor raise `E0100`), so a part file
   is both a buildable deliverable and a library an assembly reuses (LANGUAGE §3.1).
@@ -91,8 +92,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   end of the entry file — under `check`, `build`, `draw`, `verify`, `assembly`, `configure`. So do
   the loader's own `import` errors (`E0381`/`E0382`/`E0387`/`E0389`) raised in an imported file.
 - **Drawing title-block `overall` is the TIGHT bounding box** (new backend op
-  `measure_bbox_tight`, OCCT `BRepBndLib::AddOptimal`, no tolerance inflation): the E90 phone
-  bin now reads 59.53 mm tall instead of 66.5 mm. The `--section` extent check uses it too.
+  `measure_bbox_tight`, OCCT `BRepBndLib::AddOptimal`, no tolerance inflation): a 59.5 mm
+  tall part now reads 59.53 mm instead of 66.5 mm. The `--section` extent check uses it too.
   Internal safety bounds (sweep/insertion/retraction lengths, grasp boxes) keep the fast
   conservative box.
 - **`datum draw --section` on a face no longer fails:** a plane lying exactly on a planar face

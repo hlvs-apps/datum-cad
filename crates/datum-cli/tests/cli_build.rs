@@ -2608,20 +2608,56 @@ fn an_error_and_a_failed_require_inside_an_imported_file_name_that_file() {
 
 // ---- `datum configure` through the module loader (a part in an imported module) ----
 
-#[test]
-fn configure_the_e90_bin_entry_writes_an_importing_wrapper_and_round_trips_a_set() {
-    // `e90_phone_bin.datum` only emits `e90_phone_bin_parts::e90_phone_bin()`; its
-    // builders call into `e90_common`. Configure must load the modules (no E0376),
-    // accept the qualified emit target (no E0473), and write a wrapper that imports
-    // what it calls.
-    let dir = unique_tmp("datum_cli_cfg_e90", "d");
+/// A fresh directory with a multi-file part: `holder.datum` only emits
+/// `holder_parts::holder()`, whose builder calls into `holder_common`; `rack.datum`
+/// is a second entry that imports the parts module but emits something else.
+fn imported_part_dir(stem: &str) -> std::path::PathBuf {
+    let dir = unique_tmp(stem, "d");
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join("bin.gen.datum");
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::fs::write(
+        dir.join("holder_common.datum"),
+        "pub fn slab(w: Length, d: Length, h: Length) -> Solid {\n    return box(w, d, h);\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("holder_parts.datum"),
+        "import \"holder_common.datum\";\n\
+         pub fn holder(\n\
+         \x20   case_t: Length = 11.5mm,\n\
+         \x20   gap_clear: Length = 2.0mm,\n\
+         \x20   slot_gap: Length = case_t + gap_clear,\n\
+         ) -> Solid {\n\
+         \x20   require(slot_gap > case_t);\n\
+         \x20   return holder_common::slab(60.0mm, slot_gap + 4.0mm, 20.0mm);\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("holder.datum"),
+        "import \"holder_parts.datum\";\nfn main() {\n    process fdm;\n    emit holder_parts::holder();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("rack.datum"),
+        "import \"holder_parts.datum\";\nfn main() {\n    process fdm;\n    emit box(10.0mm, 10.0mm, 10.0mm);\n}\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn configure_an_imported_part_entry_writes_an_importing_wrapper_and_round_trips_a_set() {
+    // `holder.datum` only emits `holder_parts::holder()`; its builder calls into
+    // `holder_common`. Configure must load the modules (no E0376), accept the
+    // qualified emit target (no E0473), and write a wrapper that imports what it calls.
+    let dir = imported_part_dir("datum_cli_cfg_imported");
+    let entry = dir.join("holder.datum");
+    let out = dir.join("out").join("holder.gen.datum");
     let (code, stdout, stderr) = run_full(&[
         "configure",
         "--headless",
-        &example("e90_phone_bin.datum"),
+        entry.to_str().unwrap(),
         "-o",
         out.to_str().unwrap(),
         "--set",
@@ -2629,9 +2665,9 @@ fn configure_the_e90_bin_entry_writes_an_importing_wrapper_and_round_trips_a_set
     ]);
     assert_eq!(code, Some(0), "configure exits 0\nstdout:\n{stdout}\nstderr:\n{stderr}");
     let text = std::fs::read_to_string(&out).expect("wrapper written");
-    assert!(text.contains("import \"e90_phone_bin_parts.datum\";"), "{text}");
-    assert!(text.contains("fn e90_phone_bin_configured() -> Solid {"), "{text}");
-    assert!(text.contains("return e90_phone_bin_parts::e90_phone_bin("), "{text}");
+    assert!(text.contains("import \"holder_parts.datum\";"), "{text}");
+    assert!(text.contains("fn holder_configured() -> Solid {"), "{text}");
+    assert!(text.contains("return holder_parts::holder("), "{text}");
     assert!(text.contains("        case_t: 10.8mm,\n"), "the --set is pinned:\n{text}");
     assert!(!text.contains("        slot_gap:"), "a derived row stays live:\n{text}");
 
@@ -2640,7 +2676,7 @@ fn configure_the_e90_bin_entry_writes_an_importing_wrapper_and_round_trips_a_set
     let (code, _stdout, stderr) = run_full(&[
         "configure",
         "--headless",
-        &example("e90_phone_bin.datum"),
+        entry.to_str().unwrap(),
         "-o",
         out.to_str().unwrap(),
         "--set",
@@ -2650,14 +2686,15 @@ fn configure_the_e90_bin_entry_writes_an_importing_wrapper_and_round_trips_a_set
     let text = std::fs::read_to_string(&out).expect("wrapper rewritten");
     assert!(text.contains("        case_t: 11mm,\n"), "{text}");
 
-    // `--fn alias::name` from the assembly entry (which imports the parts module).
-    let out2 = dir.join("cover.gen.datum");
+    // `--fn alias::name` from another entry that imports the parts module.
+    let rack = dir.join("rack.datum");
+    let out2 = dir.join("out").join("rack.gen.datum");
     let (code, _stdout, stderr) = run_full(&[
         "configure",
         "--headless",
-        &example("e90_phone_bin_assembly.datum"),
+        rack.to_str().unwrap(),
         "--fn",
-        "e90_phone_bin_parts::e90_phone_bin",
+        "holder_parts::holder",
         "-o",
         out2.to_str().unwrap(),
     ]);
@@ -2666,9 +2703,9 @@ fn configure_the_e90_bin_entry_writes_an_importing_wrapper_and_round_trips_a_set
     let (code, _stdout, stderr) = run_full(&[
         "configure",
         "--headless",
-        &example("e90_phone_bin_assembly.datum"),
+        rack.to_str().unwrap(),
         "--fn",
-        "e90_phone_bin_parts::no_such_fn",
+        "holder_parts::no_such_fn",
         "-o",
         out2.to_str().unwrap(),
     ]);
