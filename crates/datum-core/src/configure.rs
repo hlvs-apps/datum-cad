@@ -144,6 +144,22 @@ fn const_eval_default(expr: &Expr, resolved: &BTreeMap<String, Quantity>) -> Opt
                 BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
             }
         }
+        // A pure math call (`h * tan(draft)`) folds through the SAME shared table the
+        // evaluator uses (`units::math_builtin`), so a trig-derived default shows its
+        // live value. A domain error does not reduce (`None`).
+        Expr::Call { callee, args, .. } => {
+            let Expr::Ident { name, .. } = callee.as_ref() else {
+                return None;
+            };
+            if !crate::units::is_math_builtin(name) || args.iter().any(|a| a.is_named()) {
+                return None;
+            }
+            let qs: Option<Vec<Quantity>> = args
+                .iter()
+                .map(|a| const_eval_default(&a.value, resolved))
+                .collect();
+            crate::units::math_builtin(name, &qs?)?.ok()
+        }
         _ => None,
     }
 }
@@ -204,6 +220,15 @@ fn format_expr_prec(expr: &Expr, parent_prec: u8) -> String {
             } else {
                 inner
             }
+        }
+        // A math call keeps its source spelling (`tan(draft)`).
+        Expr::Call { callee, args, .. } => {
+            let name = match callee.as_ref() {
+                Expr::Ident { name, .. } => name.clone(),
+                other => format_expr_prec(other, 3),
+            };
+            let argv: Vec<String> = args.iter().map(|a| format_expr_prec(&a.value, 0)).collect();
+            format!("{name}({})", argv.join(", "))
         }
         // No other expr shape is valid in a numeric default; a readable fallback.
         other => format!("{other:?}"),
@@ -489,6 +514,27 @@ mod tests {
         assert!(crate::units::approx_eq(bd.value, 12.0, 1e-9), "b = 12mm, got {}", bd.value);
         assert_eq!(m.rows[1].formula.as_deref(), Some("a + 2mm"));
         assert!(!m.rows[1].is_required());
+    }
+
+    #[test]
+    fn a_trig_derived_default_const_evaluates_with_its_formula() {
+        // `inset = h * tan(draft)` folds through the shared math table, so the
+        // configure table shows the live derived value (and its source spelling).
+        let p = program_of(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part(h: Length = 20.0mm, draft: Angle = 45deg,
+                    inset: Length = h * tan(draft)) -> Solid {
+                return box(h, h + inset, 5.0mm);
+            }
+        "#,
+        );
+        let m = discover_args(&p, "part").expect("configurable");
+        assert!(m.rows[2].derived, "inset's default is a formula");
+        let v = m.rows[2].default.expect("inset const-evaluates through tan");
+        assert!(crate::units::approx_eq(v.value, 20.0, 1e-9), "20mm·tan45° = 20mm, got {}", v.value);
+        assert_eq!(v.dim, Dimension::Length);
+        assert_eq!(m.rows[2].formula.as_deref(), Some("h * tan(draft)"));
     }
 
     #[test]

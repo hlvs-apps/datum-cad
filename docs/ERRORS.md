@@ -686,6 +686,7 @@ disambiguation.
 | E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **coincides with a planar face** of the part, or **cuts no material** (passes through a gap between bodies) — never a blank section view |
+| E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, or `atan2(0mm, 0mm)` (a zero vector has no direction) — never a silent `inf`/`NaN` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -1035,6 +1036,13 @@ disambiguation.
   enlarge the region to cover the **whole** tangent chain (the entire mouth loop); (c) build the region from
   `box`/`cylinder` solids. A kernel failure on a non-empty selection is `E0430` (fillet) / `E0433` (chamfer),
   not `E0483` — reduce the size; a non-positive size is `E0429` / `E0432`.
+- **`E0485` (eval): a math function was called outside its domain.** Fired by the evaluator (so plain
+  `datum check` reports it, at the call) for `tan(θ)` with `|cos θ| < 1e-12` (a pole: `tan(90deg)`,
+  `tan(-270deg)` — in f64 `cos(π/2)` is `6e-17`, so an exact-zero test would silently return `1.6e16`),
+  `sqrt(x)` with `x < 0`, and `atan2(0mm, 0mm)`. **Fix:** the angle/argument is usually a derived value
+  that crossed a limit — guard it with a `require(...)` on the driver (`require(draft < 89deg);`) or
+  restate the geometry (`atan2(rise, run)` instead of `tan` when the run can be zero). A wrong argument
+  *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)`) is typeck `E0100`, not `E0485`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**

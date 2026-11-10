@@ -1743,8 +1743,19 @@ impl<'a> Evaluator<'a> {
                 Provenance::None => Provenance::None,
                 other => prov_join(other, Provenance::None),
             },
-            // Literals, paths, calls, field/index access, lists/tuples, spreads carry
-            // no directly-traceable single-arg provenance.
+            // A pure math call (`w * cos(a)`) is a function of its arguments: join
+            // their reads (`prov_join` always yields `Derived` — the result is not
+            // directly editable).
+            Expr::Call { callee, args, .. }
+                if matches!(callee.as_ref(), Expr::Ident { name, .. }
+                    if crate::units::is_math_builtin(name)) =>
+            {
+                args.iter().fold(Provenance::None, |p, a| {
+                    prov_join(p, self.classify_prov(&a.value, scope))
+                })
+            }
+            // Literals, paths, other calls, field/index access, lists/tuples, spreads
+            // carry no directly-traceable single-arg provenance.
             _ => Provenance::None,
         }
     }
@@ -1832,6 +1843,29 @@ impl<'a> Evaluator<'a> {
             "datum_z" => {
                 let id = geom_stub::datum_z(&mut self.design, span);
                 Ok(Some(Value::Shape(id)))
+            }
+            // `sin`/`cos`/`tan`/`atan2`/`sqrt` — PURE math over already-evaluated
+            // numbers, via the single shared `units::math_builtin` table (the const
+            // folders use the same table, so a derived default folds identically). A
+            // domain error (a pole of `tan`, `sqrt` of a negative, `atan2(0, 0)`) is
+            // E0485; a wrong dimension/arity (pre-empted by typeck E0100) is E0305.
+            "sin" | "cos" | "tan" | "atan2" | "sqrt" => {
+                let mut qs = Vec::with_capacity(argv.len());
+                for i in 0..argv.len() {
+                    qs.push(self.arg_number(name, argv, i, span)?);
+                }
+                match crate::units::math_builtin(name, &qs) {
+                    Some(Ok(q)) => Ok(Some(Value::Number(q))),
+                    Some(Err(crate::units::MathError::Domain(m))) => {
+                        self.fatal(m, span, "E0485");
+                        Err(Abort)
+                    }
+                    Some(Err(crate::units::MathError::Signature(m))) => {
+                        self.fatal(m, span, "E0305");
+                        Err(Abort)
+                    }
+                    None => Ok(None),
+                }
             }
             "cylinder" => {
                 let dia = self.arg_number(name, argv, 0, span)?;
@@ -4041,7 +4075,7 @@ fn is_builtin(name: &str) -> bool {
             | "clearance"
             | "interference"
             | "len"
-    )
+    ) || crate::units::is_math_builtin(name)
 }
 
 /// The tunable DIMENSION of a declared parameter type (`Length`/`Angle`/`Count`),
@@ -4087,6 +4121,19 @@ fn const_quantity_pure(expr: &Expr) -> Option<Quantity> {
                 BinOp::Div => l.checked_div(r).ok(),
                 BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
             }
+        }
+        // A pure math call (`tan(7deg)`) folds through the shared table; a domain
+        // error simply does not reduce (the fueled evaluator reports it, E0485).
+        Expr::Call { callee, args, .. } => {
+            let Expr::Ident { name, .. } = callee.as_ref() else {
+                return None;
+            };
+            if !crate::units::is_math_builtin(name) || args.iter().any(|a| a.is_named()) {
+                return None;
+            }
+            let qs: Option<Vec<Quantity>> =
+                args.iter().map(|a| const_quantity_pure(&a.value)).collect();
+            crate::units::math_builtin(name, &qs?)?.ok()
         }
         _ => None,
     }
@@ -6507,5 +6554,78 @@ mod tests {
             "an empty spread into assembly must trip the existing E0313, got: {:?}",
             r.diagnostics
         );
+    }
+
+    // ---- pure math builtins (sin/cos/tan/atan2/sqrt) ----------------------------
+
+    /// The `(dx, dy, dz)` extents of every `box` node, in IR order.
+    fn box_extents(r: &EvalResult) -> Vec<(f64, f64, f64)> {
+        r.design
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn trig_results_are_dimensionless_factors_in_length_arithmetic() {
+        let r = eval(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part() -> Solid {
+                let w = 10.0mm * sin(30deg);
+                let d = cos(60deg) * 8.0mm;
+                let h = 4.0mm * tan(45deg) + 1.0mm * sqrt(4);
+                return box(w, d, h);
+            }
+        "#,
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let (x, y, z) = box_extents(&r)[0];
+        assert!((x - 5.0).abs() < 1e-9 && (y - 4.0).abs() < 1e-9 && (z - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn trig_works_in_derived_defaults_require_and_ensure() {
+        let r = eval(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part(h: Length = 20.0mm, draft: Angle = 45deg,
+                    inset: Length = h * tan(draft)) -> Solid {
+                require(inset > 19.0mm);
+                require(sin(draft) < 1);
+                ensure(atan2(inset, h) == 45deg);
+                ensure(sqrt(16) == 4);
+                return box(h, inset, 1.0mm);
+            }
+        "#,
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let (_, y, _) = box_extents(&r)[0];
+        assert!((y - 20.0).abs() < 1e-9, "inset = 20mm·tan45°, got {y}");
+    }
+
+    #[test]
+    fn trig_domain_errors_are_e0485_at_the_call() {
+        for expr in ["tan(90deg)", "sqrt(0 - 1)", "atan2(0.0mm, 0.0mm)"] {
+            let src = format!(
+                r#"
+                fn main() {{ process fdm; emit part(); }}
+                fn part() -> Solid {{
+                    let v = {expr};
+                    return box(1.0mm, 1.0mm, 1.0mm);
+                }}
+            "#
+            );
+            let r = eval(&src);
+            assert!(
+                r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0485")),
+                "`{expr}` must be E0485, got {:?}",
+                r.diagnostics
+            );
+        }
     }
 }

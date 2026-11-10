@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+- **Math functions** `sin`/`cos`/`tan(Angle) -> Dimensionless`, `atan2(Length, Length) -> Angle`,
+  `sqrt(Dimensionless)` — usable in `let`, parameter defaults (`inset: Length = h * tan(draft)`,
+  shown live in `datum configure`) and `require`/`ensure`. Domain errors (`tan` at a pole, `sqrt` of
+  a negative, `atan2(0, 0)`) are `E0485`. A user `fn` named like a builtin is now `E0100` (it could
+  never be called — builtins win at the call site).
+
 ## [0.9.0.0] - 2026-07-07
 
 This release brings the whole **robot-assembly** line of work onto `main`: the declared

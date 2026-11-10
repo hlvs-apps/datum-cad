@@ -307,6 +307,22 @@ impl Checker {
         let ret = self.fns.get(&f.name.node).map(|s| s.ret.clone());
         let ret = ret.unwrap_or(Type::Unit);
         let is_main = f.is_main();
+        // A user fn named like a builtin / contract form is a SILENT trap: the
+        // evaluator resolves the BUILTIN first (eval_call), while a call site would be
+        // type-checked against the USER signature — so the program would type-check
+        // and then run the builtin instead. Reject the declaration loudly. (Imported
+        // modules' names are mangled `prefix·name`, so only entry-module fns can hit
+        // this.)
+        if shadows_builtin(&f.name.node) {
+            self.error(
+                format!(
+                    "`fn {}` shadows the builtin `{}` (builtins always win at the call \
+                     site, so this function could never be called) — rename it",
+                    f.name.node, f.name.node
+                ),
+                f.name.span,
+            );
+        }
         let mut scope = Scope::new();
         // Track declared parameter names so a duplicate formal parameter is
         // rejected loudly, rather than silently shadowing.
@@ -1845,6 +1861,16 @@ fn join(a: &Type, b: &Type) -> Option<Type> {
     }
 }
 
+/// Whether a user `fn` named `name` would be shadowed by a builtin the evaluator
+/// resolves FIRST (`eval_call`: reserved contract forms, standard-part builders,
+/// then every builtin) — the call-site resolution the declaration can never win.
+fn shadows_builtin(name: &str) -> bool {
+    builtin(name).is_some()
+        || matches!(name, "len" | "shell")
+        || is_reserved_callee(name)
+        || is_standard_builder(name)
+}
+
 /// Whether `name` is a standard-part builder handled by
 /// [`Checker::check_standard_builder`].
 fn is_standard_builder(name: &str) -> bool {
@@ -2180,6 +2206,15 @@ fn builtin(name: &str) -> Option<Builtin> {
             ],
             Type::Solid,
         ),
+        // --- Pure math (the shared `units::MATH_BUILTINS` table) -----------------
+        // `sin/cos/tan(Angle) -> Dimensionless` so `w * sin(7deg)` is a Length;
+        // `atan2(y: Length, x: Length) -> Angle`; `sqrt(Dimensionless) ->
+        // Dimensionless` (Length² is not a datum dimension, so there is no sqrt of a
+        // Length). A pole of `tan`, `sqrt` of a negative and `atan2(0, 0)` are the
+        // evaluator's E0485.
+        "sin" | "cos" | "tan" => b(vec![Type::angle()], Type::dimensionless()),
+        "atan2" => b(vec![Type::length(), Type::length()], Type::angle()),
+        "sqrt" => b(vec![Type::dimensionless()], Type::dimensionless()),
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
@@ -2900,6 +2935,80 @@ mod tests {
             "fillet_edges(EdgeSet, Length) -> Solid must type-check, got: {:?}",
             error_messages(&r)
         );
+    }
+
+    #[test]
+    fn trig_builtins_type_check_into_length_arithmetic_and_contracts() {
+        let ok = r#"
+            fn part(h: Length = 20.0mm, draft: Angle = 7deg,
+                    inset: Length = h * tan(draft)) -> Solid {
+                let lean: Angle = atan2(inset, h);
+                let k: Dimensionless = sqrt(2) * cos(draft);
+                require(sin(lean) < 0.5);
+                ensure(atan2(inset, h) == draft);
+                return box(h * k, h + inset, 1.0mm);
+            }
+            fn main() { process fdm; emit part(); }
+        "#;
+        let r = typeck(ok);
+        assert!(error_messages(&r).is_empty(), "{:?}", error_messages(&r));
+    }
+
+    #[test]
+    fn trig_builtins_reject_wrong_dimensions_and_arity() {
+        for (bad, why) in [
+            ("sin(1.0mm)", "a Length into sin"),
+            ("cos(0.5)", "a bare number into cos (an Angle is required)"),
+            ("atan2(1.0mm, 30deg)", "an Angle into atan2"),
+            ("sqrt(4.0mm)", "a Length into sqrt"),
+            ("tan(1deg, 2deg)", "two args into tan"),
+            ("atan2(1.0mm)", "one arg into atan2"),
+        ] {
+            let src = format!(
+                r#"
+                fn f() {{ let x = {bad}; }}
+                fn main() {{ process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }}
+            "#
+            );
+            let r = typeck(&src);
+            assert!(
+                error_codes(&r).iter().any(|c| c == "E0100"),
+                "{why} must be E0100, got {:?}",
+                error_messages(&r)
+            );
+        }
+        // A trig result is dimensionless: adding it to a Length is a mismatch.
+        let r = typeck(
+            "fn f() { let x = 1.0mm + sin(10deg); }\n\
+             fn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }",
+        );
+        assert!(!error_messages(&r).is_empty(), "Length + Dimensionless must be rejected");
+    }
+
+    #[test]
+    fn a_user_fn_named_like_a_builtin_is_rejected() {
+        // eval resolves builtins FIRST, so `fn mirror(...)` / `fn sin(...)` could never
+        // run — it must be a loud typeck error, not a silent builtin substitution.
+        for name in ["sin", "atan2", "cut", "len", "require", "cap_screw"] {
+            let src = format!(
+                r#"
+                fn {name}(x: Length) -> Length {{ return x; }}
+                fn main() {{ process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }}
+            "#
+            );
+            let r = typeck(&src);
+            assert!(
+                error_messages(&r).iter().any(|m| m.contains("shadows the builtin")),
+                "`fn {name}` must be rejected, got {:?}",
+                error_messages(&r)
+            );
+        }
+        // An ordinary helper name is fine.
+        let r = typeck(
+            "fn sine_helper(x: Length) -> Length { return x; }\n\
+             fn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }",
+        );
+        assert!(error_messages(&r).is_empty(), "{:?}", error_messages(&r));
     }
 
     #[test]

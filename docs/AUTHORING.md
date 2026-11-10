@@ -321,7 +321,8 @@ there are no `true`/`false` literals.
 gear centre-distance: `Length * Count / Count → Length`. ✓
 
 Division by zero and overflow-to-non-finite are hard runtime errors (`E0305` /
-`E0301`), never silent `inf`/`NaN`.
+`E0301`), never silent `inf`/`NaN`. The same holds for the math functions (§4.2): `tan` at
+a pole, `sqrt` of a negative and `atan2(0mm, 0mm)` are `E0485`.
 
 ---
 
@@ -385,6 +386,16 @@ All three accept the `..list` spread in their variadic slot (§7).
 | `center_distance(a: Solid, b: Solid)` | `Length` | `ensure(center_distance(g1, g2) == module*(z1+z2)/2)` |
 | `clearance(a: Solid, b: Solid)` | `Length` | **only inside `obligation(...)`** — `obligation(clearance(a,b) >= 0.2mm, fdm)`. Direct use is `E0313` |
 | `interference(a: Solid, b: Solid)` | `Count` | **only inside `obligation(...)`** — `obligation(interference(g1,g2) <= 0.0, fdm)`. Direct use is `E0313` |
+
+**Math functions** (pure numbers; usable in `let`, parameter defaults, `require`/`ensure`):
+
+| Signature | Returns | Use it like this |
+|---|---|---|
+| `sin(a: Angle)` / `cos(a: Angle)` / `tan(a: Angle)` | `Dimensionless` | `inset: Length = depth * tan(draft)` — a factor, so `Length * tan(..)` is a `Length`. `tan` at a pole (`90deg`) → `E0485` |
+| `atan2(y: Length, x: Length)` | `Angle` | `let lean = atan2(rise, run);` — all four quadrants; `atan2(0mm, 0mm)` → `E0485` |
+| `sqrt(x: Dimensionless)` | `Dimensionless` | `let diag = side * sqrt(2);` — negative → `E0485`; no `sqrt` of a `Length` |
+
+Never name your own `fn` like a builtin (`fn sin`, `fn cut`, `fn mirror`) — that is `E0100`.
 
 ### 4.3 Standard (purchased) parts — bare designation tokens
 
@@ -942,7 +953,8 @@ no GearMesh, `E0312`/`E0313` accessor misuse (`E0313` = clearance/interference o
 `obligation`), `E0314` `assembly` of a standard part, `E0332` duplicate interface on a
 face, `E0343` standard-part outside the modeled subset, `E0390` no `fn main`, `E0391`
 `main` emits nothing, `E0394` non-integer `for` range bound, `E0403` an `ensure` that
-does not hold. Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+does not hold, `E0485` a math-function domain error (`tan(90deg)`, `sqrt` of a negative,
+`atan2(0mm, 0mm)`). Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
 
 Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exit 1),
 `D0002` INDETERMINATE (exit 3), `D0003` PASS (exit 0).

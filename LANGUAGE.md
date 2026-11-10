@@ -1068,6 +1068,21 @@ A `.mate_*` that names **zero** features is `E0450` (the import analogue of `E04
 mesh with no clean analytic feature (an **STL** import) is `E0448`. These reuse the same
 `SubShapeRef` mechanism as the construction tags above — no new IR type.
 
+### 8.4 Math functions
+
+Pure functions over numbers (no geometry). They work everywhere an expression does — `let`,
+parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, loop bodies.
+
+| Builtin | Signature | Returns | Notes |
+|---|---|---|---|
+| `sin(a)` / `cos(a)` / `tan(a)` | `(Angle)` | `Dimensionless` | `w * sin(7deg)` is a `Length`. `tan` at a pole (`90deg + k·180deg`, `|cos| < 1e-12`) is `E0485` |
+| `atan2(y, x)` | `(Length, Length)` | `Angle` | the direction of the vector `(x, y)`, all four quadrants (`atan2(1.0mm, -1.0mm) == 135deg`). `atan2(0mm, 0mm)` is `E0485` |
+| `sqrt(x)` | `(Dimensionless)` | `Dimensionless` | a `Count` is accepted (`sqrt(2)`); a negative argument is `E0485`. There is no `sqrt` of a `Length` (datum has no `Length²`) |
+
+Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
+A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
+the builtin": the builtin always wins at the call site, so such a function could never run.
+
 ---
 
 ## 9. Contracts and connectors
@@ -1280,6 +1295,8 @@ degenerate `shell` thickness / open-face set, `E0439` degenerate profile dimensi
 `E0444` an `edge_between(...)` that does not name exactly one shared edge, `E0483` a
 `fillet_in`/`chamfer_in` region that selects no edge (or whose round would propagate past it, or that
 is not a valid closed solid). (The drawing verb's `--section` plane errors are `E0484`, §14.)
+`E0485` (eval) a math-function **domain** error: `tan` at a pole, `sqrt` of a negative,
+`atan2(0mm, 0mm)` (§8.4).
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no
