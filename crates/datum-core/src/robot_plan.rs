@@ -185,7 +185,9 @@ pub struct Manifest {
 }
 
 /// Build the robot-assembly [`Manifest`], measuring each part's OWN-FRAME grasp
-/// bounding box with `backend` via [`GeometryBackend::measure_bbox`].
+/// TIGHT bounding box with `backend` via [`GeometryBackend::measure_bbox_tight`] (the
+/// grip point and jaw width are reported measurements of the part; the conservative
+/// box can sit millimetres above a curved top and put the jaws in the air).
 ///
 /// Each member's own-frame geometry is lowered ([`lower_shape_to`]) at its CAD frame
 /// (NOT its assembled placement) and its AABB measured; the grasp is derived from
@@ -211,7 +213,7 @@ pub fn build_manifest(
                 .with_code("E0602")
             })
         })?;
-        backend.measure_bbox(handle).map_err(|e| {
+        backend.measure_bbox_tight(handle).map_err(|e| {
             let mut d = e.into_diagnostic(span);
             if d.code.is_none() {
                 d = d.with_code("E0602");
@@ -303,6 +305,22 @@ where
     P: FnMut(usize, Option<usize>, &Transform) -> Vec<MotionStep>,
 {
     let n = graph.parts.len();
+    // The planned motions are straight −Z inserts (+ a bayonet twist). A LOCATED
+    // (frame-mated) connector seats its part along its own mate axis, which this
+    // planner does not model yet — refuse loudly rather than emit a wrong path.
+    if let Some(c) = design
+        .connectors
+        .iter()
+        .find(|c| crate::assembly::connector_is_located(design, c))
+    {
+        return Err(Diagnostic::error(
+            "robot-plan does not yet plan LOCATED (frame-mated) connectors: their parts seat \
+             along their own mate axis, not the planner's straight −Z insert; use \
+             `datum assembly` for the order and the assembled STEP",
+            c.span,
+        )
+        .with_code("E0367"));
+    }
     // The BFS parent edge of each member (mirrors `assembly::solve`), so a part's
     // connector to its already-placed parent classifies its motion (bayonet ⇒ twist).
     let parents = parent_edges(graph);

@@ -710,6 +710,26 @@ fn standard_part_dimension_field_reads_a_norm_dimension() {
 }
 
 #[test]
+fn small_metric_sizes_compile_from_source_tokens() {
+    // M2 and M2.5 cap screws / nuts are reachable from source; M2.5 is spelled
+    // `M2_5` (one identifier token) and canonicalizes to the `M2.5` designation.
+    let src = r#"
+        fn main() { emit f(); }
+        fn f() -> StandardPart {
+            let a = cap_screw(M2, 6);
+            let n = hex_nut(M2_5);
+            let _k: Length = n.thickness;
+            return cap_screw(M2_5, 10);
+        }
+    "#;
+    let r = compile(src);
+    assert!(r.accepted(), "M2 / M2_5 compile: {:?}", error_messages(&r));
+    let d = r.design.expect("an IR");
+    let desig: Vec<&str> = d.standard_parts.iter().map(|p| p.designation.as_str()).collect();
+    assert_eq!(desig, vec!["M2x6", "M2.5", "M2.5x10"]);
+}
+
+#[test]
 fn unknown_norm_designation_is_a_localized_error_not_a_panic() {
     // An out-of-table designation is rejected with a localized diagnostic pointing
     // at the builder call — never a panic, never a fabricated part.
@@ -3528,4 +3548,252 @@ fn the_hinge_derived_defaults_resolve_to_the_old_literals() {
     // A free driver row keeps its literal default in the resolved map, too.
     assert!(datum_core::units::approx_eq(got("plate_len"), 60.0, 1e-9));
     assert!(datum_core::units::approx_eq(got("bp_width"), 25.1, 1e-9));
+}
+
+/// The shipped `profiles_trig_mirror.datum` (FIX-1 vocabulary end to end) compiles
+/// clean and its IR carries every new construct: a trig-computed polygon outline, a
+/// per-corner fillet and an inward offset of it, an `intersect`, a `cut_opt`, and the
+/// emitted `mirror`.
+#[test]
+fn profiles_trig_mirror_example_compiles_with_every_new_construct() {
+    use datum_core::ir::{FilletRadii, Profile};
+    let r = compile_example("profiles_trig_mirror.datum");
+    assert!(r.accepted(), "{:?}", error_messages(&r));
+    let design = r.design.as_ref().expect("IR");
+    let has = |f: &dyn Fn(&ShapeKind) -> bool| design.shapes.iter().any(|s| f(&s.kind));
+    assert!(has(&|k| matches!(k, ShapeKind::Mirror { .. })), "mirror");
+    assert!(has(&|k| matches!(k, ShapeKind::Intersect)), "intersect");
+    assert!(has(&|k| matches!(k, ShapeKind::CutOpt)), "cut_opt");
+    let Some(Profile::Polygon { points }) = design.profiles.first() else {
+        panic!("the first profile is the sketched outline: {:?}", design.profiles);
+    };
+    // The leaning front vertex: len − h·tan(lean) = 60 − 24·tan(12°).
+    let want = 60.0 - 24.0 * 12f64.to_radians().tan();
+    assert!((points[2].0.value - want).abs() < 1e-9, "x2 = {}", points[2].0.value);
+    assert!(design.profiles.iter().any(|p| matches!(
+        p,
+        Profile::Fillet { radii: FilletRadii::PerCorner(rs), .. } if rs.len() == 4
+    )));
+    assert!(design
+        .profiles
+        .iter()
+        .any(|p| matches!(p, Profile::Offset { distance, .. } if distance.value == -5.0)));
+    // The deliverable is the mirror (the left-hand cleat).
+    let root = r.emits[0].shape.expect("a made solid");
+    assert!(matches!(design.shapes[root.0].kind, ShapeKind::Mirror { .. }));
+}
+
+#[test]
+fn a_failed_require_message_keeps_the_source_grouping_parentheses() {
+    // G5: `(a + b) * 2` must not print as `a + b * 2` (which means something else).
+    let src = r#"
+        fn main() { process fdm; emit part(); }
+        fn part(a: Length = 1.0mm, b: Length = 2.0mm, lean: Angle = 30deg) -> Solid {
+            require((a + b) * 2 <= 5.0mm);
+            ensure((a + b / 2) * cos(lean) - 1.0mm >= 0.0mm);
+            return box(10.0mm, 10.0mm, 10.0mm);
+        }
+    "#;
+    let r = compile(src);
+    assert!(!r.accepted(), "(1+2)*2 = 6 > 5: the requirement fails");
+    let msgs: Vec<&str> = r.diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert!(
+        msgs.iter().any(|m| m.contains("`(a + b) * 2 <= 5mm`")),
+        "the predicate prints with its parentheses: {msgs:?}"
+    );
+    assert!(
+        !msgs.iter().any(|m| m.contains("a + b * 2")),
+        "never the regrouped form: {msgs:?}"
+    );
+}
+
+#[test]
+fn a_file_with_its_own_fn_main_is_importable_and_its_main_is_inert() {
+    // G1: a deliverable file (its own `fn main` + `pub fn`) is also a library. The
+    // imported main neither runs nor raises E0100; only the entry's emit counts.
+    let dir = std::env::temp_dir().join(format!("datum_g1_inert_main_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("part_with_main.datum"),
+        "fn main() {\n    process cnc_mill;\n    emit plate(w: 5.0mm);\n}\n\
+         pub fn plate(w: Length = 20.0mm) -> Solid {\n    return box(w, w, 2.0mm);\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("uses_part.datum"),
+        "import \"part_with_main.datum\";\nfn main() {\n    process fdm;\n    \
+         emit part_with_main::plate(w: 30.0mm);\n}\n",
+    )
+    .unwrap();
+
+    let r = compile_path(&dir.join("uses_part.datum"));
+    assert!(r.accepted(), "the importer compiles: {:?}", r.diagnostics);
+    assert_eq!(r.emits.len(), 1, "only the entry's emit is a deliverable");
+    assert_eq!(r.emits[0].name, "plate");
+    assert_eq!(r.default_process.as_deref(), Some("fdm"), "only the entry's process");
+
+    // The imported file still builds on its own (its main is the entry there).
+    let own = compile_path(&dir.join("part_with_main.datum"));
+    assert!(own.accepted(), "the part file builds alone: {:?}", own.diagnostics);
+    assert_eq!(own.emits.len(), 1);
+    assert_eq!(own.default_process.as_deref(), Some("cnc_mill"));
+
+    // An imported `main` is not a nameable item.
+    std::fs::write(
+        dir.join("uses_part.datum"),
+        "import \"part_with_main.datum\";\nfn main() {\n    process fdm;\n    \
+         part_with_main::main();\n    emit part_with_main::plate();\n}\n",
+    )
+    .unwrap();
+    let bad = compile_path(&dir.join("uses_part.datum"));
+    assert!(!bad.accepted(), "`alias::main` names nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn configure_resolves_a_part_in_an_imported_module_through_the_loader() {
+    // G3: `datum configure` loads through the module loader, so a part that lives in
+    // (and calls into) an imported module resolves, and its wrapper carries the ONE
+    // import it needs.
+    use datum_core::configure::{
+        discover_args, parse_generated_wrapper, render_wrapper, resolve_target,
+    };
+    use datum_core::units::Quantity;
+    let dir = std::env::temp_dir().join(format!("datum_g3_cfg_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(
+        dir.join("lib").join("parts.datum"),
+        "pub fn widget(w: Length = 20.0mm, h: Length = w / 2) -> Solid {\n    \
+         return slab(w, h);\n}\n\
+         fn slab(w: Length, h: Length) -> Solid { return box(w, w, h); }\n",
+    )
+    .unwrap();
+    let entry = dir.join("main.datum");
+    std::fs::write(
+        &entry,
+        "import \"lib/parts.datum\";\nfn main() {\n    process fdm;\n    emit parts::widget();\n}\n\
+         fn local_part(t: Length = 3.0mm) -> Solid { return box(t, t, t); }\n",
+    )
+    .unwrap();
+
+    let loaded = datum_core::module::load(&entry);
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    let program = &loaded.program;
+    let imports = &loaded.entry_imports;
+
+    // The default target is the first emit, mapped back to the entry's spelling.
+    let t = resolve_target(program, imports, None).expect("default target");
+    assert_eq!(t.callee, "parts::widget");
+    assert_eq!(t.import.as_deref(), Some("lib/parts.datum"));
+    assert_ne!(t.symbol, "widget", "the evaluator runs the mangled symbol");
+    // `--fn alias::name` resolves the same function; a private one does not.
+    assert_eq!(resolve_target(program, imports, Some("parts::widget")).unwrap(), t);
+    assert!(resolve_target(program, imports, Some("parts::slab")).is_err());
+    assert!(resolve_target(program, imports, Some("nope::widget")).is_err());
+    let local = resolve_target(program, imports, Some("local_part")).unwrap();
+    assert_eq!((local.callee.as_str(), local.import.as_deref()), ("local_part", None));
+
+    // Discover + render: the wrapper names `widget_configured`, calls `parts::widget`
+    // and carries exactly its import; it round-trips and compiles as a sibling.
+    let model = discover_args(program, &t.symbol).expect("tunable").for_target(&t);
+    assert_eq!(model.fn_name, "widget");
+    let mut pins = std::collections::BTreeMap::new();
+    pins.insert("w".to_string(), Quantity::mm(25.0));
+    let text = render_wrapper(&model, &pins);
+    assert!(text.contains("import \"lib/parts.datum\";\n"), "{text}");
+    assert!(text.contains("fn widget_configured() -> Solid {"), "{text}");
+    assert!(text.contains("    return parts::widget(\n        w: 25mm,\n"), "{text}");
+    assert!(!text.contains("pub ") && !text.contains("fn main"), "{text}");
+    assert_eq!(parse_generated_wrapper(&text, &model), Some(pins));
+    let eval = datum_core::eval::evaluate_for_configure(program, &t.symbol, &Default::default());
+    assert!(
+        eval.diagnostics.iter().all(|d| d.severity != Severity::Error),
+        "the imported part evaluates (no E0376): {:?}",
+        eval.diagnostics
+    );
+    let wrapper = dir.join("tuned.gen.datum");
+    let check = datum_core::pipeline::compile_path_with_sibling(&entry, &wrapper, &text);
+    assert!(check.accepted(), "the wrapper compiles as a sibling: {:?}", check.diagnostics);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A panel + socket with `panel_mount(plate.hole, socket.flange, <nut>)`; `sig` is
+/// the hole's signature literal, `nut` the third argument (empty = 2-argument form).
+fn panel_nut_src(sig: &str, nut: &str) -> String {
+    let third = if nut.is_empty() { String::new() } else { format!(", {nut}") };
+    format!(
+        r#"
+        struct Panel {{ d: Length, t: Length }}
+        struct Hole {{ d: Length }}
+        fn main() {{ emit a(); }}
+        fn a() -> Part {{
+            let z: Axis = datum_z();
+            let plate = cut(box(40.0mm, 40.0mm, 2.0mm), move(cylinder(8.4mm, 4.0mm, z), 20.0mm, 20.0mm, -1.0mm));
+            provide(plate.hole, {sig}, move(cylinder(8.4mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm));
+            let socket = fuse(cylinder(14.0mm, 1.5mm, z), move(cylinder(8.0mm, 15.0mm, z), 0.0mm, 0.0mm, -15.0mm));
+            provide(socket.flange, Hole {{ d: 8.4mm }}, cylinder(14.0mm, 1.5mm, z));
+            let nut_solid = cut(extrude(regular_profile(6, 13.0mm), 6.0mm, z), move(cylinder(8.0mm, 8.0mm, z), 0.0mm, 0.0mm, -1.0mm));
+            panel_mount(plate.hole, socket.flange{third});
+            return assembly(plate, socket);
+        }}
+    "#
+    )
+}
+
+#[test]
+fn panel_mount_carries_an_optional_nut_and_the_panel_thickness() {
+    use datum_core::ir::{ConnectorKind, NutRef};
+    // A norm nut: recorded on the connector with the hole signature's `t`.
+    let r = compile(&panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "hex_nut(M8)"));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.unwrap();
+    let c = d
+        .connectors
+        .iter()
+        .find(|c| c.kind == ConnectorKind::PanelMount)
+        .expect("a panel mount");
+    let nut = c.panel_nut.expect("the nut is recorded");
+    assert!(matches!(nut.nut, NutRef::Standard(_)));
+    assert_eq!(nut.panel_t, 2.0);
+    // A custom nut SOLID works too, and never becomes the deliverable root.
+    let r = compile(&panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "nut_solid"));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.unwrap();
+    let c = d.connectors.iter().find(|c| c.kind == ConnectorKind::PanelMount).unwrap();
+    let NutRef::Solid(nut_id) = c.panel_nut.unwrap().nut else {
+        panic!("a solid nut");
+    };
+    assert_ne!(r.emits[0].shape, Some(nut_id), "the nut is not the deliverable");
+    // The 2-argument form is unchanged (no nut).
+    let r = compile(&panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", ""));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.unwrap();
+    assert!(d.connectors.iter().all(|c| c.panel_nut.is_none()));
+}
+
+#[test]
+fn a_panel_nut_that_is_not_a_nut_is_e0505_and_a_missing_thickness_is_e0506() {
+    let codes = |src: String| -> Vec<String> {
+        compile(&src)
+            .diagnostics
+            .iter()
+            .filter_map(|d| d.code.clone())
+            .collect()
+    };
+    // A screw is not a nut (eval), a number is not a nut (typeck).
+    let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "cap_screw(M8, 20)"));
+    assert!(c.contains(&"E0505".to_string()), "{c:?}");
+    let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "3.0mm"));
+    assert!(c.contains(&"E0505".to_string()), "{c:?}");
+    // No `t` on either signature: the nut cannot be placed under the panel.
+    let c = codes(panel_nut_src("Hole { d: 8.4mm }", "hex_nut(M8)"));
+    assert!(c.contains(&"E0506".to_string()), "{c:?}");
+    // A zero thickness is rejected too.
+    let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 0.0mm }", "hex_nut(M8)"));
+    assert!(c.contains(&"E0506".to_string()), "{c:?}");
+    // Four arguments: an arity error.
+    let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "hex_nut(M8), hex_nut(M8)"));
+    assert!(!c.is_empty(), "four arguments are rejected");
 }

@@ -83,6 +83,27 @@ Pass the **directory** to the CLI: `datum check gear_pair`. Imports are sandboxe
 the project root: an absolute path, a `..` escape, or a symlink out is `E0389`; an
 import cycle is `E0387`.
 
+**Sharing helpers between single-file deliverables.** A single file is a module too:
+`import "common.datum";` binds the alias `common`. Keep the shared builders in one file
+(mark them `pub`) and import it from each deliverable:
+
+```
+brackets/
+  left.datum     # import "common.datum";  fn main() { ... emit common::bracket(20.0mm); }
+  right.datum    # import "common.datum";  fn main() { ... emit common::bracket(30.0mm); }
+  common.datum   # pub fn bracket(w: Length) -> Solid { ... }   (no fn main)
+```
+
+`datum build brackets/left.datum -o left.step` builds one deliverable (a folder whose
+files each declare `fn main` is a folder of scripts, so each compiles alone). A missing
+or misspelled import is one `E0381` at the `import`; importing a non-`.datum` file is
+`E0381` (use `import_geometry` for STEP/STL); a non-`pub` helper is `E0385`.
+
+A deliverable can ALSO be the library: importing a file that has its own `fn main` is
+fine — only the entry file's `main` runs (the imported one is inert), so `bracket.datum`
+(`fn main` + `pub fn bracket`) builds on its own AND an assembly file can
+`import "bracket.datum";` and call `bracket::bracket(...)`.
+
 ### Importing foreign geometry (`import_geometry`)
 
 `import_geometry <name> "path";` references an external **STEP/STL** B-rep as an
@@ -321,7 +342,8 @@ there are no `true`/`false` literals.
 gear centre-distance: `Length * Count / Count → Length`. ✓
 
 Division by zero and overflow-to-non-finite are hard runtime errors (`E0305` /
-`E0301`), never silent `inf`/`NaN`.
+`E0301`), never silent `inf`/`NaN`. The same holds for the math functions (§4.2): `tan` at
+a pole, `sqrt` of a negative and `atan2(0mm, 0mm)` are `E0485`.
 
 ---
 
@@ -344,11 +366,17 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `fillet(solid: Solid, radius: Length)` | `Solid` | `fillet(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)` — round **all** edges of `solid` at a uniform `radius` (result is smaller in volume). radius **positive** else `E0429`; too large for the smallest edge → `E0430` |
 | `chamfer(solid: Solid, distance: Length)` | `Solid` | `chamfer(box(50.0mm, 30.0mm, 20.0mm), 4.0mm)` — bevel **all** edges of `solid` at a uniform setback `distance` (result is smaller in volume). distance **positive** else `E0432`; too large for the smallest edge → `E0433` |
 | `move(solid: Solid, dx: Length, dy: Length, dz: Length)` | `Solid` | `move(widget, 0mm, 0mm, 10.0mm)` — rigidly **translate** `solid` by `(dx,dy,dz)` in its own frame (volume/shape preserved). Re-frame an imported B-rep, then `union`/`cut`/`emit` it. Any finite delta is valid (`0mm`/negative included); non-finite → `E0408`. **Transforms a `Solid`, not a part's assembly placement.** `.mate_*`/`pocket_to_fit` are invariant under `move`/`rotate`, so order is free there. `bore_hole` tolerates a **pure-`+Z`** move of its blank (the cutter follows it), but an **XY** move takes the blank off the `+Z` bore axis → `E0465`; for an off-axis bore, drill BEFORE the move. |
+| `cut_opt(base: Solid, tool: Solid)` | `Solid` | `cut_opt(body, drain_hole)` — the **optional** cut: like `cut`, but a tool that **misses** the base leaves it unchanged with the warning `W0491` (the build still succeeds) instead of `E0468`. For a feature that only some parameter values reach. Swallowing the base is still `E0467` |
+| `mirror(solid: Solid, nx, ny, nz)` | `Solid` | `mirror(bracket, 1, 0, 0)` — **reflect** `solid` across the plane through the **origin** with normal `(nx,ny,nz)` (bare numbers like `rotate`): the **opposite-hand** copy (`1,0,0` maps `x → −x`). A proper solid, usable in any boolean. Zero normal → `E0489`; compose with `move` to mirror across another plane |
+| `intersect(a: Solid, b: Solid)` | `Solid` | `intersect(cylinder(10.0mm, 20.0mm, datum_z()), slab)` — keep only the material inside **both** (clip to an envelope; a tab = `box` ∩ `cylinder`). A `union` operand keeps each body's overlap. Disjoint / only-touching operands (empty result) → `E0490` |
 | `rotate(solid: Solid, ax, ay, az, angle: Angle)` | `Solid` | `rotate(widget, 1, 0, 0, 90deg)` — rigidly **rotate** `solid` by `angle` about the direction `(ax,ay,az)` through the **origin** (bare numbers: `1,0,0`=`+X`, `0,0,1`=`+Z`; need not be unit length). Zero axis `(0,0,0)` → `E0464`; `angle == 0` is a valid identity; non-finite → `E0408`. Compose with `move` to rotate about another point. `bore_hole` tolerates a rotation **about `+Z`** of its blank (it commutes with the bore), but a rotation **off `+Z`** tilts the blank → `E0465`; rotate about `+Z`, or drill BEFORE the rotation. |
 | `rect_profile(w: Length, h: Length)` | `Profile` | `rect_profile(40.0mm, 20.0mm)` — a closed 2D `w`x`h` rectangle centred on the origin. Dimensions **positive** else `E0439` |
 | `circle_profile(d: Length)` | `Profile` | `circle_profile(12.0mm)` — a closed circle of **diameter** `d`. `d` **positive** else `E0439` |
 | `regular_profile(n: Count, across_flats: Length)` | `Profile` | `regular_profile(6, 18.0mm)` — a regular `n`-gon sized by its **across-flats** distance (the hex-bar spanner size). `n >= 3` else `E0439` |
 | `rounded_rect_profile(w: Length, h: Length, r: Length)` | `Profile` | `rounded_rect_profile(40.0mm, 20.0mm, 5.0mm)` — a `w`x`h` rectangle with corner radius `r` (a slot). dims **positive**, `2r <= w` and `2r <= h`, else `E0439` |
+| `polygon_profile(points: [(Length, Length)])` | `Profile` | `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])` — an **arbitrary** closed outline through section-local points (either winding; do **not** repeat the first point). Vertices may be computed (`(w - h * tan(lean), h)`). < 3 / > 1024 points, a repeated point, zero area or a self-intersection → `E0486` at `datum check` |
+| `offset_profile(p: Profile, d: Length)` | `Profile` | `offset_profile(outline, 0.4mm)` — grow `p` outward by `d` (round convex corners), shrink when `d < 0`. An inward offset that collapses/splits the outline → `E0487` |
+| `fillet_profile(p: Profile, r: Length \| [Length])` | `Profile` | `fillet_profile(rect_profile(40.0mm, 20.0mm), 3.0mm)` rounds every sharp corner; `fillet_profile(poly, [0.0mm, 2.0mm, 2.0mm, 0.0mm])` one radius **per corner** in order (polygon: authored order; rect: CCW from lower-left; `0mm` = sharp). A radius that does not fit, a wrong count, or a round base → `E0488` |
 | `extrude(profile: Profile, height: Length, axis: Axis)` | `Solid` | `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — drag a 2D `profile` straight along `axis` (`+Z`) for `height` (a prism). height **positive** else `E0441`; a kernel build failure → `E0443` |
 | `arc_path(radius: Length, angle: Angle)` | `Path` | `arc_path(30.0mm, 90deg)` — a **circular-arc** sweep path of `radius` through `angle` (an elbow/bend). radius **positive**, angle in `(0, 2π]`, else `E0440` |
 | `helix_path(radius: Length, pitch: Length, turns: Count)` | `Path` | `helix_path(20.0mm, 8.0mm, 5)` — a **helical** sweep path of `radius`, axial rise `pitch` per turn, for `turns` revolutions (a spring/thread). radius/pitch/turns **positive** (and not a runaway turn count) else `E0440` |
@@ -357,6 +385,8 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `shell(solid: Solid, open: FaceSet \| [FaceSet], thickness: Length)` | `Solid` | `shell(b, b.face_top, 2.0mm)` — **hollow** `solid` to a uniform wall `thickness`, removing the named open faces (an open-top cup). The open faces are **face sets** from `.face_<tag>` on a `box`: `top` / `bottom` / `xmin` / `xmax` / `ymin` / `ymax` / `all`. A tag naming no face → `E0434`; thickness **positive** and under half the smallest extent else `E0437`; the open set non-empty and not all faces else `E0438` |
 | `fillet_edges(edges: EdgeSet, radius: Length)` | `Solid` | `fillet_edges(b.edge_vertical, 5.0mm)` — round **only** the named edges of a solid at a uniform `radius` (the **selective** fillet). `edges` is an **edge set** from `.edge_<tag>` on a `box`: `top` (4 top-rim) / `bottom` (4 bottom-rim) / `vertical` (4 uprights) / `all` (12) — or an `edge_between(...)`. A tag naming no edge → `E0434`; radius **positive** else `E0435`; too large for the smallest selected edge → `E0436` |
 | `chamfer_edges(edges: EdgeSet, distance: Length)` | `Solid` | `chamfer_edges(b.edge_top, 2.0mm)` — bevel **only** the named edges at a uniform setback `distance` (the **selective** chamfer). Same edge sets and error codes as `fillet_edges` |
+| `fillet_in(solid: Solid, radius: Length, region: Solid)` | `Solid` | `fillet_in(carved, 2.0mm, move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm))` — round **only the edges of `solid` lying entirely inside-or-on the `region` solid** (the **region-selected** fillet). Works on **any** solid — after `cut`/`fuse`, on imports — where `fillet_edges` (box tags) cannot. An edge is selected iff it is a sharp edge between two faces and lies entirely inside-or-on ONE region solid; partly-inside edges are left alone. radius **positive** else `E0429`; region selects nothing (or the round would propagate along a tangent chain past it) → `E0483`; kernel failure → `E0430` |
+| `chamfer_in(solid: Solid, distance: Length, region: Solid)` | `Solid` | `chamfer_in(part, 1.0mm, rim_region)` — bevel **only** the edges inside `region` (the region-selected chamfer). Same selection rule; `E0432` / `E0483` / `E0433` |
 | `edge_between(a: FaceSet, b: FaceSet)` | `EdgeSet` | `edge_between(b.face_top, b.face_xmin)` — the single edge **shared by two adjacent faces** (Approach C). The two faces must be **adjacent** and on the **same** solid (else `E0444`); pass the result to `fillet_edges`/`chamfer_edges` |
 | `spur_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length)` | `Solid` | `spur_gear(2.0mm, 17, 20deg, 6.0mm)` — real involute teeth |
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle)` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)` |
@@ -384,6 +414,16 @@ All three accept the `..list` spread in their variadic slot (§7).
 | `clearance(a: Solid, b: Solid)` | `Length` | **only inside `obligation(...)`** — `obligation(clearance(a,b) >= 0.2mm, fdm)`. Direct use is `E0313` |
 | `interference(a: Solid, b: Solid)` | `Count` | **only inside `obligation(...)`** — `obligation(interference(g1,g2) <= 0.0, fdm)`. Direct use is `E0313` |
 
+**Math functions** (pure numbers; usable in `let`, parameter defaults, `require`/`ensure`):
+
+| Signature | Returns | Use it like this |
+|---|---|---|
+| `sin(a: Angle)` / `cos(a: Angle)` / `tan(a: Angle)` | `Dimensionless` | `inset: Length = depth * tan(draft)` — a factor, so `Length * tan(..)` is a `Length`. `tan` at a pole (`90deg`) → `E0485` |
+| `atan2(y: Length, x: Length)` | `Angle` | `let lean = atan2(rise, run);` — all four quadrants; `atan2(0mm, 0mm)` → `E0485` |
+| `sqrt(x: Dimensionless)` | `Dimensionless` | `let diag = side * sqrt(2);` — negative → `E0485`; no `sqrt` of a `Length` |
+
+Never name your own `fn` like a builtin (`fn sin`, `fn cut`, `fn mirror`) — that is `E0100`.
+
 ### 4.3 Standard (purchased) parts — bare designation tokens
 
 These take **bare norm tokens** (an identifier like `M8`, or an integer like `608`),
@@ -397,10 +437,12 @@ These take **bare norm tokens** (an identifier like `M8`, or an integer like `60
 
 Modeled subsets — outside these ⇒ `E0343`:
 
-- **Cap screws** sizes `M3 M4 M5 M6 M8 M10 M12`, each with a fixed list of standard
-  lengths (e.g. M8 ∈ {12,16,20,25,30,35,40,50,60,70,80}). `cap_screw(M7, 20)` → E0343
-  (unmodeled size); `cap_screw(M8, 23)` → E0343 (non-standard length).
-- **Hex nuts** sizes `M3 M4 M5 M6 M8 M10 M12`.
+- **Cap screws** sizes `M2 M2_5 M3 M4 M5 M6 M8 M10 M12`, each with a fixed list of
+  standard lengths (e.g. M2 ∈ {3,4,5,6,8,10,12,16,20}, M2.5 ∈ {4,5,6,8,10,12,16,20,25},
+  M8 ∈ {12,16,20,25,30,35,40,50,60,70,80}). **M2.5 is written `M2_5`** (`M2.5` is not one
+  token) and designated `M2.5x8`. `cap_screw(M7, 20)` → E0343 (unmodeled size);
+  `cap_screw(M8, 23)` → E0343 (non-standard length).
+- **Hex nuts** sizes `M2 M2_5 M3 M4 M5 M6 M8 M10 M12`.
 - **Ball bearings** exactly `623 625 608 6000 6200 6201`.
 
 A `StandardPart` exposes named nominal dimensions via field access, each a `Length`:
@@ -416,6 +458,10 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `ensure(pred: Bool)` | build-time invariant (tolerance-band `==`) | `ensure(center_distance(g1,g2) == module*(z1+z2)/2);` |
 | `obligation(pred: Bool, process)` | deferred measured predicate | `obligation(interference(g1,g2) <= 0.0, fdm);` |
 | `provide(face: Face, sig: struct)` | register an interface on a face | `provide(body.inner, Bore { d: 8.0mm, fit: H7 });` |
+| `provide(face: Face, sig: struct, locator: Solid)` | a LOCATED interface: its mate frame is the locator's construction frame | `provide(body.coil_seat, Coil { d: 45.0mm }, pocket_cutter);` |
+| `glue(a: Face, b: Face)` | adhesive bond of two located faces (all 6 DOF) | `glue(lid.pad_spot, pad.bottom);` |
+| `nest(pocket: Face, part: Face)` | form-fit nest — located, NOT fastened; must be retained by a part closed over it | `nest(bin.coil_seat, coil.seat);` |
+| `panel_mount(hole: Face, part: Face[, nut])` | bought part through a panel hole, clamped by its own nut (all 6 DOF); the optional `nut` (`hex_nut(M…)` or a nut `Solid`) is placed under the panel, exported and collision-checked — needs `t: Length` in the hole's signature | `panel_mount(bin.socket_hole, socket.flange, hex_nut(M8));` |
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
 | `bolt(a: Face, b: Face, fastener: StandardPart)` | join two interfaces through a fastener | `bolt(plate_a.inner, plate_b.inner, screw);` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
@@ -692,6 +738,65 @@ fn plate(plate_d: Length, plate_height: Length) -> Solid {
 `datum assembly bolted_dir` reports "no loose parts" and a collision-free insertion
 order (exit 0).
 
+### 6.4a Located connectors: nest + bolted cover + glue, and the assembled STEP
+
+When parts do not simply stack on `+Z` — a coil in a pocket on a tilted face, a lid on three
+separate screw holes — give every interface a **locator**: `provide(face, Sig { .. }, locator)`.
+The connector then makes the two **mate frames** coincide. Rules of thumb:
+
+- the frame origin sits **on the contact plane**; on the receiving part `+Z` points out of its
+  material toward the mate, on the mating part `+Z` points into its own body;
+- a **pocket**: pass the pocket cutter itself (built from the floor upward);
+- a **part built standing on `Z = 0`**: pass the part itself;
+- a **hole** (its cutter overshoots the surface): pass a marker,
+  `move(cylinder(2.0mm, 1.0mm, datum_z()), x, y, z_of_the_contact_plane)`;
+- a feature built in a tilted sub-frame: build the marker with the SAME `move`/`rotate` helper;
+- provide on the part's FINAL solid (apply its final `rotate` to the locator as well);
+- `nest` = located, not fastened: something constrained must close over it (`E0366` otherwise);
+  `glue` = bonded (adhesive shows in `datum bom` as a consumable); `panel_mount` = a bought part
+  clamped through a panel hole by its own nut — pass the nut as a 3rd argument
+  (`panel_mount(hole, part, hex_nut(M8))` or a nut solid standing on `+Z`) and give the hole's
+  signature the panel thickness `t` to have `datum assembly` place, export and collision-check it
+  (it never blocks the insertion order: it is threaded on from behind). See
+  `examples/panel_mount_nut.datum`.
+
+```datum
+struct Disc { d: Length }
+struct Hole { d: Length }
+
+fn hole_at(x: Length, y: Length, z: Length) -> Solid {
+    return move(cylinder(2.0mm, 1.0mm, datum_z()), x, y, z);
+}
+
+fn main() {
+    process fdm;
+    emit boxed();
+}
+
+fn boxed() -> Part {
+    let z: Axis = datum_z();
+    let pocket = move(cylinder(20.4mm, 5.0mm, z), 20.0mm, 20.0mm, 9.0mm);   // floor at z = 9
+    let tray = cut(box(40.0mm, 40.0mm, 12.0mm), pocket);
+    provide(tray.disc_seat, Disc { d: 20.0mm }, pocket);
+    provide(tray.h1, Hole { d: 2.0mm }, hole_at(4.0mm, 4.0mm, 12.0mm));
+    provide(tray.h2, Hole { d: 2.0mm }, hole_at(36.0mm, 36.0mm, 12.0mm));
+    let lid = box(40.0mm, 40.0mm, 2.0mm);
+    provide(lid.h1, Hole { d: 2.0mm }, hole_at(4.0mm, 4.0mm, 0.0mm));
+    provide(lid.h2, Hole { d: 2.0mm }, hole_at(36.0mm, 36.0mm, 0.0mm));
+    let disc = cylinder(20.0mm, 2.5mm, z);
+    provide(disc.seat, Disc { d: 20.0mm }, disc);
+    nest(tray.disc_seat, disc.seat);              // retained by the lid
+    bolt(tray.h1, lid.h1, cap_screw(M2, 6));
+    bolt(tray.h2, lid.h2, cap_screw(M2, 6));
+    return assembly(tray, disc, lid);
+}
+```
+
+`datum assembly f.datum -o f.step` proves the disc retained (`RETAINED: … lift-out — retained by
+part #2`, spin: axisymmetric) and writes ONE STEP with `tray`, `disc`, `lid` and two
+`ISO 4762 M2x6` screws as named solids. See `examples/glued_assembly.datum` for the full version
+(square board, glued pad, three screws).
+
 ### 6.5 A bolt circle via a `for` loop
 
 ```datum
@@ -767,7 +872,63 @@ fn dims() -> (Length, Length) {
 }
 ```
 
+### 6.8 Round the slot entry — `fillet_in` on a finished (cut) part
+
+`fillet_edges` only names the edges of a *primitive* `box`; once you `cut` a slot the tags are gone
+(`E0434`), and the all-edges `fillet` fails on a multi-cut part (`E0430`). Select the edges
+**geometrically** instead: a thin `box` region hugging exactly the edges you want, passed to
+`fillet_in` / `chamfer_in`. Only edges lying **entirely** inside the region are touched.
+
+```datum
+fn main() {
+    process fdm;
+    emit holder();
+}
+
+fn holder(slot_w: Length = 12.0mm, lead_in: Length = 2.0mm) -> Solid {
+    let body = box(80.0mm, 40.0mm, 50.0mm);
+    let slot = move(box(70.0mm, slot_w, 41.0mm), 5.0mm, 20.0mm - slot_w / 2.0, 10.0mm);
+    let carved = cut(body, slot);
+    // A 4mm-thick box around the slot opening at z = 50, 2mm past every mouth edge:
+    // it holds the 4 mouth edges whole, but not the outer rim (x 0..80 pokes out) nor
+    // the slot's vertical corners (they run down to z = 10).
+    let mouth = move(box(74.0mm, slot_w + 4.0mm, 4.0mm), 3.0mm, 18.0mm - slot_w / 2.0, 48.0mm);
+    return fillet_in(carved, lead_in, mouth);
+}
+```
+
+Region tips: make the region **a couple of mm longer than each edge** (an edge poking out by any
+amount is not selected); keep it **thin across** the edges so it doesn't swallow neighbours; a
+`union(...)` of boxes selects edges inside any ONE of them; a hollow frame `cut(box, box)` selects a
+rim. `E0483` means nothing qualified (or a rounded-end slot's tangent mouth loop runs out of the
+region — cover the whole loop; the kernel cannot stop a round mid-loop). Read the edge list in the
+message: `(x, y, z) L=…mm` is each edge's midpoint and length, so "2 sharp edge(s) cross the region's
+boundary: [(20, 12, 20) L=20mm; …]" tells you exactly which edges to enclose, and an `E0430` names the
+tangent chain that fails (shrink the radius for it, or split the region). Verify the result — and every internal feature — with a section
+view: `datum draw part.datum -o part.png --section x=40 --section z=5` hatches the cut faces so the
+slot, its rounded mouth and any hidden pocket are visible (§10).
+
 ---
+
+### 6.9 A custom section — polygon + trig + rounded corners
+
+Sketch the outline as a `polygon_profile` (section-local points, computed with trig where the
+geometry is an angle), round it with `fillet_profile`, then `extrude` it. Every check
+(self-intersection `E0486`, a radius that does not fit `E0488`) fires at `datum check`.
+
+```datum
+fn main() { process fdm; emit wedge_cleat(); }
+
+pub fn wedge_cleat(len: Length = 40.0mm, h: Length = 20.0mm, lean: Angle = 15deg,
+                   r: Length = 2.0mm) -> Solid {
+    // A trapezoid whose back face leans by `lean`: the top is shorter by h·tan(lean).
+    let outline = polygon_profile([(0.0mm, 0.0mm), (len, 0.0mm),
+                                   (len - h * tan(lean), h), (0.0mm, h)]);
+    // Round only the two top corners (authored order: 0 bottom-left, 1 bottom-right, ...).
+    let section = fillet_profile(outline, [0.0mm, 0.0mm, r, r]);
+    return extrude(section, 12.0mm, datum_z());
+}
+```
 
 ## 7. The `..` spread
 
@@ -847,6 +1008,15 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    purchasable parts, run **`datum bom <path>`** — a deterministic, counted, sorted
    bill of materials (`Qty | Norm | Designation | Kind`) of its standard parts (an
    empty BOM is still exit 0).
+6. **Look at it.** `datum draw <path> -o part.png` renders the four outside views
+   (third-angle: FRONT from `−Y`, TOP from above, RIGHT from `+X`, ISO from
+   front-right-above — a top-face slot is solid in TOP, dashed only where material
+   hides it; the title block's `overall` is the tight W×D×H); add
+   `--section <axis>=<offset>` (repeatable: `--section x=40 --section z=5mm`) for hatched
+   cut-plane views that show **internal** features (slots, pockets, channels, wall
+   thickness) the outside views hide. Read the PNG back — don't design blind. A plane
+   exactly on a face (a slot floor) is cut 0.01 mm past it, and the label says so; a
+   plane outside the part or through empty space is `E0484`: move it.
 
 CLI exit codes: `0` accepted (and all obligations measured + passing); `1` rejected
 (hard errors) **or** a measured obligation/collision hard-FAILs; `2` usage/I/O (file
@@ -902,7 +1072,19 @@ no GearMesh, `E0312`/`E0313` accessor misuse (`E0313` = clearance/interference o
 `obligation`), `E0314` `assembly` of a standard part, `E0332` duplicate interface on a
 face, `E0343` standard-part outside the modeled subset, `E0390` no `fn main`, `E0391`
 `main` emits nothing, `E0394` non-integer `for` range bound, `E0403` an `ensure` that
-does not hold. Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+does not hold, `E0485` a math-function domain error (`tan(90deg)`, `sqrt` of a negative,
+`atan2(0mm, 0mm)`), `E0486` an invalid `polygon_profile` (self-intersecting, < 3
+points, a repeated point), `E0488` a `fillet_profile` radius that does not fit / is
+mis-counted. Geometry: `E0487` an `offset_profile` that collapses the outline,
+`E0489` a `mirror` with a zero normal, `E0490` an `intersect` that is empty; the
+warning `W0491` (never fatal) a `cut_opt` whose tool missed the base. Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+
+Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/pattern),
+`E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame
+not carried into its member, `E0365` a redundant located connector that does not line up (a
+mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained, `E0367`
+robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
+`E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener.
 
 Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exit 1),
 `D0002` INDETERMINATE (exit 3), `D0003` PASS (exit 0).

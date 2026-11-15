@@ -9,10 +9,16 @@
 //! ## The generated wrapper is a Go-style sibling
 //!
 //! The wrapper is a plain private function in the SAME module folder as the
-//! original — NO `pub`, NO `import`, NO second `fn main`. Other files in the folder
-//! call `<part>_configured()` directly (Go-style package visibility). For sibling
+//! original — NO `pub`, NO second `fn main`. Other files in the folder call
+//! `<part>_configured()` directly (Go-style package visibility). For sibling
 //! visibility to resolve, the original part must live in a clean single-module
 //! directory; the CLI compile-checks the result and reports E0476 otherwise.
+//!
+//! A part that lives in an IMPORTED module (the entry's `emit alias::part()`, or
+//! `--fn alias::part`) is configured through the same module loader `build` uses
+//! ([`crate::module::load`]); its wrapper then carries the ONE `import "<path>";` it
+//! needs to name `alias::part` (the path as the entry file writes it, so the wrapper
+//! resolves when saved beside the entry). A local part's wrapper has no `import`.
 
 use crate::ast::{BinOp, Expr, FnDecl, Item, Program, Stmt, TypeExpr, UnOp};
 use crate::units::{quantity_from_literal, Dimension, Quantity};
@@ -52,10 +58,41 @@ impl ArgRow {
 /// and ordered rows. Drives the configure table and the generated wrapper.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArgModel {
+    /// The function's name as written in its own module (`holder`) — the
+    /// wrapper is `fn <fn_name>_configured()`.
     pub fn_name: String,
+    /// How the wrapper CALLS it: `fn_name` for a part in the entry module,
+    /// `alias::fn_name` for a part in an imported module.
+    pub callee: String,
+    /// The `import` path the wrapper needs to name a qualified `callee` (as the entry
+    /// file writes it); `None` for a local part.
+    pub import: Option<String>,
     /// The function's written return type name (e.g. `"Solid"`); `None` for unit.
     pub ret: Option<String>,
     pub rows: Vec<ArgRow>,
+}
+
+impl ArgModel {
+    /// Point the model at a resolved [`ConfigureTarget`]: the wrapper then calls
+    /// `target.callee` and carries `target.import`.
+    pub fn for_target(mut self, target: &ConfigureTarget) -> Self {
+        self.callee = target.callee.clone();
+        self.import = target.import.clone();
+        self
+    }
+}
+
+/// The part function `datum configure` tunes, resolved against a LOADED module
+/// ([`resolve_target`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigureTarget {
+    /// The function's symbol in the flattened program (mangled for an imported
+    /// module) — what the evaluator runs.
+    pub symbol: String,
+    /// How the entry file spells a call to it: `part` or `alias::part`.
+    pub callee: String,
+    /// The import path the wrapper needs for a qualified callee; `None` if local.
+    pub import: Option<String>,
 }
 
 /// Why a function cannot be configured (each maps to a CLI usage E-code).
@@ -82,8 +119,9 @@ impl ConfigureError {
     pub fn message(&self) -> String {
         match self {
             ConfigureError::FnNotFound { name } => format!(
-                "no configurable function `{name}` (pass `--fn <name>`, or ensure \
-                 the FIRST `emit` in `fn main` names a user function)"
+                "no configurable function `{name}` (pass `--fn <name>` — or \
+                 `--fn <alias>::<name>` for a `pub fn` of an imported module — or \
+                 ensure the FIRST `emit` in `fn main` names a user function)"
             ),
             ConfigureError::NonTunableParam { param, ty } => format!(
                 "parameter `{param}: {ty}` is not tunable — `datum configure` tunes \
@@ -144,70 +182,31 @@ fn const_eval_default(expr: &Expr, resolved: &BTreeMap<String, Quantity>) -> Opt
                 BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
             }
         }
+        // A pure math call (`h * tan(draft)`) folds through the SAME shared table the
+        // evaluator uses (`units::math_builtin`), so a trig-derived default shows its
+        // live value. A domain error does not reduce (`None`).
+        Expr::Call { callee, args, .. } => {
+            let Expr::Ident { name, .. } = callee.as_ref() else {
+                return None;
+            };
+            if !crate::units::is_math_builtin(name) || args.iter().any(|a| a.is_named()) {
+                return None;
+            }
+            let qs: Option<Vec<Quantity>> = args
+                .iter()
+                .map(|a| const_eval_default(&a.value, resolved))
+                .collect();
+            crate::units::math_builtin(name, &qs?)?.ok()
+        }
         _ => None,
     }
 }
 
-/// The binding precedence of an arithmetic operator (higher binds tighter): used by
-/// [`format_expr`] to parenthesize only where required.
-fn bin_prec(op: &BinOp) -> u8 {
-    match op {
-        BinOp::Mul | BinOp::Div => 2,
-        BinOp::Add | BinOp::Sub => 1,
-        // Comparisons never appear in a numeric default; lowest precedence.
-        _ => 0,
-    }
-}
-
-/// The source spelling of a binary operator.
-fn bin_op_str(op: &BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Eq => "==",
-    }
-}
-
 /// Pretty-print a derived-default expression for the configure-table formula
-/// tooltip (`cav_w + 2 * side_wall`). Numeric literals keep their unit suffix;
-/// binary sub-expressions are parenthesized only where precedence requires it. Pure.
+/// tooltip (`cav_w + 2 * side_wall`) — the SHARED precedence-aware printer
+/// ([`crate::pretty::format_expr`]) that also renders `require` predicates.
 fn format_expr(expr: &Expr) -> String {
-    format_expr_prec(expr, 0)
-}
-
-fn format_expr_prec(expr: &Expr, parent_prec: u8) -> String {
-    match expr {
-        Expr::Number { value, unit, .. } => format!("{value}{unit}"),
-        Expr::Int { value, .. } => value.to_string(),
-        Expr::Ident { name, .. } => name.clone(),
-        Expr::Unary {
-            op: UnOp::Neg,
-            operand,
-            ..
-        } => format!("-{}", format_expr_prec(operand, 3)),
-        Expr::Binary { op, lhs, rhs, .. } => {
-            let p = bin_prec(op);
-            let inner = format!(
-                "{} {} {}",
-                format_expr_prec(lhs, p),
-                bin_op_str(op),
-                format_expr_prec(rhs, p + 1),
-            );
-            if p < parent_prec {
-                format!("({inner})")
-            } else {
-                inner
-            }
-        }
-        // No other expr shape is valid in a numeric default; a readable fallback.
-        other => format!("{other:?}"),
-    }
+    crate::pretty::format_expr(expr)
 }
 
 /// Find a top-level function declaration by name.
@@ -226,6 +225,70 @@ pub fn default_emit_target(program: &Program) -> Option<String> {
         Stmt::Emit { value, .. } => call_callee_name(value),
         _ => None,
     })
+}
+
+/// Resolve the function to configure against a LOADED module (its flattened
+/// `program` + the entry module's `imports`, see [`crate::module::LoadedModule`]).
+///
+/// - `requested = Some("alias::name")`: a `pub fn name` of the module the entry
+///   imports as `alias`;
+/// - `requested = Some("name")`: a function of the entry module itself;
+/// - `requested = None`: the target of the FIRST `emit` in `fn main` — local or
+///   `alias::name` (the loader already rewrote it to the mangled symbol, which is
+///   mapped back to the entry's spelling here).
+///
+/// Errors with [`ConfigureError::FnNotFound`] (E0473) when nothing matches.
+pub fn resolve_target(
+    program: &Program,
+    imports: &[crate::module::EntryImport],
+    requested: Option<&str>,
+) -> Result<ConfigureTarget, ConfigureError> {
+    let not_found = |name: &str| ConfigureError::FnNotFound {
+        name: name.to_string(),
+    };
+    let local = |name: &str| ConfigureTarget {
+        symbol: name.to_string(),
+        callee: name.to_string(),
+        import: None,
+    };
+    match requested {
+        Some(req) => match req.split_once("::") {
+            Some((alias, name)) => {
+                let imp = imports
+                    .iter()
+                    .find(|i| i.alias == alias)
+                    .ok_or_else(|| not_found(req))?;
+                let symbol = imp.symbol(name);
+                // Only a `pub fn` can be named across the module boundary.
+                match find_fn(program, &symbol) {
+                    Some(f) if f.vis.is_public() => Ok(ConfigureTarget {
+                        symbol,
+                        callee: req.to_string(),
+                        import: Some(imp.path.clone()),
+                    }),
+                    _ => Err(not_found(req)),
+                }
+            }
+            None => Ok(local(req)),
+        },
+        None => {
+            let symbol = default_emit_target(program).ok_or_else(|| not_found("main"))?;
+            match symbol.rsplit_once('\u{00B7}') {
+                Some((prefix, name)) => {
+                    let imp = imports
+                        .iter()
+                        .find(|i| i.prefix == prefix)
+                        .ok_or_else(|| not_found(name))?;
+                    Ok(ConfigureTarget {
+                        callee: format!("{}::{}", imp.alias, name),
+                        import: Some(imp.path.clone()),
+                        symbol,
+                    })
+                }
+                None => Ok(local(&symbol)),
+            }
+        }
+    }
 }
 
 /// The bare callee name of a direct `f(...)` call expression.
@@ -291,8 +354,12 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
         Some(TypeExpr::Named { name, .. }) => Some(name.clone()),
         _ => None,
     };
+    // The name as written in its own module (an imported part's symbol is mangled).
+    let base = crate::eval::unmangle_name(fn_name).to_string();
     Ok(ArgModel {
-        fn_name: fn_name.to_string(),
+        fn_name: base.clone(),
+        callee: base,
+        import: None,
         ret,
         rows,
     })
@@ -308,8 +375,10 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
 /// benign-zero arm — a wrapper never freezes a value the user did not pin.
 ///
 /// The output is a plain private function in the SAME module — no `pub`, no
-/// `import`, no `fn main` (Go-style sibling visibility). The text is deterministic:
-/// arguments in declaration order, formatted via [`crate::ir::format_quantity`].
+/// `fn main` (Go-style sibling visibility), and no `import` unless the part lives in
+/// an imported module (then exactly the one `import` its `alias::part` call needs).
+/// The text is deterministic: arguments in declaration order, formatted via
+/// [`crate::ir::format_quantity`].
 pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> String {
     // The pinned argument lines, shared between the unit- and value-return forms.
     let mut args = String::new();
@@ -325,17 +394,21 @@ pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> 
 
     let mut s = String::new();
     s.push_str("// GENERATED by `datum configure` — do not edit by hand.\n");
-    s.push_str(&format!("// Source fn: {}\n", model.fn_name));
+    s.push_str(&format!("// Source fn: {}\n", model.callee));
+    // A part in an imported module: the ONE import naming `alias::part` resolves.
+    if let Some(path) = &model.import {
+        s.push_str(&format!("import \"{path}\";\n"));
+    }
     match &model.ret {
         Some(ret) => {
             s.push_str(&format!("fn {}_configured() -> {} {{\n", model.fn_name, ret));
-            s.push_str(&format!("    return {}(\n", model.fn_name));
+            s.push_str(&format!("    return {}(\n", model.callee));
             s.push_str(&args);
             s.push_str("    );\n}\n");
         }
         None => {
             s.push_str(&format!("fn {}_configured() {{\n", model.fn_name));
-            s.push_str(&format!("    {}(\n", model.fn_name));
+            s.push_str(&format!("    {}(\n", model.callee));
             s.push_str(&args);
             s.push_str("    );\n}\n");
         }
@@ -406,10 +479,15 @@ pub fn parse_generated_wrapper(text: &str, model: &ArgModel) -> Option<BTreeMap<
         Expr::Call { callee, args, .. } => (callee.as_ref(), args),
         _ => return None,
     };
-    // The call must target the original part function by bare name.
-    match callee {
-        Expr::Ident { name, .. } if *name == model.fn_name => {}
+    // The call must target the original part function, spelled as the model calls
+    // it (`part`, or `alias::part` for an imported module's part).
+    let spelled = match callee {
+        Expr::Ident { name, .. } => name.clone(),
+        Expr::Path { module, name, .. } => format!("{}::{}", module.node, name.node),
         _ => return None,
+    };
+    if spelled != model.callee {
+        return None;
     }
 
     // Every argument must be NAMED, name a model row, and be a dimension-matching
@@ -489,6 +567,27 @@ mod tests {
         assert!(crate::units::approx_eq(bd.value, 12.0, 1e-9), "b = 12mm, got {}", bd.value);
         assert_eq!(m.rows[1].formula.as_deref(), Some("a + 2mm"));
         assert!(!m.rows[1].is_required());
+    }
+
+    #[test]
+    fn a_trig_derived_default_const_evaluates_with_its_formula() {
+        // `inset = h * tan(draft)` folds through the shared math table, so the
+        // configure table shows the live derived value (and its source spelling).
+        let p = program_of(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part(h: Length = 20.0mm, draft: Angle = 45deg,
+                    inset: Length = h * tan(draft)) -> Solid {
+                return box(h, h + inset, 5.0mm);
+            }
+        "#,
+        );
+        let m = discover_args(&p, "part").expect("configurable");
+        assert!(m.rows[2].derived, "inset's default is a formula");
+        let v = m.rows[2].default.expect("inset const-evaluates through tan");
+        assert!(crate::units::approx_eq(v.value, 20.0, 1e-9), "20mm·tan45° = 20mm, got {}", v.value);
+        assert_eq!(v.dim, Dimension::Length);
+        assert_eq!(m.rows[2].formula.as_deref(), Some("h * tan(draft)"));
     }
 
     #[test]

@@ -59,14 +59,17 @@ impl MetricThread {
 
 /// Parse a metric-thread designation like `M8`, `M8x20`, or `M8X20`.
 ///
-/// Accepts a leading `M`, an integer nominal diameter, and an optional
-/// `x<length>` (case-insensitive `x`). Returns `None` (never a panic) for any
-/// string that does not fit this shape — a malformed designation is a clean
-/// "unknown designation" at the call site, not an error here.
+/// Accepts a leading `M`, a nominal diameter, and an optional `x<length>`
+/// (case-insensitive `x`). Returns `None` (never a panic) for any string that does
+/// not fit this shape — a malformed designation is a clean "unknown designation" at
+/// the call site, not an error here.
 ///
-/// Only INTEGER nominal sizes and lengths are accepted: the modeled catalog
-/// (M3..M12, standard lengths) is entirely integer-valued, so a fractional token
-/// is rejected rather than silently truncated.
+/// The nominal is an integer OR a one-decimal size (`M2.5`); the source spelling
+/// `M2_5` is accepted too (`M2.5` is not one token in the language, so the
+/// underscore reads as the decimal separator, like DIN's `M2,5`). Lengths are
+/// integers. Anything finer (`M8.25`) is rejected rather than silently rounded;
+/// whether a parsed size EXISTS is the table lookup's job (`M8.5` parses but is
+/// not in any table).
 pub fn parse_metric_thread(designation: &str) -> Option<MetricThread> {
     let s = designation.trim();
     let rest = s.strip_prefix('M').or_else(|| s.strip_prefix('m'))?;
@@ -75,10 +78,7 @@ pub fn parse_metric_thread(designation: &str) -> Option<MetricThread> {
         Some(i) => (&rest[..i], Some(&rest[i + 1..])),
         None => (rest, None),
     };
-    let nominal: u32 = nominal_str.parse().ok()?;
-    if nominal == 0 {
-        return None;
-    }
+    let nominal = parse_nominal_tenths(nominal_str)?;
     let length = match length_str {
         Some(l) => {
             let v: u32 = l.parse().ok()?;
@@ -90,9 +90,33 @@ pub fn parse_metric_thread(designation: &str) -> Option<MetricThread> {
         None => None,
     };
     Some(MetricThread {
-        nominal: nominal as f64,
+        nominal: nominal as f64 / 10.0,
         length,
     })
+}
+
+/// Parse a nominal size token (`8`, `2.5`, `2_5`) into TENTHS of a millimetre
+/// (`80`, `25`). At most one decimal digit; zero / malformed → `None`.
+fn parse_nominal_tenths(s: &str) -> Option<u32> {
+    let (whole, frac) = match s.find(['.', '_']) {
+        Some(i) => (&s[..i], Some(&s[i + 1..])),
+        None => (s, None),
+    };
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole: u32 = whole.parse().ok()?;
+    let tenths = match frac {
+        None => 0,
+        Some(f) if f.len() == 1 && f.bytes().all(|b| b.is_ascii_digit()) => f.parse().ok()?,
+        Some(_) => return None,
+    };
+    let v = whole.checked_mul(10)?.checked_add(tenths)?;
+    if v == 0 {
+        None
+    } else {
+        Some(v)
+    }
 }
 
 // ===========================================================================
@@ -103,19 +127,23 @@ pub fn parse_metric_thread(designation: &str) -> Option<MetricThread> {
 /// threads, coarse series.
 ///
 /// Source: ISO 261 (general plan) / ISO 724 (basic dimensions), coarse pitch.
-/// These are the universally-tabulated coarse pitches; verified subset M3..M12.
+/// These are the universally-tabulated coarse pitches; verified subset M2..M12.
+/// Keyed by the nominal in TENTHS of a millimetre (`25` = M2.5) so the one-decimal
+/// small sizes key exactly.
 const COARSE_PITCH: &[(u32, f64)] = &[
-    (3, 0.5),
-    (4, 0.7),
-    (5, 0.8),
-    (6, 1.0),
-    (8, 1.25),
-    (10, 1.5),
-    (12, 1.75),
+    (20, 0.4),
+    (25, 0.45),
+    (30, 0.5),
+    (40, 0.7),
+    (50, 0.8),
+    (60, 1.0),
+    (80, 1.25),
+    (100, 1.5),
+    (120, 1.75),
 ];
 
 /// The ISO coarse-thread pitch (mm) for a nominal metric diameter (mm), or
-/// `None` if the size is outside the modeled M3..M12 subset.
+/// `None` if the size is outside the modeled M2..M12 subset.
 ///
 /// Example: `coarse_pitch_mm(8.0)` is `Some(1.25)` (M8 coarse pitch).
 pub fn coarse_pitch_mm(nominal_mm: f64) -> Option<f64> {
@@ -153,7 +181,8 @@ pub struct CapScrew {
     pub standard_lengths: &'static [f64],
 }
 
-/// One row of the ISO 4762 dimension table.
+/// One row of the ISO 4762 dimension table. `nominal` is in TENTHS of a
+/// millimetre (`25` = M2.5).
 struct CapScrewRow {
     nominal: u32,
     head_diameter: f64,
@@ -162,36 +191,52 @@ struct CapScrewRow {
     standard_lengths: &'static [f64],
 }
 
-/// ISO 4762 socket-head cap screw dimensions, verified subset M3..M12.
+/// ISO 4762 socket-head cap screw dimensions, verified subset M2..M12.
 ///
 /// Source: ISO 4762. `head_height` (k) equals the nominal diameter for this
-/// series and so is derived, not stored. `standard_lengths` lists the common
-/// preferred lengths from the R-series length range for each size (a
-/// conservative, widely-stocked subset — not the full length range).
+/// series. `standard_lengths` lists the common preferred lengths from the
+/// R-series length range for each size (a conservative, widely-stocked subset —
+/// not the full length range). M2 / M2.5 (ISO 4762 table 1: dk max 3.8 / 4.5,
+/// k max 2 / 2.5, s 1.5 / 2; l range 3–20 / 4–25) are the small sizes printed
+/// covers and electronics bays use.
 const CAP_SCREWS: &[CapScrewRow] = &[
     CapScrewRow {
-        nominal: 3,
+        nominal: 20,
+        head_diameter: 3.8,
+        head_height: 2.0,
+        key_size: 1.5,
+        standard_lengths: &[3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0],
+    },
+    CapScrewRow {
+        nominal: 25,
+        head_diameter: 4.5,
+        head_height: 2.5,
+        key_size: 2.0,
+        standard_lengths: &[4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0],
+    },
+    CapScrewRow {
+        nominal: 30,
         head_diameter: 5.5,
         head_height: 3.0,
         key_size: 2.5,
         standard_lengths: &[6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0, 30.0],
     },
     CapScrewRow {
-        nominal: 4,
+        nominal: 40,
         head_diameter: 7.0,
         head_height: 4.0,
         key_size: 3.0,
         standard_lengths: &[6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0],
     },
     CapScrewRow {
-        nominal: 5,
+        nominal: 50,
         head_diameter: 8.5,
         head_height: 5.0,
         key_size: 4.0,
         standard_lengths: &[8.0, 10.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 50.0],
     },
     CapScrewRow {
-        nominal: 6,
+        nominal: 60,
         head_diameter: 10.0,
         head_height: 6.0,
         key_size: 5.0,
@@ -200,7 +245,7 @@ const CAP_SCREWS: &[CapScrewRow] = &[
         ],
     },
     CapScrewRow {
-        nominal: 8,
+        nominal: 80,
         head_diameter: 13.0,
         head_height: 8.0,
         key_size: 6.0,
@@ -209,7 +254,7 @@ const CAP_SCREWS: &[CapScrewRow] = &[
         ],
     },
     CapScrewRow {
-        nominal: 10,
+        nominal: 100,
         head_diameter: 16.0,
         head_height: 10.0,
         key_size: 8.0,
@@ -218,7 +263,7 @@ const CAP_SCREWS: &[CapScrewRow] = &[
         ],
     },
     CapScrewRow {
-        nominal: 12,
+        nominal: 120,
         head_diameter: 18.0,
         head_height: 12.0,
         key_size: 10.0,
@@ -240,9 +285,10 @@ pub fn cap_screw(nominal_mm: f64) -> Option<CapScrew> {
     let row = CAP_SCREWS.iter().find(|r| r.nominal == n)?;
     // Pitch comes from the same cited thread table; a size in the cap-screw
     // table is always in the pitch table, but stay total.
-    let pitch = coarse_pitch_mm(row.nominal as f64)?;
+    let nominal = row.nominal as f64 / 10.0;
+    let pitch = coarse_pitch_mm(nominal)?;
     Some(CapScrew {
-        nominal: row.nominal as f64,
+        nominal,
         pitch,
         head_diameter: row.head_diameter,
         head_height: row.head_height,
@@ -308,14 +354,17 @@ impl HexNut {
 /// here; do NOT change them to the 1986 numbers. (`iso4032_thickness_full_table`
 /// pins every thickness so such a regression fails CI.)
 const HEX_NUTS: &[(u32, f64, f64)] = &[
-    // Source: ISO 4032. (s max, m max), verified subset M3..M12.
-    (3, 5.5, 2.4),
-    (4, 7.0, 3.2),
-    (5, 8.0, 4.7),
-    (6, 10.0, 5.2),
-    (8, 13.0, 6.8),
-    (10, 16.0, 8.4),
-    (12, 18.0, 10.8),
+    // Source: ISO 4032. (nominal in TENTHS of a mm, s max, m max), verified subset
+    // M2..M12 (M2: s 4 / m 1.6; M2.5: s 5 / m 2.0).
+    (20, 4.0, 1.6),
+    (25, 5.0, 2.0),
+    (30, 5.5, 2.4),
+    (40, 7.0, 3.2),
+    (50, 8.0, 4.7),
+    (60, 10.0, 5.2),
+    (80, 13.0, 6.8),
+    (100, 16.0, 8.4),
+    (120, 18.0, 10.8),
 ];
 
 /// Look up the ISO 4032 hex-nut dimensions for a nominal metric size (mm), or
@@ -324,9 +373,10 @@ const HEX_NUTS: &[(u32, f64, f64)] = &[
 pub fn hex_nut(nominal_mm: f64) -> Option<HexNut> {
     let n = round_nominal(nominal_mm)?;
     let (nominal, s, m) = HEX_NUTS.iter().copied().find(|(d, _, _)| *d == n)?;
-    let pitch = coarse_pitch_mm(nominal as f64)?;
+    let nominal = nominal as f64 / 10.0;
+    let pitch = coarse_pitch_mm(nominal)?;
     Some(HexNut {
-        nominal: nominal as f64,
+        nominal,
         pitch,
         width_across_flats: s,
         thickness: m,
@@ -422,15 +472,16 @@ const LENGTH_EPS: f64 = 1e-6;
 /// cylindrical envelope. (`1 / cos(30°) = 2 / sqrt(3) ≈ 1.1547`.)
 pub const ACROSS_CORNERS_FACTOR: f64 = 1.154_700_538_379_251_5;
 
-/// Round a nominal-size magnitude (mm) to the nearest integer key, rejecting a
-/// non-finite or far-from-integer value (so `8.0` keys `M8` but `8.4` does not
-/// silently snap to `M8`). The modeled metric sizes are all integers.
+/// Round a nominal-size magnitude (mm) to its TENTHS-of-a-mm table key, rejecting a
+/// non-finite value or one off the 0.1 mm grid (so `8.0` keys `M8` (80) and `2.5`
+/// keys `M2.5` (25), but `8.04` does not silently snap to `M8`).
 fn round_nominal(nominal_mm: f64) -> Option<u32> {
     if !nominal_mm.is_finite() || nominal_mm <= 0.0 {
         return None;
     }
-    let rounded = nominal_mm.round();
-    if (rounded - nominal_mm).abs() > 1e-6 {
+    let tenths = nominal_mm * 10.0;
+    let rounded = tenths.round();
+    if (rounded - tenths).abs() > 1e-6 {
         return None;
     }
     if rounded > u32::MAX as f64 {
@@ -481,8 +532,22 @@ mod tests {
         assert!(parse_metric_thread("M0").is_none()); // zero nominal
         assert!(parse_metric_thread("M8x0").is_none()); // zero length
         assert!(parse_metric_thread("M8x").is_none()); // empty length
-        assert!(parse_metric_thread("M8.5").is_none()); // fractional rejected
+        assert!(parse_metric_thread("M8.25").is_none()); // finer than 0.1 mm rejected
+        assert!(parse_metric_thread("M2.").is_none()); // dangling separator
+        assert!(parse_metric_thread("M.5").is_none()); // no whole part
         assert!(parse_metric_thread("Mfoo").is_none());
+    }
+
+    #[test]
+    fn parses_one_decimal_sizes_in_both_spellings() {
+        let t = parse_metric_thread("M2.5x6").expect("M2.5x6 parses");
+        assert_eq!(t.nominal, 2.5);
+        assert_eq!(t.length, Some(6.0));
+        assert_eq!(t.size_designation(), "M2.5");
+        // The source spelling `M2_5` (one identifier token) canonicalizes the same.
+        let u = parse_metric_thread("M2_5x6").expect("M2_5x6 parses");
+        assert_eq!(u, t);
+        assert_eq!(parse_metric_thread("M2").map(|t| t.nominal), Some(2.0));
     }
 
     // -- thread pitch (ISO 261/724) -----------------------------------------
@@ -490,6 +555,8 @@ mod tests {
     #[test]
     fn coarse_pitches_match_the_standard() {
         // The spec's cited values, cross-checked.
+        assert_eq!(coarse_pitch_mm(2.0), Some(0.4));
+        assert_eq!(coarse_pitch_mm(2.5), Some(0.45));
         assert_eq!(coarse_pitch_mm(3.0), Some(0.5));
         assert_eq!(coarse_pitch_mm(4.0), Some(0.7));
         assert_eq!(coarse_pitch_mm(5.0), Some(0.8));
@@ -504,7 +571,9 @@ mod tests {
         assert_eq!(coarse_pitch_mm(7.0), None);
         assert_eq!(coarse_pitch_mm(0.0), None);
         assert_eq!(coarse_pitch_mm(f64::NAN), None);
-        // A near-but-not-integer size does not snap to a table entry.
+        // A size off the 0.1 mm grid does not snap to a table entry, and an
+        // on-grid size outside the table is simply absent.
+        assert_eq!(coarse_pitch_mm(8.04), None);
         assert_eq!(coarse_pitch_mm(8.4), None);
     }
 
@@ -525,6 +594,8 @@ mod tests {
     #[test]
     fn iso4762_full_table_matches_cited_targets() {
         let expect = [
+            (2.0, 3.8, 2.0, 1.5),
+            (2.5, 4.5, 2.5, 2.0),
             (3.0, 5.5, 3.0, 2.5),
             (4.0, 7.0, 4.0, 3.0),
             (5.0, 8.5, 5.0, 4.0),
@@ -552,11 +623,11 @@ mod tests {
         // metric screw-length progression; the encoded tables are a stocked subset
         // of it.
         const PREFERRED: &[f64] = &[
-            6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0,
+            3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0,
             65.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 180.0, 200.0,
         ];
-        for size in [3u32, 4, 5, 6, 8, 10, 12] {
-            let cs = cap_screw(size as f64).expect("size in table");
+        for size in [2.0f64, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0] {
+            let cs = cap_screw(size).expect("size in table");
             for &len in cs.standard_lengths {
                 assert!(
                     PREFERRED.iter().any(|p| (p - len).abs() < LENGTH_EPS),
@@ -576,6 +647,19 @@ mod tests {
     fn cap_screw_standard_length_check() {
         assert!(is_standard_cap_screw_length(8.0, 20.0));
         assert!(!is_standard_cap_screw_length(8.0, 23.0));
+        // The small sizes: M2 stocks 3..20, M2.5 stocks 4..25.
+        assert!(is_standard_cap_screw_length(2.0, 3.0));
+        assert!(!is_standard_cap_screw_length(2.0, 25.0));
+        assert!(is_standard_cap_screw_length(2.5, 25.0));
+        assert!(!is_standard_cap_screw_length(2.5, 3.0));
+        assert_eq!(
+            cap_screw(2.0).map(|c| c.standard_lengths.to_vec()),
+            Some(vec![3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0])
+        );
+        assert_eq!(
+            cap_screw(2.5).map(|c| c.standard_lengths.to_vec()),
+            Some(vec![4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0])
+        );
         // An unknown size has no standard lengths.
         assert!(!is_standard_cap_screw_length(7.0, 20.0));
     }
@@ -591,6 +675,8 @@ mod tests {
     #[test]
     fn iso4032_widths_across_flats_match_cited_targets() {
         let expect = [
+            (2.0, 4.0),
+            (2.5, 5.0),
             (3.0, 5.5),
             (4.0, 7.0),
             (5.0, 8.0),
@@ -611,6 +697,8 @@ mod tests {
         // edit that regresses a row (especially M5/M6) to a stale 1986-revision
         // value fails CI. (Previously only M8 thickness was asserted.)
         let expect = [
+            (2.0, 1.6),
+            (2.5, 2.0),
             (3.0, 2.4),
             (4.0, 3.2),
             (5.0, 4.7),

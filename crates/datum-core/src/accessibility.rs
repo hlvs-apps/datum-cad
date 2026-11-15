@@ -331,6 +331,28 @@ fn check_one_fastener(
         );
     };
 
+    // A LOCATED bolt carries its own axis: the tool comes in along the mate frame's
+    // `+Z` (the screw head bears on the second operand, which lies on the `+Z` side
+    // of the mating plane), with the clearance volume based on the mating plane at the
+    // frame origin. Decided BEFORE the legacy guard below, so a located bolt on a
+    // merely-translated member never falls into the global `+Z`-axis cylinder.
+    let located_frame = design
+        .connectors
+        .get(f.connector)
+        .filter(|c| crate::assembly::connector_is_located(design, c))
+        .map(|c| crate::assembly::world_interface_frame(design, graph, solved, c.a, f.a));
+    let located_axis: Option<([f64; 3], [f64; 3])> = match located_frame {
+        None => None,
+        Some(Some(w)) => Some((w.trans, w.z_axis())),
+        Some(None) => {
+            return indeterminate_fastener(
+                f,
+                joined,
+                "the located bolt's mate frame could not be derived; left indeterminate",
+            )
+        }
+    };
+
     // SOUNDNESS GUARD: the tool-clearance cylinder is built on the global `+Z` axis
     // and the head face is read as the `+Z` top of the clamped stack. This is only
     // valid when the clamped members are placed by a PURE `+Z` TRANSLATION (which the
@@ -338,6 +360,9 @@ fn check_one_fastener(
     // member, the `+Z` tool axis would point the wrong way and could FALSE-PASS a
     // genuinely covered head; degrade to `Indeterminate` (a soft fail) instead.
     for member in [f.a, f.b] {
+        if located_axis.is_some() {
+            break;
+        }
         if let Some(tf) = solved.placement(member) {
             if !(tf.is_finite() && tf.rotation_is_identity()) {
                 return indeterminate_fastener(
@@ -364,6 +389,15 @@ fn check_one_fastener(
             );
         }
     };
+
+    if let Some((origin, axis)) = located_axis {
+        let tool = match build_located_tool_volume(backend, tool_diameter, tool_length, origin, axis)
+        {
+            Ok(h) => h,
+            Err(detail) => return indeterminate_fastener(f, joined, &detail),
+        };
+        return scan_tool_volume(graph, placements, f, joined, part, tool, backend);
+    }
 
     // Where the head FACE sits along +Z: the topmost extent of the two clamped
     // members in their solved positions. The screw passes up through the stack and
@@ -397,7 +431,20 @@ fn check_one_fastener(
         Ok(h) => h,
         Err(detail) => return indeterminate_fastener(f, joined, &detail),
     };
+    scan_tool_volume(graph, placements, f, joined, part, tool, backend)
+}
 
+/// Scan every member except the two the joint clamps for an overlap with the tool
+/// clearance volume `tool`; the first confident overlap names the blocker.
+fn scan_tool_volume(
+    graph: &AssemblyGraph,
+    placements: &Placements,
+    f: &BoltedFastener,
+    joined: (usize, usize),
+    part: &StandardPart,
+    tool: Handle,
+    backend: &mut impl GeometryBackend,
+) -> FastenerAccess {
     // Scan every OTHER member (not the two the joint clamps) in member order; the
     // FIRST positive overlap (lowest member index) names the blocker. Determinism:
     // a plain ascending member loop, never a HashMap.
@@ -602,6 +649,36 @@ fn build_tool_volume(
     }
     backend
         .translate(cyl, 0.0, 0.0, base_z)
+        .map_err(|e| format!("could not position the tool-clearance cylinder: {}", e.message))
+}
+
+/// The tool-clearance cylinder for a LOCATED bolt: `diameter × length`, its base on
+/// the mating plane at `origin`, its axis along the unit `axis` (the mate frame's
+/// `+Z`, toward the screw head). Built on `+Z`, turned onto `axis`, then moved to the
+/// origin. An error string (→ indeterminate) on a non-finite input or kernel failure.
+fn build_located_tool_volume(
+    backend: &mut impl GeometryBackend,
+    diameter: f64,
+    length: f64,
+    origin: [f64; 3],
+    axis: [f64; 3],
+) -> Result<Handle, String> {
+    if !(origin.iter().chain(axis.iter()).all(|v| v.is_finite())) {
+        return Err("a non-finite located bolt frame; cannot build the clearance volume".into());
+    }
+    let cyl = backend
+        .cylinder(diameter, length)
+        .map_err(|e| format!("could not build the tool-clearance cylinder: {}", e.message))?;
+    let (ax, ay, az, angle) = crate::insertion::align_z_to(axis);
+    let turned = if angle.abs() > 1e-12 {
+        backend
+            .rotate(cyl, ax, ay, az, angle)
+            .map_err(|e| format!("could not orient the tool-clearance cylinder: {}", e.message))?
+    } else {
+        cyl
+    };
+    backend
+        .translate(turned, origin[0], origin[1], origin[2])
         .map_err(|e| format!("could not position the tool-clearance cylinder: {}", e.message))
 }
 

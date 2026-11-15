@@ -265,6 +265,30 @@ absolute path, a `../..` that climbs out, or a symlink pointing outside — is r
 see each other's top-level items with no import — the Go package model). The **entry module**
 is the one containing `fn main`. The CLI accepts a single `.datum` file or a directory.
 
+**A single file is a module too.** `import "common.datum";` loads just that file (alias
+`common`) — the way **several single-file deliverables share helpers**: in a folder of scripts
+that each declare `fn main` (so each is compiled alone), every script imports the shared helper
+file and calls its `pub` items as `common::plate(...)`. A private item is `E0385`. An imported
+path that does not exist or cannot be read is **one** `E0381` at the `import` (carrying the I/O
+reason); an imported file that is not a `.datum` source is `E0381` too (it is never read — a
+STEP/STL asset belongs in `import_geometry`, §3.5).
+
+**A deliverable file is importable.** Only the ENTRY file's `fn main` counts. An imported
+file (or directory) may declare its own `fn main` — it is **inert** there: its `process` /
+`emit` neither run nor error, it adds no deliverable, and `alias::main` names nothing. So one
+file can be both a buildable part (`datum build bracket.datum`) and a library an assembly
+reuses:
+
+```datum
+// bracket.datum — buildable on its own
+fn main() { process fdm; emit bracket(); }
+pub fn bracket(w: Length = 40.0mm) -> Solid { return box(w, 20.0mm, 3.0mm); }
+
+// rig.datum — reuses it; only THIS main's emit is a deliverable
+import "bracket.datum";
+fn main() { process fdm; emit bracket::bracket(w: 60.0mm); }
+```
+
 ### 3.2 `struct`
 
 ```ebnf
@@ -327,7 +351,8 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> So
 
 `pub fn` / `pub struct` are exported. `fn main` is the entry point (detected by name). `main`
 takes no parameters, returns unit, and is the **only** function that may contain `process` /
-`emit` statements.
+`emit` statements. Only the entry module's `main` runs; an imported module's `main` is inert
+(§3.1).
 
 ### 3.5 `import_geometry` (Pillar 5)
 
@@ -731,18 +756,26 @@ All take **positional arguments only**.
 | `revolve(width, height, angle, axis)` | `(Length, Length, Angle, Axis)` | `Solid` |
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
+| `cut_opt(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `fillet(solid, radius)` | `(Solid, Length)` | `Solid` |
 | `chamfer(solid, distance)` | `(Solid, Length)` | `Solid` |
 | `move(solid, dx, dy, dz)` | `(Solid, Length, Length, Length)` | `Solid` |
 | `rotate(solid, ax, ay, az, angle)` | `(Solid, Number, Number, Number, Angle)` | `Solid` |
+| `mirror(solid, nx, ny, nz)` | `(Solid, Number, Number, Number)` | `Solid` |
+| `intersect(a, b)` | `(Solid, Solid)` | `Solid` |
 | `fillet_edges(edges, radius)` | `(EdgeSet, Length)` | `Solid` |
 | `chamfer_edges(edges, distance)` | `(EdgeSet, Length)` | `Solid` |
+| `fillet_in(solid, radius, region)` | `(Solid, Length, Solid)` | `Solid` |
+| `chamfer_in(solid, distance, region)` | `(Solid, Length, Solid)` | `Solid` |
 | `edge_between(a, b)` | `(FaceSet, FaceSet)` | `EdgeSet` |
 | `shell(solid, open, thickness)` | `(Solid, FaceSet \| [FaceSet], Length)` | `Solid` |
 | `rect_profile(w, h)` | `(Length, Length)` | `Profile` |
 | `circle_profile(diameter)` | `(Length)` | `Profile` |
 | `regular_profile(sides, across_flats)` | `(Count, Length)` | `Profile` |
 | `rounded_rect_profile(w, h, corner_radius)` | `(Length, Length, Length)` | `Profile` |
+| `polygon_profile(points)` | `([(Length, Length)])` | `Profile` |
+| `offset_profile(profile, distance)` | `(Profile, Length)` | `Profile` |
+| `fillet_profile(profile, radius)` | `(Profile, Length \| [Length])` | `Profile` |
 | `extrude(profile, height, axis)` | `(Profile, Length, Axis)` | `Solid` |
 | `arc_path(radius, angle)` | `(Length, Angle)` | `Path` |
 | `helix_path(radius, pitch, turns)` | `(Length, Length, Count)` | `Path` |
@@ -794,6 +827,20 @@ All take **positional arguments only**.
   the boolean engine silently no-ops on) or **everything** (the tool swallows the base) is degenerate
   and rejected with `E0468`. Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))`
   notches a 10×10 corner column out of the block.
+- `cut_opt(base, tool)` is the **optional** cut: exactly `cut`, except that a `tool` which
+  genuinely **misses** the base (their measured common volume is zero — a parametric feature that
+  only sometimes reaches, a drain hole a smaller variant does not need) leaves `base` **unchanged**
+  and reports the non-fatal warning **`W0491`** (exit code unaffected) instead of `E0468`. A tool that
+  overlaps the base yet removes nothing (a compound operand the kernel no-op'd on) is still `E0468`,
+  and one that swallows the base is still `E0467`. W0491 is printed whenever the geometry is built:
+  `build -o`, `draw`, and `verify` (when it has obligations to measure). Prefer plain `cut` whenever
+  the tool must always reach — a miss is then a hard error, which is what you want.
+- `intersect(a, b)` is the **boolean intersection** `a ∩ b`: only the material inside **both**
+  solids — clip a part to an envelope, or build a shape as the overlap of two simpler ones (a
+  rounded-end tab = a `box` ∩ a `cylinder`). Either operand may be a `union` compound (each body's
+  overlap is kept). An **empty** result — the solids are disjoint or only touch — is `E0490`, never a
+  silent empty solid. Example: `intersect(cylinder(10.0mm, 20.0mm, datum_z()), move(box(20.0mm,
+  20.0mm, 4.0mm), -10.0mm, -10.0mm, 3.0mm))` — a 4 mm disc.
 - `fuse(a, b, …)` is the **boolean-weld** counterpart of `union`: it fuses 2+ overlapping solids into
   **ONE connected body** (a single welded solid), where `union` keeps its members as **separable**
   geometry in a **compound**. The distinction is real: a part built with `union` renders as *many*
@@ -838,6 +885,12 @@ holds).
   non-finite component/angle is `E0408`. To rotate about a point other than the origin, compose:
   `move(rotate(move(s, -cx, -cy, -cz), 1,0,0, 90deg), cx, cy, cz)`. Example:
   `rotate(widget, 1, 0, 0, 90deg)` stands the part upright (a quarter-turn about `+X`).
+- `mirror(solid, nx, ny, nz)` **reflects** `solid` across the plane through the **origin** with
+  normal `(nx, ny, nz)` (a unitless ratio like `rotate`'s axis; normalized) — the **opposite-hand**
+  copy of a part (`mirror(s, 1, 0, 0)` maps `x → −x`). The result is a proper solid (positive volume,
+  usable in any boolean). A zero normal names no plane → `E0489`; non-finite → `E0408`. To mirror
+  across another plane, compose with `move` as for `rotate`. Example: `emit mirror(left_bracket(),
+  1, 0, 0);` ships the right-hand bracket from the same source.
 - **Face/edge tags do not pass through a transform.** A `box`'s `.face_top` / `.edge_vertical`
   selectors (§8.3) resolve only on the *primitive* `box`, not on a `move`/`rotate` of it (a
   rotation would change which face is "top"). Apply a tag-based op (`shell`, `fillet_edges`,
@@ -846,15 +899,43 @@ holds).
 
 **Deep-modeling vocabulary (Pillar 2).** The next four operations name a *subset* of a solid's
 faces/edges (`shell`, selective fillet/chamfer) or build from a 2D **`Profile`** dragged/blended
-along an axis or **`Path`** (`extrude`, `sweep`, `loft`). A `Profile`/`Path` is **opaque,
-inherently closed, and built only from dimensioned scalars** — never authored coordinates (the
-absolute-coordinate ban holds); see the tag catalog in §8.3.
+along an axis or **`Path`** (`extrude`, `sweep`, `loft`). A `Profile`/`Path` is **opaque and
+inherently closed**. The only authored coordinates are a `polygon_profile`'s **section-local**
+outline points — a 2D sketch in the profile's own plane, placed later by `extrude`/`sweep`/`loft`
+along a datum — never a part's position in space (the absolute-coordinate ban on *part placement*
+holds); see the tag catalog in §8.3.
 
 - `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)` round/bevel **only** the named
   `EdgeSet` (the **selective** form, vs. `fillet`/`chamfer`'s all-edges). `edges` comes from a
   `.edge_<tag>` access or `edge_between(...)`. radius/distance **positive** (`E0435`); too large
   for the smallest *selected* edge → `E0436`; a tag naming no edge → `E0434`. Example:
   `fillet_edges(box(50.0mm, 30.0mm, 20.0mm).edge_vertical, 5.0mm)`.
+- `fillet_in(solid, radius, region)` / `chamfer_in(solid, distance, region)` round/bevel **only the
+  edges of `solid` that lie entirely inside-or-on the `region` solid** — the **region-selected** form.
+  Unlike `fillet_edges` (construction tags of a primitive `box`, `E0434` after any boolean), the
+  selection is **geometric**, so it works on **any** solid: after `cut`/`fuse`, on an import, through a
+  `move`. The region is usually a thin `move(box(...), ...)` hugging the edges you mean; it may be any
+  solid (a `union` of boxes, a hollow `cut(box, box)` frame). **Containment rule** (deterministic): an
+  edge is selected iff (1) it is a **sharp manifold edge** — exactly two distinct adjacent faces that are
+  not tangent along it (normals more than ~0.1 rad ≈ 5.7° apart; cylinder seams, already-rounded edges
+  and very shallow ridges — which the kernel fillet would silently decline — are skipped), and (2) it
+  lies inside-or-on **one** solid of the region (tolerance `1e-4` mm): 9 evenly spaced points for a
+  straight edge, 33 for a curved one (endpoints included) classify inside, **and** so does every piece of
+  the edge between its crossings with that solid's boundary (computed exactly), so an edge that pokes
+  out of the region anywhere — even through a notch between two samples — is **not** selected. radius/distance **positive** (`E0429` / `E0432`); a region that
+  selects **no** edge — or whose round the kernel would **propagate** along a tangent-continuous chain
+  to edges outside the region, or that is not a valid closed solid — is `E0483`; a kernel failure
+  (radius too large for the shortest selected edge or its faces) is `E0430` / `E0433`, naming the size
+  and the selected-edge count. Every one of these messages **names the edges** by midpoint and length
+  (`(20, 12, 20) L=20mm`, in a fixed geometric order, at most 8 listed): an empty selection lists the
+  sharp edges that cross the region's boundary (the ones you probably meant), a tangent-chain escape
+  says where the chain leaves the region, and a kernel failure names the failing tangent chain(s) and
+  problem corner — or, for several chains, which one fails on its own, or that each rounds alone and
+  they fail where they meet (then split the region into separate calls). **Limitation:** the kernel
+  rounds a tangent-continuous chain as a whole — a round cannot stop part-way along a chain, so the
+  region must cover the entire chain (e.g. the whole mouth loop of a rounded-end slot). Example — the
+  lead-in round on a slot's mouth:
+  `fillet_in(cut(body, slot), 2.0mm, move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm))`.
 - `edge_between(a, b)` (Approach C) names the **single edge shared by two adjacent faces** — pass
   it to `fillet_edges`/`chamfer_edges`. The faces must be adjacent and on the same solid, sharing
   exactly one edge (else `E0444`). Example: `edge_between(b.face_top, b.face_xmin)`.
@@ -870,6 +951,33 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
   A non-positive/degenerate dimension → `E0439`. A circle/rounded corner is discretized in
   `datum-core` at a **fixed segment count**, so the same source yields the same polygon across
   OCCT versions.
+- `polygon_profile([(x, y), …])` builds an **arbitrary simple polygon** through section-local
+  `(Length, Length)` points in authored order (either winding — it is normalized to CCW keeping
+  point 0 first). The first point is **not** repeated at the end. Vertices may be computed
+  (`(w - h * tan(lean), h)`). Validated by the evaluator, so plain `datum check` reports `E0486`
+  for: fewer than 3 or more than **1024** points, two consecutive points that coincide (incl. a
+  repeated closing point), zero area (collinear points), or a **self-intersection** (two edges
+  that cross or touch, or a zero-width fold-back spike). The O(n²) check is charged to fuel.
+  Example: `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])`.
+- `offset_profile(profile, distance)` grows a profile **outward** by `distance` (inward when
+  negative) with **round joins** at convex corners (an exact arc of radius `distance`); an inward
+  offset keeps convex corners sharp. `0mm` is the identity. An inward offset deeper than the
+  outline's narrowest half-width — the outline **collapses** or **splits** into several loops — is
+  `E0487` (lowering). Example: `offset_profile(outline, 0.4mm)` — a clearance pocket section.
+- `fillet_profile(profile, radius)` rounds the profile's **sharp corners** with exact tangent arcs.
+  `radius` is either one `Length` (**every** sharp corner; straight-through vertices are skipped)
+  or a `[Length]` with **one radius per corner** in order — `polygon_profile`: authored point
+  order; `rect_profile`: CCW from the lower-left corner; `regular_profile`: CCW from the `+Y`
+  vertex — where `0mm` keeps that corner sharp. On a corner-addressable base the fit is exact and
+  checked at `datum check`: a corner whose edges meet at angle `α` uses `r / tan(α/2)` of **both**
+  its edges, and each edge must hold the setbacks of both its ends (the limit — e.g. `r = 5mm` on a
+  `20×10` rect — is allowed and makes a stadium). `E0488` for: a non-positive radius (negative
+  per-corner), all radii `0mm`, a radius list whose length is not the corner count, a positive
+  radius on a straight-through vertex, a radius that does not fit, a `circle_profile` /
+  `rounded_rect_profile` base (already round), a per-corner list on an `offset_profile` /
+  `fillet_profile` result (not corner-addressable — give one radius), or such a result with no
+  sharp vertex left. Example: `fillet_profile(rect_profile(40.0mm, 20.0mm), [3.0mm, 3.0mm, 0.0mm, 0.0mm])`.
+  Profile ops compose: `fillet_profile(offset_profile(outline, 1.0mm), 0.5mm)`.
 - `extrude(profile, height, axis)` drags a `Profile` straight along `axis` (`+Z`) for `height`
   (a prism) — the degenerate, path-free sweep. height **positive** (`E0441`); a kernel build
   failure → `E0443`. Example: `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — a hex post.
@@ -883,6 +991,9 @@ absolute-coordinate ban holds); see the tag catalog in §8.3.
 - `loft(profiles, height, axis)` **blends** between 2+ `Profile`s placed evenly along `axis` (`+Z`)
   over `height` — a square-to-round transition. Fewer than 2 (or more than the **256**-section cap,
   the runaway guard) → `E0442`; height **positive** (`E0441`); incompatible sections → `E0443`.
+  Sections are blended outline-to-outline; sections with the **same corner structure** (the same
+  point count / builder, the same ops) blend corner-to-corner in order, so author them starting
+  from the corresponding corner. Mixed structures are matched by the kernel (may twist).
   Example: `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())`.
 - `linear_pattern(solid, count, spacing, axis)` makes a **compound** of `count` copies of `solid`,
   copy `k` translated `k·spacing` along `axis` (`+Z`) — a row. It is a compound (never a boolean
@@ -1048,6 +1159,21 @@ A `.mate_*` that names **zero** features is `E0450` (the import analogue of `E04
 mesh with no clean analytic feature (an **STL** import) is `E0448`. These reuse the same
 `SubShapeRef` mechanism as the construction tags above — no new IR type.
 
+### 8.4 Math functions
+
+Pure functions over numbers (no geometry). They work everywhere an expression does — `let`,
+parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, loop bodies.
+
+| Builtin | Signature | Returns | Notes |
+|---|---|---|---|
+| `sin(a)` / `cos(a)` / `tan(a)` | `(Angle)` | `Dimensionless` | `w * sin(7deg)` is a `Length`. `tan` at a pole (`90deg + k·180deg`, `|cos| < 1e-12`) is `E0485` |
+| `atan2(y, x)` | `(Length, Length)` | `Angle` | the direction of the vector `(x, y)`, all four quadrants (`atan2(1.0mm, -1.0mm) == 135deg`). `atan2(0mm, 0mm)` is `E0485` |
+| `sqrt(x)` | `(Dimensionless)` | `Dimensionless` | a `Count` is accepted (`sqrt(2)`); a negative argument is `E0485`. There is no `sqrt` of a `Length` (datum has no `Length²`) |
+
+Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
+A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
+the builtin": the builtin always wins at the call site, so such a function could never run.
+
 ---
 
 ## 9. Contracts and connectors
@@ -1060,10 +1186,13 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality |
 | `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process` |
-| `provide(face, signature)` | 2 | `Face`, `Struct(_)` | registers an interface on a face (one per face; duplicate → `E0332`) |
+| `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face (one per face; duplicate → `E0332`); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
+| `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
+| `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
+| `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
 
 Key semantics:
 
@@ -1085,6 +1214,83 @@ Key semantics:
 - `require`/`ensure` predicates are `Bool` — i.e. comparison expressions
   (`teeth >= 8`, `center_distance(g1,g2) == module*(z1+z2)/2`).
 
+### 9.1 Located interfaces and frame-mated connectors
+
+Without a locator, connectors place parts by `+Z` closed forms (a bolted/face-mated part stacks on
+top of its mate by the mate's height; a coaxial/bayonet seat is coincident at the origin). That
+cannot put a coil in a pocket on a tilted face or a lid on three separate screw holes. A **located**
+interface carries a **mate frame**, and every connector joining two located interfaces places the
+part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
+
+- **The mate frame is the locator's construction frame**: the frame its base primitive was built
+  in, carried through every `move`/`rotate` applied to it; frame-preserving ops (`cut`, `fuse`,
+  `fillet`, `bore_hole`, `shell`, …) are followed through their **first** operand. Primitive frames:
+  `cylinder`/`cone`/`revolve`/`extrude`/gears — **base centre on the axis, `+Z` = axis**; `box` — its
+  **min corner**, `+Z` up; an import — the vendor origin. A `union` / pattern on that chain is `E0356`.
+- **Convention.** The origin lies **on the contact plane**. On the RECEIVING part (pocket, hole, the
+  face a lid sits on) `+Z` points **out of its material toward the mate**; on the MATING part `+Z`
+  points **into its own body** from its contact face. So: a pocket cutter built from the pocket floor
+  upward is its own locator; a part built standing on `Z = 0` is its own locator; a hole uses a small
+  marker solid on the contact plane (a hole cutter usually overshoots the surface).
+- **Part positions are still never coordinates.** The locator is a FEATURE location inside the
+  part's own construction (exactly like a `cut` tool); the part itself is placed only by connectors.
+- **Pairing rule (`E0358`).** Both interfaces of a connector are located, or neither. `glue`, `nest`
+  and `panel_mount` require both. A gear mesh is never located. A part may not mix located and
+  un-located connectors.
+- **Consistency (`E0364`, `E0365`, checked by `datum check`).** A frame must be carried into its
+  assembly member (provide on the member's final solid); a REDUNDANT located connector — the 2nd and
+  3rd bolt of a lid — must line up with the pose the first one derived (a mis-drilled hole pattern is
+  `E0365`, with the offset).
+- **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
+  removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
+  fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
+  do not. A connector only counts if its partner reaches ground WITHOUT the part (a cover glued only
+  to a nested disc rides out with it).
+- **`nest` retention.** A nest removes the in-plane translations, the tilts and the into-pocket
+  direction; its **lift-out** and **spin** are claims `datum assembly` proves with real geometry: the
+  part swept out along the nest axis must hit a member anchored to ground without it (never the
+  pocket's own body); and it must be axisymmetric about the axis (a round coil — turning it changes
+  nothing) or form-locked by its pocket (a square board jams when turned ±10°). A disproven claim is
+  LOOSE with `E0366` naming the free direction; an unmeasured one (no kernel) is indeterminate, exit 3.
+- **`panel_mount`** — the flange + the part's own panel nut clamp the panel; the spin about the part's
+  own axis is preload-held and does not move an axisymmetric (or keyed) body, so it removes all 6 DOF.
+  It is distinct from `bolt`, whose 3rd arg is an ISO fastener through both parts.
+- **`panel_mount(hole, part, nut)`** — the optional 3rd argument models the part's own panel nut: a
+  nut standard part (`hex_nut(M8)`) or a custom nut `Solid` modelled standing on its local `+Z`
+  (e.g. `cut(extrude(regular_profile(6, 32.0mm), 5.0mm, z), bore)`); anything else is `E0505`. The
+  nut needs the PANEL THICKNESS it clamps: the `t: Length` field of the hole's interface signature
+  (else the part's), e.g. `Panel { d: 27.8mm, t: 1.8mm }` — missing / not positive is `E0506`. The
+  nut is NOT an assembly member: `datum assembly` places it coaxially on the panel's far side (its
+  top, local max `Z`, on the plane `−t` of the hole's mate frame), exports it in the assembled STEP
+  as its own named solid (`ISO 4032 M8`, or `<part> nut` for a solid), collision-checks it against
+  every member except its own part (the nut–part overlap is the intended thread engagement, like a
+  screw in its hole; the panel's nut room must clear it), and keeps it out of the straight-line
+  insertion sweep (it is threaded on from behind, as bolted fasteners are tightened). A nut that
+  cannot be placed in the export is `E0507`. A standard nut is listed by `datum bom`.
+- **`glue`** has no glue-line gap argument (arity 2): an intentional standoff is expressed exactly by
+  the locator position.
+- **Insertion order** — each located part inserts along its mate axis (not `+Z`); the search is a
+  disassembly greedy, so "seat the nested parts, then close the cover" is found whatever order the
+  members were written in. A located bolt's tool-access check uses its mate axis. `robot-plan` does
+  not yet plan located connectors (`E0367`).
+
+```datum
+struct Coil { d: Length }
+fn bin() -> Solid {
+    let pocket = move(cylinder(45.0mm, 6.0mm, datum_z()), 20.0mm, 30.0mm, 4.0mm);  // floor at z = 4
+    let body = cut(box(80.0mm, 60.0mm, 10.0mm), pocket);
+    provide(body.coil_seat, Coil { d: 45.0mm }, pocket);   // the cutter IS the locator
+    return body;
+}
+fn main() {
+    let b = bin();
+    let coil = cylinder(43.0mm, 2.5mm, datum_z());           // bought part, standing on z = 0
+    provide(coil.seat, Coil { d: 45.0mm }, coil);
+    glue(b.coil_seat, coil.seat);                            // or nest(...) + a cover over it
+    emit assembly(b, coil);
+}
+```
+
 ---
 
 ## 10. Standard (norm) parts
@@ -1101,12 +1307,16 @@ fractional/negative number is rejected (`E0344`/`E0345`). They return `StandardP
 
 Only the modeled subsets exist; outside them is `E0343` at eval/check.
 
-- **Cap screws (ISO 4762), M3–M12.** Each size has a stocked set of standard lengths; an
+- **Cap screws (ISO 4762), M2–M12.** Each size has a stocked set of standard lengths; an
   unlisted length is rejected (e.g. `M8x20` is valid, `M8x23` is not). `cap_screw` requires a
-  length. Sizes and standard lengths (mm):
+  length. **M2.5 is spelled `M2_5`** in source (`M2.5` is not a single token; the underscore is
+  the decimal separator, like DIN's `M2,5`) — `cap_screw(M2_5, 6)` is designated `M2.5x6`.
+  Sizes and standard lengths (mm):
 
   | M | dk | k | s | pitch | standard lengths |
   |---|---|---|---|---|---|
+  | 2 | 3.8 | 2 | 1.5 | 0.4 | 3,4,5,6,8,10,12,16,20 |
+  | 2.5 (`M2_5`) | 4.5 | 2.5 | 2.0 | 0.45 | 4,5,6,8,10,12,16,20,25 |
   | 3 | 5.5 | 3 | 2.5 | 0.5 | 6,8,10,12,16,20,25,30 |
   | 4 | 7.0 | 4 | 3.0 | 0.7 | 6,8,10,12,16,20,25,30,35,40 |
   | 5 | 8.5 | 5 | 4.0 | 0.8 | 8,10,12,16,20,25,30,35,40,50 |
@@ -1115,10 +1325,12 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   | 10 | 16.0 | 10 | 8.0 | 1.5 | 16,20,25,30,35,40,50,60,70,80,100 |
   | 12 | 18.0 | 12 | 10.0 | 1.75 | 20,25,30,35,40,50,60,70,80,100,120 |
 
-- **Hex nuts (ISO 4032), M3–M12.** A nut must **not** carry a length.
+- **Hex nuts (ISO 4032), M2–M12.** A nut must **not** carry a length.
 
   | M | s (AF) | m (thickness) | pitch |
   |---|---|---|---|
+  | 2 | 4.0 | 1.6 | 0.4 |
+  | 2.5 (`M2_5`) | 5.0 | 2.0 | 0.45 |
   | 3 | 5.5 | 2.4 | 0.5 |
   | 4 | 7.0 | 3.2 | 0.7 |
   | 5 | 8.0 | 4.7 | 0.8 |
@@ -1237,7 +1449,12 @@ collection / control-flow band carries precise codes:
 name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` builder/accessor,
 `E0315` recursion depth, `E0316`–`E0332` contract forms, `E0331` non-positive center distance,
 `E0332` duplicate interface on a face, `E0340`–`E0345` standard-part builders (`E0343` =
-unknown size/designation), `E0350`/`E0351` `bolt`, `E0372`–`E0378` assignment / named-arg,
+unknown size/designation), `E0350`/`E0351` `bolt`, `E0352`–`E0354` `bayonet`, `E0356` locator
+frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/un-located mix,
+`E0505`/`E0506` a `panel_mount` nut that is not a nut / has no panel thickness,
+`E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0366`
+nested part not retained (`datum assembly`), `E0367` robot-plan on located connectors,
+`E0372`–`E0378` assignment / named-arg,
 `E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0390` no
 `fn main`, `E0391` `main` emits nothing, `E0392`/`E0393`/`E0394` `if`/`for` eval,
 `E0395` bad spread, `E0396`–`E0398` index/list eval, `E0399` empty tuple.
@@ -1257,7 +1474,15 @@ degenerate `shell` thickness / open-face set, `E0439` degenerate profile dimensi
 `E0440` degenerate-or-runaway `arc_path`/`helix_path`, `E0441` non-positive `extrude`/`loft` height,
 `E0442` a `loft` with fewer than 2 (or more than the 256-section cap) profiles, `E0443` an
 `extrude`/`sweep`/`loft` kernel build failure (self-intersecting sweep, incompatible loft sections),
-`E0444` an `edge_between(...)` that does not name exactly one shared edge.
+`E0444` an `edge_between(...)` that does not name exactly one shared edge, `E0483` a
+`fillet_in`/`chamfer_in` region that selects no edge (or whose round would propagate past it, or that
+is not a valid closed solid). (The drawing verb's `--section` plane errors are `E0484`, §14.)
+`E0485` (eval) a math-function **domain** error: `tan` at a pole, `sqrt` of a negative,
+`atan2(0mm, 0mm)` (§8.4). `E0486` (eval) an invalid `polygon_profile` outline, `E0487` an
+`offset_profile` that collapses/splits the outline, `E0488` a `fillet_profile` radius that is
+non-positive, mis-counted or does not fit (§8.1), `E0489` a `mirror` with a zero plane
+normal, `E0490` an `intersect` whose operands do not overlap (empty result). `W0491` (a
+**warning**, never fatal) a `cut_opt` whose tool missed the base, which is used unchanged.
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no
@@ -1289,13 +1514,30 @@ Subcommands (each accepts a `.datum` file or a module directory):
 - `datum check FILE` — compile + static checks (runs typeck and eval; no output written).
 - `datum build FILE -o out.stl|.step` — compile, lower, export, discharge obligations.
 - `datum verify FILE` — compile + measure obligations (no export).
-- `datum assembly FILE` — solve the assembly and print derived member positions.
+- `datum assembly FILE [-o out.step]` — solve the assembly: instructions, no-loose-parts (DOF +
+  the `nest` retention proof), collision, fastener access, insertion order. With `-o` it also writes
+  ONE **assembled STEP** (`.step`/`.stp`, else `E0501`, exit 2): every member at its solved pose as a
+  separate named, coloured solid (product names from the `assembly(a, b, …)` bindings, nested as
+  `br/a`; fallback `part-<i>`) plus every bolted fastener's norm envelope (`ISO 4762 M2x6`, `-2`, …)
+  under a top assembly product named after the emitted function — byte-deterministic (pinned header,
+  canonical style block). The file is written even when a check fails; the exit code reports the
+  checks. Refusals: `E0503` an unplaced member, `E0504` an unplaceable fastener, `E0502` a writer
+  failure.
 - `datum draw FILE -o out.{svg|pdf|png}` — compile a part (the same path as `build`), select the
   single emitted deliverable, and write a **deterministic 2D engineering drawing** (M11). The
   emitted solid is HLR-projected from the OCCT B-rep into the **four** standard views —
   **front, top, right, iso** — and laid out in a fixed 2×2 grid on a 297×210 (A4) sheet, with
-  view labels and a **title block** (part name, measured overall W×D×H mm, scale, units,
-  `datum cad v<VERSION>`, sheet 1/1). The **output format is chosen by the extension**:
+  view labels and a **title block** (part name, measured overall W×D×H mm, scale, units, the
+  projection method, `datum cad v<VERSION>`, sheet 1/1). The sheet is a **third-angle projection**
+  (stated in the title block): every view is the part seen **from** the side it is named after —
+  **FRONT** from `−Y` (`+X` right, `+Z` up), **TOP** from **above** (`+Z`; `+X` right, `+Y` up, so
+  the part's front edge is the view's bottom edge, next to FRONT), **RIGHT** from `+X` (`+Y` right,
+  `+Z` up, front edge on the left, next to FRONT), and **ISO** from front-right-above (`+X −Y +Z`),
+  showing those same three faces. A feature on the top face is therefore **solid** in TOP, not dashed.
+  The **overall** W×D×H is the part's **tight** bounding box (OCCT `BRepBndLib::AddOptimal`, exact
+  geometry, no tolerance inflation), so a filleted or tilted part reports its true size (the fast
+  conservative box the solver uses internally for sweep / insertion / grasp bounds can be millimetres
+  larger). The **output format is chosen by the extension**:
   - **`.svg`** — the Phase-1 deterministic SVG vector sheet.
   - **`.pdf`** — a deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14
     Helvetica) — the literal Pillar-1 "vector PDF drawing" (validated with `qpdf --check`).
@@ -1313,6 +1555,24 @@ Subcommands (each accepts a `.datum` file or a module directory):
   A view that fails to project while ≥1 other view succeeds is **not** an error — the drawing is
   still written and the dropped view is surfaced as a `note:` line, never silently.
 
+  **`--section <axis>=<offset>` — section views (see internal features).** Repeatable (at most 8;
+  `axis` is `x`/`y`/`z`, `offset` a number of mm with an optional `mm` suffix: `x=0`, `y=12.5mm`,
+  `z=-30mm`). Each adds a view labeled `SECTION X=0` below the four standard views (the sheet grows
+  90 mm taller per row of two): the part **cut by the plane `p[axis] = offset`**, the half nearer the
+  viewer removed, seen **face-on**, with the **cut faces hatched** (45° lines at a fixed 1.5 mm sheet
+  pitch, even-odd filled so holes/pockets stay clear) and the remaining **visible** edges drawn as in the
+  standard views (hidden edges are omitted, the drafting convention for sections). Orientation: `X`
+  sections are seen from `+X` (`+Y` right, `+Z` up); `Y` sections from `−Y` like the FRONT view (`+X`
+  right, `+Z` up); `Z` sections from `+Z`, a plan view looking down (`+X` right, `+Y` up). Sections share
+  the four-view scale unless one would not fit its slot (then one smaller shared scale, named in each
+  label). The line drawing stays **byte-deterministic** in all three formats, and a sheet **without**
+  `--section` is byte-for-byte unchanged. A plane lying exactly **on a planar face** (a pocket floor, a
+  step) is cut **0.01 mm past it** instead — `+axis` first, then `−axis` — and the view is labeled
+  `SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)` with a `note:` on stdout (the section keeps its requested
+  identity, e.g. SVG `data-section="SECTION Z=10"`). A plane outside the part's extent, cutting no material,
+  or on a face where neither nudge sections the part is **`E0484`** (exit **1**, never a blank view); a malformed spec or more than 8
+  sections is a usage error (exit **2**). On a `--color` sheet, sections stay line views.
+
   **Hidden (dashed) lines.** A feature occluded behind material — e.g. a through-bore in an edge-on
   (front/right) view, or where it is hidden in the iso — is drawn as **dashed** hidden lines, the
   engineering convention (visible edges stay solid). All three formats dash them deterministically (a
@@ -1320,7 +1580,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
 
   **`--color` — OCCT shaded render.** Pass `--color` to render each view as a proper **shaded 3D
   solid** through OpenCascade's actual renderer (the V3d / OpenGl engine, offscreen via
-  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. You get real
+  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. It needs an X
+  display (the OCCT renderer is GLX); on a headless machine run it under a virtual one,
+  e.g. `xvfb-run -a datum draw part.datum -o part.png --color` (with no display at all it is
+  `E0471`). You get real
   shading, correct **hidden-surface removal**, and **holes that are real holes** (a through-bore reads
   as an actual hole, not a black edge over a solid fill). Each SOLID is drawn in its own per-part
   palette color, so the two gears of a pair read as distinct parts while surfaces *within* a part read
@@ -1340,11 +1603,13 @@ Subcommands (each accepts a `.datum` file or a module directory):
   datum draw examples/box_plate.datum -o /tmp/box_plate.pdf
   datum draw examples/box_plate.datum -o /tmp/box_plate.png
   datum draw examples/bushing.datum   -o /tmp/bushing.png  --color   # RGB, OCCT shaded render
+  datum draw examples/section_and_fillet_in.datum -o /tmp/dock.png --section x=40 --section z=5
   ```
 
   **Phase 2 limits (see `VISION.md` / `TODOS.md`):** hidden (dashed) lines and colored surfaces now
   ship, but there are still no fit/GD&T tolerance callouts, no per-feature dimension witness/extension
-  lines, no `drawing { view … }` declaration grammar, and no section/detail views.
+  lines, no `drawing { view … }` declaration grammar, and no detail (zoom) views; section views are
+  axis-aligned planes only (`--section`).
 - `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
   (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
   manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip

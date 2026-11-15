@@ -163,6 +163,14 @@ fn walk(
                 walk(design, base, f, out, visited);
             }
         }
+        ShapeKind::Mirror { nx, ny, nz } => {
+            // Kernel `lower_mirror` reflects across the plane through the base's LOCAL
+            // origin (`frame ∘ M`) — compose the reflection on the RIGHT, like Rotate.
+            let f = frame.compose(&Xform::mirror(nx.value, ny.value, nz.value));
+            if let Some(&base) = shape.inputs.first() {
+                walk(design, base, f, out, visited);
+            }
+        }
 
         // --- Patterns: emit own dims, then re-walk the base once per copy. -------
         ShapeKind::LinearPattern { count, spacing } => {
@@ -556,7 +564,7 @@ pub struct ProjectedDim {
 }
 
 /// Orthographically project `dims` into one drawing `view`, matching the `draw.rs`
-/// HLR convention `page = (p·(up×dir), p·up)`. A dimension whose MEASURED direction
+/// HLR convention `page = (p·x, p·(dir×x))` with `x = up×dir`. A dimension whose MEASURED direction
 /// (`b - a`) is nearly parallel to the view direction is dropped — it foreshortens
 /// to (near) a point and is unreadable in this view. A [`DimKind::Count`] dim has
 /// no geometry (both endpoints at the origin) and is ALWAYS kept (it is a label).
@@ -564,7 +572,10 @@ pub fn project_dims(dims: &[DrivenDim], view: ViewDir) -> Vec<ProjectedDim> {
     let dir = norm(view.dir());
     let up = norm(view.up());
     let vx = norm3(cross(up, dir)); // page-X
-    let page = |p: [f64; 3]| (dot(p, vx), dot(p, up));
+    // page-Y = dir × page-X — the projector's frame (`draw::frame_project`). It equals
+    // `up` only when `up ⊥ dir` (the orthographic views); for the ISO it does not.
+    let vy = cross(dir, vx);
+    let page = |p: [f64; 3]| (dot(p, vx), dot(p, vy));
 
     let mut out = Vec::new();
     for d in dims {
@@ -776,7 +787,8 @@ mod tests {
         let (design, root) = configure(src, "part", &[]);
         let dims = driven_dimensions(&design, root);
 
-        // dz runs along +Z. In TOP (looking along -Z) it foreshortens ⇒ dropped.
+        // dz runs along +Z. In TOP (seen from above, along the Z axis) it foreshortens ⇒
+        // dropped.
         let top = project_dims(&dims, ViewDir::Top);
         // The dz value (40) must not survive as a linear dim in TOP.
         assert!(
@@ -787,7 +799,7 @@ mod tests {
         assert!(top.iter().any(|p| p.value.value == 20.0));
         assert!(top.iter().any(|p| p.value.value == 30.0));
 
-        // In FRONT (looking along -Y) dz is vertical ⇒ present; dy foreshortens.
+        // In FRONT (seen from -Y) dz is vertical ⇒ present; dy foreshortens.
         let front = project_dims(&dims, ViewDir::Front);
         let dz_front = front
             .iter()
@@ -902,6 +914,24 @@ mod tests {
         // a = R(T(0,0,0)) = R(7,0,0) = (0,7,0); b = R(9,0,0) = (0,9,0).
         assert!(close3(dx.a, [0.0, 7.0, 0.0]), "got a={:?}", dx.a);
         assert!(close3(dx.b, [0.0, 9.0, 0.0]), "got b={:?}", dx.b);
+    }
+
+    #[test]
+    fn mirror_of_move_box_anchor_matches_kernel() {
+        // mirror(move(box, 7, 0, 0), 1, 0, 0): reflect x → −x through the local origin
+        // (kernel order `frame ∘ M ∘ T`). The dx-dim runs (7,0,0)→(9,0,0) before the
+        // reflection, so (−7,0,0)→(−9,0,0) after it.
+        let src = r#"
+            fn part() -> Solid {
+                return mirror(move(box(2.0mm, 2.0mm, 2.0mm), 7.0mm, 0.0mm, 0.0mm),
+                              1.0, 0.0, 0.0);
+            }
+        "#;
+        let (design, root) = configure(src, "part", &[]);
+        let dims = driven_dimensions(&design, root);
+        let dx = find(&dims, 0, DimKind::Linear);
+        assert!(close3(dx.a, [-7.0, 0.0, 0.0]), "got a={:?}", dx.a);
+        assert!(close3(dx.b, [-9.0, 0.0, 0.0]), "got b={:?}", dx.b);
     }
 
     #[test]

@@ -14,6 +14,7 @@
 
 #include "rust/cxx.h"
 
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 
 namespace datum_occt {
@@ -55,6 +56,13 @@ struct OcctCtx {
 
   // Booleans.
   std::size_t cut(std::size_t a, std::size_t b);
+  // Boolean intersection a ∩ b (BRepAlgoAPI_Common), REQUIRING IsDone + a non-null
+  // result. An empty result is returned (the lowerer measures it -> E0490).
+  std::size_t intersect(std::size_t a, std::size_t b);
+  // Reflect `h` across the plane through the origin with normal (nx, ny, nz)
+  // (gp_Trsf::SetMirror). Requires a non-zero finite normal and a VALID result of
+  // positive volume (an inside-out solid is re-oriented); throws otherwise.
+  std::size_t mirror(std::size_t h, double nx, double ny, double nz);
   std::size_t fuse(std::size_t a, std::size_t b);
 
   // Placement.
@@ -93,6 +101,19 @@ struct OcctCtx {
   // success (IsDone) before returning. The DETERMINISTIC discretization (a circle ->
   // a fixed polygon) is done in datum-core; this only builds the face.
   std::size_t profile(rust::Slice<const double> pts);
+
+  // Offset the planar profile FACE `h` by `distance` mm in its plane (outward for a
+  // positive distance, with ROUND joins — BRepOffsetAPI_MakeOffset/GeomAbs_Arc).
+  // REQUIRES exactly one closed result wire, a valid +Z face and a positive area: a
+  // collapsing (no loop) or splitting (several loops) inward offset throws.
+  std::size_t offset_profile(std::size_t h, double distance);
+
+  // Round corners of the planar profile FACE `h` (BRepFilletAPI_MakeFillet2d).
+  // `corners` is interleaved [x0, y0, r0, …]: the vertex at (x, y) is rounded at r
+  // (it must exist exactly once). EMPTY = round every NON-TANGENT vertex at the
+  // uniform `radius`. Every fillet must report ChFi2d_IsDone and the result must be a
+  // valid +Z face with a positive area, else it throws.
+  std::size_t fillet_profile(std::size_t h, double radius, rust::Slice<const double> corners);
 
   // Extrude a planar profile face `h` straight along +Z by `height` mm (a prism).
   // Uses BRepPrimAPI_MakePrism and REQUIRES a non-null solid before returning. A
@@ -214,6 +235,39 @@ struct OcctCtx {
   std::size_t chamfer_edges(std::size_t h, rust::Slice<const double> edges,
                             double distance);
 
+  // REGION-SELECTED edge treatment (`fillet_in` / `chamfer_in`). Selects the edges of
+  // solid `h` lying ENTIRELY inside-or-on the `region` solid(s) — a sharp manifold edge
+  // (two distinct adjacent faces > ~0.1 rad from tangent) lying IN/ON one region solid
+  // (BRepClass3d_SolidClassifier, tol 1e-4 mm: 9/33 samples + the midpoint of every
+  // piece between its exact crossings with the solid's boundary) — then rounds them with
+  // BRepFilletAPI_MakeFillet (`chamfer` false) or bevels them with
+  // BRepFilletAPI_MakeChamfer (`chamfer` true) at `size`, REQUIRING IsDone() and (for a
+  // valid input) a valid result. An empty selection throws "E0483: …" (the Rust wrapper
+  // lifts the code); a kernel failure throws a message naming the selected edge count.
+  std::size_t round_in(std::size_t h, std::size_t region, double size, bool chamfer);
+
+  // The NUMBER of edges of `h` the region selection above would pick (no kernel op) —
+  // a measurement for tests / diagnostics. Throws on a null shape or an empty region.
+  std::size_t edges_in_region(std::size_t h, std::size_t region);
+
+  // SECTION solid `h` by the axis-aligned plane p[axis] = offset (`datum draw
+  // --section`). Keeps the material at p[axis] >= offset when `keep_above`, else
+  // <= offset: each SOLID of `h` is classified by its tight bbox (kept whole / dropped /
+  // Commoned with a half-space box — compound-safe, non-destructive, serial) and the
+  // kept pieces are compounded into a new arena shape (the returned handle). The CUT
+  // faces (BOP history of the box face on the plane) have their boundary loops
+  // tessellated (deflection-bounded, vertex-exact endpoints, oriented along the face
+  // wires) into `out_faces` as flat [face_idx, x1,y1,z1, x2,y2,z2, …] (7 doubles per
+  // segment). A plane cutting no material, or coinciding with a planar face of the
+  // part, throws "E0484: …"; any other failure throws a plain message.
+  std::size_t section(std::size_t h, std::size_t axis, double offset, bool keep_above,
+                      rust::Vec<double>& out_faces);
+
+  // True iff the plane p[axis] = offset lies ON a planar face of `h` (the face's tight
+  // trimmed extent along `axis` within 1e-6 mm of the plane at both ends) — the probe
+  // `datum draw --section` uses to nudge such a plane off the face. Builds nothing.
+  bool section_plane_on_face(std::size_t h, std::size_t axis, double offset);
+
   // Sweep + loft (Pillar 2 Phase 3).
   // Drag the planar profile FACE `h` along an EXACT spine the lowerer parameterized:
   //   `kind` 0 = ARC: a true circular-arc edge of `radius` swept through `angle`
@@ -278,6 +332,10 @@ struct OcctCtx {
 
   // Export.
   void write_step(std::size_t h, rust::Str path);
+  // Assembled multi-body STEP (XCAF): one named, coloured product per handle under a
+  // top assembly product; header pinned for byte-determinism.
+  void write_step_assembly(rust::Slice<const std::size_t> handles, rust::Str names,
+                           rust::Slice<const double> rgb, rust::Str top_name, rust::Str path);
   std::size_t write_stl(std::size_t h, rust::Str path, double deflection);
 
   // TRIANGULATE solid `h` into an in-memory triangle mesh for in-process 3D preview
@@ -302,6 +360,10 @@ struct OcctCtx {
 
   // Bounds-checked arena access (throws std::runtime_error if out of range).
   const TopoDS_Shape& at(std::size_t h) const;
+
+  // Validate a profile-op result face (one wire, planar in z = 0, valid, positive
+  // area), turn its normal to +Z, push it and return its handle (throws otherwise).
+  std::size_t finish_profile_face(TopoDS_Face face, const char* what);
 };
 
 std::unique_ptr<OcctCtx> new_ctx();
@@ -335,6 +397,13 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code);
 // to the triangulation for a mesh-only STL) and returns its {min,max} corners. A null /
 // void-box shape throws (-> a Rust Err), never a fabricated box.
 BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h);
+
+// The TIGHT axis-aligned bounding box (mm) — what a REPORTED dimension uses (the drawing
+// title block, the section extent check). BRepBndLib::AddOptimal on the exact geometry,
+// no tolerance inflation (measure_bbox's BRepBndLib::Add boxes B-spline poles / planar UV
+// rectangles / tolerances and can be millimetres loose); a mesh-only STL falls back to its
+// triangulation. A null / void-box shape throws (-> a Rust Err).
+BBoxResult measure_bbox_tight(OcctCtx& ctx, std::size_t h);
 
 // Measure a solid's VOLUMETRIC centroid (center of mass, mm). A FREE function (returns
 // the shared `CentroidResult` struct, like `measure_bbox`). Uses BRepGProp::VolumeProperties

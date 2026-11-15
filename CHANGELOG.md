@@ -4,6 +4,130 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.11.0.0] - 2026-11-15
+
+### Added
+
+- **`panel_mount(hole, part, nut)`** — the optional 3rd argument models the part's own panel nut
+  (`hex_nut(M…)` or a nut `Solid`). `datum assembly` places it coaxially under the panel (thickness
+  from the hole signature's `t`), exports it as its own named solid in the assembled STEP,
+  collision-checks it against every member but its own part (thread engagement), and keeps it out of
+  the insertion sweep. `E0505` not a nut, `E0506` no panel thickness, `E0507` unplaceable in the
+  export. New `examples/panel_mount_nut.datum`.
+- **Small fasteners: ISO 4762 M2 / M2.5 cap screws and ISO 4032 M2 / M2.5 nuts.** `cap_screw(M2, 6)`,
+  `cap_screw(M2_5, 8)` (M2.5 is spelled `M2_5` — `M2.5` is not one token — and designated `M2.5x8`),
+  `hex_nut(M2)`; M2 lengths 3–20, M2.5 lengths 4–25.
+- **Located interfaces.** `provide(face, Sig { .. }, locator)` gives an interface a mate frame (the
+  locator solid's construction frame); connectors joining located interfaces make the frames
+  coincide, so parts land in tilted pockets and on multi-hole bolt patterns exactly. A misaligned
+  redundant mate (a mis-drilled hole) is `E0365`; mixing located and un-located is `E0358`.
+- **`glue(a, b)`** — an adhesive bond (all 6 DOF); `datum bom` adds a `consumables:` adhesive line.
+- **`nest(pocket, part)`** — a form-fit nest that `datum assembly` PROVES retained with real
+  geometry (lift-out blocked by a constrained member, spin axisymmetric or form-locked); otherwise the
+  part is LOOSE with `E0366` naming the free direction.
+- **`panel_mount(hole, part)`** — a bought part clamped through a panel hole by its own nut.
+- **World-frame DOF + general-axis insertion order.** Located parts are checked by the rank of their
+  constraints in world coordinates and insert along their own mate axis (disassembly search, so
+  "nest first, then close the cover" is found in any member order); located bolts check tool access
+  along their axis.
+- **`datum assembly <path> -o out.step`** — ONE assembled STEP: every member at its solved pose as a
+  named, coloured solid (names from the `assembly(a, b, …)` bindings) plus every bolted fastener's
+  envelope, byte-deterministic (`E0501`–`E0504`). Instructions now name members by their binding.
+- **`examples/glued_assembly.datum`** — tray + nested disc and board retained by a lid bolted with
+  3 × M2x6, plus a glued pad.
+- **Math functions** `sin`/`cos`/`tan(Angle) -> Dimensionless`, `atan2(Length, Length) -> Angle`,
+  `sqrt(Dimensionless)` — usable in `let`, parameter defaults (`inset: Length = h * tan(draft)`,
+  shown live in `datum configure`) and `require`/`ensure`. Domain errors (`tan` at a pole, `sqrt` of
+  a negative, `atan2(0, 0)`) are `E0485`. A user `fn` named like a builtin is now `E0100` (it could
+  never be called — builtins win at the call site).
+- **Custom 2D sections**: `polygon_profile([(x, y), …])` (an arbitrary simple outline, validated at
+  `datum check` — `E0486`), `offset_profile(p, d)` (round-join grow / shrink — collapse is `E0487`)
+  and `fillet_profile(p, r | [r, …])` (exact tangent-arc corners, uniform or per corner; the fit is
+  checked exactly — `E0488`). They compose and feed `extrude`/`sweep`/`loft` unchanged.
+- **`mirror(solid, nx, ny, nz)`** — the opposite-hand copy (reflection across the plane through the
+  origin; zero normal `E0489`) — and **`intersect(a, b)`** — the boolean common volume (an empty
+  result is `E0490`, never a silent empty solid).
+- **`cut_opt(base, tool)`** — the optional cut: a tool that misses the base leaves it unchanged with the
+  non-fatal warning `W0491` (printed by `build -o`, `draw`, `verify`) instead of `E0468`. Lowering now
+  carries non-fatal warnings (`geom::lower_shape_to_with_warnings`, `DischargeReport::warnings`).
+- **`examples/profiles_trig_mirror.datum`** — a sketched shelf cleat using all of the above (a
+  `tan`-computed polygon section, per-corner fillets, an inward-offset recess, an `intersect` heel,
+  an optional `cut_opt` notch) and emitted as the `mirror`ed left-hand part.
+
+### Changed
+
+- **`datum draw` views are now seen from the correct side (third-angle) — intentional
+  default-output change.** TOP was really seen from below and RIGHT from the left, so top-face
+  slots/pockets drew dashed. TOP is now seen from above (`+Y` up), RIGHT from `+X` (`+Y` right),
+  ISO from front-right-above (was back-right-above), FRONT unchanged; the title block states
+  `3rd-angle projection`. Every default sheet (svg/pdf/png), the configure GUI plans and the
+  robot-plan sheets change accordingly; still byte-deterministic.
+
+### Fixed
+
+- **Pre-landing review fixes.** Naming the members of a nested `assembly()` walks each sub-part
+  once and is fuel-bounded (a doubling chain of reused sub-assemblies no longer exhausts memory;
+  a runaway is `E0300`). `cut_opt` keeps a real small cut in a large body instead of reporting a
+  `W0491` miss. Two nested parts joined only to each other no longer count each other as fixed,
+  so they stay pending retention instead of passing as "no loose parts". A member with no
+  retention probes is never counted as retained or as a blocker. A located bayonet is
+  `Indeterminate` until its twist motion is checked, instead of `Ordered` after a straight
+  withdrawal alone.
+- **Part STEP exports are byte-deterministic.** `datum build -o part.step` pins the FILE_NAME header
+  (name = the output file name, time stamp `1970-01-01T00:00:00`, author/organisation `datum`) with
+  the same helper the assembled export uses, and names the PRODUCT after the file stem (OCCT's default
+  carried a per-process counter), so re-exports no longer differ.
+- **Intermittent SIGSEGV in the parallel `datum-occt` tests (~3 % of runs).** Two threads building
+  their first STEP reader/writer at once raced OCCT's unlocked `STEPControl_Controller::Init()`
+  registry insert (`XSControl_Controller::Record`, caught under gdb). The STEP/XCAF registries are
+  now initialized once inside `new_ctx()`'s mutex and every STEP/XCAF entry point runs under one
+  process-wide lock. A barrier-synchronized 16-thread STEP write+read regression test, run alone 100×:
+  15 crashes on the old shim, 0 on the fixed one; the whole lib suite: 0 crashes in 150 runs.
+- **`datum configure` goes through the module loader.** A part that calls into an imported module
+  no longer fails with `E0376`; `emit alias::part()` and `--fn alias::part` are accepted (no
+  `E0473`), and the wrapper then carries the one `import` it needs, so `datum configure
+  entry.datum --headless -o x.gen.datum --set case_t=10.8mm` works on an entry that only emits
+  an imported part.
+- **A file with `fn main` is importable.** Only the entry file's `main` counts; an imported
+  module's `fn main` is inert (its `process` / `emit` neither run nor raise `E0100`), so a part file
+  is both a buildable deliverable and a library an assembly reuses (LANGUAGE §3.1).
+- **`require` / `ensure` messages keep the source's parentheses.** One precedence-aware printer
+  (`datum_core::pretty`) renders predicates and `configure` formulas: `require((a + b) * 2 <= 5mm)`
+  now reports `(a + b) * 2 <= 5mm`, not `a + b * 2 <= 5mm`.
+- **Diagnostics from imported files name that file and its own line.** A module compile renders
+  each caret through a source map (one entry per loaded file), so an error / warning (`W0491`) /
+  failed `require` inside an imported helper shows `helpers/lib.datum:3:12`, not a line past the
+  end of the entry file — under `check`, `build`, `draw`, `verify`, `assembly`, `configure`. So do
+  the loader's own `import` errors (`E0381`/`E0382`/`E0387`/`E0389`) raised in an imported file.
+- **Drawing title-block `overall` is the TIGHT bounding box** (new backend op
+  `measure_bbox_tight`, OCCT `BRepBndLib::AddOptimal`, no tolerance inflation): a 59.5 mm
+  tall part now reads 59.53 mm instead of 66.5 mm. The `--section` extent check uses it too.
+  Internal safety bounds (sweep/insertion/retraction lengths, grasp boxes) keep the fast
+  conservative box.
+- **`datum draw --section` on a face no longer fails:** a plane lying exactly on a planar face
+  (a pocket floor, a step) is cut 0.01 mm past it (`+axis` first, then `−axis`), labelled
+  `SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)` with a `note:`; `E0484` only when neither
+  nudge sections the part (the message lists each plane tried).
+- **`fillet_in` / `chamfer_in` errors name the edges:** every E0483 / E0430 / E0433 lists the
+  edges by midpoint + length (geometric order): an empty selection names the sharp edges crossing
+  the region's boundary, a tangent-chain escape says where the chain leaves the region, a kernel
+  failure names the failing tangent chain(s) and corners (fillet: the kernel's fault report;
+  chamfer / several chains: each chain tried alone, diagnostic only).
+- **Robot-plan grasp uses the tight box** (the grip point sits on the part, not on a loose
+  box above a curved top); configure-GUI dimension projection uses the projector's page-Y.
+- **`--color` / robot-plan shaded renders work under Xvfb:** the offscreen view was bound to a
+  native-handle-less `Aspect_NeutralWindow`, which OCCT's GLX path rejects (`BadWindow`) even on
+  a virtual display; it now uses a hidden `Xw_Window`, so `xvfb-run` makes the 15 display tests
+  (and `datum draw --color` on a headless box) pass.
+- **Clippy gate:** two `collapsible_match` errors from the newer clippy in `history.rs`.
+- **Single-file imports** (`import "common.datum";`, the way single-file deliverables share
+  helpers): a missing/unreadable import is now ONE `E0381` at the `import` with the I/O reason
+  (it was a mislocated `E0380` at line 1 plus a reasonless `E0381`), and importing a non-`.datum`
+  file is refused with `E0381` before its bytes are read or parsed.
+- A bare relative entry (`cd part && datum check main.datum`) had an empty parent directory: a
+  missing import there was misreported as the sandbox escape `E0389`, and the file was never
+  promoted to its module directory (siblings were unknown). Both now behave like the absolute path.
+
 ## [0.9.0.0] - 2026-07-07
 
 This release brings the whole **robot-assembly** line of work onto `main`: the declared

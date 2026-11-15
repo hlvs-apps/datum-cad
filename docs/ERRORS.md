@@ -363,7 +363,7 @@ takes 1 argument(s)`). The eval codes below are the authoritative semantics; you
 | E0319 | `ensure` | argument is not `Bool` | usually `E0100` |
 | E0320 | `obligation` | not exactly 2 args | arity → `E0100` |
 | E0321 | `obligation` | 2nd arg is not a process | usually `E0100` |
-| E0322 | `provide` | not exactly 2 args | arity → `E0100` |
+| E0322 | `provide` | not 2 or 3 args (the optional 3rd is a locator solid) | arity → `E0100` |
 | E0323 | `provide` | 1st arg is not a named face | usually `E0100` |
 | E0324 | `provide` | 2nd arg is not an interface signature (struct literal) | usually `E0100` |
 | E0325 | `connect` | not 2 or 3 args | arity → `E0100` |
@@ -422,14 +422,14 @@ know).
 #### E0343 — standard part build failure (genuinely fires)
 The norm factory rejected the designation: an unknown/unmodeled size, an unstocked length, a nut
 given a length, etc. Message comes from the standard-part layer, e.g. `cap screw size M7 is not in the
-modeled ISO 4762 subset (M3..M12)`.
+modeled ISO 4762 subset (M2..M12)`.
 ```
 fn main() { let s = cap_screw(M7, 20); emit s; }   // [E0343] M7 not in the modeled subset
 ```
 **Fix:** stay inside the modeled subsets:
-- **`cap_screw(size, length)`** — sizes **M3–M12**, and `length` must be a **stocked** standard
+- **`cap_screw(size, length)`** — sizes **M2–M12**, and `length` must be a **stocked** standard
   length for that size (e.g. `M8x20` valid; `M8x23` rejected). A cap screw **requires** a length.
-- **`hex_nut(size)`** — sizes **M3–M12**, **no** length.
+- **`hex_nut(size)`** — sizes **M2–M12**, **no** length.
 - **`ball_bearing(designation)`** — exactly one of `623 625 608 6000 6200 6201`.
 
 Other standard-part codes (`E0340` `cap_screw` arity, `E0341` `hex_nut` arity, `E0342`
@@ -474,6 +474,96 @@ i.e. `360deg`), e.g. `30deg`.
 > only models straight axial drops — it soundly degrades to `INDETERMINATE` rather than claim a
 > straight `+Z` insertion exists. This is expected (not a source bug); the compound insert-then-twist
 > path is produced by the robot-plan module, not the insertion-order solver.
+
+### Located interfaces and the frame-mated connectors (`glue` / `nest` / `panel_mount`)
+
+A **located** interface is `provide(face, Sig { .. }, locator)` — the locator solid's construction
+frame (its primitive's frame carried through `move`/`rotate`) is the interface's **mate frame**. A
+connector joining two located interfaces places the part so the two frames **coincide**.
+
+#### E0356 — a locator's mate frame cannot be derived (genuinely fires)
+The 3rd argument of `provide` must be a solid built from ONE primitive by `move`/`rotate` (and
+frame-preserving ops — `cut`, `fuse`, `fillet`, … — on its first operand). A `union`, a
+`linear_pattern`/`circular_pattern`, or an `import_assembly` on that chain has no single frame; a
+`mirror` has no RIGID frame (the reflection flips handedness).
+```
+provide(disc.seat, Seat { d: 20.0mm }, union(disc, move(disc, 1.0mm, 0.0mm, 0.0mm)));  // [E0356]
+```
+**Fix:** pass the pocket cutter itself, the part itself (built standing on `Z = 0`), or a small
+marker solid moved/rotated with the same helpers that built the feature, e.g.
+`move(cylinder(2.0mm, 1.0mm, datum_z()), x, y, z)` — its frame is its base centre, `+Z` up.
+
+#### E0357 — `glue` / `nest` / `panel_mount` arity *(typeck pre-empts → `E0100`)*
+**Fix:** exactly two provided interfaces: the RECEIVING one first (pocket, hole, bond spot), then
+the mating part's — plus, for `panel_mount` only, an optional third argument: the part's panel nut.
+
+#### E0505 — a `panel_mount` nut that is not a nut (genuinely fires)
+The optional 3rd argument of `panel_mount(hole, part, nut)` must be a nut standard part
+(`hex_nut(M…)`) or a nut `Solid`. A cap screw / bearing, a number, a profile or an axis is rejected
+(typeck reports a non-`StandardPart`/`Solid` type with this code too).
+```
+panel_mount(bin.socket_hole, socket.flange, cap_screw(M8, 20));   // [E0505] a cap screw is not a nut
+```
+**Fix:** pass `hex_nut(M8)` (the norm nut) or the nut solid itself, modelled standing on its local
+`+Z` (e.g. `cut(extrude(regular_profile(6, 32.0mm), 5.0mm, z), bore)`).
+
+#### E0506 — a `panel_mount` nut without a panel thickness (genuinely fires)
+The nut is placed on the panel's far side, `t` below the hole's mate frame, so the joint needs the
+panel thickness: the `t: Length` field of the hole interface's signature (else the part's). Fires
+when neither signature has a `t` of dimension Length, or it is not finite and positive.
+```
+struct Hole { d: Length }
+provide(plate.hole, Hole { d: 8.4mm }, marker);
+panel_mount(plate.hole, stud.flange, hex_nut(M8));               // [E0506] no `t`
+```
+**Fix:** `struct Panel { d: Length, t: Length }` and `provide(plate.hole, Panel { d: 8.4mm, t:
+2.0mm }, marker)`.
+
+#### E0358 — located / un-located interfaces mixed (genuinely fires)
+Fires when (a) `glue`/`nest`/`panel_mount` names an interface with no locator — these joints are
+defined by their mating faces, so there is no `+Z` fallback; (b) any connector joins a located and an
+un-located interface; (c) a gear mesh is located (it is placed by its center distance); or (d) a part
+is held by both located and un-located connectors (no coherent pose or DOF frame).
+```
+provide(tray.pocket, Seat { d: 20.0mm });           // no locator
+nest(tray.pocket, disc.seat);                        // [E0358] `pocket` has no locator
+```
+**Fix:** give every interface of the joint (and of the part) a locator — or none, for the legacy
+`+Z` stack.
+
+#### E0364 — a mate frame cannot be carried into its assembly member (genuinely fires, `check`)
+The interface was provided on a shape inside a `union`/pattern or a `mirror` of the member, or on a
+shape reached through two operands with different transforms. **Fix:** provide the interface on the member's
+FINAL solid, with the locator transformed the same way (e.g. apply the part's final `rotate` to the
+locator too).
+
+#### E0365 — a redundant located connector does not line up (genuinely fires, `check`)
+A part already placed by an earlier connector is joined by another located connector whose two mate
+frames are NOT coincident in the solved pose — a mis-drilled hole in a bolt pattern, a pocket that
+does not meet its part. Origins must agree within 1 µm and the mate axes within 1e-6 rad (for `glue`
+the full orientation); the spin about the axis of a hole is not compared. The message prints the
+offset and angle.
+```
+bolt(base.h1, lid.h1, cap_screw(M3, 10));
+bolt(base.h2, lid.h2, cap_screw(M3, 10));   // [E0365] `h2` / `h2` … 0.5000mm apart
+```
+**Fix:** move the feature (or its locator) so the mates coincide.
+
+#### E0366 — a nested part is not retained (genuinely fires, `datum assembly`)
+`nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
+`datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
+member that is ground or anchored to ground WITHOUT the part (never the pocket's own body); and it
+must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
+The diagnostic names the free motion in world terms, e.g. `free against lifting out along
+(0.000, 0.000, 1.000) — nothing blocks it from lifting out`. Exit `1`. (Without OCCT the proof is
+`INDETERMINATE` — exit `3`, never a pass.)
+**Fix:** close something constrained over it (a bolted cover), key a non-round part, or bond it with
+`glue(...)`.
+
+#### E0367 — `robot-plan` on located connectors (genuinely fires)
+The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
+its part along its own mate axis, which the planner does not model yet. **Fix:** use
+`datum assembly` for the insertion order and the assembled STEP.
 
 ### Overrides / processes / emit / assignment (optimizer + main-body rules)
 
@@ -546,21 +636,24 @@ file-consuming subcommand (`check`/`build`/`verify`/`assembly`/`bom`/`lex`). `E0
 missing/unreadable module reached _from inside_ a loadable design (a broken `import`, or a directory
 member that vanished) — a genuine compile rejection (exit `1`). See §8.
 
-### E0380 — I/O error reading a module
-Cannot read a file/dir (metadata/read/read_dir error) while loading a module REFERENCED from a
-design that was itself read — a broken `import "…";`, or a directory module whose member became
-unreadable. (A missing top-level `<PATH>` never reaches here; the CLI's `missing_file_guard` returns
-exit `2` first — §8.) Message: `` cannot read module `P`: E `` / `` cannot read `P`: E `` /
+### E0380 — I/O error reading the entry module
+Cannot read the ENTRY file/dir (metadata/read/read_dir error) or one of an entry directory's member
+files. (A missing top-level `<PATH>` never reaches here; the CLI's `missing_file_guard` returns
+exit `2` first — §8.) A broken `import "…";` is reported as `E0381` at the `import` instead.
+Message: `` cannot read module `P`: E `` / `` cannot read `P`: E `` /
 `` cannot read module directory `P`: E ``.
-```
-$ datum check existing_entry_with_a_dangling_import.datum
-[E0380] cannot read module `./missing_sibling.datum`: No such file or directory (os error 2)
-```
-**Fix:** point the `import` (or directory member) at a real file or module directory.
+**Fix:** make the entry (and its directory's `.datum` files) readable.
 
 ### E0381 — cannot load an imported module
-An import resolved but `read_module` returned None. Message: `` cannot load imported module `X` ``.
-**Fix:** ensure the imported path exists and contains `.datum` files.
+An `import "…";` names a path that does not exist or cannot be read, or a FILE that is not a
+`.datum` source (refused before it is read). ONE diagnostic, with its caret on the `import`.
+Message: `` cannot load imported module `X`: <reason> `` — e.g.
+```
+$ datum check part.datum
+[E0381] cannot load imported module `comon.datum`: cannot read module `./comon.datum`: No such file or directory (os error 2)
+```
+**Fix:** point the `import` at a real `.datum` file or module directory (check the spelling and that
+the path is relative to the importing file); import STEP/STL assets with `import_geometry`.
 
 ### E0382 — empty module directory
 A directory module has no `.datum` files. Message: `` module directory `P` contains no `.datum`
@@ -632,7 +725,7 @@ disambiguation.
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
 | E0408 | ISO fit pair has no defined interference (e.g. `H7/H7`) | `non-finite <what> (V); cannot build geometry` |
 | E0409 | `cannot connect `A` to `B`: different interfaces` | `non-finite assembly placement transform; cannot build geometry` |
-| E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | unsupported general 3D rotation; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
+| E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
@@ -648,11 +741,11 @@ disambiguation.
 | E0426 | — | `a circular_pattern's radius must be positive` |
 | E0427 | — | `a revolve's width and height must both be positive` |
 | E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` |
-| E0429 | — | `a fillet's radius must be positive` |
-| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` |
+| E0429 | — | `a fillet's radius must be positive` / `fillet_in's radius must be positive` |
+| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count) |
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
-| E0432 | — | `a chamfer's distance must be positive` |
-| E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` |
+| E0432 | — | `a chamfer's distance must be positive` / `chamfer_in's distance must be positive` |
+| E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` / `could not chamfer the region-selected edges at distance …` (`chamfer_in`) |
 | E0434 | — | `.face_… / .edge_… names no faces/edges on this solid` (a zero-match face/edge tag) |
 | E0435 | — | `a fillet's radius must be positive` / `a chamfer's distance must be positive` (selective `fillet_edges`/`chamfer_edges`) |
 | E0436 | — | `could not fillet/chamfer the selected edges … — the radius/distance is likely too large for the smallest selected edge` |
@@ -684,6 +777,15 @@ disambiguation.
 | E0462 | — | `insertion_channel` **breaches the far wall** of the base (the seat depth ≥ the body extent along the entry normal) without `insertion_channel_through` |
 | E0463 | — | `insertion_channel`'s **insert is an STL mesh** (no reliable analytic offset/sweep — supply a STEP solid), or its `insertion_channel_fit` class has **no positive clearance** (an interference/transition fit — use a clearance shaft class g6/f7) |
 | E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
+| E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
+| E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
+| E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, or `atan2(0mm, 0mm)` (a zero vector has no direction) — never a silent `inf`/`NaN` |
+| E0486 | — | (eval) an **invalid `polygon_profile`**: fewer than 3 / more than 1024 points, two consecutive points coincide (incl. repeating the first point at the end), zero area (collinear points), or the outline **self-intersects** (edges cross/touch, or a zero-width fold-back spike) — the message names the point/edge indices |
+| E0487 | — | `offset_profile by <d>mm failed`: an **inward offset collapses** the outline (deeper than its narrowest half-width) or **splits** it into several loops, or the kernel offset failed |
+| E0488 | — | a **`fillet_profile` radius is unusable**: non-positive (negative per-corner), all `0mm`, a per-corner list whose length ≠ the corner count, a positive radius on a straight-through vertex, a radius that **does not fit** its edges, an already-round base (`circle_profile`/`rounded_rect_profile`), a per-corner list on an offset/fillet result, no sharp corner left, or the kernel fillet failed |
+| E0489 | — | a **`mirror` plane normal is zero** — `(0, 0, 0)` names no mirror plane |
+| E0490 | — | `intersect is empty`: the two solids **do not overlap** (disjoint, or only touching), so no material is inside both |
+| W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -946,8 +1048,21 @@ disambiguation.
   typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
   a grayscale line drawing while reporting success, it errors, and the message carries the first
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
-  views surface as `note:` lines.) **Fix:** run where an OCCT/GL context is available, or drop `--color` to
-  emit the wireframe line drawing.
+  views surface as `note:` lines.) **Fix:** run where an X display is available — on a headless machine
+  under a virtual one (`xvfb-run -a datum draw … --color`; the OCCT renderer is GLX and renders offscreen
+  into an FBO behind a hidden window) — or drop `--color` to emit the wireframe line drawing.
+- **`E0484` (draw): a `--section` plane cannot produce a section view.** Fired by `datum draw --section
+  <axis>=<offset>` (localized at the drawn part's `emit`), never a blank or silently-wrong view, when the plane
+  `p[axis] = offset` (a) lies **outside** — or exactly on the boundary of — the part's measured extent along
+  that axis (the message names the extent, e.g. `its X extent is 0..80 mm`); (b) **cuts no material** (it
+  passes through a gap between separate bodies of a `union`); or (c) lies **on a planar face** of the part
+  (e.g. `z=10` on a slot floor at `z = 10`) **and** neither nudged plane works. An on-face plane is normally
+  NOT an error: the drawing cuts 0.01 mm past the face instead — first toward `+axis`, then `−axis` — labels
+  the view `SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)` and prints a `note:`. Only when both nudges fail
+  (each is outside the part, also on a face, or cuts nothing) is it `E0484`, listing every plane tried and
+  why. More than 8 sections on one sheet is also `E0484` from the API (the CLI rejects it earlier as a usage
+  error, exit `2`, like a malformed spec such as `q=1`, `x=inf` or `x=3cm`). **Fix:** pick an offset strictly
+  inside the extent and clearly inside the material, or move it onto a body.
 - **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
   Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
   checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in
@@ -958,7 +1073,7 @@ disambiguation.
 - **`E0473`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479` (configure): usage errors of `datum configure` (exit `2`).** These
   are CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
-  determined — pass `--fn <name>`, or ensure the **first** `emit` in `fn main` names a user function. **`E0475`**:
+  determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` names a user function (local or `alias::name`). **`E0475`**:
   the chosen function has a parameter that is not `Length`/`Angle`/`Count` (a `Solid`/`Profile`/`Axis` arg the
   GUI cannot tune) — `configure` pins **every** argument to a value, so a geometry-typed parameter makes the
   function non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
@@ -1008,6 +1123,66 @@ disambiguation.
   collision is a *trapped* joint handed to the M3 twist search, not this error). **Fix:** not a source bug in
   the datum sense — measure on a real kernel, or give the parts a cleaner mating feature so a straight
   separation is unambiguous; a genuinely trapped bayonet is expected to be *Trapped*, not `E0482`.
+- **`E0483` (geom): a `fillet_in` / `chamfer_in` region selects no usable edge set.** The region-selected
+  round/bevel only touches edges that lie **entirely** inside-or-on **one** solid of the `region` (9 — or, for a
+  curved edge, 33 — evenly spaced samples, endpoints included, plus every piece of the edge between its exact
+  crossings with that solid's boundary, within `1e-4` mm) **and** are sharp edges between two distinct faces
+  (cylinder seams, already-smooth edges such as an earlier fillet's boundary, and ridges shallower than ~5.7°
+  are skipped). It fires when (a) **no** edge qualifies — the region misses the
+  part, is too small to enclose a whole edge, or straddles the edge's ends; (b) the kernel would **propagate**
+  the round along a **tangent-continuous chain** (a rounded-end slot's mouth: line → arc → line) to edges
+  **outside** the region — never rounded silently — or would silently **decline** a selected edge as too
+  smooth; or (c) the region is not a valid closed solid (no volume,
+  inverted, or unclassifiable). **Fix:** (a) enlarge/move the region box so it fully encloses the edges you
+  mean (a thin box hugging them, a couple of mm past each end, is the idiom), e.g.
+  `move(box(74.0mm, 16.0mm, 4.0mm), 3.0mm, 12.0mm, 48.0mm)` around a 70×12 slot mouth at `z = 50`; (b)
+  enlarge the region to cover the **whole** tangent chain (the entire mouth loop); (c) build the region from
+  `box`/`cylinder` solids. The message names the edges involved by midpoint and length (e.g.
+  `(20, 12, 20) L=20mm`, fixed geometric order, at most 8): for (a) the sharp edges that **cross** the region's
+  boundary — the edges to cover — or "no sharp edge of the solid even touches the region"; for (b) the edge
+  where the chain **leaves** the region plus the edges outside it, or the declined edges. The kernel cannot
+  end a round part-way along a tangent chain, so (b) is fixed by covering the chain, never by shrinking it.
+  A kernel failure on a non-empty selection is `E0430` (fillet) / `E0433` (chamfer), not `E0483` — its message
+  lists the selected edges and diagnoses the failure: the fillet kernel's failing tangent chain(s) (with
+  status, e.g. `no start solution`) and problem corners, or — when the kernel names none and there are several
+  chains — which chain fails on its own, or that each rounds alone and they fail where they meet (split the
+  region into one call per chain). Reduce the size for the chain named; a non-positive size is `E0429` /
+  `E0432`.
+- **`E0485` (eval): a math function was called outside its domain.** Fired by the evaluator (so plain
+  `datum check` reports it, at the call) for `tan(θ)` with `|cos θ| < 1e-12` (a pole: `tan(90deg)`,
+  `tan(-270deg)` — in f64 `cos(π/2)` is `6e-17`, so an exact-zero test would silently return `1.6e16`),
+  `sqrt(x)` with `x < 0`, and `atan2(0mm, 0mm)`. **Fix:** the angle/argument is usually a derived value
+  that crossed a limit — guard it with a `require(...)` on the driver (`require(draft < 89deg);`) or
+  restate the geometry (`atan2(rise, run)` instead of `tan` when the run can be zero). A wrong argument
+  *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)`) is typeck `E0100`, not `E0485`.
+- **`E0486` (eval): an invalid `polygon_profile`.** Fired at the call (plain `datum check` reports it) by
+  the same pure validator lowering re-runs (`geom::polygon_points`). The message names the 0-based point or
+  edge indices (`edges 0–1 and 2–3 … cross or touch`). **Fix:** list each corner ONCE (do not close the loop
+  by repeating point 0); keep the outline a single simple loop — no figure-eight, no vertex resting on
+  another edge, no spike that doubles back along itself; ≤ 1024 points.
+- **`E0487` (geom): an `offset_profile` collapses or splits the outline.** An inward (negative) offset
+  deeper than the outline's narrowest half-width leaves no loop, or pinches a waist into several loops.
+  **Fix:** reduce `|distance|`, or offset a wider outline. (An outward offset never collapses.)
+- **`E0488` (eval / geom): a `fillet_profile` radius is unusable.** On a corner-addressable base
+  (`polygon_profile`, `rect_profile`, `regular_profile`) the fit is exact and checked at the call: a
+  corner whose edges meet at angle `α` consumes `r / tan(α/2)` of both edges (`r` at a 90° corner), and
+  each edge must hold the setbacks of both its ends — the message names the two corners and the edge
+  length. Per-corner lists go in authored point order (rect: CCW from the lower-left; regular: CCW from
+  the `+Y` vertex), `0mm` keeps a corner sharp. **Fix:** reduce the radius (or round only some corners);
+  give exactly one radius per corner; use one radius on an `offset_profile`/`fillet_profile` result;
+  don't fillet a `circle_profile`/`rounded_rect_profile`.
+- **`E0489` (geom): a `mirror` with a zero plane normal.** `mirror(s, nx, ny, nz)` reflects across the
+  plane through the origin whose normal is `(nx, ny, nz)`; `(0, 0, 0)` has no direction. **Fix:** name
+  the normal of the mirror plane — `1, 0, 0` mirrors `x → −x` (across the YZ plane), `0, 0, 1` mirrors
+  `z → −z`.
+- **`E0490` (geom): an `intersect` is empty.** The two operands are disjoint or only share a face/edge,
+  so their common volume is zero — never returned as an empty solid. **Fix:** move the operands so they
+  overlap (check the `move` offsets — a common slip is offsetting by the full size instead of half).
+- **`W0491` (geom, warning): a `cut_opt` removed nothing.** `cut_opt(base, tool)` is the optional cut:
+  when the tool's measured overlap with the base is zero it returns the base unchanged and warns
+  instead of failing. **Fix:** nothing, if the miss is intended (that is what `cut_opt` is for);
+  otherwise move the tool so it reaches the base — and use plain `cut` to make a miss the hard `E0468`.
+  A `cut_opt` that overlaps the base yet removes nothing (a compound operand) is still `E0468`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
@@ -1042,6 +1217,20 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
   `sla`). The error localizes to the `bore_hole(...)` call. A wall exactly at the threshold passes
   (`>=` semantics). Only a bore drilled into a **plain cylinder** is measured — a gear-blank bore or a
   compound has no single wall and is conservatively skipped.
+
+### The assembled-STEP export band (`datum assembly <path> -o out.step`)
+
+| code | meaning | exit |
+|---|---|---|
+| E0501 | `-o` is not a `.step` / `.stp` path (the assembled export is STEP only) | 2 |
+| E0502 | the STEP writer failed (kernel / XCAF / file-system error), or this backend cannot write one | 1 |
+| E0503 | a member has no derived pose (no connector path to ground) or did not build — the file is NOT written | 1 |
+| E0504 | a bolted fastener's envelope could not be placed (its mate frame, or the clamped part's extent along the bolt axis, is unmeasurable) | 1 |
+| E0507 | a `panel_mount(hole, part, nut)` nut could not be placed (the hole's mate frame, or the nut's own extent, is unmeasurable / the nut solid did not build) | 1 |
+
+**Fix (E0503):** connect every member (see `LOOSE: … no path to ground`). **Fix (E0501):** name the
+output `*.step`. The STEP is still written when a CHECK fails (it pictures the solved assembly); the
+exit code reports the checks.
 
 ---
 
@@ -1228,7 +1417,11 @@ change the design so the obligation's measured predicate holds.
 | `clearance(a,b)` bound to a `let` | E0313 | use it only inside `obligation(pred, proc)` |
 | `assembly(a, screw)` | E0314 | join purchased parts via `bolt(…)`, not directly |
 | `provide(f, …)` twice on the same face | E0332 | one interface per face |
-| `cap_screw(M7, 20)` / `M8x23` | E0343 | use the modeled subset (M3–M12; stocked lengths) |
+| `cap_screw(M7, 20)` / `M8x23` | E0343 | use the modeled subset (M2–M12; stocked lengths) |
+| `nest(…)` / `glue(…)` on an interface with no locator | E0358 | `provide(face, Sig { … }, locator)` on both sides |
+| 2nd bolt of a located lid "do not line up" | E0365 | move the hole (or its locator) so the mates coincide |
+| `datum assembly`: "not retained in its nest" | E0366 | close a constrained cover over it, or `glue` it |
+| `datum assembly -o x.stl` | E0501 | the assembled export is `.step` / `.stp` |
 | no `fn main` | E0390 | add `fn main() { … emit …; }` |
 | `fn main` with no `emit` | E0391 | add at least one `emit <deliverable>;` |
 | `import "../x"` / absolute path | E0389 | import only inside the project tree |

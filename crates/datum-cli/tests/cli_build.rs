@@ -2106,3 +2106,680 @@ fn configure_headless_refuses_to_overwrite_the_source_file() {
     assert_eq!(before, after, "the source file must be untouched");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- Region-selected edge rounding: `fillet_in` / `chamfer_in` ---------------------
+
+#[test]
+fn build_section_and_fillet_in_example_to_step_exits_zero() {
+    // The shipped example rounds the slot mouth (`fillet_in`) and bevels the rim
+    // (`chamfer_in`) of a MULTIPLY-CUT part — the post-boolean case `fillet_edges` can't
+    // reach — and must export a valid STEP.
+    let out = unique_tmp("datum_cli_fillet_in_example", "step");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "build",
+        &example("section_and_fillet_in.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "build must exit 0; stdout:\n{stdout}\nstderr:\n{stderr}");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn fillet_in_with_a_region_that_selects_no_edge_exits_one_with_e0483() {
+    let src = unique_tmp("datum_cli_fillet_in_e0483", "datum");
+    std::fs::write(
+        &src,
+        r#"
+fn main() { process fdm; emit p(); }
+fn p() -> Solid {
+    let part = cut(box(40.0mm, 30.0mm, 20.0mm), move(box(10.0mm, 10.0mm, 30.0mm), 5.0mm, 5.0mm, -5.0mm));
+    return fillet_in(part, 1.0mm, move(box(2.0mm, 2.0mm, 2.0mm), 100.0mm, 0.0mm, 0.0mm));
+}
+"#,
+    )
+    .expect("write source");
+    let out = unique_tmp("datum_cli_fillet_in_e0483_out", "step");
+    let (code, stdout, stderr) =
+        run_code(&["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "an empty region selection is a design error (exit 1)");
+    let all = format!("{stdout}{stderr}");
+    assert!(all.contains("E0483"), "the diagnostic must carry E0483:\n{all}");
+    assert!(all.contains("region selects no edges"), "and say why:\n{all}");
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&out);
+}
+
+// ---- `datum draw --section`: hatched cut-plane views ---------------------------------
+
+#[test]
+fn draw_section_views_to_svg_exit_zero_with_hatched_section_groups() {
+    let out = unique_tmp("datum_cli_draw_section_svg", "svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("section_and_fillet_in.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--section",
+        "x=40",
+        "--section",
+        "z=5mm",
+    ]);
+    assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("(2 section views)"), "{stdout}");
+    let svg = std::fs::read_to_string(&out).expect("svg written");
+    assert!(svg.contains(r#"<g data-section="SECTION X=40">"#), "X section group");
+    assert!(svg.contains(r#"<g data-section="SECTION Z=5">"#), "Z section group");
+    assert!(svg.contains(r#"stroke-width="0.13""#), "hatch lines");
+    // The four standard views are still there, and the sheet grew by one section row.
+    for view in ["FRONT", "TOP", "RIGHT", "ISO"] {
+        assert!(svg.contains(&format!(r#"data-view="{view}""#)), "{view}");
+    }
+    assert!(svg.contains(r#"viewBox="0 0 297 300""#), "sheet grew to 210 + 90 mm");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_section_output_is_byte_identical_across_two_runs_in_every_format() {
+    for ext in ["svg", "pdf", "png"] {
+        let out1 = unique_tmp("datum_cli_draw_section_det_1", ext);
+        let out2 = unique_tmp("datum_cli_draw_section_det_2", ext);
+        for out in [&out1, &out2] {
+            let (code, _o, e) = run_code(&[
+                "draw",
+                &example("section_and_fillet_in.datum"),
+                "-o",
+                out.to_str().unwrap(),
+                "--section",
+                "y=20",
+            ]);
+            assert_eq!(code, Some(0), "{ext}: {e}");
+        }
+        let (a, b) = (std::fs::read(&out1).unwrap(), std::fs::read(&out2).unwrap());
+        assert!(!a.is_empty());
+        assert_eq!(a, b, "the {ext} section drawing must be byte-identical across runs");
+        match ext {
+            "pdf" => assert!(a.starts_with(b"%PDF")),
+            "png" => assert!(a.starts_with(PNG_SIGNATURE)),
+            _ => {}
+        }
+        let _ = std::fs::remove_file(&out1);
+        let _ = std::fs::remove_file(&out2);
+    }
+}
+
+#[test]
+fn draw_section_plane_on_a_face_is_nudged_with_a_note() {
+    // z = 10 lies exactly on a planar face of the dock: the drawing still succeeds, cut
+    // just past the face, and both the CLI and the sheet say where it was cut.
+    let out = unique_tmp("datum_cli_draw_section_nudge", "svg");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "draw",
+        &example("section_and_fillet_in.datum"),
+        "-o",
+        out.to_str().unwrap(),
+        "--section",
+        "z=10",
+    ]);
+    assert_eq!(code, Some(0), "an on-face plane is nudged, not refused:\n{stdout}{stderr}");
+    assert!(
+        stdout.contains("note: SECTION Z=10 lies on a planar face of the part; cut at Z=10.01"),
+        "{stdout}"
+    );
+    let svg = std::fs::read_to_string(&out).expect("the drawing is written");
+    assert!(svg.contains(r#"data-section="SECTION Z=10""#), "{svg}");
+    assert!(svg.contains("SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)"), "{svg}");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn draw_section_plane_outside_the_part_exits_one_with_e0484() {
+    for (spec, why) in [("x=999", "misses the part"), ("z=-999", "misses the part")] {
+        let out = unique_tmp("datum_cli_draw_section_e0484", "svg");
+        let _ = std::fs::remove_file(&out);
+        let (code, stdout, stderr) = run_code(&[
+            "draw",
+            &example("section_and_fillet_in.datum"),
+            "-o",
+            out.to_str().unwrap(),
+            "--section",
+            spec,
+        ]);
+        assert_eq!(code, Some(1), "{spec}: a bad plane is a design-level error (exit 1)");
+        let all = format!("{stdout}{stderr}");
+        assert!(all.contains("E0484") && all.contains(why), "{spec}:\n{all}");
+        assert!(!out.exists(), "{spec}: no drawing is written");
+    }
+}
+
+#[test]
+fn draw_malformed_or_too_many_sections_exit_two_before_compiling() {
+    let out = unique_tmp("datum_cli_draw_section_usage", "svg");
+    for args in [
+        vec!["--section", "q=1"],
+        vec!["--section", "x=inf"],
+        vec!["--section", "x=3cm"],
+        vec![
+            "--section", "x=1", "--section", "x=2", "--section", "x=3", "--section", "x=4",
+            "--section", "x=5", "--section", "x=6", "--section", "x=7", "--section", "x=8",
+            "--section", "x=9",
+        ],
+    ] {
+        // A real, valid design so only the --section usage error can fire.
+        let src = example("section_and_fillet_in.datum");
+        let mut full = vec!["draw", src.as_str(), "-o", out.to_str().unwrap()];
+        full.extend(args.iter().copied());
+        let (code, _stdout, stderr) = run_code(&full);
+        assert_eq!(code, Some(2), "{args:?} must be a usage error: {stderr}");
+        assert!(stderr.contains("--section"), "{stderr}");
+        assert!(!out.exists());
+    }
+}
+
+// ---- `datum assembly -o out.step`: the assembled multi-body STEP ---------------
+
+/// Run `datum assembly <example> [extra…]`, returning (exit code, stdout, stderr).
+fn assembly_run(extra: &[&str]) -> (Option<i32>, String, String) {
+    let mut args = vec!["assembly".to_string(), example("glued_assembly.datum")];
+    args.extend(extra.iter().map(|s| s.to_string()));
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(&args)
+        .output()
+        .expect("run datum");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn assembly_writes_a_named_byte_deterministic_assembled_step() {
+    let a = unique_tmp("datum_cli_glued_a", "step");
+    let b = unique_tmp("datum_cli_glued_b", "step");
+    let (code, stdout, stderr) = assembly_run(&["-o", a.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.contains("RETAINED: part #1 nest lift-out"), "{stdout}");
+    assert!(
+        stdout.contains("assembled STEP: 5 part(s) + 3 fastener(s)"),
+        "{stdout}"
+    );
+    let (code_b, _, _) = assembly_run(&["-o", b.to_str().unwrap()]);
+    assert_eq!(code_b, Some(0));
+    let ta = std::fs::read(&a).expect("first STEP");
+    let tb = std::fs::read(&b).expect("second STEP");
+    assert_eq!(ta, tb, "two exports of the same assembly are byte-identical");
+    let text = String::from_utf8_lossy(&ta);
+    assert!(text.contains("FILE_NAME('glued_assembly','1970-01-01T00:00:00'"));
+    for name in ["'base'", "'disc'", "'board'", "'cover'", "'pad'", "'ISO 4762 M2x6-3'"] {
+        assert!(text.contains(&format!("PRODUCT({name}")), "missing product {name}");
+    }
+    assert_eq!(text.matches("MANIFOLD_SOLID_BREP").count(), 8);
+    let _ = std::fs::remove_file(&a);
+    let _ = std::fs::remove_file(&b);
+}
+
+#[test]
+fn assembly_output_must_be_step_e0501_exit_2() {
+    let out = unique_tmp("datum_cli_glued_bad", "stl");
+    let (code, _stdout, stderr) = assembly_run(&["-o", out.to_str().unwrap()]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("E0501"), "{stderr}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn an_unretained_nest_is_loose_with_e0366_and_exit_1() {
+    // The glued_assembly tray with its lid removed: nothing holds the disc/board in.
+    let src = std::fs::read_to_string(example("glued_assembly.datum"))
+        .unwrap()
+        .replace("    bolt(base.h1, cover.h1, cap_screw(M2, 6));\n", "")
+        .replace("    bolt(base.h2, cover.h2, cap_screw(M2, 6));\n", "")
+        .replace("    bolt(base.h3, cover.h3, cap_screw(M2, 6));\n", "")
+        .replace("    glue(cover.pad_spot, pad.bottom);       // adhesive bond\n", "")
+        .replace("assembly(base, disc, board, cover, pad)", "assembly(base, disc, board)");
+    let file = unique_tmp("datum_cli_unretained", "datum");
+    std::fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["assembly", file.to_str().unwrap()])
+        .output()
+        .expect("run datum");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains("E0366"), "{stderr}");
+    assert!(stderr.contains("not retained in its nest"), "{stderr}");
+    assert!(stdout.contains("NOT RETAINED: part #1 nest lift-out"), "{stdout}");
+    let _ = std::fs::remove_file(&file);
+}
+
+#[test]
+fn bom_lists_adhesive_as_a_consumable() {
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["bom", &example("glued_assembly.datum")])
+        .output()
+        .expect("run datum");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("M2x6"), "{stdout}");
+    assert!(
+        stdout.contains("consumables: adhesive for 1 bonded joint"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn build_reports_a_missing_cut_opt_as_w0491_and_still_exits_zero() {
+    // `cut_opt` whose tool misses the base: the base is exported unchanged, the
+    // W0491 warning is rendered (with its caret) on stderr, and the build succeeds.
+    let src = unique_tmp("cut_opt_miss", "datum");
+    let out = unique_tmp("cut_opt_miss", "step");
+    std::fs::write(
+        &src,
+        "fn main() { process fdm; emit plate(); }\n\
+         fn plate() -> Solid {\n\
+             let blank = box(30.0mm, 20.0mm, 4.0mm);\n\
+             return cut_opt(blank, move(cylinder(5.0mm, 10.0mm, datum_z()), 80.0mm, 0.0mm, 0.0mm));\n\
+         }\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .output()
+        .expect("run datum build");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "a cut_opt miss is a warning, not an error: {stderr}");
+    assert!(stderr.contains("W0491"), "the warning must be printed: {stderr}");
+    assert!(stderr.contains("cut_opt removed no material"), "{stderr}");
+    assert!(out.exists(), "the base is still exported");
+    // The SAME program with `cut` is the hard E0468 (the strict form is unchanged).
+    std::fs::write(
+        &src,
+        std::fs::read_to_string(&src).unwrap().replace("cut_opt(", "cut("),
+    )
+    .unwrap();
+    let strict = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .output()
+        .expect("run datum build");
+    assert_eq!(strict.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("E0468"));
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn two_single_file_deliverables_build_from_one_shared_helper_file() {
+    // The "share helpers between single-file deliverables" idiom: a folder of
+    // deliverables, each `import "common.datum";` and calling `common::…`.
+    let dir = unique_tmp("shared_helper", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("common.datum"),
+        "pub fn plate(w: Length) -> Solid { return box(w, w, 3.0mm); }\n",
+    )
+    .unwrap();
+    for (name, w) in [("left", "20.0mm"), ("right", "30.0mm")] {
+        std::fs::write(
+            dir.join(format!("{name}.datum")),
+            format!("import \"common.datum\";\nfn main() {{ process fdm; emit common::plate({w}); }}\n"),
+        )
+        .unwrap();
+    }
+    for name in ["left", "right"] {
+        let out = dir.join(format!("{name}.step"));
+        let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args([
+                "build",
+                dir.join(format!("{name}.datum")).to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run datum build");
+        assert!(
+            run.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(out.exists(), "{name}.step written");
+    }
+    // A typo'd import is ONE E0381 at the import line (exit 1) — also when the entry is
+    // given RELATIVE to the working directory (it was once misreported as a sandbox
+    // escape, E0389, because the missing path never became absolute).
+    std::fs::write(
+        dir.join("left.datum"),
+        "import \"comon.datum\";\nfn main() { process fdm; emit comon::plate(20.0mm); }\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .current_dir(&dir)
+        .args(["check", "left.datum"])
+        .output()
+        .expect("run datum check");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("E0381").count(), 1, "{stderr}");
+    assert!(!stderr.contains("E0380"), "no second, mislocated I/O error: {stderr}");
+    assert!(!stderr.contains("E0389"), "a missing file is not a root escape: {stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_relative_entry_file_inside_its_module_dir_still_sees_its_siblings() {
+    // `cd gear_pair && datum check main.datum`: the bare relative file name has an
+    // EMPTY `Path::parent`, which used to defeat the entry-file → module promotion, so
+    // the sibling `pub fn` was an unknown function. It must behave like the absolute
+    // path (and like passing the directory).
+    let dir = unique_tmp("rel_entry", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.datum"), "fn main() { process fdm; emit widget(); }\n").unwrap();
+    std::fs::write(
+        dir.join("lib.datum"),
+        "pub fn widget() -> Solid { return box(10.0mm, 10.0mm, 2.0mm); }\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .current_dir(&dir)
+        .args(["check", "main.datum"])
+        .output()
+        .expect("run datum check");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_profiles_trig_mirror_example_to_step_exits_zero_without_warnings() {
+    // The shipped example (polygon + trig + fillet/offset profiles, intersect, cut_opt,
+    // mirror) builds a valid STEP; with its defaults the optional notch REACHES, so no
+    // W0491 is printed.
+    let out = unique_tmp("datum_cli_profiles_example", "step");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run_code(&[
+        "build",
+        &example("profiles_trig_mirror.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "build must exit 0; stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(!stderr.contains("W0491"), "the default notch reaches: {stderr}");
+    let text = std::fs::read_to_string(&out).expect("step written");
+    assert!(text.contains("ISO-10303-21"));
+    let _ = std::fs::remove_file(&out);
+}
+
+// ---- Diagnostics raised inside an IMPORTED file name that file + its own line ----
+
+/// Strip ANSI CSI colour sequences so a test can match ariadne's plain text.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for n in chars.by_ref() {
+                if n == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A fresh directory holding an entry file `uses.datum` that imports
+/// `helpers/lib.datum` (a separate directory, so the entry stays a one-file module).
+fn imported_lib_dir(stem: &str, entry: &str, lib: &str) -> std::path::PathBuf {
+    let dir = unique_tmp(stem, "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("helpers")).unwrap();
+    std::fs::write(dir.join("uses.datum"), entry).unwrap();
+    std::fs::write(dir.join("helpers").join("lib.datum"), lib).unwrap();
+    dir
+}
+
+#[test]
+fn a_warning_inside_an_imported_helper_names_the_helper_file_and_line() {
+    // W0491 (a `cut_opt` that removes nothing) raised while lowering an IMPORTED
+    // helper must point at `lib.datum:3`, not at a line of the 5-line entry file —
+    // under `build -o` and under `draw` (each lowers the geometry itself).
+    let dir = imported_lib_dir(
+        "datum_cli_imported_warn",
+        "import \"helpers/lib.datum\";\nfn main() {\n    process fdm;\n    emit lib::notch(box(10.0mm, 10.0mm, 10.0mm));\n}\n",
+        "pub fn notch(s: Solid) -> Solid {\n    // a tool far away: removes nothing\n    return cut_opt(s, move(box(1.0mm, 1.0mm, 1.0mm), 50.0mm, 50.0mm, 50.0mm));\n}\n",
+    );
+    let entry = dir.join("uses.datum");
+    let out = dir.join("x.stl");
+    let (code, _stdout, stderr) =
+        run_full(&["build", entry.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    let plain = strip_ansi(&stderr);
+    assert_eq!(code, Some(0), "a warning never fails the build:\n{plain}");
+    assert!(plain.contains("W0491"), "the warning is reported:\n{plain}");
+    assert!(plain.contains("lib.datum:3:12"), "it names the helper's file + line:\n{plain}");
+    assert!(!plain.contains("uses.datum:"), "it must not name the entry file:\n{plain}");
+
+    let svg = dir.join("x.svg");
+    let (_code, _stdout, stderr) =
+        run_full(&["draw", entry.to_str().unwrap(), "-o", svg.to_str().unwrap()]);
+    let plain = strip_ansi(&stderr);
+    assert!(plain.contains("lib.datum:3:12"), "draw names the helper too:\n{plain}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_error_and_a_failed_require_inside_an_imported_file_name_that_file() {
+    // A failing `require` (E0402) inside an imported function, under `check`.
+    let dir = imported_lib_dir(
+        "datum_cli_imported_require",
+        "import \"helpers/lib.datum\";\nfn main() {\n    process fdm;\n    emit lib::plate(1.0mm);\n}\n",
+        "pub fn plate(t: Length) -> Solid {\n    // the plate must be thick enough\n    require(t >= 2.0mm);\n    return box(10.0mm, 10.0mm, t);\n}\n",
+    );
+    let entry = dir.join("uses.datum");
+    let (code, _stdout, stderr) = run_full(&["check", entry.to_str().unwrap()]);
+    let plain = strip_ansi(&stderr);
+    assert_eq!(code, Some(1), "the failed requirement rejects:\n{plain}");
+    assert!(plain.contains("lib.datum:3:"), "the require is in lib.datum line 3:\n{plain}");
+
+    // A type error (an unknown name) inside the imported file, under `check`.
+    std::fs::write(
+        dir.join("helpers").join("lib.datum"),
+        "pub fn plate(t: Length) -> Solid {\n    // typo below\n    return box(10.0mm, 10.0mm, thick);\n}\n",
+    )
+    .unwrap();
+    let (code, _stdout, stderr) = run_full(&["check", entry.to_str().unwrap()]);
+    let plain = strip_ansi(&stderr);
+    assert_eq!(code, Some(1), "the unknown name rejects:\n{plain}");
+    assert!(plain.contains("lib.datum:3:"), "the error is in lib.datum line 3:\n{plain}");
+    assert!(!plain.contains("uses.datum:9"), "never a line past the entry's end:\n{plain}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- `datum configure` through the module loader (a part in an imported module) ----
+
+/// A fresh directory with a multi-file part: `holder.datum` only emits
+/// `holder_parts::holder()`, whose builder calls into `holder_common`; `rack.datum`
+/// is a second entry that imports the parts module but emits something else.
+fn imported_part_dir(stem: &str) -> std::path::PathBuf {
+    let dir = unique_tmp(stem, "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::fs::write(
+        dir.join("holder_common.datum"),
+        "pub fn slab(w: Length, d: Length, h: Length) -> Solid {\n    return box(w, d, h);\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("holder_parts.datum"),
+        "import \"holder_common.datum\";\n\
+         pub fn holder(\n\
+         \x20   case_t: Length = 11.5mm,\n\
+         \x20   gap_clear: Length = 2.0mm,\n\
+         \x20   slot_gap: Length = case_t + gap_clear,\n\
+         ) -> Solid {\n\
+         \x20   require(slot_gap > case_t);\n\
+         \x20   return holder_common::slab(60.0mm, slot_gap + 4.0mm, 20.0mm);\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("holder.datum"),
+        "import \"holder_parts.datum\";\nfn main() {\n    process fdm;\n    emit holder_parts::holder();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("rack.datum"),
+        "import \"holder_parts.datum\";\nfn main() {\n    process fdm;\n    emit box(10.0mm, 10.0mm, 10.0mm);\n}\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn configure_an_imported_part_entry_writes_an_importing_wrapper_and_round_trips_a_set() {
+    // `holder.datum` only emits `holder_parts::holder()`; its builder calls into
+    // `holder_common`. Configure must load the modules (no E0376), accept the
+    // qualified emit target (no E0473), and write a wrapper that imports what it calls.
+    let dir = imported_part_dir("datum_cli_cfg_imported");
+    let entry = dir.join("holder.datum");
+    let out = dir.join("out").join("holder.gen.datum");
+    let (code, stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        entry.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--set",
+        "case_t=10.8mm",
+    ]);
+    assert_eq!(code, Some(0), "configure exits 0\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    let text = std::fs::read_to_string(&out).expect("wrapper written");
+    assert!(text.contains("import \"holder_parts.datum\";"), "{text}");
+    assert!(text.contains("fn holder_configured() -> Solid {"), "{text}");
+    assert!(text.contains("return holder_parts::holder("), "{text}");
+    assert!(text.contains("        case_t: 10.8mm,\n"), "the --set is pinned:\n{text}");
+    assert!(!text.contains("        slot_gap:"), "a derived row stays live:\n{text}");
+
+    // Re-running over our own wrapper is allowed (it is recognized as generated) and
+    // the new pin replaces the old one.
+    let (code, _stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        entry.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--set",
+        "case_t=11mm",
+    ]);
+    assert_eq!(code, Some(0), "re-run over the generated wrapper: {stderr}");
+    let text = std::fs::read_to_string(&out).expect("wrapper rewritten");
+    assert!(text.contains("        case_t: 11mm,\n"), "{text}");
+
+    // `--fn alias::name` from another entry that imports the parts module.
+    let rack = dir.join("rack.datum");
+    let out2 = dir.join("out").join("rack.gen.datum");
+    let (code, _stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        rack.to_str().unwrap(),
+        "--fn",
+        "holder_parts::holder",
+        "-o",
+        out2.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "--fn alias::name resolves: {stderr}");
+    // A private / unknown qualified name is the usage error E0473 (exit 2).
+    let (code, _stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        rack.to_str().unwrap(),
+        "--fn",
+        "holder_parts::no_such_fn",
+        "-o",
+        out2.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("E0473"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_to_step_twice_writes_byte_identical_files() {
+    // A part STEP carries no wall-clock FILE_NAME time stamp: two `build -o` runs of
+    // the same source, a second apart, write the same bytes.
+    let out = unique_tmp("datum_cli_det_step", "step");
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let _ = std::fs::remove_file(&out);
+        let (code, _stdout, stderr) =
+            run_full(&["build", &example("bushing.datum"), "-o", out.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stderr}");
+        runs.push(std::fs::read(&out).expect("step written"));
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    }
+    assert!(runs[0] == runs[1], "two part STEP exports must be byte-identical");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn a_broken_import_inside_an_imported_file_names_that_file() {
+    // The `import` errors raised while DISCOVERING modules (E0381 here) carry spans
+    // local to the importing file — rebased so they render there, not in the entry.
+    let dir = imported_lib_dir(
+        "datum_cli_imported_bad_import",
+        "import \"helpers/lib.datum\";\nfn main() {\n    process fdm;\n    emit lib::plate();\n}\n",
+        "// helpers\nimport \"missing.datum\";\npub fn plate() -> Solid { return box(5.0mm, 5.0mm, 1.0mm); }\n",
+    );
+    let (code, _stdout, stderr) = run_full(&["check", dir.join("uses.datum").to_str().unwrap()]);
+    let plain = strip_ansi(&stderr);
+    assert_eq!(code, Some(1), "{plain}");
+    assert!(plain.contains("E0381"), "{plain}");
+    assert!(plain.contains("lib.datum:2:1"), "the error is at lib.datum line 2:\n{plain}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn configure_regenerates_over_a_stale_wrapper_in_the_module_folder() {
+    // A previous generated wrapper in the entry module's folder whose `import` no
+    // longer resolves must not block regenerating it (it is left out of the load).
+    let dir = unique_tmp("datum_cli_cfg_stale", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("part.datum"),
+        "fn main() { process fdm; emit tiny(); }\nfn tiny(w: Length = 5.0mm) -> Solid { return box(w, w, w); }\n",
+    )
+    .unwrap();
+    let wrapper = dir.join("tuned.gen.datum");
+    std::fs::write(
+        &wrapper,
+        "// GENERATED by `datum configure` — do not edit by hand.\n// Source fn: tiny\n\
+         import \"gone.datum\";\nfn tiny_configured() -> Solid {\n    return tiny(\n        w: 6mm,\n    );\n}\n",
+    )
+    .unwrap();
+    let (code, _stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        dir.join("part.datum").to_str().unwrap(),
+        "-o",
+        wrapper.to_str().unwrap(),
+        "--set",
+        "w=7mm",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let text = std::fs::read_to_string(&wrapper).unwrap();
+    assert!(text.contains("        w: 7mm,\n") && !text.contains("gone.datum"), "{text}");
+    assert!(!stderr.contains("note:"), "saved beside the part: no sibling note:\n{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

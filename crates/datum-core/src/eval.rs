@@ -34,7 +34,8 @@ use crate::geom_stub;
 use crate::ir::{
     CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface,
     MateKind, Metric, Obligation, ObligationPredicate, PartId, PartKind, PathId, Process,
-    ProfileId, ShapeId, Signature, SubShapeKind, SubShapeRef,
+    NutRef, PanelNut, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind,
+    SubShapeRef,
 };
 use crate::process::{is_process, seed_targets};
 use crate::span::{Span, Spanned};
@@ -373,6 +374,11 @@ struct Evaluator<'a> {
     /// and records it into [`Design::dim_provenance`]. `false` (the default) on
     /// every ordinary compile ⇒ ZERO IR change, ZERO overhead.
     prov_active: bool,
+    /// The SOURCE names of the arguments of the `assembly(...)` call being
+    /// evaluated (`a` for `assembly(a, …)`, `plate` for `assembly(plate(), …)`),
+    /// captured just before the builtin runs and consumed by it to fill
+    /// [`Design::member_names`]. `None` when a spread makes the arity unknown.
+    pending_assembly_names: Option<Vec<Option<String>>>,
     /// During `datum configure` ([`Evaluator::run_configure`]), the final bound
     /// value of each parameter of the configured function (V13) — including a param
     /// resolved via its DERIVED default. Read into [`ConfigureEval::resolved_args`].
@@ -428,6 +434,7 @@ impl<'a> Evaluator<'a> {
             require_entry_main: false,
             aborted: false,
             prov_active: false,
+            pending_assembly_names: None,
             resolved_args: BTreeMap::new(),
         }
     }
@@ -598,6 +605,18 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         self.fuel -= 1;
+        Ok(())
+    }
+
+    /// Spend `n` units of fuel at once — for a builtin whose own work is super-linear
+    /// in its input (`polygon_profile`'s O(n²) validation). Exhaustion is the same
+    /// E0300 as [`Self::spend`].
+    fn spend_n(&mut self, n: u64, span: Span) -> EvalOut<()> {
+        if self.fuel < n {
+            self.fuel = 0;
+            return self.spend(span);
+        }
+        self.fuel -= n;
         Ok(())
     }
 
@@ -1440,6 +1459,36 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// The DISTINCT leaf shapes of a part, in the same pre-order as
+    /// [`Self::part_leaf_shapes`] minus repeats: each nested part is walked ONCE (a
+    /// visited set) and every walked part node is charged one unit of fuel. A doubling
+    /// DAG of reused sub-assemblies (`a1 = assembly(a0, a0)`, …) is therefore linear in
+    /// its distinct parts, and a runaway is `E0300`, never an exponential walk.
+    fn part_leaf_shapes_once(&mut self, pid: PartId, span: Span) -> EvalOut<Vec<ShapeId>> {
+        let mut out = Vec::new();
+        let mut seen_parts = std::collections::BTreeSet::new();
+        let mut seen_leaves = std::collections::BTreeSet::new();
+        let mut stack = vec![pid];
+        while let Some(p) = stack.pop() {
+            if !seen_parts.insert(p) {
+                continue;
+            }
+            self.spend(span)?;
+            match self.design.parts.get(p.0).map(|x| &x.kind) {
+                Some(PartKind::Solid(s)) => {
+                    if seen_leaves.insert(*s) {
+                        out.push(*s);
+                    }
+                }
+                Some(PartKind::Assembly { children, .. }) => {
+                    stack.extend(children.iter().rev().copied());
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
     /// Collect the interface indices CONSUMED by a part's connectors (and its nested
     /// children's), so an EXPOSED interface is one NOT used by an internal joint.
     fn part_consumed_interfaces(&self, pid: PartId, out: &mut std::collections::BTreeSet<usize>) {
@@ -1632,6 +1681,17 @@ impl<'a> Evaluator<'a> {
             "connect" => return self.eval_connect(args, span, scope),
             "bolt" => return self.eval_bolt(args, span, scope),
             "bayonet" => return self.eval_bayonet(args, span, scope),
+            "glue" => return self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope),
+            "nest" => return self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope),
+            "panel_mount" => {
+                return self.eval_frame_connector(
+                    "panel_mount",
+                    ConnectorKind::PanelMount,
+                    args,
+                    span,
+                    scope,
+                )
+            }
             // Standard-part builders read bare designation tokens un-evaluated.
             "cap_screw" | "hex_nut" | "ball_bearing" => {
                 return self.eval_standard_builder(&name, args, span)
@@ -1646,6 +1706,31 @@ impl<'a> Evaluator<'a> {
             // reads scope tags and is index-aligned with the evaluated `argv`.
             let argprov = self.classify_builtin_args(args, scope);
             let argv = self.eval_positional_args(&name, args, scope)?;
+            if name == "assembly" {
+                // Member names for instructions + the assembled STEP export: the
+                // source binding each argument was written as. A spread hides the
+                // per-member expression, so it records none (members fall back to
+                // `part-<i>`).
+                self.pending_assembly_names = if args
+                    .iter()
+                    .any(|a| matches!(a.value, Expr::Spread { .. }))
+                {
+                    None
+                } else {
+                    Some(
+                        args.iter()
+                            .map(|a| match &a.value {
+                                Expr::Ident { name, .. } => Some(name.clone()),
+                                Expr::Call { callee, .. } => match callee.as_ref() {
+                                    Expr::Ident { name, .. } => Some(name.clone()),
+                                    _ => None,
+                                },
+                                _ => None,
+                            })
+                            .collect(),
+                    )
+                };
+            }
             if let Some(v) = self.eval_builtin(&name, &argv, &argprov, span)? {
                 return Ok(v);
             }
@@ -1743,8 +1828,19 @@ impl<'a> Evaluator<'a> {
                 Provenance::None => Provenance::None,
                 other => prov_join(other, Provenance::None),
             },
-            // Literals, paths, calls, field/index access, lists/tuples, spreads carry
-            // no directly-traceable single-arg provenance.
+            // A pure math call (`w * cos(a)`) is a function of its arguments: join
+            // their reads (`prov_join` always yields `Derived` — the result is not
+            // directly editable).
+            Expr::Call { callee, args, .. }
+                if matches!(callee.as_ref(), Expr::Ident { name, .. }
+                    if crate::units::is_math_builtin(name)) =>
+            {
+                args.iter().fold(Provenance::None, |p, a| {
+                    prov_join(p, self.classify_prov(&a.value, scope))
+                })
+            }
+            // Literals, paths, other calls, field/index access, lists/tuples, spreads
+            // carry no directly-traceable single-arg provenance.
             _ => Provenance::None,
         }
     }
@@ -1833,6 +1929,29 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::datum_z(&mut self.design, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `sin`/`cos`/`tan`/`atan2`/`sqrt` — PURE math over already-evaluated
+            // numbers, via the single shared `units::math_builtin` table (the const
+            // folders use the same table, so a derived default folds identically). A
+            // domain error (a pole of `tan`, `sqrt` of a negative, `atan2(0, 0)`) is
+            // E0485; a wrong dimension/arity (pre-empted by typeck E0100) is E0305.
+            "sin" | "cos" | "tan" | "atan2" | "sqrt" => {
+                let mut qs = Vec::with_capacity(argv.len());
+                for i in 0..argv.len() {
+                    qs.push(self.arg_number(name, argv, i, span)?);
+                }
+                match crate::units::math_builtin(name, &qs) {
+                    Some(Ok(q)) => Ok(Some(Value::Number(q))),
+                    Some(Err(crate::units::MathError::Domain(m))) => {
+                        self.fatal(m, span, "E0485");
+                        Err(Abort)
+                    }
+                    Some(Err(crate::units::MathError::Signature(m))) => {
+                        self.fatal(m, span, "E0305");
+                        Err(Abort)
+                    }
+                    None => Ok(None),
+                }
+            }
             "cylinder" => {
                 let dia = self.arg_number(name, argv, 0, span)?;
                 let h = self.arg_number(name, argv, 1, span)?;
@@ -1909,6 +2028,27 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::chamfer(&mut self.design, solid, distance, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `fillet_in(solid, radius, region)` / `chamfer_in(solid, distance, region)`
+            // round/bevel ONLY the edges of `solid` lying entirely inside-or-on the
+            // `region` solid — a single IR node with inputs `[solid, region]`, lowering to
+            // the backend's region-selected `fillet_in`/`chamfer_in`. The selection is
+            // GEOMETRIC (works after any boolean), done by the kernel at lowering. A
+            // non-positive size (E0429/E0432), a region selecting no edge (E0483), or a
+            // kernel failure (E0430/E0433) is rejected/failed at lowering.
+            "fillet_in" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let radius = self.arg_number(name, argv, 1, span)?;
+                let region = self.arg_shape(name, argv, 2, span)?;
+                let id = geom_stub::fillet_in(&mut self.design, solid, radius, region, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "chamfer_in" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let distance = self.arg_number(name, argv, 1, span)?;
+                let region = self.arg_shape(name, argv, 2, span)?;
+                let id = geom_stub::chamfer_in(&mut self.design, solid, distance, region, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `move(solid, dx, dy, dz)` rigidly TRANSLATES `solid` by the three
             // Length deltas — a single IR node like `fillet`, lowering to the OCCT
             // `gp_Trsf` translation. The `(0,0,0)` identity is valid; a non-finite
@@ -1935,6 +2075,18 @@ impl<'a> Evaluator<'a> {
                 let az = self.arg_number(name, argv, 3, span)?;
                 let angle = self.arg_number(name, argv, 4, span)?;
                 let id = geom_stub::rotate_shape(&mut self.design, solid, ax, ay, az, angle, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `mirror(solid, nx, ny, nz)` REFLECTS `solid` across the plane through
+            // the origin with normal `(nx, ny, nz)` — the opposite-hand copy. A single
+            // IR node like `rotate`; a zero normal is E0489 at lowering, a non-finite
+            // component E0408.
+            "mirror" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let nx = self.arg_number(name, argv, 1, span)?;
+                let ny = self.arg_number(name, argv, 2, span)?;
+                let nz = self.arg_number(name, argv, 3, span)?;
+                let id = geom_stub::mirror_shape(&mut self.design, solid, nx, ny, nz, span);
                 Ok(Some(Value::Shape(id)))
             }
             // --- Profile builders (Pillar 2 Phase 0) -------------------------
@@ -1964,6 +2116,50 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 1, span)?;
                 let r = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::rounded_rect_profile(&mut self.design, w, h, r);
+                Ok(Some(Value::Profile(id)))
+            }
+            // `polygon_profile([(x, y), …])` — an arbitrary simple polygon through
+            // SECTION-LOCAL points. Validated HERE (so `datum check` reports E0486 at the
+            // call) by the same pure `geom::polygon_points` lowering re-runs. The O(n²)
+            // self-intersection test is CHARGED to fuel (`1 + n²/256`, n capped at the
+            // point limit) so a loop of big outlines cannot outrun the budget.
+            "polygon_profile" => {
+                let points = self.arg_point_list(name, argv, 0, span)?;
+                let n = points.len().min(crate::geom::MAX_POLYGON_POINTS) as u64;
+                self.spend_n(1 + n * n / 256, span)?;
+                let raw: Vec<(f64, f64)> = points.iter().map(|(x, y)| (x.value, y.value)).collect();
+                if let Err(m) = crate::geom::polygon_points(&raw) {
+                    self.fatal(format!("invalid polygon_profile: {m}"), span, "E0486");
+                    return Err(Abort);
+                }
+                let id = geom_stub::polygon_profile(&mut self.design, points);
+                Ok(Some(Value::Profile(id)))
+            }
+            // `offset_profile(profile, distance)` — grow (`> 0`) or shrink (`< 0`) a
+            // profile with round joins. A collapsing/splitting inward offset is only
+            // knowable by the kernel: E0487 at lowering.
+            "offset_profile" => {
+                let base = self.arg_profile(name, argv, 0, span)?;
+                let distance = self.arg_number(name, argv, 1, span)?;
+                let id = geom_stub::offset_profile(&mut self.design, base, distance);
+                Ok(Some(Value::Profile(id)))
+            }
+            // `fillet_profile(profile, radius | [radius, …])` — round sharp corners. The
+            // radius sign / per-corner arity / exact fit on a corner-addressable base is
+            // decided by the pure `geom::fillet_corners` (E0488 here, at the call); a
+            // degenerate BASE is its own lowering error (E0439), so only E0488 is
+            // reported early.
+            "fillet_profile" => {
+                let base = self.arg_profile(name, argv, 0, span)?;
+                let radii = self.arg_fillet_radii(name, argv, 1, span)?;
+                if let Err(d) = crate::geom::fillet_corners(&self.design, base, &radii, span) {
+                    if d.code.as_deref() == Some("E0488") {
+                        self.diagnostics.push(d);
+                        self.aborted = true;
+                        return Err(Abort);
+                    }
+                }
+                let id = geom_stub::fillet_profile(&mut self.design, base, radii);
                 Ok(Some(Value::Profile(id)))
             }
             // `extrude(profile, height, axis)` drags the 2D `profile` straight along
@@ -2267,6 +2463,23 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::cut(&mut self.design, base, tool, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `cut_opt(base, tool)` is the OPTIONAL cut: like `cut`, but a tool that
+            // misses the base leaves it unchanged with the warning W0491 (lowering).
+            "cut_opt" => {
+                let base = self.arg_shape(name, argv, 0, span)?;
+                let tool = self.arg_shape(name, argv, 1, span)?;
+                let id = geom_stub::cut_opt(&mut self.design, base, tool, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // `intersect(a, b)` keeps only the material inside BOTH solids (the boolean
+            // common) — a single IR node like `cut`. An empty result (no overlap) is
+            // E0490 at lowering, never a silent empty solid.
+            "intersect" => {
+                let a = self.arg_shape(name, argv, 0, span)?;
+                let b = self.arg_shape(name, argv, 1, span)?;
+                let id = geom_stub::intersect(&mut self.design, a, b, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `linear_pattern(solid, count, spacing, axis)` builds a COMPOUND of
             // `count` copies of `solid`, copy `k` translated `k*spacing` along
             // `axis`. Pure reuse of existing primitives (translate + compound at
@@ -2320,6 +2533,52 @@ impl<'a> Evaluator<'a> {
                 }
                 let mut ids = Vec::with_capacity(argv.len());
                 let mut children = Vec::with_capacity(argv.len());
+                let arg_names = self
+                    .pending_assembly_names
+                    .take()
+                    .filter(|n| n.len() == argv.len())
+                    .unwrap_or_else(|| vec![None; argv.len()]);
+                // Record each member's source name: a leaf gets the binding name; a
+                // nested sub-assembly's leaves get it as a `outer/inner` prefix. The
+                // inner names are read BEFORE this call pushes any (a reused
+                // sub-assembly never compounds names pushed earlier in this same
+                // call), each nested part is walked once with its distinct leaves,
+                // and every walked node is charged to fuel — a doubling chain of
+                // reused sub-assemblies is linear, and a runaway is E0300, never an
+                // exponential walk / OOM.
+                let mut new_names: Vec<(ShapeId, String)> = Vec::new();
+                let mut inner_names: BTreeMap<ShapeId, Option<String>> = BTreeMap::new();
+                for (i, (v, _)) in argv.iter().enumerate() {
+                    let Some(outer) = arg_names.get(i).cloned().flatten() else {
+                        continue;
+                    };
+                    match v {
+                        Value::Part {
+                            part: Some(pid), ..
+                        } => {
+                            for leaf in self.part_leaf_shapes_once(*pid, span)? {
+                                let members = &self.design.member_names;
+                                let inner = inner_names.entry(leaf).or_insert_with(|| {
+                                    members
+                                        .iter()
+                                        .rev()
+                                        .find(|(s, _)| *s == leaf)
+                                        .map(|(_, n)| n.clone())
+                                });
+                                let full = match inner {
+                                    Some(n) => format!("{outer}/{n}"),
+                                    None => outer.clone(),
+                                };
+                                new_names.push((leaf, full));
+                            }
+                        }
+                        Value::Part { shape, .. } | Value::Shape(shape) => {
+                            new_names.push((*shape, outer));
+                        }
+                        _ => {}
+                    }
+                }
+                self.design.member_names.extend(new_names);
                 for (i, (v, vspan)) in argv.iter().enumerate() {
                     let (sid, child) = match v {
                         // A composite-Part member: a NESTED assembly. Its union shape
@@ -3064,9 +3323,13 @@ impl<'a> Evaluator<'a> {
 
     fn eval_provide(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("provide", args)?;
-        if exprs.len() != 2 {
+        if exprs.len() != 2 && exprs.len() != 3 {
             self.fatal(
-                format!("`provide` takes 2 arguments, found {}", exprs.len()),
+                format!(
+                    "`provide` takes 2 or 3 arguments (the optional 3rd is a locator solid), \
+                     found {}",
+                    exprs.len()
+                ),
                 span,
                 "E0322",
             );
@@ -3123,10 +3386,53 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
+        // Optional 3rd argument: the LOCATOR solid whose construction frame is the
+        // interface's mate frame (located interfaces). Its frame is read now, so an
+        // underivable frame is a localized E0356 at the `provide` call.
+        let (frame, locator) = match exprs.get(2) {
+            None => (None, None),
+            Some(loc_expr) => {
+                let loc_id = match self.eval_expr(loc_expr, scope)? {
+                    Value::Shape(id) => id,
+                    Value::Part {
+                        shape, part: None, ..
+                    } => shape,
+                    other => {
+                        self.fatal(
+                            format!(
+                                "the 3rd argument of `provide` (the locator) must be a solid whose \
+                                 construction frame locates the interface, found {}",
+                                other.kind_name()
+                            ),
+                            loc_expr.span(),
+                            "E0356",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                match crate::history::construction_frame(&self.design, loc_id) {
+                    Ok(f) => (Some(f), Some(loc_id)),
+                    Err(why) => {
+                        self.fatal(
+                            format!(
+                                "cannot derive a mate frame from this locator: {why}. Pass a \
+                                 solid built from one primitive by `move`/`rotate` (and \
+                                 frame-preserving ops such as `cut`/`fuse` on its first operand)"
+                            ),
+                            loc_expr.span(),
+                            "E0356",
+                        );
+                        return Err(Abort);
+                    }
+                }
+            }
+        };
         self.design.interfaces.push(Interface {
             face,
             signature,
             span,
+            frame,
+            locator,
         });
         Ok(Value::Unit)
     }
@@ -3209,6 +3515,8 @@ impl<'a> Evaluator<'a> {
             self.design.interfaces.get(rhs),
         ) {
             let kind = Connector::classify(&a_if.signature, &b_if.signature);
+            let gear = kind == ConnectorKind::GearMesh;
+            self.check_located_pair("connect", lhs, rhs, span, false, gear)?;
             self.design
                 .add_connector(Connector::new(kind, lhs, rhs, span).with_cd_override(cd_override));
         }
@@ -3242,6 +3550,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        self.check_located_pair("bolt", a, b, span, false, false)?;
         self.design
             .add_connector(Connector::new(ConnectorKind::Bolted { fastener }, a, b, span));
         Ok(Value::Unit)
@@ -3310,9 +3619,199 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        self.check_located_pair("bayonet", a, b, span, false, false)?;
         self.design
             .add_connector(Connector::new(ConnectorKind::Bayonet { lock_angle }, a, b, span));
         Ok(Value::Unit)
+    }
+
+    /// `glue(a, b)` / `nest(pocket, part)` / `panel_mount(hole, part)` — the
+    /// FRAME-ONLY connectors. Exactly two positional operands (`E0357`), each a
+    /// provided interface (`E0326`/`E0327`), and BOTH located (`E0358`): these joints
+    /// are defined by their mating faces, so there is no legacy `+Z` fallback.
+    fn eval_frame_connector(
+        &mut self,
+        form: &str,
+        kind: ConnectorKind,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let exprs = self.positional_exprs(form, args)?;
+        // `panel_mount` alone takes an optional 3rd argument: the part's own nut.
+        let max_args = if kind == ConnectorKind::PanelMount { 3 } else { 2 };
+        if exprs.len() < 2 || exprs.len() > max_args {
+            let takes = if max_args == 3 {
+                "2 or 3 arguments (the panel hole's interface, the part's interface, then \
+                 optionally the part's panel nut)"
+            } else {
+                "2 arguments (the receiving interface, then the mating part's interface)"
+            };
+            self.fatal(
+                format!("`{form}` takes {takes}, found {}", exprs.len()),
+                span,
+                "E0357",
+            );
+            return Err(Abort);
+        }
+        let a = self.resolve_connect_operand(exprs[0], scope)?;
+        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        let nut = match exprs.get(2) {
+            Some(nut_expr) => Some(self.eval_panel_nut(nut_expr, a, b, span, scope)?),
+            None => None,
+        };
+        self.check_located_pair(form, a, b, span, true, false)?;
+        self.design
+            .add_connector(Connector::new(kind, a, b, span).with_panel_nut(nut));
+        Ok(Value::Unit)
+    }
+
+    /// The optional 3rd argument of `panel_mount(hole, part, nut)`: the part's own
+    /// panel NUT — a nut standard part (`hex_nut(M…)`) or a custom nut `Solid`
+    /// (`E0505` otherwise) — plus the PANEL THICKNESS it clamps, read from the `t:
+    /// Length` field of the hole interface's signature (else the part's), finite and
+    /// positive (`E0506` otherwise). Kernel-free, so `datum check` rejects a bad nut.
+    fn eval_panel_nut(
+        &mut self,
+        nut_expr: &Expr,
+        hole: usize,
+        part: usize,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<PanelNut> {
+        let not_a_nut = |what: &str| {
+            format!(
+                "the 3rd argument of `panel_mount` must be the part's panel nut — a nut standard \
+                 part (`hex_nut(M…)`) or a nut `Solid` — found {what}"
+            )
+        };
+        let nut = match self.eval_expr(nut_expr, scope)? {
+            Value::StandardPart(idx) => {
+                match self.design.standard_parts.get(idx).map(|p| p.kind) {
+                    Some(StandardPartKind::HexNut) => NutRef::Standard(idx),
+                    Some(other) => {
+                        self.fatal(not_a_nut(&format!("a {}", other.name())), nut_expr.span(), "E0505");
+                        return Err(Abort);
+                    }
+                    None => {
+                        self.fatal(not_a_nut("an unknown standard part"), nut_expr.span(), "E0505");
+                        return Err(Abort);
+                    }
+                }
+            }
+            Value::Shape(id)
+            | Value::Part {
+                shape: id,
+                part: None,
+                ..
+            } if !matches!(
+                self.design.shapes.get(id.0).map(|s| &s.kind),
+                Some(ShapeKind::Axis) | None
+            ) =>
+            {
+                NutRef::Solid(id)
+            }
+            other => {
+                self.fatal(not_a_nut(other.kind_name()), nut_expr.span(), "E0505");
+                return Err(Abort);
+            }
+        };
+        let thickness = |iface: usize| -> Option<f64> {
+            match self.design.interfaces.get(iface).map(|i| &i.signature) {
+                Some(Signature::Generic { fields, .. }) => fields
+                    .get("t")
+                    .filter(|q| q.dim == crate::units::Dimension::Length)
+                    .map(|q| q.value),
+                _ => None,
+            }
+        };
+        let panel_t = match thickness(hole).or_else(|| thickness(part)) {
+            Some(t) if t.is_finite() && t > 0.0 => t,
+            Some(t) => {
+                self.fatal(
+                    format!(
+                        "`panel_mount` with a nut needs a positive, finite panel thickness; the \
+                         interface signature's `t` is {}",
+                        crate::ir::format_value(t)
+                    ),
+                    span,
+                    "E0506",
+                );
+                return Err(Abort);
+            }
+            None => {
+                self.fatal(
+                    "`panel_mount` with a nut needs the PANEL THICKNESS the nut clamps: give the \
+                     hole's interface signature a `t: Length` field (e.g. `Panel { d: 27.8mm, t: \
+                     1.8mm }`) — the nut is placed on the panel's far side, `t` below the hole's \
+                     mate frame",
+                    span,
+                    "E0506",
+                );
+                return Err(Abort);
+            }
+        };
+        Ok(PanelNut { nut, panel_t })
+    }
+
+    /// Enforce the located-interface pairing rule for connector `form` joining
+    /// interfaces `a` and `b`: both located (frame mate) or both un-located (legacy
+    /// closed form) — a mixed pair has no defined placement. `require_located` (the
+    /// frame-only connectors `glue`/`nest`/`panel_mount`) demands both; `forbid`
+    /// (a gear mesh, placed by its center distance) rejects any locator. `E0358`.
+    fn check_located_pair(
+        &mut self,
+        form: &str,
+        a: usize,
+        b: usize,
+        span: Span,
+        require_located: bool,
+        forbid: bool,
+    ) -> EvalOut<()> {
+        let la = self.design.interfaces.get(a).is_some_and(|i| i.frame.is_some());
+        let lb = self.design.interfaces.get(b).is_some_and(|i| i.frame.is_some());
+        let name = |i: usize, d: &Design| {
+            d.interfaces
+                .get(i)
+                .map(|x| x.face.name.clone())
+                .unwrap_or_default()
+        };
+        let msg = if forbid && (la || lb) {
+            Some(format!(
+                "`{form}` joins gear meshes, which are placed by their center distance — provide \
+                 `{}` / `{}` without a locator",
+                name(a, &self.design),
+                name(b, &self.design)
+            ))
+        } else if require_located && !(la && lb) {
+            let missing: Vec<String> = [(a, la), (b, lb)]
+                .iter()
+                .filter(|(_, l)| !l)
+                .map(|(i, _)| format!("`{}`", name(*i, &self.design)))
+                .collect();
+            Some(format!(
+                "`{form}` places the part by its mating faces, so both interfaces must be LOCATED \
+                 — {} has no locator; write `provide(face, Sig {{ .. }}, locator)` with the solid \
+                 whose construction frame sits on the mating face",
+                missing.join(" and ")
+            ))
+        } else if la != lb {
+            Some(format!(
+                "`{form}` joins a located interface with an un-located one (`{}` is {}, `{}` is \
+                 {}); give both a locator (frame mate) or neither (legacy +Z stack)",
+                name(a, &self.design),
+                if la { "located" } else { "un-located" },
+                name(b, &self.design),
+                if lb { "located" } else { "un-located" }
+            ))
+        } else {
+            None
+        };
+        if let Some(m) = msg {
+            self.fatal(m, span, "E0358");
+            return Err(Abort);
+        }
+        Ok(())
     }
 
     fn resolve_connect_operand(&mut self, arg: &Expr, scope: &mut Scope) -> EvalOut<usize> {
@@ -3667,6 +4166,122 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Fetch argument `i` as a list of `(Length, Length)` points — the outline of a
+    /// `polygon_profile([(x, y), …])`. The static type checker already rejects anything
+    /// else in the slot; this is the runtime safety net (mirrors `arg_profile_list`).
+    fn arg_point_list(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<Vec<(Quantity, Quantity)>> {
+        let bad = |this: &mut Self, found: String, at: Span| {
+            this.fatal(
+                format!(
+                    "argument {} of `{}` must be a list of (Length, Length) points, found {}",
+                    i + 1,
+                    fname,
+                    found
+                ),
+                at,
+                "E0329",
+            );
+            Err(Abort)
+        };
+        match argv.get(i) {
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match v {
+                        Value::Tuple(xy) => match xy.as_slice() {
+                            [Value::Number(x), Value::Number(y)]
+                                if x.dim == crate::units::Dimension::Length
+                                    && y.dim == crate::units::Dimension::Length =>
+                            {
+                                out.push((*x, *y))
+                            }
+                            _ => return bad(self, "a non-(Length, Length) tuple".into(), *aspan),
+                        },
+                        other => {
+                            return bad(self, format!("a list containing {}", other.kind_name()), *aspan)
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            Some((other, aspan)) => bad(self, other.kind_name().to_string(), *aspan),
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// Fetch argument `i` of `fillet_profile` as its radius spec: a single `Length`
+    /// (every sharp corner) or a `[Length]` (one per corner). Runtime safety net for
+    /// the overloaded typeck slot.
+    fn arg_fillet_radii(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<crate::ir::FilletRadii> {
+        use crate::ir::FilletRadii;
+        match argv.get(i) {
+            Some((Value::Number(q), _)) => Ok(FilletRadii::Uniform(*q)),
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match v {
+                        Value::Number(q) => out.push(*q),
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "argument {} of `{}` must be a radius or a list of radii, \
+                                     found a list containing {}",
+                                    i + 1,
+                                    fname,
+                                    other.kind_name()
+                                ),
+                                *aspan,
+                                "E0329",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+                Ok(FilletRadii::PerCorner(out))
+            }
+            Some((other, aspan)) => {
+                self.fatal(
+                    format!(
+                        "argument {} of `{}` must be a radius or a list of radii, found {}",
+                        i + 1,
+                        fname,
+                        other.kind_name()
+                    ),
+                    *aspan,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+            None => {
+                self.fatal(
+                    format!("`{}` is missing argument {}", fname, i + 1),
+                    span,
+                    "E0329",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
     /// Fetch argument `i` as a single `FaceSet` (`b.face_top`) — its base `ShapeId`
     /// and bare construction tag. Used by `edge_between(faces_a, faces_b)` (Approach
     /// C). The static type checker already rejects a non-`FaceSet` in the slot; this
@@ -3986,12 +4601,20 @@ fn is_builtin(name: &str) -> bool {
             | "cut"
             | "fillet"
             | "chamfer"
+            | "fillet_in"
+            | "chamfer_in"
             | "move"
             | "rotate"
             | "rect_profile"
             | "circle_profile"
             | "regular_profile"
             | "rounded_rect_profile"
+            | "polygon_profile"
+            | "mirror"
+            | "intersect"
+            | "cut_opt"
+            | "offset_profile"
+            | "fillet_profile"
             | "extrude"
             | "arc_path"
             | "helix_path"
@@ -4018,7 +4641,7 @@ fn is_builtin(name: &str) -> bool {
             | "clearance"
             | "interference"
             | "len"
-    )
+    ) || crate::units::is_math_builtin(name)
 }
 
 /// The tunable DIMENSION of a declared parameter type (`Length`/`Angle`/`Count`),
@@ -4065,6 +4688,19 @@ fn const_quantity_pure(expr: &Expr) -> Option<Quantity> {
                 BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
             }
         }
+        // A pure math call (`tan(7deg)`) folds through the shared table; a domain
+        // error simply does not reduce (the fueled evaluator reports it, E0485).
+        Expr::Call { callee, args, .. } => {
+            let Expr::Ident { name, .. } = callee.as_ref() else {
+                return None;
+            };
+            if !crate::units::is_math_builtin(name) || args.iter().any(|a| a.is_named()) {
+                return None;
+            }
+            let qs: Option<Vec<Quantity>> =
+                args.iter().map(|a| const_quantity_pure(&a.value)).collect();
+            crate::units::math_builtin(name, &qs?)?.ok()
+        }
         _ => None,
     }
 }
@@ -4100,54 +4736,11 @@ pub(crate) fn unmangle_name(name: &str) -> &str {
     }
 }
 
-/// Render an expression back to compact source-like text for diagnostics.
+/// Render an expression back to source text for diagnostics — the SHARED
+/// precedence-aware printer ([`crate::pretty::format_expr`]), so a failing
+/// predicate's message keeps the source's grouping (`(a + b) * 2`, not `a + b * 2`).
 fn describe_expr(expr: &Expr) -> String {
-    match expr {
-        Expr::Number { value, unit, .. } => {
-            if unit.is_empty() {
-                crate::ir::trim_float(*value)
-            } else {
-                format!("{}{}", crate::ir::trim_float(*value), unit)
-            }
-        }
-        Expr::Int { value, .. } => value.to_string(),
-        Expr::Ident { name, .. } => name.clone(),
-        Expr::Path { module, name, .. } => format!("{}::{}", module.node, name.node),
-        Expr::Unary { operand, .. } => format!("-{}", describe_expr(operand)),
-        Expr::Binary { op, lhs, rhs, .. } => {
-            format!(
-                "{} {} {}",
-                describe_expr(lhs),
-                op.symbol(),
-                describe_expr(rhs)
-            )
-        }
-        Expr::Call { callee, args, .. } => {
-            let cs = describe_expr(callee);
-            let parts: Vec<String> = args
-                .iter()
-                .map(|a| match &a.name {
-                    Some(n) => format!("{}: {}", n.node, describe_expr(&a.value)),
-                    None => describe_expr(&a.value),
-                })
-                .collect();
-            format!("{}({})", cs, parts.join(", "))
-        }
-        Expr::Field { base, field, .. } => format!("{}.{}", describe_expr(base), field.node),
-        Expr::StructLit { name, .. } => format!("{}{{..}}", name.node),
-        Expr::List { elems, .. } => {
-            let parts: Vec<String> = elems.iter().map(describe_expr).collect();
-            format!("[{}]", parts.join(", "))
-        }
-        Expr::Index { base, index, .. } => {
-            format!("{}[{}]", describe_expr(base), describe_expr(index))
-        }
-        Expr::Tuple { elems, .. } => {
-            let parts: Vec<String> = elems.iter().map(describe_expr).collect();
-            format!("({})", parts.join(", "))
-        }
-        Expr::Spread { list, .. } => format!("..{}", describe_expr(list)),
-    }
+    crate::pretty::format_expr(expr)
 }
 
 #[cfg(test)]
@@ -4875,6 +5468,31 @@ mod tests {
             "expected E0300 fuel exhaustion, got: {:?}",
             r.diagnostics
         );
+    }
+
+    #[test]
+    fn a_doubling_chain_of_reused_sub_assemblies_is_linear_and_fuel_bounded() {
+        // `a{k} = assembly(a{k-1}, a{k-1})`: 2^40 leaf paths, but each distinct part is
+        // walked once for member naming (and charged to fuel), and names are never
+        // compounded from ones pushed earlier in the same call.
+        let mut body = String::from("let a0 = assembly(box(1.0mm, 1.0mm, 1.0mm));\n");
+        for k in 1..=40 {
+            body.push_str(&format!("let a{k} = assembly(a{}, a{});\n", k - 1, k - 1));
+        }
+        let src = format!(
+            "fn main() {{ emit chain(); }}\nfn chain() -> Part {{\n{body}return a40;\n}}"
+        );
+        let t = std::time::Instant::now();
+        let r = eval(&src);
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let names = &r.design.member_names;
+        let last = &names.last().expect("a member name").1;
+        assert!(last.starts_with("a39/a38/") && !last.contains("a39/a39"), "{last}");
+        assert!(names.iter().all(|(_, n)| n.len() < 400), "a compounded name");
+        // The walk is fuel-charged: a tight budget is E0300, never a hang.
+        let r = eval_fuel(&src, 200);
+        assert!(has_code(&r, "E0300"), "{:?}", r.diagnostics);
     }
 
     #[test]
@@ -6484,5 +7102,198 @@ mod tests {
             "an empty spread into assembly must trip the existing E0313, got: {:?}",
             r.diagnostics
         );
+    }
+
+    // ---- pure math builtins (sin/cos/tan/atan2/sqrt) ----------------------------
+
+    /// The `(dx, dy, dz)` extents of every `box` node, in IR order.
+    fn box_extents(r: &EvalResult) -> Vec<(f64, f64, f64)> {
+        r.design
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.kind {
+                crate::ir::ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn trig_results_are_dimensionless_factors_in_length_arithmetic() {
+        let r = eval(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part() -> Solid {
+                let w = 10.0mm * sin(30deg);
+                let d = cos(60deg) * 8.0mm;
+                let h = 4.0mm * tan(45deg) + 1.0mm * sqrt(4);
+                return box(w, d, h);
+            }
+        "#,
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let (x, y, z) = box_extents(&r)[0];
+        assert!((x - 5.0).abs() < 1e-9 && (y - 4.0).abs() < 1e-9 && (z - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn trig_works_in_derived_defaults_require_and_ensure() {
+        let r = eval(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part(h: Length = 20.0mm, draft: Angle = 45deg,
+                    inset: Length = h * tan(draft)) -> Solid {
+                require(inset > 19.0mm);
+                require(sin(draft) < 1);
+                ensure(atan2(inset, h) == 45deg);
+                ensure(sqrt(16) == 4);
+                return box(h, inset, 1.0mm);
+            }
+        "#,
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let (_, y, _) = box_extents(&r)[0];
+        assert!((y - 20.0).abs() < 1e-9, "inset = 20mm·tan45°, got {y}");
+    }
+
+    #[test]
+    fn trig_domain_errors_are_e0485_at_the_call() {
+        for expr in ["tan(90deg)", "sqrt(0 - 1)", "atan2(0.0mm, 0.0mm)"] {
+            let src = format!(
+                r#"
+                fn main() {{ process fdm; emit part(); }}
+                fn part() -> Solid {{
+                    let v = {expr};
+                    return box(1.0mm, 1.0mm, 1.0mm);
+                }}
+            "#
+            );
+            let r = eval(&src);
+            assert!(
+                r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0485")),
+                "`{expr}` must be E0485, got {:?}",
+                r.diagnostics
+            );
+        }
+    }
+
+    // ---- polygon_profile / offset_profile / fillet_profile -----------------------
+
+    #[test]
+    fn polygon_profile_records_the_authored_points_with_trig_computed_vertices() {
+        let r = eval(
+            r#"
+            fn main() { process fdm; emit part(); }
+            fn part(w: Length = 40.0mm, h: Length = 30.0mm, lean: Angle = 10deg) -> Solid {
+                let p = polygon_profile([(0.0mm, 0.0mm), (w, 0.0mm),
+                                         (w - h * tan(lean), h), (0.0mm, h)]);
+                return extrude(p, 5.0mm, datum_z());
+            }
+        "#,
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let Some(crate::ir::Profile::Polygon { points }) = r.design.profiles.first() else {
+            panic!("expected a polygon profile, got {:?}", r.design.profiles);
+        };
+        assert_eq!(points.len(), 4);
+        let x2 = points[2].0.value;
+        assert!((x2 - (40.0 - 30.0 * 10f64.to_radians().tan())).abs() < 1e-9, "x2 = {x2}");
+    }
+
+    #[test]
+    fn an_invalid_polygon_profile_is_e0486_at_check_time() {
+        for (pts, why) in [
+            ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm)]", "at least 3"),
+            ("[(0.0mm, 0.0mm), (10.0mm, 10.0mm), (10.0mm, 0.0mm), (0.0mm, 5.0mm)]", "self-intersects"),
+            ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (20.0mm, 0.0mm)]", "zero area"),
+            ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (0.0mm, 10.0mm), (0.0mm, 0.0mm)]", "repeats the first"),
+        ] {
+            let src = format!(
+                "fn main() {{ process fdm; emit part(); }}\n\
+                 fn part() -> Solid {{ return extrude(polygon_profile({pts}), 1.0mm, datum_z()); }}"
+            );
+            let r = eval(&src);
+            let d = r
+                .diagnostics
+                .iter()
+                .find(|d| d.code.as_deref() == Some("E0486"))
+                .unwrap_or_else(|| panic!("{pts}: expected E0486, got {:?}", r.diagnostics));
+            assert!(d.message.contains(why), "{pts}: `{}`", d.message);
+        }
+    }
+
+    #[test]
+    fn polygon_profile_validation_is_charged_to_fuel() {
+        // The O(n²) validation costs `1 + n²/256` fuel. Measure the MINIMUM budget that
+        // evaluates an n-point outline for the EQUALLY SPACED n = 100, 200, 300: every
+        // per-point cost is linear and cancels in the second difference
+        // f(300) − 2·f(200) + f(100), which leaves exactly the quadratic charge
+        // ⌊300²/256⌋ − 2·⌊200²/256⌋ + ⌊100²/256⌋ = 351 − 312 + 39 = 78.
+        fn src(n: usize) -> String {
+            let pts: Vec<String> = (0..n)
+                .map(|i| {
+                    let t = std::f64::consts::TAU * i as f64 / n as f64;
+                    format!("({:.6}mm, {:.6}mm)", 10.0 * t.cos(), 10.0 * t.sin())
+                })
+                .collect();
+            format!(
+                "fn main() {{ process fdm; emit part(); }}\n\
+                 fn part() -> Solid {{ return extrude(polygon_profile([{}]), 1.0mm, datum_z()); }}",
+                pts.join(", ")
+            )
+        }
+        let min_fuel = |n: usize| {
+            let s = src(n);
+            assert!(!eval(&s).has_errors(), "the {n}-point outline is valid");
+            let (mut lo, mut hi) = (1u64, DEFAULT_FUEL);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if eval_fuel(&s, mid).has_errors() {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            let short = eval_fuel(&s, lo - 1);
+            assert!(short.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0300")));
+            lo as i64
+        };
+        let (f1, f2, f3) = (min_fuel(100), min_fuel(200), min_fuel(300));
+        assert_eq!(f3 - 2 * f2 + f1, 78, "fuel f(100)={f1} f(200)={f2} f(300)={f3}");
+    }
+
+    #[test]
+    fn fillet_profile_misfits_are_e0488_at_check_time() {
+        for (expr, why) in [
+            ("fillet_profile(rect_profile(10.0mm, 10.0mm), 6.0mm)", "does not fit"),
+            ("fillet_profile(rect_profile(10.0mm, 10.0mm), [1.0mm, 1.0mm])", "2 radii"),
+            ("fillet_profile(rect_profile(10.0mm, 10.0mm), 0.0mm)", "positive"),
+            ("fillet_profile(circle_profile(10.0mm), 1.0mm)", "already round"),
+            (
+                "fillet_profile(offset_profile(rect_profile(10.0mm, 10.0mm), 1.0mm), [1.0mm, 1.0mm, 1.0mm, 1.0mm])",
+                "corner-addressable",
+            ),
+        ] {
+            let src = format!(
+                "fn main() {{ process fdm; emit part(); }}\n\
+                 fn part() -> Solid {{ return extrude({expr}, 1.0mm, datum_z()); }}"
+            );
+            let r = eval(&src);
+            let d = r
+                .diagnostics
+                .iter()
+                .find(|d| d.code.as_deref() == Some("E0488"))
+                .unwrap_or_else(|| panic!("{expr}: expected E0488, got {:?}", r.diagnostics));
+            assert!(d.message.contains(why), "{expr}: `{}`", d.message);
+        }
+        // A fitting per-corner list and an offset chain evaluate cleanly.
+        let ok = eval(
+            "fn main() { process fdm; emit part(); }\n\
+             fn part() -> Solid {\n\
+               let p = fillet_profile(rect_profile(20.0mm, 10.0mm), [2.0mm, 0.0mm, 5.0mm, 0.0mm]);\n\
+               return extrude(fillet_profile(offset_profile(p, -1.0mm), 0.5mm), 1.0mm, datum_z());\n\
+             }",
+        );
+        assert!(!ok.has_errors() && !has_code(&ok, "E0488"), "{:?}", ok.diagnostics);
     }
 }

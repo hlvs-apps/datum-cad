@@ -243,6 +243,134 @@ fn finite(value: f64, dim: Dimension) -> Result<Quantity, UnitError> {
     }
 }
 
+/// The PURE math builtins: `sin`/`cos`/`tan(Angle) -> Dimensionless`,
+/// `atan2(Length, Length) -> Angle`, `sqrt(Dimensionless) -> Dimensionless`. ONE table
+/// shared by the evaluator (`eval::is_builtin` + its dispatch), the side-effect-free
+/// const folders (`eval::const_quantity_pure`, `configure::const_eval_default`), so the
+/// phases can never disagree on which names are math builtins. The static signatures
+/// live in `typeck::builtin`.
+pub const MATH_BUILTINS: [&str; 5] = ["sin", "cos", "tan", "atan2", "sqrt"];
+
+/// Whether `name` is one of the [`MATH_BUILTINS`].
+pub fn is_math_builtin(name: &str) -> bool {
+    MATH_BUILTINS.contains(&name)
+}
+
+/// Below this `|cos θ|`, `tan θ` is treated as a SINGULARITY (θ = 90° + k·180°): in
+/// f64, `cos(π/2)` is `6.1e-17`, never exactly zero, so an exact-zero test would
+/// silently return `tan(90°) ≈ 1.6e16`. `1e-12` rejects every angle within ~1e-12 rad
+/// of a pole (`|tan| > 1e12`) — far beyond any real geometry.
+pub const TAN_POLE_EPS: f64 = 1e-12;
+
+/// Why a [`math_builtin`] call failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MathError {
+    /// A DOMAIN error the author must repair (`tan` at a pole, `sqrt` of a negative,
+    /// `atan2(0, 0)`, a non-finite result) — the evaluator's `E0485`.
+    Domain(String),
+    /// A wrong arity / argument dimension. The static type checker pre-empts this
+    /// (`E0100`); the evaluator's runtime safety net reports it as `E0305`.
+    Signature(String),
+}
+
+/// Evaluate the pure math builtin `name` over already-evaluated `args`, using ONLY Rust
+/// `f64` std methods (deterministic across runs and platforms that share libm). Returns
+/// `None` when `name` is not a math builtin, `Some(Err(..))` for a domain or signature
+/// error, and `Some(Ok(q))` otherwise. Never panics, never yields a non-finite value.
+pub fn math_builtin(name: &str, args: &[Quantity]) -> Option<Result<Quantity, MathError>> {
+    if !is_math_builtin(name) {
+        return None;
+    }
+    let arity = if name == "atan2" { 2 } else { 1 };
+    if args.len() != arity {
+        return Some(Err(MathError::Signature(format!(
+            "`{name}` takes {arity} argument{}, but {} were given",
+            if arity == 1 { "" } else { "s" },
+            args.len()
+        ))));
+    }
+    let wrong_dim = |want: &str, got: Dimension| {
+        MathError::Signature(format!(
+            "`{name}` expects {want}, found a `{}`",
+            got.type_name()
+        ))
+    };
+    let result = match name {
+        "sin" | "cos" | "tan" => {
+            let a = args[0];
+            if a.dim != Dimension::Angle {
+                return Some(Err(wrong_dim("an `Angle`", a.dim)));
+            }
+            let theta = a.value;
+            match name {
+                "sin" => theta.sin(),
+                "cos" => theta.cos(),
+                _ => {
+                    if theta.cos().abs() < TAN_POLE_EPS {
+                        return Some(Err(MathError::Domain(format!(
+                            "tan({}deg) is undefined: the angle is a pole of tan \
+                             (90° + k·180°, where cos = 0)",
+                            fmt_deg(theta)
+                        ))));
+                    }
+                    theta.tan()
+                }
+            }
+        }
+        "atan2" => {
+            let (y, x) = (args[0], args[1]);
+            if y.dim != Dimension::Length {
+                return Some(Err(wrong_dim("a `Length` (the y component)", y.dim)));
+            }
+            if x.dim != Dimension::Length {
+                return Some(Err(wrong_dim("a `Length` (the x component)", x.dim)));
+            }
+            if y.value == 0.0 && x.value == 0.0 {
+                return Some(Err(MathError::Domain(
+                    "atan2(0mm, 0mm) is undefined: a zero-length vector has no direction"
+                        .to_string(),
+                )));
+            }
+            return Some(finite_math(name, y.value.atan2(x.value), Dimension::Angle));
+        }
+        _ => {
+            // "sqrt"
+            let v = args[0];
+            if !v.dim.is_scalar_like() {
+                return Some(Err(wrong_dim(
+                    "a dimensionless number (sqrt of a Length/Angle has no dimension in datum)",
+                    v.dim,
+                )));
+            }
+            if v.value < 0.0 {
+                return Some(Err(MathError::Domain(format!(
+                    "sqrt({}) is undefined: the argument is negative",
+                    v.value
+                ))));
+            }
+            v.value.sqrt()
+        }
+    };
+    Some(finite_math(name, result, Dimension::Dimensionless))
+}
+
+/// Wrap a math result, rejecting a non-finite value as a domain error (a non-finite
+/// argument can only come from an already-rejected overflow, but stay total).
+fn finite_math(name: &str, value: f64, dim: Dimension) -> Result<Quantity, MathError> {
+    if value.is_finite() {
+        Ok(Quantity::new(value, dim))
+    } else {
+        Err(MathError::Domain(format!("`{name}` produced a non-finite result")))
+    }
+}
+
+/// An angle in radians rendered in degrees for a diagnostic (trimmed, deterministic).
+fn fmt_deg(rad: f64) -> String {
+    let d = rad.to_degrees();
+    let s = format!("{d:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 /// An error produced when a unit suffix in source is not recognized or is
 /// inconsistent. Carries a message; the caller attaches a span.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,5 +588,69 @@ mod tests {
     fn unknown_suffix_is_error_not_panic() {
         assert!(quantity_from_literal(1.0, "furlong").is_err());
         assert!(dimension_of_suffix("furlong").is_none());
+    }
+
+    fn deg(d: f64) -> Quantity {
+        quantity_from_literal(d, "deg").unwrap()
+    }
+
+    fn ok(name: &str, args: &[Quantity]) -> Quantity {
+        math_builtin(name, args)
+            .expect("a math builtin")
+            .unwrap_or_else(|e| panic!("{name} failed: {e:?}"))
+    }
+
+    #[test]
+    fn trig_values_and_dimensions() {
+        let s = ok("sin", &[deg(30.0)]);
+        assert_eq!(s.dim, Dimension::Dimensionless);
+        assert!((s.value - 0.5).abs() < 1e-12);
+        assert!((ok("cos", &[deg(60.0)]).value - 0.5).abs() < 1e-12);
+        assert!((ok("tan", &[deg(45.0)]).value - 1.0).abs() < 1e-12);
+        // tan of a negative / large-but-regular angle is fine.
+        assert!((ok("tan", &[deg(-45.0)]).value + 1.0).abs() < 1e-12);
+        let a = ok("atan2", &[Quantity::mm(1.0), Quantity::mm(1.0)]);
+        assert_eq!(a.dim, Dimension::Angle);
+        assert!((a.value - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
+        // atan2 covers all four quadrants (y, x order like std).
+        let q2 = ok("atan2", &[Quantity::mm(1.0), Quantity::mm(-1.0)]);
+        assert!((q2.value - 3.0 * std::f64::consts::FRAC_PI_4).abs() < 1e-12);
+        let r = ok("sqrt", &[Quantity::count(2.0)]);
+        assert_eq!(r.dim, Dimension::Dimensionless);
+        assert!((r.value - std::f64::consts::SQRT_2).abs() < 1e-15);
+        assert_eq!(ok("sqrt", &[Quantity::ratio(0.0)]).value, 0.0);
+    }
+
+    #[test]
+    fn trig_domain_errors_are_domain_not_values() {
+        for (name, args) in [
+            ("tan", vec![deg(90.0)]),
+            ("tan", vec![deg(-270.0)]),
+            ("sqrt", vec![Quantity::count(-1.0)]),
+            ("atan2", vec![Quantity::mm(0.0), Quantity::mm(0.0)]),
+        ] {
+            match math_builtin(name, &args) {
+                Some(Err(MathError::Domain(_))) => {}
+                other => panic!("{name}{args:?} must be a domain error, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn trig_signature_errors_and_non_math_names() {
+        assert!(math_builtin("box", &[]).is_none());
+        assert!(!is_math_builtin("len"));
+        for (name, args) in [
+            ("sin", vec![Quantity::mm(1.0)]),
+            ("sqrt", vec![Quantity::mm(4.0)]),
+            ("atan2", vec![deg(1.0), Quantity::mm(1.0)]),
+            ("cos", vec![]),
+            ("atan2", vec![Quantity::mm(1.0)]),
+        ] {
+            assert!(
+                matches!(math_builtin(name, &args), Some(Err(MathError::Signature(_)))),
+                "{name}{args:?} must be a signature error"
+            );
+        }
     }
 }

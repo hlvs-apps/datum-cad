@@ -49,18 +49,24 @@ pub struct Shape {
 pub struct ProfileId(pub usize);
 
 /// A 2D section produced by a profile-builder builtin (`rect_profile`,
-/// `circle_profile`, `regular_profile`, `rounded_rect_profile`). It is INHERENTLY
-/// CLOSED and lives in its own local `Z = 0` plane, centred on the local origin —
-/// "closed" is guaranteed by construction (the author can never get it wrong),
-/// the same trick `revolve`'s hard-coded rectangular section already uses. A
-/// `Profile` carries ONLY dimensioned builder parameters (a small parameter enum,
-/// the same shape [`Envelope`] takes) — never authored coordinates — so the
-/// absolute-coordinate ban (LANGUAGE §0) is preserved.
+/// `circle_profile`, `regular_profile`, `rounded_rect_profile`, `polygon_profile`)
+/// or a profile OPERATION over another profile (`offset_profile`, `fillet_profile`).
+/// It is INHERENTLY CLOSED and lives in its own local `Z = 0` section plane — "closed"
+/// is guaranteed by construction (the author can never get it wrong), the same trick
+/// `revolve`'s hard-coded rectangular section already uses.
 ///
-/// The DETERMINISM-CRITICAL discretization (turning a profile into a concrete
-/// closed polygon for the kernel) lives in [`crate::geom`] (owned by `datum-core`),
-/// NOT the backend, so the same source yields the same polygon across OCCT
-/// versions.
+/// `polygon_profile` is the one variant that carries AUTHORED coordinates — but they
+/// are SECTION-LOCAL outline points (a 2D sketch drawn in the profile's own plane,
+/// placed later by `extrude`/`sweep`/`loft` along a datum), never a part's position
+/// in space, so the absolute-coordinate ban on PART PLACEMENT (LANGUAGE §0) holds.
+///
+/// Determinism: the primitive builders discretize to a concrete closed polygon in
+/// [`crate::geom`] (owned by `datum-core`), NOT the backend, so the same source yields
+/// the same polygon across OCCT versions. `Offset`/`Fillet` are applied by the kernel
+/// as EXACT lines + arcs (no discretization, the same stance as the 3D `fillet`/`cut`);
+/// every VALIDATION that decides whether a profile is legal (polygon validity, a
+/// fillet radius that fits its corners) is a pure `datum-core` function, so the error
+/// surface is kernel-independent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Profile {
     /// `rect_profile(w, h)` — a `w` x `h` rectangle centred on the local origin.
@@ -78,6 +84,30 @@ pub enum Profile {
         h: Quantity,
         r: Quantity,
     },
+    /// `polygon_profile([(x, y), …])` — an arbitrary simple polygon through the
+    /// authored section-local `(x, y)` points, in AUTHORED order (either winding; the
+    /// lowerer normalizes to CCW). Validated (≥ 3 and ≤ `MAX_POLYGON_POINTS` points, no
+    /// zero-length edge, non-zero area, no self-intersection) by
+    /// [`crate::geom::polygon_points`] at evaluation AND at lowering (E0486).
+    Polygon { points: Vec<(Quantity, Quantity)> },
+    /// `offset_profile(base, distance)` — `base` grown OUTWARD by `distance` (inward
+    /// when negative) with ROUND joins at convex corners (`GeomAbs_Arc`). An inward
+    /// offset that collapses or splits the outline is E0487 at lowering.
+    Offset { base: ProfileId, distance: Quantity },
+    /// `fillet_profile(base, radius | [radius, …])` — `base`'s sharp corners rounded
+    /// with exact tangent arcs. A radius that does not fit is E0488.
+    Fillet { base: ProfileId, radii: FilletRadii },
+}
+
+/// The radius spec of a [`Profile::Fillet`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilletRadii {
+    /// One radius for EVERY sharp corner (collinear vertices are skipped).
+    Uniform(Quantity),
+    /// One radius PER CORNER of a corner-addressable base (`polygon_profile` in
+    /// authored point order, `rect_profile` CCW from the lower-left corner,
+    /// `regular_profile` CCW from the `+Y` vertex); `0mm` keeps that corner sharp.
+    PerCorner(Vec<Quantity>),
 }
 
 /// A stable index into [`Design::paths`] — the path arena (Pillar 2 Phase 3).
@@ -355,6 +385,23 @@ pub enum ShapeKind {
     /// result is always SMALLER in volume than the raw solid (material is removed at
     /// the bevelled edges).
     Chamfer { distance: Quantity },
+    /// `fillet_in(solid, radius, region)` — round ONLY the edges of the base solid
+    /// (`inputs[0]`) that lie ENTIRELY inside-or-on the `region` solid (`inputs[1]`),
+    /// with a uniform `radius`. Unlike [`FilletEdges`](ShapeKind::FilletEdges) (a
+    /// construction TAG on a primitive `box`), the selection is GEOMETRIC, so it works
+    /// on any solid — after `cut`/`fuse`, on an import, through a `move`. Lowers to
+    /// [`crate::geom::GeometryBackend::fillet_in`]; the containment rule (sharp manifold
+    /// edges lying entirely IN/ON one region solid — sampled + exact boundary crossings) lives in
+    /// the backend. A non-positive `radius` is E0429, a region selecting no edge is
+    /// E0483, and a kernel fillet failure is E0430 — the all-edges `fillet` family.
+    FilletIn { radius: Quantity },
+    /// `chamfer_in(solid, distance, region)` — bevel ONLY the edges of the base solid
+    /// (`inputs[0]`) lying entirely inside-or-on the `region` solid (`inputs[1]`), with a
+    /// uniform setback `distance`. The chamfer analogue of
+    /// [`FilletIn`](ShapeKind::FilletIn), lowering to
+    /// [`crate::geom::GeometryBackend::chamfer_in`]. A non-positive `distance` is E0432,
+    /// a region selecting no edge is E0483, and a kernel chamfer failure is E0433.
+    ChamferIn { distance: Quantity },
     /// `move(solid, dx, dy, dz)` — rigidly TRANSLATE the base solid (`inputs[0]`)
     /// by `(dx, dy, dz)` mm in its own construction frame. Lowers to
     /// [`crate::geom::GeometryBackend::translate`] (a `gp_Trsf` translation in the
@@ -388,6 +435,18 @@ pub enum ShapeKind {
         ay: Quantity,
         az: Quantity,
         angle: Quantity,
+    },
+    /// `mirror(solid, nx, ny, nz)` — REFLECT the base solid (`inputs[0]`) across the
+    /// plane through its local origin with normal `(nx, ny, nz)` (Dimensionless,
+    /// normalized at lowering, like [`Rotate`](ShapeKind::Rotate)'s axis). Builds the
+    /// opposite-hand copy of a part (a left/right bracket pair). A zero normal is
+    /// rejected at lowering (E0489); a non-finite component is E0408. Volume- and
+    /// shape-preserving (an improper rigid motion). Like `move`/`rotate`, this
+    /// transforms a Solid's GEOMETRY, not a `Part`'s assembly placement.
+    Mirror {
+        nx: Quantity,
+        ny: Quantity,
+        nz: Quantity,
     },
     /// `extrude(profile, height, axis)` — drag a 2D [`Profile`] (by `profile`, an
     /// index into [`Design::profiles`]) straight along the `axis` (`inputs[0]`, the
@@ -505,6 +564,19 @@ pub enum ShapeKind {
     /// (E0467); a `tool` that misses the `base` (or an operand OCCT silently no-ops
     /// on, e.g. a compound) removes nothing and is the hard error E0468.
     Cut,
+    /// `cut_opt(base, tool)` — the OPTIONAL difference `base − tool` (`inputs[0]`,
+    /// `inputs[1]`): lowers exactly like [`Cut`](ShapeKind::Cut), except that a tool
+    /// which genuinely MISSES the base (zero common volume) yields the base unchanged
+    /// plus the warning W0491 instead of the hard E0468. A tool that overlaps the
+    /// base yet removes nothing (a compound operand) is still E0468; one that swallows
+    /// the base is still E0467.
+    CutOpt,
+    /// `intersect(a, b)` — the boolean INTERSECTION (common volume) of the solids
+    /// `a` (`inputs[0]`) and `b` (`inputs[1]`): only the material inside BOTH. Lowers
+    /// to [`crate::geom::GeometryBackend::intersect`] (a `BRepAlgoAPI_Common` in the
+    /// OCCT backend). An empty result (the operands do not overlap) is the hard error
+    /// E0490 — never a silent empty solid.
+    Intersect,
     /// `fuse(a, b, ...)` — the boolean UNION of its input solids (`inputs`) WELDED
     /// into ONE connected solid. `fuse` is the EXPLICIT variadic weld builtin: it
     /// requires 2+ operands and FOLDS them with the boolean
@@ -658,6 +730,31 @@ pub struct Interface {
     pub signature: Signature,
     /// The source span of the `provide(...)` call.
     pub span: Span,
+    /// The interface's MATE FRAME, when `provide(face, sig, locator)` named a
+    /// locator solid: the locator's construction frame (see
+    /// [`crate::history::construction_frame`]), expressed in the coordinates of the
+    /// shape the interface is provided on (`face.shape`). `None` for the classic
+    /// two-argument `provide` (an UN-located interface placed by the legacy `+Z`
+    /// closed forms).
+    pub frame: Option<MateFrame>,
+    /// The locator solid the frame was read from (`None` when un-located). Kept so
+    /// the deliverable-root inference treats a marker solid as CONSUMED (a locator
+    /// built last must never become the design's root).
+    pub locator: Option<ShapeId>,
+}
+
+/// A rigid MATE FRAME (Located interfaces): an origin plus a right-handed
+/// orthonormal rotation, in millimetres, in some shape's construction coordinates.
+/// The frame's `+Z` is the mating axis. Two located interfaces joined by a
+/// connector are placed so their frames COINCIDE: on the receiving part `+Z` points
+/// out of its material toward the mate, on the mating part `+Z` points into its own
+/// body from its contact face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MateFrame {
+    /// Row-major 3×3 rotation (`rot[r][c]`); column 2 is the frame's `+Z` axis.
+    pub rot: [[f64; 3]; 3],
+    /// The frame origin (mm).
+    pub origin: [f64; 3],
 }
 
 /// A reference to a symbolic named face/axis, e.g. `body.inner`. In M0 this is a
@@ -1209,6 +1306,23 @@ pub enum ConnectorKind {
         /// The locking twist about the connector axis, in radians (`(0, 2π]`).
         lock_angle: f64,
     },
+    /// An ADHESIVE BOND (`glue(a, b)`): the two located mating faces are made
+    /// coincident and bonded, so the joint removes all 6 DOF. The adhesive is a
+    /// consumable (reported by the BOM's consumables line, not a counted part).
+    Glued,
+    /// A FORM-FIT NEST (`nest(pocket, part)`): the part sits in a pocket whose floor
+    /// and walls locate it — removing the in-plane translations, all three rotations
+    /// and the INTO-pocket direction. The OUT-of-pocket direction (the mate frame's
+    /// `+Z`) is NOT held by the nest itself: the no-loose-parts check must PROVE it
+    /// blocked by another constrained member ([`crate::retention`]), else the part
+    /// is loose (`E0366`).
+    Nested,
+    /// A PANEL MOUNT (`panel_mount(hole, part)`): a purchased part seated through a
+    /// panel hole on its flange and clamped by its OWN panel nut from behind. The
+    /// flange + nut clamp the panel (all translations and tilts); the spin about the
+    /// part's own axis is held by the nut preload and does not move an
+    /// axisymmetric (or keyed) body — so the joint removes all 6 DOF.
+    PanelMount,
 }
 
 impl ConnectorKind {
@@ -1220,6 +1334,9 @@ impl ConnectorKind {
             ConnectorKind::Bolted { .. } => "bolted",
             ConnectorKind::GearMesh => "gear-mesh",
             ConnectorKind::Bayonet { .. } => "bayonet",
+            ConnectorKind::Glued => "adhesive bond",
+            ConnectorKind::Nested => "form-fit nest",
+            ConnectorKind::PanelMount => "panel mount",
         }
     }
 
@@ -1235,6 +1352,9 @@ impl ConnectorKind {
     /// | bolted    | Tx Ty Tz Rx Ry          | Rz (spin about the bolt)     |
     /// | gear-mesh | Tx Ty Tz Rx Ry          | Rz (spin — INTENTIONAL)      |
     /// | bayonet   | Tx Ty Tz Rx Ry Rz       | — (fully locked by the twist)|
+    /// | glued     | Tx Ty Tz Rx Ry Rz       | — (bonded)                   |
+    /// | nested    | Tx Ty Rx Ry Rz          | Tz OUT of the pocket — must be PROVEN retained |
+    /// | panel     | Tx Ty Tz Rx Ry Rz       | — (flange + panel nut clamp) |
     pub fn removed_dof(self) -> DofSet {
         match self {
             ConnectorKind::Coaxial => {
@@ -1250,6 +1370,14 @@ impl ConnectorKind {
             // bayonet is enough to fully locate the mated part.
             ConnectorKind::Bayonet { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry, Dof::Rz])
+            }
+            // A bond and a clamped panel mount hold the part in every direction.
+            ConnectorKind::Glued | ConnectorKind::PanelMount => DofSet::ALL,
+            // A nest locates the part (in-plane, tilt, spin, and pressing INTO the
+            // pocket) but does NOT hold it against lifting OUT: Tz stays free here
+            // and the retention proof decides it.
+            ConnectorKind::Nested => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
             }
         }
     }
@@ -1286,8 +1414,34 @@ pub struct Connector {
     /// or closer (interference) — used to exercise the clearance/interference/collision
     /// checks with REAL toothed gears (which, at the nominal distance, simply mesh).
     pub cd_override: Option<f64>,
+    /// The part's own PANEL NUT for a `panel_mount(hole, part, nut)` (the optional 3rd
+    /// argument); `None` for every other connector and for a 2-argument panel mount.
+    /// The nut is not an assembly member: it is placed coaxially under the panel
+    /// (like a bolted fastener's envelope), exported as its own named solid,
+    /// collision-checked against the members, and kept out of the insertion sweep.
+    pub panel_nut: Option<PanelNut>,
     /// The source span of the call that created this connector (`connect`/`bolt`).
     pub span: Span,
+}
+
+/// What a panel nut is made of (see [`PanelNut`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NutRef {
+    /// A purchased norm nut (`hex_nut(M…)`), by index into [`Design::standard_parts`];
+    /// lowered as its simplified envelope.
+    Standard(usize),
+    /// A custom nut solid (modelled coaxial with its local `+Z`), by its [`ShapeId`].
+    Solid(ShapeId),
+}
+
+/// The panel nut of a `panel_mount(hole, part, nut)`: what it is, and the PANEL
+/// THICKNESS it clamps (mm, from the `t: Length` field of the hole's — else the
+/// part's — interface signature). The nut sits coaxially on the panel's far side:
+/// its top (local max `Z`) on the plane `−panel_t` of the hole's mate frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelNut {
+    pub nut: NutRef,
+    pub panel_t: f64,
 }
 
 impl Connector {
@@ -1305,7 +1459,10 @@ impl Connector {
             ConnectorKind::Coaxial
             | ConnectorKind::FaceMate
             | ConnectorKind::Bolted { .. }
-            | ConnectorKind::Bayonet { .. } => DofSet::EMPTY,
+            | ConnectorKind::Bayonet { .. }
+            | ConnectorKind::Glued
+            | ConnectorKind::Nested
+            | ConnectorKind::PanelMount => DofSet::EMPTY,
         }
     }
 
@@ -1318,8 +1475,15 @@ impl Connector {
             b,
             intended_free: Connector::default_intended_free(kind),
             cd_override: None,
+            panel_nut: None,
             span,
         }
+    }
+
+    /// Attach a panel mount's own nut (builder style).
+    pub fn with_panel_nut(mut self, nut: Option<PanelNut>) -> Connector {
+        self.panel_nut = nut;
+        self
     }
 
     /// Set an explicit gear-mesh center-distance override (builder style).
@@ -1669,6 +1833,13 @@ pub struct Design {
     /// ordinary compile; populated only when the evaluator runs in configure mode.
     /// No other pass reads this — adding it must not change any existing behavior.
     pub dim_provenance: Vec<DimProvenance>,
+    /// Human names of assembly members, recorded from the SOURCE binding each
+    /// `assembly(a, b, …)` argument was written as (`a`, a callee name for
+    /// `assembly(plate(), …)`), prefixed by the outer binding for a nested
+    /// sub-assembly (`br/a`). Keyed by the member's [`ShapeId`], in evaluation
+    /// order (a `Vec`, never a `HashMap`; a later assembly that re-names a shape
+    /// overwrites in place). Read by instructions + the assembled STEP export.
+    pub member_names: Vec<(ShapeId, String)>,
 }
 
 impl Design {

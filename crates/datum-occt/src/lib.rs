@@ -13,7 +13,8 @@ use std::path::Path;
 
 use datum_core::geom::{
     canonicalize_segments, BBox, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
-    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, Segment2D, TriMesh,
+    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, SectionCut, Segment2D,
+    TriMesh,
 };
 
 // `project_hlr` / `render_shaded` each take a handle + a view dir + a page-up (8+ args
@@ -105,6 +106,8 @@ mod ffi {
         ) -> Result<usize>;
         fn cut(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
+        fn intersect(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
+        fn mirror(self: Pin<&mut OcctCtx>, h: usize, nx: f64, ny: f64, nz: f64) -> Result<usize>;
         fn translate(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -124,6 +127,13 @@ mod ffi {
         fn fillet(self: Pin<&mut OcctCtx>, h: usize, radius: f64) -> Result<usize>;
         fn chamfer(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn profile(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn offset_profile(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
+        fn fillet_profile(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            radius: f64,
+            corners: &[f64],
+        ) -> Result<usize>;
         fn extrude(self: Pin<&mut OcctCtx>, h: usize, height: f64) -> Result<usize>;
         fn prism_solid(
             self: Pin<&mut OcctCtx>,
@@ -194,6 +204,38 @@ mod ffi {
             edges: &[f64],
             distance: f64,
         ) -> Result<usize>;
+        // REGION-SELECTED fillet (`chamfer` false) / chamfer (`chamfer` true): round or
+        // bevel the edges of `h` lying entirely inside-or-on `region` at `size`. An empty
+        // selection throws "E0483: …" (lifted into the GeometryError code by the wrapper).
+        fn round_in(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            region: usize,
+            size: f64,
+            chamfer: bool,
+        ) -> Result<usize>;
+        // How many edges of `h` the region selection would pick (a measurement).
+        fn edges_in_region(self: Pin<&mut OcctCtx>, h: usize, region: usize) -> Result<usize>;
+        // SECTION `h` by the plane p[axis] = offset (`datum draw --section`): returns the
+        // kept half's handle and fills `out_faces` with the cut faces' oriented boundary
+        // segments as flat [face_idx, x1,y1,z1, x2,y2,z2, …]. A plane cutting no material
+        // or lying on a face of the part throws "E0484: …".
+        fn section(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            axis: usize,
+            offset: f64,
+            keep_above: bool,
+            out_faces: &mut Vec<f64>,
+        ) -> Result<usize>;
+        // True iff the plane p[axis] = offset lies ON a planar face of `h` (the same test
+        // `section` refuses with) — the probe `datum draw --section` nudges on.
+        fn section_plane_on_face(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            axis: usize,
+            offset: f64,
+        ) -> Result<bool>;
         fn sweep(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -231,6 +273,9 @@ mod ffi {
         // importers / `measure_mate`) because it returns the shared `BBoxResult` struct.
         // A null / void-box shape -> Err.
         fn measure_bbox(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<BBoxResult>;
+        // The TIGHT box (BRepBndLib::AddOptimal, no tolerance inflation) for REPORTED
+        // dimensions; `measure_bbox` stays the fast conservative enclosure.
+        fn measure_bbox_tight(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<BBoxResult>;
         // Measure a solid's VOLUMETRIC centroid (center of mass). A FREE function (like
         // `measure_bbox`) because it returns the shared `CentroidResult` struct. Feeds the
         // assembly-motion inference mating-axis SIGN. A null / zero-volume shape -> Err.
@@ -242,6 +287,17 @@ mod ffi {
         // cannot be ordered -> Err (E0466); a malformed read -> Err.
         fn import_assembly(self: Pin<&mut OcctCtx>, path: &str) -> Result<Vec<usize>>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
+        // One assembled STEP (XCAF): a named, coloured product per handle (names
+        // '\n'-joined, 3 RGB doubles per handle) under a `top_name` assembly product;
+        // the FILE_NAME header is pinned so the bytes are deterministic.
+        fn write_step_assembly(
+            self: Pin<&mut OcctCtx>,
+            handles: &[usize],
+            names: &str,
+            rgb: &[f64],
+            top_name: &str,
+            path: &str,
+        ) -> Result<()>;
         fn write_stl(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -320,6 +376,29 @@ fn assembly_err(e: cxx::Exception) -> GeometryError {
     GeometryError::new(msg)
 }
 
+/// Map a shim exception to a [`GeometryError`], lifting a leading `<CODE>:` tag (one of
+/// `codes`) into the error's `code` — the same convention as [`mate_err`] /
+/// [`assembly_err`], for the newer coded shim calls (`round_in`'s `E0483`). An untagged
+/// message keeps no code (the lowerer maps it to its default failure code).
+fn coded_err(e: cxx::Exception, codes: &[&str]) -> GeometryError {
+    let msg = e.what();
+    for code in codes {
+        if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
+            return GeometryError::new(rest.trim()).with_code(*code);
+        }
+    }
+    GeometryError::new(msg)
+}
+
+impl OcctBackend {
+    /// How many edges of `h` a `fillet_in`/`chamfer_in` with `region` would select (the
+    /// containment rule documented on [`GeometryBackend::fillet_in`]) — a measurement for
+    /// tests and diagnostics; it builds nothing. An empty/non-solid region is an `Err`.
+    pub fn edges_in_region(&mut self, h: Handle, region: Handle) -> GeometryResult<usize> {
+        self.ctx.pin_mut().edges_in_region(h.0, region.0).map_err(err)
+    }
+}
+
 /// A `Path` must be valid UTF-8 to cross the cxx boundary as `&str`.
 fn path_str(path: &Path) -> GeometryResult<&str> {
     path.to_str()
@@ -388,6 +467,18 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().fuse(a.0, b.0).map(Handle).map_err(err)
     }
 
+    fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().intersect(a.0, b.0).map(Handle).map_err(err)
+    }
+
+    fn mirror(&mut self, h: Handle, nx: f64, ny: f64, nz: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .mirror(h.0, nx, ny, nz)
+            .map(Handle)
+            .map_err(err)
+    }
+
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
         self.ctx
             .pin_mut()
@@ -433,6 +524,32 @@ impl GeometryBackend for OcctBackend {
             flat.push(*y);
         }
         self.ctx.pin_mut().profile(&flat).map(Handle).map_err(err)
+    }
+
+    fn offset_profile(&mut self, face: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .offset_profile(face.0, distance)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn fillet_profile(
+        &mut self,
+        face: Handle,
+        radius: f64,
+        corners: &[(f64, f64, f64)],
+    ) -> GeometryResult<Handle> {
+        // Flatten (x, y, r) triples to the interleaved [x0, y0, r0, …] the shim takes.
+        let mut flat = Vec::with_capacity(corners.len() * 3);
+        for (x, y, r) in corners {
+            flat.extend_from_slice(&[*x, *y, *r]);
+        }
+        self.ctx
+            .pin_mut()
+            .fillet_profile(face.0, radius, &flat)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {
@@ -614,6 +731,64 @@ impl GeometryBackend for OcctBackend {
             .map_err(err)
     }
 
+    fn fillet_in(&mut self, h: Handle, region: Handle, radius: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .round_in(h.0, region.0, radius, false)
+            .map(Handle)
+            .map_err(|e| coded_err(e, &["E0483"]))
+    }
+
+    fn chamfer_in(&mut self, h: Handle, region: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .round_in(h.0, region.0, distance, true)
+            .map(Handle)
+            .map_err(|e| coded_err(e, &["E0483"]))
+    }
+
+    fn section(
+        &mut self,
+        h: Handle,
+        axis: usize,
+        offset: f64,
+        keep_above: bool,
+    ) -> GeometryResult<SectionCut> {
+        let mut flat: Vec<f64> = Vec::new();
+        let remainder = self
+            .ctx
+            .pin_mut()
+            .section(h.0, axis, offset, keep_above, &mut flat)
+            .map_err(|e| coded_err(e, &["E0484"]))?;
+        if !flat.len().is_multiple_of(7) {
+            return Err(GeometryError::new("section: malformed cut-face buffer"));
+        }
+        // Regroup the flat [face_idx, a.xyz, b.xyz] records per face. The shim emits faces
+        // in increasing index order, so a face index change starts the next group.
+        let mut faces: Vec<Vec<[[f64; 3]; 2]>> = Vec::new();
+        let mut current: Option<f64> = None;
+        for c in flat.chunks_exact(7) {
+            if current != Some(c[0]) {
+                faces.push(Vec::new());
+                current = Some(c[0]);
+            }
+            if let Some(face) = faces.last_mut() {
+                face.push([[c[1], c[2], c[3]], [c[4], c[5], c[6]]]);
+            }
+        }
+        Ok(SectionCut {
+            remainder: Handle(remainder),
+            faces,
+        })
+    }
+
+    fn section_plane_on_face(&mut self, h: Handle, axis: usize, offset: f64) -> GeometryResult<bool> {
+        self.ctx
+            .pin_mut()
+            .section_plane_on_face(h.0, axis, offset)
+            .map_err(err)
+    }
+
     fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {
         // Pass the EXACT spine parameters the lowerer resolved: an arc (kind 0) builds
         // a true circular-arc edge from `radius`/`angle`; a helix (kind 1) builds a
@@ -720,6 +895,14 @@ impl GeometryBackend for OcctBackend {
         })
     }
 
+    fn measure_bbox_tight(&mut self, h: Handle) -> GeometryResult<BBox> {
+        let r = ffi::measure_bbox_tight(self.ctx.pin_mut(), h.0).map_err(err)?;
+        Ok(BBox {
+            min: [r.min_x, r.min_y, r.min_z],
+            max: [r.max_x, r.max_y, r.max_z],
+        })
+    }
+
     fn centroid(&mut self, h: Handle) -> GeometryResult<[f64; 3]> {
         let r = ffi::centroid(self.ctx.pin_mut(), h.0).map_err(err)?;
         Ok([r.x, r.y, r.z])
@@ -728,6 +911,36 @@ impl GeometryBackend for OcctBackend {
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
         let p = path_str(path)?;
         self.ctx.pin_mut().write_step(h.0, p).map_err(err)
+    }
+
+    fn write_step_assembly(
+        &mut self,
+        items: &[datum_core::geom::AssemblyStepItem],
+        top_name: &str,
+        path: &Path,
+    ) -> GeometryResult<()> {
+        let p = path_str(path)?;
+        let handles: Vec<usize> = items.iter().map(|i| i.handle.0).collect();
+        // A name never carries a newline (the FFI separator) — flatten defensively.
+        let names: Vec<String> = items
+            .iter()
+            .map(|i| i.name.replace(['\n', '\r'], " "))
+            .collect();
+        let rgb: Vec<f64> = items.iter().flat_map(|i| i.rgb).collect();
+        self.ctx
+            .pin_mut()
+            .write_step_assembly(&handles, &names.join("\n"), &rgb, top_name, p)
+            .map_err(err)?;
+        // The XCAF writer lists colour styles in a memory-address order; rewrite that
+        // block canonically so the file is byte-deterministic.
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| GeometryError::new(format!("could not re-read the STEP: {e}")))?;
+        let canonical = datum_core::assembly_export::canonicalize_step_styles(&text);
+        if canonical != text {
+            std::fs::write(path, canonical)
+                .map_err(|e| GeometryError::new(format!("could not rewrite the STEP: {e}")))?;
+        }
+        Ok(())
     }
 
     fn write_stl(&mut self, h: Handle, path: &Path, linear_deflection: f64) -> GeometryResult<usize> {
@@ -1278,6 +1491,65 @@ mod tests {
             "imported volume {v_read} must match the exported box volume {v_orig}"
         );
         assert_eq!(hash.len(), 16, "FNV-1a content hash is 16 hex chars");
+        let _ = std::fs::remove_file(&step);
+    }
+
+    #[test]
+    fn concurrent_first_step_io_does_not_race_occts_global_init() {
+        // Regression for the ~3 % parallel-test SIGSEGV: OCCT builds its STEP
+        // controller registry lazily (`STEPControl_Controller::Init()`, an unlocked
+        // check-then-insert), so the FIRST readers/writers constructed on several
+        // threads at once corrupted it. Every backend is created first, then all
+        // threads hit STEP write + read at the same instant. Run alone (a fresh
+        // process, so this IS the first STEP use) it crashed the old shim most runs.
+        const N: usize = 16;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(N));
+        let threads: Vec<_> = (0..N)
+            .map(|i| {
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut b = OcctBackend::new();
+                    let cube = b.box3(1.0 + i as f64, 2.0, 3.0).expect("box");
+                    let path = tmp(&format!("race_{}_{i}.step", std::process::id()));
+                    barrier.wait();
+                    b.write_step(cube, &path).expect("write step");
+                    let (_h, hash) = b.import_step(&path).expect("read step");
+                    assert_eq!(hash.len(), 16);
+                    let _ = std::fs::remove_file(&path);
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().expect("a STEP thread panicked");
+        }
+    }
+
+    #[test]
+    fn a_part_step_export_is_byte_identical_across_two_writes() {
+        // `build -o part.step` must not stamp the wall clock: the FILE_NAME header is
+        // pinned (like the assembled export), so two exports of the same shape from two
+        // backends, a second apart, are byte-identical.
+        let step = tmp("deterministic_part.step");
+        let write = || -> Vec<u8> {
+            let mut b = OcctBackend::new();
+            let cube = b.box3(10.0, 12.0, 14.0).expect("box");
+            b.write_step(cube, &step).expect("write step");
+            std::fs::read(&step).expect("read back")
+        };
+        let first = write();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let second = write();
+        let text = String::from_utf8_lossy(&first);
+        assert!(text.contains("'1970-01-01T00:00:00'"), "pinned time stamp:\n{text}");
+        assert!(
+            text.contains("PRODUCT('datum_occt_test_deterministic_part'"),
+            "the product is named after the file, not a per-process counter:\n{text}"
+        );
+        assert!(
+            text.contains("FILE_NAME('datum_occt_test_deterministic_part.step'"),
+            "the header names the output file:\n{text}"
+        );
+        assert!(first == second, "two exports of the same part must be byte-identical");
         let _ = std::fs::remove_file(&step);
     }
 

@@ -118,6 +118,35 @@ pub fn chamfer(design: &mut Design, solid: ShapeId, distance: Quantity, span: Sp
     design.add_shape(ShapeKind::Chamfer { distance }, span, vec![solid])
 }
 
+/// `fillet_in(solid, radius, region)` — round ONLY the edges of `solid` lying entirely
+/// inside-or-on `region`. Returns the new shape's id, construction-history-linked to the
+/// base solid (`inputs[0]`) and the region (`inputs[1]`), like a `cut`'s base + tool.
+/// Records the radius for lowering; positivity (E0429), the empty-selection guard
+/// (E0483) and the kernel failure (E0430) are enforced at geometry lowering.
+pub fn fillet_in(
+    design: &mut Design,
+    solid: ShapeId,
+    radius: Quantity,
+    region: ShapeId,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::FilletIn { radius }, span, vec![solid, region])
+}
+
+/// `chamfer_in(solid, distance, region)` — bevel ONLY the edges of `solid` lying entirely
+/// inside-or-on `region`. Same input layout as [`fillet_in`] (`[solid, region]`);
+/// positivity (E0432), the empty-selection guard (E0483) and the kernel failure (E0433)
+/// are enforced at geometry lowering.
+pub fn chamfer_in(
+    design: &mut Design,
+    solid: ShapeId,
+    distance: Quantity,
+    region: ShapeId,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::ChamferIn { distance }, span, vec![solid, region])
+}
+
 /// `move(solid, dx, dy, dz)` — rigidly TRANSLATE `solid` by `(dx, dy, dz)`. Returns
 /// the new shape's id, construction-history-linked to the base solid (`inputs[0]`) —
 /// the same single-shape-input shape a `fillet`/`chamfer` uses. Records the deltas
@@ -160,6 +189,19 @@ pub fn rotate_shape(
     )
 }
 
+/// Symbolically MIRROR `solid` across the plane through its local origin with
+/// normal `(nx, ny, nz)`. A zero normal is rejected at lowering (E0489).
+pub fn mirror_shape(
+    design: &mut Design,
+    solid: ShapeId,
+    nx: Quantity,
+    ny: Quantity,
+    nz: Quantity,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(ShapeKind::Mirror { nx, ny, nz }, span, vec![solid])
+}
+
 // --- Profile builders (Pillar 2 Phase 0) ---------------------------------
 //
 // Each records a 2D [`Profile`] in the profile arena and returns its
@@ -191,6 +233,26 @@ pub fn rounded_rect_profile(
     r: Quantity,
 ) -> ProfileId {
     design.add_profile(Profile::RoundedRect { w, h, r })
+}
+
+/// `polygon_profile([(x, y), …])` — a simple polygon through section-local points in
+/// authored order (validated by the evaluator before recording, E0486).
+pub fn polygon_profile(design: &mut Design, points: Vec<(Quantity, Quantity)>) -> ProfileId {
+    design.add_profile(Profile::Polygon { points })
+}
+
+/// `offset_profile(base, distance)` — `base` offset outward (`distance > 0`) or inward.
+pub fn offset_profile(design: &mut Design, base: ProfileId, distance: Quantity) -> ProfileId {
+    design.add_profile(Profile::Offset { base, distance })
+}
+
+/// `fillet_profile(base, radius | [radius])` — `base`'s sharp corners rounded.
+pub fn fillet_profile(
+    design: &mut Design,
+    base: ProfileId,
+    radii: crate::ir::FilletRadii,
+) -> ProfileId {
+    design.add_profile(Profile::Fillet { base, radii })
 }
 
 /// `extrude(profile, height, axis)` — drag a 2D `profile` straight along `axis`
@@ -483,6 +545,18 @@ pub fn cut(design: &mut Design, base: ShapeId, tool: ShapeId, span: Span) -> Sha
     design.add_shape(ShapeKind::Cut, span, vec![base, tool])
 }
 
+/// Symbolically OPTIONALLY cut `tool` out of `base` (`cut_opt`): like [`cut`], but a
+/// tool that misses the base yields the base + a W0491 warning at lowering.
+pub fn cut_opt(design: &mut Design, base: ShapeId, tool: ShapeId, span: Span) -> ShapeId {
+    design.add_shape(ShapeKind::CutOpt, span, vec![base, tool])
+}
+
+/// Symbolically INTERSECT `a` and `b` (the boolean common volume). An empty result
+/// (the operands do not overlap) is rejected at lowering (E0490).
+pub fn intersect(design: &mut Design, a: ShapeId, b: ShapeId, span: Span) -> ShapeId {
+    design.add_shape(ShapeKind::Intersect, span, vec![a, b])
+}
+
 /// Symbolically FUSE (boolean-union) two or more shapes into ONE welded solid.
 /// Returns the new shape's id, construction-history-linked to all its inputs. Unlike
 /// [`union`] (which compounds separable members), the inputs fold with the boolean
@@ -620,13 +694,21 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // tool (`inputs[1]`) does not grow the (pitch) diameter the shape
             // presents.
             | ShapeKind::Cut
+            | ShapeKind::CutOpt
             | ShapeKind::Fillet { .. }
             | ShapeKind::Chamfer { .. }
+            // A region-selected round/bevel follows its base (`inputs[0]`); the region
+            // (`inputs[1]`) only SELECTS edges and contributes no material.
+            | ShapeKind::FilletIn { .. }
+            | ShapeKind::ChamferIn { .. }
             // A rigid `move`/`rotate` follows the base solid (`inputs[0]`) for the
             // outer size — a translation/rotation is volume- and shape-preserving, so
             // the intrinsic (pitch) diameter the solid presents is unchanged.
             | ShapeKind::Translate { .. }
             | ShapeKind::Rotate { .. }
+            // A `mirror` is an (improper) rigid motion: the reflected solid presents
+            // the same (pitch) diameter as its base.
+            | ShapeKind::Mirror { .. }
             | ShapeKind::FilletEdges { .. }
             | ShapeKind::ChamferEdges { .. }
             | ShapeKind::Shell { .. }
@@ -674,6 +756,10 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }
             | ShapeKind::Loft { .. }
+            // An intersection's outer size is bounded by BOTH operands, so it has no
+            // IR-knowable pitch diameter of its own (it may cut a gear's teeth away):
+            // it contributes nothing rather than over-reporting a base's diameter.
+            | ShapeKind::Intersect
             | ShapeKind::Axis
             // A foreign imported B-rep (Pillar 5) is freeform geometry with no
             // inferable pitch diameter — like a box/extrude, it contributes nothing

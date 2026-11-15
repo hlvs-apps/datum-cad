@@ -1,0 +1,54 @@
+// panel_mount_nut.datum — a 12 V socket panel-mounted in a printed block, clamped by its OWN
+// panel nut: `panel_mount(hole, part, nut)`.
+//
+// The block has a 2 mm panel (the plate between z 28 and 30) with a Ø27.8 hole, a Ø38 x 7 NUT
+// ROOM under the plate with a side WINDOW (the nut goes in sideways, then threads up the body)
+// and a bore for the socket body. The socket (flange + Ø27.5 body) is panel-mounted in the hole;
+// its hex nut (AF 32 x 5, Ø27.8 bore — a custom nut solid, modelled standing on +Z) is the third
+// argument. `datum assembly` places the nut coaxially UNDER the panel (its top on the plate's
+// underside, `t` = the panel thickness from the hole's `Panel { d, t }` signature), exports it
+// as its own solid `socket nut`, checks it against the block (the nut room must clear it), and
+// keeps it out of the straight-line insertion sweep (it is threaded on from behind). The nut is
+// not checked against the socket itself — that overlap is the intended thread engagement.
+//
+//   datum assembly examples/panel_mount_nut.datum -o panel_mount_nut.step
+
+struct Panel { d: Length, t: Length }
+
+fn main() {
+    process fdm;
+    emit socket_block();
+}
+
+fn bx(x0: Length, x1: Length, y0: Length, y1: Length, z0: Length, z1: Length) -> Solid {
+    return move(box(x1 - x0, y1 - y0, z1 - z0), x0, y0, z0);
+}
+
+pub fn socket_block(
+    hole_d:  Length = 27.8mm,      // panel hole
+    plate_t: Length = 2.0mm,       // panel thickness the nut clamps
+    room_d:  Length = 38.0mm,      // nut room under the plate
+    nut_af:  Length = 32.0mm,      // hex nut (across flats) ...
+    nut_t:   Length = 5.0mm,       // ... and thickness
+) -> Part {
+    let z: Axis = datum_z();
+    let top = 30.0mm;
+    let room_h = 7.0mm;
+    // block 80 x 60 x 30; the panel is the plate between the nut room and the top face
+    let b0 = bx(-30.0mm, 50.0mm, -30.0mm, 30.0mm, 0.0mm, top);
+    let b1 = cut(b0, move(cylinder(hole_d, 4.0mm, z), 0.0mm, 0.0mm, top - 3.0mm));             // panel hole
+    let b2 = cut(b1, move(cylinder(room_d, room_h, z), 0.0mm, 0.0mm, top - plate_t - room_h)); // nut room
+    let b3 = cut(b2, bx(0.0mm, 51.0mm, -18.5mm, 18.5mm, top - plate_t - room_h, top - plate_t)); // side window
+    let block = cut(b3, move(cylinder(31.5mm, 22.0mm, z), 0.0mm, 0.0mm, -1.0mm));               // body bore
+    provide(block.hole, Panel { d: hole_d, t: plate_t }, move(cylinder(2.0mm, 1.0mm, z), 0.0mm, 0.0mm, top));
+
+    // socket: Ø34 flange on the panel top, Ø27.5 threaded body below (frame: flange underside)
+    let socket = fuse(cylinder(34.0mm, 2.5mm, z), move(cylinder(27.5mm, 25.0mm, z), 0.0mm, 0.0mm, -25.0mm));
+    provide(socket.flange, Panel { d: hole_d, t: plate_t }, socket);
+
+    // its hex panel nut, standing on +Z (the bearing face is its top)
+    let nut = cut(extrude(regular_profile(6, nut_af), nut_t, z), move(cylinder(hole_d, nut_t + 2.0mm, z), 0.0mm, 0.0mm, -1.0mm));
+
+    panel_mount(block.hole, socket.flange, nut);
+    return assembly(block, socket);
+}

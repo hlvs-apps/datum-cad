@@ -67,6 +67,11 @@ pub struct CompileResult {
     /// files concatenated). The CLI renders diagnostics against this so a module
     /// error still lands under the right bytes. Empty for the default result.
     pub source: String,
+    /// The FILE TABLE of [`CompileResult::source`] for a module compile (one entry per
+    /// loaded file, see [`crate::module::LoadedModule::files`]); empty for a
+    /// single-source compile. Render through [`CompileResult::source_map`] so a caret
+    /// raised inside an IMPORTED file shows that file's path and line.
+    pub files: Vec<crate::diag::SourceFile>,
 }
 
 impl CompileResult {
@@ -81,6 +86,14 @@ impl CompileResult {
     /// errors).
     pub fn accepted(&self) -> bool {
         !self.has_errors()
+    }
+
+    /// The [`crate::diag::SourceMap`] to render this result's diagnostics with
+    /// ([`crate::diag::render_all_mapped`]): the combined source + its file table, so
+    /// each caret lands in the file (and line) it came from. `name` is the fallback
+    /// header for a single-source compile (no file table) — the entry path.
+    pub fn source_map(&self, name: &str) -> crate::diag::SourceMap {
+        crate::diag::SourceMap::new(name, self.source.clone(), self.files.clone())
     }
 
     /// The name of the compiled part: the FIRST deliverable `fn main` emitted
@@ -195,6 +208,19 @@ fn run_semantic_phases(
     result.deferred_obligations = check.deferred_obligations;
     result.diagnostics.extend(check.diagnostics);
 
+    // Located-interface consistency (kernel-free): a mate frame that cannot be
+    // carried into its member (E0364) or a redundant located connector whose frames
+    // do not coincide in the solved pose (E0365) is rejected by `check` itself.
+    {
+        let graph = crate::assembly::build_graph(&eval.design);
+        let solved = crate::assembly::solve(&eval.design, &graph);
+        result.diagnostics.extend(crate::assembly::frame_diagnostics(
+            &eval.design,
+            &graph,
+            &solved,
+        ));
+    }
+
     // --- Phase: Check / DFM ---
     // Design-for-manufacture obligations (buildability pillar): measure each
     // emitted deliverable against its DECLARED process and reject an
@@ -263,6 +289,7 @@ pub fn compile_path_up_to_with_overrides(
         program: loaded.program,
         source: loaded.source,
         diagnostics: loaded.diagnostics,
+        files: loaded.files,
         ..CompileResult::default()
     };
     // The loader has done lex + parse + flatten. Treat that as having reached the
@@ -272,6 +299,27 @@ pub fn compile_path_up_to_with_overrides(
         return result;
     }
     run_semantic_phases(&mut result, up_to, overrides);
+    result
+}
+
+/// Compile `entry` (a file or directory) through the full pipeline with ONE extra
+/// in-memory file joined to the entry module as a sibling
+/// ([`crate::module::load_with_sibling`]). `datum configure` uses it to
+/// compile-check a generated wrapper against the module it will be saved into.
+pub fn compile_path_with_sibling(entry: &Path, sibling: &Path, text: &str) -> CompileResult {
+    let loaded = crate::module::load_with_sibling(entry, sibling, text);
+    let mut result = CompileResult {
+        program: loaded.program,
+        source: loaded.source,
+        diagnostics: loaded.diagnostics,
+        files: loaded.files,
+        ..CompileResult::default()
+    };
+    result.reached = Some(Phase::Parse);
+    if result.has_errors() {
+        return result;
+    }
+    run_semantic_phases(&mut result, Phase::Check, &BTreeMap::new());
     result
 }
 

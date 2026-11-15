@@ -52,13 +52,17 @@ use crate::ast::{
     Arg, Block, Expr, FieldInit, FnDecl, FnParam, ForIter, Item, Program, Stmt, StructDecl,
     StructField, TypeExpr,
 };
-use crate::diag::Diagnostic;
+use crate::diag::{Diagnostic, SourceFile};
 use crate::span::{Span, Spanned};
 
 /// The character that joins a module prefix to a symbol when mangling an imported
 /// module's names. It is NOT a valid identifier character, so a mangled symbol can
 /// never collide with a name the user could write in source.
 const MANGLE_SEP: char = '\u{00B7}'; // ·
+
+/// Why a module could not be read: the message and its loader code (`E0380` I/O,
+/// `E0382` an empty directory). The caller reports it at the right span.
+type ReadError = (String, &'static str);
 
 /// The outcome of loading a module (a file or a directory) into one flat program.
 #[derive(Debug, Default)]
@@ -74,6 +78,38 @@ pub struct LoadedModule {
     /// private name used across a boundary, a duplicate symbol). Lex/parse errors
     /// of the individual files are included here too.
     pub diagnostics: Vec<Diagnostic>,
+    /// The FILE TABLE of [`LoadedModule::source`]: where each loaded file's text sits
+    /// in the combined source, so a diagnostic renders under the path + line of the
+    /// file it came from ([`crate::diag::render_all_mapped`]) — not under the entry
+    /// file's name with a line counted through the concatenation. In concatenation
+    /// (ascending offset) order.
+    pub files: Vec<SourceFile>,
+    /// The ENTRY module's `import`s, one per alias (first binding wins, source
+    /// order): how the entry file spells a cross-module name (`alias::name`) and which
+    /// mangled prefix that alias maps to in [`LoadedModule::program`]. `datum
+    /// configure` uses it to resolve `--fn alias::name` / a qualified `emit` target
+    /// and to write the `import` a generated wrapper needs.
+    pub entry_imports: Vec<EntryImport>,
+}
+
+/// One `import` of the ENTRY module, resolved (see [`LoadedModule::entry_imports`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryImport {
+    /// The alias the entry file names the module by (`drivetrain` in
+    /// `drivetrain::gear_pair`).
+    pub alias: String,
+    /// The import path exactly as written (`"../drivetrain"`), relative to the entry
+    /// module's directory.
+    pub path: String,
+    /// The mangling prefix of the imported module's names in the flat program.
+    pub prefix: String,
+}
+
+impl EntryImport {
+    /// The flat-program symbol of `name` declared in this imported module.
+    pub fn symbol(&self, name: &str) -> String {
+        mangle(&self.prefix, name)
+    }
 }
 
 impl LoadedModule {
@@ -106,6 +142,23 @@ pub fn load(entry: &Path) -> LoadedModule {
     loader.finish()
 }
 
+/// Load `entry` exactly like [`load`], with ONE extra in-memory file joined to the
+/// ENTRY module as a sibling (`sibling` = its path, `text` = its source). A file
+/// already on disk at the same path is REPLACED by `text` (so re-checking a
+/// regenerated file never declares its symbols twice); an empty `text` just leaves
+/// that on-disk file out.
+///
+/// `datum configure` compile-checks a generated wrapper this way: the wrapper sees
+/// the entry module's names (Go-style sibling visibility) and its own `import`s
+/// resolve against the entry module's directory, exactly as when it is saved there.
+pub fn load_with_sibling(entry: &Path, sibling: &Path, text: &str) -> LoadedModule {
+    let mut loader = Loader::new();
+    loader.sibling = Some((sibling.to_path_buf(), text.to_string()));
+    let resolved = resolve_entry(entry);
+    loader.load_entry(&resolved);
+    loader.finish()
+}
+
 /// Resolve a CLI entry path to the module that should actually be loaded.
 ///
 /// A directory entry is returned unchanged. A `.datum` FILE is PROMOTED to its
@@ -121,10 +174,8 @@ fn resolve_entry(entry: &Path) -> PathBuf {
     if !entry.is_file() || entry.extension().and_then(|e| e.to_str()) != Some("datum") {
         return entry.to_path_buf();
     }
-    let Some(dir) = entry.parent() else {
-        return entry.to_path_buf();
-    };
-    let Ok(read) = std::fs::read_dir(dir) else {
+    let dir = parent_dir(entry);
+    let Ok(read) = std::fs::read_dir(&dir) else {
         return entry.to_path_buf();
     };
     let datum_files: Vec<PathBuf> = read
@@ -143,7 +194,7 @@ fn resolve_entry(entry: &Path) -> PathBuf {
     // would collide if merged), so the passed file is loaded alone.
     let mains = datum_files.iter().filter(|p| file_declares_main(p)).count();
     if mains <= 1 {
-        dir.to_path_buf()
+        dir
     } else {
         entry.to_path_buf()
     }
@@ -201,7 +252,7 @@ struct Loader {
     /// recorded as modules are discovered. Used AFTER discovery to detect a cyclic
     /// import graph (a directed cycle) — the `seen` set only dedupes a diamond, it
     /// does not distinguish a cycle, so the edges are tracked separately.
-    import_edges: Vec<(usize, PathBuf, Span)>,
+    import_edges: Vec<(usize, PathBuf, Span, usize)>,
     /// The PROJECT ROOT: the canonical directory every `import` must stay inside
     /// (BUG D3, path-traversal hardening). An import whose resolved canonical path
     /// is not a descendant of this root — an absolute path, a `../..` escape, or a
@@ -209,6 +260,14 @@ struct Loader {
     /// the entry module when discovery begins (`None` until then, so a not-yet-rooted
     /// loader rejects nothing it cannot bound).
     root: Option<PathBuf>,
+    /// An extra in-memory file joined to the ENTRY module ([`load_with_sibling`]).
+    sibling: Option<(PathBuf, String)>,
+    /// The entry module's resolved imports (filled while collecting aliases).
+    entry_imports: Vec<EntryImport>,
+    /// Errors raised at an `import` during DISCOVERY, whose span is still local to
+    /// its file `(module, file)`: the combined-source bases are only known in
+    /// `finish`, which rebases them (so the caret lands in the importing file).
+    unrebased: Vec<(usize, usize, Diagnostic)>,
 }
 
 impl Loader {
@@ -220,7 +279,24 @@ impl Loader {
             next_prefix: 0,
             import_edges: Vec::new(),
             root: None,
+            sibling: None,
+            entry_imports: Vec::new(),
+            unrebased: Vec::new(),
         }
+    }
+
+    /// An error at an `import` of module `midx`'s file `fi` (a FILE-LOCAL span),
+    /// rebased onto the combined source in `finish`.
+    fn import_error(
+        &mut self,
+        midx: usize,
+        fi: usize,
+        message: impl Into<String>,
+        span: Span,
+        code: &str,
+    ) {
+        self.unrebased
+            .push((midx, fi, Diagnostic::error(message, span).with_code(code)));
     }
 
     fn error(&mut self, message: impl Into<String>, span: Span, code: &str) {
@@ -254,10 +330,28 @@ impl Loader {
     /// Discover the ENTRY module (a file or a directory) and, transitively, every
     /// module it imports.
     fn load_entry(&mut self, entry: &Path) {
-        // The entry module is unmangled (prefix ""), so `fn main` keeps its name.
-        let Some(unit) = self.read_module(entry, String::new()) else {
-            return;
+        // The entry module is unmangled (prefix ""), so `fn main` keeps its name. The
+        // entry has no `import` to point at, so its read error sits at the file start.
+        let mut unit = match self.read_module(entry, String::new()) {
+            Ok(unit) => unit,
+            Err((message, code)) => {
+                self.error(message, Span::new(0, 0), code);
+                return;
+            }
         };
+        // `load_with_sibling`: join the in-memory file to the entry module, replacing
+        // an on-disk file at the same path, then restore the sorted file order.
+        if let Some((path, text)) = self.sibling.take() {
+            let key = canonicalize_existing_prefix(&path);
+            unit.files
+                .retain(|(p, _)| canonicalize_existing_prefix(p) != key);
+            // An EMPTY text only removes the on-disk file (configure loads the module
+            // without a previous, possibly stale, wrapper).
+            if !text.is_empty() {
+                unit.files.push((path, text));
+                unit.files.sort_by(|a, b| a.0.cmp(&b.0));
+            }
+        }
         // Establish the PROJECT ROOT every import must stay inside (BUG D3). The
         // entry module's directory is the boundary's INNER edge; sibling modules
         // (`import "../widgets"`) are a normal, supported shape, so the root is the
@@ -273,17 +367,26 @@ impl Loader {
         // in source order; a directory's files are pre-sorted).
         while let Some(midx) = queue.pop_front() {
             let imports = self.collect_imports(midx);
-            for (import_path, span) in imports {
+            for (import_path, span, fi) in imports {
                 let dir = self.modules[midx].dir.clone();
                 let resolved = dir.join(&import_path);
-                let canonical = canonicalize(&resolved);
+                // Canonicalize the deepest EXISTING ancestor (then append the missing
+                // tail), exactly like the `import_geometry` sandbox: a MISSING import
+                // then still has an absolute, symlink-resolved key, so it is judged
+                // against the root correctly (and reported as the missing file it is,
+                // E0381 — not mistaken for a root escape when the entry path was
+                // relative), and a symlinked intermediate directory cannot hide an
+                // escape.
+                let canonical = canonicalize_existing_prefix(&resolved);
                 // SECURITY (BUG D3): reject an import that escapes the project root —
                 // an absolute path, a `../..` traversal, or a symlink pointing out.
                 // The module is NOT loaded and its edge is NOT recorded, so an
                 // attacker-supplied `import "/etc/passwd"` or `import "../../secret"`
                 // can never read a file outside the project tree.
                 if !self.import_within_root(&import_path, &canonical) {
-                    self.error(
+                    self.import_error(
+                        midx,
+                        fi,
                         format!(
                             "import `{}` escapes the project root: imports must resolve to a file \
                              or directory INSIDE the project tree (no absolute paths, no `..` \
@@ -297,25 +400,48 @@ impl Loader {
                 }
                 // Record the directed import EDGE for cycle detection (a back-edge to
                 // an already-seen module must still be recorded — that IS the cycle).
-                self.import_edges.push((midx, canonical.clone(), span));
+                self.import_edges.push((midx, canonical.clone(), span, fi));
                 // A module already discovered (a diamond import OR a cycle's other
                 // leg) is reused, not reloaded — `seen` dedupes the WORK; whether it
                 // forms a cycle is decided after discovery from `import_edges`.
                 if self.seen.contains(&canonical) {
                     continue;
                 }
-                let prefix = self.fresh_prefix(&import_path);
-                if let Some(unit) = self.read_module(&resolved, prefix) {
-                    let new_idx = self.push_module(unit);
-                    queue.push_back(new_idx);
-                } else {
-                    // read_module already pushed a diagnostic; localize it to the
-                    // import statement so the caret sits under the `import`.
-                    self.error(
-                        format!("cannot load imported module `{}`", import_path),
+                // An imported FILE must be a datum source: refuse anything else BEFORE
+                // reading it, so a non-datum file's bytes are never parsed (and never
+                // echoed back in a parse diagnostic).
+                if resolved.is_file()
+                    && resolved.extension().and_then(|e| e.to_str()) != Some("datum")
+                {
+                    self.import_error(
+                        midx,
+                        fi,
+                        format!(
+                            "cannot load imported module `{import_path}`: it is not a `.datum` \
+                             source file (`import` loads datum modules only; a STEP/STL asset \
+                             belongs in `import_geometry`)"
+                        ),
                         span,
                         "E0381",
                     );
+                    continue;
+                }
+                let prefix = self.fresh_prefix(&import_path);
+                match self.read_module(&resolved, prefix) {
+                    Ok(unit) => {
+                        let new_idx = self.push_module(unit);
+                        queue.push_back(new_idx);
+                    }
+                    // ONE diagnostic, at the `import` (the caret under the statement
+                    // that named it), carrying the reason. An empty module directory
+                    // keeps its specific E0382; every other failure is E0381.
+                    Err((reason, code)) => self.import_error(
+                        midx,
+                        fi,
+                        format!("cannot load imported module `{import_path}`: {reason}"),
+                        span,
+                        if code == "E0382" { "E0382" } else { "E0381" },
+                    ),
                 }
             }
         }
@@ -348,10 +474,10 @@ impl Loader {
         // import span (for a localized back-edge error). Deterministic order: edges
         // are recorded in discovery (sorted-file, source) order.
         let n = self.modules.len();
-        let mut adj: Vec<Vec<(usize, Span)>> = vec![Vec::new(); n];
-        for (from, target_key, span) in &self.import_edges {
+        let mut adj: Vec<Vec<(usize, Span, usize)>> = vec![Vec::new(); n];
+        for (from, target_key, span, fi) in &self.import_edges {
             if let Some(&to) = key_to_idx.get(target_key) {
-                adj[*from].push((to, *span));
+                adj[*from].push((to, *span, *fi));
             }
         }
 
@@ -373,7 +499,7 @@ impl Loader {
     fn dfs_find_cycle(
         &mut self,
         start: usize,
-        adj: &[Vec<(usize, Span)>],
+        adj: &[Vec<(usize, Span, usize)>],
         color: &mut [u8],
     ) -> bool {
         // Each stack frame: the node, and the index of the next neighbour to visit.
@@ -383,11 +509,13 @@ impl Loader {
             if next < adj[node].len() {
                 // Advance this frame's neighbour cursor, then visit the neighbour.
                 stack.last_mut().unwrap().1 += 1;
-                let (to, span) = adj[node][next];
+                let (to, span, fi) = adj[node][next];
                 match color[to] {
                     1 => {
                         // A back-edge into a node still on the stack: a cycle.
-                        self.error(
+                        self.import_error(
+                            node,
+                            fi,
                             "cyclic `import` graph: this import closes a module cycle (a module \
                              cannot transitively import itself)",
                             span,
@@ -434,20 +562,12 @@ impl Loader {
         format!("{base}#{n}")
     }
 
-    /// Read one module — a file or a directory — into a [`ModuleUnit`]. Reports an
-    /// I/O / shape error as a diagnostic and returns `None`.
-    fn read_module(&mut self, path: &Path, prefix: String) -> Option<ModuleUnit> {
-        let meta = match std::fs::metadata(path) {
-            Ok(m) => m,
-            Err(e) => {
-                self.error(
-                    format!("cannot read module `{}`: {}", path.display(), e),
-                    Span::new(0, 0),
-                    "E0380",
-                );
-                return None;
-            }
-        };
+    /// Read one module — a file or a directory — into a [`ModuleUnit`]. An I/O /
+    /// shape failure is returned as `(message, code)` (never reported here): the
+    /// CALLER knows where the caret belongs (the `import` statement, or the entry).
+    fn read_module(&mut self, path: &Path, prefix: String) -> Result<ModuleUnit, ReadError> {
+        let meta = std::fs::metadata(path)
+            .map_err(|e| (format!("cannot read module `{}`: {}", path.display(), e), "E0380"))?;
         if meta.is_dir() {
             self.read_dir_module(path, prefix)
         } else {
@@ -456,20 +576,11 @@ impl Loader {
     }
 
     /// A single-file module: just that one file shares the (trivial) scope.
-    fn read_file_module(&mut self, path: &Path, prefix: String) -> Option<ModuleUnit> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) => {
-                self.error(
-                    format!("cannot read `{}`: {}", path.display(), e),
-                    Span::new(0, 0),
-                    "E0380",
-                );
-                return None;
-            }
-        };
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        Some(ModuleUnit {
+    fn read_file_module(&mut self, path: &Path, prefix: String) -> Result<ModuleUnit, ReadError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| (format!("cannot read `{}`: {}", path.display(), e), "E0380"))?;
+        let dir = parent_dir(path);
+        Ok(ModuleUnit {
             key: canonicalize(path),
             dir,
             files: vec![(path.to_path_buf(), text)],
@@ -479,18 +590,13 @@ impl Loader {
 
     /// A directory module: every `.datum` file DIRECTLY in the directory is loaded
     /// into one shared scope, sorted by file name for determinism.
-    fn read_dir_module(&mut self, dir: &Path, prefix: String) -> Option<ModuleUnit> {
-        let entries = match std::fs::read_dir(dir) {
-            Ok(e) => e,
-            Err(e) => {
-                self.error(
-                    format!("cannot read module directory `{}`: {}", dir.display(), e),
-                    Span::new(0, 0),
-                    "E0380",
-                );
-                return None;
-            }
-        };
+    fn read_dir_module(&mut self, dir: &Path, prefix: String) -> Result<ModuleUnit, ReadError> {
+        let entries = std::fs::read_dir(dir).map_err(|e| {
+            (
+                format!("cannot read module directory `{}`: {}", dir.display(), e),
+                "E0380",
+            )
+        })?;
         let mut paths: Vec<PathBuf> = Vec::new();
         for entry in entries.flatten() {
             let p = entry.path();
@@ -501,31 +607,21 @@ impl Loader {
         // Deterministic load order: sort by file name.
         paths.sort();
         if paths.is_empty() {
-            self.error(
+            return Err((
                 format!(
                     "module directory `{}` contains no `.datum` files",
                     dir.display()
                 ),
-                Span::new(0, 0),
                 "E0382",
-            );
-            return None;
+            ));
         }
         let mut files = Vec::with_capacity(paths.len());
         for p in paths {
-            match std::fs::read_to_string(&p) {
-                Ok(t) => files.push((p, t)),
-                Err(e) => {
-                    self.error(
-                        format!("cannot read `{}`: {}", p.display(), e),
-                        Span::new(0, 0),
-                        "E0380",
-                    );
-                    return None;
-                }
-            }
+            let text = std::fs::read_to_string(&p)
+                .map_err(|e| (format!("cannot read `{}`: {}", p.display(), e), "E0380"))?;
+            files.push((p, text));
         }
-        Some(ModuleUnit {
+        Ok(ModuleUnit {
             key: canonicalize(dir),
             dir: dir.to_path_buf(),
             files,
@@ -544,16 +640,16 @@ impl Loader {
     /// all its files), each with the span of its `import` statement (for a localized
     /// "cannot load" error). Parses each file to find them; parse errors are
     /// deferred to the flatten pass (which re-parses with rebased spans).
-    fn collect_imports(&mut self, midx: usize) -> Vec<(String, Span)> {
+    fn collect_imports(&mut self, midx: usize) -> Vec<(String, Span, usize)> {
         let mut out = Vec::new();
         // Clone the file list so the borrow of `self.modules` is released before we
         // parse (parsing needs no `&mut self`).
         let files: Vec<(PathBuf, String)> = self.modules[midx].files.clone();
-        for (_path, text) in &files {
+        for (fi, (_path, text)) in files.iter().enumerate() {
             let parsed = crate::parser::parse_source(text);
             for item in &parsed.program {
                 if let Item::Import(d) = item {
-                    out.push((d.path.node.clone(), d.span));
+                    out.push((d.path.node.clone(), d.span, fi));
                 }
             }
         }
@@ -567,14 +663,26 @@ impl Loader {
         let mut source = String::new();
         // (module index, file index) -> base offset in `source`.
         let mut bases: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut files: Vec<SourceFile> = Vec::new();
         for (mi, m) in self.modules.iter().enumerate() {
-            for (fi, (_path, text)) in m.files.iter().enumerate() {
+            for (fi, (path, text)) in m.files.iter().enumerate() {
                 bases.insert((mi, fi), source.len());
+                files.push(SourceFile {
+                    path: path.display().to_string(),
+                    start: source.len(),
+                    len: text.len(),
+                });
                 source.push_str(text);
                 // A newline guard between files so adjacent spans never run
                 // together and the combined source stays line-addressable.
                 source.push('\n');
             }
+        }
+        // Discovery-time `import` errors carry FILE-local spans: rebase them now that
+        // every file's base offset is known, so they render in the importing file.
+        for (mi, fi, mut d) in std::mem::take(&mut self.unrebased) {
+            shift_diagnostic(&mut d, bases.get(&(mi, fi)).copied().unwrap_or(0));
+            self.diagnostics.push(d);
         }
 
         // Resolve the export tables (what each module makes `pub`) and the alias
@@ -587,6 +695,8 @@ impl Loader {
                 program: Vec::new(),
                 source,
                 diagnostics: self.diagnostics,
+                files,
+                entry_imports: Vec::new(),
             };
         }
         let aliases = self.collect_aliases(&bases);
@@ -598,6 +708,8 @@ impl Loader {
                 program: Vec::new(),
                 source,
                 diagnostics: self.diagnostics,
+                files,
+                entry_imports: Vec::new(),
             };
         }
 
@@ -635,6 +747,14 @@ impl Loader {
                     diagnostics: &mut self.diagnostics,
                 };
                 for item in parsed.program {
+                    // An IMPORTED module's `fn main` is INERT: only the entry file's main
+                    // counts, so a deliverable file (its own `fn main` + `emit`) is also
+                    // an importable library. Its main is dropped before rewriting, so its
+                    // `process` / `emit` neither run nor error (E0100) here — they are
+                    // checked when that file is itself the entry.
+                    if !prefix.is_empty() && matches!(&item, Item::Fn(f) if f.is_main()) {
+                        continue;
+                    }
                     if let Some(item) = rw.rewrite_item(item) {
                         program.push(item);
                     }
@@ -646,6 +766,8 @@ impl Loader {
             program,
             source,
             diagnostics: self.diagnostics,
+            files,
+            entry_imports: self.entry_imports,
         }
     }
 
@@ -674,6 +796,9 @@ impl Loader {
                 let parsed = crate::parser::parse_source(&text);
                 for item in &parsed.program {
                     let (name, span, is_pub) = match item {
+                        // A non-entry module's `fn main` is inert (dropped from the flat
+                        // program), so it is not a symbol importers could name either.
+                        Item::Fn(f) if f.is_main() && !prefix.is_empty() => continue,
                         Item::Fn(f) => (f.name.node.clone(), f.name.span, f.vis.is_public()),
                         Item::Struct(s) => (s.name.node.clone(), s.name.span, s.vis.is_public()),
                         // `import_geometry <name> "path";` binds a module-scoped
@@ -800,6 +925,13 @@ impl Loader {
                             }
                             None => {
                                 aliases.insert(d.module.clone(), idx);
+                                if mi == 0 {
+                                    self.entry_imports.push(EntryImport {
+                                        alias: d.module.clone(),
+                                        path: d.path.node.clone(),
+                                        prefix: self.modules[idx].prefix.clone(),
+                                    });
+                                }
                             }
                         }
                     }
@@ -841,6 +973,19 @@ fn mangle(prefix: &str, name: &str) -> String {
 /// Canonicalize a path for dedupe/cycle keys. Falls back to a lexical
 /// normalization when the path does not exist on disk yet (it should, but we never
 /// panic): `std::fs::canonicalize` errors are mapped to the cleaned path.
+/// The directory containing `p`, as a usable path: `Path::parent` of a bare relative
+/// file name (`part.datum`) is the EMPTY path, which names nothing on disk (it cannot
+/// be read, canonicalized or joined into an existing ancestor), so it maps to `.`.
+/// Without this, `datum check part.datum` run inside the folder could not promote the
+/// file to its module directory, and a missing `import` there was misjudged against
+/// the sandbox root (a false E0389) instead of reported as missing (E0381).
+fn parent_dir(p: &Path) -> PathBuf {
+    match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
 fn canonicalize(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| lexical_clean(p))
 }
@@ -1896,5 +2041,112 @@ mod tests {
             escaped.is_err(),
             "a `../..` climb out of the root must be rejected even for a missing asset, got: {escaped:?}"
         );
+    }
+
+    // ---- single-file `import "x.datum"` (FIX-1) ----------------------------------
+
+    /// A folder of two single-file deliverables (each with `fn main`) sharing one
+    /// helper FILE. Each deliverable is loaded ALONE (the independent-scripts rule) and
+    /// reaches the helper through its explicit import.
+    fn shared_helper_tree(helper: &str) -> TempTree {
+        let t = TempTree::new();
+        t.write(
+            "parts/left.datum",
+            "import \"common.datum\";\nfn main() { process fdm; emit common::plate(20.0mm); }\n",
+        );
+        t.write(
+            "parts/right.datum",
+            "import \"common.datum\";\nfn main() { process fdm; emit common::plate(30.0mm); }\n",
+        );
+        t.write("parts/common.datum", helper);
+        t
+    }
+
+    const HELPER: &str = "pub fn plate(w: Length) -> Solid { return box(w, w, side()); }\n\
+                          fn side() -> Length { return 3.0mm; }\n";
+
+    #[test]
+    fn a_single_file_import_resolves_its_pub_items_from_every_deliverable() {
+        let t = shared_helper_tree(HELPER);
+        for entry in ["parts/left.datum", "parts/right.datum"] {
+            let r = crate::pipeline::compile_path(&t.path(entry));
+            assert!(
+                !r.has_errors(),
+                "{entry}: {:?}",
+                r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn a_private_item_of_an_imported_file_is_e0385() {
+        let t = shared_helper_tree(
+            "fn plate(w: Length) -> Solid { return box(w, w, 3.0mm); }\n",
+        );
+        let loaded = load(&t.path("parts/left.datum"));
+        assert!(error_codes(&loaded).iter().any(|c| c == "E0385"), "{:?}", error_messages(&loaded));
+    }
+
+    #[test]
+    fn a_missing_imported_file_is_one_e0381_at_the_import() {
+        let t = TempTree::new();
+        let src = "import \"nope.datum\";\nfn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }\n";
+        t.write("solo/main.datum", src);
+        let loaded = load(&t.path("solo/main.datum"));
+        let errs: Vec<&Diagnostic> = loaded
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errs.len(), 1, "exactly one diagnostic, got {errs:?}");
+        let d = errs[0];
+        assert_eq!(d.code.as_deref(), Some("E0381"));
+        assert!(d.message.contains("cannot load imported module `nope.datum`: cannot read"), "{}", d.message);
+        // The caret is on the `import` statement, not at the start of an unrelated line.
+        let at = &loaded.source[d.span.start..d.span.end];
+        assert!(at.contains("nope.datum"), "span covers `{at}`");
+    }
+
+    #[test]
+    fn importing_a_non_datum_file_is_e0381_and_never_parses_it() {
+        let t = TempTree::new();
+        t.write(
+            "solo/main.datum",
+            "import \"notes.txt\";\nfn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }\n",
+        );
+        t.write("solo/notes.txt", "SECRET-TOKEN-1234 this is not datum source\n");
+        let loaded = load(&t.path("solo/main.datum"));
+        assert_eq!(error_codes(&loaded), vec!["E0381".to_string()], "{:?}", error_messages(&loaded));
+        assert!(error_messages(&loaded)[0].contains("not a `.datum` source file"));
+        assert!(
+            !loaded.source.contains("SECRET-TOKEN") && loaded.diagnostics.iter().all(|d| !d.message.contains("SECRET")),
+            "the non-datum file's bytes must never be loaded"
+        );
+    }
+
+    #[test]
+    fn single_file_imports_that_cycle_or_escape_are_rejected() {
+        let t = TempTree::new();
+        t.write(
+            "proj/app/a.datum",
+            "import \"b.datum\";\nfn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }\n",
+        );
+        t.write(
+            "proj/app/b.datum",
+            "import \"a.datum\";\npub fn f() -> Length { return 1.0mm; }\n",
+        );
+        // a.datum is the only `fn main`, so the entry is promoted to the `app` module;
+        // load the FILE through a folder with a second script so it is loaded alone.
+        t.write("proj/app/other.datum", "fn main() { process fdm; emit box(2.0mm, 2.0mm, 2.0mm); }\n");
+        let loaded = load(&t.path("proj/app/a.datum"));
+        assert!(error_codes(&loaded).iter().any(|c| c == "E0387"), "{:?}", error_messages(&loaded));
+
+        t.write(
+            "proj/app/esc.datum",
+            "import \"../../outside.datum\";\nfn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }\n",
+        );
+        t.write("outside.datum", "pub fn f() -> Length { return 1.0mm; }\n");
+        let loaded = load(&t.path("proj/app/esc.datum"));
+        assert!(error_codes(&loaded).iter().any(|c| c == "E0389"), "{:?}", error_messages(&loaded));
     }
 }

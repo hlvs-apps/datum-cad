@@ -266,6 +266,17 @@ pub fn solve_order(
         };
     }
 
+    // An assembly with LOCATED (frame-mated) connectors inserts each such part along
+    // its own mate axis — a general direction, not `+Z` — via the disassembly search
+    // below. A legacy-only assembly takes the exact historical `+Z` path.
+    if design
+        .connectors
+        .iter()
+        .any(|c| crate::assembly::connector_is_located(design, c))
+    {
+        return solve_order_located(design, graph, solved, backend);
+    }
+
     // Build the assembly once, capturing each member's placed (SEATED) handle — the
     // same lowering the collision / accessibility checks use, so geometry and
     // positions agree by construction.
@@ -432,6 +443,218 @@ pub fn solve_order(
                 member_list(&remaining)
             ),
             OrderOutcome::Ordered => String::new(),
+        };
+        return InsertionOrder {
+            outcome,
+            order,
+            blocked: remaining,
+            detail,
+        };
+    }
+}
+
+/// The insertion-order search for an assembly with LOCATED connectors: every member
+/// placed by a located parent connector inserts along its mate axis (the reverse of
+/// [`crate::assembly::located_withdrawal_axis`]); a legacy-placed member keeps `+Z`
+/// and the pure-translation soundness guard (a rotated legacy placement — a gear
+/// phase, a bayonet twist — is `Indeterminate`, exactly as before).
+///
+/// DISASSEMBLY greedy: starting from the fully assembled state, repeatedly REMOVE the
+/// first member (member order, preferring one no remaining member depends on) whose
+/// straight withdrawal is clear of every member still present; the reverse of that
+/// removal sequence is the insertion order. With fixed withdrawal directions removal
+/// only ever frees space, so the greedy is complete — "seat the coil, then close the
+/// cover" is found whatever order the members were written in (an insertion-greedy
+/// that places the cover first would strand the coil). Each step's sweep is checked
+/// against exactly the members present when that part is inserted, so a found order
+/// is verified step by step. Retraction per member = the whole assembly's measured
+/// extent along its axis + [`RETRACTION_MARGIN_MM`]; an unmeasurable box (no kernel)
+/// is `Indeterminate`, never a pass.
+fn solve_order_located(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+) -> InsertionOrder {
+    let n = graph.parts.len();
+    let indeterminate = |detail: String| InsertionOrder {
+        outcome: OrderOutcome::Indeterminate,
+        order: Vec::new(),
+        blocked: (0..n).collect(),
+        detail,
+    };
+    let placements = match lower_with_placements(design, backend) {
+        Ok((_root, placements)) => placements,
+        Err(diags) => {
+            return indeterminate(
+                diags
+                    .first()
+                    .map(|d| format!("geometry could not be built: {}", d.message))
+                    .unwrap_or_else(|| "geometry could not be built".to_string()),
+            )
+        }
+    };
+    let parents = crate::assembly::parent_edges(graph);
+    // Withdrawal axis per member (ground: none).
+    let mut axes: Vec<[f64; 3]> = vec![[0.0, 0.0, 1.0]; n];
+    for (m, axis) in axes.iter_mut().enumerate().skip(1) {
+        // A bayonet parent's twist cannot be a straight withdrawal — located or not:
+        // only straight translation is swept here, so the twist motion is unchecked.
+        let bayonet_parent = parents[m]
+            .and_then(|ei| graph.edges.get(ei))
+            .and_then(|e| design.connectors.get(e.connector))
+            .is_some_and(|c| matches!(c.kind, ConnectorKind::Bayonet { .. }));
+        if let Some(a) =
+            crate::assembly::located_withdrawal_axis(design, graph, solved, &parents, m)
+        {
+            if bayonet_parent {
+                return indeterminate(format!(
+                    "insertion order is indeterminate: part #{m} is locked by a bayonet twist, \
+                     and only a straight withdrawal along its mate axis is checked (the twist \
+                     motion is not swept); not silently reported as assemblable"
+                ));
+            }
+            *axis = a;
+            continue;
+        }
+        // A legacy-placed member: the `+Z` drop is only sound for a pure translation.
+        let rotated = solved
+            .placement(m)
+            .is_some_and(|tf| !(tf.is_finite() && tf.rotation_is_identity()));
+        if bayonet_parent || rotated {
+            return indeterminate(format!(
+                "insertion order is indeterminate: part #{m} has a non-pure-translation \
+                 legacy placement (a rotation or a bayonet twist), so a straight +Z insertion \
+                 is not sound; not silently reported as assemblable"
+            ));
+        }
+    }
+    let mut handles: Vec<Handle> = Vec::with_capacity(n);
+    let mut boxes: Vec<crate::geom::BBox> = Vec::with_capacity(n);
+    for part in &graph.parts {
+        let Some(h) = placement_of(&placements, part.shape) else {
+            return indeterminate(
+                "insertion order is indeterminate: a member did not lower to a measurable \
+                 solid"
+                    .to_string(),
+            );
+        };
+        let Ok(b) = backend.measure_bbox(h) else {
+            return indeterminate(
+                "insertion order is indeterminate: a member's bounding box could not be \
+                 measured (no kernel?), so the retracted start cannot be established; not \
+                 silently reported as assemblable"
+                    .to_string(),
+            );
+        };
+        handles.push(h);
+        boxes.push(b);
+    }
+    let project = |b: &crate::geom::BBox, d: [f64; 3]| -> (f64, f64) {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for &x in &[b.min[0], b.max[0]] {
+            for &y in &[b.min[1], b.max[1]] {
+                for &z in &[b.min[2], b.max[2]] {
+                    let p = x * d[0] + y * d[1] + z * d[2];
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        (lo, hi)
+    };
+    let mut present = vec![true; n];
+    let mut removed_order: Vec<usize> = Vec::new();
+    loop {
+        let remaining: Vec<usize> = (1..n).filter(|&m| present[m]).collect();
+        if remaining.is_empty() {
+            let mut order = vec![0usize];
+            order.extend(removed_order.iter().rev().copied());
+            let detail = order_detail(&order_excluding_ground(&order));
+            return InsertionOrder {
+                outcome: OrderOutcome::Ordered,
+                order,
+                blocked: Vec::new(),
+                detail,
+            };
+        }
+        let mut any_indeterminate = false;
+        let mut first_clear: Option<usize> = None;
+        let mut first_clear_leaf: Option<usize> = None;
+        for &m in &remaining {
+            let d = axes[m];
+            let (lo, _) = project(&boxes[m], d);
+            let far = boxes
+                .iter()
+                .map(|b| project(b, d).1)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let retraction = (far - lo).max(0.0) + RETRACTION_MARGIN_MM;
+            let mut statics = Vec::new();
+            let mut excused = Vec::new();
+            for o in 0..n {
+                if o != m && present[o] {
+                    statics.push(handles[o]);
+                    excused.push(coaxially_mated(design, graph, m, o));
+                }
+            }
+            let status = sweep_overlap_status(
+                backend,
+                handles[m],
+                d,
+                retraction,
+                sample_count(retraction),
+                &statics,
+                &excused,
+                false,
+                PRESS_FIT_ALLOWANCE,
+            );
+            match status {
+                Status::Pass => {
+                    first_clear.get_or_insert(m);
+                    // Prefer removing a part nothing still present depends on (its BFS
+                    // children are gone), so the reversed order lists a part after the
+                    // part it mates onto.
+                    let has_dependents = (1..n).any(|c| {
+                        present[c]
+                            && parents[c]
+                                .and_then(|ei| graph.edges.get(ei))
+                                .is_some_and(|e| (e.a == m || e.b == m) && c != m)
+                    });
+                    if !has_dependents && first_clear_leaf.is_none() {
+                        first_clear_leaf = Some(m);
+                    }
+                }
+                Status::Indeterminate => any_indeterminate = true,
+                Status::Fail => {}
+            }
+        }
+        if let Some(m) = first_clear_leaf.or(first_clear) {
+            present[m] = false;
+            removed_order.push(m);
+            continue;
+        }
+        // Only the ground is a confirmed prefix: the removed parts go in LAST.
+        let order = vec![0usize];
+        let (outcome, detail) = if any_indeterminate {
+            (
+                OrderOutcome::Indeterminate,
+                format!(
+                    "insertion order is indeterminate: parts {} could not be confidently \
+                     withdrawn (some sample overlap could not be measured — e.g. no kernel); \
+                     not silently reported as assemblable",
+                    member_list(&remaining)
+                ),
+            )
+        } else {
+            (
+                OrderOutcome::Blocked,
+                format!(
+                    "no insertion order: parts {} are trapped — none can be withdrawn along its \
+                     mate axis without colliding with the others",
+                    member_list(&remaining)
+                ),
+            )
         };
         return InsertionOrder {
             outcome,

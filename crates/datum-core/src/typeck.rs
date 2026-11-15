@@ -307,6 +307,22 @@ impl Checker {
         let ret = self.fns.get(&f.name.node).map(|s| s.ret.clone());
         let ret = ret.unwrap_or(Type::Unit);
         let is_main = f.is_main();
+        // A user fn named like a builtin / contract form is a SILENT trap: the
+        // evaluator resolves the BUILTIN first (eval_call), while a call site would be
+        // type-checked against the USER signature — so the program would type-check
+        // and then run the builtin instead. Reject the declaration loudly. (Imported
+        // modules' names are mangled `prefix·name`, so only entry-module fns can hit
+        // this.)
+        if shadows_builtin(&f.name.node) {
+            self.error(
+                format!(
+                    "`fn {}` shadows the builtin `{}` (builtins always win at the call \
+                     site, so this function could never be called) — rename it",
+                    f.name.node, f.name.node
+                ),
+                f.name.span,
+            );
+        }
         let mut scope = Scope::new();
         // Track declared parameter names so a duplicate formal parameter is
         // rejected loudly, rather than silently shadowing.
@@ -1199,6 +1215,14 @@ impl Checker {
             return self.check_shell(&name, args, span, scope);
         }
 
+        // `fillet_profile(profile, radius | [radius, …]) -> Profile`: the radius slot
+        // is OVERLOADED — one `Length` for every sharp corner, or a `[Length]` with one
+        // radius per corner. Checked inline like `shell`; the sign / arity / fit checks
+        // are the evaluator's E0488.
+        if name == "fillet_profile" {
+            return self.check_fillet_profile(&name, args, span, scope);
+        }
+
         // Reserved contract forms get bespoke handling.
         if is_reserved_callee(&name) {
             return self.check_reserved(&name, args, span, scope);
@@ -1294,6 +1318,61 @@ impl Checker {
             );
         }
         Type::Solid
+    }
+
+    /// Type-check `fillet_profile(profile, radius | [radius, …]) -> Profile`. Every
+    /// argument is typed (so its own errors surface); the result is always `Profile`.
+    fn check_fillet_profile(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if args.iter().any(|a| a.is_named()) {
+            self.error(format!("`{}` does not take named arguments", name), span);
+        }
+        if args.len() != 2 {
+            self.error(
+                format!(
+                    "`{}` takes 2 arguments (profile, radius or [radius, …]), but {} were given",
+                    name,
+                    args.len()
+                ),
+                span,
+            );
+            return Type::Profile;
+        }
+        let (t0, s0) = &arg_types[0];
+        if !t0.assignable_to(&Type::Profile) {
+            self.error(
+                format!(
+                    "argument 1 of `{}` must be a `Profile`, found `{}`",
+                    name,
+                    t0.display()
+                ),
+                *s0,
+            );
+        }
+        let (t1, s1) = &arg_types[1];
+        let radius_ok = t1.assignable_to(&Type::length())
+            || matches!(t1, Type::List(inner) if inner.assignable_to(&Type::length()));
+        if !radius_ok {
+            self.error(
+                format!(
+                    "argument 2 of `{}` must be a `Length` radius or a `[Length]` list (one \
+                     per corner), found `{}`",
+                    name,
+                    t1.display()
+                ),
+                *s1,
+            );
+        }
+        Type::Profile
     }
 
     /// Check a call against a USER function's parameter specs, supporting POSITIONAL
@@ -1577,7 +1656,30 @@ impl Checker {
                 }
             }
             "provide" => {
-                self.expect_arity(name, 2, &arg_types, span);
+                if arg_types.len() != 2 && arg_types.len() != 3 {
+                    self.error(
+                        format!(
+                            "`provide` takes 2 or 3 arguments (the optional 3rd is a locator \
+                             solid), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                    );
+                }
+                // The optional 3rd argument is the LOCATOR: a solid whose construction
+                // frame is the interface's mate frame (located interfaces).
+                if let Some((t, s)) = arg_types.get(2) {
+                    if !matches!(t, Type::Solid | Type::Error) {
+                        self.error(
+                            format!(
+                                "the 3rd argument of `provide` (the locator) must be a `Solid`, \
+                                 found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
                 if let Some((t, s)) = arg_types.first() {
                     if !matches!(t, Type::Face | Type::Error) {
                         self.error(
@@ -1659,6 +1761,61 @@ impl Checker {
                         self.error(
                             format!(
                                 "third argument of `bolt` must be a norm fastener (a standard part), found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+            }
+            "panel_mount" => {
+                // `panel_mount(hole, part)` or `panel_mount(hole, part, nut)`: the optional
+                // 3rd argument is the part's own panel NUT — a nut standard part
+                // (`hex_nut(M…)`) or a custom nut `Solid` (E0505 otherwise).
+                if !(2..=3).contains(&arg_types.len()) {
+                    self.error(
+                        format!(
+                            "`panel_mount` takes 2 or 3 argument(s) (hole, part[, nut]), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                    );
+                }
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Face | Type::Error) {
+                        self.error(
+                            format!(
+                                "`panel_mount` operands must be provided interfaces, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+                if let Some((t, s)) = arg_types.get(2) {
+                    // A `Part` (a solid carrying a `.process`) is allowed; eval rejects
+                    // a composite assembly part.
+                    if !matches!(t, Type::StandardPart | Type::Solid | Type::Part | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "third argument of `panel_mount` must be the part's panel nut — a \
+                                 nut standard part (`hex_nut(M…)`) or a nut `Solid` — found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0505",
+                        );
+                    }
+                }
+            }
+            "glue" | "nest" => {
+                self.expect_arity(name, 2, &arg_types, span);
+                // Both operands are provided (and, checked at eval, LOCATED) interfaces.
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Face | Type::Error) {
+                        self.error(
+                            format!(
+                                "`{name}` operands must be provided interfaces, found `{}`",
                                 t.display()
                             ),
                             *s,
@@ -1815,7 +1972,16 @@ impl Scope {
 fn is_reserved_callee(name: &str) -> bool {
     matches!(
         name,
-        "require" | "ensure" | "obligation" | "provide" | "connect" | "bolt" | "bayonet"
+        "require"
+            | "ensure"
+            | "obligation"
+            | "provide"
+            | "connect"
+            | "bolt"
+            | "bayonet"
+            | "glue"
+            | "nest"
+            | "panel_mount"
     )
 }
 
@@ -1843,6 +2009,16 @@ fn join(a: &Type, b: &Type) -> Option<Type> {
         (Type::List(x), Type::List(y)) => Some(Type::List(Box::new(join(x, y)?))),
         _ => None,
     }
+}
+
+/// Whether a user `fn` named `name` would be shadowed by a builtin the evaluator
+/// resolves FIRST (`eval_call`: reserved contract forms, standard-part builders,
+/// then every builtin) — the call-site resolution the declaration can never win.
+fn shadows_builtin(name: &str) -> bool {
+    builtin(name).is_some()
+        || matches!(name, "len" | "shell" | "fillet_profile")
+        || is_reserved_callee(name)
+        || is_standard_builder(name)
 }
 
 /// Whether `name` is a standard-part builder handled by
@@ -1934,6 +2110,14 @@ fn builtin(name: &str) -> Option<Builtin> {
         // large for the smallest edge (E0433), is rejected/failed at geometry lowering,
         // mirroring the fillet (E0429) positivity guard.
         "chamfer" => b(vec![Type::Solid, Type::length()], Type::Solid),
+        // `fillet_in(solid, radius, region)` / `chamfer_in(solid, distance, region)` -> a
+        // Solid with ONLY the edges of `solid` lying ENTIRELY inside-or-on the `region`
+        // solid rounded/bevelled. Works on ANY solid (post-boolean, imported, moved) —
+        // the selection is geometric, not a construction tag. A non-positive size is
+        // E0429/E0432 (the all-edges family), a region that selects no edge is E0483, and
+        // a kernel failure is E0430/E0433, all at geometry lowering.
+        "fillet_in" => b(vec![Type::Solid, Type::length(), Type::Solid], Type::Solid),
+        "chamfer_in" => b(vec![Type::Solid, Type::length(), Type::Solid], Type::Solid),
         // --- Rigid-body transforms (normalize an imported solid's frame) --------
         // `move(solid, dx, dy, dz)` -> a Solid TRANSLATED by the three Length
         // deltas, in its own construction frame (the `box`-style arg shape). The
@@ -1960,6 +2144,22 @@ fn builtin(name: &str) -> Option<Builtin> {
             ],
             Type::Solid,
         ),
+        // `mirror(solid, nx, ny, nz)` -> the solid REFLECTED across the plane through
+        // the origin with normal `(nx, ny, nz)` (Dimensionless, like `rotate`'s axis).
+        // A zero normal is E0489 at lowering.
+        "mirror" => b(
+            vec![
+                Type::Solid,
+                Type::dimensionless(),
+                Type::dimensionless(),
+                Type::dimensionless(),
+            ],
+            Type::Solid,
+        ),
+        // `intersect(a, b)` -> the boolean common volume (E0490 if empty).
+        "intersect" => b(vec![Type::Solid, Type::Solid], Type::Solid),
+        // `cut_opt(base, tool)` -> the OPTIONAL difference (a missing tool is W0491).
+        "cut_opt" => b(vec![Type::Solid, Type::Solid], Type::Solid),
         // --- Selective fillet/chamfer + edge sets (Pillar 2 Phase 2) ------------
         // `fillet_edges(edges, radius)` / `chamfer_edges(edges, distance)` -> a Solid
         // with ONLY the named edges rounded/bevelled. `edges` is an `EdgeSet` (a
@@ -1987,6 +2187,20 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::length(), Type::length()],
             Type::Profile,
         ),
+        // `polygon_profile([(x, y), …])` -> an arbitrary simple polygon through
+        // SECTION-LOCAL points; validity (≥ 3 points, no self-intersection, …) is the
+        // evaluator's E0486. `offset_profile(p, d)` grows (`d > 0`) / shrinks a
+        // profile with round joins (a collapse is E0487 at lowering).
+        // (`fillet_profile`'s radius slot is overloaded `Length | [Length]` and is
+        // checked inline, like `shell`.)
+        "polygon_profile" => b(
+            vec![Type::List(Box::new(Type::Tuple(vec![
+                Type::length(),
+                Type::length(),
+            ])))],
+            Type::Profile,
+        ),
+        "offset_profile" => b(vec![Type::Profile, Type::length()], Type::Profile),
         // `extrude(profile, height, axis)` -> a Solid: the 2D `profile` dragged
         // straight along `axis` (the `+Z` datum) for `height`. `height` is a Length. A
         // non-positive height (E0441), a degenerate profile (E0439), or a kernel build
@@ -2172,6 +2386,15 @@ fn builtin(name: &str) -> Option<Builtin> {
             ],
             Type::Solid,
         ),
+        // --- Pure math (the shared `units::MATH_BUILTINS` table) -----------------
+        // `sin/cos/tan(Angle) -> Dimensionless` so `w * sin(7deg)` is a Length;
+        // `atan2(y: Length, x: Length) -> Angle`; `sqrt(Dimensionless) ->
+        // Dimensionless` (Length² is not a datum dimension, so there is no sqrt of a
+        // Length). A pole of `tan`, `sqrt` of a negative and `atan2(0, 0)` are the
+        // evaluator's E0485.
+        "sin" | "cos" | "tan" => b(vec![Type::angle()], Type::dimensionless()),
+        "atan2" => b(vec![Type::length(), Type::length()], Type::angle()),
+        "sqrt" => b(vec![Type::dimensionless()], Type::dimensionless()),
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
@@ -2892,6 +3115,193 @@ mod tests {
             "fillet_edges(EdgeSet, Length) -> Solid must type-check, got: {:?}",
             error_messages(&r)
         );
+    }
+
+    #[test]
+    fn trig_builtins_type_check_into_length_arithmetic_and_contracts() {
+        let ok = r#"
+            fn part(h: Length = 20.0mm, draft: Angle = 7deg,
+                    inset: Length = h * tan(draft)) -> Solid {
+                let lean: Angle = atan2(inset, h);
+                let k: Dimensionless = sqrt(2) * cos(draft);
+                require(sin(lean) < 0.5);
+                ensure(atan2(inset, h) == draft);
+                return box(h * k, h + inset, 1.0mm);
+            }
+            fn main() { process fdm; emit part(); }
+        "#;
+        let r = typeck(ok);
+        assert!(error_messages(&r).is_empty(), "{:?}", error_messages(&r));
+    }
+
+    #[test]
+    fn trig_builtins_reject_wrong_dimensions_and_arity() {
+        for (bad, why) in [
+            ("sin(1.0mm)", "a Length into sin"),
+            ("cos(0.5)", "a bare number into cos (an Angle is required)"),
+            ("atan2(1.0mm, 30deg)", "an Angle into atan2"),
+            ("sqrt(4.0mm)", "a Length into sqrt"),
+            ("tan(1deg, 2deg)", "two args into tan"),
+            ("atan2(1.0mm)", "one arg into atan2"),
+        ] {
+            let src = format!(
+                r#"
+                fn f() {{ let x = {bad}; }}
+                fn main() {{ process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }}
+            "#
+            );
+            let r = typeck(&src);
+            assert!(
+                error_codes(&r).iter().any(|c| c == "E0100"),
+                "{why} must be E0100, got {:?}",
+                error_messages(&r)
+            );
+        }
+        // A trig result is dimensionless: adding it to a Length is a mismatch.
+        let r = typeck(
+            "fn f() { let x = 1.0mm + sin(10deg); }\n\
+             fn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }",
+        );
+        assert!(!error_messages(&r).is_empty(), "Length + Dimensionless must be rejected");
+    }
+
+    #[test]
+    fn profile_builders_type_check_and_reject_bad_shapes() {
+        let ok = r#"
+            fn part(w: Length = 40.0mm) -> Solid {
+                let p = polygon_profile([(0.0mm, 0.0mm), (w, 0.0mm), (w / 2, w * sin(60deg))]);
+                let q: Profile = fillet_profile(offset_profile(p, 2.0mm), 1.0mm);
+                let r = fillet_profile(rect_profile(w, 10.0mm), [1.0mm, 0.0mm, 1.0mm, 0.0mm]);
+                return extrude(q, 5.0mm, datum_z());
+            }
+            fn main() { process fdm; emit part(); }
+        "#;
+        let r = typeck(ok);
+        assert!(error_messages(&r).is_empty(), "{:?}", error_messages(&r));
+
+        for (bad, why) in [
+            ("polygon_profile([(0, 0), (1, 0), (0, 1)])", "bare-number points"),
+            ("polygon_profile([0.0mm, 1.0mm, 2.0mm])", "a list of Lengths, not points"),
+            ("polygon_profile((0.0mm, 0.0mm))", "a single tuple"),
+            ("offset_profile(rect_profile(1.0mm, 1.0mm), 10deg)", "an Angle offset"),
+            ("offset_profile(box(1.0mm, 1.0mm, 1.0mm), 1.0mm)", "a Solid base"),
+            ("fillet_profile(rect_profile(1.0mm, 1.0mm), 10deg)", "an Angle radius"),
+            ("fillet_profile(rect_profile(1.0mm, 1.0mm), [1, 2])", "a bare-number list"),
+            ("fillet_profile(rect_profile(1.0mm, 1.0mm))", "a missing radius"),
+        ] {
+            let src = format!(
+                r#"
+                fn f() {{ let x = {bad}; }}
+                fn main() {{ process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }}
+            "#
+            );
+            let r = typeck(&src);
+            assert!(
+                error_codes(&r).iter().any(|c| c == "E0100"),
+                "{why} must be E0100, got {:?}",
+                error_messages(&r)
+            );
+        }
+    }
+
+    #[test]
+    fn mirror_intersect_and_cut_opt_type_check() {
+        let ok = r#"
+            fn part() -> Solid {
+                let a = box(10.0mm, 10.0mm, 10.0mm);
+                let both = intersect(mirror(a, 0.0, 1.0, 0.0), move(a, 5.0mm, 0.0mm, 0.0mm));
+                return cut_opt(both, box(1.0mm, 1.0mm, 1.0mm));
+            }
+            fn main() { process fdm; emit part(); }
+        "#;
+        let r = typeck(ok);
+        assert!(error_messages(&r).is_empty(), "{:?}", error_messages(&r));
+        for bad in [
+            "mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0mm, 0.0, 0.0)",
+            "mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0, 0.0)",
+            "intersect(box(1.0mm, 1.0mm, 1.0mm), 1.0mm)",
+            "intersect(box(1.0mm, 1.0mm, 1.0mm))",
+            "cut_opt(box(1.0mm, 1.0mm, 1.0mm), 2.0mm)",
+        ] {
+            let src = format!(
+                "fn f() {{ let x = {bad}; }}\nfn main() {{ process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }}"
+            );
+            let r = typeck(&src);
+            assert!(error_codes(&r).iter().any(|c| c == "E0100"), "{bad}: {:?}", error_messages(&r));
+        }
+    }
+
+    #[test]
+    fn a_user_fn_named_like_a_builtin_is_rejected() {
+        // eval resolves builtins FIRST, so `fn mirror(...)` / `fn sin(...)` could never
+        // run — it must be a loud typeck error, not a silent builtin substitution.
+        for name in ["sin", "atan2", "cut", "len", "require", "cap_screw"] {
+            let src = format!(
+                r#"
+                fn {name}(x: Length) -> Length {{ return x; }}
+                fn main() {{ process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }}
+            "#
+            );
+            let r = typeck(&src);
+            assert!(
+                error_messages(&r).iter().any(|m| m.contains("shadows the builtin")),
+                "`fn {name}` must be rejected, got {:?}",
+                error_messages(&r)
+            );
+        }
+        // An ordinary helper name is fine.
+        let r = typeck(
+            "fn sine_helper(x: Length) -> Length { return x; }\n\
+             fn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }",
+        );
+        assert!(error_messages(&r).is_empty(), "{:?}", error_messages(&r));
+    }
+
+    #[test]
+    fn fillet_in_and_chamfer_in_type_check_on_a_cut_solid() {
+        // `fillet_in(Solid, Length, Solid)` / `chamfer_in(Solid, Length, Solid)` -> Solid
+        // accept ANY solid (here a post-boolean `cut`) plus a region solid.
+        let ok = r#"
+            fn tub() -> Solid {
+                let slotted = cut(box(40.0mm, 30.0mm, 20.0mm),
+                                  move(box(20.0mm, 6.0mm, 16.0mm), 10.0mm, 12.0mm, 5.0mm));
+                let mouth = move(box(24.0mm, 10.0mm, 4.0mm), 8.0mm, 10.0mm, 18.0mm);
+                return chamfer_in(fillet_in(slotted, 1.0mm, mouth), 0.5mm, box(1.0mm, 1.0mm, 1.0mm));
+            }
+            fn main() { process fdm; emit tub(); }
+        "#;
+        let r = typeck(ok);
+        assert!(
+            error_messages(&r).is_empty(),
+            "fillet_in/chamfer_in(Solid, Length, Solid) must type-check, got: {:?}",
+            error_messages(&r)
+        );
+    }
+
+    #[test]
+    fn fillet_in_rejects_an_angle_radius_an_axis_region_and_a_wrong_arity() {
+        for (bad, why) in [
+            ("fillet_in(b, 20deg, b)", "an Angle radius"),
+            ("chamfer_in(b, 1.0mm, datum_z())", "an Axis region"),
+            ("fillet_in(b, 1.0mm)", "a missing region"),
+            ("chamfer_in(1.0mm, b, b)", "a Length where the solid goes"),
+        ] {
+            let src = format!(
+                r#"
+                fn part() -> Solid {{
+                    let b = box(10.0mm, 10.0mm, 10.0mm);
+                    return {bad};
+                }}
+                fn main() {{ process fdm; emit part(); }}
+            "#
+            );
+            let r = typeck(&src);
+            assert!(
+                error_codes(&r).iter().any(|c| c == "E0100"),
+                "{why} must be rejected by typeck (E0100), got: {:?}",
+                error_messages(&r)
+            );
+        }
     }
 
     #[test]

@@ -102,6 +102,29 @@ impl Xform {
     pub fn rotation(ax: f64, ay: f64, az: f64, angle: f64) -> Self {
         rotation_matrix(ax, ay, az, angle)
     }
+
+    /// A pure plane REFLECTION `Xform` (zero translation) across the plane through
+    /// the origin with normal `(nx, ny, nz)` — the Householder matrix `I − 2·n·nᵀ` for
+    /// the normalized `n`. A zero-length normal has no plane and yields the identity
+    /// (the kernel rejects it at lowering with E0489; the dimensioning walk just does
+    /// not move the anchor rather than producing NaNs).
+    ///
+    /// Composed on the RIGHT of a frame it reproduces the kernel's `lower_mirror` — a
+    /// reflection across the plane through the base's LOCAL origin (`frame ∘ M`).
+    pub fn mirror(nx: f64, ny: f64, nz: f64) -> Self {
+        let len = (nx * nx + ny * ny + nz * nz).sqrt();
+        if len <= 0.0 || !len.is_finite() {
+            return Xform::identity();
+        }
+        let n = [nx / len, ny / len, nz / len];
+        let mut r = [[0.0; 3]; 3];
+        for (i, row) in r.iter_mut().enumerate() {
+            for (j, cell) in row.iter_mut().enumerate() {
+                *cell = if i == j { 1.0 } else { 0.0 } - 2.0 * n[i] * n[j];
+            }
+        }
+        Xform { r, t: [0.0, 0.0, 0.0] }
+    }
 }
 
 /// Build a pure-rotation [`Xform`] (zero translation) for an axis-angle rotation
@@ -166,6 +189,21 @@ mod tests {
     fn identity_is_a_no_op() {
         let id = Xform::identity();
         assert!(close(id.apply([3.0, -4.0, 5.0]), [3.0, -4.0, 5.0]));
+    }
+
+    #[test]
+    fn mirror_is_the_householder_reflection() {
+        // Across the YZ plane (normal +X): x flips, y/z stay.
+        let m = Xform::mirror(1.0, 0.0, 0.0);
+        assert!(close(m.apply([3.0, -4.0, 5.0]), [-3.0, -4.0, 5.0]));
+        // A non-unit diagonal normal (1, 1, 0) swaps and negates x/y: (2, 0, 7) -> (0, -2, 7).
+        let d = Xform::mirror(2.0, 2.0, 0.0);
+        assert!(close(d.apply([2.0, 0.0, 7.0]), [0.0, -2.0, 7.0]));
+        // An involution: reflecting twice is the identity.
+        let twice = d.compose(&d);
+        assert!(close(twice.apply([1.5, -2.5, 3.5]), [1.5, -2.5, 3.5]));
+        // A zero normal degrades to the identity (never NaN).
+        assert!(close(Xform::mirror(0.0, 0.0, 0.0).apply([1.0, 2.0, 3.0]), [1.0, 2.0, 3.0]));
     }
 
     #[test]
