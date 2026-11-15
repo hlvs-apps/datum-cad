@@ -1459,6 +1459,36 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// The DISTINCT leaf shapes of a part, in the same pre-order as
+    /// [`Self::part_leaf_shapes`] minus repeats: each nested part is walked ONCE (a
+    /// visited set) and every walked part node is charged one unit of fuel. A doubling
+    /// DAG of reused sub-assemblies (`a1 = assembly(a0, a0)`, …) is therefore linear in
+    /// its distinct parts, and a runaway is `E0300`, never an exponential walk.
+    fn part_leaf_shapes_once(&mut self, pid: PartId, span: Span) -> EvalOut<Vec<ShapeId>> {
+        let mut out = Vec::new();
+        let mut seen_parts = std::collections::BTreeSet::new();
+        let mut seen_leaves = std::collections::BTreeSet::new();
+        let mut stack = vec![pid];
+        while let Some(p) = stack.pop() {
+            if !seen_parts.insert(p) {
+                continue;
+            }
+            self.spend(span)?;
+            match self.design.parts.get(p.0).map(|x| &x.kind) {
+                Some(PartKind::Solid(s)) => {
+                    if seen_leaves.insert(*s) {
+                        out.push(*s);
+                    }
+                }
+                Some(PartKind::Assembly { children, .. }) => {
+                    stack.extend(children.iter().rev().copied());
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
     /// Collect the interface indices CONSUMED by a part's connectors (and its nested
     /// children's), so an EXPOSED interface is one NOT used by an internal joint.
     fn part_consumed_interfaces(&self, pid: PartId, out: &mut std::collections::BTreeSet<usize>) {
@@ -2508,37 +2538,48 @@ impl<'a> Evaluator<'a> {
                     .take()
                     .filter(|n| n.len() == argv.len())
                     .unwrap_or_else(|| vec![None; argv.len()]);
-                for (i, (v, vspan)) in argv.iter().enumerate() {
-                    // Record the member's source name: a leaf gets the binding name; a
-                    // nested sub-assembly's leaves get it as a `outer/inner` prefix.
-                    if let Some(outer) = arg_names.get(i).cloned().flatten() {
-                        match v {
-                            Value::Part {
-                                part: Some(pid), ..
-                            } => {
-                                let mut leaves = Vec::new();
-                                self.part_leaf_shapes(*pid, &mut leaves);
-                                for leaf in leaves {
-                                    let inner = self
-                                        .design
-                                        .member_names
+                // Record each member's source name: a leaf gets the binding name; a
+                // nested sub-assembly's leaves get it as a `outer/inner` prefix. The
+                // inner names are read BEFORE this call pushes any (a reused
+                // sub-assembly never compounds names pushed earlier in this same
+                // call), each nested part is walked once with its distinct leaves,
+                // and every walked node is charged to fuel — a doubling chain of
+                // reused sub-assemblies is linear, and a runaway is E0300, never an
+                // exponential walk / OOM.
+                let mut new_names: Vec<(ShapeId, String)> = Vec::new();
+                let mut inner_names: BTreeMap<ShapeId, Option<String>> = BTreeMap::new();
+                for (i, (v, _)) in argv.iter().enumerate() {
+                    let Some(outer) = arg_names.get(i).cloned().flatten() else {
+                        continue;
+                    };
+                    match v {
+                        Value::Part {
+                            part: Some(pid), ..
+                        } => {
+                            for leaf in self.part_leaf_shapes_once(*pid, span)? {
+                                let members = &self.design.member_names;
+                                let inner = inner_names.entry(leaf).or_insert_with(|| {
+                                    members
                                         .iter()
                                         .rev()
                                         .find(|(s, _)| *s == leaf)
-                                        .map(|(_, n)| n.clone());
-                                    let full = match inner {
-                                        Some(n) => format!("{outer}/{n}"),
-                                        None => outer.clone(),
-                                    };
-                                    self.design.member_names.push((leaf, full));
-                                }
+                                        .map(|(_, n)| n.clone())
+                                });
+                                let full = match inner {
+                                    Some(n) => format!("{outer}/{n}"),
+                                    None => outer.clone(),
+                                };
+                                new_names.push((leaf, full));
                             }
-                            Value::Part { shape, .. } | Value::Shape(shape) => {
-                                self.design.member_names.push((*shape, outer));
-                            }
-                            _ => {}
                         }
+                        Value::Part { shape, .. } | Value::Shape(shape) => {
+                            new_names.push((*shape, outer));
+                        }
+                        _ => {}
                     }
+                }
+                self.design.member_names.extend(new_names);
+                for (i, (v, vspan)) in argv.iter().enumerate() {
                     let (sid, child) = match v {
                         // A composite-Part member: a NESTED assembly. Its union shape
                         // becomes an input of this assembly's union (the solver's
@@ -5427,6 +5468,31 @@ mod tests {
             "expected E0300 fuel exhaustion, got: {:?}",
             r.diagnostics
         );
+    }
+
+    #[test]
+    fn a_doubling_chain_of_reused_sub_assemblies_is_linear_and_fuel_bounded() {
+        // `a{k} = assembly(a{k-1}, a{k-1})`: 2^40 leaf paths, but each distinct part is
+        // walked once for member naming (and charged to fuel), and names are never
+        // compounded from ones pushed earlier in the same call.
+        let mut body = String::from("let a0 = assembly(box(1.0mm, 1.0mm, 1.0mm));\n");
+        for k in 1..=40 {
+            body.push_str(&format!("let a{k} = assembly(a{}, a{});\n", k - 1, k - 1));
+        }
+        let src = format!(
+            "fn main() {{ emit chain(); }}\nfn chain() -> Part {{\n{body}return a40;\n}}"
+        );
+        let t = std::time::Instant::now();
+        let r = eval(&src);
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let names = &r.design.member_names;
+        let last = &names.last().expect("a member name").1;
+        assert!(last.starts_with("a39/a38/") && !last.contains("a39/a39"), "{last}");
+        assert!(names.iter().all(|(_, n)| n.len() < 400), "a compounded name");
+        // The walk is fuel-charged: a tight budget is E0300, never a hang.
+        let r = eval_fuel(&src, 200);
+        assert!(has_code(&r, "E0300"), "{:?}", r.diagnostics);
     }
 
     #[test]

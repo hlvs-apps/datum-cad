@@ -6175,12 +6175,20 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .with_code("E0467"));
         }
         let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
-        if (vb - vr).abs() > tol {
+        let removed = vb - vr;
+        if removed.abs() > tol {
             return Ok(result);
         }
-        // Nothing was removed. Decide WHY by measuring the overlap directly.
+        // Nothing measurable (vs. the body-relative noise floor) was removed. Decide WHY
+        // by measuring the overlap directly. A MISS is only an overlap within the
+        // ABSOLUTE empty epsilon — never the body-relative `tol`, which on a 100 mm
+        // block is 1 mm³ and would swallow a real Ø1 mm hole.
         let overlap = self.backend.common_volume(base, tool).unwrap_or(f64::NAN);
-        if overlap.is_finite() && overlap <= tol {
+        // A real (small) cut: the tool overlaps and the cut removed about that much.
+        if overlap.is_finite() && overlap > EMPTY_EPS && removed >= 0.5 * overlap {
+            return Ok(result);
+        }
+        if overlap.is_finite() && overlap <= EMPTY_EPS {
             self.warnings.push(
                 Diagnostic::warning(
                     "cut_opt removed no material: the tool does not reach the base, so the base \

@@ -180,24 +180,8 @@ pub fn prove_retention(
             && reach_without[probe.member].get(b).copied().unwrap_or(false)
     };
     // Deterministic fixpoint: at most n rounds, each admitting newly-retained members.
-    for _ in 0..n {
-        let mut changed = false;
-        for lp in &pending {
-            if retained[lp.member] {
-                continue;
-            }
-            let all_hold = probes.iter().filter(|p| p.member == lp.member).all(|p| {
-                p.symmetric || p.hits.iter().any(|&b| qualifies(p, b, &retained))
-            });
-            if all_hold {
-                retained[lp.member] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let pending_members: Vec<usize> = pending.iter().map(|l| l.member).collect();
+    retention_fixpoint(&pending_members, &probes, &mut retained, qualifies);
 
     let results = probes
         .iter()
@@ -252,6 +236,39 @@ pub fn prove_retention(
         })
         .collect();
     RetentionReport { results }
+}
+
+/// The deterministic constrained-blocker fixpoint: at most `retained.len()` rounds, in
+/// member order, each admitting a pending member whose every probe holds (symmetric,
+/// or blocked by a qualifying member). A member with NO probes proves nothing and is
+/// never admitted — a vacuous `all()` would otherwise let it certify others as their
+/// blocker while itself staying pending forever.
+fn retention_fixpoint(
+    pending: &[usize],
+    probes: &[Probe],
+    retained: &mut [bool],
+    qualifies: impl Fn(&Probe, usize, &[bool]) -> bool,
+) {
+    for _ in 0..retained.len() {
+        let mut changed = false;
+        for &m in pending {
+            if retained.get(m).copied().unwrap_or(true) {
+                continue;
+            }
+            let mut mine = probes.iter().filter(|p| p.member == m).peekable();
+            let all_hold = mine.peek().is_some()
+                && mine.all(|p| {
+                    p.symmetric || p.hits.iter().any(|&b| qualifies(p, b, retained))
+                });
+            if all_hold {
+                retained[m] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 /// Fold a [`RetentionReport`] into the loose report: a member whose every claim
@@ -621,6 +638,45 @@ mod tests {
         let g = build_graph(&d);
         assert_eq!(reach_avoiding(&g, 1), vec![true, false]);
         assert_eq!(reach_avoiding(&g, 0), vec![true, false]);
+    }
+
+    #[test]
+    fn a_pending_member_with_no_probes_is_never_retained_nor_a_blocker() {
+        // Member 1 is pending with NO probes; member 2's only blocker is member 1. A
+        // vacuous `all()` would admit #1, which would then certify #2.
+        let claim = RetentionClaim {
+            connector: 0,
+            kind: ClaimKind::Lift,
+            axis: [0.0, 0.0, 1.0],
+            point: [0.0, 0.0, 0.0],
+            partner: 0,
+        };
+        let probes = vec![Probe {
+            member: 2,
+            claim,
+            symmetric: false,
+            hits: vec![1],
+            tainted: false,
+        }];
+        let mut retained = vec![true, false, false];
+        retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
+            b != p.member && r[b]
+        });
+        assert_eq!(retained, vec![true, false, false]);
+        // With a real (holding) probe for #1, both are admitted in member order.
+        let mut probes = probes;
+        probes.push(Probe {
+            member: 1,
+            claim,
+            symmetric: true,
+            hits: Vec::new(),
+            tainted: false,
+        });
+        let mut retained = vec![true, false, false];
+        retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
+            b != p.member && r[b]
+        });
+        assert_eq!(retained, vec![true, true, true]);
     }
 
     #[test]

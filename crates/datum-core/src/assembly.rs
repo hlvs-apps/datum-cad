@@ -1571,8 +1571,9 @@ type TwistRow = [f64; 6];
 /// A `nest` contributes its four hard rows (in-plane translation, tilts) and two
 /// CLAIMS (lift out along its axis, spin about it). If the hard rows plus all claim
 /// rows reach rank 6 but the hard rows alone do not, the part is
-/// [`LooseReason::PendingRetention`] with exactly the claims whose removal drops the
-/// rank (the ones geometry must prove). If even the claims cannot reach rank 6, the
+/// [`LooseReason::PendingRetention`] with the claims whose removal drops the rank (the
+/// ones geometry must prove), topped up greedily with redundant claims until the kept
+/// ones complete the rank. If even the claims cannot reach rank 6, the
 /// part is definitely loose ([`LooseReason::ResidualFreedom`]).
 fn located_dof(
     design: &Design,
@@ -1604,12 +1605,46 @@ fn located_dof(
     // INDEPENDENTLY of it: a cover glued only to a nested disc rides out with the
     // disc, so it must not count as fixing the disc (the "neighbours are fixed" tally
     // would otherwise false-pass the pair).
+    //
+    // Nor may a partner anchored only THROUGH a nest (whose retention is unproven
+    // here) fix a member that is itself nested: two parts each nested in the tray and
+    // glued to each other would otherwise each count the other as fixed, neither
+    // would stay pending, and the pair that lifts out together would pass with no
+    // retention claim. Such a member keeps a non-nest connector only if its partner
+    // reaches ground through non-nest connectors (or is the body of the member's own
+    // nest, which it rides with), so it stays pending with its nest claims and
+    // retention is actually probed. A member with no SUPPORTING nest of its own (none,
+    // or only nests whose partner hangs on it) may still ride on a nested partner:
+    // that partner stays pending and is probed itself.
+    let is_nest = |e: &AssemblyEdge| {
+        design
+            .connectors
+            .get(e.connector)
+            .is_some_and(|c| c.kind == ConnectorKind::Nested)
+    };
     let reach = reach_avoiding(graph, member);
+    let partner_of = |e: &AssemblyEdge| if e.a == member { e.b } else { e.a };
+    let own_nest = located
+        .iter()
+        .any(|e| is_nest(e) && reach.get(partner_of(e)).copied().unwrap_or(false));
+    let hard_reach = if own_nest {
+        reach_avoiding_by(graph, member, |e| !is_nest(e))
+    } else {
+        reach.clone()
+    };
+    let nest_bodies: Vec<usize> = located
+        .iter()
+        .filter(|e| is_nest(e) && e.b == member)
+        .map(|e| e.a)
+        .collect();
     let located: Vec<&AssemblyEdge> = located
         .into_iter()
         .filter(|e| {
-            let partner = if e.a == member { e.b } else { e.a };
+            let partner = partner_of(e);
             reach.get(partner).copied().unwrap_or(false)
+                && (is_nest(e)
+                    || hard_reach.get(partner).copied().unwrap_or(false)
+                    || nest_bodies.contains(&partner))
         })
         .collect();
     if located.is_empty() {
@@ -1742,7 +1777,7 @@ fn located_dof(
     }
     // Only the nest claims stand between this part and full constraint: keep the
     // claims whose removal drops the rank (the ones geometry must prove).
-    let needed: Vec<RetentionClaim> = (0..claims.len())
+    let mut keep: Vec<usize> = (0..claims.len())
         .filter(|&k| {
             let mut rows = hard.clone();
             rows.extend(
@@ -1754,8 +1789,32 @@ fn located_dof(
             );
             twist_rank(&rows) < 6
         })
-        .map(|k| claims[k].0)
         .collect();
+    // Redundant claims (two parallel nests each duplicate the other's lift) are not
+    // individually needed, yet proving none of them proves nothing: top the kept set
+    // up greedily, in claim order, with every claim that still raises the rank, so the
+    // kept claims alone (with the hard rows) reach rank 6.
+    let mut rows = hard.clone();
+    rows.extend(keep.iter().map(|&k| claims[k].1));
+    let mut rank = twist_rank(&rows);
+    for (k, (_, row)) in claims.iter().enumerate() {
+        if rank >= 6 {
+            break;
+        }
+        if keep.contains(&k) {
+            continue;
+        }
+        rows.push(*row);
+        let r = twist_rank(&rows);
+        if r > rank {
+            keep.push(k);
+            rank = r;
+        } else {
+            rows.pop();
+        }
+    }
+    keep.sort_unstable();
+    let needed: Vec<RetentionClaim> = keep.iter().map(|&k| claims[k].0).collect();
     let what: Vec<&str> = needed
         .iter()
         .map(|c| match c.kind {
@@ -1780,6 +1839,15 @@ fn located_dof(
 /// passing through `avoid` (`avoid == 0` yields only the ground). Deterministic DFS
 /// over the edge list.
 pub fn reach_avoiding(graph: &AssemblyGraph, avoid: usize) -> Vec<bool> {
+    reach_avoiding_by(graph, avoid, |_| true)
+}
+
+/// [`reach_avoiding`] over only the edges `keep` accepts.
+fn reach_avoiding_by(
+    graph: &AssemblyGraph,
+    avoid: usize,
+    keep: impl Fn(&AssemblyEdge) -> bool,
+) -> Vec<bool> {
     let n = graph.parts.len();
     let mut seen = vec![false; n];
     if n == 0 {
@@ -1791,7 +1859,7 @@ pub fn reach_avoiding(graph: &AssemblyGraph, avoid: usize) -> Vec<bool> {
     }
     let mut stack = vec![0usize];
     while let Some(cur) = stack.pop() {
-        for e in &graph.edges {
+        for e in graph.edges.iter().filter(|e| keep(e)) {
             let other = if e.a == cur {
                 e.b
             } else if e.b == cur {
@@ -3039,6 +3107,78 @@ mod tests {
         let disc = report.loose.iter().find(|l| l.member == 1).expect("disc flagged");
         assert_eq!(disc.reason, LooseReason::PendingRetention);
         assert!(report.loose.iter().all(|l| l.member != 2), "the cap itself is held by the disc");
+    }
+
+    #[test]
+    fn two_nested_parts_glued_only_to_each_other_stay_pending_retention() {
+        // The disc nests in the pocket, the cap in the lip; they are bonded only to
+        // EACH OTHER. Each partner reaches ground only through its own unproven nest,
+        // so the bond must not fix either: both stay pending with nest claims (the
+        // pair lifts out together), never "fully constrained" with zero claims.
+        let src = NEST_TRAY
+            .replace(
+                "JOIN",
+                "nest(tray.pocket, disc.seat); nest(tray.lip, cap.seat); \
+                 glue(disc.top, cap.under)",
+            )
+            .replace(
+                "provide(disc.seat, Seat { d: 20.0mm }, disc);",
+                "provide(disc.seat, Seat { d: 20.0mm }, disc);
+                 provide(disc.top, Seat { d: 20.0mm }, move(disc, 0.0mm, 0.0mm, 2.0mm));
+                 provide(tray.lip, Seat { d: 20.0mm }, move(pocket, 0.0mm, 0.0mm, 2.0mm));
+                 let cap = box(30.0mm, 30.0mm, 2.0mm);
+                 provide(cap.under, Seat { d: 20.0mm }, cap);
+                 provide(cap.seat, Seat { d: 20.0mm }, cap);",
+            )
+            .replace("assembly(tray, disc)", "assembly(tray, disc, cap)");
+        let d = design_of(&src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        assert!(frame_diagnostics(&d, &g, &s).is_empty());
+        let report = loose_parts(&d, &g, &s);
+        for m in [1, 2] {
+            let lp = report
+                .loose
+                .iter()
+                .find(|l| l.member == m)
+                .unwrap_or_else(|| panic!("member {m} must stay flagged: {report:?}"));
+            assert_eq!(lp.reason, LooseReason::PendingRetention, "{lp:?}");
+            assert!(!lp.claims.is_empty(), "{lp:?}");
+        }
+    }
+
+    #[test]
+    fn two_parallel_nests_keep_a_rank_completing_claim() {
+        // A board nested in TWO parallel pockets: each lift row duplicates the other,
+        // so no claim is individually needed — yet the hard rows reach only rank 5.
+        // The kept claims must still complete the rank (never an empty claim list).
+        let src = r#"
+            struct Seat { d: Length }
+            fn main() { emit a(); }
+            fn a() -> Part {
+                let axis: Axis = datum_z();
+                let p1 = move(cylinder(8.0mm, 10.0mm, axis), 15.0mm, 20.0mm, 7.0mm);
+                let p2 = move(cylinder(8.0mm, 10.0mm, axis), 35.0mm, 20.0mm, 7.0mm);
+                let tray = cut(cut(box(50.0mm, 40.0mm, 10.0mm), p1), p2);
+                provide(tray.p1, Seat { d: 8.0mm }, p1);
+                provide(tray.p2, Seat { d: 8.0mm }, p2);
+                let board = box(30.0mm, 10.0mm, 2.0mm);
+                provide(board.s1, Seat { d: 8.0mm }, cylinder(8.0mm, 1.0mm, axis));
+                provide(board.s2, Seat { d: 8.0mm }, move(cylinder(8.0mm, 1.0mm, axis), 20.0mm, 0.0mm, 0.0mm));
+                nest(tray.p1, board.s1);
+                nest(tray.p2, board.s2);
+                return assembly(tray, board);
+            }
+        "#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        assert!(frame_diagnostics(&d, &g, &s).is_empty());
+        let report = loose_parts(&d, &g, &s);
+        let lp = report.loose.iter().find(|l| l.member == 1).expect("board flagged");
+        assert_eq!(lp.reason, LooseReason::PendingRetention, "{lp:?}");
+        let kinds: Vec<ClaimKind> = lp.claims.iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, vec![ClaimKind::Lift], "{lp:?}");
     }
 
     #[test]

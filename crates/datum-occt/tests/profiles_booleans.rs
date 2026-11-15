@@ -303,6 +303,19 @@ fn cut_opt_that_reaches_the_base_is_exactly_cut() {
 }
 
 #[test]
+fn cut_opt_keeps_a_small_cut_in_a_large_block() {
+    // 0.5 mm³ removed from a 10⁶ mm³ block: below the body-relative no-op floor
+    // (1e-6·V = 1 mm³), but a real cut — never the uncut base plus a false W0491.
+    let (v, warnings, _) = build_with_warnings(
+        "return cut_opt(box(100.0mm, 100.0mm, 100.0mm), \
+         move(box(1.0mm, 1.0mm, 1.0mm), 10.0mm, 10.0mm, 99.5mm));",
+    );
+    close(v, 1.0e6 - 0.5, 1e-12, "the block minus the 0.5 mm³ notch");
+    assert!(v < 1.0e6, "the notch was removed: {v}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
 fn cut_opt_that_swallows_the_base_is_still_e0467() {
     let d = lower_err(
         "return cut_opt(box(5.0mm, 5.0mm, 5.0mm), move(box(20.0mm, 20.0mm, 20.0mm), -5.0mm, -5.0mm, -5.0mm));",

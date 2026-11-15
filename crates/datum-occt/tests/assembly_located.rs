@@ -225,6 +225,32 @@ fn a_panel_mounted_socket_passes_through_its_hole_and_is_fully_constrained() {
 }
 
 #[test]
+fn a_located_bayonet_is_not_ordered_by_a_straight_withdrawal_alone() {
+    // The plug sits on the plate top (a straight +Z withdrawal is clear), but its
+    // bayonet twist is not swept: Indeterminate, never Ordered.
+    let src = r#"
+        struct Lug { d: Length }
+        fn main() { emit a(); }
+        fn a() -> Part {
+            let z: Axis = datum_z();
+            let plate = box(40.0mm, 40.0mm, 2.0mm);
+            provide(plate.mouth, Lug { d: 10.0mm }, move(cylinder(10.0mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm));
+            let plug = cylinder(14.0mm, 3.0mm, z);
+            provide(plug.seat, Lug { d: 10.0mm }, cylinder(10.0mm, 1.0mm, z));
+            bayonet(plate.mouth, plug.seat, 30deg);
+            return assembly(plate, plug);
+        }
+    "#;
+    let d = design_of(src);
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    let mut b = OcctBackend::new();
+    let order = solve_order(&d, &g, &s, &mut b);
+    assert_eq!(order.outcome, OrderOutcome::Indeterminate, "{}", order.detail);
+    assert!(order.detail.contains("bayonet"), "{}", order.detail);
+}
+
+#[test]
 fn a_part_nested_in_a_tilted_pocket_is_placed_and_collision_free() {
     // A 30°-tilted round pocket (the cutter is the locator) in a thick block.
     let src = r#"

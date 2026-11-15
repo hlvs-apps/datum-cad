@@ -498,18 +498,26 @@ fn solve_order_located(
     // Withdrawal axis per member (ground: none).
     let mut axes: Vec<[f64; 3]> = vec![[0.0, 0.0, 1.0]; n];
     for (m, axis) in axes.iter_mut().enumerate().skip(1) {
-        if let Some(a) =
-            crate::assembly::located_withdrawal_axis(design, graph, solved, &parents, m)
-        {
-            *axis = a;
-            continue;
-        }
-        // A legacy-placed member: the `+Z` drop is only sound for a pure translation;
-        // a bayonet parent's twist cannot be a straight drop either.
+        // A bayonet parent's twist cannot be a straight withdrawal — located or not:
+        // only straight translation is swept here, so the twist motion is unchecked.
         let bayonet_parent = parents[m]
             .and_then(|ei| graph.edges.get(ei))
             .and_then(|e| design.connectors.get(e.connector))
             .is_some_and(|c| matches!(c.kind, ConnectorKind::Bayonet { .. }));
+        if let Some(a) =
+            crate::assembly::located_withdrawal_axis(design, graph, solved, &parents, m)
+        {
+            if bayonet_parent {
+                return indeterminate(format!(
+                    "insertion order is indeterminate: part #{m} is locked by a bayonet twist, \
+                     and only a straight withdrawal along its mate axis is checked (the twist \
+                     motion is not swept); not silently reported as assemblable"
+                ));
+            }
+            *axis = a;
+            continue;
+        }
+        // A legacy-placed member: the `+Z` drop is only sound for a pure translation.
         let rotated = solved
             .placement(m)
             .is_some_and(|tf| !(tf.is_finite() && tf.rotation_is_identity()));
