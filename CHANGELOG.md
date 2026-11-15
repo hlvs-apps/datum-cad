@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## Unreleased
+## [0.11.0.0] - 2026-11-15
 
 ### Added
 
@@ -65,6 +65,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Pre-landing review fixes.** Naming the members of a nested `assembly()` walks each sub-part
+  once and is fuel-bounded (a doubling chain of reused sub-assemblies no longer exhausts memory;
+  a runaway is `E0300`). `cut_opt` keeps a real small cut in a large body instead of reporting a
+  `W0491` miss. Two nested parts joined only to each other no longer count each other as fixed,
+  so they stay pending retention instead of passing as "no loose parts". A member with no
+  retention probes is never counted as retained or as a blocker. A located bayonet is
+  `Indeterminate` until its twist motion is checked, instead of `Ordered` after a straight
+  withdrawal alone.
 - **Part STEP exports are byte-deterministic.** `datum build -o part.step` pins the FILE_NAME header
   (name = the output file name, time stamp `1970-01-01T00:00:00`, author/organisation `datum`) with
   the same helper the assembled export uses, and names the PRODUCT after the file stem (OCCT's default
