@@ -20,6 +20,7 @@
 #include <fstream>
 #include <array>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -150,6 +151,8 @@
 #include <StlAPI_Writer.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_TShape.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
@@ -255,9 +258,43 @@ void OcctCtx::arena_truncate(std::size_t len, std::uint64_t mark_epoch) {
 }
 
 // ---- the geometry MEMO (P2) ------------------------------------------------------
-// A deep copy (BRepBuilderAPI_Copy: geometry copied, no triangulation) shares NO TShape
-// with its source, so a destructive boolean, a mesh or a tolerance fix applied to one
-// copy can never reach another — each instance behaves exactly like an independent build.
+// Every TShape of `s` (the root and all its sub-shapes), by identity. Membership tests
+// only — the set's pointer order never reaches a result.
+static void memo_collect_tshapes(const TopoDS_Shape& s,
+                                 std::set<const TopoDS_TShape*>& out) {
+  if (!out.insert(s.TShape().get()).second) {
+    return;  // a shared sub-shape: already walked
+  }
+  for (TopoDS_Iterator it(s, Standard_False, Standard_False); it.More(); it.Next()) {
+    memo_collect_tshapes(it.Value(), out);
+  }
+}
+
+// Whether `s` (or any sub-shape) is one of the TShapes in `src`.
+static bool memo_shares_tshape(const TopoDS_Shape& s,
+                               const std::set<const TopoDS_TShape*>& src,
+                               std::set<const TopoDS_TShape*>& seen) {
+  const TopoDS_TShape* t = s.TShape().get();
+  if (src.count(t) != 0) {
+    return true;
+  }
+  if (!seen.insert(t).second) {
+    return false;
+  }
+  for (TopoDS_Iterator it(s, Standard_False, Standard_False); it.More(); it.Next()) {
+    if (memo_shares_tshape(it.Value(), src, seen)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A deep copy (BRepBuilderAPI_Copy: geometry copied, no triangulation) that shares NO
+// TShape with its source, so a destructive boolean, a mesh or a tolerance fix applied to
+// one copy can never reach another — each instance behaves exactly like an independent
+// build. The copier returns a GEOMETRY-FREE part (an empty compound — e.g. a cut that
+// removed everything) unchanged, i.e. SHARED; such a shape is refused (the lowering then
+// simply rebuilds it), so the no-sharing contract is verified, never assumed.
 static TopoDS_Shape memo_deep_copy(const TopoDS_Shape& s, const char* what) {
   if (s.IsNull()) {
     throw std::runtime_error(std::string(what) + ": the shape is null");
@@ -269,6 +306,14 @@ static TopoDS_Shape memo_deep_copy(const TopoDS_Shape& s, const char* what) {
   TopoDS_Shape out = copier.Shape();
   if (out.IsNull()) {
     throw std::runtime_error(std::string(what) + ": the deep copy is null");
+  }
+  std::set<const TopoDS_TShape*> src;
+  memo_collect_tshapes(s, src);
+  std::set<const TopoDS_TShape*> seen;
+  if (memo_shares_tshape(out, src, seen)) {
+    throw std::runtime_error(std::string(what) +
+                             ": the copy would share topology with its source (a "
+                             "geometry-free part); not memoized");
   }
   return out;
 }
