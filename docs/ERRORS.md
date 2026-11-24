@@ -273,13 +273,16 @@ are the runtime-semantic ones typeck cannot see.
 ### Budget / arithmetic / names
 
 #### E0300 — evaluation budget exceeded (genuinely fires)
-Fuel ran out (per-step + per-`for`-iteration). Even a huge `for` range terminates here rather than
-hanging. Message: `evaluation budget exceeded: the design did not reduce within the step limit`.
+Fuel ran out (per-step + per-`for`-iteration + one step per list element COPIED — reading a list
+binding or passing it to a function copies it; `xs[i]` / `len(xs)` read in place). Even a huge
+`for` range terminates here rather than hanging, and repeatedly copying a big list stops here
+rather than exhausting memory. Message: `evaluation budget exceeded: the design did not reduce within the step limit`.
 ```
 fn main() { for i in 0..1000000000 { } emit cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0300]
 ```
 **Fix:** shrink the loop bound / nesting. A design should not need billions of iterations; if you
-generated a giant range, reduce it to the count you actually need.
+generated a giant range, reduce it to the count you actually need. Index a big list (`xs[i]`)
+instead of copying it per element.
 
 #### E0301 — bad numeric literal at eval
 `quantity_from_literal` failed (e.g. an impossible unit conversion). Message comes from the units
@@ -732,11 +735,14 @@ fn main() { process fdm { running_clearance: 0.3 }; emit box(1mm, 1mm, 1mm); }  
 whole number `>= 1`; `top_layers` / `bottom_layers` whole `>= 0`; clearances and
 tolerances in `[0mm, 5mm]`; `line_width` / `layer_height` in `(0mm, 5mm]`;
 `infill_stiffness_exponent` in `[1, 4]`. Message: `` setting `infill` of `fdm` must be in
-(0, 1] (1 = solid), got 2 ``. The cross-field rule `layer_height <= line_width` is checked on
-the layered settings (defaults ← the declared block ← the literal): `` `layer_height` (0.5mm)
-must not exceed `line_width` (0.45mm) … ``; where it only fails once an assembly's and a
-member's `fdm { … }` fields combine, it is reported after `main` at the member: `` this part's
-resolved FDM settings (its own and its assemblies') are unprintable: … ``.
+(0, 1] (1 = solid), got 2 ``. The cross-field rule `layer_height <= line_width` is checked
+where it is FINAL: on the declared `process fdm { … };` block (over the defaults) and on a
+literal that writes both fields itself — `` `layer_height` (0.5mm) must not exceed `line_width`
+(0.45mm) … `` at the field — and otherwise on each part's RESOLVED settings (defaults ← the
+declared block ← its assemblies' ← its own), reported after `main` at the part: `` this part's
+resolved FDM settings (the declared block, its assemblies' and its own) are unprintable: … ``.
+(A part literal writing one of the two fields is not judged alone: an enclosing assembly may
+supply the other.)
 ```
 fn main() { process fdm { infill: 20 }; emit box(1mm, 1mm, 1mm); }   // [E0702] 20 % is 0.2
 fn main() { process fdm { layer_height: 0.5mm }; emit box(1mm, 1mm, 1mm); }   // [E0702] > line_width
@@ -783,23 +789,36 @@ geometry disagree:
   that assigned nothing is made by the build default — which agrees with an assignment of
   that same process). Message: `` this part's process is the build default `fdm` here, but
   the same part (another name bound to the same geometry) was assigned `cnc_mill` … ``;
-- two names WRITE different values: another process or other settings
+- two BINDINGS WRITE different values: another process or other settings
   (`` this part's process is `fdm { infill: 0.1 }` here, but the same part (bound to `a`) was
   assigned `fdm { infill: 1.0 }` … ``), or another material
   (`` this part's material is `pla` here, but the same part (bound to `a`) was assigned
-  `petg` … ``). Re-assigning through the SAME name is a plain update.
+  `petg` … ``). A binding is one `let`, parameter or loop variable INSTANCE, not a name: two
+  calls of one function (or two loop iterations) are two bindings even when they use the same
+  name (`` … (through another binding also named `p`) … ``). Every binding that writes a field
+  must write the same value — once a second binding wrote it, any differing write is the
+  error, whichever binding makes it. Re-assigning through the SAME binding is a plain update
+  only while no other binding has written that field.
 ```
 fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_mill; emit a; }   // [E0707]
 fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = pla; emit a; }   // [E0707]
+fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = petg;
+            b.material = pla; emit a; }                                    // [E0707] `a` said petg
 ```
 **Fix:** build a separate part (call the builder again) for each process.
 
-The same code fires when ONE part (or sub-assembly) is a member of two `assembly(...)`s that
-make it differently — another process, other FDM settings, or another material — so it would
-otherwise silently follow whichever assembly came first. Message: `` this assembly makes a
-member part [fdm, aluminium_6061], but another assembly containing the same part makes it
-[cnc_mill, aluminium_6061] … `` (the other assembly is labelled). Only `assembly(...)` passes
-assignments on to its members; a `union(...)` passes nothing.
+The same code fires when ONE part is reached through two `assembly(...)`s (directly, or
+through a shared sub-assembly) that make it differently — another process, other FDM settings,
+or another material — so it would otherwise silently follow whichever assembly came first.
+What counts is what the PART resolves to: a sub-assembly placed in two differently-assigned
+assemblies is fine when its parts' own assignments win in both. Message: `` this assembly
+makes a member part [fdm, aluminium_6061], but another assembly containing the same part makes
+it [cnc_mill, aluminium_6061] … `` — at the assembly whose own assignment differs (else the
+outermost assembly that way came down from), with the other one labelled; one clash shared by
+the parts of a sub-assembly is reported once. A `union(...)` passes on what it assigns or
+inherits (its members are the parts, as in `datum export`); a bare preview union that assigns
+nothing and sits in no assembly passes nothing — so a union that gives one of an assembly's
+parts another material is this clash too.
 ```
 fn main() { let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061;
             let s1 = assembly(b); s1.process = cnc_mill;

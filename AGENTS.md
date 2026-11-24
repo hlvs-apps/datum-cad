@@ -306,7 +306,11 @@ These hold across the codebase; preserve them in any change:
   output or IR.
 - **Total, fuel-limited evaluator.** There is no I/O, no randomness, no unbounded
   loop. The evaluator is bounded by fuel; a runaway is the compile error `E0300`,
-  never a hang. This is the untrusted-AI sandbox property — keep it total.
+  never a hang. This is the untrusted-AI sandbox property — keep it total. Work AND
+  memory are bounded by fuel: whatever is super-linear or materializes data is charged
+  BEFORE it happens — every list cell built (a step per literal / comprehension
+  element) or COPIED (`charge_copy` on every read of a bound list; `xs[i]` / `len(xs)`
+  read in place), and every point a builtin stores in the IR.
 - **No silent failures.** Every error is a localized E-code with a source span,
   never a panic / `unwrap` on a production path. Add a new E-code (see
   `diag.rs` / `docs/ERRORS.md`) rather than failing silently.

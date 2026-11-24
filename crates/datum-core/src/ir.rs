@@ -2061,10 +2061,12 @@ pub struct Manufacturing {
     /// placed compound of an `assembly(...)` (whose settings/material its members
     /// inherit). Two names bound to the same geometry are the same part.
     pub parts: BTreeMap<ShapeId, PartSpec>,
-    /// The placed compounds built by `assembly(...)` — the ONLY containers whose
-    /// assignments their members inherit. A `union(...)` compound groups geometry; it
-    /// is not a part and passes nothing on (W2 review: a preview `union(a, b)` must
-    /// not hide an assembly's material from `a`).
+    /// The placed compounds built by `assembly(...)` — containers whose assignments
+    /// their members always inherit. A `union(...)` compound groups geometry: the part
+    /// list flattens it to its members, so it passes on what it assigns itself or
+    /// inherits from an enclosing container (W3a review) — but a bare preview
+    /// `union(a, b)` (no assignments, in no container) passes nothing and so never
+    /// hides an assembly's material from `a` (W2 review).
     pub assemblies: std::collections::BTreeSet<ShapeId>,
 }
 
@@ -2117,13 +2119,24 @@ pub struct PartManufacturing {
 struct MfgContext {
     /// The innermost assigned process ident.
     process: Option<String>,
-    /// Per process ident, the assigned settings layered outermost-first (inner wins).
+    /// The settings assigned with [`Self::process`], layered outermost-first (inner
+    /// wins), keyed by that process ident. Only the process IN FORCE keeps its layers:
+    /// a nearer assignment of another process drops the outer ones (W3a review: stale
+    /// layers of overridden processes made equal contexts compare unequal).
     settings: BTreeMap<String, BTreeMap<String, Quantity>>,
     /// The innermost assigned material ident.
     material: Option<String>,
     /// The span of the assignment that gave [`Self::material`] (diagnostics only — not
     /// part of [`Self::equivalent`]).
     material_span: Option<Span>,
+    /// Diagnostics only (not part of [`Self::equivalent`]): the assembly whose own
+    /// assignment gave [`Self::process`] / the innermost settings / [`Self::material`]
+    /// (`None` for the part's own assignment, or when unset) …
+    process_src: Option<ShapeId>,
+    settings_src: Option<ShapeId>,
+    material_src: Option<ShapeId>,
+    /// … and the outermost assembly this context came down from.
+    origin: Option<ShapeId>,
 }
 
 impl MfgContext {
@@ -2134,24 +2147,59 @@ impl MfgContext {
             && self.material == other.material
     }
 
-    /// This context with `spec` (a node's own assignments) layered on top.
-    fn with(&self, spec: Option<&PartSpec>) -> MfgContext {
+    /// This context with `spec` (a node's own assignments) layered on top; `src` is the
+    /// node when it is an assembly (`None` for a member part's own assignments).
+    fn with(&self, spec: Option<&PartSpec>, src: Option<ShapeId>) -> MfgContext {
         let Some(spec) = spec else {
             return self.clone();
         };
         let mut c = self.clone();
         if let Some(p) = &spec.process {
+            if c.process.as_deref() != Some(p.as_str()) {
+                // Another process: the settings layered for the outer one do not apply.
+                c.settings.retain(|k, _| k == p);
+                c.settings_src = None;
+            }
             c.process = Some(p.clone());
+            c.process_src = src;
             let layer = c.settings.entry(p.clone()).or_default();
             for (k, v) in &spec.settings {
                 layer.insert(k.clone(), *v);
+            }
+            if !spec.settings.is_empty() {
+                c.settings_src = src;
             }
         }
         if let Some(m) = &spec.material {
             c.material = Some(m.clone());
             c.material_span = spec.material_span;
+            c.material_src = src;
         }
         c
+    }
+
+    /// The assembly to name for the `E0707` between `self` and `other`, which resolve
+    /// to `mine` / `theirs`: the source of the first differing field (process, then
+    /// material, then settings), else the assembly the context came down from.
+    fn blame(
+        &self,
+        other: &MfgContext,
+        mine: &PartManufacturing,
+        theirs: &PartManufacturing,
+    ) -> (Option<ShapeId>, Option<ShapeId>) {
+        let (a, b) = if mine.process != theirs.process {
+            (self.process_src, other.process_src)
+        } else if mine.material.map(|m| m.ident) != theirs.material.map(|m| m.ident) {
+            (self.material_src, other.material_src)
+        } else {
+            (self.settings_src, other.settings_src)
+        };
+        let (a, b) = (a.or(self.origin), b.or(other.origin));
+        if a == b {
+            (self.origin, other.origin)
+        } else {
+            (a, b)
+        }
     }
 
     /// A short `[process, material]` description for a conflict diagnostic.
@@ -2215,9 +2263,10 @@ pub struct ManufacturingConflict {
     /// The member reached through both assemblies (a leaf part, or a sub-assembly's
     /// compound).
     pub part: ShapeId,
-    /// The assembly (compound shape) through which the first resolution arrives.
+    /// The assembly (compound shape) that makes it the first way: the one whose own
+    /// assignment differs, else the outermost assembly that resolution came down from.
     pub first: ShapeId,
-    /// The assembly through which the differing resolution arrives.
+    /// The assembly that makes it the differing way (chosen the same way).
     pub second: ShapeId,
     /// `[process, material]` through `first`.
     pub first_makes: String,
@@ -2225,23 +2274,27 @@ pub struct ManufacturingConflict {
     pub second_makes: String,
 }
 
-/// More distinct contexts than this reaching one node is reported as a conflict at
+/// More distinct contexts than this reaching one CONTAINER is reported as a conflict at
 /// once (no realistic design gets near it; it bounds the per-node work).
 const MAX_CONTEXTS_PER_NODE: usize = 8;
 
 /// Every part's RESOLVED manufacturing, computed in ONE linear pass over the design
 /// (W2 review: per-part re-walks were quadratic outside the fuel budget).
 ///
-/// Walks the shapes from the highest id down (an assembly's compound is always built
-/// after its members, so every parent is visited before its children), carrying the
-/// distinct [`MfgContext`]s that reach each node through its `assembly(...)` parents.
-/// A node reached with contexts that resolve DIFFERENTLY is a
-/// [`ManufacturingConflict`]; it then continues with the first context, so one
-/// conflict is reported once, where it arises.
+/// Walks the shapes from the highest id down (a compound is always built after its
+/// members, so every parent is visited before its children). A CONTAINER — an
+/// assembly, or a union that assigns or inherits something (see below) — keeps every
+/// DISTINCT [`MfgContext`] that reaches it (its own assignments layered on), to hand
+/// all of them on to its members; a member PART compares what those contexts RESOLVE
+/// to. Two that resolve differently are a [`ManufacturingConflict`]
+/// (W3a review: comparing whole contexts at a sub-assembly reported a conflict even
+/// where every part's own assignments won); the part then continues with the first
+/// context, so one clash is reported once.
 pub struct ManufacturingResolver<'d> {
     design: &'d Design,
-    /// Per shape id: the context in force there (its own assignments included).
-    ctx: Vec<std::rc::Rc<MfgContext>>,
+    /// Per shape id: the contexts in force there (its own assignments included) — every
+    /// distinct one for a container, the first for a part; never empty.
+    ctx: Vec<Vec<std::rc::Rc<MfgContext>>>,
     conflicts: Vec<ManufacturingConflict>,
 }
 
@@ -2250,76 +2303,130 @@ impl<'d> ManufacturingResolver<'d> {
         use std::rc::Rc;
         let m = &design.manufacturing;
         let n = design.shapes.len();
-        // The assembly compounds listing each shape as a member (ascending ids).
+        // The CONTAINERS: every `assembly(...)` compound, and every `union(...)` compound —
+        // the part list ([`crate::assembly::leaf_members`]) flattens a union to its
+        // members, so their resolution must reach through it too (W3a review: parts of
+        // a union inside an assembly inherited nothing).
+        let is_container = |i: usize| {
+            m.assemblies.contains(&ShapeId(i)) || matches!(design.shapes[i].kind, ShapeKind::Union)
+        };
+        // The containers listing each shape as a member (ascending ids). They are
+        // visited in ascending order, so a repeated member (`assembly(a, a)`) can only
+        // repeat the LAST parent pushed — an O(1) de-duplication (W3a review: `contains`
+        // made a part reused in n assemblies O(n²)).
         let mut parents: Vec<Vec<ShapeId>> = vec![Vec::new(); n];
-        for &a in &m.assemblies {
-            if let Some(shape) = design.shapes.get(a.0) {
-                for input in &shape.inputs {
-                    if input.0 < a.0 {
-                        if let Some(ps) = parents.get_mut(input.0) {
-                            if !ps.contains(&a) {
-                                ps.push(a);
-                            }
+        for (ai, shape) in design.shapes.iter().enumerate() {
+            if !is_container(ai) {
+                continue;
+            }
+            let a = ShapeId(ai);
+            for input in &shape.inputs {
+                if input.0 < ai {
+                    if let Some(ps) = parents.get_mut(input.0) {
+                        if ps.last() != Some(&a) {
+                            ps.push(a);
                         }
                     }
                 }
             }
         }
         let root = Rc::new(MfgContext::default());
-        let mut ctx: Vec<Rc<MfgContext>> = vec![root.clone(); n];
+        let mut ctx: Vec<Vec<Rc<MfgContext>>> = vec![vec![root.clone()]; n];
+        // Whether a container hands its contexts on: an assembly always; a union only
+        // when it carries assignments of its own or sits in a container that hands
+        // something on — a bare preview `union(a, b)` groups geometry only and must
+        // not mask an assembly's assignments to `a` (W2 review).
+        let mut passes = vec![false; n];
         let mut conflicts = Vec::new();
         for i in (0..n).rev() {
             let id = ShapeId(i);
             let spec = m.parts.get(&id);
-            let ps = &parents[i];
-            if ps.is_empty() {
-                if spec.is_some() {
-                    ctx[i] = Rc::new(root.with(spec));
+            let is_assembly = m.assemblies.contains(&id);
+            let container = is_container(i);
+            let src = container.then_some(id);
+            // (Parents have higher ids: `passes[i]` is never read while visiting `i`.)
+            let reached = parents[i].iter().any(|p| passes[p.0]);
+            passes[i] = is_assembly || (container && (reached || spec.is_some()));
+            if !reached {
+                // Nothing reaches it: only its own assignments (a container is the
+                // origin of what it hands down).
+                if spec.is_some() || is_assembly {
+                    let mut c = root.with(spec, src);
+                    c.origin = src;
+                    ctx[i] = vec![Rc::new(c)];
                 }
                 continue;
             }
-            // Every parent was resolved already (higher id). Combine, keeping the
-            // distinct outcomes (by resolution for a leaf, by full context for a
-            // sub-assembly, whose members may still pick any process).
-            let is_assembly = m.assemblies.contains(&id);
-            let same = |a: &MfgContext, b: &MfgContext| {
-                if is_assembly {
-                    a.equivalent(b)
-                } else {
-                    resolve_context(m, a) == resolve_context(m, b)
+            // Every parent was resolved already (higher id): every context it hands on,
+            // with this node's own assignments layered on top.
+            let arriving = parents[i]
+                .iter()
+                .filter(|p| passes[p.0])
+                .flat_map(|p| ctx[p.0].iter())
+                .map(|c| match spec {
+                    Some(_) => Rc::new(c.with(spec, src)),
+                    None => c.clone(),
+                });
+            if container {
+                // Keep every distinct context for the members (whole-context equality).
+                let mut found: Vec<Rc<MfgContext>> = Vec::new();
+                for mine in arriving {
+                    if found.iter().any(|c| c.equivalent(&mine)) {
+                        continue;
+                    }
+                    if found.len() == MAX_CONTEXTS_PER_NODE {
+                        // Too many ways to make one sub-assembly: report it at once.
+                        let first = &found[0];
+                        conflicts.push(ManufacturingConflict {
+                            part: id,
+                            first: first.origin.unwrap_or(id),
+                            second: mine.origin.unwrap_or(id),
+                            first_makes: first.describe(m),
+                            second_makes: mine.describe(m),
+                        });
+                        break;
+                    }
+                    found.push(mine);
                 }
-            };
-            let mut found: Vec<(Rc<MfgContext>, ShapeId)> = Vec::new();
-            for &p in ps {
-                let parent = &ctx[p.0];
-                let mine = if spec.is_some() {
-                    Rc::new(parent.with(spec))
-                } else {
-                    parent.clone()
+                ctx[i] = found;
+                continue;
+            }
+            // A part: compare what the contexts RESOLVE to.
+            let mut first: Option<(Rc<MfgContext>, PartManufacturing)> = None;
+            for mine in arriving {
+                let resolved = resolve_context(m, &mine);
+                let Some((c0, r0)) = &first else {
+                    first = Some((mine, resolved));
+                    continue;
                 };
-                if !found.iter().any(|(c, _)| same(c, &mine)) {
-                    found.push((mine, p));
-                }
-                if found.len() > MAX_CONTEXTS_PER_NODE {
+                if *r0 != resolved {
+                    let (a, b) = c0.blame(&mine, r0, &resolved);
+                    conflicts.push(ManufacturingConflict {
+                        part: id,
+                        first: a.unwrap_or(id),
+                        second: b.unwrap_or(id),
+                        first_makes: c0.describe(m),
+                        second_makes: mine.describe(m),
+                    });
                     break;
                 }
             }
-            if let [(first, a), (second, b), ..] = found.as_slice() {
-                conflicts.push(ManufacturingConflict {
-                    part: id,
-                    first: *a,
-                    second: *b,
-                    first_makes: first.describe(m),
-                    second_makes: second.describe(m),
-                });
+            if let Some((c0, _)) = first {
+                ctx[i] = vec![c0];
             }
-            ctx[i] = found
-                .into_iter()
-                .next()
-                .map(|(c, _)| c)
-                .unwrap_or_else(|| root.clone());
         }
+        // One clash reached by several parts (the members of one sub-assembly) is
+        // reported once, at the lowest part.
         conflicts.sort_by_key(|c| c.part);
+        let mut seen = std::collections::BTreeSet::new();
+        conflicts.retain(|c| {
+            seen.insert((
+                c.first,
+                c.second,
+                c.first_makes.clone(),
+                c.second_makes.clone(),
+            ))
+        });
         ManufacturingResolver {
             design,
             ctx,
@@ -2332,7 +2439,7 @@ impl<'d> ManufacturingResolver<'d> {
     /// unassembled part.
     pub fn part(&self, part: ShapeId) -> PartManufacturing {
         let m = &self.design.manufacturing;
-        match self.ctx.get(part.0) {
+        match self.ctx.get(part.0).and_then(|cs| cs.first()) {
             Some(c) => resolve_context(m, c),
             None => resolve_context(m, &MfgContext::default()),
         }
@@ -2342,7 +2449,7 @@ impl<'d> ManufacturingResolver<'d> {
     /// if any: the innermost of its own and its enclosing assemblies' (through the
     /// first assembly it resolves through).
     pub fn material_source(&self, part: ShapeId) -> Option<(&str, Option<Span>)> {
-        let c = self.ctx.get(part.0)?;
+        let c = self.ctx.get(part.0)?.first()?;
         Some((c.material.as_deref()?, c.material_span))
     }
 
@@ -2358,10 +2465,12 @@ impl Design {
     /// connector graph enumerate them; an assembly's compound works too).
     ///
     /// Inheritance walks OUTWARD through the `assembly(...)` compounds that contain
-    /// `part` ([`Manufacturing::assemblies`]; a `union(...)` passes nothing on). The
+    /// `part` ([`Manufacturing::assemblies`]) and the `union(...)` compounds that assign
+    /// or inherit something (a bare preview union passes nothing on). The
     /// process is the innermost assigned one, else the build default. FDM settings
     /// layer: built-in defaults ← the declared block (if the default process is FDM)
-    /// ← every enclosing-then-own FDM assignment's settings, outermost first. The
+    /// ← every enclosing-then-own FDM assignment's settings, outermost first — only
+    /// those below the nearest assignment of another process count. The
     /// material is the innermost assigned one. A part reached through several
     /// assemblies that make it DIFFERENTLY is a conflict
     /// ([`ManufacturingResolver::conflicts`], the evaluator's `E0707`); this returns
