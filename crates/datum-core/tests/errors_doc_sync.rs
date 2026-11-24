@@ -18,12 +18,18 @@
 //! so a new crate is covered automatically). That is how every code reaches a user:
 //! `.with_code("E0100")`, `error_code(msg, span, "E0100")`, a CLI line printed as
 //! `"[E0501] Error: …"`, or `coded_err(e, &["E0483"])` lifting a code the C++ shim throws
-//! as an `"E0483: …"` prefix (the shim's codes become a diagnostic code only through such
-//! a Rust literal, so `.cpp`/`.h` files are not scanned). The sources are TOKENIZED with
-//! `proc-macro2`, so `//` / `/* */` comments and `///` / `//!` doc comments never count,
-//! and every `#[cfg(test)]` / `#[test]` item (the unit-test modules) is skipped
-//! structurally; `tests/` directories are never scanned. A production literal that
-//! mentions a code WITHOUT emitting it goes in [`MENTIONED_NOT_EMITTED`] with a reason.
+//! as an `"E0483: …"` prefix. The sources are TOKENIZED with `proc-macro2`, so `//` /
+//! `/* */` comments and `///` / `//!` doc comments never count, and every `#[cfg(test)]` /
+//! `#[test]` item (the unit-test modules) is skipped structurally; `tests/` directories
+//! are never scanned. A production literal that mentions a code WITHOUT emitting it goes
+//! in [`MENTIONED_NOT_EMITTED`] with a reason.
+//!
+//! The NATIVE sources are scanned too: every `.cpp` / `.cc` / `.h` / `.hpp` file under
+//! `crates/*/src/` (today the OCCT shim). A code inside one of their string literals
+//! (`throw std::runtime_error("E0451: …")`) reaches the user in the kernel's message even
+//! when no Rust literal lifts it, so it must be documented as well. A small C/C++ lexer
+//! ([`collect_native_codes`]) skips `//` and `/* */` comments and character literals and
+//! reads ordinary and raw (`R"d(…)d"`) string literals.
 //!
 //! **Documented** = the code is named explicitly anywhere in ERRORS.md outside §9 (a
 //! heading, a table row or a bullet). A range such as `E0410`–`E0414` documents only the
@@ -63,7 +69,22 @@ fn workspace_root() -> PathBuf {
 
 /// Every `.rs` file under `crates/*/src/`, recursively, sorted.
 fn production_sources(root: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let out = sources_with(root, &["rs"]);
+    assert!(
+        !out.is_empty(),
+        "no production sources found under crates/*/src"
+    );
+    out
+}
+
+/// Every C/C++ file under `crates/*/src/`, recursively, sorted.
+fn native_sources(root: &Path) -> Vec<PathBuf> {
+    sources_with(root, &["cpp", "cc", "h", "hpp"])
+}
+
+/// Every file with one of `exts` under `crates/*/src/`, recursively, sorted.
+fn sources_with(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
+    fn walk(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
             .map(|e| e.expect("read a directory entry").path())
@@ -71,8 +92,12 @@ fn production_sources(root: &Path) -> Vec<PathBuf> {
         entries.sort();
         for p in entries {
             if p.is_dir() {
-                walk(&p, out);
-            } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                walk(&p, exts, out);
+            } else if p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| exts.contains(&e))
+            {
                 out.push(p);
             }
         }
@@ -87,13 +112,9 @@ fn production_sources(root: &Path) -> Vec<PathBuf> {
     for krate in crate_dirs {
         let src = krate.join("src");
         if src.is_dir() {
-            walk(&src, &mut out);
+            walk(&src, exts, &mut out);
         }
     }
-    assert!(
-        !out.is_empty(),
-        "no production sources found under crates/*/src"
-    );
     out
 }
 
@@ -207,10 +228,85 @@ fn collect_codes(stream: TokenStream, file: &str, re: &Regex, out: &mut Vec<Hit>
     }
 }
 
-/// Every code-in-a-string occurrence in the production sources, in file order.
+/// Collect every code inside a C/C++ string literal of `text`: `//` and `/* */` comments
+/// and `'…'` character literals are skipped; `"…"` (with `\` escapes) and raw
+/// `R"delim(…)delim"` literals (any encoding prefix) are read. Line numbers are 1-based.
+fn collect_native_codes(text: &str, file: &str, re: &Regex, out: &mut Vec<Hit>) {
+    let b = text.as_bytes();
+    let line_at = |i: usize| text[..i].bytes().filter(|&c| c == b'\n').count() + 1;
+    let mut push = |lit: &str, start: usize| {
+        for m in re.find_iter(lit) {
+            out.push(Hit {
+                code: m.as_str().to_string(),
+                file: file.to_string(),
+                line: line_at(start),
+            });
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i += 2;
+            }
+            b'R' if b.get(i + 1) == Some(&b'"') => {
+                // Raw string `R"delim( … )delim"`.
+                let open = i + 2;
+                let Some(paren) = text[open..].find('(').map(|p| open + p) else {
+                    break;
+                };
+                let close = format!("){}\"", &text[open..paren]);
+                let end = text[paren + 1..]
+                    .find(&close)
+                    .map(|p| paren + 1 + p)
+                    .unwrap_or(b.len());
+                push(&text[paren + 1..end], i);
+                i = end + close.len();
+            }
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                push(&text[start + 1..i.min(b.len())], start);
+                i += 1;
+            }
+            b'\'' => {
+                i += 1;
+                while i < b.len() && b[i] != b'\'' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// Every code-in-a-string occurrence in the production sources (Rust, then native), in
+/// file order.
 fn production_hits(root: &Path) -> Vec<Hit> {
     let re = code_re();
     let mut hits = Vec::new();
+    for path in native_sources(root) {
+        let rel = path
+            .strip_prefix(root)
+            .expect("source under the root")
+            .to_string_lossy()
+            .into_owned();
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        collect_native_codes(&text, &rel, &re, &mut hits);
+    }
     for path in production_sources(root) {
         let rel = path
             .strip_prefix(root)
@@ -384,6 +480,51 @@ fn errors_doc_sync_scanner_skips_comments_docs_and_tests() {
         .into_iter()
         .collect();
     assert_eq!(found, want, "scanner hits: {hits:?}");
+}
+
+/// The native (C/C++) scanner: codes in comments and character literals never count; a
+/// code in an ordinary or raw string literal does, with its line; an escaped quote does
+/// not end a literal early.
+#[test]
+fn errors_doc_sync_native_scanner_reads_only_string_literals() {
+    let src = r##"// line comment E0931
+/* block comment
+   E0932 */
+#include "shim.h"
+char q = '"'; // a quote char must not open a string: E0933
+throw std::runtime_error("E0941: the mate feature is ambiguous");
+const char* esc = "say \"E0942\" twice";
+auto raw = R"x(raw E0943 with "quotes")x";
+int i = 0; /* E0934 */ throw err("tail W0944");
+"##;
+    let mut hits = Vec::new();
+    collect_native_codes(src, "x.cpp", &code_re(), &mut hits);
+    let found: Vec<(&str, usize)> = hits.iter().map(|h| (h.code.as_str(), h.line)).collect();
+    assert_eq!(
+        found,
+        [("E0941", 6), ("E0942", 7), ("E0943", 8), ("W0944", 9)],
+        "native scanner hits: {hits:?}"
+    );
+}
+
+/// The real tree: the OCCT shim's string-literal codes are found (so they are held to
+/// the doc check above) — the native scan is not silently empty.
+#[test]
+fn errors_doc_sync_scans_the_occt_shim() {
+    let root = workspace_root();
+    let native = native_sources(&root);
+    assert!(
+        native
+            .iter()
+            .any(|p| p.ends_with("datum-occt/src/shim.cpp")),
+        "the C++ shim is scanned: {native:?}"
+    );
+    let hits = production_hits(&root);
+    assert!(
+        hits.iter()
+            .any(|h| h.file.ends_with("shim.cpp") && h.code == "E0451"),
+        "the shim's `E0451: …` throw is an emitted code"
+    );
 }
 
 /// The ERRORS.md parser: §9 table rows (ranges expanded) are the unused list; §9 prose
