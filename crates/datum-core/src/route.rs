@@ -100,19 +100,20 @@ pub const ARC_LOCAL_TOL: f64 = 1e-7;
 /// The hard cap on arc-length leaves (bounds the work on an untrusted path).
 pub const ARC_MAX_LEAVES: usize = 2_000_000;
 
-/// Joint placement tolerance (mm): a placed joint's chord to its predecessor lies in
-/// `[pitch - PLACE_TOL, pitch]` (sphere tracing approaches from below).
+/// Joint placement tolerance (mm): a placed joint's chord to its predecessor is within
+/// this of the pitch.
 pub const PLACE_TOL: f64 = 1e-11;
 
 /// Closure tolerance (mm): a solved loop's [`ClosureSolution::residual`] is within this.
 pub const CLOSURE_TOL: f64 = 1e-7;
 
 /// The default angular resolution of [`Ride::simulate`] (rad): the certified worst angle
-/// is within this of the worst sampled angle unless refinement is capped. 0.25°.
-pub const DEFAULT_ANGLE_RESOLUTION: f64 = 0.25 * std::f64::consts::PI / 180.0;
+/// is within this of the worst sampled angle unless refinement is capped. 0.5°.
+pub const DEFAULT_ANGLE_RESOLUTION: f64 = 0.5 * std::f64::consts::PI / 180.0;
 
-/// The default deviation resolution of [`Ride::simulate`] (mm).
-pub const DEFAULT_DEVIATION_RESOLUTION: f64 = 0.01;
+/// The default deviation resolution of [`Ride::simulate`] (mm): the certified worst
+/// deviation is within this of the worst per-sample bound.
+pub const DEFAULT_DEVIATION_RESOLUTION: f64 = 0.05;
 
 /// The default sample budget of [`Ride::simulate`] (each sample is one closure solve).
 pub const DEFAULT_MAX_SAMPLES: usize = 200_000;
@@ -261,7 +262,11 @@ impl std::fmt::Display for RouteError {
         match self {
             RouteError::InvalidPath(d) => write!(f, "invalid route: {d}"),
             RouteError::Cusp { near } => {
-                write!(f, "the route has a cusp (zero tangent) near {}", fmt_point(near))
+                write!(
+                    f,
+                    "the route has a cusp (zero tangent) near {}",
+                    fmt_point(near)
+                )
             }
             RouteError::UpAlongPath { near } => write!(
                 f,
@@ -372,7 +377,11 @@ fn norm(a: V3) -> f64 {
 }
 #[inline]
 fn mid(a: V3, b: V3) -> V3 {
-    [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]
+    [
+        (a[0] + b[0]) * 0.5,
+        (a[1] + b[1]) * 0.5,
+        (a[2] + b[2]) * 0.5,
+    ]
 }
 /// `|a - b|` with the kernel's operation order (gp_Pnt::Distance).
 #[inline]
@@ -791,7 +800,8 @@ impl ArcTable {
         let mut local: f64 = 0.0;
         for i in 0..curve.spans() {
             let (k0, h) = (curve.knots[i], curve.knots[i + 1] - curve.knots[i]);
-            let mut stack: Vec<([V3; 4], f64, f64, u32)> = vec![(curve.span_bezier(i), 0.0, 1.0, 0)];
+            let mut stack: Vec<([V3; 4], f64, f64, u32)> =
+                vec![(curve.span_bezier(i), 0.0, 1.0, 0)];
             while let Some((b, t0, t1, depth)) = stack.pop() {
                 let (lc, lp, lo2, hi2) = leaf_measures(&b);
                 let speed_ok = lo2 > 0.0;
@@ -951,7 +961,8 @@ impl UpField {
         };
         let n = ups.len() as i64;
         let segs = if closed { n } else { n - 1 };
-        let i = (params[..=segs as usize].partition_point(|&p| p <= u) as i64 - 1).clamp(0, segs - 1);
+        let i =
+            (params[..=segs as usize].partition_point(|&p| p <= u) as i64 - 1).clamp(0, segs - 1);
         let t0 = Self::param(ups, params, closed, i);
         let t1 = Self::param(ups, params, closed, i + 1);
         let h = t1 - t0;
@@ -985,12 +996,7 @@ impl UpField {
                 let v1 = Self::value_at(ups, closed, i + 1);
                 let m0 = Self::slope(ups, params, closed, i);
                 let m1 = Self::slope(ups, params, closed, i + 1);
-                let b = [
-                    v0,
-                    axpy(v0, h / 3.0, m0),
-                    axpy(v1, -h / 3.0, m1),
-                    v1,
-                ];
+                let b = [v0, axpy(v0, h / 3.0, m0), axpy(v1, -h / 3.0, m1), v1];
                 up_rate_bound(&b, h, 0)
             })
             .collect()
@@ -1200,9 +1206,9 @@ impl Route {
     pub fn place_chain(&self, chain: &ChainSpec, phase: f64) -> Result<ChainPlacement, RouteError> {
         chain.validate(self.is_closed())?;
         let u0 = self.param_at_arc(phase);
-        let vmax = self.curve.speed_bound();
+        let bounds = SpineBounds::of(&self.curve);
         if chain.closed {
-            let (us, residual) = closed_chain_params(&self.curve, vmax, u0, chain)?;
+            let (us, residual) = closed_chain_params(&self.curve, bounds, u0, chain)?;
             Ok(self.placement_from(&self.curve, &us, chain, Some(residual)))
         } else {
             let limit = if self.is_closed() {
@@ -1213,7 +1219,7 @@ impl Route {
             let mut us = vec![u0];
             let mut q = self.curve.point(u0);
             for j in 1..=chain.links {
-                let u = next_joint(&self.curve, vmax, q, us[j - 1], chain.pitch, j)?;
+                let u = next_joint(&self.curve, bounds, q, us[j - 1], chain.pitch, j)?;
                 if u > limit {
                     return Err(if self.is_closed() {
                         RouteError::ChainOverlapsItself { joint: j }
@@ -1235,7 +1241,11 @@ impl Route {
         chain: &ChainSpec,
         residual: Option<f64>,
     ) -> ChainPlacement {
-        let count = if chain.closed { chain.links } else { chain.links + 1 };
+        let count = if chain.closed {
+            chain.links
+        } else {
+            chain.links + 1
+        };
         let joints: Vec<PlacedJoint> = us[..count]
             .iter()
             .map(|&u| PlacedJoint {
@@ -1400,18 +1410,41 @@ pub struct ChainPlacement {
     pub closure: Option<ClosureGap>,
 }
 
-/// The first parameter after `u_from` whose point is exactly `pitch` (chord) from `q`.
-/// Sphere tracing: `d(u) = |P(u) - q| - pitch` is `V`-Lipschitz in `u`, so stepping
-/// `|d| / V` from a point with `d < 0` never skips a root — the result is the FIRST
-/// crossing, approached from below to within [`PLACE_TOL`].
+/// Proven bounds of a spine used by joint placement: `|P'| ≤ v`, `|P''| ≤ a` everywhere.
+#[derive(Clone, Copy, Debug)]
+struct SpineBounds {
+    v: f64,
+    a: f64,
+}
+
+impl SpineBounds {
+    fn of(curve: &Curve) -> SpineBounds {
+        SpineBounds {
+            v: curve.speed_bound(),
+            a: (0..curve.spans())
+                .map(|i| curve.span_accel_bound(i))
+                .fold(0.0, f64::max),
+        }
+    }
+}
+
+/// The first parameter after `u_from` whose point is exactly `pitch` (chord) from `q`,
+/// to within [`PLACE_TOL`].
+///
+/// `d(u) = |P(u) - q| - pitch` is `V`-Lipschitz in `u`, so a SPHERE-TRACING step `|d| / V`
+/// from a point with `d < 0` is root-free: the first crossing is never skipped. Near it a
+/// Newton step `u_N = u + |d| / d'(u)` is taken only when `d` is PROVEN increasing on
+/// `[u, u_N]` (`d' ≥ d'(u) - (u_N - u)·D2 > 0` with `|d''| ≤ V² / |r|_min + A`): then that
+/// interval holds at most one root — the first one — and is bracketed exactly.
 fn next_joint(
     curve: &Curve,
-    vmax: f64,
+    bounds: SpineBounds,
     q: V3,
     u_from: f64,
     pitch: f64,
     joint: usize,
 ) -> Result<f64, RouteError> {
+    let vmax = bounds.v;
     let lap = if curve.closed {
         curve.period()
     } else {
@@ -1425,9 +1458,32 @@ fn next_joint(
     let mut u = u_from;
     let mut d = -pitch;
     for _ in 0..PLACE_MAX_ITER {
-        d = dist(curve.point(u), q) - pitch;
-        if d >= -PLACE_TOL {
+        let (p, dp) = curve.d1(u);
+        let r = sub(p, q);
+        let dl = norm(r);
+        d = dl - pitch;
+        if d.abs() <= PLACE_TOL {
             return Ok(u);
+        }
+        let g = if dl > 0.0 { dot(r, dp) / dl } else { 0.0 };
+        if g > 0.0 {
+            let un = u + (-d) / g;
+            let rmin = dl - vmax * (un - u);
+            if un <= end && un - u_from <= lap && rmin > 0.0 {
+                let d2 = vmax * vmax / rmin + bounds.a;
+                if g > d2 * (un - u) * (1.0 + 1e-9) {
+                    let dn = dist(curve.point(un), q) - pitch;
+                    if dn.abs() <= PLACE_TOL {
+                        return Ok(un);
+                    }
+                    if dn < 0.0 {
+                        // `d` rises on [u, un] and is still negative: root-free.
+                        u = un;
+                        continue;
+                    }
+                    return Ok(refine_monotone(curve, q, pitch, (u, d), (un, dn)));
+                }
+            }
         }
         u += -d / vmax;
         if u > end {
@@ -1440,11 +1496,47 @@ fn next_joint(
     Err(RouteError::PlacementStalled { joint, residual: d })
 }
 
+/// The root of the chord error inside `[a, b]`, on which it is proven increasing with
+/// `d(a) < 0 < d(b)`: Newton with a bisection fallback, the bracket kept (bounded).
+fn refine_monotone(curve: &Curve, q: V3, pitch: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (mut a, mut b) = (a, b);
+    let mut x = if -a.1 < b.1 { a.0 } else { b.0 };
+    for _ in 0..200 {
+        let (p, dp) = curve.d1(x);
+        let r = sub(p, q);
+        let dl = norm(r);
+        let d = dl - pitch;
+        if d.abs() <= PLACE_TOL {
+            return x;
+        }
+        if d < 0.0 {
+            a = (x, d);
+        } else {
+            b = (x, d);
+        }
+        if b.0 - a.0 <= 4.0 * f64::EPSILON * b.0.abs().max(1.0) {
+            break;
+        }
+        let g = if dl > 0.0 { dot(r, dp) / dl } else { 0.0 };
+        let xn = if g > 0.0 { x - d / g } else { f64::NAN };
+        x = if xn > a.0 && xn < b.0 {
+            xn
+        } else {
+            0.5 * (a.0 + b.0)
+        };
+    }
+    if -a.1 < b.1 {
+        a.0
+    } else {
+        b.0
+    }
+}
+
 /// Place joints `0..N-1` of a closed chain plus the would-be joint `N`; return their
 /// parameters (`N + 1` of them) and the signed closure residual.
 fn closed_chain_params(
     curve: &Curve,
-    vmax: f64,
+    bounds: SpineBounds,
     u0: f64,
     chain: &ChainSpec,
 ) -> Result<(Vec<f64>, f64), RouteError> {
@@ -1453,7 +1545,7 @@ fn closed_chain_params(
     let q0 = curve.point(u0);
     let mut q = q0;
     for j in 1..=chain.links {
-        let u = next_joint(curve, vmax, q, us[j - 1], chain.pitch, j)?;
+        let u = next_joint(curve, bounds, q, us[j - 1], chain.pitch, j)?;
         q = curve.point(u);
         us.push(u);
     }
@@ -1586,8 +1678,8 @@ fn closure_eval(
     t: f64,
 ) -> Result<ClosureEval, RouteError> {
     let curve = fam.curve_at(base, t);
-    let vmax = curve.speed_bound();
-    let (us, residual) = closed_chain_params(&curve, vmax, u0, chain)?;
+    let bounds = SpineBounds::of(&curve);
+    let (us, residual) = closed_chain_params(&curve, bounds, u0, chain)?;
     Ok(ClosureEval {
         t,
         residual,
@@ -2150,10 +2242,12 @@ impl MotionReport {
 
     /// The certified `(min, max)` of one DOF over every pair.
     pub fn bound(&self, dof: Dof) -> (f64, f64) {
-        self.pairs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-            let d = &p.dofs[dof as usize];
-            (lo.min(d.bound_min), hi.max(d.bound_max))
-        })
+        self.pairs
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                let d = &p.dofs[dof as usize];
+                (lo.min(d.bound_min), hi.max(d.bound_max))
+            })
     }
 
     /// The pair report of `(prev, next)`, if that pair occurs.
@@ -2340,17 +2434,29 @@ impl<'a> Ride<'a> {
         }
         for l in &spec.limits {
             if l.prev >= self.pattern.kinds.len() || l.next >= self.pattern.kinds.len() {
-                return bad(format!("limits name an unknown kind pair ({}, {})", l.prev, l.next));
+                return bad(format!(
+                    "limits name an unknown kind pair ({}, {})",
+                    l.prev, l.next
+                ));
             }
-            if l.ranges.iter().any(|(lo, hi)| lo.is_nan() || hi.is_nan() || lo > hi) {
-                return bad(format!("limits of pair ({}, {}) need min ≤ max", l.prev, l.next));
+            if l.ranges
+                .iter()
+                .any(|(lo, hi)| lo.is_nan() || hi.is_nan() || lo > hi)
+            {
+                return bad(format!(
+                    "limits of pair ({}, {}) need min ≤ max",
+                    l.prev, l.next
+                ));
             }
         }
         // The pairs that occur, in (prev, next) order.
         let mut pair_index: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         for j in 0..n {
             pair_index.insert(
-                (self.pattern.kind_of((j + n - 1) % n), self.pattern.kind_of(j)),
+                (
+                    self.pattern.kind_of((j + n - 1) % n),
+                    self.pattern.kind_of(j),
+                ),
                 0,
             );
         }
@@ -2359,7 +2465,10 @@ impl<'a> Ride<'a> {
         }
         let joint_pair: Vec<usize> = (0..n)
             .map(|j| {
-                pair_index[&(self.pattern.kind_of((j + n - 1) % n), self.pattern.kind_of(j))]
+                pair_index[&(
+                    self.pattern.kind_of((j + n - 1) % n),
+                    self.pattern.kind_of(j),
+                )]
             })
             .collect();
         let mut limits = vec![[(f64::NEG_INFINITY, f64::INFINITY); 3]; pair_index.len()];
@@ -2494,12 +2603,27 @@ fn relative_angles(prev: &LinkPose, next: &LinkPose) -> [f64; 3] {
     [yaw, pitch, twist]
 }
 
+/// The running deviation extremes of one link kind.
+struct DevAcc {
+    kind: usize,
+    /// The worst sampled deviation (value, phase, link).
+    worst: Extreme,
+    lateral: f64,
+    up: f64,
+    /// The certified bound over the accepted intervals.
+    bound: f64,
+    /// The largest per-sample bound (sampled + chord interpolation term): the reference
+    /// the interval bounds are resolved against (the per-sample term does not shrink with
+    /// phase refinement).
+    sample_bound: f64,
+}
+
 /// The sweep's running extremes.
 struct Acc {
     /// Per pair, per DOF: (max extreme, min extreme, bound max, bound min).
     pairs: Vec<[(Extreme, Extreme, f64, f64); 3]>,
-    /// Per kind present: (kind, worst sampled, lateral, up, bound).
-    dev: Vec<(usize, Extreme, f64, f64, f64)>,
+    /// Per kind present: the worst sampled deviation and where.
+    dev: Vec<DevAcc>,
     t_min: (f64, f64),
     t_max: (f64, f64),
     samples: usize,
@@ -2517,7 +2641,14 @@ impl Acc {
             pairs: vec![[(none, none, f64::NEG_INFINITY, f64::INFINITY); 3]; pairs],
             dev: kinds
                 .iter()
-                .map(|&k| (k, none, 0.0, 0.0, f64::NEG_INFINITY))
+                .map(|&kind| DevAcc {
+                    kind,
+                    worst: none,
+                    lateral: 0.0,
+                    up: 0.0,
+                    bound: f64::NEG_INFINITY,
+                    sample_bound: f64::NEG_INFINITY,
+                })
                 .collect(),
             t_min: (f64::INFINITY, first.pose.phase),
             t_max: (f64::NEG_INFINITY, first.pose.phase),
@@ -2552,16 +2683,17 @@ impl Acc {
             }
         }
         for (k, l) in s.pose.links.iter().enumerate() {
-            if let Some(slot) = self.dev.iter_mut().find(|d| d.0 == l.kind) {
-                if slot.1.value.is_nan() || l.deviation.sampled > slot.1.value {
-                    slot.1 = Extreme {
+            if let Some(slot) = self.dev.iter_mut().find(|d| d.kind == l.kind) {
+                if slot.worst.value.is_nan() || l.deviation.sampled > slot.worst.value {
+                    slot.worst = Extreme {
                         value: l.deviation.sampled,
                         phase,
                         index: k,
                     };
-                    slot.2 = l.deviation.lateral;
-                    slot.3 = l.deviation.up;
+                    slot.lateral = l.deviation.lateral;
+                    slot.up = l.deviation.up;
                 }
+                slot.sample_bound = slot.sample_bound.max(l.deviation.bound);
             }
         }
         let t = s.pose.tension;
@@ -2612,14 +2744,14 @@ impl Acc {
         let deviation = self
             .dev
             .iter()
-            .map(|&(kind, ex, lateral, up, bound)| KindDeviation {
-                kind,
-                sampled: ex.value,
-                bound: bound.max(ex.value),
-                link: ex.index,
-                phase: ex.phase,
-                lateral,
-                up,
+            .map(|d| KindDeviation {
+                kind: d.kind,
+                sampled: d.worst.value,
+                bound: d.bound.max(d.sample_bound),
+                link: d.worst.index,
+                phase: d.worst.phase,
+                lateral: d.lateral,
+                up: d.up,
             })
             .collect();
         MotionReport {
@@ -2709,8 +2841,10 @@ impl SweepCtx<'_, '_> {
                     reason: "a link's frame comes too close to degenerate between samples",
                 });
             }
-            let zeta = (1.0 + psi_lb.cos() / psi_lb.sin()) * alpha + beta / psi_lb.sin();
-            omega.push(alpha + zeta);
+            // |Ω| ≤ √(|ẋ|² + |ż|²) and |ż| ≤ c·|ẋ| + |û'|/sin ψ (c = 1 + cot ψ), so
+            // |Ω| ≤ √(1 + c²)·|ẋ| + |û'|/sin ψ pointwise; integrate.
+            let c = 1.0 + psi_lb.cos() / psi_lb.sin();
+            omega.push((1.0 + c * c).sqrt() * alpha + beta / psi_lb.sin());
             // Deviation: chord points move ≤ max τ, their path points ≤ V·Δu + W·Δt.
             let (lo, hi) = (param(a, k), param(b, k + 1));
             let v = curve.range_max(&ride.v_bound, lo, hi);
@@ -2728,10 +2862,7 @@ impl SweepCtx<'_, '_> {
         let mut dof = Vec::with_capacity(n);
         for j in 0..n {
             let big_omega = omega[(j + n - 1) % n] + omega[j];
-            let (ta, tb) = (
-                a.pose.joint_angles[j].angles,
-                b.pose.joint_angles[j].angles,
-            );
+            let (ta, tb) = (a.pose.joint_angles[j].angles, b.pose.joint_angles[j].angles);
             let rho = 0.5 * (ta[1].abs() + tb[1].abs() + big_omega);
             if rho >= std::f64::consts::FRAC_PI_2 - 1e-3 {
                 return Err(Irregular {
@@ -2775,11 +2906,26 @@ impl SweepCtx<'_, '_> {
             acc.capped = true;
         }
         match bounds {
-            Err(irr) => Err(RouteError::MotionIrregular {
+            // At the finest refinement the regularity the bound needs is genuinely
+            // violated: an error. Out of BUDGET only: nothing is certified over this
+            // interval (every bound opens up, so no verdict can be Pass).
+            Err(irr) if depth >= MOTION_MAX_DEPTH => Err(RouteError::MotionIrregular {
                 phase: a.pose.phase,
                 joint: irr.joint,
                 reason: irr.reason,
             }),
+            Err(_) => {
+                for pr in &mut acc.pairs {
+                    for slot in pr.iter_mut() {
+                        slot.2 = f64::INFINITY;
+                        slot.3 = f64::NEG_INFINITY;
+                    }
+                }
+                for d in &mut acc.dev {
+                    d.bound = f64::INFINITY;
+                }
+                Ok(())
+            }
             Ok(ib) => {
                 for (j, jb) in ib.dof.iter().enumerate() {
                     let pr = &mut acc.pairs[self.joint_pair[j]];
@@ -2790,8 +2936,8 @@ impl SweepCtx<'_, '_> {
                 }
                 for (k, &ub) in ib.dev.iter().enumerate() {
                     let kind = self.ride.pattern.kind_of(k);
-                    if let Some(slot) = acc.dev.iter_mut().find(|d| d.0 == kind) {
-                        slot.4 = slot.4.max(ub);
+                    if let Some(slot) = acc.dev.iter_mut().find(|d| d.kind == kind) {
+                        slot.bound = slot.bound.max(ub);
                     }
                 }
                 Ok(())
@@ -2824,8 +2970,8 @@ impl SweepCtx<'_, '_> {
         let dres = self.spec.deviation_resolution;
         for (k, &ub) in ib.dev.iter().enumerate() {
             let kind = self.ride.pattern.kind_of(k);
-            if let Some(slot) = acc.dev.iter().find(|d| d.0 == kind) {
-                if ub > slot.1.value + dres {
+            if let Some(slot) = acc.dev.iter().find(|d| d.kind == kind) {
+                if ub > slot.sample_bound + dres {
                     return true;
                 }
             }
@@ -2894,7 +3040,12 @@ mod tests {
     #[test]
     fn a_straight_open_route_has_exact_length() {
         let spec = PointPathSpec {
-            points: vec![(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (25.0, 0.0, 0.0), (40.0, 0.0, 0.0)],
+            points: vec![
+                (0.0, 0.0, 0.0),
+                (10.0, 0.0, 0.0),
+                (25.0, 0.0, 0.0),
+                (40.0, 0.0, 0.0),
+            ],
             closed: false,
             up: PathUp::Fixed((0.0, 0.0, 1.0)),
         };
@@ -2919,7 +3070,11 @@ mod tests {
                 .collect(),
         );
         let r = Route::from_point_path(&spec).unwrap();
-        assert!(r.up.rate_bounds(r.curve.spans()).iter().all(|m| m.is_finite()));
+        assert!(r
+            .up
+            .rate_bounds(r.curve.spans())
+            .iter()
+            .all(|m| m.is_finite()));
     }
 
     #[test]
