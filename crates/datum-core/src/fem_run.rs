@@ -71,8 +71,47 @@ pub struct FemCaseRun {
 pub enum FemPrecheckError {
     /// The part has no material (`E0804`): FEM never assumes one.
     NoMaterial,
+    /// The part resolves to NO process (`E0812`): FEM never assumes one either — a
+    /// silent "100 % solid" would overstate a sparse-infill print's strength.
+    NoProcess,
+    /// The forces on ONE region cancel (`E0802`): their net is zero, so the case would
+    /// report a ~0 MPa false pass (A8). Opposite forces on different regions are fine.
+    CancellingForces {
+        /// The region's force names, in source order.
+        names: Vec<String>,
+    },
     /// [`FemCase::precheck`] rejected the case data (`E0801` / `E0802` / `E0803`).
     Invalid(FemInvalid),
+}
+
+/// The forces of `lc` whose NET on one region (the same region solid) is zero within a
+/// relative `1e-9` of their summed magnitudes — `(names)` per such region, in source
+/// order of the region's first force.
+pub fn cancelling_forces(lc: &FemLoadCase) -> Vec<Vec<String>> {
+    let mut regions: Vec<crate::ir::ShapeId> = Vec::new();
+    for f in &lc.forces {
+        if !regions.contains(&f.region) {
+            regions.push(f.region);
+        }
+    }
+    regions
+        .into_iter()
+        .filter_map(|r| {
+            let on: Vec<&crate::ir::FemForceRef> =
+                lc.forces.iter().filter(|f| f.region == r).collect();
+            let mut net = [0.0f64; 3];
+            let mut magnitude = 0.0;
+            for f in &on {
+                for (n, c) in net.iter_mut().zip(f.force) {
+                    *n += c;
+                }
+                magnitude += f.force.iter().map(|c| c * c).sum::<f64>().sqrt();
+            }
+            let net = net.iter().map(|c| c * c).sum::<f64>().sqrt();
+            (on.len() > 1 && magnitude > 0.0 && net <= 1e-9 * magnitude)
+                .then(|| on.iter().map(|f| f.name.clone()).collect())
+        })
+        .collect()
 }
 
 /// The FEM material of a resolved part, or `None` without a material.
@@ -88,8 +127,9 @@ pub fn fem_material(pm: &PartManufacturing) -> Option<FemMaterial> {
 }
 
 /// The print model of a resolved part: its FDM settings (perimeters, line width,
-/// infill, infill exponent; build axis = part-local `+Z`) when it is printed FDM,
-/// else a fully solid part.
+/// infill, infill exponent; build axis = part-local `+Z`) when it is printed FDM, else
+/// (a resolved non-FDM process: machined, cast, …) a fully solid part. A part with NO
+/// process never gets here: it is `E0812` at check time.
 pub fn fem_print(pm: &PartManufacturing) -> FemPrint {
     match &pm.fdm {
         Some(fdm) => {
@@ -118,7 +158,10 @@ pub fn describe_print(pm: &PartManufacturing) -> String {
                 crate::ir::format_value((p.infill * 1000.0).round() / 10.0)
             )
         }
-        None => "solid".to_string(),
+        None => match pm.process {
+            Some(p) => format!("solid ({})", p.ident()),
+            None => "no process".to_string(),
+        },
     }
 }
 
@@ -168,9 +211,9 @@ fn assemble_case(
 }
 
 /// Validate load case `id` with NO geometry (what `datum check` runs, through the
-/// evaluator): the part has a material, and [`FemCase::precheck`] accepts the case
-/// data (a fixture, a nonzero force, a positive mesh size, the material and print
-/// numbers in range). The geometry handles are placeholders — precheck never reads
+/// evaluator): the part has a process and a material, no region's forces cancel, and
+/// [`FemCase::precheck`] accepts the case data (a fixture, a nonzero force, a positive
+/// mesh size, the material and print numbers in range). The geometry handles are placeholders — precheck never reads
 /// them. A missing material is reported first; the case data is still checked with
 /// a placeholder material, so one run reports both.
 pub fn precheck_case(
@@ -183,6 +226,12 @@ pub fn precheck_case(
     };
     let pm = resolver.part(lc.part);
     let mut out = Vec::new();
+    if pm.process.is_none() {
+        out.push(FemPrecheckError::NoProcess);
+    }
+    for names in cancelling_forces(lc) {
+        out.push(FemPrecheckError::CancellingForces { names });
+    }
     let material = match fem_material(&pm) {
         Some(m) => m,
         None => {
@@ -312,6 +361,12 @@ fn run_case(
     let Some(material) = fem_material(pm) else {
         return FemRunOutcome::Failed(format!("part `{}` has no material (E0804)", names.0));
     };
+    if pm.process.is_none() {
+        return FemRunOutcome::Failed(format!("part `{}` has no process (E0812)", names.0));
+    }
+    if !cancelling_forces(lc).is_empty() {
+        return FemRunOutcome::Failed("forces on one region cancel (E0802)".to_string());
+    }
     let mut lower = |id, what: &str| {
         lower_shape_to(design, backend, id)
             .map(|(h, _)| h)

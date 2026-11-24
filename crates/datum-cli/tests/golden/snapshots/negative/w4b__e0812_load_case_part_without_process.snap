@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0812_load_case_part_without_process.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2982 bytes, sha256 8c794dcce39f3f1155d93cc182737316c97db851aaee284aeee8e1ec517a8d23
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0812] Error: load case `bend`: part `body` has no process, and FEM never assumes one (a 100 % solid default would overstate a sparse-infill print); declare the build's process in `fn main` (`process fdm;`) or give the part one (`part.process = fdm;`)
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0812_load_case_part_without_process.datum:6:16 ]
+   │
+ 6 │     let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -50N))]);
+   │                ───────────────────────────────┬──────────────────────────────  
+   │                                               ╰──────────────────────────────── load case `bend`: part `body` has no process, and FEM never assumes one (a 100 % solid default would overstate a sparse-infill print); declare the build's process in `fn main` (`process fdm;`) or give the part one (`part.process = fdm;`)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0812_load_case_part_without_process.datum` rejected with 1 error
+----- end -----

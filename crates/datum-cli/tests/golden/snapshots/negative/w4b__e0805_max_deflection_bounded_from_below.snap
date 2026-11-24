@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0805_max_deflection_bounded_from_below.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2398 bytes, sha256 f44b61785bd1636ff2e61b6b8759815ce1531137f2cbc837897d2a8c55607fc8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0805] Error: `max_deflection(…) >= …` cannot be proven by FEM: the analysis reports an UPPER bound of the deflection, so only `max_deflection(part, case) <= y` (or `<`) can be proven — a value the mesh overstates on the safe side could otherwise PASS a predicate the true value fails
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0805_max_deflection_bounded_from_below.datum:8:16 ]
+   │
+ 8 │     obligation(max_deflection(body, bend) >= 4.1mm, fdm);
+   │                ─────────────────┬─────────────────  
+   │                                 ╰─────────────────── `max_deflection(…) >= …` cannot be proven by FEM: the analysis reports an UPPER bound of the deflection, so only `max_deflection(part, case) <= y` (or `<`) can be proven — a value the mesh overstates on the safe side could otherwise PASS a predicate the true value fails
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0805_max_deflection_bounded_from_below.datum` rejected with 1 error
+----- end -----

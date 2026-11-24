@@ -34,7 +34,7 @@ use std::process::ExitCode;
 use datum_core::diag::{render_all_mapped, SourceMap};
 use datum_core::discharge::{
     discharge_fem, fem_indeterminate_code, fem_indeterminate_detail, fem_indeterminate_span,
-    fem_invalid_code, fem_invalid_span, Status,
+    fem_invalid_code, fem_invalid_span, fem_null_response, Status,
 };
 use datum_core::fem_run::{run_fem_cases, FemCaseRun, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{FemBound, FemOutcome, FemReport, FemZone};
@@ -129,7 +129,11 @@ fn row(run: &FemCaseRun) -> Vec<String> {
                 r.run.refined.elements,
                 if r.run.auto_mesh_size { " (auto)" } else { "" }
             ));
-            cells.push(measured_status(r));
+            cells.push(match fem_null_response(r) {
+                // A numerically zero response under a nonzero load is no measurement.
+                Some(_) => "INDETERMINATE (W0804)".to_string(),
+                None => measured_status(r),
+            });
         }
         other => {
             for _ in 0..5 {
@@ -336,7 +340,11 @@ fn run_diagnostic(design: &Design, run: &FemCaseRun) -> Option<Diagnostic> {
     let case_span = design.fem_cases.get(run.id.0)?.span;
     let who = format!("load case `{}` (part `{}`)", run.case, run.part);
     Some(match &run.outcome {
-        FemRunOutcome::Outcome(FemOutcome::Measured(_)) => return None,
+        FemRunOutcome::Outcome(FemOutcome::Measured(r)) => Diagnostic::warning(
+            format!("{who} is INDETERMINATE: {}", fem_null_response(r)?),
+            case_span,
+        )
+        .with_code("W0804"),
         FemRunOutcome::Outcome(FemOutcome::Invalid(e)) => Diagnostic::error(
             format!("{who}: {e}"),
             fem_invalid_span(design, run.id, e).unwrap_or(case_span),
@@ -405,11 +413,10 @@ pub fn simulate(
         .count();
     let unmeasured = runs
         .iter()
-        .filter(|r| {
-            matches!(
-                r.outcome,
-                FemRunOutcome::Failed(_) | FemRunOutcome::Outcome(FemOutcome::Indeterminate(_))
-            )
+        .filter(|r| match &r.outcome {
+            FemRunOutcome::Failed(_) | FemRunOutcome::Outcome(FemOutcome::Indeterminate(_)) => true,
+            FemRunOutcome::Outcome(FemOutcome::Measured(m)) => fem_null_response(m).is_some(),
+            FemRunOutcome::Outcome(FemOutcome::Invalid(_)) => false,
         })
         .count();
 

@@ -5983,7 +5983,13 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        self.spend_n(total.max(1), span)?;
+        // The result COPIES every element, nested lists included: charge every cell it
+        // materializes, at every nesting level (`value_cells`), like any list copy — so
+        // repeatedly doubling a list of lists is E0300, never an out-of-memory.
+        let cells = argv
+            .iter()
+            .fold(0u64, |n, (v, _)| n.saturating_add(value_cells(v)));
+        self.spend_n(cells.max(1), span)?;
         let mut out = Vec::with_capacity(total as usize);
         for (v, _) in argv {
             if let Value::List(xs) = v {
@@ -6316,6 +6322,33 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<()> {
         match pred.and_then(|p| p.metric.fem_case().map(|c| (p, c))) {
             Some((p, case)) => {
+                if !crate::discharge::fem_op_is_sound(p.metric, p.op) {
+                    let (metric, sound) = if matches!(p.metric, Metric::SafetyFactor(_)) {
+                        (
+                            "safety_factor",
+                            "a LOWER bound of the safety factor (its stresses are upper \
+                             bounds), so only `safety_factor(part, case) >= x` (or `>`) can \
+                             be proven",
+                        )
+                    } else {
+                        (
+                            "max_deflection",
+                            "an UPPER bound of the deflection, so only \
+                             `max_deflection(part, case) <= y` (or `<`) can be proven",
+                        )
+                    };
+                    self.fatal(
+                        format!(
+                            "`{metric}(…) {} …` cannot be proven by FEM: the analysis reports \
+                             {sound} — a value the mesh overstates on the safe side could \
+                             otherwise PASS a predicate the true value fails",
+                            p.op.symbol()
+                        ),
+                        p.span,
+                        "E0805",
+                    );
+                    return Err(Abort);
+                }
                 let Some(lc) = self.design.fem_cases.get(case.0) else {
                     return Ok(());
                 };
@@ -6399,6 +6432,31 @@ impl<'a> Evaluator<'a> {
                             lc.name, lc.part_label
                         ),
                         "E0804",
+                    ),
+                    crate::fem_run::FemPrecheckError::NoProcess => (
+                        format!(
+                            "load case `{}`: part `{}` has no process, and FEM never assumes \
+                             one (a 100 % solid default would overstate a sparse-infill \
+                             print); declare the build's process in `fn main` (`process \
+                             fdm;`) or give the part one (`part.process = fdm;`)",
+                            lc.name, lc.part_label
+                        ),
+                        "E0812",
+                    ),
+                    crate::fem_run::FemPrecheckError::CancellingForces { names } => (
+                        format!(
+                            "load case `{}`: the forces {} act on ONE region and cancel (net \
+                             zero): the part would be unloaded and report a false ~0 MPa; \
+                             give the region its net force, or put opposite forces on \
+                             different regions",
+                            lc.name,
+                            names
+                                .iter()
+                                .map(|n| format!("`{n}`"))
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        ),
+                        "E0802",
                     ),
                     crate::fem_run::FemPrecheckError::Invalid(inv) => (
                         format!("load case `{}`: {inv}", lc.name),
