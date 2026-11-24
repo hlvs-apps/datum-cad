@@ -4247,6 +4247,31 @@ double OcctCtx::volume(std::size_t h) {
   }
 }
 
+double OcctCtx::surface_area(std::size_t h) {
+  try {
+    // The exact face area (the GProp machinery `volume` uses, on the faces). It never
+    // meshes the shape, so it leaves no triangulation behind (a later STEP export of
+    // the same shape is unaffected).
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      return 0.0;
+    }
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(shape, props);
+    const double area = props.Mass();
+    if (!std::isfinite(area)) {
+      throw std::runtime_error("surface_area: measured a non-finite value");
+    }
+    return area > 0.0 ? area : 0.0;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT surface_area: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;  // already a clear std::runtime_error (e.g. a stale arena handle)
+  } catch (...) {
+    throw std::runtime_error("OCCT surface_area: unknown C++ exception");
+  }
+}
+
 double OcctCtx::bounding_extent(std::size_t h, double dx, double dy, double dz) {
   try {
     // A non-finite/zero direction has no projection axis; reject before OCCT so it

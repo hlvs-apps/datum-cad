@@ -727,6 +727,9 @@ dependencies = [
  "cxx",
  "cxx-build",
  "datum-core",
+ "datum-fem",
+ "sha2 0.11.1",
+ "tempfile",
 ]
 
 [[package]]

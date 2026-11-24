@@ -12,11 +12,15 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox,
-    EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle,
+    canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox, EdgeKey,
+    EdgeKind, FaceKey, FemCase, FemOutcome, GeometryBackend, GeometryError, GeometryResult, Handle,
     MateMeasurement, PathSpec, PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis,
     RegionFace, SectionCut, Segment2D, TriMesh,
 };
+
+mod fem;
+
+pub use fem::{auto_mesh_size, FemConfig, AUTO_TETS_PER_CUBIC_SIZE, FEM_REGION_TOLERANCE};
 
 // `project_hlr` / `render_shaded` each take a handle + a view dir + a page-up (8+ args
 // once cxx adds the `self` receiver), one over clippy's default — the up vector is the
@@ -285,6 +289,7 @@ mod ffi {
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn volume(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
+        fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn bounding_extent(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -360,6 +365,8 @@ mod ffi {
 /// A real OpenCascade geometry backend.
 pub struct OcctBackend {
     ctx: cxx::UniquePtr<ffi::OcctCtx>,
+    /// FEM configuration + the once-per-backend gmsh / ccx lookup (W4b).
+    fem: fem::FemState,
 }
 
 impl OcctBackend {
@@ -367,6 +374,7 @@ impl OcctBackend {
     pub fn new() -> Self {
         OcctBackend {
             ctx: ffi::new_ctx(),
+            fem: fem::FemState::default(),
         }
     }
 }
@@ -943,6 +951,10 @@ impl GeometryBackend for OcctBackend {
                 area: c[4],
             })
             .collect())
+    }
+
+    fn structural(&mut self, case: &FemCase) -> GeometryResult<FemOutcome> {
+        fem::structural(self, case)
     }
 
     fn arena_mark(&self) -> ArenaMark {
