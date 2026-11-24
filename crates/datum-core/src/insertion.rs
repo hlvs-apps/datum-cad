@@ -4230,9 +4230,9 @@ mod tests {
                         [p[0] - loc[0], p[1] - loc[1], p[2] - loc[2]],
                     );
                     let q = [q[0] + loc[0], q[1] + loc[1], q[2] + loc[2]];
-                    for i in 0..3 {
+                    for (i, &qi) in q.iter().enumerate() {
                         assert!(
-                            rb.min[i] - 1e-9 <= q[i] && q[i] <= rb.max[i] + 1e-9,
+                            rb.min[i] - 1e-9 <= qi && qi <= rb.max[i] + 1e-9,
                             "outside the rotated box"
                         );
                     }
