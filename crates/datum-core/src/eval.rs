@@ -5234,7 +5234,9 @@ mod tests {
         // a path `main` actually walks. We compute it in `main` directly. Give it
         // ample fuel so the DEPTH guard (not fuel) is what fires.
         let mut deep = String::from("fn main() { let x: Count = 1");
-        for _ in 0..5000 {
+        // 400 terms: past this guard's 256-deep limit, inside the parser's E0005 nesting
+        // limit (parser::MAX_PARSE_NESTING), which refuses ~5000 terms before an AST exists.
+        for _ in 0..400 {
             deep.push_str(" + 1");
         }
         deep.push_str("; }");

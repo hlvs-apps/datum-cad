@@ -356,7 +356,21 @@ impl AssemblyGraph {
 ///
 /// Deterministic and kernel-free.
 pub fn build_graph(design: &Design) -> AssemblyGraph {
-    let members = top_level_members(design);
+    graph_over(design, top_level_members(design))
+}
+
+/// The connector graph of ONE deliverable: exactly [`build_graph`], but over the leaf
+/// members under `root` (an `emit`'s shape, see [`leaf_members`]) instead of the
+/// design's inferred assembly root. A design with several emitted assemblies gets one
+/// graph per deliverable; connectors of the OTHER deliverables land in `dangling`. Used
+/// by the per-part export so its members, names and panel nuts are the same ones the
+/// assembled STEP uses.
+pub fn build_graph_for(design: &Design, root: ShapeId) -> AssemblyGraph {
+    graph_over(design, leaf_members(design, root))
+}
+
+/// The graph over a given member list (see [`build_graph`]).
+fn graph_over(design: &Design, members: Vec<ShapeId>) -> AssemblyGraph {
     let parts: Vec<SubPart> = members
         .iter()
         .enumerate()
@@ -400,9 +414,18 @@ pub fn build_graph(design: &Design) -> AssemblyGraph {
 /// non-union root (e.g. a lone `bushing`) is itself the only member; a design with
 /// no shapes has no members.
 fn top_level_members(design: &Design) -> Vec<ShapeId> {
-    let Some(root) = crate::history::assembly_root(design) else {
-        return Vec::new();
-    };
+    match crate::history::assembly_root(design) {
+        Some(root) => leaf_members(design, root),
+        None => Vec::new(),
+    }
+}
+
+/// The LEAF members under `root`, in deterministic order: a `union` (what
+/// `assembly(...)` builds) contributes its inputs, recursing into nested unions; any
+/// other shape is a leaf (a non-union `root` is its own only member). A shape reached
+/// twice counts once. The one flattening rule shared by [`build_graph`],
+/// [`build_graph_for`] and the per-part export.
+pub fn leaf_members(design: &Design, root: ShapeId) -> Vec<ShapeId> {
     let mut members = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     flatten_union_members(design, root, &mut members, &mut seen);

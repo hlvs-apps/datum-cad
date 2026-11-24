@@ -17,7 +17,8 @@
 //!   build the geometry, MEASURE it, report per-obligation, exit nonzero on a hard
 //!   FAIL.
 //! - `datum export <FILE> -o <DIR>` — PER-PART export: every fabricated part (each
-//!   single-part deliverable, each leaf member of an assembly deliverable) as its own
+//!   single-part deliverable, each leaf member of an assembly deliverable, each custom
+//!   panel-mount nut solid) as its own
 //!   `<part>.step` + `<part>.stl` in `<DIR>` (see [`part_export`]), then the same
 //!   obligation discharge as `build`.
 //! - `datum bom <FILE>` — emit a deterministic BILL OF MATERIALS of the design's
@@ -112,12 +113,14 @@ enum Command {
     /// Compiles the source (same checks as `check`), then writes one `<part>.step` and
     /// one `<part>.stl` per fabricated part into the `-o` DIRECTORY (created if missing):
     /// each single-part deliverable (named by its `emit`), and each leaf member of an
-    /// assembly deliverable (named by its `assembly(a, b, …)` binding; a nested member is
-    /// `br/a` → `br_a`), lowered in its OWN modeling frame — not its assembled pose (that
-    /// is `datum assembly -o`). Names are file-system safe and de-duplicated
+    /// assembly deliverable (named like the assembled STEP's products: its
+    /// `assembly(a, b, …)` binding, nested `br/a` → `br_a`, else `part-<i>`), plus each
+    /// custom `panel_mount` nut solid (`<part> nut`), lowered in its OWN modeling frame —
+    /// not its assembled pose (that is `datum assembly -o`). Names are file-system safe and de-duplicated
     /// deterministically (`-2`, `-3`, … case-insensitively). A purchased (standard-part)
     /// deliverable is skipped with a note. Every part is built before anything is
-    /// written, and a failed write removes what this export wrote. Files are
+    /// written; files are staged and moved into place only when all are written, and a
+    /// failure keeps nothing from the export and never loses a previous file. Files are
     /// byte-deterministic (a part's STEP equals `datum build -o <part>.step`). Like
     /// `build`, it then discharges the obligations (exit 1 on a FAIL, 3 if unmeasured).
     Export {
@@ -430,9 +433,32 @@ fn read_source(file: &Path) -> Result<String, ExitCode> {
 /// pipeline, returning the [`CompileResult`]. The result carries the COMBINED
 /// source the module loader produced; every diagnostic span indexes into it, so the
 /// caller renders against `result.source` (NOT a re-read of the entry file).
+///
+/// The pipeline runs on its own thread with a [`COMPILE_STACK_BYTES`] stack: its passes
+/// recurse over the AST, and the main thread's default stack (8 MiB) is the wrong place
+/// to find out how deep a hostile source nests. The parser additionally refuses input
+/// nested beyond `parser::MAX_PARSE_NESTING` (`E0005`), so the depth every pass sees is
+/// bounded; the big stack keeps that bound far from any overflow.
 fn compile_input(file: &Path) -> CompileResult {
-    compile_path(file)
+    let spawned = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("datum-compile".into())
+            .stack_size(COMPILE_STACK_BYTES)
+            .spawn_scoped(scope, || compile_path(file))
+            .map(|handle| handle.join())
+    });
+    match spawned {
+        Ok(Ok(result)) => result,
+        // A panic inside the pipeline is re-raised here unchanged.
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        // The thread could not be spawned: compile on this thread instead.
+        Err(_) => compile_path(file),
+    }
 }
+
+/// The stack reserved for the compile thread (virtual memory — pages are committed only
+/// as they are touched).
+const COMPILE_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Guard the documented "missing file = exit 2" convention BEFORE compiling.
 ///
@@ -1148,7 +1174,8 @@ fn parse_deflection(s: &str) -> Result<f64, String> {
 ///     a directory or cannot be created (`E0508`), or a design with nothing to fabricate
 ///     (`E0509`);
 ///   - `1` if the program is rejected, a part does not build (nothing is written), a
-///     write fails (`E0510`; this export's files are removed), or an obligation FAILs;
+///     write / move fails (`E0510`; nothing from this export is kept, previous files are
+///     untouched or restored), or an obligation FAILs;
 ///   - `3` if an obligation could not be measured; `0` otherwise.
 fn run_export(file: &Path, output: &Path, deflection: f64, check_obligations: bool) -> ExitCode {
     if let Some(code) = missing_file_guard(file) {

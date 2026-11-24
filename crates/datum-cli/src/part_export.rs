@@ -8,8 +8,10 @@
 //!   by the deliverable (`machined_housing`);
 //! - an **assembly deliverable** (`assembly(...)` / `union(...)`) contributes each of its
 //!   LEAF members — a nested sub-assembly is flattened exactly the way the connector
-//!   graph flattens it ([`leaf_members`]) — named by the member's source binding (`base`,
-//!   `br/a`), else `<deliverable>-part-<i>`;
+//!   graph flattens it (`assembly::leaf_members`) — named exactly like the assembled
+//!   STEP's products (`assembly::member_display_names`: the source binding `base` /
+//!   `br/a`, else `part-<i>`), plus every custom nut SOLID of a
+//!   `panel_mount(hole, part, nut)` (named `<part> nut`, like the assembled STEP);
 //! - a **purchased deliverable** (a bare standard part) is not fabricated: it is SKIPPED
 //!   with a note (order it — `datum bom`; `datum build -o` writes its envelope). A design
 //!   with nothing to fabricate is `E0509`.
@@ -29,15 +31,19 @@
 //! solid; STL meshing is deterministic for a fixed deflection. Every STEP is written
 //! BEFORE any STL, so each is taken from the unmeshed solid, exactly as `build -o` does.
 //!
-//! **Nothing half-written.** Every part is lowered BEFORE anything touches the disk (a
-//! build failure writes nothing); every file is then written by [`write_part_files`], the
-//! one writer, which first passes the shared pre-write gate ([`crate::pre_write_gate`] —
-//! where the D13 joint proofs will run), stages all files in a private sub-directory and
-//! only then moves them into place; any failure removes what this export wrote
-//! (`E0510`).
+//! **Nothing half-written, nothing lost.** Every part is lowered BEFORE anything touches
+//! the disk (a build failure writes nothing); every file is then written by
+//! [`write_part_files`], the one writer, which first passes the shared pre-write gate
+//! ([`crate::pre_write_gate`] — where the D13 joint proofs will run), stages all files in
+//! a uniquely named temporary directory and only then moves them into place
+//! ([`commit_staged`]: preflight, move replaced files aside, roll back on failure). A
+//! failure (`E0510`) keeps nothing from the export and leaves the user's previous files
+//! as they were.
 
+use datum_core::assembly::{build_graph_for, member_display_names};
+use datum_core::assembly_export::{panel_nut_name, panel_nut_sites};
 use datum_core::eval::EmittedDeliverable;
-use datum_core::ir::{Design, ShapeId, ShapeKind};
+use datum_core::ir::{Design, NutRef, ShapeId};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -48,7 +54,7 @@ pub const MAX_STEM: usize = 96;
 /// One part the export will write.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedPart {
-    /// The part's name (the deliverable's, a member binding, or `<deliverable>-part-<i>`).
+    /// The part's name (the deliverable's, a member's display name, or `<part> nut`).
     pub name: String,
     /// The `emit` deliverable the part belongs to.
     pub deliverable: String,
@@ -69,24 +75,45 @@ pub struct PartPlan {
 }
 
 /// Enumerate the parts of `emits` (see the module docs), with their file stems.
+///
+/// Each emitted shape gets its own connector graph ([`build_graph_for`]) — the very
+/// graph the assembled STEP is planned from — so the members, their names
+/// ([`member_display_names`]: the binding, else `part-<i>`) and the panel nuts are
+/// exactly the assembled STEP's. A shape reached twice (two emits, a nut shared by two
+/// mounts) is exported once, under its first name.
 pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     let mut plan = PartPlan::default();
     let mut named: Vec<(String, String, ShapeId)> = Vec::new();
+    let mut seen: BTreeSet<ShapeId> = BTreeSet::new();
     for emit in emits {
         let Some(root) = emit.shape else {
             plan.purchased.push(emit.name.clone());
             continue;
         };
-        let members = leaf_members(design, root);
+        let graph = build_graph_for(design, root);
+        let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
         if members == [root] {
-            named.push((emit.name.clone(), emit.name.clone(), root));
+            // A single-part deliverable is named by its `emit`.
+            if seen.insert(root) {
+                named.push((emit.name.clone(), emit.name.clone(), root));
+            }
             continue;
         }
-        for (i, shape) in members.into_iter().enumerate() {
-            let name = member_name(design, shape)
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("{}-part-{i}", emit.name));
-            named.push((name, emit.name.clone(), shape));
+        let names = member_display_names(design, &graph);
+        for (shape, name) in members.into_iter().zip(names) {
+            if seen.insert(shape) {
+                named.push((name, emit.name.clone(), shape));
+            }
+        }
+        // A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the
+        // assembled STEP's `<part> nut`); a norm nut is purchased.
+        for site in panel_nut_sites(design, &graph) {
+            if let NutRef::Solid(nut) = site.nut.nut {
+                if seen.insert(nut) {
+                    let name = panel_nut_name(design, &graph, &site);
+                    named.push((name, emit.name.clone(), nut));
+                }
+            }
         }
     }
     let names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
@@ -99,39 +126,6 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         });
     }
     plan
-}
-
-/// The LEAF members under `root`, in order: a `union` (what `assembly(...)` builds)
-/// contributes its inputs, recursing into nested unions; any other shape is a leaf. A
-/// shape reached twice counts once. The same rule as the connector graph's member
-/// flattening (`assembly::build_graph`), with an explicit stack (no recursion depth).
-pub fn leaf_members(design: &Design, root: ShapeId) -> Vec<ShapeId> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut stack = vec![root];
-    while let Some(shape) = stack.pop() {
-        if !seen.insert(shape) {
-            continue;
-        }
-        match design.shapes.get(shape.0) {
-            Some(s) if matches!(s.kind, ShapeKind::Union) => {
-                stack.extend(s.inputs.iter().rev().copied());
-            }
-            _ => out.push(shape),
-        }
-    }
-    out
-}
-
-/// The source binding recorded for a member shape (the latest one wins, as in the
-/// assembled STEP's names).
-fn member_name(design: &Design, shape: ShapeId) -> Option<&str> {
-    design
-        .member_names
-        .iter()
-        .rev()
-        .find(|(s, _)| *s == shape)
-        .map(|(_, n)| n.as_str())
 }
 
 /// Collision-free, file-system-safe stems for `names`, in order (see the module docs).
@@ -284,15 +278,16 @@ pub fn export_parts(
 /// 1. The shared PRE-WRITE GATE ([`crate::pre_write_gate`]) — the single place the D13
 ///    joint proofs will refuse a design — runs before anything touches the disk.
 /// 2. `dir` is created if missing (`E0508` if it cannot be).
-/// 3. Every part's STEP, then STL, is written into a private STAGING directory inside
-///    `dir` (same file system), under its FINAL file name — so the STEP header / product
-///    name is exactly what `build -o <stem>.step` writes.
-/// 4. Only when every file is staged are they renamed into `dir`, in part order.
+/// 3. Every part's STEP, then STL, is written into a fresh, uniquely named staging
+///    directory inside `dir` (`tempfile`; same file system), under its FINAL file name —
+///    so the STEP header / product name is exactly what `build -o <stem>.step` writes.
+/// 4. [`commit_staged`] moves them into place: every target is preflighted first (absent
+///    or a plain file), a file it replaces is first moved aside into the staging
+///    directory, and on any failure everything is rolled back.
 ///
-/// A failed write (or rename) is `E0510`, exit 1: the staging directory is removed, any
-/// file already moved into place by this call is removed, and a `dir` this call created
-/// is removed again if it is left empty — a partial set is never left behind, and a
-/// failed STAGING write leaves `dir`'s previous contents untouched.
+/// A failure is `E0510`, exit 1: nothing from this export is kept, the user's previous
+/// files in `dir` are left (or put back) exactly as they were, and a `dir` this call
+/// created is removed again when left empty.
 #[cfg(feature = "occt")]
 fn write_part_files(
     backend: &mut impl datum_core::geom::GeometryBackend,
@@ -317,94 +312,183 @@ fn write_part_files(
         ),
         code: std::process::ExitCode::from(2),
     })?;
-    let staging = dir.join(format!(".datum-export-staging-{}", std::process::id()));
-    // Undo everything this call did, then report `E0510` for `what`.
-    let fail = |placed: &[PathBuf], what: String| {
-        let _ = std::fs::remove_dir_all(&staging);
-        for path in placed {
-            let _ = std::fs::remove_file(path);
-        }
-        if created {
-            let _ = std::fs::remove_dir(dir);
-        }
-        ExportError {
-            diags: Vec::new(),
-            message: format!(
-                "[E0510] Error: {what} — nothing from this export was kept in `{}`",
-                dir.display()
-            ),
-            code: std::process::ExitCode::FAILURE,
-        }
+    let e0510 = |what: String| ExportError {
+        diags: Vec::new(),
+        message: format!("[E0510] Error: {what}"),
+        code: std::process::ExitCode::FAILURE,
     };
-    // A leftover from a killed run (same pid) is ours: clear it first.
-    let _ = std::fs::remove_dir_all(&staging);
-    if let Err(e) = std::fs::create_dir_all(&staging) {
-        return Err(fail(
-            &[],
-            format!(
-                "could not create the staging directory `{}`: {e}",
-                staging.display()
-            ),
-        ));
+    let result = stage_and_commit(backend, lowered, dir, deflection).map_err(e0510);
+    if result.is_err() && created {
+        // Only succeeds when the directory is empty again — never removes user files.
+        let _ = std::fs::remove_dir(dir);
     }
-    // Stage every file under its final name: ALL STEPs first, from the still-unmeshed
-    // solids (meshing for an STL adds a triangulation to the shape in place, and two parts
-    // may share kernel geometry), then all STLs.
+    result
+}
+
+/// Stage every file in a fresh staging directory, then [`commit_staged`] them. `Err`
+/// carries the E0510 reason. The staging directory is removed on return (the `TempDir`
+/// drop), unless a rollback could not put a user's file back — then it is kept and named.
+#[cfg(feature = "occt")]
+fn stage_and_commit(
+    backend: &mut impl datum_core::geom::GeometryBackend,
+    lowered: &[(&PlannedPart, datum_core::geom::Handle)],
+    dir: &Path,
+    deflection: f64,
+) -> Result<Vec<WrittenPart>, String> {
+    let staging = tempfile::Builder::new()
+        .prefix(".datum-export-")
+        .tempdir_in(dir)
+        .map_err(|e| {
+            format!(
+                "could not create a staging directory in `{}`: {e}",
+                dir.display()
+            )
+        })?;
+    let new_dir = staging.path().join("new");
+    let old_dir = staging.path().join("old");
+    for d in [&new_dir, &old_dir] {
+        std::fs::create_dir(d).map_err(|e| format!("could not create `{}`: {e}", d.display()))?;
+    }
+    let untouched = || format!("nothing was written to `{}`", dir.display());
+    // ALL STEPs first, from the still-unmeshed solids (meshing for an STL adds a
+    // triangulation to the shape in place, and two parts may share kernel geometry).
     for (part, handle) in lowered {
-        let (step, _) = part_paths(&staging, &part.stem);
-        if let Err(e) = backend.write_step(*handle, &step) {
-            return Err(fail(
-                &[],
-                format!(
-                    "could not write the STEP of part `{}`: {}",
-                    part.name, e.message
-                ),
-            ));
-        }
+        let (step, _) = part_paths(&new_dir, &part.stem);
+        backend.write_step(*handle, &step).map_err(|e| {
+            format!(
+                "could not write the STEP of part `{}`: {} — {}",
+                part.name,
+                e.message,
+                untouched()
+            )
+        })?;
     }
     let mut parts = Vec::with_capacity(lowered.len());
     for (part, handle) in lowered {
-        let (_, stl) = part_paths(&staging, &part.stem);
-        match backend.write_stl(*handle, &stl, deflection) {
-            Ok(triangles) => {
-                let (step, stl) = part_paths(dir, &part.stem);
-                parts.push(WrittenPart {
-                    name: part.name.clone(),
-                    deliverable: part.deliverable.clone(),
-                    step,
-                    stl,
-                    triangles,
-                });
+        let (_, stl) = part_paths(&new_dir, &part.stem);
+        let triangles = backend.write_stl(*handle, &stl, deflection).map_err(|e| {
+            format!(
+                "could not write the STL of part `{}`: {} — {}",
+                part.name,
+                e.message,
+                untouched()
+            )
+        })?;
+        let (step, stl) = part_paths(dir, &part.stem);
+        parts.push(WrittenPart {
+            name: part.name.clone(),
+            deliverable: part.deliverable.clone(),
+            step,
+            stl,
+            triangles,
+        });
+    }
+    let targets: Vec<PathBuf> = parts
+        .iter()
+        .flat_map(|p| [p.step.clone(), p.stl.clone()])
+        .collect();
+    match commit_staged(&new_dir, &old_dir, &targets) {
+        Ok(()) => Ok(parts),
+        Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched())),
+        Err(CommitError::RolledBack(why)) => Err(format!(
+            "{why} — rolled back: nothing from this export was kept and the previous files in \
+             `{}` are unchanged",
+            dir.display()
+        )),
+        Err(CommitError::RestoreFailed(why)) => {
+            // Keep the staging directory: it holds the user's original files.
+            let kept = staging.keep();
+            Err(format!(
+                "{why} — and some of the previous files could not be put back; they are kept \
+                 in `{}`",
+                kept.join("old").display()
+            ))
+        }
+    }
+}
+
+/// Why [`commit_staged`] did not complete.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+enum CommitError {
+    /// The preflight refused a target: nothing was touched.
+    Refused(String),
+    /// A move failed and everything was rolled back.
+    RolledBack(String),
+    /// A move failed AND a replaced file could not be put back (it stays in `old_dir`).
+    RestoreFailed(String),
+}
+
+/// Move the staged files (`new_dir/<name>`, one per target) onto their `targets`.
+///
+/// Preflight first: every target must be absent or a plain file / symlink — anything
+/// else (a directory in the way) refuses BEFORE anything is touched. Then every
+/// existing target is moved aside into `old_dir`, and the staged files are renamed into
+/// place. If any move fails, the files already placed are removed and every moved-aside
+/// file is renamed back, so the user's previous files are never lost.
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+fn commit_staged(new_dir: &Path, old_dir: &Path, targets: &[PathBuf]) -> Result<(), CommitError> {
+    for target in targets {
+        match std::fs::symlink_metadata(target) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(m) if m.is_file() || m.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(CommitError::Refused(format!(
+                    "`{}` exists and is not a plain file",
+                    target.display()
+                )))
             }
             Err(e) => {
-                return Err(fail(
-                    &[],
-                    format!(
-                        "could not write the STL of part `{}`: {}",
-                        part.name, e.message
-                    ),
-                ))
+                return Err(CommitError::Refused(format!(
+                    "cannot inspect `{}`: {e}",
+                    target.display()
+                )))
             }
         }
     }
-    // Move them into place.
-    let mut placed: Vec<PathBuf> = Vec::with_capacity(2 * parts.len());
-    for part in &parts {
-        for target in [&part.step, &part.stl] {
-            let Some(name) = target.file_name() else {
-                continue;
-            };
-            if let Err(e) = std::fs::rename(staging.join(name), target) {
-                return Err(fail(
-                    &placed,
-                    format!("could not move `{}` into place: {e}", target.display()),
+    let name_of = |t: &Path| t.file_name().map(PathBuf::from).unwrap_or_default();
+    let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut placed: Vec<PathBuf> = Vec::new();
+    let mut failure: Option<String> = None;
+    for target in targets {
+        if std::fs::symlink_metadata(target).is_ok() {
+            let backup = old_dir.join(name_of(target));
+            if let Err(e) = std::fs::rename(target, &backup) {
+                failure = Some(format!("could not move `{}` aside: {e}", target.display()));
+                break;
+            }
+            aside.push((target.clone(), backup));
+        }
+    }
+    if failure.is_none() {
+        for target in targets {
+            if let Err(e) = std::fs::rename(new_dir.join(name_of(target)), target) {
+                failure = Some(format!(
+                    "could not move `{}` into place: {e}",
+                    target.display()
                 ));
+                break;
             }
             placed.push(target.clone());
         }
     }
-    let _ = std::fs::remove_dir_all(&staging);
-    Ok(parts)
+    let Some(why) = failure else {
+        return Ok(());
+    };
+    for path in &placed {
+        let _ = std::fs::remove_file(path);
+    }
+    let mut restored = true;
+    for (target, backup) in &aside {
+        if std::fs::rename(backup, target).is_err() {
+            restored = false;
+        }
+    }
+    Err(if restored {
+        CommitError::RolledBack(why)
+    } else {
+        CommitError::RestoreFailed(why)
+    })
 }
 
 #[cfg(test)]
@@ -523,17 +607,132 @@ mod tests {
     }
 
     #[test]
-    fn unnamed_members_fall_back_to_the_deliverable_and_index() {
-        let plan = plan_of(
-            r#"
+    fn unnamed_members_are_named_exactly_like_the_assembled_step() {
+        // An unbound member's fallback is the assembled STEP's `part-<i>` (one shared
+        // naming function), not an export-only variant.
+        let src = r#"
             fn main() {
                 let axis: Axis = datum_z();
                 emit union(cylinder(10.0mm, 5.0mm, axis), cylinder(12.0mm, 5.0mm, axis));
             }
+        "#;
+        let plan = plan_of(src);
+        let names: Vec<&str> = plan.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["part-0", "part-1"]);
+        let r = datum_core::pipeline::compile(src);
+        let d = r.design.expect("ir");
+        let step_names =
+            datum_core::assembly::member_display_names(&d, &datum_core::assembly::build_graph(&d));
+        assert_eq!(names, step_names);
+    }
+
+    #[test]
+    fn a_custom_panel_nut_solid_is_a_part_and_a_shared_one_is_exported_once() {
+        // `panel_mount(hole, part, nut)` with a custom nut SOLID: the nut is fabricated, so
+        // it is a part (`<part> nut`, as in the assembled STEP); two mounts sharing ONE nut
+        // shape export it once. A norm `hex_nut(M8)` is purchased and is not a part.
+        let plan = plan_of(
+            r#"
+            struct Panel { d: Length, t: Length }
+            fn stud() -> Solid {
+                let z: Axis = datum_z();
+                let s = fuse(cylinder(14.0mm, 1.5mm, z), move(cylinder(8.0mm, 15.0mm, z), 0.0mm, 0.0mm, -15.0mm));
+                provide(s.flange, Panel { d: 8.4mm, t: 2.0mm }, cylinder(14.0mm, 1.5mm, z));
+                return s;
+            }
+            fn rig() -> Part {
+                let z: Axis = datum_z();
+                let one = cut(box(80.0mm, 40.0mm, 2.0mm), move(cylinder(8.4mm, 4.0mm, z), 20.0mm, 20.0mm, -1.0mm));
+                let plate = cut(one, move(cylinder(8.4mm, 4.0mm, z), 60.0mm, 20.0mm, -1.0mm));
+                provide(plate.hole, Panel { d: 8.4mm, t: 2.0mm }, move(cylinder(8.4mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm));
+                provide(plate.hole2, Panel { d: 8.4mm, t: 2.0mm }, move(cylinder(8.4mm, 1.0mm, z), 60.0mm, 20.0mm, 2.0mm));
+                let left = stud();
+                let right = stud();
+                let nut = cylinder(14.0mm, 5.0mm, z);
+                panel_mount(plate.hole, left.flange, nut);
+                panel_mount(plate.hole2, right.flange, nut);
+                return assembly(plate, left, right);
+            }
+            fn main() { emit rig(); }
         "#,
         );
+        let names: Vec<&str> = plan.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["plate", "left", "right", "left nut"]);
         let stems: Vec<&str> = plan.parts.iter().map(|p| p.stem.as_str()).collect();
-        assert_eq!(stems.len(), 2);
-        assert!(stems.iter().all(|s| s.contains("-part-")), "{stems:?}");
+        assert_eq!(stems, ["plate", "left", "right", "left_nut"]);
+        let shapes: BTreeSet<ShapeId> = plan.parts.iter().map(|p| p.shape).collect();
+        assert_eq!(shapes.len(), plan.parts.len(), "no shape exported twice");
+    }
+
+    /// A scratch directory holding `files` (name, content); `dirs` are sub-directories.
+    fn scratch(files: &[(&str, &str)], dirs: &[&str]) -> tempfile::TempDir {
+        let t = tempfile::tempdir().expect("tempdir");
+        for (name, body) in files {
+            std::fs::write(t.path().join(name), body).expect("write");
+        }
+        for d in dirs {
+            std::fs::create_dir_all(t.path().join(d)).expect("mkdir");
+        }
+        t
+    }
+
+    fn read(p: &Path) -> String {
+        std::fs::read_to_string(p).unwrap_or_else(|e| format!("<{e}>"))
+    }
+
+    #[test]
+    fn commit_replaces_existing_files_and_places_new_ones() {
+        let dir = scratch(&[("a.step", "OLD")], &[]);
+        let stage = scratch(&[("a.step", "NEW-A"), ("b.stl", "NEW-B")], &["old"]);
+        let targets = [dir.path().join("a.step"), dir.path().join("b.stl")];
+        assert_eq!(
+            commit_staged(stage.path(), &stage.path().join("old"), &targets),
+            Ok(())
+        );
+        assert_eq!(read(&targets[0]), "NEW-A");
+        assert_eq!(read(&targets[1]), "NEW-B");
+    }
+
+    #[test]
+    fn a_directory_in_the_way_is_refused_before_anything_is_touched() {
+        // The review repro: earlier-run files + a DIRECTORY named like a target.
+        let dir = scratch(
+            &[("base.step", "OLD-STEP"), ("disc.stl", "OLD-STL")],
+            &["pad.stl"],
+        );
+        let stage = scratch(
+            &[("base.step", "N"), ("disc.stl", "N"), ("pad.stl", "N")],
+            &["old"],
+        );
+        let targets = [
+            dir.path().join("base.step"),
+            dir.path().join("disc.stl"),
+            dir.path().join("pad.stl"),
+        ];
+        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets);
+        assert!(matches!(r, Err(CommitError::Refused(_))), "{r:?}");
+        assert_eq!(read(&targets[0]), "OLD-STEP");
+        assert_eq!(read(&targets[1]), "OLD-STL");
+        assert!(targets[2].is_dir());
+    }
+
+    #[test]
+    fn a_failed_move_rolls_back_and_restores_the_previous_files() {
+        // The preflight passes, then the second move fails (its staged file is missing):
+        // the first placed file is removed and the moved-aside original put back.
+        let dir = scratch(&[("a.step", "OLD-A"), ("b.stl", "OLD-B")], &[]);
+        let stage = scratch(&[("a.step", "NEW-A")], &["old"]);
+        let targets = [dir.path().join("a.step"), dir.path().join("b.stl")];
+        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets);
+        assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
+        assert_eq!(read(&targets[0]), "OLD-A");
+        assert_eq!(read(&targets[1]), "OLD-B");
+        // A target that did not exist before is not left behind.
+        let fresh = scratch(&[], &[]);
+        let stage = scratch(&[("a.step", "NEW-A")], &["old"]);
+        let targets = [fresh.path().join("a.step"), fresh.path().join("b.stl")];
+        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets);
+        assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
+        assert!(!targets[0].exists() && !targets[1].exists());
     }
 }

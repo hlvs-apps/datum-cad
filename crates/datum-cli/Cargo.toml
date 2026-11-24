@@ -16,6 +16,8 @@ datum-core = { path = "../datum-core" }
 datum-occt = { path = "../datum-occt", optional = true }
 datum-gui = { path = "../datum-gui", optional = true }
 serde_json.workspace = true
+# A uniquely-named staging directory for `datum export` (never a pid-derived name).
+tempfile = "3"
 
 [features]
 # The `occt` feature pulls in the OpenCascade backend so `datum build -o` can

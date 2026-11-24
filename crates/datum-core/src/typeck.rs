@@ -4176,7 +4176,9 @@ mod tests {
     #[test]
     fn deeply_nested_expression_is_rejected_not_a_stack_overflow() {
         let mut deep = String::from("fn f() -> Count { return 1");
-        for _ in 0..5000 {
+        // 400 terms: past this guard's 256-deep limit, inside the parser's E0005 nesting
+        // limit (parser::MAX_PARSE_NESTING), which refuses ~5000 terms before an AST exists.
+        for _ in 0..400 {
             deep.push_str(" + 1");
         }
         deep.push_str("; }");

@@ -95,6 +95,17 @@ fn main() { let (a) = foo(); emit a; }
   > >= < <=` only.
 - `let (a) = …` needs ≥ 2 names; for one binding write `let a = …`.
 
+### E0005 — source nested too deeply
+The source nests deeper than the parser accepts (`parser::MAX_PARSE_NESTING` = 1024, four times
+the type checker's expression-depth limit), measured conservatively on the token stream: the
+token counts of a run between `,` / `;` and of every bracket level enclosing it are summed.
+Thousands of nested terms (`1mm + 1mm + …`, `-(-(-…))`, `((((…))))`, deeply nested `if` blocks)
+are refused here, before any AST is built — a clean rejection (exit 1), never a stack overflow.
+Message: `` source nested too deeply: about N levels of nesting here (the limit is 1024) … ``.
+**Fix:** split the expression or block into `let` bindings / helper functions. (Anything nested
+past 256 levels is already rejected by the type checker — `E0100 expression nested too deeply` —
+so no program that could compile is affected.)
+
 ---
 
 ## 3. Phase: typeck (`typeck.rs`)
@@ -1264,7 +1275,7 @@ a partial directory.
 |---|---|---|
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; `-o` names a single `.stl` / `.step` / `.stp` file (that is `datum build -o`); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — nothing is written | 2 |
-| E0510 | writing a part's STEP / STL (into the export's private staging sub-directory) or moving it into place failed (file-system or kernel writer error, a directory in the way of `<part>.stl`); nothing from this export is kept — staged files and those already moved into place are removed, and a directory the export created is removed again if left empty | 1 |
+| E0510 | writing a part's STEP / STL into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
 
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
@@ -1395,7 +1406,7 @@ measured failure — not a false alarm.
   - Missing entry → **2**. `-o` an existing non-directory → **2** (`E0508`, checked before
     compiling). Bad `--deflection` → **2** (clap). Rejected program → **1** (nothing written).
   - Only purchased deliverables → **2** (`E0509`). A part that does not build → **1**, nothing
-    written. A failed write → **1** (`E0510`; this export's files are removed).
+    written. A failed write / move → **1** (`E0510`; nothing from the export is kept, previous files are untouched or restored).
   - After a successful export: **0** all obligations pass (or none), **1** a hard fail (D0001; files
     kept), **3** indeterminate (D0002).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
