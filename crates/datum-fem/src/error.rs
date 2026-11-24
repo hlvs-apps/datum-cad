@@ -10,7 +10,7 @@
 //!
 //! | variant | meaning for an obligation |
 //! |---|---|
-//! | [`FemError::ToolNotFound`], [`FemError::ToolUnusable`], [`FemError::Timeout`], [`FemError::ElementCapExceeded`], [`FemError::MeshFailed`], [`FemError::SolverFailed`], [`FemError::Io`], [`FemError::Parse`], [`FemError::Cache`], [`FemError::Export`] | INDETERMINATE (exit 3): the check could not be measured; not a source bug |
+//! | [`FemError::ToolNotFound`], [`FemError::ToolUnusable`], [`FemError::Timeout`], [`FemError::ElementCapExceeded`], [`FemError::MeshFailed`], [`FemError::SolverFailed`], [`FemError::Io`], [`FemError::Parse`], [`FemError::Cache`], [`FemError::Export`], [`FemError::SelectorFailed`] | INDETERMINATE (exit 3): the check could not be measured; not a source bug |
 //! | [`FemError::InvalidInput`], [`FemError::EmptySelection`], [`FemError::NoFixture`], [`FemError::NoLoad`], [`FemError::LoadAbsorbedByFixture`], [`FemError::Unconstrained`], [`FemError::ExclusionCoversModel`] | a defect of the load case / settings the source supplied: a source-level error |
 
 use std::fmt;
@@ -183,6 +183,18 @@ pub enum FemError {
         /// Which input and why.
         what: String,
     },
+    /// A [`crate::FacetSelector::External`] selector could not be answered:
+    /// the [`crate::FacetClassifier`] failed (or none was supplied, or it
+    /// returned the wrong number of flags). The selection is unknown, so the
+    /// analysis could not be measured (never an empty selection).
+    SelectorFailed {
+        /// Fixture or force.
+        kind: RegionKind,
+        /// The region's name.
+        name: String,
+        /// The classifier's reason.
+        detail: String,
+    },
     /// A fixture or force selector selected zero boundary facets (A8: never a
     /// ~0 MPa false PASS).
     EmptySelection {
@@ -248,6 +260,7 @@ impl FemError {
                 | FemError::Io { .. }
                 | FemError::Cache { .. }
                 | FemError::Export { .. }
+                | FemError::SelectorFailed { .. }
         )
     }
 
@@ -319,6 +332,10 @@ impl fmt::Display for FemError {
             FemError::Parse { file, detail } => write!(f, "could not parse {file}: {detail}"),
             FemError::Io { context, detail } => write!(f, "{context}: {detail}"),
             FemError::InvalidInput { what } => write!(f, "invalid FEM input: {what}"),
+            FemError::SelectorFailed { kind, name, detail } => write!(
+                f,
+                "{kind} region `{name}`: facet selection failed: {detail}"
+            ),
             FemError::EmptySelection { kind, name } => write!(
                 f,
                 "{kind} region `{name}` selects no boundary facet of the meshed part \

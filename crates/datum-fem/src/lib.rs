@@ -60,6 +60,12 @@
 //! # Ok(()) }
 //! ```
 //!
+//! Region selectors that need the kernel (W4b: OCCT point-in-solid
+//! classification of every facet centroid against a region solid) use
+//! [`FacetSelector::External`] and a [`FacetClassifier`] passed to
+//! [`Engine::analyze_with`]: one batch call per selector and mesh level, the
+//! selector key (region geometry + rule) in the cache key.
+//!
 //! ## Guarantees
 //!
 //! * **Bounded** (A4): every subprocess has a wall-clock limit
@@ -123,8 +129,8 @@ pub use analysis::{
 };
 pub use cache::{cache_key, CacheKey, ResultCache, CACHE_FORMAT_VERSION, SOURCE_HASH};
 pub use case::{
-    FacetGeometry, FacetPredicate, FacetSelector, Fixture, FixtureReport, ForceLoad, ForceReport,
-    LoadCase, MAX_FIXTURE_SHARE,
+    FacetClassifier, FacetGeometry, FacetPredicate, FacetSelector, Fixture, FixtureReport,
+    ForceLoad, ForceReport, LoadCase, NoClassifier, MAX_FIXTURE_SHARE,
 };
 pub use error::{FemError, RegionKind, Stage, ToolKind, INSTALL_HINT};
 pub use geom::Vec3;
