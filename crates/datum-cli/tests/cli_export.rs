@@ -308,9 +308,8 @@ fn export_rejects_a_bad_deflection_as_a_usage_error() {
 
 #[test]
 fn a_failed_write_removes_the_files_this_export_wrote() {
-    // `pad.stl` is in the way (a directory), so the last write fails — every file the
-    // export had already written is removed again (E0510, exit 1); the user's own
-    // directory is left alone.
+    // `pad.stl` is in the way (a directory), so the export is refused (E0510, exit 1)
+    // before anything is moved into place; the user's own directory is left alone.
     let out = unique_tmp("blocked");
     std::fs::create_dir_all(out.join("pad.stl")).expect("mk blocker");
     let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out);
@@ -322,6 +321,59 @@ fn a_failed_write_removes_the_files_this_export_wrote() {
         "only the pre-existing blocker remains"
     );
     assert!(out.join("pad.stl").is_dir());
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn a_failed_export_never_loses_the_users_previous_files() {
+    // Review repro: `base.step` and `disc.stl` from an earlier run, plus a DIRECTORY named
+    // `pad.stl` in the way. The export fails (E0510) — and the earlier files are still
+    // there, byte for byte; nothing new and no staging directory is left behind.
+    let out = unique_tmp("keep_old");
+    std::fs::create_dir_all(out.join("pad.stl")).expect("mk blocker");
+    std::fs::write(out.join("base.step"), b"OLD-STEP").expect("old step");
+    std::fs::write(out.join("disc.stl"), b"OLD-STL").expect("old stl");
+    let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out);
+    assert_eq!(code, Some(1), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.contains("[E0510]"), "{stderr}");
+    assert_eq!(files_in(&out), ["base.step", "disc.stl", "pad.stl"]);
+    assert_eq!(
+        std::fs::read(out.join("base.step")).expect("kept"),
+        b"OLD-STEP"
+    );
+    assert_eq!(
+        std::fs::read(out.join("disc.stl")).expect("kept"),
+        b"OLD-STL"
+    );
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn a_successful_export_replaces_its_own_files_and_leaves_others_alone() {
+    // Re-exporting overwrites the previous parts (like `build -o`), never touches an
+    // unrelated entry — not even a hidden directory named like the staging area — and
+    // leaves no staging directory behind.
+    let out = unique_tmp("rerun");
+    std::fs::create_dir_all(out.join(".datum-export-staging-1")).expect("mk lookalike");
+    std::fs::write(out.join(".datum-export-staging-1/keep.txt"), b"mine").expect("w");
+    std::fs::write(out.join("notes.txt"), b"mine").expect("w");
+    std::fs::write(out.join("base.step"), b"OLD").expect("w");
+    let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out);
+    assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let mut expected = pairs_of(&["base", "disc", "board", "cover", "pad"]);
+    expected.push(".datum-export-staging-1".into());
+    expected.push("notes.txt".into());
+    expected.sort();
+    assert_eq!(files_in(&out), expected);
+    let step = std::fs::read_to_string(out.join("base.step")).expect("new");
+    assert!(
+        step.starts_with("ISO-10303-21"),
+        "the old base.step was replaced"
+    );
+    assert_eq!(
+        std::fs::read(out.join(".datum-export-staging-1/keep.txt")).expect("kept"),
+        b"mine"
+    );
     let _ = std::fs::remove_dir_all(&out);
 }
 
