@@ -261,17 +261,30 @@ pub fn check_collisions_with(
 /// A member's conservative bounding box, or `None` when it cannot be trusted as an
 /// enclosure: the backend cannot measure (the stub / a kernel error), or a corner is
 /// non-finite, or the box is inverted (`min > max`). `None` never skips anything.
-fn member_box(backend: &mut impl GeometryBackend, h: Handle) -> Option<BBox> {
-    let b = backend.measure_bbox(h).ok()?;
+/// Shared with the insertion-order and accessibility prefilters.
+pub(crate) fn member_box(backend: &mut impl GeometryBackend, h: Handle) -> Option<BBox> {
+    trusted_box(&backend.measure_bbox(h).ok()?)
+}
+
+/// An already-measured box, when it can be trusted as an enclosure (every corner
+/// finite, `min <= max`); `None` otherwise — the rule [`member_box`] applies.
+pub(crate) fn trusted_box(b: &BBox) -> Option<BBox> {
     let sane = (0..3).all(|k| b.min[k].is_finite() && b.max[k].is_finite() && b.min[k] <= b.max[k]);
-    sane.then_some(b)
+    sane.then_some(*b)
 }
 
 /// The PROOF that two boxes are apart: the largest axis separation between them, when
 /// it exceeds [`PREFILTER_MARGIN_MM`] on some axis; `None` (take the exact path) when
 /// either box is unknown or the boxes overlap, touch, or come within the margin.
 fn box_gap(a: &Option<BBox>, b: &Option<BBox>) -> Option<f64> {
-    let (a, b) = (a.as_ref()?, b.as_ref()?);
+    box_separation(a.as_ref()?, b.as_ref()?)
+}
+
+/// [`box_gap`] on two known boxes: the largest axis separation when it exceeds
+/// [`PREFILTER_MARGIN_MM`] (the boxes are PROVABLY apart), else `None`. The one
+/// separation test every bounding-box prefilter (collision, insertion order,
+/// accessibility) shares, so they all skip exactly the same provably-apart pairs.
+pub(crate) fn box_separation(a: &BBox, b: &BBox) -> Option<f64> {
     let gap = (0..3)
         .map(|k| (a.min[k] - b.max[k]).max(b.min[k] - a.max[k]))
         .fold(f64::NEG_INFINITY, f64::max);
