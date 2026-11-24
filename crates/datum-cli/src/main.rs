@@ -433,9 +433,32 @@ fn read_source(file: &Path) -> Result<String, ExitCode> {
 /// pipeline, returning the [`CompileResult`]. The result carries the COMBINED
 /// source the module loader produced; every diagnostic span indexes into it, so the
 /// caller renders against `result.source` (NOT a re-read of the entry file).
+///
+/// The pipeline runs on its own thread with a [`COMPILE_STACK_BYTES`] stack: its passes
+/// recurse over the AST, and the main thread's default stack (8 MiB) is the wrong place
+/// to find out how deep a hostile source nests. The parser additionally refuses input
+/// nested beyond `parser::MAX_PARSE_NESTING` (`E0005`), so the depth every pass sees is
+/// bounded; the big stack keeps that bound far from any overflow.
 fn compile_input(file: &Path) -> CompileResult {
-    compile_path(file)
+    let spawned = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("datum-compile".into())
+            .stack_size(COMPILE_STACK_BYTES)
+            .spawn_scoped(scope, || compile_path(file))
+            .map(|handle| handle.join())
+    });
+    match spawned {
+        Ok(Ok(result)) => result,
+        // A panic inside the pipeline is re-raised here unchanged.
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        // The thread could not be spawned: compile on this thread instead.
+        Err(_) => compile_path(file),
+    }
 }
+
+/// The stack reserved for the compile thread (virtual memory — pages are committed only
+/// as they are touched).
+const COMPILE_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Guard the documented "missing file = exit 2" convention BEFORE compiling.
 ///

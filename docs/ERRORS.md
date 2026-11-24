@@ -94,6 +94,17 @@ fn main() { let (a) = foo(); emit a; }
   > >= < <=` only.
 - `let (a) = …` needs ≥ 2 names; for one binding write `let a = …`.
 
+### E0005 — source nested too deeply
+The source nests deeper than the parser accepts (`parser::MAX_PARSE_NESTING` = 1024, four times
+the type checker's expression-depth limit), measured conservatively on the token stream: the
+token counts of a run between `,` / `;` and of every bracket level enclosing it are summed.
+Thousands of nested terms (`1mm + 1mm + …`, `-(-(-…))`, `((((…))))`, deeply nested `if` blocks)
+are refused here, before any AST is built — a clean rejection (exit 1), never a stack overflow.
+Message: `` source nested too deeply: about N levels of nesting here (the limit is 1024) … ``.
+**Fix:** split the expression or block into `let` bindings / helper functions. (Anything nested
+past 256 levels is already rejected by the type checker — `E0100 expression nested too deeply` —
+so no program that could compile is affected.)
+
 ---
 
 ## 3. Phase: typeck (`typeck.rs`)
