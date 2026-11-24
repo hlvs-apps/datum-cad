@@ -953,11 +953,13 @@ impl UpField {
 
     /// The (unnormalized) blended `up` at a WRAPPED / clamped parameter `u`.
     fn at(&self, u: f64) -> V3 {
-        let Some((ups, params, closed)) = self.per_point_parts() else {
-            if let UpField::Fixed(v) = self {
-                return *v;
-            }
-            return [0.0, 0.0, 1.0];
+        let (ups, params, closed) = match self {
+            UpField::Fixed(v) => return *v,
+            UpField::PerPoint {
+                ups,
+                params,
+                closed,
+            } => (ups.as_slice(), params.as_slice(), *closed),
         };
         let n = ups.len() as i64;
         let segs = if closed { n } else { n - 1 };
@@ -1176,16 +1178,20 @@ impl Route {
         self.point_at_param(self.param_at_arc(s))
     }
 
-    /// The unit tangent at arc length `s` (always defined: a positive speed is proven).
+    /// The unit tangent at arc length `s`. Always defined: construction PROVES a positive
+    /// speed on every arc-length leaf (else [`RouteError::Cusp`]).
     pub fn tangent_at(&self, s: f64) -> [f64; 3] {
         let d = self.derivative_at_param(self.param_at_arc(s));
-        unit(d).unwrap_or([1.0, 0.0, 0.0])
+        scale(d, 1.0 / norm(d))
     }
 
     /// The normalized `up` FIELD at parameter `u` (before removing its tangential part).
-    pub fn up_field_at_param(&self, u: f64) -> [f64; 3] {
+    /// Errors ([`RouteError::UpTurnsTooFast`]) where a per-point blend collapses to zero.
+    pub fn up_field_at_param(&self, u: f64) -> Result<[f64; 3], RouteError> {
         let v = self.up.at(self.curve.wrap(u));
-        unit(v).unwrap_or([0.0, 0.0, 1.0])
+        unit(v).ok_or(RouteError::UpTurnsTooFast {
+            near: self.curve.point(u),
+        })
     }
 
     /// The upright frame at parameter `u`.
@@ -1296,13 +1302,13 @@ fn check_stations(curve: &Curve, up: &UpField) -> Result<(), RouteError> {
         };
         let (p, d1) = curve.d1(u);
         let m = norm(d1);
-        if !(m > 1e-12) {
+        if m.is_nan() || m <= 1e-12 {
             return Err(RouteError::Cusp { near: p });
         }
         let t = scale(d1, 1.0 / m);
         let raw = up.at(curve.wrap(u));
         let um = norm(raw);
-        if !(um > UP_MIN_BLEND) {
+        if um.is_nan() || um <= UP_MIN_BLEND {
             return Err(RouteError::UpTurnsTooFast { near: p });
         }
         let upv = scale(raw, 1.0 / um);
@@ -1963,7 +1969,9 @@ impl LinkPattern {
     pub fn period(&self) -> usize {
         let n = self.sequence.len();
         (1..=n)
-            .find(|&m| n % m == 0 && (0..n).all(|i| self.sequence[i] == self.sequence[i % m]))
+            .find(|&m| {
+                n.is_multiple_of(m) && (0..n).all(|i| self.sequence[i] == self.sequence[i % m])
+            })
             .unwrap_or(n)
     }
 }
@@ -2423,10 +2431,10 @@ impl<'a> Ride<'a> {
         if !spec.start_phase.is_finite() {
             return bad("the start phase must be finite".into());
         }
-        if !(spec.angle_resolution > 0.0) || !spec.angle_resolution.is_finite() {
+        if !spec.angle_resolution.is_finite() || spec.angle_resolution <= 0.0 {
             return bad("the angle resolution must be positive".into());
         }
-        if !(spec.deviation_resolution > 0.0) || !spec.deviation_resolution.is_finite() {
+        if !spec.deviation_resolution.is_finite() || spec.deviation_resolution <= 0.0 {
             return bad("the deviation resolution must be positive".into());
         }
         if spec.max_samples < 2 {
@@ -2488,7 +2496,7 @@ impl<'a> Ride<'a> {
             MotionSpan::FullCirculation => (spec.start_phase + self.route.length(), true),
             MotionSpan::PatternPeriod => {
                 let m = self.pattern.period();
-                if n % m != 0 {
+                if !n.is_multiple_of(m) {
                     return bad(format!(
                         "the pattern period ({m} links) does not tile the {n}-link chain; use the \
                          full circulation"
@@ -2811,7 +2819,7 @@ impl SweepCtx<'_, '_> {
         for j in 0..n {
             let (ua, ub) = (a.us[j], b.us[j]);
             let d = ub - ua;
-            if !(d > 0.0) {
+            if d.is_nan() || d <= 0.0 {
                 return Err(Irregular {
                     joint: j,
                     reason: "a joint does not move forward between samples",
@@ -2835,7 +2843,7 @@ impl SweepCtx<'_, '_> {
             let mu = curve.range_max(&ride.up_rate, ma, mb);
             let beta = mu * (mb - ma).abs();
             let psi_lb = 0.5 * (a.psi[k] + b.psi[k] - alpha - beta);
-            if !(psi_lb >= PSI_MIN) || !beta.is_finite() {
+            if psi_lb.is_nan() || psi_lb < PSI_MIN || !beta.is_finite() {
                 return Err(Irregular {
                     joint: k,
                     reason: "a link's frame comes too close to degenerate between samples",
