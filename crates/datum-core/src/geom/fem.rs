@@ -1,0 +1,1074 @@
+//! The FEM (structural analysis) contract between `datum-core` and a geometry
+//! backend: [`GeometryBackend::structural`](super::GeometryBackend::structural)
+//! takes a [`FemCase`] and returns a [`FemOutcome`] (wave W4b, decisions D4/D5,
+//! findings A2/A4/A8, Q4).
+//!
+//! Everything here is PLAIN DATA in canonical units — millimetres, newtons,
+//! megapascals, seconds — so `datum-core` stays free of the FEM engine (the
+//! `datum-fem` crate: gmsh + CalculiX run as subprocesses) and of the kernel. The
+//! OCCT backend (`datum-occt`) maps these types to and from `datum-fem`; the
+//! dependency-free [`StubBackend`](super::StubBackend) answers every valid case
+//! with [`FemIndeterminate::NoKernel`].
+//!
+//! ## Frames
+//!
+//! The part, every region solid, every force vector and the print model's build
+//! axis are in ONE common frame: the frame of the [`FemCase::part`] handle as given
+//! (normally the part's own, unplaced frame, where the build direction is the
+//! part-local `+Z`).
+//!
+//! ## Regions: which boundary facets a fixture / force acts on
+//!
+//! A fixture or force names a REGION SOLID (any solid handle: a box around a face,
+//! a cylinder around a bore). The backend meshes the part and selects every
+//! boundary facet (surface triangle) whose CENTROID lies inside the region solid —
+//! a centroid ON the region's boundary (within the backend's classification
+//! tolerance) counts as INSIDE, so a region whose face is flush with the loaded
+//! part face selects that face. A region that selects no facet is never an empty
+//! (zero-load) case: it is [`FemInvalid::EmptyRegion`] (A8).
+//!
+//! ## Outcome lattice (how the language half maps it)
+//!
+//! | outcome | meaning | obligation status |
+//! |---|---|---|
+//! | [`FemOutcome::Measured`] | gated measurement ([`FemReport`]) | compare the value: PASS / FAIL |
+//! | [`FemOutcome::Indeterminate`] | could not be measured ([`FemIndeterminate`]: no kernel, tools missing, not converged, timeout, element cap, tool failure) | INDETERMINATE (exit 3) |
+//! | [`FemOutcome::Invalid`] | the case itself is defective ([`FemInvalid`]: empty region, no fixture, no load, load absorbed by a fixture, unconstrained piece, bad region, out-of-range input) | a source error |
+//! | `Err(GeometryError)` | backend failure (stale handle, kernel export failure) | INDETERMINATE, like every other measurement |
+//!
+//! A [`FemReport`] is never a guess: every value is the envelope (maximum) of a
+//! base-mesh and a refined-mesh solve, and a value that shrank under refinement is
+//! flagged as a mesh-limited UPPER BOUND ([`FemBound`]) — always on the safe side.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use super::Handle;
+
+/// Default refined-mesh factor of the convergence gate: the second solve uses
+/// `0.6 × h` (mirrors `datum_fem::DEFAULT_REFINEMENT`; a test in `datum-occt` keeps
+/// them equal).
+pub const FEM_DEFAULT_REFINEMENT: f64 = 0.6;
+
+/// Default cap on tetrahedra per mesh (A4; mirrors `datum_fem::DEFAULT_ELEMENT_CAP`).
+pub const FEM_DEFAULT_ELEMENT_CAP: u64 = 1_000_000;
+
+/// Default wall-clock limit per external-tool run (A4; mirrors
+/// `datum_fem::DEFAULT_TIMEOUT`).
+pub const FEM_DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Default infill stiffness exponent `k` in `E_infill = E · infill^k` (Gibson–Ashby
+/// bending-dominated cellular solid; mirrors
+/// `datum_fem::DEFAULT_INFILL_STIFFNESS_EXPONENT`).
+pub const FEM_DEFAULT_INFILL_EXPONENT: f64 = 2.0;
+
+/// One structural load case on one part: what
+/// [`GeometryBackend::structural`](super::GeometryBackend::structural) analyses.
+/// Canonical units: mm, N, MPa.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemCase {
+    /// The case name (reports, messages, the result-cache key).
+    pub name: String,
+    /// The part (ONE solid) to analyse.
+    pub part: Handle,
+    /// Supports: every degree of freedom of the selected facets is fixed. At least one.
+    pub fixtures: Vec<FemFixture>,
+    /// Loads: a total force spread uniformly over the selected facets. At least one
+    /// with a nonzero vector.
+    pub forces: Vec<FemForce>,
+    /// The solid printed material.
+    pub material: FemMaterial,
+    /// The print settings driving the two-zone (shell / infill) model.
+    pub print: FemPrint,
+    /// Mesh size and convergence refinement.
+    pub mesh: FemMeshSpec,
+    /// Resource bounds of the external tools (A4).
+    pub limits: FemLimits,
+    /// Write the refined-mesh fields (displacement, stresses, safety factor, zones)
+    /// as a VTU file here (ParaView), when set. Parent directories are created.
+    pub vtu: Option<PathBuf>,
+}
+
+/// A fixture: the facets of [`FemCase::part`] inside `region` are clamped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemFixture {
+    /// Name used in reports and errors.
+    pub name: String,
+    /// The region solid selecting the clamped facets (see the module docs).
+    pub region: Handle,
+}
+
+/// A force: `force` (N, total) spread as a uniform traction over the facets of
+/// [`FemCase::part`] inside `region`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemForce {
+    /// Name used in reports and errors.
+    pub name: String,
+    /// The region solid selecting the loaded facets (see the module docs).
+    pub region: Handle,
+    /// The total force vector, N, in the part frame.
+    pub force: [f64; 3],
+}
+
+/// The solid printed material (isotropic stiffness, directional strength).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemMaterial {
+    /// Name used in reports.
+    pub name: String,
+    /// Young's modulus of solid printed material, MPa (> 0).
+    pub youngs_modulus: f64,
+    /// Poisson's ratio, `0 ≤ ν < 0.5`.
+    pub poisson_ratio: f64,
+    /// Tensile strength in the layer plane (XY), MPa (> 0). The in-plane check: von
+    /// Mises stress against it.
+    pub tensile_strength_xy: f64,
+    /// Tensile strength across the layers (build Z, the interlayer bond), MPa (> 0).
+    /// The interlayer check: `√(max(σn, 0)² + 3τ²)` on the layer plane against it —
+    /// so the interlayer SHEAR allowable is `S_z / √3` (no separate shear strength).
+    pub tensile_strength_z: f64,
+}
+
+/// The approximate print-aware (two-zone) model: within the shell depth
+/// (`perimeters × line_width`) of the surface the part is solid material; deeper it is
+/// a smeared infill of stiffness `E · infill^k`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemPrint {
+    /// Perimeter (wall) line count, ≥ 1.
+    pub perimeters: u32,
+    /// Extrusion line width, mm (> 0).
+    pub line_width: f64,
+    /// Infill density, `0..=1` (1 = solid).
+    pub infill: f64,
+    /// Infill stiffness exponent `k` (> 0; [`FEM_DEFAULT_INFILL_EXPONENT`]).
+    pub infill_exponent: f64,
+    /// The build (layer-stacking) direction, a UNIT vector in the part frame
+    /// (part-local `+Z` = `[0, 0, 1]`).
+    pub build_axis: [f64; 3],
+}
+
+impl FemPrint {
+    /// A fully solid part (100 % infill) printed along `+Z` (one 0.4 mm perimeter;
+    /// with `infill = 1` the shell depth is irrelevant).
+    pub fn solid() -> FemPrint {
+        FemPrint {
+            perimeters: 1,
+            line_width: 0.4,
+            infill: 1.0,
+            infill_exponent: FEM_DEFAULT_INFILL_EXPONENT,
+            build_axis: [0.0, 0.0, 1.0],
+        }
+    }
+
+    /// The shell depth `perimeters × line_width`, mm.
+    pub fn shell_depth(&self) -> f64 {
+        f64::from(self.perimeters) * self.line_width
+    }
+}
+
+/// Mesh size and convergence refinement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemMeshSpec {
+    /// Base (coarse) tetrahedron size h, mm; `None` = automatic from the part: `h =
+    /// V / A` (half the characteristic wall thickness `2V/A`, so about two quadratic
+    /// elements through the thinnest wall), raised when needed so the REFINED mesh
+    /// stays within half the element cap. The size used is reported
+    /// ([`FemLevel::mesh_size`], [`FemRun::auto_mesh_size`]).
+    pub size: Option<f64>,
+    /// The refined solve uses `h × refinement`, `0 < refinement < 1`
+    /// ([`FEM_DEFAULT_REFINEMENT`]).
+    pub refinement: f64,
+}
+
+impl Default for FemMeshSpec {
+    fn default() -> FemMeshSpec {
+        FemMeshSpec {
+            size: None,
+            refinement: FEM_DEFAULT_REFINEMENT,
+        }
+    }
+}
+
+/// Resource bounds (A4): over either is INDETERMINATE, never a hang.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemLimits {
+    /// Maximum tetrahedra per mesh (> 0; [`FEM_DEFAULT_ELEMENT_CAP`]).
+    pub element_cap: u64,
+    /// Wall-clock limit per external-tool run (> 0; [`FEM_DEFAULT_TIMEOUT`]).
+    pub timeout: Duration,
+}
+
+impl Default for FemLimits {
+    fn default() -> FemLimits {
+        FemLimits {
+            element_cap: FEM_DEFAULT_ELEMENT_CAP,
+            timeout: FEM_DEFAULT_TIMEOUT,
+        }
+    }
+}
+
+impl FemCase {
+    /// Validate everything that needs no geometry: at least one fixture, a nonzero
+    /// finite force, material / print / mesh / limit numbers in range. Backends call it
+    /// first (so even the stub reports a defective case as [`FemInvalid`]); the
+    /// language half may call it at check time.
+    pub fn precheck(&self) -> Result<(), FemInvalid> {
+        let invalid = |what: String| Err(FemInvalid::InvalidInput { what });
+        let pos = |v: f64| v.is_finite() && v > 0.0;
+        if self.fixtures.is_empty() {
+            return Err(FemInvalid::NoFixture);
+        }
+        for f in &self.forces {
+            if !f.force.iter().all(|c| c.is_finite()) {
+                return invalid(format!(
+                    "force `{}` has a non-finite component {:?}",
+                    f.name, f.force
+                ));
+            }
+        }
+        if !self
+            .forces
+            .iter()
+            .any(|f| f.force.iter().any(|&c| c != 0.0))
+        {
+            return Err(FemInvalid::NoLoad);
+        }
+        let m = &self.material;
+        if !pos(m.youngs_modulus) {
+            return invalid(format!(
+                "material `{}`: Young's modulus must be > 0 MPa, got {}",
+                m.name, m.youngs_modulus
+            ));
+        }
+        if !(m.poisson_ratio.is_finite() && (0.0..0.5).contains(&m.poisson_ratio)) {
+            return invalid(format!(
+                "material `{}`: Poisson's ratio must be in [0, 0.5), got {}",
+                m.name, m.poisson_ratio
+            ));
+        }
+        if !pos(m.tensile_strength_xy) || !pos(m.tensile_strength_z) {
+            return invalid(format!(
+                "material `{}`: tensile strengths must be > 0 MPa, got XY {} / Z {}",
+                m.name, m.tensile_strength_xy, m.tensile_strength_z
+            ));
+        }
+        let p = &self.print;
+        if p.perimeters < 1 {
+            return invalid("print settings: perimeters must be >= 1".to_string());
+        }
+        if !pos(p.line_width) {
+            return invalid(format!(
+                "print settings: line width must be > 0 mm, got {}",
+                p.line_width
+            ));
+        }
+        if !(p.infill.is_finite() && (0.0..=1.0).contains(&p.infill)) {
+            return invalid(format!(
+                "print settings: infill must be in 0..=1, got {}",
+                p.infill
+            ));
+        }
+        if !pos(p.infill_exponent) {
+            return invalid(format!(
+                "print settings: infill stiffness exponent must be > 0, got {}",
+                p.infill_exponent
+            ));
+        }
+        let n = p.build_axis.iter().map(|c| c * c).sum::<f64>().sqrt();
+        if !(n.is_finite() && (n - 1.0).abs() <= 1e-6) {
+            return invalid(format!(
+                "print settings: the build axis must be a unit vector, got {:?}",
+                p.build_axis
+            ));
+        }
+        if let Some(h) = self.mesh.size {
+            if !pos(h) {
+                return invalid(format!("mesh size must be > 0 mm, got {h}"));
+            }
+        }
+        let r = self.mesh.refinement;
+        if !(r.is_finite() && r > 0.0 && r < 1.0) {
+            return invalid(format!("mesh refinement must be in (0, 1), got {r}"));
+        }
+        if self.limits.element_cap == 0 {
+            return invalid("the element cap must be > 0".to_string());
+        }
+        if self.limits.timeout.is_zero() {
+            return invalid("the FEM timeout must be > 0 s".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// The result of one [`FemCase`] (see the module docs for the lattice).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub enum FemOutcome {
+    /// Converged (settled or mesh-limited upper bound): real measurements.
+    Measured(Box<FemReport>),
+    /// Could not be measured: INDETERMINATE, never a number.
+    Indeterminate(Box<FemIndeterminate>),
+    /// The case is defective (a source-level error, never a ~0 MPa false PASS).
+    Invalid(FemInvalid),
+}
+
+impl FemOutcome {
+    /// The report, when measured.
+    pub fn report(&self) -> Option<&FemReport> {
+        match self {
+            FemOutcome::Measured(r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+/// Which material zone a node / element belongs to.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum FemZone {
+    /// Mostly within the shell depth: solid walls.
+    Shell,
+    /// Mostly deeper: infill.
+    Infill,
+}
+
+/// The strength check a stress is measured against.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum FemStressMode {
+    /// von Mises stress against the XY (in-plane) tensile strength.
+    InPlane,
+    /// Interlayer criterion, tension across the layers dominating, against Z strength.
+    LayerNormal,
+    /// Interlayer criterion, shear along the layer plane dominating, against Z strength.
+    LayerShear,
+}
+
+impl FemStressMode {
+    /// A short report label (`xy` / `layer-normal` / `layer-shear`).
+    pub fn label(self) -> &'static str {
+        match self {
+            FemStressMode::InPlane => "xy",
+            FemStressMode::LayerNormal => "layer-normal",
+            FemStressMode::LayerShear => "layer-shear",
+        }
+    }
+}
+
+/// A stress or deflection extremum.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct FemExtremum {
+    /// The value: MPa for a stress, mm for a deflection.
+    pub value: f64,
+    /// Where (undeformed position), mm.
+    pub location: [f64; 3],
+    /// The zone there (`None` for a deflection).
+    pub zone: Option<FemZone>,
+}
+
+/// The peak interlayer equivalent stress `√(max(σn, 0)² + 3τ²)` and its components.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct FemLayerPeak {
+    /// The equivalent stress, MPa (checked against the Z strength).
+    pub value: f64,
+    /// The normal stress on the layer plane there, MPa (signed).
+    pub normal: f64,
+    /// The shear stress on the layer plane there, MPa.
+    pub shear: f64,
+    /// Where, mm.
+    pub location: [f64; 3],
+    /// The zone there.
+    pub zone: FemZone,
+    /// Which term dominates ([`FemStressMode::LayerNormal`] or
+    /// [`FemStressMode::LayerShear`]).
+    pub mode: FemStressMode,
+}
+
+/// The governing (minimum) safety factor.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct FemSafetyFactor {
+    /// `strength / stress` (dimensionless; `+∞` for an unstressed part).
+    pub value: f64,
+    /// Where, mm.
+    pub location: [f64; 3],
+    /// The zone there.
+    pub zone: FemZone,
+    /// The governing check.
+    pub mode: FemStressMode,
+    /// The stress used (von Mises or interlayer equivalent), MPa.
+    pub stress: f64,
+    /// The strength used (XY or Z), MPa.
+    pub strength: f64,
+    /// The governing node is in the fixture-rim zone (an idealized-clamp value the
+    /// convergence gate did not judge; reported, never hidden).
+    pub at_fixture_rim: bool,
+}
+
+/// How exact the reported values are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum FemBound {
+    /// Every quantity settled within its tolerance under refinement.
+    Settled,
+    /// A quantity SHRANK beyond its tolerance under refinement: the reported value is
+    /// the larger (base-mesh) one, an upper bound limited by the mesh (safe side).
+    /// The flags say which; display it.
+    MeshLimitedUpperBound {
+        /// Max von Mises is an upper bound.
+        von_mises: bool,
+        /// Max interlayer stress is an upper bound.
+        interlayer: bool,
+        /// Max deflection is an upper bound.
+        deflection: bool,
+    },
+}
+
+impl FemBound {
+    /// `true` for [`FemBound::MeshLimitedUpperBound`].
+    pub fn is_upper_bound(self) -> bool {
+        matches!(self, FemBound::MeshLimitedUpperBound { .. })
+    }
+}
+
+/// Signed relative changes from the base to the refined mesh (positive = grew),
+/// normalized as `datum-fem`'s gate does (stresses relative to the governing
+/// utilization, deflection relative to the larger deflection).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct FemChanges {
+    /// von Mises change.
+    pub von_mises: f64,
+    /// Interlayer change.
+    pub interlayer: f64,
+    /// Deflection change.
+    pub deflection: f64,
+}
+
+/// Stage timings of one solve (measured and reported only).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct FemTimings {
+    /// gmsh run + parse.
+    pub mesh: Duration,
+    /// Zones, region selection, input deck.
+    pub setup: Duration,
+    /// CalculiX run + parse.
+    pub solve: Duration,
+    /// Stress recovery and extrema.
+    pub post: Duration,
+}
+
+impl FemTimings {
+    /// The sum of all stages.
+    pub fn total(&self) -> Duration {
+        self.mesh + self.setup + self.solve + self.post
+    }
+}
+
+/// One mesh level of the convergence gate.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemLevel {
+    /// The tetrahedron size h, mm.
+    pub mesh_size: f64,
+    /// Node count.
+    pub nodes: usize,
+    /// Tetrahedron count.
+    pub elements: usize,
+    /// Elements entirely within the shell depth.
+    pub shell_elements: usize,
+    /// Elements entirely deeper than the shell depth.
+    pub infill_elements: usize,
+    /// Elements straddling the shell depth.
+    pub mixed_elements: usize,
+    /// Nodes in the fixture-rim zone (not judged by the gate; still reported).
+    pub excluded_nodes: usize,
+    /// Stage timings.
+    pub timings: FemTimings,
+}
+
+/// How a fixture resolved on the (refined) mesh.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemFixtureReport {
+    /// The fixture's name.
+    pub name: String,
+    /// Selected boundary facets.
+    pub facets: usize,
+    /// Clamped nodes.
+    pub nodes: usize,
+    /// Selected area, mm².
+    pub area: f64,
+}
+
+/// How a force resolved on the (refined) mesh.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemForceReport {
+    /// The force's name.
+    pub name: String,
+    /// Selected boundary facets.
+    pub facets: usize,
+    /// Selected area, mm².
+    pub area: f64,
+    /// The requested total force, N.
+    pub requested: [f64; 3],
+    /// The force applied to the structure, N (the full request, up to rounding).
+    pub applied: [f64; 3],
+    /// Fraction of the region's load that sat on clamped nodes and was redistributed
+    /// (≤ 5 %; more is [`FemInvalid::LoadAbsorbedByFixture`]).
+    pub fixture_share: f64,
+}
+
+/// A requested VTU export.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemVtu {
+    /// The file requested ([`FemCase::vtu`]).
+    pub path: PathBuf,
+    /// `None` when written; else why it was not (the analysis itself still stands).
+    pub error: Option<String>,
+}
+
+/// Facts about the analysis that ran (both mesh levels).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemRun {
+    /// The base (coarse) level.
+    pub coarse: FemLevel,
+    /// The refined level.
+    pub refined: FemLevel,
+    /// `true` when the base size came from the automatic rule ([`FemMeshSpec::size`]
+    /// was `None`).
+    pub auto_mesh_size: bool,
+    /// The fixture-rim exclusion distance, mm.
+    pub exclusion_distance: f64,
+    /// Fixture resolution on the refined mesh.
+    pub fixtures: Vec<FemFixtureReport>,
+    /// Force resolution on the refined mesh.
+    pub forces: Vec<FemForceReport>,
+    /// The gmsh version used.
+    pub gmsh_version: String,
+    /// The CalculiX version used.
+    pub ccx_version: String,
+    /// Wall-clock time of the analysis when it was computed.
+    pub elapsed: Duration,
+    /// `true` when loaded from the result cache (identical numbers; `elapsed` and the
+    /// timings are the original computation's).
+    pub from_cache: bool,
+    /// The VTU export, when one was requested.
+    pub vtu: Option<FemVtu>,
+}
+
+/// A gated FEM measurement: the envelope (maximum) of both mesh levels over the whole
+/// part (the fixture-rim zone included).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemReport {
+    /// The case name.
+    pub case: String,
+    /// Max von Mises material stress, MPa.
+    pub max_von_mises: FemExtremum,
+    /// Max interlayer equivalent stress, with its layer-plane components.
+    pub max_interlayer: FemLayerPeak,
+    /// Max layer-normal stress outside the rim zone, MPa (informational; `≤ 0`: no
+    /// tension across the layers).
+    pub max_layer_normal: FemExtremum,
+    /// Max layer-plane shear outside the rim zone, MPa (informational).
+    pub max_layer_shear: FemExtremum,
+    /// The governing safety factor `min(S_xy / σ_vm, S_z / σ_interlayer)` — what
+    /// `safety_factor(part, case)` measures.
+    pub safety_factor: FemSafetyFactor,
+    /// Max displacement magnitude, mm — what `max_deflection(part, case)` measures.
+    pub max_deflection: FemExtremum,
+    /// Settled, or a mesh-limited upper bound (display it).
+    pub bound: FemBound,
+    /// The measured base → refined changes.
+    pub changes: FemChanges,
+    /// The governing stress is an idealized-clamp rim value (display it).
+    pub fixture_rim_governs: bool,
+    /// Mesh levels, region resolution, tool versions, timings, cache, VTU.
+    pub run: FemRun,
+}
+
+/// One of the two external FEM tools.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum FemTool {
+    /// The gmsh mesher (`DATUM_GMSH` overrides the lookup).
+    Gmsh,
+    /// The CalculiX solver `ccx` (`DATUM_CCX` overrides the lookup).
+    Ccx,
+}
+
+impl FemTool {
+    /// The program name (`gmsh` / `ccx`).
+    pub fn program(self) -> &'static str {
+        match self {
+            FemTool::Gmsh => "gmsh",
+            FemTool::Ccx => "ccx",
+        }
+    }
+}
+
+/// An external-tool run that hit its wall-clock limit.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum FemStage {
+    /// A tool's version probe.
+    VersionProbe,
+    /// The gmsh meshing run.
+    Mesh,
+    /// The CalculiX solve.
+    Solve,
+}
+
+impl FemStage {
+    /// A short label.
+    pub fn label(self) -> &'static str {
+        match self {
+            FemStage::VersionProbe => "version probe",
+            FemStage::Mesh => "gmsh meshing",
+            FemStage::Solve => "CalculiX solve",
+        }
+    }
+}
+
+/// The quantity that failed the convergence gate.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum FemQuantity {
+    /// Maximum von Mises stress.
+    MaxVonMises,
+    /// Maximum interlayer equivalent stress.
+    MaxInterlayer,
+    /// Maximum deflection.
+    MaxDeflection,
+}
+
+impl FemQuantity {
+    /// A short label.
+    pub fn label(self) -> &'static str {
+        match self {
+            FemQuantity::MaxVonMises => "max von Mises stress",
+            FemQuantity::MaxInterlayer => "max interlayer stress",
+            FemQuantity::MaxDeflection => "max deflection",
+        }
+    }
+}
+
+/// Why a case could not be measured (INDETERMINATE, exit 3 — never a number).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub enum FemIndeterminate {
+    /// The backend has no geometry kernel (the dependency-free stub): FEM needs the
+    /// OCCT backend.
+    NoKernel {
+        /// What is missing.
+        detail: String,
+    },
+    /// gmsh or ccx was not found.
+    ToolMissing {
+        /// Which tool.
+        tool: FemTool,
+        /// Where the lookup looked (`DATUM_GMSH=…` or `PATH`).
+        searched: String,
+        /// How to install it.
+        hint: String,
+    },
+    /// The tool exists but its version probe failed.
+    ToolUnusable {
+        /// Which tool.
+        tool: FemTool,
+        /// The executable.
+        path: PathBuf,
+        /// What went wrong.
+        detail: String,
+        /// How to install a working one.
+        hint: String,
+    },
+    /// A quantity GREW beyond its tolerance under mesh refinement: a stress
+    /// singularity (sharp re-entrant corner, point-like load) or an unresolved
+    /// concentration has no finite answer.
+    NonConverged {
+        /// Which quantity grew.
+        quantity: FemQuantity,
+        /// Its base-mesh value (MPa or mm).
+        coarse: f64,
+        /// Its refined-mesh value.
+        refined: f64,
+        /// The normalized signed change (> `tolerance`).
+        relative_change: f64,
+        /// The tolerance it exceeded.
+        tolerance: f64,
+        /// Where it grows (refined mesh), mm.
+        location: [f64; 3],
+        /// The analysis that ran (mesh levels, timings, VTU for inspection).
+        run: Box<FemRun>,
+    },
+    /// An external-tool run exceeded its wall-clock limit and was killed (A4).
+    Timeout {
+        /// Which run.
+        stage: FemStage,
+        /// The limit.
+        limit: Duration,
+    },
+    /// The mesh would exceed (or has) more tetrahedra than the cap (A4).
+    ElementCap {
+        /// The counted or estimated tetrahedra.
+        count: u64,
+        /// The cap.
+        cap: u64,
+        /// `true` when `count` is the pre-mesh estimate.
+        estimated: bool,
+    },
+    /// gmsh failed to mesh the part.
+    MeshFailed {
+        /// gmsh's error.
+        detail: String,
+    },
+    /// CalculiX failed.
+    SolverFailed {
+        /// ccx's error.
+        detail: String,
+    },
+    /// Any other failure of the pipeline (I/O, output parsing, result cache, region
+    /// classification during the analysis).
+    Failed {
+        /// What failed.
+        detail: String,
+    },
+}
+
+impl FemIndeterminate {
+    /// The actionable fix for the user, one line.
+    pub fn hint(&self) -> String {
+        match self {
+            FemIndeterminate::NoKernel { .. } => {
+                "build datum with the OCCT backend (`--features occt`) to run FEM".to_string()
+            }
+            FemIndeterminate::ToolMissing { hint, .. }
+            | FemIndeterminate::ToolUnusable { hint, .. } => hint.clone(),
+            FemIndeterminate::NonConverged {
+                quantity: FemQuantity::MaxDeflection,
+                ..
+            } => "the deflection grows under mesh refinement: use a smaller mesh size or \
+                  spread a point-like load over a larger region"
+                .to_string(),
+            FemIndeterminate::NonConverged { location, .. } => format!(
+                "the stress grows under mesh refinement near {} (a stress singularity): \
+                 fillet the sharp corner or spread the load there",
+                fmt_point(location)
+            ),
+            FemIndeterminate::Timeout { .. } => {
+                "use a larger mesh size or raise the FEM timeout".to_string()
+            }
+            FemIndeterminate::ElementCap { .. } => {
+                "use a larger mesh size or raise the element cap".to_string()
+            }
+            FemIndeterminate::MeshFailed { .. } => {
+                "check that the part is one valid closed solid; try another mesh size".to_string()
+            }
+            FemIndeterminate::SolverFailed { .. } | FemIndeterminate::Failed { .. } => {
+                "re-run; if it persists, report the case".to_string()
+            }
+        }
+    }
+}
+
+/// A defect of the case itself (a source-level error; A8: never a ~0 MPa false PASS).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub enum FemInvalid {
+    /// A fixture or force region selects no boundary facet of the meshed part.
+    EmptyRegion {
+        /// Fixture or force.
+        kind: FemRegionKind,
+        /// The region's name.
+        name: String,
+    },
+    /// A region handle is not a usable solid (open / inverted / no volume / a face).
+    BadRegion {
+        /// Fixture or force.
+        kind: FemRegionKind,
+        /// The region's name.
+        name: String,
+        /// The kernel's reason.
+        detail: String,
+    },
+    /// The case has no fixture: the part could move as a rigid body.
+    NoFixture,
+    /// The case has no nonzero force: the stress would be trivially zero.
+    NoLoad,
+    /// More than 5 % of a force region's load sits on clamped nodes.
+    LoadAbsorbedByFixture {
+        /// The force's name.
+        name: String,
+        /// Fraction of the requested force that reached free nodes (0..=1).
+        applied_fraction: f64,
+    },
+    /// A connected piece of the mesh has no fixture (a rigid-body mode).
+    Unconstrained {
+        /// Index of the unconstrained piece.
+        component: usize,
+        /// Tetrahedra in it.
+        elements: usize,
+        /// A point inside it, mm.
+        location: [f64; 3],
+    },
+    /// The fixture-rim exclusion zone covers every node (mesh too coarse for the part).
+    ExclusionCoversModel {
+        /// The exclusion distance, mm.
+        distance: f64,
+    },
+    /// A material / print / mesh / limit number is out of range (or a non-finite force).
+    InvalidInput {
+        /// Which input and why.
+        what: String,
+    },
+}
+
+/// Whether a region is a fixture's or a force's.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum FemRegionKind {
+    /// A [`FemFixture`] region.
+    Fixture,
+    /// A [`FemForce`] region.
+    Force,
+}
+
+impl FemRegionKind {
+    /// `fixture` / `force`.
+    pub fn label(self) -> &'static str {
+        match self {
+            FemRegionKind::Fixture => "fixture",
+            FemRegionKind::Force => "force",
+        }
+    }
+}
+
+fn fmt_point(p: &[f64; 3]) -> String {
+    format!("({:.3}, {:.3}, {:.3}) mm", p[0], p[1], p[2])
+}
+
+impl fmt::Display for FemIndeterminate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FemIndeterminate::NoKernel { detail } => write!(f, "FEM not run: {detail}"),
+            FemIndeterminate::ToolMissing {
+                tool,
+                searched,
+                hint,
+            } => write!(
+                f,
+                "FEM tool `{}` not found (looked in {searched}); {hint}",
+                tool.program()
+            ),
+            FemIndeterminate::ToolUnusable {
+                tool,
+                path,
+                detail,
+                hint,
+            } => write!(
+                f,
+                "FEM tool `{}` at {} is not usable: {detail}; {hint}",
+                tool.program(),
+                path.display()
+            ),
+            FemIndeterminate::NonConverged {
+                quantity,
+                coarse,
+                refined,
+                relative_change,
+                tolerance,
+                location,
+                run,
+            } => write!(
+                f,
+                "NOT CONVERGED: the {} grows under mesh refinement ({coarse:.4} at h = {:.3} mm \
+                 -> {refined:.4} at h = {:.3} mm, {:+.1} % > {:.1} %) near {}",
+                quantity.label(),
+                run.coarse.mesh_size,
+                run.refined.mesh_size,
+                relative_change * 100.0,
+                tolerance * 100.0,
+                fmt_point(location)
+            ),
+            FemIndeterminate::Timeout { stage, limit } => write!(
+                f,
+                "{} exceeded its wall-clock limit of {:.1} s and was killed",
+                stage.label(),
+                limit.as_secs_f64()
+            ),
+            FemIndeterminate::ElementCap {
+                count,
+                cap,
+                estimated,
+            } => {
+                if *estimated {
+                    write!(
+                        f,
+                        "the mesh would have about {count} tetrahedra (estimated), over the cap of {cap}"
+                    )
+                } else {
+                    write!(f, "the mesh has {count} tetrahedra, over the cap of {cap}")
+                }
+            }
+            FemIndeterminate::MeshFailed { detail } => write!(f, "gmsh meshing failed: {detail}"),
+            FemIndeterminate::SolverFailed { detail } => {
+                write!(f, "CalculiX solve failed: {detail}")
+            }
+            FemIndeterminate::Failed { detail } => write!(f, "FEM analysis failed: {detail}"),
+        }
+    }
+}
+
+impl fmt::Display for FemInvalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FemInvalid::EmptyRegion { kind, name } => write!(
+                f,
+                "{} region `{name}` selects no surface of the part (a load case on nothing \
+                 would report a false ~0 MPa); move the region solid onto the face it should load",
+                kind.label()
+            ),
+            FemInvalid::BadRegion { kind, name, detail } => write!(
+                f,
+                "{} region `{name}` is not a usable region solid: {detail}",
+                kind.label()
+            ),
+            FemInvalid::NoFixture => f.write_str(
+                "the load case has no fixture: an unsupported part moves as a rigid body",
+            ),
+            FemInvalid::NoLoad => f.write_str(
+                "the load case has no nonzero force: the stress would be trivially zero",
+            ),
+            FemInvalid::LoadAbsorbedByFixture {
+                name,
+                applied_fraction,
+            } => write!(
+                f,
+                "force region `{name}` overlaps a fixture: {:.1} % of its load would sit on \
+                 clamped nodes (at most 5 % is allowed); move the load off the support",
+                (1.0 - applied_fraction) * 100.0
+            ),
+            FemInvalid::Unconstrained {
+                component,
+                elements,
+                location,
+            } => write!(
+                f,
+                "piece #{component} of the part ({elements} tetrahedra, near {}) has no fixture: \
+                 it can move as a rigid body",
+                fmt_point(location)
+            ),
+            FemInvalid::ExclusionCoversModel { distance } => write!(
+                f,
+                "the fixture exclusion zone ({distance:.3} mm) covers the whole part; use a \
+                 smaller mesh size"
+            ),
+            FemInvalid::InvalidInput { what } => write!(f, "invalid FEM input: {what}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case() -> FemCase {
+        FemCase {
+            name: "c".into(),
+            part: Handle(0),
+            fixtures: vec![FemFixture {
+                name: "root".into(),
+                region: Handle(1),
+            }],
+            forces: vec![FemForce {
+                name: "tip".into(),
+                region: Handle(2),
+                force: [0.0, 0.0, -100.0],
+            }],
+            material: FemMaterial {
+                name: "PLA".into(),
+                youngs_modulus: 3500.0,
+                poisson_ratio: 0.35,
+                tensile_strength_xy: 50.0,
+                tensile_strength_z: 30.0,
+            },
+            print: FemPrint::solid(),
+            mesh: FemMeshSpec::default(),
+            limits: FemLimits::default(),
+            vtu: None,
+        }
+    }
+
+    #[test]
+    fn precheck_accepts_a_valid_case() {
+        assert_eq!(case().precheck(), Ok(()));
+    }
+
+    #[test]
+    fn precheck_rejects_missing_fixture_and_load() {
+        let mut c = case();
+        c.fixtures.clear();
+        assert_eq!(c.precheck(), Err(FemInvalid::NoFixture));
+        let mut c = case();
+        c.forces[0].force = [0.0; 3];
+        assert_eq!(c.precheck(), Err(FemInvalid::NoLoad));
+        let mut c = case();
+        c.forces.clear();
+        assert_eq!(c.precheck(), Err(FemInvalid::NoLoad));
+    }
+
+    #[test]
+    fn precheck_rejects_out_of_range_numbers() {
+        let bad: [fn(&mut FemCase); 13] = [
+            |c| c.forces[0].force[1] = f64::NAN,
+            |c| c.material.youngs_modulus = 0.0,
+            |c| c.material.poisson_ratio = 0.5,
+            |c| c.material.tensile_strength_z = -1.0,
+            |c| c.print.perimeters = 0,
+            |c| c.print.line_width = f64::INFINITY,
+            |c| c.print.infill = 1.5,
+            |c| c.print.infill_exponent = 0.0,
+            |c| c.print.build_axis = [0.0, 0.0, 2.0],
+            |c| c.mesh.size = Some(-1.0),
+            |c| c.mesh.refinement = 1.0,
+            |c| c.limits.element_cap = 0,
+            |c| c.limits.timeout = Duration::ZERO,
+        ];
+        for (i, f) in bad.iter().enumerate() {
+            let mut c = case();
+            f(&mut c);
+            assert!(
+                matches!(c.precheck(), Err(FemInvalid::InvalidInput { .. })),
+                "mutation #{i} must be rejected: {:?}",
+                c.precheck()
+            );
+        }
+    }
+
+    #[test]
+    fn shell_depth_is_perimeters_times_line_width() {
+        let p = FemPrint {
+            perimeters: 3,
+            line_width: 0.45,
+            ..FemPrint::solid()
+        };
+        assert!((p.shell_depth() - 1.35).abs() < 1e-12);
+    }
+
+    #[test]
+    fn messages_name_the_region_and_the_fix() {
+        let e = FemInvalid::EmptyRegion {
+            kind: FemRegionKind::Force,
+            name: "tip".into(),
+        };
+        let m = e.to_string();
+        assert!(
+            m.contains("force region `tip`") && m.contains("false ~0 MPa"),
+            "{m}"
+        );
+        let i = FemIndeterminate::NoKernel {
+            detail: "FEM needs the OCCT backend".into(),
+        };
+        assert!(i.to_string().contains("OCCT"));
+        assert!(i.hint().contains("occt"));
+    }
+}
