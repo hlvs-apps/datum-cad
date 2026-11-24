@@ -277,3 +277,65 @@ fn a_real_sub_assembly_clash_names_the_assemblies_that_disagree_once() {
         d.message
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// Finding 5 (MEDIUM): the parts of a union inside an assembly inherited nothing.
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn the_parts_of_a_union_resolve_through_it_like_the_part_list_counts_them() {
+    let r = accepted(
+        "fn main() { let p = box(1mm, 1mm, 1mm); let q = box(2mm, 2mm, 2mm); \
+           let o = box(3mm, 3mm, 3mm); \
+           let body = union(p, q); body.material = petg; \
+           let asm = assembly(body, o); asm.process = fdm; emit asm; }",
+    );
+    let d = r.design.as_ref().unwrap();
+    let root = r.emits[0].shape.unwrap();
+    let members = datum_core::assembly::leaf_members(d, root);
+    assert_eq!(members.len(), 3, "p, q and o are the parts: {members:?}");
+    let resolver = d.manufacturing_resolver();
+    let made: Vec<_> = members
+        .iter()
+        .map(|&m| {
+            let pm = resolver.part(m);
+            (pm.process.map(|p| p.ident()), pm.material.map(|m| m.ident))
+        })
+        .collect();
+    assert_eq!(
+        made,
+        vec![
+            (Some("fdm"), Some("petg")),
+            (Some("fdm"), Some("petg")),
+            (Some("fdm"), None)
+        ]
+    );
+    // Nested unions pass it on too, and a metal reaching an FDM part through a union
+    // is still caught.
+    let r = compile(
+        "fn main() { let p = box(1mm, 1mm, 1mm); let q = box(2mm, 2mm, 2mm); \
+           let inner = union(p, q); let body = union(inner, box(3mm, 3mm, 3mm)); \
+           let asm = assembly(body); asm.process = fdm; asm.material = mild_steel; \
+           emit asm; }",
+    );
+    assert_eq!(codes(&r), vec!["E0708".to_string()], "{:#?}", r.diagnostics);
+}
+
+#[test]
+fn a_union_passes_on_only_what_it_assigns_or_inherits() {
+    // A bare preview union (no assignments, in no assembly) masks nothing.
+    let r = compile(
+        "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = box(2mm, 2mm, 2mm); \
+           let preview = union(a, b); let asm = assembly(a, b); \
+           asm.material = aluminium_6061; emit asm; }",
+    );
+    assert_eq!(codes(&r), vec!["E0708".to_string()], "{:#?}", r.diagnostics);
+    // A union that assigns a different material to a part an assembly also makes is
+    // the one-part-two-ways clash.
+    let r = compile(
+        "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); \
+           let u = union(a, box(2mm, 2mm, 2mm)); u.material = pla; \
+           let asm = assembly(a); asm.material = petg; emit u; emit asm; }",
+    );
+    assert_eq!(codes(&r), vec!["E0707".to_string()], "{:#?}", r.diagnostics);
+}

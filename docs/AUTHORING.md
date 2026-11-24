@@ -994,7 +994,8 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   `E0707` — and so is any part written differently by two bindings, e.g. two calls of a
   helper `fn`). Set them on an
   `assembly(...)` result and its members inherit them (a member's own setting wins; a
-  `union(...)` passes nothing on; one part in two assemblies that make it differently is
+  `union(...)` passes on only what it assigns or inherits — a bare preview union passes
+  nothing; one part in two assemblies that make it differently is
   `E0707`).
 - `emit <expr>;` declares a deliverable; `<expr>` must be assignable to `Part` (a
   `Solid`, `Part`, or `StandardPart`). Emitting a list or tuple is `E0100`.

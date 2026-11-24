@@ -801,8 +801,10 @@ assemblies is fine when its parts' own assignments win in both. Message: `` this
 makes a member part [fdm, aluminium_6061], but another assembly containing the same part makes
 it [cnc_mill, aluminium_6061] … `` — at the assembly whose own assignment differs (else the
 outermost assembly that way came down from), with the other one labelled; one clash shared by
-the parts of a sub-assembly is reported once. Only `assembly(...)` passes
-assignments on to its members; a `union(...)` passes nothing.
+the parts of a sub-assembly is reported once. A `union(...)` passes on what it assigns or
+inherits (its members are the parts, as in `datum export`); a bare preview union that assigns
+nothing and sits in no assembly passes nothing — so a union that gives one of an assembly's
+parts another material is this clash too.
 ```
 fn main() { let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061;
             let s1 = assembly(b); s1.process = cnc_mill;

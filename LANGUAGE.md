@@ -855,8 +855,10 @@ expr_or_assign := expr ( '=' expr )? ';'
   assignment of that same process). An assignment on an **assembly** (the `assembly(...)` result) is inherited by
   its members that do not set their own (nearest assignment wins; FDM settings layer
   outermost-first, and only those of the process in force — a nearer assignment of ANOTHER
-  process drops the outer settings). Only `assembly(...)` passes assignments on — a `union(...)` compound
-  passes nothing to its members. A part reached through two assemblies (directly or via a
+  process drops the outer settings). A `union(...)` groups geometry whose members stay the
+  parts (as `datum export` lists them), so it passes on what it assigns itself or inherits
+  from an enclosing assembly/union; a bare preview `union(a, b)` that assigns nothing and is in
+  no assembly passes nothing (it never masks an assembly's assignments to `a`). A part reached through two assemblies (directly or via a
   shared sub-assembly) which make it differently (another process, other settings, another
   material) is `E0707` — judged by what the PART resolves to, so a sub-assembly whose parts
   assign their own is fine in both: assign it on the part itself, or build a separate part per

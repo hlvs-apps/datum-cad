@@ -3566,8 +3566,9 @@ impl<'a> Evaluator<'a> {
                 // positioned by the connector solver on export, emitted as a
                 // compound — never a boolean fuse).
                 let shape = geom_stub::union(&mut self.design, &ids, span);
-                // Only an ASSEMBLY's compound passes its process / settings / material
-                // on to its members (a plain `union(...)` does not).
+                // An ASSEMBLY's compound always passes its process / settings /
+                // material on to its members (a plain `union(...)` only what it
+                // assigns or inherits — see `ManufacturingResolver`).
                 self.design.manufacturing.assemblies.insert(shape);
                 // Attribute the connectors joining THIS assembly's members by
                 // MEMBERSHIP, not creation order: a connector belongs here iff BOTH
@@ -8793,14 +8794,18 @@ mod manufacturing_tests {
                 r.diagnostics
             );
         }
-        // A union's own assignments reach nobody: its members stay unassigned.
+        // A union's OWN assignments reach its members (W3a review 5: the part list
+        // flattens a union to its members, so they resolve through it).
         let r = ok(
             "fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let u = union(a, box(2mm, 2mm, 2mm)); \
              u.material = mild_steel; emit u; }",
         );
         let d = &r.design;
         let a = ShapeId(0);
-        assert_eq!(d.part_manufacturing(a).material, None);
+        assert_eq!(
+            d.part_manufacturing(a).material.map(|m| m.ident),
+            Some("mild_steel")
+        );
         assert_eq!(
             d.part_manufacturing(emitted(&r, 0))
                 .material
