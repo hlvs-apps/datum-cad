@@ -98,3 +98,37 @@ fn in_place_indexing_keeps_its_diagnostics() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Finding 2 (HIGH): the manufacturing resolver was quadratic in a part's parent count.
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn a_part_in_many_assemblies_resolves_in_linear_time() {
+    // One part reused in 40 000 assemblies: the parent de-duplication scanned every
+    // earlier parent (0.53 / 2.0 s at 20k / 40k in a debug build — quadratic).
+    let src = main_with(
+        "let a = box(1mm, 1mm, 1mm); a.material = petg; \
+         let asms = [assembly(a) for i in 0..40000];",
+    );
+    let (r, took) = timed(&src);
+    assert!(r.accepted(), "{:#?}", r.diagnostics);
+    let d = r.design.as_ref().expect("design");
+    let t = Instant::now();
+    let resolver = d.manufacturing_resolver();
+    let resolve_took = t.elapsed();
+    assert!(resolver.conflicts().is_empty());
+    assert_eq!(
+        resolver
+            .part(datum_core::ir::ShapeId(0))
+            .material
+            .map(|m| m.ident),
+        Some("petg")
+    );
+    // Before the fix the resolve alone took ~1.5 s here (debug); now ~35 ms.
+    assert!(
+        resolve_took < Duration::from_millis(500),
+        "resolve took {resolve_took:?}"
+    );
+    assert!(took < Duration::from_secs(3), "compile took {took:?}");
+}

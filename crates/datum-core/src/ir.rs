@@ -2160,14 +2160,17 @@ impl<'d> ManufacturingResolver<'d> {
         use std::rc::Rc;
         let m = &design.manufacturing;
         let n = design.shapes.len();
-        // The assembly compounds listing each shape as a member (ascending ids).
+        // The assembly compounds listing each shape as a member (ascending ids). The
+        // assemblies are visited in ascending order, so a repeated member (`assembly(a,
+        // a)`) can only repeat the LAST parent pushed — an O(1) de-duplication (W3a
+        // review: `contains` made a part reused in n assemblies O(n²)).
         let mut parents: Vec<Vec<ShapeId>> = vec![Vec::new(); n];
         for &a in &m.assemblies {
             if let Some(shape) = design.shapes.get(a.0) {
                 for input in &shape.inputs {
                     if input.0 < a.0 {
                         if let Some(ps) = parents.get_mut(input.0) {
-                            if !ps.contains(&a) {
+                            if ps.last() != Some(&a) {
                                 ps.push(a);
                             }
                         }
