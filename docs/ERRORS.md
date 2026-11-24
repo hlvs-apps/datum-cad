@@ -848,7 +848,7 @@ Message: `` this part has no material: assign one first (`part.material = petg;`
 `ball_joint(d, tilt, twist, style [, material [, hold]])` /
 `hinge_joint(d, width, lo, hi, style [, material [, hold]])` build BOTH mating features of a
 joint, sized from the print process; `joint(receiver_feature, mover_feature)` joins the two
-parts they are fused into. See LANGUAGE.md §9.2. The builder and connector codes fire at
+parts they are fused into. See LANGUAGE.md §9.3. The builder and connector codes fire at
 eval (`datum check`).
 
 #### E0720 — a joint builder argument is wrong (eval / typeck)
@@ -883,7 +883,9 @@ smallest size that works, e.g. `` a tilt of 70° leaves a Ø10mm ball only a Ø1
 (`j.socket` + `j.ball`, or `j.barrel` + `j.pin`), each placed with `move` / `rotate` only.
 Fires for a wrong arity, a non-solid operand, a solid that is not a joint feature (e.g. the
 part the feature was fused into), features of two different builders, two features of the
-same side, a feature that is already joined, or a placement whose frame cannot be derived.
+same side, a feature that is already joined, a placement whose frame cannot be derived, or
+(at `check`) features that are not fused into two different members of the emitted
+assembly.
 ```
 let j = ball_joint(10mm, 20deg, 30deg, keyed);
 let cup = fuse(base, move(j.socket, 0mm, 0mm, 8mm));
@@ -961,6 +963,22 @@ At worst-case tolerances the ball / pin binds in its cavity, the hinge cheeks bi
 barrel, the seated feature touches its hooks, or the neck hits the opening within the tilt
 range. **Fix:** raise `running_clearance`, lower the parts' tolerances, or reduce the tilt.
 
+#### E0734 — the parts collide inside the joint's operating range (kernel)
+`build -o` / `export` / `assembly` / `verify`: with the real geometry, the moving part's
+body (or its joint feature) overlaps the other part at some pose of the operating set
+(certified over the WHOLE set: a swept-envelope test, else Lipschitz-bounded kernel
+distances). Message names the pose, e.g. `` at tilt 20° toward 0°, twist 0° the moving
+part's body collides with the other part (3.2mm³ overlap) inside the operating range ``.
+**Fix:** move the bodies further from the joint centre (attach the mover's body at or
+above `j.mover_top`, the receiver's at or below `-j.receiver_bottom`), or reduce the range.
+
+#### E0735 — the kernel cross-check disagrees with the retention proof (kernel)
+The analytic proof says retained, but with the real geometry the moving feature pulls
+straight out along the opening axis at an operating pose — something in the built part (a
+later `cut`, a fused body over the socket) opened the joint. Neither side is trusted
+silently. **Fix:** do not cut or fuse over the placed joint features; keep the builder's
+socket / barrel intact around its opening.
+
 #### W0720 — keyed retention is conditional (warning)
 Every keyed joint that passes its proofs is retained only INSIDE its operating range; the
 warning names the escape pose and how far it lies beyond the range (decision D14):
@@ -970,7 +988,8 @@ proven retaining part) is unconditional. Not an error.
 
 #### W0721 — a joint proof is indeterminate (warning; exit 3 before a write)
 A proof could not be decided: a material with no tabulated permissible snap strain (a
-metal), the Lipschitz certifier's budget, or (kernel) no OCCT / an unmeasurable geometry.
+metal), the Lipschitz certifier's budget, or (kernel) no OCCT / `DATUM_JOINT_KERNEL=off` /
+an unmeasurable geometry / a free motion that cannot be certified within its pose budget.
 `build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
 `--allow-indeterminate`.
 **Fix:** the remedy named in the message (a filament material, a slightly smaller range).

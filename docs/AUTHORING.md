@@ -479,6 +479,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
 | `bolt(a: Face, b: Face, fastener: StandardPart)` | join two interfaces through a fastener | `bolt(plate_a.inner, plate_b.inner, screw);` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
+| `joint(receiver: Solid, mover: Solid)` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` (idiom 6.11) | `joint(sock, ball);` |
 
 Notes:
 - `bayonet(a, b, angle)` seats the mated part coaxially and turns it by `angle` to lock. The twist
@@ -1004,6 +1005,34 @@ A region that misses the part is `E0806` (never a ~0 MPa pass); `safety_factor` 
 missing `W0801`, not converged `W0802` — fillet the corner it names, element cap / timeout
 `W0803`), never "passed".
 
+### 6.11 A joint that must never fall apart — `ball_joint` + `joint`
+
+Two parts that move against each other (a chain link's ball, a lid's hinge) are joined ONLY
+by a retained joint: the builder makes both features with fits from the process, the proofs
+show it assembles, cannot come apart in its range and moves freely. Place the features with
+`move` / `rotate` (nothing else), fuse each into its part, and join the PLACED features.
+
+```datum
+fn main() {
+    process fdm;
+    let j = ball_joint(10mm, 20deg, 360deg, snap);        // Ø10 ball, tilt ≤ 20°, any twist
+    let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);
+    cup.material = petg;                                  // the snap fingers' material
+    let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
+    hanger.material = petg;
+    joint(sock, ball);
+    emit assembly(cup, hanger);
+}
+```
+
+Attach the mover's body at or above `j.mover_top` and the receiver's at or below
+`-j.receiver_bottom` (both measured from the joint centre). `keyed` instead of `snap` needs no
+material but is retained only inside its range (`W0720` names how it comes apart); a hinge is
+`hinge_joint(d, width, lo, hi, style)` with features `j.pin` / `j.barrel`. Never model a ball
+in an open cup — with `nest`/`connect` it is (rightly) loose or unretained.
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
@@ -1176,6 +1205,19 @@ robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
 `E0510` a write failed (the export's files are removed).
+
+Retained joints (`ball_joint` / `hinge_joint` / `joint`, LANGUAGE.md §9.3): `E0720` a builder
+argument, `E0721` an unknown style (`keyed` / `snap` / `snap_repeated`), `E0722` no printable
+geometry (the message names the largest feasible tilt / range / size), `E0723` bad `joint`
+operands (pass the PLACED features, fused into two emitted parts), `E0724` an unknown joint
+field; proofs (`check`): `E0725` no FDM process, `E0726` snap fingers without a material
+(`part.material = petg;`), `E0727` keyed not assembleable, `E0728` snap fingers over-strained,
+`E0729` snap too stiff to press in by hand, `E0730` not retained (names the pose and margin),
+`E0731` a keyed escape pose inside the range (use `snap`), `E0732` snap holds too weakly,
+`E0733` not free (binding / neck hits the opening); kernel (before any write): `E0734` the
+parts collide inside the range, `E0735` the real geometry lets the feature out (a later cut
+opened the joint). Warnings: `W0720` keyed retention is conditional (names the escape pose),
+`W0721` a joint proof is indeterminate (exit 3 before a write unless `--allow-indeterminate`).
 
 Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exit 1),
 `D0002` INDETERMINATE (exit 3), `D0003` PASS (exit 0).

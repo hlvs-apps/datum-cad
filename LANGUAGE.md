@@ -205,6 +205,7 @@ type := Ident                              ; a named type
 | Fixture | `Fixture` | `fixture(region)` — a FEM support ([§9.2](#92-fem-load-cases-and-structural-obligations)) |
 | ForceLoad | `ForceLoad` | `force(region, (Fx, Fy, Fz))` — a FEM load (§9.2) |
 | LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
+| Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
 | Unit | *(shown as `()` in diagnostics)* | statement / void fn; `provide`/`connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit |
@@ -1410,6 +1411,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
+| `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint`) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands) |
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
@@ -1591,6 +1593,93 @@ fn main() {
   3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables; capped at
   `DATUM_FEM_CACHE_MAX_MB`, default 256 MiB, least recently used evicted), so an unchanged rerun is
   instant and gives identical numbers; a result that cannot be cached is only a note.
+
+### 9.3 Retained joints — `ball_joint`, `hinge_joint`, `joint`
+
+A joint that is MEANT to move (a chain link's ball, a lid's hinge) is the only legal way to
+leave a rotational freedom between two printed parts — and datum proves it cannot fall apart.
+A builder makes BOTH mating features from a small spec, sizing every fit from the print
+process; `joint(...)` joins the parts they are fused into.
+
+| Builder | Signature | Returns |
+|---|---|---|
+| `ball_joint(d, tilt, twist, style [, material [, hold]])` | `(Length, Angle, Angle, style[, Material[, Force]])` | `Joint` |
+| `hinge_joint(d, width, lo, hi, style [, material [, hold]])` | `(Length, Length, Angle, Angle, style[, Material[, Force]])` | `Joint` |
+
+- `d` — the ball / pin diameter; `width` — the hinge barrel length.
+- **Operating range.** A ball's neck tilts up to `tilt` (`[0°, 90°)`) from the socket axis in
+  ANY direction and twists up to `twist` (`[0°, 360°]`; `180°` or more = unlimited) either way
+  about itself. A hinge turns from `lo` to `hi` (`lo < hi`, at most a full turn) about its axis.
+- **`style`** is a bare word: `keyed` — the feature has two FLATS and passes the receiver's
+  SLOT only at an assembly pose OUTSIDE the range (a ball twisted 90° about its neck; a pin
+  turned 90° from the middle of its range); `snap` — a round feature passes the receiver's
+  narrower opening by spreading elastic FINGERS (ring-segment cantilevers in a ball socket,
+  rectangular jaws in a hinge clip), assembled once; `snap_repeated` — the same, sized for
+  repeated assembly. Anything else is `E0721`.
+- `material` (snap only) — size the fingers for this filament instead of the most demanding
+  one; `hold` (snap only) — the required pull-out force (default `0.5N`). A keyed joint takes
+  neither (`E0720`).
+- **Fits come from the process** (`process fdm { … }`, read when the builder runs): cavity /
+  bore = `d + 2 × running_clearance`; gaps inside one part (finger slits, finger-to-seat) ≥
+  `print_in_place_clearance`; the opening is `d − 2 × tolerance − margin` (tolerance = the
+  larger of `xy_tolerance` / `z_tolerance`, ± on a size; margin = `2 × line_width`); walls and
+  fingers are at least the shell depth (`perimeters × line_width`). A keyed joint's slot and
+  flats are solved together so the full width stays across the slot over the range. A request
+  with no printable geometry is `E0722` naming the limit (e.g. the largest feasible tilt).
+
+**Fields of a `Joint`** (`j.<field>`, `E0724` otherwise): the features `ball` + `socket`
+(ball joint) / `pin` + `barrel` (hinge) — `Solid`s modelled in the **joint frame** — and the
+`Length`s `mover_top` (the mover's attachment plane above the joint centre), `receiver_bottom`
+(the receiver feature's bottom, below the centre) and `receiver_width` (its outer width).
+
+**The joint frame.** Origin = the joint centre (ball centre; a point on the hinge axis midway
+along the barrel); `+Z` = the OPENING axis — the mover comes in along `−Z` and would come out
+along `+Z`; the mover's body attaches on the `+Z` side (at `z ≥ mover_top`), the receiver's on
+the `−Z` side (at `z ≤ −receiver_bottom`); a hinge turns about `+X`. Place each feature with
+`move` / `rotate` (only — that is how `joint` traces it back to its builder), fuse it into its
+part, and pass the PLACED features: `joint(receiver_feature, mover_feature)` (order is free).
+It provides a located interface on each (mate frame = the placed joint frame) and places the
+parts with their joint frames coincident (the NEUTRAL pose). A `Ball` joint removes the three
+translations and leaves the rotations INTENTIONALLY free; a `Hinge` leaves only the turn about
+`+X`. Both features must end up in two different members of the emitted assembly (`E0723`).
+
+```datum
+fn main() {
+    process fdm;
+    let j = ball_joint(10mm, 20deg, 360deg, snap);
+    let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);   // socket on the cup's bar
+    let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);
+    cup.material = petg;                                              // snap fingers need one
+    let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);      // ball hangs into it
+    let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
+    hanger.material = petg;
+    joint(sock, ball);
+    emit assembly(cup, hanger);
+}
+```
+
+**Proofs** (every size at its worst within each part's RESOLVED tolerance — a part printed
+less accurately than the joint was sized for is caught):
+
+| proof | keyed | snap |
+|---|---|---|
+| assembleable | at the assembly pose the flats / ball / neck pass the slot (`E0727`) | finger strain ≤ the material's permissible RECOVERABLE snap strain — across layers (× Z knockdown) unless the joint axis lies in the receiver's layer plane (its `+Z` is the build direction) (`E0728`); insertion force ≤ 50 N (`E0729`) |
+| retained | over the WHOLE operating set the width across the slot beats the opening by the margin — Lipschitz-certified sampling, so no dip hides between samples (`E0730`); an escape pose inside the range is `E0731` | the feature overhangs the opening by the margin (`E0730`); the proven pull-out force ≥ `hold` (`E0732`) |
+| free | no binding in the cavity / between the cheeks; the neck clears the opening over the tilt cone (`E0733`) | the same, plus clearance under the hooks |
+| kernel | the bodies never collide over the operating set (`E0734`); a straight pull along the opening axis is blocked at the operating poses — disagreement with the analytic proof is `E0735` | same |
+
+The analytic proofs run in `datum check`; the kernel ones before any file is written. A keyed
+joint that passes is still **CONDITIONAL** (`W0720`): it names the escape pose and how far it
+lies beyond the range ("comes apart if twisted 90° about the neck") — only `snap` (or a proven
+retaining part) is unconditional. An undecidable proof is `W0721` (INDETERMINATE).
+
+**Enforcement (D13).** `build -o`, `export` and `assembly -o` run every joint's proofs BEFORE
+writing: a FAIL writes nothing (exit `1`); an INDETERMINATE writes nothing (exit `3`) unless
+`--allow-indeterminate`. `verify` runs them too; `assembly` prints a per-joint proof table.
+Insertion: a keyed joint is assembled by turning to its assembly pose, then a straight push
+(the turn itself is swept); a snap joint passes its partner's hooks through a CERTIFIED
+interference region (the proven finger deflection, hook rim only, along the joint axis) —
+every other overlap or obstacle is still a collision.
 
 ---
 
@@ -1872,6 +1961,12 @@ direction `(ax, ay, az)` is zero (no rotation axis).
 
 **Buildability / DFM (`E05xx`)** — a hard manufacturability rejection in the `check` phase (see
 §11.1): `E0500` minimum wall below the declared process `min_wall`.
+
+**Retained joints (`E0720`–`E0735`, `W0720`/`W0721`, §9.3)** — builder / `joint` operand errors
+`E0720`–`E0724` at eval; the analytic proofs at check (`E0725` no FDM, `E0726` snap without a
+material, `E0727`–`E0729` not assembleable, `E0730`–`E0732` not retained / too weak, `E0733` not
+free); the kernel proofs before any write (`E0734` collision in range, `E0735` the real geometry
+lets the feature out). `W0720`: keyed retention is conditional; `W0721`: indeterminate.
 
 **FEM load cases (`E08xx` / `W08xx`, §9.2)** — at check time: `E0800` a bad
 `fixture`/`force`/`load_case` argument, `E0801` no fixture, `E0802` no nonzero force, `E0803` an
