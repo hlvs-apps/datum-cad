@@ -1163,7 +1163,8 @@ holds); see the tag catalog in §8.3.
   Validated at the call (`datum check`), `E0494` for: fewer than 2 points (closed: 3) or more than
   **10000**; two consecutive points closer than 1e-4 mm (incl. a loop repeating its first point);
   a closed loop whose points are all collinear; a zero `up`; a per-point `up` list whose length
-  differs from the point count; two consecutive `up`s more than 90° apart.
+  differs from the point count; two consecutive `up`s more than 90° apart. Each call spends one
+  step of fuel per point (and per-point `up`) it stores, so a loop of big paths ends in `E0300`.
 - `sweep(profile, path)` **drags** a `Profile` along a curved `Path` — a pipe/elbow/spring. The arc
   is a true circular-arc edge (Pappus-correct swept volume), a helix a B-spline through fixed
   samples. A self-intersecting sweep (the path bends tighter than the section) → `E0443`. Example:

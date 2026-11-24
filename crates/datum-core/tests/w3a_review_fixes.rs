@@ -379,3 +379,25 @@ fn settings_are_checked_where_they_resolve_not_at_a_layered_literal() {
     assert_eq!(codes(&r), vec!["E0702".to_string()], "{:#?}", r.diagnostics);
     assert_eq!(r.diagnostics[0].span.start, src.find("0.3mm").unwrap());
 }
+
+// ---------------------------------------------------------------------------------------
+// Finding 7 (LOW): the points a path stores are charged to fuel.
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn many_paths_over_a_big_point_list_run_out_of_fuel_not_memory() {
+    // 1400 paths of 10 000 points each kept ~670 MB of IR within the fuel budget.
+    let src = main_with(
+        "let pts = [(i * 0.1mm, 0.0mm, 0.0mm) for i in 0..10000]; \
+         let paths = [point_path(pts, (0, 0, 1)) for k in 0..1400];",
+    );
+    let (r, took) = timed(&src);
+    assert_eq!(codes(&r), vec!["E0300".to_string()], "{:#?}", r.diagnostics);
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+    // A few such paths are fine.
+    let r = accepted(&main_with(
+        "let pts = [(i * 0.1mm, 0.0mm, 0.0mm) for i in 0..10000]; \
+         let paths = [point_path(pts, (0, 0, 1)) for k in 0..10];",
+    ));
+    assert_eq!(r.design.as_ref().unwrap().paths.len(), 10);
+}

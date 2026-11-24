@@ -3097,13 +3097,21 @@ impl<'a> Evaluator<'a> {
             // spine through FEATURE-LOCAL `(x, y, z)` points, kept upright by `up` (one
             // direction, or one per point). Validated HERE by the shared
             // `geom::validate_point_path` (E0494 at the call, so `datum check` reports
-            // it); the linear validation is charged to fuel. Kernel failures (the path
-            // along `up`, a fold, a self-intersection) are E0495/E0496 at lowering.
+            // it). Every point (and per-point `up`) the IR will STORE is charged one unit
+            // of fuel up front — which also pays the linear validation — so the IR the
+            // paths keep is bounded by the fuel, however the point list was obtained
+            // (W3a review: 1400 calls on a 10000-point list kept ~670 MB within fuel).
+            // Kernel failures (the path along `up`, a fold, a self-intersection) are
+            // E0495/E0496 at lowering.
             "point_path" | "closed_point_path" => {
                 let closed = name == "closed_point_path";
                 let points = self.arg_point3_list(name, argv, 0, span)?;
                 let up = self.arg_path_up(name, argv, 1, span)?;
-                self.spend_n(1 + points.len() as u64 / 16, span)?;
+                let ups = match &up {
+                    crate::ir::PointPathUp::Fixed(_) => 1,
+                    crate::ir::PointPathUp::PerPoint(v) => v.len() as u64,
+                };
+                self.spend_n(1 + points.len() as u64 + ups, span)?;
                 let spec = crate::modeling::point_path_spec(&points, closed, &up);
                 if let Err(d) = crate::modeling::check_point_path(name, &spec, span) {
                     self.diagnostics.push(d);
