@@ -225,6 +225,21 @@ impl Checker {
             );
             return;
         }
+        // Nor the name of a built-in PROCESS (`fdm`, `sla`, …): `sla { w: 2mm }` reads
+        // as a process SETTINGS literal, so the struct literal could never be written
+        // (W2 review: it surfaced as a baffling E0700 naming `fdm`).
+        if crate::process::is_process(&s.name.node) {
+            self.error_code(
+                format!(
+                    "struct `{}` has the name of a built-in process; rename the struct \
+                     (`{} {{ … }}` is a process settings literal)",
+                    s.name.node, s.name.node
+                ),
+                s.name.span,
+                "E0120",
+            );
+            return;
+        }
         if self.structs.contains_key(&s.name.node) {
             self.error(
                 format!("struct `{}` is already declared", s.name.node),
@@ -2980,6 +2995,24 @@ mod tests {
         // `.material` on a non-part.
         let r = typeck("fn main() { let x = 1mm; x.material = petg; emit box(1mm, 1mm, 1mm); }");
         assert_eq!(error_codes(&r), vec!["E0100".to_string()]);
+    }
+
+    #[test]
+    fn a_struct_named_like_a_process_is_e0120() {
+        // W2 review: `struct sla { … }` + `sla { w: 2mm }` gave an E0700 naming `fdm`.
+        for name in ["fdm", "sla", "cnc_mill", "turning", "casting"] {
+            let src = format!(
+                "struct {name} {{ w: Length }}\nfn f() {{ let s = {name} {{ w: 2mm }}; }}"
+            );
+            let r = typeck(&src);
+            assert_eq!(
+                error_codes(&r).first().map(String::as_str),
+                Some("E0120"),
+                "struct {name}: {:?}",
+                error_messages(&r)
+            );
+            assert!(error_messages(&r)[0].contains("built-in process"));
+        }
     }
 
     #[test]

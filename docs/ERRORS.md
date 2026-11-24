@@ -241,14 +241,17 @@ fn main() { let x = cylinder(..[1.0mm], 2.0mm, datum_z()); emit x; }   // [E0119
 (`[Solid]` for `union`, `[Part]` for `assembly`). Spreading into a fixed-arity builtin (`cylinder`,
 `bore_hole`, etc.) is illegal.
 
-### E0120 — a struct named like a built-in type
+### E0120 — a struct named like a built-in type or process
 A `struct` declaration takes the name of a built-in type (`Length`, `Angle`, `Count`,
 `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
 `Density`, `Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `FitClass`, `StandardPart`,
-`Material`). Annotations resolve built-ins first, so such a struct could never be named. Message:
-`` struct `Time` has the name of a built-in type; rename the struct … ``.
+`Material`) or of a built-in process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+Annotations resolve built-ins first, and `sla { … }` is a process settings literal, so such a
+struct could never be named. Message: `` struct `Time` has the name of a built-in type; rename
+the struct … `` / `` struct `sla` has the name of a built-in process; rename the struct … ``.
 ```
 struct Area { w: Length, h: Length }   // [E0120]
+struct sla { w: Length }               // [E0120]
 ```
 **Fix:** rename the struct (`struct Footprint { w: Length, h: Length }`).
 

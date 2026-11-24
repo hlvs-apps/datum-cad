@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__a_struct_named_like_a_process_is_e0120.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1121 bytes, sha256 57f254eea59d747a29e0e1c1f1154bee1ba3e2b0c952a7bf93440a3c5a7a444f
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0120] Error: struct `sla` has the name of a built-in process; rename the struct (`sla { … }` is a process settings literal)
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__a_struct_named_like_a_process_is_e0120.datum:3:8 ]
+   │
+ 3 │ struct sla { w: Length }
+   │        ─┬─  
+   │         ╰─── struct `sla` has the name of a built-in process; rename the struct (`sla { … }` is a process settings literal)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__a_struct_named_like_a_process_is_e0120.datum` rejected with 1 error
+----- end -----
