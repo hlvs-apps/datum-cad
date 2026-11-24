@@ -1,0 +1,9 @@
+
+            struct Bore { d: Length, fit: FitClass }
+            fn f() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(2.0mm, 6.0mm, axis);
+                provide(blank.inner, Bore { d: 20deg, fit: H7 });
+                return blank;
+            }
+        

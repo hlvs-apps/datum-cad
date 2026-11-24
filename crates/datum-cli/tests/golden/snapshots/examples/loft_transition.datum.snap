@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/loft_transition.datum
+exit: 0
+stdout: 157 bytes, sha256 a27a596ea5584d68884bdb3bbd160c1e9f9329bee63d7b91b3d963190b7afeef
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: square_to_round [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for square_to_round (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

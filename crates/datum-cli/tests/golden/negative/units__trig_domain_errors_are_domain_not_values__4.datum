@@ -1,0 +1,13 @@
+// Golden mirror of units.rs `tests::trig_domain_errors_are_domain_not_values` (`atan2(0mm, 0mm)`).
+// That test drives the Quantity API directly; this is its source-level equivalent
+// through `datum check`.
+fn main() {
+    emit part();
+}
+
+fn part() -> Solid {
+    let r = atan2(0mm, 0mm);
+    require(r >= 0deg);
+    let x = 2.0mm;
+    return box(x, x, x);
+}

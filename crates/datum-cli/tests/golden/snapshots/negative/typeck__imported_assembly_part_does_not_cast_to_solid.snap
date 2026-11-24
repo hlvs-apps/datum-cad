@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__imported_assembly_part_does_not_cast_to_solid.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1802 bytes, sha256 a0348a26619256aeda7879fa3a795746a01d1389b897edf0de6e04dd71b28633
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: type mismatch in let binding: expected `Solid`, found `Part`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__imported_assembly_part_does_not_cast_to_solid.datum:3:53 ]
+   │
+ 3 │             fn main() { process fdm; let s: Solid = asm; emit s; }
+   │                                                     ─┬─  
+   │                                                      ╰─── type mismatch in let binding: expected `Solid`, found `Part`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__imported_assembly_part_does_not_cast_to_solid.datum` rejected with 1 error
+----- end -----

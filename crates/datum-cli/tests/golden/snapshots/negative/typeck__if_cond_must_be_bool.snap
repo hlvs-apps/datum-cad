@@ -1,0 +1,27 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__if_cond_must_be_bool.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2296 bytes, sha256 2235004d9aab602dae5db59dd85ab088baba5b8ee41f1da75d3cb71ed63fdf07
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0110] Error: `if` condition must be a Bool, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__if_cond_must_be_bool.datum:1:13 ]
+   │
+ 1 │ fn f() { if 2.0mm { require(true); } }
+   │             ──┬──  
+   │               ╰──── `if` condition must be a Bool, found `Length`
+───╯
+
+[E0100] Error: unknown name `true`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__if_cond_must_be_bool.datum:1:29 ]
+   │
+ 1 │ fn f() { if 2.0mm { require(true); } }
+   │                             ──┬─  
+   │                               ╰─── unknown name `true`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__if_cond_must_be_bool.datum` rejected with 2 errors
+----- end -----

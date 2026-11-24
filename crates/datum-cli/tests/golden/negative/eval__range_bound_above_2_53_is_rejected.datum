@@ -1,0 +1,9 @@
+
+            fn loopy() -> Solid {
+                let axis: Axis = datum_z();
+                for i in 0..90000000000000000 {
+                }
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit loopy(); }
+        

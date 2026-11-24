@@ -1,0 +1,7 @@
+
+                fn main() { process fdm; emit part(); }
+                fn part() -> Solid {
+                    let v = atan2(0.0mm, 0.0mm);
+                    return box(1.0mm, 1.0mm, 1.0mm);
+                }
+            

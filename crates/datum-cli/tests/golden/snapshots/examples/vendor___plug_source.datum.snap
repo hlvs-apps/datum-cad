@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/vendor/_plug_source.datum
+exit: 0
+stdout: 135 bytes, sha256 79a82f0c7a591694c71ec6c398ebf3ce348dbcd2369511d7244fc987d2fecf09
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: plug [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for plug (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

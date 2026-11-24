@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__emit_tuple_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1141 bytes, sha256 8cd1bb7db30c34ffef7f936ec0780a11da15fb6771f2026c4573af0b78b91f10
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `emit` expects a deliverable (a Solid or Part), found `(Solid, Solid)`
+    ╭─[ crates/datum-cli/tests/golden/negative/typeck__emit_tuple_rejected.datum:10:22 ]
+    │
+ 10 │                 emit pair();
+    │                      ───┬──  
+    │                         ╰──── `emit` expects a deliverable (a Solid or Part), found `(Solid, Solid)`
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__emit_tuple_rejected.datum` rejected with 1 error
+----- end -----

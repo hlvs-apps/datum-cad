@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/cut_slot.datum
+exit: 0
+stdout: 153 bytes, sha256 b007e59ce4a22a4f085ea2e3950796f3f2a7290680600aac891587e265d4f496
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: slotted_plate [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for slotted_plate (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

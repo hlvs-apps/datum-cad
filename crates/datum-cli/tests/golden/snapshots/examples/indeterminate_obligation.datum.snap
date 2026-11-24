@@ -1,0 +1,20 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/indeterminate_obligation.datum
+exit: 0
+stdout: 227 bytes, sha256 6cf0519eb822c63a9f006eeea3c4547ee664925f41f9d5e15d19fa846be54204
+stderr: 2036 bytes, sha256 ea2faa13bad6bfffeb191923b94ce7fbdd89616a53ef6fc046a483337b492c99
+----- stdout (ANSI styling stripped) -----
+OK: spaced [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
+DFM: manufacturability checks passed for spaced (fdm)
+----- stderr (ANSI styling stripped) -----
+[N0001] Advice: 1 obligation deferred to post-build
+    ╭─[ examples/indeterminate_obligation.datum:44:5 ]
+    │
+ 44 │     obligation(clearance(g1, g2) >= clearance(g1, g2), fdm);
+    │     ───────────────────────────┬───────────────────────────  
+    │                                ╰───────────────────────────── 1 obligation deferred to post-build
+────╯
+
+----- end -----

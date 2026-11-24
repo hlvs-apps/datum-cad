@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__duplicate_function_parameter_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1387 bytes, sha256 eaaddd314be0d544c83c84a212ebed07aaa6a78b2f925d69b5974bd7cdbd7732
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: parameter `a` is declared more than once in `f`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__duplicate_function_parameter_is_rejected.datum:2:28 ]
+   │
+ 2 │             fn f(a: Count, a: Count) -> Count {
+   │                            ┬  
+   │                            ╰── parameter `a` is declared more than once in `f`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__duplicate_function_parameter_is_rejected.datum` rejected with 1 error
+----- end -----

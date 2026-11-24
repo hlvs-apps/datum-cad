@@ -1,0 +1,21 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/units__comparison_needs_equal_dimensions.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1422 bytes, sha256 1047eb5a372d6070d6658cfee9b0eff670f33a9eeab059ca29bdbeb756b74958
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: incompatible dimensions for `>`: `Length` and `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/units__comparison_needs_equal_dimensions.datum:7:13 ]
+   │
+ 7 │     require(2.0mm > 20deg);
+   │             ──────┬──────  
+   │                   ╰──────── incompatible dimensions for `>`: `Length` and `Angle`
+   │                   │        
+   │                   ╰──────── `Length` here, `Angle` there
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/units__comparison_needs_equal_dimensions.datum` rejected with 1 error
+----- end -----

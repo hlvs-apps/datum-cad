@@ -1,0 +1,1 @@
+fn f() { let n = len(5.0mm); }

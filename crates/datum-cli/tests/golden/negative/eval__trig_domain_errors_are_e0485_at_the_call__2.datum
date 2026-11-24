@@ -1,0 +1,7 @@
+
+                fn main() { process fdm; emit part(); }
+                fn part() -> Solid {
+                    let v = sqrt(0 - 1);
+                    return box(1.0mm, 1.0mm, 1.0mm);
+                }
+            

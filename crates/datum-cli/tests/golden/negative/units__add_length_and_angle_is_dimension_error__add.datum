@@ -1,0 +1,11 @@
+// Golden mirror of units.rs `tests::add_length_and_angle_is_dimension_error` (the `+` half).
+// That test drives the Quantity API directly; this is its source-level equivalent
+// through `datum check`.
+fn main() {
+    emit part();
+}
+
+fn part() -> Solid {
+    let x = 2.0mm + 20deg;
+    return box(x, x, x);
+}

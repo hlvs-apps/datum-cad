@@ -1,0 +1,21 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/units__length_times_length_has_no_dimension.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1415 bytes, sha256 a9df4725b0950cc86ca7fbe3932241829cb4b087032ca2c7f4be30676021a7bb
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: incompatible dimensions for `*`: `Length` and `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/units__length_times_length_has_no_dimension.datum:9:13 ]
+   │
+ 9 │     let x = 2.0mm * 3.0mm;
+   │             ──────┬──────  
+   │                   ╰──────── incompatible dimensions for `*`: `Length` and `Length`
+   │                   │        
+   │                   ╰──────── `Length` here, `Length` there
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/units__length_times_length_has_no_dimension.datum` rejected with 1 error
+----- end -----

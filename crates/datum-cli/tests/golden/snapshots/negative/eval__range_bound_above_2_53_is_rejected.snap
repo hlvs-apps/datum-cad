@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__range_bound_above_2_53_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1587 bytes, sha256 edb2688338a25acdb2e0bd1a65d45a9c6bda39f50ff7d99114f18f43fcf4d1e7
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0394] Error: range bound exceeds the 2^53 integer-precision ceiling
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__range_bound_above_2_53_is_rejected.datum:4:29 ]
+   │
+ 4 │                 for i in 0..90000000000000000 {
+   │                             ────────┬────────  
+   │                                     ╰────────── range bound exceeds the 2^53 integer-precision ceiling
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__range_bound_above_2_53_is_rejected.datum` rejected with 1 error
+----- end -----

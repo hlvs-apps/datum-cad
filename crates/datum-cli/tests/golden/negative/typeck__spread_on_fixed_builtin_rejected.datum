@@ -1,0 +1,7 @@
+
+            fn f() -> Solid {
+                let xs: [Length] = [2.0mm, 1.0mm];
+                let a: Axis = datum_z();
+                return cylinder(..xs, a);
+            }
+        

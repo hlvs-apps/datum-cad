@@ -1,0 +1,4 @@
+
+                fn f() { let x = polygon_profile([(0, 0), (1, 0), (0, 1)]); }
+                fn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }
+            

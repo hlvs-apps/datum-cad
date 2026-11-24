@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__main_must_take_no_parameters.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1103 bytes, sha256 e8c64a46d0fd5e3b45daa7eee55db64193b3acc52fd0f61c61c3058bc7902588
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `fn main` must take no parameters
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__main_must_take_no_parameters.datum:2:16 ]
+   │
+ 2 │             fn main(x: Length) {
+   │                ──┬─  
+   │                  ╰─── `fn main` must take no parameters
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__main_must_take_no_parameters.datum` rejected with 1 error
+----- end -----

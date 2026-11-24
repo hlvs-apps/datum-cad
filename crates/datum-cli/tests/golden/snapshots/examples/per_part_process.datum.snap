@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/per_part_process.datum
+exit: 0
+stdout: 227 bytes, sha256 e7c31ff8577ffacd82b34c48c3c48ec0e60b3dab907e5e9f4f6a3b1fbd5d7aa7
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: compiled 2 deliverables: machined_housing [cnc_mill], printed_cover [fdm]; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for machined_housing (cnc_mill), printed_cover (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/box_plate.datum
+exit: 0
+stdout: 137 bytes, sha256 3c457db05d2344a51dd60588a72e13f3ce631f044aac4916d48d9608fc3998a6
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: plate [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for plate (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

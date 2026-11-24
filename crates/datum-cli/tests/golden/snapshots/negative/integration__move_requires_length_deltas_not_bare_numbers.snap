@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/integration__move_requires_length_deltas_not_bare_numbers.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1375 bytes, sha256 c312f677392873e79cb3bb3f8a0d141152a3a211c0c23a8b2fbc5ae4ca72b05f
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `move` expects `Length`, found `Count`
+   ╭─[ crates/datum-cli/tests/golden/negative/integration__move_requires_length_deltas_not_bare_numbers.datum:5:32 ]
+   │
+ 5 │             return move(block, 5, 0mm, 0mm);
+   │                                ┬  
+   │                                ╰── argument 2 of `move` expects `Length`, found `Count`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/integration__move_requires_length_deltas_not_bare_numbers.datum` rejected with 1 error
+----- end -----

@@ -1,0 +1,1 @@
+fn f() { for i in 0..3 { require(i >= 0); } let y: Count = i; }

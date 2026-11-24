@@ -1,0 +1,27 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__an_unknown_named_arg_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2665 bytes, sha256 4fd0ce4d65e7f47c77cd35ed7d475cc522473a57eea3316cdf76da4e7540030a
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `gear` is missing argument(s): module
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__an_unknown_named_arg_is_rejected.datum:7:24 ]
+   │
+ 7 │                 return gear(modul: 2.0mm);
+   │                        ─────────┬────────  
+   │                                 ╰────────── `gear` is missing argument(s): module
+───╯
+
+[E0100] Error: `gear` has no parameter `modul`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__an_unknown_named_arg_is_rejected.datum:7:29 ]
+   │
+ 7 │                 return gear(modul: 2.0mm);
+   │                             ──┬──  
+   │                               ╰──── `gear` has no parameter `modul`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__an_unknown_named_arg_is_rejected.datum` rejected with 2 errors
+----- end -----

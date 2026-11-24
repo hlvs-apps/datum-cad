@@ -1,0 +1,10 @@
+// Units rule probe (R7 preserved rule): a comparison needs equal dimensions.
+fn main() {
+    emit part();
+}
+
+fn part() -> Solid {
+    require(2.0mm > 20deg);
+    let x = 2.0mm;
+    return box(x, x, x);
+}

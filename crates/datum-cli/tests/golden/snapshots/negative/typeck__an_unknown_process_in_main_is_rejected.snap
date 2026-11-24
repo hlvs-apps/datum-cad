@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__an_unknown_process_in_main_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1262 bytes, sha256 0d19af4920e1e3f6c06729e81be80997410b9d2cca81492e5b64ff464561bc85
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `plasma` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting)
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__an_unknown_process_in_main_is_rejected.datum:3:25 ]
+   │
+ 3 │                 process plasma;
+   │                         ───┬──  
+   │                            ╰──── `plasma` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__an_unknown_process_in_main_is_rejected.datum` rejected with 1 error
+----- end -----

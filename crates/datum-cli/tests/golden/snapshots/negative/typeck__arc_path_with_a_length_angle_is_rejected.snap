@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__arc_path_with_a_length_angle_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1504 bytes, sha256 31ca2ef27afdf115e2df22418ca9fda6febb06387968bd09a1482040d8c8dc63
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `arc_path` expects `Angle`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__arc_path_with_a_length_angle_is_rejected.datum:3:41 ]
+   │
+ 3 │                 return arc_path(30.0mm, 10.0mm);
+   │                                         ───┬──  
+   │                                            ╰──── argument 2 of `arc_path` expects `Angle`, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__arc_path_with_a_length_angle_is_rejected.datum` rejected with 1 error
+----- end -----

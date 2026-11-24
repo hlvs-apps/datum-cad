@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__unknown_variable_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1124 bytes, sha256 a48acdce5639c49db02b0f0e8b0b7d4a66a7248ca79470d51bc1bc27154b4fb6
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: unknown name `missing`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__unknown_variable_is_rejected.datum:3:24 ]
+   │
+ 3 │                 return missing;
+   │                        ───┬───  
+   │                           ╰───── unknown name `missing`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__unknown_variable_is_rejected.datum` rejected with 1 error
+----- end -----

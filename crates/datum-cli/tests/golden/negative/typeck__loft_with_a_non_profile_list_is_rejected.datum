@@ -1,0 +1,8 @@
+
+            fn s() -> Solid {
+                let a = box(10.0mm, 10.0mm, 10.0mm);
+                let b = box(8.0mm, 8.0mm, 8.0mm);
+                return loft([a, b], 30.0mm, datum_z());
+            }
+            fn main() { process fdm; emit s(); }
+        

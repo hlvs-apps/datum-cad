@@ -1,0 +1,7 @@
+
+                fn part() -> Solid {
+                    let b = box(10.0mm, 10.0mm, 10.0mm);
+                    return fillet_in(b, 1.0mm);
+                }
+                fn main() { process fdm; emit part(); }
+            

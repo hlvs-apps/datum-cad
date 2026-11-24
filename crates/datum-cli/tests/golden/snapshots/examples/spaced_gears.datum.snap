@@ -1,0 +1,20 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/spaced_gears.datum
+exit: 0
+stdout: 239 bytes, sha256 a8298016014bb4566d97c96081183fa3e5790ba585e365272c5e5f105eb0ec34
+stderr: 1682 bytes, sha256 a45abe2fd5a9f4e1d9503c7599c5afe61cc9f3471a349ace65c4103f09720249
+----- stdout (ANSI styling stripped) -----
+OK: spaced_gears [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
+DFM: manufacturability checks passed for spaced_gears (fdm)
+----- stderr (ANSI styling stripped) -----
+[N0001] Advice: 1 obligation deferred to post-build
+    ╭─[ examples/spaced_gears.datum:48:5 ]
+    │
+ 48 │     obligation(clearance(g1, g2) >= 0.2mm, fdm);
+    │     ─────────────────────┬─────────────────────  
+    │                          ╰─────────────────────── 1 obligation deferred to post-build
+────╯
+
+----- end -----

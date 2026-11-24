@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__len_of_non_list_is_e0397.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1364 bytes, sha256 cfe48f60993aea6a52e766f95ee897b7538af935c08dfd4655897e9420522941
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0118] Error: `len` expects a list, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__len_of_non_list_is_e0397.datum:3:32 ]
+   │
+ 3 │                 let n: Count = len(5.0mm);
+   │                                ─────┬────  
+   │                                     ╰────── `len` expects a list, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__len_of_non_list_is_e0397.datum` rejected with 1 error
+----- end -----

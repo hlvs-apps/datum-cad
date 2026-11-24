@@ -1,0 +1,6 @@
+
+            fn f() -> Angle {
+                let a: Length = 20deg;
+                return a;
+            }
+        

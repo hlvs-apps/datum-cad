@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__mirror_intersect_and_cut_opt_type_check__5.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1713 bytes, sha256 b8fde74ea7b52d5b1f48c28cf8267127bee6cf067c782cfd22473ad0d2d26767
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `cut_opt` expects `Solid`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__mirror_intersect_and_cut_opt_type_check__5.datum:1:52 ]
+   │
+ 1 │ fn f() { let x = cut_opt(box(1.0mm, 1.0mm, 1.0mm), 2.0mm); }
+   │                                                    ──┬──  
+   │                                                      ╰──── argument 2 of `cut_opt` expects `Solid`, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__mirror_intersect_and_cut_opt_type_check__5.datum` rejected with 1 error
+----- end -----

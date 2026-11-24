@@ -1,0 +1,6 @@
+
+            fn s() -> Solid {
+                return extrude(rect_profile(40.0mm, 20.0mm), 20deg, datum_z());
+            }
+            fn main() { process fdm; emit s(); }
+        

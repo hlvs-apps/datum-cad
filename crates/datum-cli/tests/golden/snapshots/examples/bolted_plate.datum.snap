@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/bolted_plate.datum
+exit: 0
+stdout: 166 bytes, sha256 2b336650d16bd5ca1e155233976c2ad3ac732d72316e9eab514aaf7a03c929b0
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: bolted_plate [cnc_mill] compiled; 0 obligations deferred to post-build; default process cnc_mill
+DFM: manufacturability checks passed for bolted_plate (cnc_mill)
+----- stderr (ANSI styling stripped) -----
+----- end -----

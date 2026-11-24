@@ -1,0 +1,11 @@
+// Golden mirror of units.rs `tests::unknown_suffix_is_error_not_panic`.
+// That test drives the Quantity API directly; this is its source-level equivalent
+// through `datum check`.
+fn main() {
+    emit part();
+}
+
+fn part() -> Solid {
+    let x = 1.0furlong;
+    return box(x, x, x);
+}

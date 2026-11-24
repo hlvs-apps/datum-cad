@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__non_unit_function_without_return_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1111 bytes, sha256 908d30a1c74ff0cd43e3d470369279e0399ad781dd63c51708f09d51c391da5d
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: function `f` declares return type `Solid` but has no `return`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__non_unit_function_without_return_is_rejected.datum:2:16 ]
+   │
+ 2 │             fn f() -> Solid {
+   │                ┬  
+   │                ╰── function `f` declares return type `Solid` but has no `return`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__non_unit_function_without_return_is_rejected.datum` rejected with 1 error
+----- end -----

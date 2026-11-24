@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__a_duplicate_argument_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1480 bytes, sha256 50c9132059d30b68dc2c30e6e869595b840d08d8ac91f08fe73dead54f1c3422
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument `module` is given more than once
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__a_duplicate_argument_is_rejected.datum:7:36 ]
+   │
+ 7 │                 return gear(2.0mm, module: 3.0mm);
+   │                                    ───┬──  
+   │                                       ╰──── argument `module` is given more than once
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__a_duplicate_argument_is_rejected.datum` rejected with 1 error
+----- end -----

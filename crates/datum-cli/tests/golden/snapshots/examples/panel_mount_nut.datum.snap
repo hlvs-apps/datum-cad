@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/panel_mount_nut.datum
+exit: 0
+stdout: 240 bytes, sha256 c39b6626091f53e8a376fe23cba4161e839600a189bd9f81f40784601f4c3597
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: socket_block [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for socket_block (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

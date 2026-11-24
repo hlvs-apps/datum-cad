@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__bayonet_with_a_length_lock_angle_is_a_dimension_error.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1590 bytes, sha256 fc776e1f22334a1b3416c5a0f88831a34f692181457a44bb32624cfb1ca46321
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: the 3rd argument of `bayonet` (lock angle) must be an angle, found `Length`
+    ╭─[ crates/datum-cli/tests/golden/negative/typeck__bayonet_with_a_length_lock_angle_is_a_dimension_error.datum:13:43 ]
+    │
+ 13 │                 bayonet(a.inner, b.inner, 6.0mm);
+    │                                           ──┬──  
+    │                                             ╰──── the 3rd argument of `bayonet` (lock angle) must be an angle, found `Length`
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__bayonet_with_a_length_lock_angle_is_a_dimension_error.datum` rejected with 1 error
+----- end -----

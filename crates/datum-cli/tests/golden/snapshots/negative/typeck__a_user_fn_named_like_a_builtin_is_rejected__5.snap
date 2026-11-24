@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__5.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1856 bytes, sha256 2ca749b46f1393cf43a9b90df177146921c4f44507f3999b68d439fd2121f4bb
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `fn require` shadows the builtin `require` (builtins always win at the call site, so this function could never be called) — rename it
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__5.datum:2:20 ]
+   │
+ 2 │                 fn require(x: Length) -> Length { return x; }
+   │                    ───┬───  
+   │                       ╰───── `fn require` shadows the builtin `require` (builtins always win at the call site, so this function could never be called) — rename it
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__5.datum` rejected with 1 error
+----- end -----

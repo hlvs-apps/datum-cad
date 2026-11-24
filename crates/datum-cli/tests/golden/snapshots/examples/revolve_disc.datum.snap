@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/revolve_disc.datum
+exit: 0
+stdout: 135 bytes, sha256 80f9be9c345c3769ad50a06223b534ee9268c05a97d6e472de5ab85f149a27ac
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: disc [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for disc (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

@@ -1,0 +1,7 @@
+
+            fn build() -> Part {
+                let gears: [Solid] = [];
+                return assembly(..gears);
+            }
+            fn main() { process fdm; emit build(); }
+        

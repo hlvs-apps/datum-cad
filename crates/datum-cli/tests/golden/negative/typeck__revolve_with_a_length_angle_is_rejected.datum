@@ -1,0 +1,7 @@
+
+            fn disc() -> Solid {
+                let axis: Axis = datum_z();
+                return revolve(20.0mm, 6.0mm, 6.0mm, axis);
+            }
+            fn main() { process fdm; emit disc(); }
+        

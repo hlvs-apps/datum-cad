@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/shell_box.datum
+exit: 0
+stdout: 133 bytes, sha256 98c5b9cff58e64ef5e01a2dffa7c61b17547d01f20c06aa7cab6e6db53380c2f
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: cup [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for cup (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

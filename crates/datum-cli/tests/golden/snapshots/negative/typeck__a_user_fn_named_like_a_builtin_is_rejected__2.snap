@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__2.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1791 bytes, sha256 f6e52319dbb81d3bf5082557d2aa8d53b17944144cc9ed772e69ce88d9f5123d
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `fn atan2` shadows the builtin `atan2` (builtins always win at the call site, so this function could never be called) — rename it
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__2.datum:2:20 ]
+   │
+ 2 │                 fn atan2(x: Length) -> Length { return x; }
+   │                    ──┬──  
+   │                      ╰──── `fn atan2` shadows the builtin `atan2` (builtins always win at the call site, so this function could never be called) — rename it
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__2.datum` rejected with 1 error
+----- end -----

@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/import_boolean.datum
+exit: 0
+stdout: 150 bytes, sha256 8c0b5c7234e47939b78cf4f3c4bd1e3c40603d6ee4c3a013fa2425bfb2f5798f
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: part [cnc_mill] compiled; 0 obligations deferred to post-build; default process cnc_mill
+DFM: manufacturability checks passed for part (cnc_mill)
+----- stderr (ANSI styling stripped) -----
+----- end -----

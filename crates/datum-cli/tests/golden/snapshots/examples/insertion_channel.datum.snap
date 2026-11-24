@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/insertion_channel.datum
+exit: 0
+stdout: 232 bytes, sha256 8093d87d179098430b7eb83be68e837e0bd92018d9b5277d01e98da2d9437f30
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: assembly [fdm] {assembly: 1 parts joined by 0 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for assembly (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

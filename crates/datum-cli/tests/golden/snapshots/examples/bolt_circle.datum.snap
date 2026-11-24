@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/bolt_circle.datum
+exit: 0
+stdout: 253 bytes, sha256 ae6fa945ac4813d61c82d8a1c44b9a9016ae1be97820e9bdb81a01812e3bcf7c
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: bolt_circle [cnc_mill] {assembly: 1 parts joined by 0 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process cnc_mill
+DFM: manufacturability checks passed for bolt_circle (cnc_mill)
+----- stderr (ANSI styling stripped) -----
+----- end -----

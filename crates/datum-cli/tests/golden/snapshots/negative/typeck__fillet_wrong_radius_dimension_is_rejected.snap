@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__fillet_wrong_radius_dimension_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1425 bytes, sha256 2534da9859975131d72267d02fd114959d770859a44311ea67fa7b9ea015a9ce
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `fillet` expects `Length`, found `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__fillet_wrong_radius_dimension_is_rejected.datum:4:38 ]
+   │
+ 4 │                 return fillet(block, 20deg);
+   │                                      ──┬──  
+   │                                        ╰──── argument 2 of `fillet` expects `Length`, found `Angle`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__fillet_wrong_radius_dimension_is_rejected.datum` rejected with 1 error
+----- end -----

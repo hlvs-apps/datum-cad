@@ -24,3 +24,11 @@ serde_json.workspace = true
 # `build` subcommand then exits with a clear "built without OCCT" message).
 default = ["occt"]
 occt = ["dep:datum-occt", "dep:datum-gui"]
+
+# Golden snapshot test (tests/golden_check.rs): insta stores, diffs and blesses one
+# snapshot per `datum check` case; console strips ariadne's ANSI styling for the
+# readable section; sha2 fingerprints the raw bytes so the contract stays byte-exact.
+[dev-dependencies]
+insta = "1"
+console = "0.16"
+sha2 = "0.10"

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__revolve_with_a_length_angle_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1681 bytes, sha256 abc83d1563986e2396525eac9ef67f4ad431cbba6c05811dc3ebf4fd7b98f5d9
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 3 of `revolve` expects `Angle`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__revolve_with_a_length_angle_is_rejected.datum:4:47 ]
+   │
+ 4 │                 return revolve(20.0mm, 6.0mm, 6.0mm, axis);
+   │                                               ──┬──  
+   │                                                 ╰──── argument 3 of `revolve` expects `Angle`, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__revolve_with_a_length_angle_is_rejected.datum` rejected with 1 error
+----- end -----

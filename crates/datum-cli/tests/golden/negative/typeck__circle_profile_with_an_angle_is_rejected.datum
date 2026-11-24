@@ -1,0 +1,6 @@
+
+            fn p() -> Profile {
+                return circle_profile(20deg);
+            }
+            fn main() { process fdm; emit extrude(p(), 10.0mm, datum_z()); }
+        

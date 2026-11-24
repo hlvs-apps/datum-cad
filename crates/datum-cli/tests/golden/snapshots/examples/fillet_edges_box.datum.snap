@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/fillet_edges_box.datum
+exit: 0
+stdout: 159 bytes, sha256 6050bfa16d27bc0597e1e882f6034d0d93a845a890e70f6f2108e511f70ef0c8
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: rounded_uprights [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for rounded_uprights (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

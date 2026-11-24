@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/import_demo.datum
+exit: 0
+stdout: 135 bytes, sha256 0aa156846bf3059fa58bb98f2eae25f1ad1422908793746d32c1bd6466905e77
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: cube [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for cube (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

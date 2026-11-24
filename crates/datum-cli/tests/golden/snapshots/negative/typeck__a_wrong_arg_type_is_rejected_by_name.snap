@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__a_wrong_arg_type_is_rejected_by_name.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1407 bytes, sha256 838af665309cf69b29e29275341b73ab8dc5a3b81ce1cfaa03286717d0571c51
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument `module` of `gear` expects `Length`, found `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__a_wrong_arg_type_is_rejected_by_name.datum:7:37 ]
+   │
+ 7 │                 return gear(module: 20deg);
+   │                                     ──┬──  
+   │                                       ╰──── argument `module` of `gear` expects `Length`, found `Angle`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__a_wrong_arg_type_is_rejected_by_name.datum` rejected with 1 error
+----- end -----

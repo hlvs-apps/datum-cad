@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/cabinet_hinge_mount.datum
+exit: 0
+stdout: 165 bytes, sha256 98059b88387170e3f582ff7655c6fc3adac81b24d5bf9618e2e1537101eb7ed8
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: cabinet_hinge_mount [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for cabinet_hinge_mount (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

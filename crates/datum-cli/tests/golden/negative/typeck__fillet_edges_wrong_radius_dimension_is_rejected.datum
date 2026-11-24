@@ -1,0 +1,7 @@
+
+            fn rounded() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return fillet_edges(block.edge_vertical, 20deg);
+            }
+            fn main() { process fdm; emit rounded(); }
+        

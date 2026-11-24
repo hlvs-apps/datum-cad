@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/fillet_box.datum
+exit: 0
+stdout: 153 bytes, sha256 fb7aeb59bfd2980f0ca37cf61f7bf262ac5467d445bf4e064a421eabba708f2b
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: rounded_block [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for rounded_block (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

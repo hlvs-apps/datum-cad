@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__degenerate_tuple_eval_guard.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1239 bytes, sha256 e825ef9843ce12d28a2a89432e373ddc6f873ea50fa76ee000861b7cdf85aaa9
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: type mismatch in return value: expected `Solid`, found `(Solid, Solid)`
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__degenerate_tuple_eval_guard.datum:6:24 ]
+   │
+ 6 │                 return (c1, c2);
+   │                        ────┬───  
+   │                            ╰───── type mismatch in return value: expected `Solid`, found `(Solid, Solid)`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__degenerate_tuple_eval_guard.datum` rejected with 1 error
+----- end -----

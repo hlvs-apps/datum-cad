@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/integration__a_panel_nut_that_is_not_a_nut_is_e0505_and_a_missing_thickness_is_e0506__2.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1930 bytes, sha256 f283b1a0628992eed2556af9bd04ce9cd8577b735588afdf9d42100a763e0d71
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0505] Error: third argument of `panel_mount` must be the part's panel nut — a nut standard part (`hex_nut(M…)`) or a nut `Solid` — found `Length`
+    ╭─[ crates/datum-cli/tests/golden/negative/integration__a_panel_nut_that_is_not_a_nut_is_e0505_and_a_missing_thickness_is_e0506__2.datum:12:52 ]
+    │
+ 12 │             panel_mount(plate.hole, socket.flange, 3.0mm);
+    │                                                    ──┬──  
+    │                                                      ╰──── third argument of `panel_mount` must be the part's panel nut — a nut standard part (`hex_nut(M…)`) or a nut `Solid` — found `Length`
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/integration__a_panel_nut_that_is_not_a_nut_is_e0505_and_a_missing_thickness_is_e0506__2.datum` rejected with 1 error
+----- end -----

@@ -1,0 +1,8 @@
+
+            fn row() -> Solid {
+                let axis: Axis = datum_z();
+                let peg = cylinder(6.0mm, 4.0mm, axis);
+                return linear_pattern(peg, 5, 10.0mm);
+            }
+            fn main() { process fdm; emit row(); }
+        

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__edge_between_requires_two_face_sets.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1717 bytes, sha256 a7d0df7d996a47f48c2f9ee5ca982eccded9ab1d9f5546d59b96e4ca69f67d56
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `edge_between` expects `FaceSet`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__edge_between_requires_two_face_sets.datum:4:54 ]
+   │
+ 4 │                 let e = edge_between(block.face_top, 2.0mm);
+   │                                                      ──┬──  
+   │                                                        ╰──── argument 2 of `edge_between` expects `FaceSet`, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__edge_between_requires_two_face_sets.datum` rejected with 1 error
+----- end -----

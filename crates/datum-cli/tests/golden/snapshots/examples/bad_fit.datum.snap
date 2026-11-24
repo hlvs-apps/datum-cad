@@ -1,0 +1,23 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/bad_fit.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3759 bytes, sha256 5953402f99301bfadbb6d35c4e7566aab7d22917abf2003241fb1a35619c5bbe
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0408] Error: no interference defined for H7/H7: a fit pairs a hole with a shaft, not two holes
+    ╭─[ examples/bad_fit.datum:30:5 ]
+    │
+ 22 │     provide(body.inner, Bore { d: d, fit: H7 });
+    │     ─────────────────────┬─────────────────────  
+    │                          ╰─────────────────────── fit `H7` provided here
+    │ 
+ 30 │     connect(a.inner, b.inner);                          // REJECT: H7/H7 has no interference
+    │     ────────────┬────────────  
+    │                 ╰────────────── no interference defined for H7/H7: a fit pairs a hole with a shaft, not two holes
+────╯
+
+error: `examples/bad_fit.datum` rejected with 1 error
+----- end -----

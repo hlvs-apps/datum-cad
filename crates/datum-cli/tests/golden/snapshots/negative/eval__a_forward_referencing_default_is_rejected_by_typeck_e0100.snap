@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__a_forward_referencing_default_is_rejected_by_typeck_e0100.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1765 bytes, sha256 451f138b7b1eed0c69969518be8f40abbb44aa402e12bdb03c9270d4a47b38ac
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: unknown name `b`
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__a_forward_referencing_default_is_rejected_by_typeck_e0100.datum:2:33 ]
+   │
+ 2 │             fn part(a: Length = b + 1.0mm, b: Length = 2.0mm) -> Solid {
+   │                                 ┬  
+   │                                 ╰── unknown name `b`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__a_forward_referencing_default_is_rejected_by_typeck_e0100.datum` rejected with 1 error
+----- end -----

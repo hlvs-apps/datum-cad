@@ -1,0 +1,8 @@
+
+            fn main() {
+                for i in 0..3 {
+                    process fdm;
+                }
+                emit cylinder(2.0mm, 6.0mm, datum_z());
+            }
+        

@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/glued_assembly.datum
+exit: 0
+stdout: 244 bytes, sha256 50929e81a30f41c895fdbcce4571e9050b52bd1f430db2d3e1208ca5b8d86ddd
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: glued_assembly [fdm] {assembly: 5 parts joined by 6 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for glued_assembly (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

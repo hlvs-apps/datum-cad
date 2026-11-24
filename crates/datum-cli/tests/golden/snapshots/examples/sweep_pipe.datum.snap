@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/sweep_pipe.datum
+exit: 0
+stdout: 147 bytes, sha256 1785b22411a0a033dfbedf399f16485b173512b6c7b0a395ae01ac8c4428ddcf
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: elbow_pipe [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for elbow_pipe (fdm)
+----- stderr (ANSI styling stripped) -----
+----- end -----

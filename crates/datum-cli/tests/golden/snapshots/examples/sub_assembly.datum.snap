@@ -1,0 +1,12 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/sub_assembly.datum
+exit: 0
+stdout: 245 bytes, sha256 3600b75ee14833d2b57cd1a48117ff08985f86effb1ee85d5c4673b6cb2ac7b6
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: product [cnc_mill] {assembly: 2 parts joined by 4 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process cnc_mill
+DFM: manufacturability checks passed for product (cnc_mill)
+----- stderr (ANSI styling stripped) -----
+----- end -----

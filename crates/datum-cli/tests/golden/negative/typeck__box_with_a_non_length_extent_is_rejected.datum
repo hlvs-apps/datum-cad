@@ -1,0 +1,4 @@
+
+            fn plate() -> Solid { return box(60.0mm, 20deg, 5.0mm); }
+            fn main() { process fdm; emit plate(); }
+        

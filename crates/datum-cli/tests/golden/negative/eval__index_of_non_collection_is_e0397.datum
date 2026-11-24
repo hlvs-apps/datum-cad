@@ -1,0 +1,7 @@
+
+            fn bad() -> Solid {
+                let n: Count = 5;
+                return n[0];
+            }
+            fn main() { process fdm; emit bad(); }
+        

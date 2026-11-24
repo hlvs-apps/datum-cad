@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/units__trig_domain_errors_are_domain_not_values__2.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1219 bytes, sha256 c444ea7e639ea0fc2278aea33a6a940bdef4e501d8160ea7c0411d9ac39c0c3b
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0485] Error: tan(-270deg) is undefined: the angle is a pole of tan (90° + k·180°, where cos = 0)
+   ╭─[ crates/datum-cli/tests/golden/negative/units__trig_domain_errors_are_domain_not_values__2.datum:9:13 ]
+   │
+ 9 │     let r = tan(-270deg);
+   │             ──────┬─────  
+   │                   ╰─────── tan(-270deg) is undefined: the angle is a pole of tan (90° + k·180°, where cos = 0)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/units__trig_domain_errors_are_domain_not_values__2.datum` rejected with 1 error
+----- end -----

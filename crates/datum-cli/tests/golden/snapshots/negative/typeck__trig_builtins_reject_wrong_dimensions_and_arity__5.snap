@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__trig_builtins_reject_wrong_dimensions_and_arity__5.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1632 bytes, sha256 38066fdd35f8269aba4e54ebcf5fcaaf4b008d591c05d650bc42e968618ae475
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `tan` takes 1 argument(s), found 2
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__trig_builtins_reject_wrong_dimensions_and_arity__5.datum:2:34 ]
+   │
+ 2 │                 fn f() { let x = tan(1deg, 2deg); }
+   │                                  ───────┬───────  
+   │                                         ╰───────── `tan` takes 1 argument(s), found 2
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__trig_builtins_reject_wrong_dimensions_and_arity__5.datum` rejected with 1 error
+----- end -----

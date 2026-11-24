@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__per_part_process_must_be_a_process_ident.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1305 bytes, sha256 39a8a7e418d7bfa9551d2fc5fcf4ee220a8d25e06fa58fac94e44c0dba7fb301
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `part.process` must be a built-in process, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__per_part_process_must_be_a_process_ident.datum:8:32 ]
+   │
+ 8 │                 body.process = 2.0mm;
+   │                                ──┬──  
+   │                                  ╰──── `part.process` must be a built-in process, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__per_part_process_must_be_a_process_ident.datum` rejected with 1 error
+----- end -----

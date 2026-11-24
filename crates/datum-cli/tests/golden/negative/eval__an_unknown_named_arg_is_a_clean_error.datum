@@ -1,0 +1,7 @@
+
+            fn part(d: Length) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(d, 6.0mm, axis);
+            }
+            fn main() { emit part(diam: 10.0mm); }
+        

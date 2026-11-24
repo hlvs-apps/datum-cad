@@ -1,0 +1,12 @@
+// Golden mirror of units.rs `tests::trig_signature_errors_and_non_math_names` (`sqrt(4mm)`).
+// That test drives the Quantity API directly; this is its source-level equivalent
+// through `datum check`.
+fn main() {
+    emit part();
+}
+
+fn part() -> Solid {
+    let r = sqrt(4mm);
+    let x = 2.0mm + 1.0mm * r;
+    return box(x, x, x);
+}

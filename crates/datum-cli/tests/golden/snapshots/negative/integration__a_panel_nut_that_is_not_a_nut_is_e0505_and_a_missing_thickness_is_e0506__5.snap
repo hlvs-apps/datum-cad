@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/integration__a_panel_nut_that_is_not_a_nut_is_e0505_and_a_missing_thickness_is_e0506__5.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2746 bytes, sha256 f914e32a658739228f5cd7100b670e448bd90d15717395fda0668a1376450ffe
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `panel_mount` takes 2 or 3 argument(s) (hole, part[, nut]), found 4
+    ╭─[ crates/datum-cli/tests/golden/negative/integration__a_panel_nut_that_is_not_a_nut_is_e0505_and_a_missing_thickness_is_e0506__5.datum:12:13 ]
+    │
+ 12 │             panel_mount(plate.hole, socket.flange, hex_nut(M8), hex_nut(M8));
+    │             ────────────────────────────────┬───────────────────────────────  
+    │                                             ╰───────────────────────────────── `panel_mount` takes 2 or 3 argument(s) (hole, part[, nut]), found 4
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/integration__a_panel_nut_that_is_not_a_nut_is_e0505_and_a_missing_thickness_is_e0506__5.datum` rejected with 1 error
+----- end -----

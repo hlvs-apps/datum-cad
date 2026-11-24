@@ -1,0 +1,17 @@
+
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let blank = cylinder(24.0mm, 6.0mm, axis);
+                let body  = bore_hole(blank, 8.0mm, axis);
+                provide(body.inner, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn joined() -> Solid {
+                let a = plate();
+                let b = plate();
+                bayonet(a.inner, b.inner, 6.0mm);
+                return union(a, b);
+            }
+            fn main() { process fdm; emit joined(); }
+            
