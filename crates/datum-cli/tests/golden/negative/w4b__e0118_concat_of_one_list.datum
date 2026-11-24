@@ -1,0 +1,4 @@
+fn main() {
+    let xs = concat([1mm]);
+    emit box(1mm, 1mm, 1mm);
+}

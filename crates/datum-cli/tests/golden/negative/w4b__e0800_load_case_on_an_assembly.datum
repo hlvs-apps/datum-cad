@@ -1,0 +1,9 @@
+fn main() {
+    let a = box(10mm, 10mm, 10mm);
+    let b = box(10mm, 10mm, 10mm);
+    let both = assembly(a, b);
+    both.material = petg;
+    let r = move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm);
+    let c = load_case(both, [fixture(r)], [force(r, (1N, 0N, 0N))]);
+    emit both;
+}

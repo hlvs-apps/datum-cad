@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0313_safety_factor_outside_an_obligation.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1701 bytes, sha256 8f3c67cea989039a3fac177d4e19f256bb4d45e70cb33ca0788ba98e5755c6a4
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0313] Error: safety_factor(...) is a FEM measurement; it may only appear inside obligation(...) (e.g. `obligation(safety_factor(part, case) >= 2.0 , fdm);`)
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0313_safety_factor_outside_an_obligation.datum:7:13 ]
+   │
+ 7 │     let s = safety_factor(body, bend);
+   │             ────────────┬────────────  
+   │                         ╰────────────── safety_factor(...) is a FEM measurement; it may only appear inside obligation(...) (e.g. `obligation(safety_factor(part, case) >= 2.0 , fdm);`)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0313_safety_factor_outside_an_obligation.datum` rejected with 1 error
+----- end -----

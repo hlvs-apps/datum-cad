@@ -313,6 +313,22 @@ enum Value {
     /// A norm-referenced, PURCHASED standard part, by index into
     /// [`Design::standard_parts`].
     StandardPart(usize),
+    /// A FEM fixture `fixture(region)` (W4b): its name (the region argument's binding,
+    /// when it was one) and region solid. Consumed by `load_case(...)`.
+    FemFixture {
+        name: Option<String>,
+        region: ShapeId,
+        span: Span,
+    },
+    /// A FEM force `force(region, (Fx, Fy, Fz))` (W4b), the vector in N.
+    FemForce {
+        name: Option<String>,
+        region: ShapeId,
+        force: [f64; 3],
+        span: Span,
+    },
+    /// A FEM load case (W4b), by id into [`Design::fem_cases`].
+    LoadCase(crate::ir::FemCaseId),
     /// A homogeneous, eval-time-only collection. NEVER reaches the IR.
     List(Vec<Value>),
     /// A fixed-arity heterogeneous tuple (multi-value return / destructuring).
@@ -343,6 +359,9 @@ impl Value {
             Value::Material(_) => "material",
             Value::Joint(_) => "joint",
             Value::StandardPart(_) => "standard part",
+            Value::FemFixture { .. } => "fixture",
+            Value::FemForce { .. } => "force load",
+            Value::LoadCase(_) => "load case",
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
             Value::Unit => "()",
@@ -606,6 +625,10 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
+        self.check_fem_cases();
+        if self.aborted {
+            return;
+        }
         // An ENTRY `fn main` that emits NOTHING builds no deliverable: a hard error
         // for an entry compilation (never a silent "OK; 0 obligations").
         if self.require_entry_main && self.emits.is_empty() {
@@ -692,9 +715,11 @@ impl<'a> Evaluator<'a> {
                         // the value with its provenance tag so later uses propagate it.
                         let prov = self.classify_prov(value, scope);
                         let v = self.eval_expr(value, scope)?;
+                        self.name_load_case(&name.node, &v);
                         scope.bind_prov(name.node.clone(), v, prov);
                     } else {
                         let v = self.eval_expr(value, scope)?;
+                        self.name_load_case(&name.node, &v);
                         scope.bind(name.node.clone(), v);
                     }
                 }
@@ -2331,6 +2356,10 @@ impl<'a> Evaluator<'a> {
             "cap_screw" | "hex_nut" | "ball_bearing" => {
                 return self.eval_standard_builder(&name, args, span)
             }
+            // FEM load cases (W4b) read their region arguments' NAMES too.
+            _ if crate::typeck::is_fem_builtin(&name) => {
+                return self.eval_fem_builtin(&name, args, span, scope)
+            }
             _ => {}
         }
 
@@ -3441,6 +3470,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
             }
+            "concat" => self.eval_concat(argv, span).map(Some),
             _ => Ok(None),
         }
     }
@@ -3853,6 +3883,7 @@ impl<'a> Evaluator<'a> {
         }
         let description = describe_expr(exprs[0]);
         let predicate = self.normalize_obligation_predicate(exprs[0], scope);
+        self.check_fem_obligation(exprs[0], predicate.as_ref())?;
         let target_v = self.eval_expr(exprs[1], scope)?;
         let target = match target_v {
             Value::Target(name) => name,
@@ -3935,6 +3966,21 @@ impl<'a> Evaluator<'a> {
         let metric = match name.as_str() {
             "clearance" => Metric::Clearance,
             "interference" => Metric::Interference,
+            // W4b: a SINGLE-PART FEM metric `safety_factor(part, case)` /
+            // `max_deflection(part, case)` — `a` and `b` are both the part.
+            "safety_factor" | "max_deflection" => {
+                if args.len() != 2 {
+                    return None;
+                }
+                let part = self.const_shape(&args[0].value, scope)?;
+                let case = self.const_load_case(&args[1].value, scope)?;
+                let metric = if name == "safety_factor" {
+                    Metric::SafetyFactor(case)
+                } else {
+                    Metric::MaxDeflection(case)
+                };
+                return Some((metric, part, part));
+            }
             _ => return None,
         };
         if args.len() != 2 {
@@ -5656,6 +5702,492 @@ impl<'a> Evaluator<'a> {
 }
 
 // ---------------------------------------------------------------------------
+// W4b: list concatenation and FEM load cases
+// ---------------------------------------------------------------------------
+
+impl<'a> Evaluator<'a> {
+    /// A bad FEM builtin argument (`E0800`).
+    fn fem_bad<T>(&mut self, msg: String, at: Span) -> EvalOut<T> {
+        self.fatal(msg, at, "E0800");
+        Err(Abort)
+    }
+
+    /// `concat(xs, ys, …)`: the lists' elements in argument order. Length-capped like a
+    /// comprehension ([`MAX_COMPREHENSION_LEN`], `E0497`, checked before anything is
+    /// copied) and fuel-metered per element (a runaway is `E0300`).
+    fn eval_concat(&mut self, argv: &[(Value, Span)], span: Span) -> EvalOut<Value> {
+        let mut total: u64 = 0;
+        for (v, vspan) in argv {
+            match v {
+                Value::List(xs) => total = total.saturating_add(xs.len() as u64),
+                other => {
+                    self.fatal(
+                        format!("`concat` joins lists, found {}", other.kind_name()),
+                        *vspan,
+                        "E0397",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        if total > MAX_COMPREHENSION_LEN {
+            self.fatal(
+                format!(
+                    "a list may hold at most {MAX_COMPREHENSION_LEN} elements, but this \
+                     `concat` would produce {total}; sample more coarsely or split the list"
+                ),
+                span,
+                "E0497",
+            );
+            return Err(Abort);
+        }
+        self.spend_n(total.max(1), span)?;
+        let mut out = Vec::with_capacity(total as usize);
+        for (v, _) in argv {
+            if let Value::List(xs) = v {
+                out.extend(xs.iter().cloned());
+            }
+        }
+        Ok(Value::List(out))
+    }
+
+    /// The FEM builtins (W4b, LANGUAGE.md §9.2): `fixture(region)`,
+    /// `force(region, (Fx, Fy, Fz))`, `load_case(part, fixtures, forces [, mesh_size])`;
+    /// `safety_factor` / `max_deflection` are obligation metrics (`E0313` anywhere
+    /// else, like `clearance`). Pure: a load case is RECORDED in the IR
+    /// ([`Design::fem_cases`]); nothing runs until `datum simulate` / `--fem`.
+    fn eval_fem_builtin(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        if matches!(name, "safety_factor" | "max_deflection") {
+            self.fatal(
+                format!(
+                    "{name}(...) is a FEM measurement; it may only appear inside \
+                     obligation(...) (e.g. `obligation({name}(part, case) {} , fdm);`)",
+                    if name == "safety_factor" {
+                        ">= 2.0"
+                    } else {
+                        "<= 0.5mm"
+                    }
+                ),
+                span,
+                "E0313",
+            );
+            return Err(Abort);
+        }
+        // The binding name of the first argument (the region / the part), if any.
+        let first_name = args.first().and_then(|a| match &a.value {
+            Expr::Ident { name, .. } => Some(name.clone()),
+            Expr::Call { callee, .. } => match callee.as_ref() {
+                Expr::Ident { name, .. } => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        // A region's name: the region argument's binding (`fixture(root)` → `root`).
+        let region_name = args.first().and_then(|a| match &a.value {
+            Expr::Ident { name, .. } => Some(name.clone()),
+            _ => None,
+        });
+        let argv = self.eval_positional_args(name, args, scope)?;
+        let region = |me: &mut Self, i: usize| -> EvalOut<ShapeId> {
+            match argv.get(i) {
+                Some((Value::Shape(id), _))
+                | Some((
+                    Value::Part {
+                        shape: id,
+                        part: None,
+                        ..
+                    },
+                    _,
+                )) => Ok(*id),
+                Some((other, at)) => me.fem_bad(
+                    format!(
+                        "the region of `{name}` must be a solid (e.g. `move(box(…), …)` \
+                         around the face to select), found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                ),
+                None => me.fem_bad(format!("`{name}` is missing its region solid"), span),
+            }
+        };
+        match name {
+            "fixture" => {
+                let region = region(self, 0)?;
+                Ok(Value::FemFixture {
+                    name: region_name.clone(),
+                    region,
+                    span,
+                })
+            }
+            "force" => {
+                let region = region(self, 0)?;
+                let force = match argv.get(1) {
+                    Some((Value::Tuple(xs), at)) if xs.len() == 3 => {
+                        let mut f = [0.0; 3];
+                        for (k, x) in xs.iter().enumerate() {
+                            match x {
+                                Value::Number(q) if q.dim == crate::units::Dimension::Force => {
+                                    f[k] = q.value
+                                }
+                                other => {
+                                    return self.fem_bad(
+                                        format!(
+                                            "the force vector of `force` takes three forces \
+                                             `(Fx, Fy, Fz)` like `(0N, 0N, -50N)`; component {} \
+                                             is a {}",
+                                            k + 1,
+                                            match other {
+                                                Value::Number(q) => q.dim.type_name().to_string(),
+                                                v => v.kind_name().to_string(),
+                                            }
+                                        ),
+                                        *at,
+                                    )
+                                }
+                            }
+                        }
+                        f
+                    }
+                    Some((_, at)) => {
+                        return self.fem_bad(
+                            "the 2nd argument of `force` is the force vector `(Fx, Fy, Fz)`, \
+                             e.g. `(0N, 0N, -50N)`"
+                                .to_string(),
+                            *at,
+                        )
+                    }
+                    None => {
+                        return self
+                            .fem_bad("`force` is missing its force vector".to_string(), span)
+                    }
+                };
+                Ok(Value::FemForce {
+                    name: region_name.clone(),
+                    region,
+                    force,
+                    span,
+                })
+            }
+            // `load_case`
+            _ => self.eval_load_case(&argv, first_name, span),
+        }
+    }
+
+    /// `load_case(part, fixtures, forces [, mesh_size])` → a recorded
+    /// [`crate::ir::FemLoadCase`].
+    fn eval_load_case(
+        &mut self,
+        argv: &[(Value, Span)],
+        part_name: Option<String>,
+        span: Span,
+    ) -> EvalOut<Value> {
+        let part = match argv.first() {
+            Some((Value::Part { part: Some(_), .. }, at)) => {
+                return self.fem_bad(
+                    "FEM analyses ONE solid part, but this is an assembly; give each member \
+                     its own `load_case(member, …)`"
+                        .to_string(),
+                    *at,
+                )
+            }
+            Some((v, at)) => match v.as_shape() {
+                Some(id) if self.design.manufacturing.assemblies.contains(&id) => {
+                    return self.fem_bad(
+                        "FEM analyses ONE solid part, but this is an assembly; give each \
+                         member its own `load_case(member, …)`"
+                            .to_string(),
+                        *at,
+                    )
+                }
+                Some(id) => id,
+                None => {
+                    return self.fem_bad(
+                        format!(
+                            "the 1st argument of `load_case` is the part (a solid), found {}",
+                            v.kind_name()
+                        ),
+                        *at,
+                    )
+                }
+            },
+            None => return self.fem_bad("`load_case` is missing its part".to_string(), span),
+        };
+        let list = |me: &mut Self, i: usize, what: &str| -> EvalOut<Vec<Value>> {
+            match argv.get(i) {
+                Some((Value::List(xs), _)) => Ok(xs.clone()),
+                Some((other, at)) => me.fem_bad(
+                    format!(
+                        "argument {} of `load_case` is the list of {what}, found {}",
+                        i + 1,
+                        other.kind_name()
+                    ),
+                    *at,
+                ),
+                None => me.fem_bad(format!("`load_case` is missing its {what}"), span),
+            }
+        };
+        let mut fixtures = Vec::new();
+        for (k, v) in list(self, 1, "fixtures")?.into_iter().enumerate() {
+            match v {
+                Value::FemFixture { name, region, span } => {
+                    fixtures.push(crate::ir::FemRegionRef {
+                        name: name.unwrap_or_else(|| format!("fixture-{}", k + 1)),
+                        region,
+                        span,
+                    })
+                }
+                other => {
+                    let at = argv.get(1).map_or(span, |(_, s)| *s);
+                    return self.fem_bad(
+                        format!(
+                            "the fixtures list holds a {}, not a `fixture(…)`",
+                            other.kind_name()
+                        ),
+                        at,
+                    );
+                }
+            }
+        }
+        let mut forces = Vec::new();
+        for (k, v) in list(self, 2, "forces")?.into_iter().enumerate() {
+            match v {
+                Value::FemForce {
+                    name,
+                    region,
+                    force,
+                    span,
+                } => forces.push(crate::ir::FemForceRef {
+                    name: name.unwrap_or_else(|| format!("force-{}", k + 1)),
+                    region,
+                    force,
+                    span,
+                }),
+                other => {
+                    let at = argv.get(2).map_or(span, |(_, s)| *s);
+                    return self.fem_bad(
+                        format!(
+                            "the forces list holds a {}, not a `force(…)`",
+                            other.kind_name()
+                        ),
+                        at,
+                    );
+                }
+            }
+        }
+        let mesh_size = match argv.get(3) {
+            None => None,
+            Some((Value::Number(q), _)) if q.dim == crate::units::Dimension::Length => {
+                Some(q.value)
+            }
+            Some((other, at)) => {
+                return self.fem_bad(
+                    format!(
+                        "the 4th argument of `load_case` is the mesh size (a Length), found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                )
+            }
+        };
+        if argv.len() > 4 {
+            return self.fem_bad(
+                format!("`load_case` takes 3 or 4 arguments, found {}", argv.len()),
+                span,
+            );
+        }
+        // Names are unique within a case (reports and errors name regions by them):
+        // a repeated one gets `-2`, `-3`, … in source order, fixtures first.
+        let mut taken: Vec<String> = Vec::new();
+        let mut unique = |name: &mut String| {
+            let base = name.clone();
+            let mut k = 2;
+            while taken.contains(name) {
+                *name = format!("{base}-{k}");
+                k += 1;
+            }
+            taken.push(name.clone());
+        };
+        for f in &mut fixtures {
+            unique(&mut f.name);
+        }
+        for f in &mut forces {
+            unique(&mut f.name);
+        }
+        let id = crate::ir::FemCaseId(self.design.fem_cases.len());
+        self.design.fem_cases.push(crate::ir::FemLoadCase {
+            name: String::new(),
+            part,
+            part_label: part_name.unwrap_or_else(|| format!("part-{}", part.0)),
+            fixtures,
+            forces,
+            mesh_size,
+            span,
+        });
+        Ok(Value::LoadCase(id))
+    }
+
+    /// Name a load case after the FIRST `let` that binds it (`let bend = load_case(…)`
+    /// → `bend`); later aliases keep that name.
+    fn name_load_case(&mut self, binding: &str, v: &Value) {
+        if let Value::LoadCase(id) = v {
+            if let Some(lc) = self.design.fem_cases.get_mut(id.0) {
+                if lc.name.is_empty() {
+                    lc.name = binding.to_string();
+                }
+            }
+        }
+    }
+
+    /// Resolve a FEM metric's case argument to a constant load case (a `let`-bound
+    /// `LoadCase`, or an element of a constant list of them). Pure, fuel-free.
+    fn const_load_case(&self, expr: &Expr, scope: &Scope) -> Option<crate::ir::FemCaseId> {
+        match expr {
+            Expr::Ident { name, .. } => match scope.lookup(name) {
+                Some(Value::LoadCase(id)) => Some(*id),
+                _ => None,
+            },
+            Expr::Index { base, index, .. } => {
+                let items = self.const_list(base, scope)?;
+                let i = self.const_index(index, scope)?;
+                match items.get(i)? {
+                    Value::LoadCase(id) => Some(*id),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// A FEM obligation must normalize (`safety_factor(part, case) >= x` with a bound
+    /// part, a bound case and a constant threshold) and name the case's OWN part —
+    /// else `E0805`, never a silently unsupported (indeterminate) predicate.
+    fn check_fem_obligation(
+        &mut self,
+        pred_expr: &Expr,
+        pred: Option<&ObligationPredicate>,
+    ) -> EvalOut<()> {
+        match pred.and_then(|p| p.metric.fem_case().map(|c| (p, c))) {
+            Some((p, case)) => {
+                let Some(lc) = self.design.fem_cases.get(case.0) else {
+                    return Ok(());
+                };
+                if lc.part != p.a {
+                    let (case_name, label) = (lc.name.clone(), lc.part_label.clone());
+                    let case_span = lc.span;
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!(
+                                "this obligation measures another part than its load case: \
+                                 load case `{}` is defined on part `{label}`; write \
+                                 `{}({label}, {})` (or define a load case on this part)",
+                                if case_name.is_empty() {
+                                    "<unnamed>"
+                                } else {
+                                    &case_name
+                                },
+                                if matches!(p.metric, Metric::SafetyFactor(_)) {
+                                    "safety_factor"
+                                } else {
+                                    "max_deflection"
+                                },
+                                if case_name.is_empty() {
+                                    "case"
+                                } else {
+                                    &case_name
+                                },
+                            ),
+                            p.span,
+                        )
+                        .with_code("E0805")
+                        .with_label(crate::diag::Label::new(
+                            case_span,
+                            format!("load case defined on `{label}` here"),
+                        )),
+                    );
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                Ok(())
+            }
+            None if mentions_fem_metric(pred_expr) => {
+                self.fatal(
+                    "a FEM obligation must compare ONE `safety_factor(part, case)` or \
+                     `max_deflection(part, case)` call against a constant, with the part and \
+                     the load case bound to names (`let bend = load_case(body, …);` then \
+                     `obligation(safety_factor(body, bend) >= 2.0, fdm);`)",
+                    pred_expr.span(),
+                    "E0805",
+                );
+                Err(Abort)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// After `main` (check time, no geometry): name every unnamed load case
+    /// (`case-<n>`), require the part's material (`E0804`, the fix names it — FEM never
+    /// assumes a material) and run [`crate::geom::FemCase::precheck`] on the case data
+    /// (`E0801` no fixture, `E0802` no nonzero force, `E0803` an out-of-range number).
+    fn check_fem_cases(&mut self) {
+        if self.design.fem_cases.is_empty() {
+            return;
+        }
+        for (i, lc) in self.design.fem_cases.iter_mut().enumerate() {
+            if lc.name.is_empty() {
+                lc.name = format!("case-{}", i + 1);
+            }
+        }
+        let resolver = self.design.manufacturing_resolver();
+        let mut out = Vec::new();
+        for (i, lc) in self.design.fem_cases.iter().enumerate() {
+            for e in crate::fem_run::precheck_case(&self.design, &resolver, crate::ir::FemCaseId(i))
+            {
+                let (msg, code) = match e {
+                    crate::fem_run::FemPrecheckError::NoMaterial => (
+                        format!(
+                            "load case `{}`: part `{}` has no material, and FEM never assumes \
+                             one; give the part (or the name it is emitted / assembled as) a \
+                             material: `part.material = petg;`",
+                            lc.name, lc.part_label
+                        ),
+                        "E0804",
+                    ),
+                    crate::fem_run::FemPrecheckError::Invalid(inv) => (
+                        format!("load case `{}`: {inv}", lc.name),
+                        crate::discharge::fem_invalid_code(&inv),
+                    ),
+                };
+                out.push(Diagnostic::error(msg, lc.span).with_code(code));
+            }
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
+        }
+    }
+}
+
+/// Whether an obligation predicate calls `safety_factor` / `max_deflection` anywhere.
+fn mentions_fem_metric(e: &Expr) -> bool {
+    match e {
+        Expr::Call { callee, args, .. } => {
+            matches!(callee.as_ref(), Expr::Ident { name, .. }
+                if name == "safety_factor" || name == "max_deflection")
+                || args.iter().any(|a| mentions_fem_metric(&a.value))
+        }
+        Expr::Binary { lhs, rhs, .. } => mentions_fem_metric(lhs) || mentions_fem_metric(rhs),
+        Expr::Unary { operand, .. } => mentions_fem_metric(operand),
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Scope
 // ---------------------------------------------------------------------------
 
@@ -5813,6 +6345,7 @@ fn is_builtin(name: &str) -> bool {
             | "clearance"
             | "interference"
             | "len"
+            | "concat"
     ) || crate::units::is_math_builtin(name)
 }
 

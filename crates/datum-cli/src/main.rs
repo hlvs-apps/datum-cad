@@ -46,13 +46,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod part_export;
+mod simulate;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
 /// geometry build failed, or the kernel-free path cannot measure), so the design
 /// was never verified. Distinct from `1` (a measured hard FAIL / rejected) so CI
 /// can tell an unmeasured design apart from a violated one and never green-light
 /// either. Used by `datum verify` / `datum build`.
-const EXIT_INDETERMINATE: u8 = 3;
+pub(crate) const EXIT_INDETERMINATE: u8 = 3;
 
 /// datum cad — a compiler-style CAD DSL (Milestone 0: zero-OCCT front end).
 #[derive(Parser, Debug)]
@@ -106,6 +107,12 @@ enum Command {
         /// discharges obligations against the built geometry.
         #[arg(long)]
         no_check_obligations: bool,
+
+        /// Also run the FEM obligations (`safety_factor` / `max_deflection`): gmsh +
+        /// CalculiX, seconds to minutes per load case. Without it a design with FEM
+        /// obligations exits 3 ("FEM obligations not run").
+        #[arg(long)]
+        fem: bool,
     },
 
     /// Export EVERY part as its own STL (for printing) + STEP (the B-rep solid).
@@ -139,6 +146,10 @@ enum Command {
         /// Skip post-export obligation discharge (export only), as for `build`.
         #[arg(long)]
         no_check_obligations: bool,
+
+        /// Also run the FEM obligations, as for `build --fem`.
+        #[arg(long)]
+        fem: bool,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -154,6 +165,31 @@ enum Command {
         /// Process target to verify against (e.g. `fdm`).
         #[arg(long)]
         target: Option<String>,
+
+        /// Also run the FEM obligations (`safety_factor` / `max_deflection`): gmsh +
+        /// CalculiX. Without it a design with FEM obligations exits 3 ("FEM
+        /// obligations not run").
+        #[arg(long)]
+        fem: bool,
+    },
+
+    /// Run every FEM load case (`load_case(...)`) and discharge the FEM obligations.
+    ///
+    /// Meshes each loaded part with gmsh and solves it with CalculiX at two mesh sizes
+    /// (the convergence gate), then prints a deterministic table — part, case, material,
+    /// max von Mises, max interlayer stress, safety factor, max deflection, mesh,
+    /// status (settled / mesh-limited upper bound / fixture-rim) — plus notes, the FEM
+    /// obligations' PASS / FAIL / INDETERMINATE, and (last, non-deterministic) the
+    /// timings. `-o DIR` writes one VTU file per case (ParaView). Exits 1 on a defective
+    /// load case or a failed FEM obligation, 3 when something could not be measured
+    /// (gmsh / ccx missing, not converged, timeout), else 0.
+    Simulate {
+        /// The .datum source file (or module directory) to simulate.
+        file: PathBuf,
+
+        /// Write `<part>-<case>.vtu` per load case into this DIRECTORY (created).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
 
     /// Solve the assembly and report its instructions, loose/collision verdicts,
@@ -361,14 +397,27 @@ fn main() -> ExitCode {
             deflection,
             target: _,
             no_check_obligations,
-        } => run_build(&file, output.as_deref(), deflection, !no_check_obligations),
-        Command::Verify { file, target: _ } => run_verify(&file),
+            fem,
+        } => run_build(
+            &file,
+            output.as_deref(),
+            deflection,
+            !no_check_obligations,
+            fem,
+        ),
+        Command::Verify {
+            file,
+            target: _,
+            fem,
+        } => run_verify(&file, fem),
+        Command::Simulate { file, output } => run_simulate(&file, output.as_deref()),
         Command::Export {
             file,
             output,
             deflection,
             no_check_obligations,
-        } => run_export(&file, &output, deflection, !no_check_obligations),
+            fem,
+        } => run_export(&file, &output, deflection, !no_check_obligations, fem),
         Command::Assembly { file, output } => run_assembly(&file, output.as_deref()),
         Command::Optimize {
             file,
@@ -998,6 +1047,7 @@ fn run_build(
     output: Option<&Path>,
     deflection: f64,
     check_obligations: bool,
+    fem: bool,
 ) -> ExitCode {
     let Some(output) = output else {
         return run_compile(file);
@@ -1070,7 +1120,7 @@ fn run_build(
             // export already reported the build warnings, so discharge must not
             // repeat them.
             if check_obligations {
-                discharge_obligations(design, &source, false)
+                discharge_obligations(design, &source, false, fem)
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1177,7 +1227,13 @@ fn parse_deflection(s: &str) -> Result<f64, String> {
 ///     write / move fails (`E0510`; nothing from this export is kept, previous files are
 ///     untouched or restored), or an obligation FAILs;
 ///   - `3` if an obligation could not be measured; `0` otherwise.
-fn run_export(file: &Path, output: &Path, deflection: f64, check_obligations: bool) -> ExitCode {
+fn run_export(
+    file: &Path,
+    output: &Path,
+    deflection: f64,
+    check_obligations: bool,
+    fem: bool,
+) -> ExitCode {
     if let Some(code) = missing_file_guard(file) {
         return code;
     }
@@ -1274,7 +1330,7 @@ fn run_export(file: &Path, output: &Path, deflection: f64, check_obligations: bo
                 output.display()
             );
             if check_obligations {
-                discharge_obligations(design, &source, false)
+                discharge_obligations(design, &source, false, fem)
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1297,7 +1353,7 @@ fn run_export(file: &Path, output: &Path, deflection: f64, check_obligations: bo
 
 /// Compile, build geometry, and discharge obligations only (no export). Exits
 /// nonzero on a rejected program or a hard-FAILing obligation.
-fn run_verify(file: &Path) -> ExitCode {
+fn run_verify(file: &Path, fem: bool) -> ExitCode {
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -1335,7 +1391,55 @@ fn run_verify(file: &Path) -> ExitCode {
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
     emit_layout_warnings(design, &source);
-    discharge_obligations(design, &source, true)
+    discharge_obligations(design, &source, true, fem)
+}
+
+/// `datum simulate <PATH> [-o DIR]`: compile, then run every FEM load case and discharge
+/// the FEM obligations (see [`simulate`]). A rejected program is exit `1`; an `-o` that
+/// exists and is not a directory is `E0811` (exit `2`, before anything runs).
+fn run_simulate(file: &Path, output: Option<&Path>) -> ExitCode {
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
+    if let Some(out) = output {
+        if out.exists() && !out.is_dir() {
+            eprintln!(
+                "[E0811] Error: `datum simulate -o` writes a DIRECTORY of VTU files; `{}` exists \
+                 and is not a directory",
+                out.display()
+            );
+            return ExitCode::from(2);
+        }
+    }
+    let filename = file.display().to_string();
+    let result = compile_input(file);
+    let source = result.source_map(&filename);
+    if !result.accepted() {
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
+        return ExitCode::FAILURE;
+    }
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+    }
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to simulate");
+        return ExitCode::from(2);
+    };
+    #[cfg(feature = "occt")]
+    let mut backend = datum_occt::OcctBackend::new();
+    #[cfg(not(feature = "occt"))]
+    let mut backend = datum_core::geom::StubBackend::new();
+    simulate::simulate(design, &result.emits, &source, output, &mut backend)
 }
 
 /// Compile, derive the connector-based assembly, and report it (Milestone 4):
@@ -3376,6 +3480,7 @@ fn discharge_obligations(
     design: &datum_core::ir::Design,
     source: &SourceMap,
     print_build_warnings: bool,
+    fem: bool,
 ) -> ExitCode {
     use datum_occt::OcctBackend;
 
@@ -3385,7 +3490,12 @@ fn discharge_obligations(
     }
 
     let mut backend = OcctBackend::new();
-    let report = datum_core::discharge::discharge(design, &mut backend);
+    // FEM obligations run only with `--fem` (decision D5); otherwise each is
+    // INDETERMINATE "FEM obligations not run (datum simulate or --fem)".
+    let opts = datum_core::discharge::DischargeOptions {
+        fem: fem.then(datum_core::fem_run::FemRunOptions::default),
+    };
+    let report = datum_core::discharge::discharge_with(design, &mut backend, &opts);
     // `verify` builds the geometry ONLY here, so its build warnings (W0491) surface
     // here; `build -o` already printed them from the export.
     if print_build_warnings {
@@ -3416,6 +3526,25 @@ fn discharge_obligations(
         report.indeterminate()
     );
 
+    let not_run = report
+        .results
+        .iter()
+        .filter(|r| r.code == Some("W0800"))
+        .count();
+    if not_run > 0 {
+        eprintln!(
+            "error: {not_run} {}",
+            datum_core::discharge::FEM_NOT_RUN.replacen(
+                "FEM obligations",
+                if not_run == 1 {
+                    "FEM obligation"
+                } else {
+                    "FEM obligations"
+                },
+                1
+            )
+        );
+    }
     if report.has_hard_failure() {
         eprintln!("error: one or more obligations FAILED against the built geometry");
         ExitCode::FAILURE
@@ -3445,18 +3574,25 @@ fn obligation_diagnostics(
     use datum_core::discharge::Status;
     use datum_core::Diagnostic;
 
-    report
-        .results
-        .iter()
-        .map(|r| {
-            let msg = r.detail.clone();
-            match r.status {
-                Status::Fail => Diagnostic::error(msg, r.span).with_code("D0001"),
-                Status::Indeterminate => Diagnostic::warning(msg, r.span).with_code("D0002"),
-                Status::Pass => Diagnostic::note(msg, r.span).with_code("D0003"),
+    let mut out: Vec<Diagnostic> = Vec::new();
+    for r in &report.results {
+        let msg = r.detail.clone();
+        // A FEM result carries its own code (W4b): `E08xx` for a defective load case,
+        // `W08xx` for an unmeasured one.
+        let d = match r.status {
+            Status::Fail => Diagnostic::error(msg, r.span).with_code(r.code.unwrap_or("D0001")),
+            Status::Indeterminate => {
+                Diagnostic::warning(msg, r.span).with_code(r.code.unwrap_or("D0002"))
             }
-        })
-        .collect()
+            Status::Pass => Diagnostic::note(msg, r.span).with_code("D0003"),
+        };
+        // Several obligations on one defective / unmeasured load case: report it once.
+        if r.code.is_some() && out.contains(&d) {
+            continue;
+        }
+        out.push(d);
+    }
+    out
 }
 
 /// Without the `occt` feature there is no kernel to measure geometry, so the
@@ -3469,6 +3605,7 @@ fn discharge_obligations(
     design: &datum_core::ir::Design,
     _source: &SourceMap,
     _print_build_warnings: bool,
+    _fem: bool,
 ) -> ExitCode {
     let n = design.obligations.len();
     if n == 0 {

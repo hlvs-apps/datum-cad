@@ -92,7 +92,8 @@ against `datum --help`.
 | --- | --- |
 | `datum check <PATH>` | Parse, type-check, compose-check. On success prints an `OK:` line. Exit `0` accepted, `1` rejected. |
 | `datum build <PATH> [-o <out>]` | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl` / `.step` / `.stp`); with no `-o` it behaves like `check`. A single `emit` exports the emitted shape; multiple `emit`s with one `-o` is a usage error (exit `2`). |
-| `datum verify <PATH>` | Compile and discharge obligations against built geometry (no export). |
+| `datum verify <PATH> [--fem]` | Compile and discharge obligations against built geometry (no export). FEM obligations (`safety_factor` / `max_deflection`) are measured only with `--fem` (also on `build` / `export`); without it a design that has any exits `3`: `FEM obligations not run (datum simulate or --fem)` (`W0800`). |
+| `datum simulate <PATH> [-o <dir>]` | Run every FEM LOAD CASE (`load_case(part, [fixture(r)], [force(r, (Fx, Fy, Fz))])`, LANGUAGE.md §9.2) with gmsh + CalculiX and discharge the FEM obligations: a deterministic table (part, case, material, max von Mises, max interlayer stress + mode, safety factor + check, max deflection, mesh h base/refined + tets, status: `settled` / mesh-limited `upper bound (…)` / `rim` = governed at a fixture edge), per-case notes, `PASS`/`FAIL`/`INDETERMINATE` lines, then LAST a `timings` block (the only non-deterministic lines: wall clock, cache hit). `-o` writes `<part>-<case>.vtu` per case into the directory (an existing non-directory is `E0811`, exit `2`). Exit `1` on a defective case (`E0806`–`E0810`) or a FAILED FEM obligation, `3` when something could not be measured (`W0801` tools missing, `W0802` not converged, `W0803` cap/timeout, `W0804` failure, `W0805` FAIL on a mesh-limited upper bound), else `0`. |
 | `datum export <PATH> -o <dir> [--deflection <mm>] [--no-check-obligations]` | PER-PART export: write every fabricated part as its own `<part>.step` (the B-rep solid) + `<part>.stl` (for printing) into the `-o` DIRECTORY (created if missing). A part is each single-part deliverable (named by its `emit`) and each leaf member of an assembly deliverable (named by its `assembly(a, b, …)` binding; nested `br/a` → `br_a`; an unbound member is `part-<i>` — the same names as the assembled STEP's products), plus each custom nut SOLID of a `panel_mount(hole, part, nut)` (`<part> nut`), lowered in its OWN modeling frame (the assembled pose is `datum assembly -o`). Names keep only `[A-Za-z0-9_-]` and are de-duplicated case-insensitively in part order (`-2`, `-3`, …) — deterministic. Files are byte-deterministic (a part's STEP equals `datum build -o <part>.step`). A purchased deliverable is skipped with a note. Every part is built before anything is written; files are staged in a unique temporary directory and moved into place only when all are written (an existing `<part>.*` is replaced, nothing else in the directory is touched); a failure keeps nothing from the export and never loses the directory's previous files. Then discharges obligations like `build` (`0`/`1`/`3`). `-o` an existing non-directory or a `.stl`/`.step`/`.stp` path is `E0508` (exit `2`); nothing to fabricate is `E0509` (exit `2`); a failed write is `E0510` (exit `1`). |
 | `datum assembly <PATH> [-o <out.step>]` | Solve the connector graph: assembly instructions, no-loose-parts (DOF, incl. the geometric retention proof of every `nest` — `E0366`), collision, fastener tool-accessibility, collision-free insertion order. `-o` also writes ONE assembled STEP (every member at its solved pose + bolted fastener envelopes + `panel_mount` nuts as named, coloured solids; byte-deterministic; a non-`.step` path is `E0501`, exit `2`). |
 | `datum optimize <PATH> ...` | Choose a design parameter (`--var <p> --range <lo>..<hi> --minimize\|--maximize <param\|mass>`) or a material (`--material <grams>`) from declared constraints. |
@@ -109,7 +110,7 @@ against `datum --help`.
 | `0` | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
 | `1` | Rejected (any Error-severity diagnostic), a measured hard-FAIL obligation (`D0001`), or a loose / colliding / obstructed assembly / geometry build failure. **This is a source target — fix the design.** |
 | `2` | Usage / I/O error in the invocation itself: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`export`/`bom`/`lex`), ambiguous `-o` over multiple emits (use `datum export -o <dir>` to write every part), an `export -o` that is not a directory (`E0508`) or a design with nothing to fabricate (`E0509`), optimizer arg errors. **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
-| `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without OCCT). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
+| `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without OCCT), or FEM obligations were not run (`build`/`verify` without `--fem`, `W0800`). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
 
 (Note: a missing _entry_ file is caught uniformly by `missing_file_guard` → exit
 `2` for `check`/`build`/`verify`/`assembly`/`export`/`bom` (and `read_source` for `lex`),
@@ -176,7 +177,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     assembly_collision.rs    collision detection
     insertion.rs             insertion-order solver
     accessibility.rs         tool-accessibility checker
-    discharge.rs             obligation discharge (Pass/Fail/Indeterminate)
+    discharge.rs             obligation discharge (Pass/Fail/Indeterminate; FEM obligations via fem_run.rs)
+    fem_run.rs               FEM load case (IR) → FemCase → GeometryBackend::structural (simulate + --fem)
     optimize.rs              parameter + material optimizer
     standard.rs norms.rs     ISO/DIN norm parts
     material.rs fit.rs       material library + fit-class arithmetic
@@ -185,7 +187,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     pipeline.rs process.rs   end-to-end driver + process annotations
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests
-crates/datum-cli/     binary `datum`: CLI driver
+crates/datum-cli/     binary `datum`: CLI driver (src/simulate.rs: `datum simulate`)
   tests/cli_build.rs         CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem

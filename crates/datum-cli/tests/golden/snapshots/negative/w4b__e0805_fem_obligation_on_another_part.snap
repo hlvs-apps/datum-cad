@@ -1,0 +1,22 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0805_fem_obligation_on_another_part.datum
+exit: 1
+stdout: 0 bytes
+stderr: 4285 bytes, sha256 2438743dcf2a05b59a70124c489eef7f80a1bf105bc2711f5791e4629eac20a7
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0805] Error: this obligation measures another part than its load case: load case `bend` is defined on part `body`; write `safety_factor(body, bend)` (or define a load case on this part)
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0805_fem_obligation_on_another_part.datum:8:16 ]
+   │
+ 7 │     let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -5N))]);
+   │                ──────────────────────────────┬──────────────────────────────  
+   │                                              ╰──────────────────────────────── load case defined on `body` here
+ 8 │     obligation(safety_factor(other, bend) >= 2.0, fdm);
+   │                ────────────────┬────────────────  
+   │                                ╰────────────────── this obligation measures another part than its load case: load case `bend` is defined on part `body`; write `safety_factor(body, bend)` (or define a load case on this part)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0805_fem_obligation_on_another_part.datum` rejected with 1 error
+----- end -----

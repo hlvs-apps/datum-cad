@@ -1,0 +1,6 @@
+fn main() {
+    let body = box(60mm, 10mm, 10mm);
+    let tip = move(box(1mm, 20mm, 20mm), 60mm, -5mm, -5mm);
+    let f = force(tip, (0mm, 0mm, -5mm));
+    emit body;
+}

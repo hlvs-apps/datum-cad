@@ -470,6 +470,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `require(pred: Bool)` | build-time precondition | `require(bore_d < outer_d);` |
 | `ensure(pred: Bool)` | build-time invariant (tolerance-band `==`) | `ensure(center_distance(g1,g2) == module*(z1+z2)/2);` |
 | `obligation(pred: Bool, process)` | deferred measured predicate | `obligation(interference(g1,g2) <= 0.0, fdm);` |
+| `obligation(safety_factor(part, case) >= x, process)` / `max_deflection(part, case) <= d` | FEM-measured predicate on a load case (idiom 6.10) | `obligation(safety_factor(body, bend) >= 2.0, fdm);` |
 | `provide(face: Face, sig: struct)` | register an interface on a face | `provide(body.inner, Bore { d: 8.0mm, fit: H7 });` |
 | `provide(face: Face, sig: struct, locator: Solid)` | a LOCATED interface: its mate frame is the locator's construction frame | `provide(body.coil_seat, Coil { d: 45.0mm }, pocket_cutter);` |
 | `glue(a: Face, b: Face)` | adhesive bond of two located faces (all 6 DOF) | `glue(lid.pad_spot, pad.bottom);` |
@@ -514,7 +515,11 @@ Notes:
   (`1000000 == 1000001` is false; `0.1 + 0.2 == 0.3` holds).
 - An `obligation` predicate must compare a metric (`clearance`/`interference`/
   `center_distance`) to a **constant threshold** to be measurable; metric-vs-metric
-  is well-typed but yields INDETERMINATE at verify time (exit 3).
+  is well-typed but yields INDETERMINATE at verify time (exit 3). A FEM metric
+  (`safety_factor`/`max_deflection`) that is not ONE call against a constant is `E0805`.
+- **FEM obligations run only in `datum simulate` and with `--fem`** (`build`/`verify`/`export`).
+  A plain `build`/`verify` of a design that has them exits **3** with `FEM obligations not run
+  (datum simulate or --fem)` (`W0800`) — that is the command, not the source: do not edit.
 
 ### 4.5 Processes, materials, fit classes
 
@@ -621,6 +626,7 @@ available for plain vars — prefer the return pattern).
 ```datum
 let xs: [Solid] = [a, b, c];     // homogeneous list literal (elements must join to one type)
 let n: Count = len(xs);          // length -> Count
+let ys = concat(xs, [d, e]);     // join 2+ lists (bounded: at most 100000 elements, E0497)
 let first = xs[0];               // index (index must be Count); lists only, not tuples
 for x in xs { … }                // iterate
 
@@ -967,6 +973,37 @@ pub fn wedge_cleat(len: Length = 40.0mm, h: Length = 20.0mm, lean: Angle = 15deg
 }
 ```
 
+### 6.10 A load case gated by a safety factor (FEM)
+
+A part carries a LOAD CASE: region solids (thin slabs flush with the faces) say where it is
+clamped and where the force acts, in the part's own frame (`+Z` = build direction). The part
+MUST have a material (`E0804` otherwise). `datum check` validates it; `datum simulate` (or
+`build`/`verify --fem`) meshes and solves it with gmsh + CalculiX and gates the obligations.
+
+```datum
+fn main() {
+    process fdm { infill: 1.0 };
+    let b = beam();
+    b.material = petg;
+    emit b;
+}
+
+fn beam() -> Solid {
+    let body = box(60mm, 10mm, 10mm);
+    let root = move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm);   // flush with the x = 0 end
+    let tip = move(box(1mm, 20mm, 20mm), 60mm, -5mm, -5mm);    // flush with the x = 60 end
+    let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -50N))]);
+    obligation(safety_factor(body, bend) >= 1.2, fdm);
+    obligation(max_deflection(body, bend) <= 5mm, fdm);
+    return body;
+}
+```
+
+A region that misses the part is `E0806` (never a ~0 MPa pass); `safety_factor` outside an
+`obligation` is `E0313`. `INDETERMINATE` (exit 3) from `simulate` means "not measured" (tools
+missing `W0801`, not converged `W0802` — fillet the corner it names, element cap / timeout
+`W0803`), never "passed".
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
@@ -1110,7 +1147,7 @@ Collection/control-flow band is precise: `E0110` non-Bool `if`, `E0111` dimensio
 (non-Count) range bound, `E0112` `for` over non-list/non-range, `E0113` destructuring
 arity/non-tuple, `E0114` bad list/tuple literal (empty list, `()`, mixed types),
 `E0116` non-Count index, `E0117` indexing a tuple, `E0118` `len`/index misuse,
-`E0119` bad spread (non-list or wrong element type).
+`E0119` bad spread (non-list or wrong element type). `E0118` also covers `concat` misuse.
 
 Evaluator / static-compose (these need a valid `fn main` to be reached): `E0300` fuel
 exhausted, `E0301` arithmetic overflow, `E0305` division by zero, `E0311` `mesh` with
@@ -1140,6 +1177,14 @@ export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing 
 
 Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exit 1),
 `D0002` INDETERMINATE (exit 3), `D0003` PASS (exit 0).
+
+FEM (§6.10, `docs/ERRORS.md` §4c): check time `E0800` bad `fixture`/`force`/`load_case` argument,
+`E0801` no fixture, `E0802` no nonzero force, `E0803` bad mesh size, `E0804` loaded part without
+a material, `E0805` malformed FEM obligation; `simulate`/`--fem` `E0806` empty region, `E0807` bad
+region, `E0808` force on a fixture, `E0809` unconstrained piece, `E0810` exclusion covers the part,
+`E0811` `simulate -o` output; INDETERMINATE `W0800` not run (no `--fem`), `W0801` tools missing,
+`W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline failure, `W0805` FAIL on a
+mesh-limited upper bound.
 
 ---
 

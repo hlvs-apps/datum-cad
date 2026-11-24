@@ -1,0 +1,10 @@
+fn main() {
+    let body = box(60mm, 10mm, 10mm);
+    body.material = pla;
+    let other = box(5mm, 5mm, 5mm);
+    let root = move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm);
+    let tip = move(box(1mm, 20mm, 20mm), 60mm, -5mm, -5mm);
+    let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -5N))]);
+    obligation(safety_factor(other, bend) >= 2.0, fdm);
+    emit body;
+}

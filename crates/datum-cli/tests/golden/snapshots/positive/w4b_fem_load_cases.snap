@@ -1,0 +1,588 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/positive/w4b_fem_load_cases.datum
+exit: 0
+stdout: 129 bytes, sha256 5f55fd50b2ab5edb9e440d341db48b455f5d3514ee28857be3ca4c4f7749c568
+stderr: 1891 bytes, sha256 e5c878700135ac3e362e07c2f140c8595067ef34f86928b21489d68bd4daedbb
+----- stdout (ANSI styling stripped) -----
+OK: b [fdm] compiled; 3 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for b (fdm)
+----- stderr (ANSI styling stripped) -----
+[N0001] Advice: 3 obligations deferred to post-build
+    ╭─[ crates/datum-cli/tests/golden/positive/w4b_fem_load_cases.datum:18:5 ]
+    │
+ 18 │     obligation(safety_factor(body, bend) >= 2.0, fdm);
+    │     ────────────────────────┬────────────────────────  
+    │                             ╰────────────────────────── 3 obligations deferred to post-build
+────╯
+
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 3
+emits: [
+    EmittedDeliverable {
+        name: "b",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                0,
+            ),
+        ),
+        span: 372..379,
+    },
+]
+args of `b`: Err(
+    FnNotFound {
+        name: "b",
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                4,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+            },
+            span: 419..440,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+            },
+            span: 462..482,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: -1.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: -5.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -5.0,
+                    dim: Length,
+                },
+            },
+            span: 457..501,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+            },
+            span: 522..542,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: -5.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -5.0,
+                    dim: Length,
+                },
+            },
+            span: 517..561,
+            inputs: [
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [],
+    ensures: [],
+    obligations: [
+        Obligation {
+            description: "safety_factor(body, bend) >= 2",
+            target: "fdm",
+            predicate: Some(
+                ObligationPredicate {
+                    metric: SafetyFactor(
+                        FemCaseId(
+                            0,
+                        ),
+                    ),
+                    a: ShapeId(
+                        0,
+                    ),
+                    b: ShapeId(
+                        0,
+                    ),
+                    op: Ge,
+                    threshold: Quantity {
+                        value: 2.0,
+                        dim: Count,
+                    },
+                    span: 816..848,
+                },
+            ),
+            span: 805..854,
+        },
+        Obligation {
+            description: "max_deflection(body, bend) <= 1.5mm",
+            target: "fdm",
+            predicate: Some(
+                ObligationPredicate {
+                    metric: MaxDeflection(
+                        FemCaseId(
+                            0,
+                        ),
+                    ),
+                    a: ShapeId(
+                        0,
+                    ),
+                    b: ShapeId(
+                        0,
+                    ),
+                    op: Le,
+                    threshold: Quantity {
+                        value: 1.5,
+                        dim: Length,
+                    },
+                    span: 871..906,
+                },
+            ),
+            span: 860..912,
+        },
+        Obligation {
+            description: "2.5 <= safety_factor(body, side)",
+            target: "fdm",
+            predicate: Some(
+                ObligationPredicate {
+                    metric: SafetyFactor(
+                        FemCaseId(
+                            1,
+                        ),
+                    ),
+                    a: ShapeId(
+                        0,
+                    ),
+                    b: ShapeId(
+                        0,
+                    ),
+                    op: Ge,
+                    threshold: Quantity {
+                        value: 2.5,
+                        dim: Count,
+                    },
+                    span: 929..961,
+                },
+            ),
+            span: 918..967,
+        },
+    ],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+    manufacturing: Manufacturing {
+        default_process: Some(
+            "fdm",
+        ),
+        default_settings: {
+            "infill": Quantity {
+                value: 0.4,
+                dim: Dimensionless,
+            },
+            "perimeters": Quantity {
+                value: 3.0,
+                dim: Count,
+            },
+        },
+        parts: {
+            ShapeId(
+                0,
+            ): PartSpec {
+                process: None,
+                settings: {},
+                material: Some(
+                    "petg",
+                ),
+                material_span: Some(
+                    362..366,
+                ),
+            },
+        },
+        assemblies: {},
+    },
+    fem_cases: [
+        FemLoadCase {
+            name: "bend",
+            part: ShapeId(
+                0,
+            ),
+            part_label: "body",
+            fixtures: [
+                FemRegionRef {
+                    name: "root",
+                    region: ShapeId(
+                        2,
+                    ),
+                    span: 595..608,
+                },
+            ],
+            forces: [
+                FemForceRef {
+                    name: "tip",
+                    region: ShapeId(
+                        4,
+                    ),
+                    force: [
+                        0.0,
+                        0.0,
+                        -50.0,
+                    ],
+                    span: 612..638,
+                },
+            ],
+            mesh_size: None,
+            span: 578..640,
+        },
+        FemLoadCase {
+            name: "side",
+            part: ShapeId(
+                0,
+            ),
+            part_label: "body",
+            fixtures: [
+                FemRegionRef {
+                    name: "root",
+                    region: ShapeId(
+                        2,
+                    ),
+                    span: 684..697,
+                },
+            ],
+            forces: [
+                FemForceRef {
+                    name: "tip",
+                    region: ShapeId(
+                        4,
+                    ),
+                    force: [
+                        0.0,
+                        20.0,
+                        0.0,
+                    ],
+                    span: 736..764,
+                },
+                FemForceRef {
+                    name: "tip-2",
+                    region: ShapeId(
+                        4,
+                    ),
+                    force: [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    span: 766..790,
+                },
+            ],
+            mesh_size: Some(
+                1.5,
+            ),
+            span: 667..799,
+        },
+    ],
+}
+manufacturing of `b` part ShapeId(0): PartManufacturing {
+    process: Some(
+        Fdm,
+    ),
+    fdm: Some(
+        FdmSettings {
+            running_clearance: Quantity {
+                value: 0.3,
+                dim: Length,
+            },
+            print_in_place_clearance: Quantity {
+                value: 0.4,
+                dim: Length,
+            },
+            xy_tolerance: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            z_tolerance: Quantity {
+                value: 0.1,
+                dim: Length,
+            },
+            line_width: Quantity {
+                value: 0.45,
+                dim: Length,
+            },
+            layer_height: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            perimeters: Quantity {
+                value: 3.0,
+                dim: Count,
+            },
+            top_layers: Quantity {
+                value: 5.0,
+                dim: Count,
+            },
+            bottom_layers: Quantity {
+                value: 4.0,
+                dim: Count,
+            },
+            infill: Quantity {
+                value: 0.4,
+                dim: Dimensionless,
+            },
+            infill_stiffness_exponent: Quantity {
+                value: 2.0,
+                dim: Dimensionless,
+            },
+        },
+    ),
+    material: Some(
+        Material {
+            name: "PETG",
+            ident: "petg",
+            density_g_cm3: 1.27,
+            cost_factor: 1.0,
+            source: "PETG, 1.27 g/cm³ (Prusament PETG TDS, ISO 1183) [unverified: datasheet link 404]",
+            mechanical: Mechanical {
+                youngs_modulus: Quantity {
+                    value: 1500.0,
+                    dim: Stress,
+                },
+                poisson_ratio: Quantity {
+                    value: 0.38,
+                    dim: Dimensionless,
+                },
+                tensile_strength_xy: Quantity {
+                    value: 47.0,
+                    dim: Stress,
+                },
+                tensile_strength_z: Quantity {
+                    value: 30.0,
+                    dim: Stress,
+                },
+                interlayer_shear_strength: Quantity {
+                    value: 17.320508075688775,
+                    dim: Stress,
+                },
+                elongation_at_break: Quantity {
+                    value: 0.068,
+                    dim: Dimensionless,
+                },
+                elongation_at_break_z: Quantity {
+                    value: 0.013,
+                    dim: Dimensionless,
+                },
+                snap_strain_single: Some(
+                    Quantity {
+                        value: 0.035699999999999996,
+                        dim: Dimensionless,
+                    },
+                ),
+                snap_strain_repeated: Some(
+                    Quantity {
+                        value: 0.021419999999999998,
+                        dim: Dimensionless,
+                    },
+                ),
+                z_knockdown: Quantity {
+                    value: 0.4901960784313726,
+                    dim: Dimensionless,
+                },
+                fdm_filament: true,
+                source: "Prusament PETG TDS (2020) [unverified: datasheet link 404]; Polymaker PolyLite PETG TDS V5.2; Bayer snap-fit guide (2005)",
+            },
+        },
+    ),
+}
+----- end -----

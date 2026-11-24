@@ -1794,6 +1794,15 @@ pub enum Metric {
     /// solids; `0` when they do not interpenetrate. Measured by
     /// [`crate::geom::GeometryBackend::common_volume`].
     Interference,
+    /// `safety_factor(part, case)` (W4b) — the governing FEM safety factor
+    /// (dimensionless) of `part` under the load case, measured by
+    /// [`crate::geom::GeometryBackend::structural`]. A SINGLE-PART predicate: the
+    /// predicate's `a` and `b` are both the part.
+    SafetyFactor(FemCaseId),
+    /// `max_deflection(part, case)` (W4b) — the largest FEM displacement magnitude (mm)
+    /// of `part` under the load case. A single-part predicate like
+    /// [`Metric::SafetyFactor`].
+    MaxDeflection(FemCaseId),
 }
 
 impl Metric {
@@ -1802,17 +1811,89 @@ impl Metric {
         match self {
             Metric::Clearance => "clearance",
             Metric::Interference => "interference",
+            Metric::SafetyFactor(_) => "safety factor",
+            Metric::MaxDeflection(_) => "max deflection",
         }
     }
 
     /// The canonical unit of this metric's measured value (mm for a distance,
-    /// mm³ for a volume), for human-readable reports.
+    /// mm³ for a volume, nothing for a safety factor), for human-readable reports.
     pub fn unit(self) -> &'static str {
         match self {
-            Metric::Clearance => "mm",
+            Metric::Clearance | Metric::MaxDeflection(_) => "mm",
             Metric::Interference => "mm³",
+            Metric::SafetyFactor(_) => "",
         }
     }
+
+    /// The FEM load case a structural metric is measured under (`None` for the
+    /// geometric metrics) — what makes an obligation a FEM obligation (decision D5:
+    /// discharged only by `datum simulate` and `--fem`).
+    pub fn fem_case(self) -> Option<FemCaseId> {
+        match self {
+            Metric::SafetyFactor(c) | Metric::MaxDeflection(c) => Some(c),
+            Metric::Clearance | Metric::Interference => None,
+        }
+    }
+}
+
+/// A FEM load case, by index into [`Design::fem_cases`] (W4b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FemCaseId(pub usize);
+
+/// One FEM LOAD CASE recorded by `load_case(part, fixtures, forces [, mesh_size])`
+/// (W4b, T8). Plain data in canonical units (mm, N): the backend contract
+/// ([`crate::geom::FemCase`]) is built from it at discharge time together with the
+/// part's resolved material and print settings. Every region and the part are in the
+/// part's OWN (unplaced) modeling frame — the frame its function built it in — whose
+/// `+Z` is the build direction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemLoadCase {
+    /// The case name: the first `let` binding the case value (`let bend =
+    /// load_case(...)` → `bend`), else `case-<n>` (its 1-based index).
+    pub name: String,
+    /// The analysed part (ONE solid).
+    pub part: ShapeId,
+    /// How the source named the part (the `load_case` argument's identifier, else
+    /// `part-<id>`) — the report's fallback when the part is not an emitted
+    /// deliverable or a named assembly member.
+    pub part_label: String,
+    /// The fixtures, in source order (at least one — `E0801`).
+    pub fixtures: Vec<FemRegionRef>,
+    /// The forces, in source order (at least one nonzero — `E0802`).
+    pub forces: Vec<FemForceRef>,
+    /// The base mesh size, mm (`None` = automatic, see
+    /// [`crate::geom::FemMeshSpec::size`]).
+    pub mesh_size: Option<f64>,
+    /// The `load_case(...)` call.
+    pub span: Span,
+}
+
+/// A fixture of a [`FemLoadCase`]: the part's surface inside `region` is clamped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemRegionRef {
+    /// The region's binding name (`fixture(root)` → `root`), else `fixture-<k>`;
+    /// unique within the case (a repeat gets `-2`, `-3`, …, fixtures first).
+    pub name: String,
+    /// The region solid.
+    pub region: ShapeId,
+    /// The `fixture(...)` call.
+    pub span: Span,
+}
+
+/// A force of a [`FemLoadCase`]: `force` (N, total, part frame) spread over the
+/// part's surface inside `region`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemForceRef {
+    /// The region's binding name (`force(tip, …)` → `tip`), else `force-<k>`; unique
+    /// within the case like [`FemRegionRef::name`].
+    pub name: String,
+    /// The region solid.
+    pub region: ShapeId,
+    /// The total force vector, N.
+    pub force: [f64; 3],
+    /// The `force(...)` call.
+    pub span: Span,
 }
 
 /// A comparison operator in a dischargeable obligation predicate. A subset of the
@@ -1948,6 +2029,9 @@ pub struct Design {
     /// evaluation order. A [`ConnectorKind::Ball`] / [`ConnectorKind::Hinge`]
     /// connector indexes into it. See [`crate::joint`].
     pub joints: Vec<crate::joint::JointSpec>,
+    /// FEM LOAD CASES (W4b), in `load_case(...)` evaluation order, indexed by
+    /// [`FemCaseId`]. Run by `datum simulate` and the `--fem` discharge.
+    pub fem_cases: Vec<FemLoadCase>,
 }
 
 impl std::fmt::Debug for Design {
@@ -1972,6 +2056,7 @@ impl std::fmt::Debug for Design {
             member_names,
             manufacturing,
             joints,
+            fem_cases,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -1998,6 +2083,11 @@ impl std::fmt::Debug for Design {
         // Omitted while empty, so every joint-free design's IR dump is unchanged.
         if !joints.is_empty() {
             d.field("joints", joints);
+        }
+        // Omitted while empty (W4b), so every design without a load case keeps its
+        // golden IR dump byte-identical (D9).
+        if !fem_cases.is_empty() {
+            d.field("fem_cases", fem_cases);
         }
         d.finish()
     }
