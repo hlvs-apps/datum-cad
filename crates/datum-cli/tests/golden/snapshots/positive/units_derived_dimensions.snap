@@ -24,7 +24,7 @@ emits: [
                 0,
             ),
         ),
-        span: 358..370,
+        span: 419..431,
     },
 ]
 args of `beam`: Ok(
@@ -127,19 +127,19 @@ design: Design {
             ),
             kind: Box {
                 dx: Quantity {
-                    value: 117.62492651381541,
+                    value: 125.26436378222638,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 6.0,
+                    value: 10.0,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 3.2400000000000007,
+                    value: 5.24,
                     dim: Length,
                 },
             },
-            span: 1104..1137,
+            span: 1515..1581,
             inputs: [],
         },
     ],
@@ -154,24 +154,24 @@ design: Design {
         Requirement {
             holds: true,
             description: "s == 200N / (36mm * 1mm)",
-            span: 981..1004,
+            span: 1042..1065,
         },
         Requirement {
             holds: true,
             description: "sf > 5",
-            span: 1020..1026,
+            span: 1081..1087,
         },
         Requirement {
             holds: true,
             description: "kt * 1rad > 0N * 1mm",
-            span: 1041..1061,
+            span: 1102..1122,
         },
     ],
     ensures: [
         Ensure {
             holds: true,
             description: "arm == span / 4",
-            span: 1075..1090,
+            span: 1136..1151,
         },
     ],
     obligations: [],

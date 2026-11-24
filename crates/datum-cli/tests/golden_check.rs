@@ -51,7 +51,9 @@
 //! evaluated values: the default process, the deferred-obligation count, the `emit`
 //! deliverables and each one's parameter values
 //! ([`datum_core::configure::discover_args`]: literal and derived defaults), the full IR [`datum_core::ir::Design`] (every shape/feature parameter,
-//! interface, connector, requirement/ensure/obligation value, …) and the kernel-free
+//! interface, connector, obligation predicate, and each `require`/`ensure`'s OUTCOME —
+//! the IR keeps whether it holds plus its source text, NOT its operand values, so a value
+//! a fixture must pin has to reach geometry or another IR field) and the kernel-free
 //! assembly solve ([`datum_core::assembly::build_graph`] + [`datum_core::assembly::solve`]:
 //! every member's derived placement). All of it is rendered with Rust's `{:#?}` — the IR
 //! is `Vec`/`BTreeMap`-only (deterministic order), and `f64` `Debug` prints the shortest
