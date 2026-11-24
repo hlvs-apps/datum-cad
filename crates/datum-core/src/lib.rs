@@ -185,6 +185,16 @@ pub mod motion_infer;
 // (`measure_bbox`). Rendering the plan is the CLI's job, not this module's.
 pub mod robot_plan;
 
+// W6 KINEMATICS: the pure path / pose math of the `ride` connector (a chain of rigid links
+// riding a track loop). `route` reproduces the kernel's point-path SPINE (same curve family
+// and parameterization as `GeometryBackend::sweep_point_path`) with arc length under a
+// proven error bound and upright frames; places chain joints (first crossing at chord
+// pitch); closes the loop with a tensioner (bracketing root find, typed no-closure error);
+// and checks the motion over a complete circulation (or the derived pattern period) with a
+// certified Lipschitz-split bound between samples. No kernel, no I/O; the assembly walk
+// owns placements and calls in here.
+pub mod route;
+
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure
 // data, no kernel). `optimize` is the constraint-driven optimizer engine: it uses
 // the param-OVERRIDE compile (`pipeline::compile_with_overrides`) + the obligation
