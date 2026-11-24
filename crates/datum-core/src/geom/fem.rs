@@ -20,12 +20,23 @@
 //! ## Regions: which boundary facets a fixture / force acts on
 //!
 //! A fixture or force names a REGION SOLID (any solid handle: a box around a face,
-//! a cylinder around a bore). The backend meshes the part and selects every
-//! boundary facet (surface triangle) whose CENTROID lies inside the region solid —
-//! a centroid ON the region's boundary (within the backend's classification
-//! tolerance) counts as INSIDE, so a region whose face is flush with the loaded
-//! part face selects that face. A region that selects no facet is never an empty
-//! (zero-load) case: it is [`FemInvalid::EmptyRegion`] (A8).
+//! a cylinder around a bore). Whether a region is EMPTY is decided on the exact
+//! geometry, never on a mesh: the area of the part's surface inside-or-on the region
+//! (a boolean common; a part face lying ON the region's boundary counts). Zero area
+//! is [`FemInvalid::EmptyRegion`] (A8: never a zero-load case), reported before any
+//! tool runs.
+//!
+//! The backend then meshes the part and selects every boundary facet (surface
+//! triangle) whose CENTROID, or ALL THREE CORNERS, lie inside-or-on the region
+//! solid (within the backend's classification tolerance). Corners sit exactly on the
+//! CAD surface, so a region flush with a curved face (a sleeve around a shaft, a pin
+//! in a bore) selects it even though the chord centroids lie inside the part; a
+//! region flush with a flat face selects it either way. A region narrower than
+//! about three base elements gets a local mesh size (its overlap box at a third of
+//! its width). If the mesh still cannot resolve the region — no facet selected, or a
+//! selected area off the exact overlap area by more than 50 % on either mesh level —
+//! the case is [`FemIndeterminate::RegionUnderResolved`] (never INVALID: the region
+//! is real). Both areas are reported ([`FemForceReport::exact_area`]).
 //!
 //! ## Outcome lattice (how the language half maps it)
 //!
@@ -495,6 +506,9 @@ pub struct FemFixtureReport {
     pub nodes: usize,
     /// Selected area, mm².
     pub area: f64,
+    /// The exact area of the part's surface inside-or-on the region, mm² (the
+    /// geometry the selected facets approximate).
+    pub exact_area: f64,
 }
 
 /// How a force resolved on the (refined) mesh.
@@ -506,6 +520,8 @@ pub struct FemForceReport {
     pub facets: usize,
     /// Selected area, mm².
     pub area: f64,
+    /// The exact area of the part's surface inside-or-on the region, mm².
+    pub exact_area: f64,
     /// The requested total force, N.
     pub requested: [f64; 3],
     /// The force applied to the structure, N (the full request, up to rounding).
@@ -551,6 +567,9 @@ pub struct FemRun {
     pub from_cache: bool,
     /// The VTU export, when one was requested.
     pub vtu: Option<FemVtu>,
+    /// Why this result could not be stored in the result cache (best effort: the
+    /// result stands; display it as a note). `None` when stored, cached or no cache.
+    pub cache_warning: Option<String>,
 }
 
 /// A gated FEM measurement: the envelope (maximum) of both mesh levels over the whole
@@ -726,11 +745,26 @@ pub enum FemIndeterminate {
         /// ccx's error.
         detail: String,
     },
-    /// Any other failure of the pipeline (I/O, output parsing, result cache, region
+    /// Any other failure of the pipeline (I/O, output parsing, region
     /// classification during the analysis).
     Failed {
         /// What failed.
         detail: String,
+    },
+    /// A region that overlaps the part (positive exact area) could not be resolved by
+    /// the mesh: no facet selected, or the selected area is off the exact area by more
+    /// than 50 %. The region is real (not INVALID); the mesh is too coarse for it.
+    RegionUnderResolved {
+        /// Fixture or force.
+        kind: FemRegionKind,
+        /// The region's name.
+        name: String,
+        /// The exact overlap area, mm².
+        exact_area: f64,
+        /// The selected facets' area, mm² (`None`: nothing selected).
+        selected_area: Option<f64>,
+        /// The base mesh size of the level that failed, mm.
+        mesh_size: f64,
     },
 }
 
@@ -767,6 +801,15 @@ impl FemIndeterminate {
             FemIndeterminate::SolverFailed { .. } | FemIndeterminate::Failed { .. } => {
                 "re-run; if it persists, report the case".to_string()
             }
+            FemIndeterminate::RegionUnderResolved {
+                exact_area,
+                mesh_size,
+                ..
+            } => format!(
+                "set a mesh size below about a third of the region's width (the region \
+                 covers {exact_area:.3} mm² of the part; the mesh size was {mesh_size:.3} mm), \
+                 or enlarge the region"
+            ),
         }
     }
 }
@@ -774,7 +817,8 @@ impl FemIndeterminate {
 /// A defect of the case itself (a source-level error; A8: never a ~0 MPa false PASS).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum FemInvalid {
-    /// A fixture or force region selects no boundary facet of the meshed part.
+    /// A fixture or force region does not overlap the part's surface at all (exact
+    /// overlap area zero — decided on the geometry, not the mesh).
     EmptyRegion {
         /// Fixture or force.
         kind: FemRegionKind,
@@ -915,6 +959,27 @@ impl fmt::Display for FemIndeterminate {
                 write!(f, "CalculiX solve failed: {detail}")
             }
             FemIndeterminate::Failed { detail } => write!(f, "FEM analysis failed: {detail}"),
+            FemIndeterminate::RegionUnderResolved {
+                kind,
+                name,
+                exact_area,
+                selected_area,
+                mesh_size,
+            } => match selected_area {
+                None => write!(
+                    f,
+                    "{} region `{name}` covers {exact_area:.3} mm² of the part but the mesh \
+                     (h = {mesh_size:.3} mm) has no surface facet in it",
+                    kind.label()
+                ),
+                Some(sel) => write!(
+                    f,
+                    "{} region `{name}`: the mesh (h = {mesh_size:.3} mm) selects \
+                     {sel:.3} mm² for an exact overlap of {exact_area:.3} mm² (off by more \
+                     than 50 %)",
+                    kind.label()
+                ),
+            },
         }
     }
 }
@@ -924,7 +989,7 @@ impl fmt::Display for FemInvalid {
         match self {
             FemInvalid::EmptyRegion { kind, name } => write!(
                 f,
-                "{} region `{name}` selects no surface of the part (a load case on nothing \
+                "{} region `{name}` does not touch the part's surface (a load case on nothing \
                  would report a false ~0 MPa); move the region solid onto the face it should load",
                 kind.label()
             ),

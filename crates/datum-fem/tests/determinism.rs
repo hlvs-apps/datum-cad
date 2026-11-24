@@ -84,10 +84,16 @@ fn cached_rerun_returns_identical_numbers() {
         hit.as_secs_f64()
     );
     assert!(second.from_cache);
-    // Identical numbers, including the stored timings.
+    assert_eq!(first.cache_warning, None);
+    // Identical numbers, including the stored timings; a compact entry carries
+    // no per-node fields (review W4b #2).
     let mut second_cmp = second.clone();
     second_cmp.from_cache = false;
-    assert_eq!(first, second_cmp);
+    assert!(!second.refined.has_field() && !second.coarse.has_field());
+    let mut first_cmp = first.clone();
+    first_cmp.coarse = first.coarse.without_field();
+    first_cmp.refined = first.refined.without_field();
+    assert_eq!(first_cmp, second_cmp);
 
     // Any change of the case is a miss.
     let other = LoadCase::new("cantilever").fix("root", plane_x(0.0)).force(

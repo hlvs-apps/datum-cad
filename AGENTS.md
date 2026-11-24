@@ -211,7 +211,10 @@ evaluator): `DATUM_GMSH` / `DATUM_CCX` pin the tool executables (looked up once
 per backend; a set override that does not resolve is INDETERMINATE with the
 install hint, never a silent `PATH` fallback); `DATUM_FEM_CACHE` is the result
 cache directory (`off` disables it; default `$XDG_CACHE_HOME/datum/fem` or
-`~/.cache/datum/fem` — never the source tree).
+`~/.cache/datum/fem` — never the source tree), capped at `DATUM_FEM_CACHE_MAX_MB`
+MiB (default 256, least recently used entries evicted). Entries hold the reported
+numbers only (per-node fields only when a VTU is requested); a cache that cannot be
+written is a warning on the result, never a lost result.
 
 ```sh
 cargo build --workspace
