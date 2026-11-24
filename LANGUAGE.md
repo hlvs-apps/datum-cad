@@ -14,7 +14,8 @@ If you generate a form this document marks as unsupported, the compiler rejects 
 > selects a fabrication `process` and `emit`s deliverables; helper functions build `Solid`
 > geometry, declare interface `provide`s, join them with `connect`/`bolt`, and assert
 > `require`/`ensure`/`obligation` contracts. Types are dimensioned (`Length`, `Angle`,
-> `Count`) so unit errors are caught statically.
+> `Count`, `Force`, `Stress`, … — a general dimensional algebra, §2.3) so unit errors are
+> caught statically.
 
 ---
 
@@ -101,15 +102,29 @@ There are **two** numeric token kinds:
 
 - **`Int`** — a bare integer with no dot and no unit: `17`, `0`, `608`. This is the `Count`
   literal form (`Type::Scalar(Count)`).
-- **`Number`** — `[0-9]+(\.[0-9]+)?(mm|deg|rad)?` lexed as one token: `2.0`, `2.0mm`, `0.2mm`,
-  `20deg`, `1.5rad`, `3.14`. The **only** unit suffixes are `mm` (Length), `deg` (Angle,
-  written in degrees, stored as radians), and `rad` (Angle). A `Number` with **no dot and no
-  unit** is reclassified to `Int`; otherwise it is a `Number`. A unit-less `Number` like `2.0`
-  is a `Count`.
+- **`Number`** — `[0-9]+(\.[0-9]+)?(mm|deg|rad|N|kN|MPa|GPa)?` lexed as one token: `2.0`,
+  `2.0mm`, `0.2mm`, `20deg`, `1.5rad`, `20N`, `2.5kN`, `30MPa`, `2.1GPa`, `3.14`. A `Number`
+  with **no dot and no unit** is reclassified to `Int`; otherwise it is a `Number`. A
+  unit-less `Number` like `2.0` is a `Count`.
 
-So: `17` is `Count`; `2.0` is `Count`; `2.0mm` is `Length`; `20deg` and `1.5rad` are `Angle`.
+The **only** unit suffixes (case-sensitive, written directly after the digits, no space):
 
-A literal whose magnitude overflows `f64` (`Number`) or `i64` (`Int`) is a lex error `E0004`.
+| Suffix | Dimension | Stored as (canonical unit) |
+|---|---|---|
+| `mm` | `Length` | mm |
+| `deg` | `Angle` | rad (× π/180) |
+| `rad` | `Angle` | rad |
+| `N` | `Force` | N |
+| `kN` | `Force` | N (× 1000) |
+| `MPa` | `Stress` | MPa = N/mm² |
+| `GPa` | `Stress` | MPa (× 1000) |
+
+So: `17` is `Count`; `2.0` is `Count`; `2.0mm` is `Length`; `20deg` and `1.5rad` are `Angle`;
+`20N` and `2.5kN` are `Force`; `30MPa` and `2.1GPa` are `Stress`. There is no `m`, `cm`,
+`in`, `kg`, `s`, `Pa` or `Nmm` suffix: write a torque as `20N * 10mm`, an area as `2mm * 3mm`.
+
+A literal whose magnitude overflows `f64` (`Number`) or `i64` (`Int`) — or whose conversion to
+the canonical unit does (`kN`, `GPa` scale by 1000) — is a lex error `E0004`.
 
 `0..3` lexes as `Int(0) .. Int(3)` (the `..` token wins; the fraction group after `0.` fails on
 the second `.`). A float range `1.5..2.5` lexes fine and type-checks (a unit-less `Number` is a
@@ -156,7 +171,17 @@ type := Ident                              ; a named type
 | Length | `Length` | `2.0mm`; length arithmetic |
 | Angle | `Angle` | `20deg`, `1.5rad` |
 | Count | `Count` | bare int `17`; bare real `2.0` (no unit) |
-| Dimensionless | `Dimensionless` | result of `Length/Length`, `Angle/Angle` |
+| Dimensionless | `Dimensionless` | result of `Length/Length`, `Angle/Angle`, `Force/Force`, … |
+| Area | `Area` | `Length * Length` (mm²) |
+| Volume | `Volume` | `Length * Length * Length` (mm³) |
+| Force | `Force` | `20N`, `2.5kN`; `Stress * Area` |
+| Stress | `Stress` | `30MPa`, `2.1GPa`; `Force / Area` (N/mm² = MPa) |
+| Torque | `Torque` | `Force * Length` (N·mm) |
+| Stiffness | `Stiffness` | `Force / Length` (N/mm) |
+| Mass | `Mass` | (no literal suffix; canonical unit tonne `t`) |
+| Time | `Time` | (no literal suffix; canonical unit `s`) |
+| Density | `Density` | `Mass / Volume` (t/mm³; no literal suffix) |
+| *(derived)* | *(not writable; shown as its unit, e.g. `N·mm/rad`)* | any other product/quotient (`Torque / Angle`, `1 / Length`) |
 | Bool | `Bool` | a comparison result; arg to `require`/`ensure`/`obligation` |
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
@@ -175,9 +200,12 @@ type := Ident                              ; a named type
 | Unit | *(shown as `()` in diagnostics)* | statement / void fn; `provide`/`connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit |
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
-return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Bool`, `Solid`, `Part`, `Axis`,
+return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
+`Stress`, `Torque`, `Stiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, any declared struct name, plus `[T]` and
-`(T, U, …)` built from those. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
+`(T, U, …)` built from those. (A builtin type name wins over a `struct` of the same name —
+do not declare `struct Force`.) An anonymous derived dimension (`N·mm/rad`) has **no**
+annotation: leave such a `let` unannotated. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
 `Profile` and `Path` *are* writable (like `Solid`), so a helper may declare
 `fn cross_section() -> Profile` or `fn bend() -> Path`.
@@ -201,6 +229,8 @@ A value of type `S` is usable where `E` is expected iff one of:
 Consequences:
 
 - `Length` and `Angle` are **not** interchangeable. Assigning one to the other is an error.
+  Likewise every dimensioned scalar must match exactly: an `Area` is not a `Length`, a
+  `Stress` is not a `Force`.
 - `Part` does **not** cast back to `Solid`. So `assembly(...)` (a `Part`) cannot be returned
   from a `-> Solid` function — this is what distinguishes `assembly` (composes a Part) from
   `union` (compounds separable Solids into a Solid).
@@ -208,33 +238,60 @@ Consequences:
 
 ### 2.3 Dimensioned arithmetic (`units.rs`)
 
-Base units: Length = mm, Angle = radians (`deg` converts ×π/180), Count/Dimensionless = the raw
-number. `Count` (a bare multiplier) preserves the other operand's dimension under `*`;
+A dimension is an **exponent vector** over four base dimensions — mass, length, time, angle —
+so products and quotients of dimensions are computed: `mm * mm` is an `Area`,
+`50N / (10mm * 10mm)` **is** `0.5MPa`, `20N * 10mm` is a `Torque`. `Angle` is a base dimension
+of its own (radians never silently drop out), so `Length + Angle` is still an error.
+
+**Canonical units.** Every value is stored in the consistent mm–t–s system: Length = mm,
+Mass = tonne (t), Time = s, Angle = rad (`deg` converts ×π/180). Hence Force = N
+(1 t·mm/s² = 1 N), Stress = MPa (= N/mm²), Torque = N·mm, Stiffness = N/mm, Density = t/mm³.
+Count/Dimensionless = the raw number. `kN` and `GPa` literals are converted (×1000) on read.
+
+`Count` (a bare multiplier) preserves the other operand's dimension under `*` and `/`;
 `Dimensionless` is the result of a dimension cancelling against itself. They form one additive
-group.
+group and are mutually assignable (§2.2).
 
 **Add / Sub (`+`, `-`)** — both operands must share a dimension (Count and Dimensionless count
-as one group):
+as one group, collapsing to `Count`):
 
-- `Length + Length → Length`; `Angle + Angle → Angle`; `Count + Dimensionless → Count`.
-- `Length + Angle` → **error** (`E0100`, "incompatible dimensions").
+- `Length + Length → Length`; `Force + Force → Force`; `1kN - 250N → Force` (750 N);
+  `Count + Dimensionless → Count`.
+- `Length + Angle`, `Force + Length`, `Stress - Force`, `Area + Length`, `Force + Count` →
+  **error** (`E0100`, "incompatible dimensions").
 
-**Mul (`*`)**:
+**Mul (`*`)** — a scalar-like operand preserves the other's dimension; two dimensioned
+operands **add** exponents:
 
 - `Length * Count → Length`; `Count * Angle → Angle`; `Count * Count → Count`.
-- `Length * Length` → **error** (no area dimension); `Length * Angle` → error.
+- `Length * Length → Area`; `Area * Length → Volume`; `Force * Length → Torque`;
+  `Stress * Area → Force`; `Length * Angle → mm·rad` (derived, no type name).
 
-**Div (`/`)**:
+**Div (`/`)** — dividing by a scalar-like preserves the dimension; otherwise exponents
+**subtract**:
 
-- `X / Count → X` (e.g. `Length / Count → Length`).
-- `Length / Length → Dimensionless`; `Angle / Angle → Dimensionless`; `Count / Count → Count`.
-- `Count / Length` → error; `Length / Angle` → error.
+- `X / Count → X` (e.g. `Length / Count → Length`); `Count / Count → Count`.
+- `Length / Length → Dimensionless`; `Stress / Stress → Dimensionless` (a safety factor).
+- `Force / Area → Stress`; `Force / Length → Stiffness`; `Area / Length → Length`;
+  `Torque / Angle → N·mm/rad`; `Count / Length → 1/mm`.
+
+The only `*` / `/` dimension error left is an exponent beyond ±64 (a pathological
+`mm * mm * …` chain): `E0100` "dimension out of range".
 
 **Comparisons (`>= > <= < ==`)** — operands must share an additive group (the `+` rule); the
-result is always `Bool`. A cross-dimension comparison is a dimension error.
+result is always `Bool`. `50N / (10mm * 10mm) == 0.5MPa` holds; `30MPa == 30N` is a dimension
+error.
 
 **Unary `-`** negates a scalar of any dimension (preserving it); negating a non-scalar is an
 error. There is no unary `+`.
+
+**How dimensions are named in diagnostics.** A dimension in the type table (§2.1) is shown by
+its type name (`Length`, `Area`, `Force`, `Stress`, `Stiffness`, …). Any other dimension is
+shown as its canonical unit, built from `N`, `t`, `mm`, `s`, `rad` (a force factor `N` is
+pulled out first): products joined by `·`, exponents as superscripts, one `/` with the
+denominator parenthesised when it has several factors — `N·mm/rad`, `1/mm`, `mm·rad`,
+`mm/s²`, `1/(mm·rad)`, `N²`, `mm⁴`. E.g. `let l: Length = 20N * 1mm / 1rad;` →
+`` expected `Length`, found `N·mm/rad` ``.
 
 At eval time, division by zero and overflow to a non-finite value are hard errors
 (`E0305` / `E0301`), never silent `inf`/`NaN`.
@@ -1168,7 +1225,7 @@ parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, l
 |---|---|---|---|
 | `sin(a)` / `cos(a)` / `tan(a)` | `(Angle)` | `Dimensionless` | `w * sin(7deg)` is a `Length`. `tan` at a pole (`90deg + k·180deg`, `|cos| < 1e-12`) is `E0485` |
 | `atan2(y, x)` | `(Length, Length)` | `Angle` | the direction of the vector `(x, y)`, all four quadrants (`atan2(1.0mm, -1.0mm) == 135deg`). `atan2(0mm, 0mm)` is `E0485` |
-| `sqrt(x)` | `(Dimensionless)` | `Dimensionless` | a `Count` is accepted (`sqrt(2)`); a negative argument is `E0485`. There is no `sqrt` of a `Length` (datum has no `Length²`) |
+| `sqrt(x)` | any dimension whose exponents are all even, or a scalar | half the exponents | `sqrt(2)` and `sqrt(ratio)` are `Dimensionless`; `sqrt(Area) → Length` (`sqrt(9mm * 4mm) == 6mm`); `sqrt(mm⁴) → Area`. An odd exponent (`sqrt(4mm)`, `sqrt(20N)`) is `E0100`; a negative argument is `E0485` |
 
 Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows

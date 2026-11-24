@@ -56,7 +56,8 @@ exact). Booleans come only from comparisons. Rewrite the predicate using `== > >
 equal" you must restructure the logic (e.g. assert the equality you want with `ensure(a == b)`).
 
 ### E0004 — numeric literal out of range
-A `Number` magnitude overflows `f64`, or an integer literal overflows `i64`.
+A `Number` magnitude overflows `f64` — or its conversion to the canonical unit does (`kN` and
+`GPa` scale by 1000, so a ~307-digit `kN` literal) — or an integer literal overflows `i64`.
 Message: `` numeric literal `X` is out of range `` / `` integer literal `X` is out of range ``.
 **Fix:** use a representable magnitude. Real-world CAD dimensions never approach this; if you hit
 it, a value was generated with far too many digits.
@@ -111,6 +112,10 @@ Message varies by site. High-frequency cases you will hit, each verified to fire
 | Generated mistake | Message (verbatim) | Fix |
 |---|---|---|
 | `1mm + 20deg` | `... incompatible dimensions` | `Length` and `Angle` never mix. Keep dimensions consistent. |
+| `20N + 2mm`, `30MPa == 30N` | `` incompatible dimensions for `+`: `Force` and `Length` `` | Only equal dimensions add/compare. A stress check compares `Stress` to `Stress` (`f / (w * t) <= 30MPa`). |
+| `let l: Length = 2mm * 3mm;` | `` type mismatch in let binding: expected `Length`, found `Area` `` | `mm * mm` is an `Area` (general unit algebra). Divide back by a `Length`, take `sqrt(area)`, or annotate `Area`. A derived dimension without a type name shows as its unit (`` found `N·mm/rad` ``, `` found `1/mm` ``). |
+| `sqrt(4mm)`, `sqrt(20N)` | `` argument 1 of `sqrt` expects `Dimensionless` or a dimension with a square root (e.g. `Area`), found `Length` `` | `sqrt` halves exponents, so its argument needs even ones: `sqrt(w * w)` is a `Length`. |
+| a 65-factor `mm * mm * …` | `` dimension out of range for `*`: … `` | A dimension exponent is bounded at ±64. Real formulas never get close — restructure the expression. |
 | `emit datum_z()` (an `Axis`) | `` `emit` expects a deliverable (a Solid or Part), found `Axis` `` | `emit` only a `Solid`, `Part`, or `StandardPart`. |
 | `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting) `` | Use one of the five processes (§ language ref). |
 | `emit nope;` (undeclared) | `` unknown name `nope` `` | Declare/bind the name, or call a real `fn`/builtin. |
@@ -127,8 +132,9 @@ Example (dimension mismatch):
 fn main() { let x = 1mm + 20deg; emit datum_z(); }   // [E0100] incompatible dimensions
 ```
 **General fix strategy:** the message names the offending value, type, and expectation. Make the
-value's type match the expectation per the assignability rules: scalars only combine within one
-dimension group; `Length`↔`Angle` never mix; `Count`↔`Dimensionless` are interchangeable;
+value's type match the expectation per the assignability rules: scalars only add/compare within one
+dimension (`*` and `/` derive a new one: `Force / Area` is a `Stress`); `Length`↔`Angle` never mix;
+`Count`↔`Dimensionless` are interchangeable;
 `Solid`→`Part` and `StandardPart`→`Part` auto-cast but **not** the reverse (so an `assembly(...)`
 `Part` cannot be returned from a `-> Solid` fn).
 
@@ -244,7 +250,8 @@ generated a giant range, reduce it to the count you actually need.
 
 #### E0301 — bad numeric literal at eval
 `quantity_from_literal` failed (e.g. an impossible unit conversion). Message comes from the units
-layer. **Fix:** use a valid unit suffix (`mm`, `deg`, `rad`) or a bare number.
+layer. **Fix:** use a valid unit suffix (`mm`, `deg`, `rad`, `N`, `kN`, `MPa`, `GPa`) or a bare
+number.
 
 #### E0302 — unbound name *(typeck pre-empts → `E0100 unknown name`)*
 An identifier resolves to no binding/process/fit class. You will almost always see `E0100`.
@@ -267,8 +274,10 @@ Unary `-` on a non-scalar. Message: `cannot negate a T`. **Fix:** only negate sc
 `a OP b` where a side isn't a Number. **Fix:** operate on scalars.
 
 #### E0305 — arithmetic dimension error / division by zero (genuinely fires)
-`checked_add/sub/mul/div` failed: incompatible dimensions, overflow to non-finite, or division by
-zero. Message from the units layer (e.g. `division by zero`, `Length + Angle`).
+`checked_add/sub/mul/div` failed: incompatible dimensions (`+`/`-`), a dimension exponent beyond
+±64 (`*`/`/`), overflow to non-finite, or division by zero. Message from the units layer (e.g.
+`division by zero`, `cannot add Length and Angle: incompatible dimensions`). Typeck reports the
+dimension cases first (`E0100`).
 ```
 fn main() { let x = 1.0mm / 0.0; emit cylinder(x, 3.0mm, datum_z()); }   // [E0305] division by zero
 ```
@@ -1164,7 +1173,8 @@ disambiguation.
   `sqrt(x)` with `x < 0`, and `atan2(0mm, 0mm)`. **Fix:** the angle/argument is usually a derived value
   that crossed a limit — guard it with a `require(...)` on the driver (`require(draft < 89deg);`) or
   restate the geometry (`atan2(rise, run)` instead of `tan` when the run can be zero). A wrong argument
-  *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)`) is typeck `E0100`, not `E0485`.
+  *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)` — `sqrt` needs even exponents, e.g. an `Area`) is typeck
+  `E0100`, not `E0485`.
 - **`E0486` (eval): an invalid `polygon_profile`.** Fired at the call (plain `datum check` reports it) by
   the same pure validator lowering re-runs (`geom::polygon_points`). The message names the 0-based point or
   edge indices (`edges 0–1 and 2–3 … cross or touch`). **Fix:** list each corner ONCE (do not close the loop

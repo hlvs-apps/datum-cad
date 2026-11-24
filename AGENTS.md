@@ -163,7 +163,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
   src/
     token.rs lexer.rs        logos lexer → tokens
     ast.rs parser.rs         chumsky parser → AST
-    units.rs types.rs        dimensions (f64 + Dimension enum) and the type lattice
+    units.rs types.rs        dimensions (f64 + exponent-vector Dimension, unit suffixes) and the type lattice
     typeck.rs                dimensioned type checker
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
     gear.rs                  involute gear geometry helpers
