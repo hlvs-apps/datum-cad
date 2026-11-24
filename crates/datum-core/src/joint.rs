@@ -3004,7 +3004,11 @@ pub const KERNEL_CONTACT_MM: f64 = 1e-3;
 pub struct KernelProof {
     /// Index into [`Design::connectors`].
     pub connector: usize,
-    /// The straight extraction along the opening axis is blocked at the operating poses.
+    /// Both joint features survive INTACT in their final parts (review 1: a later
+    /// `cut` / trim must never leave the analytic proof reading geometry that is gone).
+    pub intact: ProofLine,
+    /// Extraction is blocked along the opening axis at the operating poses AND along a
+    /// sphere of directions at the neutral pose.
     pub cross_check: ProofLine,
     /// The bodies around the joint never collide over the operating set.
     pub free_bodies: ProofLine,
@@ -3186,6 +3190,7 @@ pub fn prove_kernel(
             for (site, _) in analytic {
                 out.push(KernelProof {
                     connector: site.connector,
+                    intact: ProofLine::indeterminate(why.clone(), String::new()),
                     cross_check: ProofLine::indeterminate(why.clone(), String::new()),
                     free_bodies: ProofLine::indeterminate(why.clone(), String::new()),
                 });
@@ -3201,23 +3206,22 @@ pub fn prove_kernel(
     } else {
         None
     };
-    let mut memo: std::collections::BTreeMap<String, (ProofLine, ProofLine)> =
+    let mut memo: std::collections::BTreeMap<String, KernelProof> =
         std::collections::BTreeMap::new();
     for (site, proof) in analytic {
         let key = canon
             .as_ref()
             .and_then(|c| memo_key(design, graph, c, site, proof));
-        if let Some((cc, fb)) = key.as_ref().and_then(|k| memo.get(k)) {
+        if let Some(hit) = key.as_ref().and_then(|k| memo.get(k)) {
             out.push(KernelProof {
                 connector: site.connector,
-                cross_check: cc.clone(),
-                free_bodies: fb.clone(),
+                ..hit.clone()
             });
             continue;
         }
         let k = prove_kernel_one(design, graph, solved, site, proof, &placements, backend);
         if let Some(key) = key {
-            memo.insert(key, (k.cross_check.clone(), k.free_bodies.clone()));
+            memo.insert(key, k.clone());
         }
         out.push(k);
     }
@@ -3386,6 +3390,7 @@ fn prove_kernel_one(
 ) -> KernelProof {
     let not = |why: &str| KernelProof {
         connector: site.connector,
+        intact: ProofLine::indeterminate(why.to_string(), String::new()),
         cross_check: ProofLine::indeterminate(why.to_string(), String::new()),
         free_bodies: ProofLine::indeterminate(why.to_string(), String::new()),
     };
@@ -3414,12 +3419,29 @@ fn prove_kernel_one(
         return not("the joint's world frame could not be derived");
     };
     let t0 = std::time::Instant::now();
-    let cross_check = cross_check(backend, spec, &w, s_h, m_h, proof);
-    profile("cross-check", t0);
-    let t0 = std::time::Instant::now();
     let f_m = world_feature(design, graph, solved, backend, mm, conn.b);
     let f_s = world_feature(design, graph, solved, backend, rm, conn.a);
     profile("features", t0);
+    let t0 = std::time::Instant::now();
+    let intact = match (f_m, f_s) {
+        (Some(f_m), Some(f_s)) => {
+            let (m, r) = spec.kind.feature_names();
+            let a = feature_intact(backend, f_s, s_h, r, &site.names.0);
+            if a.status == Status::Pass {
+                feature_intact(backend, f_m, m_h, m, &site.names.1)
+            } else {
+                a
+            }
+        }
+        _ => ProofLine::indeterminate(
+            "the joint features could not be placed in the kernel".into(),
+            String::new(),
+        ),
+    };
+    profile("integrity", t0);
+    let t0 = std::time::Instant::now();
+    let cross_check = cross_check(backend, spec, &w, s_h, m_h, proof);
+    profile("cross-check", t0);
     let t0 = std::time::Instant::now();
     let free_bodies = match (f_m, f_s) {
         (Some(f_m), Some(f_s)) => free_bodies(backend, spec, &w, s_h, m_h, f_s, f_m),
@@ -3431,9 +3453,83 @@ fn prove_kernel_one(
     profile("free bodies", t0);
     KernelProof {
         connector: site.connector,
+        intact,
         cross_check,
         free_bodies,
     }
+}
+
+/// The material a placed joint feature may lose in its part before it counts as
+/// ALTERED (mm³): boolean round-off on the exact shared faces, far below any lip.
+fn integrity_tolerance(feature_volume: f64) -> f64 {
+    (1e-4 * feature_volume).max(0.01)
+}
+
+/// REVIEW 1 — the joint feature `f` (world-placed) must survive INTACT in its final
+/// part `part`: `vol(f) − vol(f ∩ part)` within [`integrity_tolerance`]. A later `cut`
+/// (or a trim) that removes any of it — a socket wall, half the fingers, a lip — would
+/// leave the analytic proof reasoning about geometry that is no longer there: that is
+/// `E0736`, naming the feature, the lost volume and where it was lost.
+fn feature_intact(
+    backend: &mut impl crate::geom::GeometryBackend,
+    f: crate::geom::Handle,
+    part: crate::geom::Handle,
+    what: &str,
+    part_name: &str,
+) -> ProofLine {
+    let measured = (|| -> Result<(f64, f64), String> {
+        let v = backend.volume(f).map_err(|e| e.to_string())?;
+        let c = backend.common_volume(f, part).map_err(|e| e.to_string())?;
+        Ok((v, c))
+    })();
+    let (v, c) = match measured {
+        Ok(x) => x,
+        Err(e) => {
+            return ProofLine::indeterminate(
+                format!("feature integrity unmeasured: {e}"),
+                String::new(),
+            )
+        }
+    };
+    let lost = (v - c).max(0.0);
+    if lost <= integrity_tolerance(v) {
+        return ProofLine::pass(
+            Some(lost),
+            format!(
+                "the {what} is intact in `{part_name}` (lost {}mm³ of {}mm³)",
+                num(lost),
+                num(v)
+            ),
+        );
+    }
+    let place = backend
+        .cut(f, part)
+        .ok()
+        .and_then(|gone| backend.measure_bbox(gone).ok())
+        .map(|b| {
+            format!(
+                " around x {}..{}, y {}..{}, z {}..{} mm",
+                num(b.min[0]),
+                num(b.max[0]),
+                num(b.min[1]),
+                num(b.max[1]),
+                num(b.min[2]),
+                num(b.max[2])
+            )
+        })
+        .unwrap_or_default();
+    ProofLine::fail(
+        "E0736",
+        Some(-lost),
+        format!(
+            "the joint's {what} is NOT INTACT in `{part_name}`: {}mm³ of it is missing{place} — a \
+             later `cut` or trim altered the joint, so none of its proofs apply",
+            num(lost)
+        ),
+        "cut / trim the part so the placed joint feature stays whole (keep clear of the \
+         socket, its fingers and lips), or move the feature"
+            .to_string(),
+    )
 }
 
 /// `DATUM_JOINT_PROFILE=1`: phase timings of the kernel proofs on stderr (a
@@ -3483,8 +3579,8 @@ fn probe_lift(
     decisive: f64,
     check_rest: bool,
     words: &str,
+    axis: [f64; 3],
 ) -> Result<bool, String> {
-    let axis = w.z_axis();
     let posed = turn_in_joint(backend, m, w, r).map_err(|e| e.to_string())?;
     if check_rest {
         let v0 = backend.common_volume(posed, s).map_err(|e| e.to_string())?;
@@ -3572,13 +3668,14 @@ fn cross_check(
         // A pre-existing overlap at a pose is the free-motion proof's E0734; the
         // neutral pose (index 0) is measured here too, so a PASS never rests on one.
         let rest = i == 0;
+        let up = w.z_axis();
         let mut res = match clipped {
-            Some((sc, mc)) => probe_lift(backend, w, r, sc, mc, step, decisive, rest, words),
+            Some((sc, mc)) => probe_lift(backend, w, r, sc, mc, step, decisive, rest, words, up),
             None => Ok(false),
         };
         let _ = backend.arena_truncate(mark);
         if res != Ok(true) {
-            res = probe_lift(backend, w, r, s_h, m_h, step, decisive, rest, words);
+            res = probe_lift(backend, w, r, s_h, m_h, step, decisive, rest, words, up);
             let _ = backend.arena_truncate(mark);
         }
         match res {
@@ -3588,6 +3685,48 @@ fn cross_check(
             }
             Err(e) => {
                 unmeasured.get_or_insert(e);
+            }
+        }
+    }
+    // REVIEW 1: not only the opening axis — the feature must be held in EVERY direction
+    // (a socket wall cut away lets it slide out sideways). The 26 directions of the cube
+    // (faces, edges, corners) at the neutral pose: a retained feature moved by the
+    // cavity's radius in any of them must meet the receiver.
+    let neutral = ball_pose(0.0, 0.0, 0.0);
+    let lateral = spec.dims.cavity_d / 2.0 + spec.dims.d / 4.0;
+    let mut directions = 0usize;
+    for i in -1i32..=1 {
+        for j in -1i32..=1 {
+            for k in -1i32..=1 {
+                if (i, j, k) == (0, 0, 0) {
+                    continue;
+                }
+                let l = ((i * i + j * j + k * k) as f64).sqrt();
+                let u = [i as f64 / l, j as f64 / l, k as f64 / l];
+                let axis = w.apply_dir(u);
+                let words = format!("the neutral pose, pulled toward ({i}, {j}, {k})");
+                let mut res = match clipped {
+                    Some((sc, mc)) => probe_lift(
+                        backend, w, &neutral, sc, mc, step, lateral, false, &words, axis,
+                    ),
+                    None => Ok(false),
+                };
+                let _ = backend.arena_truncate(mark);
+                if res != Ok(true) {
+                    res = probe_lift(
+                        backend, w, &neutral, s_h, m_h, step, lateral, false, &words, axis,
+                    );
+                    let _ = backend.arena_truncate(mark);
+                }
+                match res {
+                    Ok(true) => directions += 1,
+                    Ok(false) => {
+                        unblocked.get_or_insert(words);
+                    }
+                    Err(e) => {
+                        unmeasured.get_or_insert(e);
+                    }
+                }
             }
         }
     }
@@ -3620,8 +3759,9 @@ fn cross_check(
     ProofLine::pass(
         None,
         format!(
-            "straight extraction along the opening axis is blocked at all {blocked} probed \
-             operating poses (agrees with the retention proof)"
+            "extraction is blocked along the opening axis at all {blocked} probed operating \
+             poses and in all {directions} directions at the neutral pose (agrees with the \
+             retention proof)"
         ),
     )
 }
@@ -4110,11 +4250,21 @@ fn free_bodies(
                 Some(backend.distance(ball, sr).ok()? > KERNEL_CONTACT_MM)
             })()
             .unwrap_or(false);
-        if reach_clear {
+        // A ball feature never dips below `z = −R` of the joint frame at any tilt (the
+        // ball stays in its sphere; the neck, thinner, starts above the centre): a
+        // receiver body wholly below that plane (exact box) is clear.
+        let below = matches!(spec.kind, JointKind::Ball)
+            && apply_transform(backend, sr, &w.inverse())
+                .ok()
+                .and_then(|l| tight_box(backend, l))
+                .is_some_and(|b| b.max[2] < -(spec.dims.d / 2.0) - KERNEL_CONTACT_MM);
+        if reach_clear || below {
             enveloped += 1;
         } else {
             if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
-                eprintln!("[joint-profile] pending receiver side (feature reach {fm_reach:.2})");
+                let local = apply_transform(backend, sr, &w.inverse()).ok();
+                let bb = local.and_then(|l| backend.measure_bbox_tight(l).ok());
+                eprintln!("[joint-profile] pending receiver side (feature reach {fm_reach:.2}) rest-local {bb:?}");
             }
             pending.push((f_m, sr, fm_reach, "the moving part's joint feature"));
         }
@@ -4346,7 +4496,11 @@ impl JointReport {
                 "{} joint `{}` ⟵ `{}`",
                 r.label, r.site.names.0, r.site.names.1
             );
-            for l in [&r.kernel.cross_check, &r.kernel.free_bodies] {
+            for l in [
+                &r.kernel.intact,
+                &r.kernel.cross_check,
+                &r.kernel.free_bodies,
+            ] {
                 match l.status {
                     Status::Fail => out.push(error(
                         l.code,
@@ -4394,6 +4548,7 @@ impl JointReport {
             lines.push(("assembleable", &r.analytic.assembleable));
             lines.push(("retained", &r.analytic.retained));
             lines.push(("free", &r.analytic.free));
+            lines.push(("intact", &r.kernel.intact));
             lines.push(("cross-check", &r.kernel.cross_check));
             lines.push(("free bodies", &r.kernel.free_bodies));
             for (name, l) in lines {

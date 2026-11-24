@@ -974,10 +974,25 @@ above `j.mover_top`, the receiver's at or below `-j.receiver_bottom`), or reduce
 
 #### E0735 — the kernel cross-check disagrees with the retention proof (kernel)
 The analytic proof says retained, but with the real geometry the moving feature pulls
-straight out along the opening axis at an operating pose — something in the built part (a
+straight out — along the opening axis at an operating pose, or in one of 26 directions
+(faces, edges, corners of a cube) at the neutral pose — something in the built part (a
 later `cut`, a fused body over the socket) opened the joint. Neither side is trusted
 silently. **Fix:** do not cut or fuse over the placed joint features; keep the builder's
 socket / barrel intact around its opening.
+
+#### E0736 — a joint feature is not intact in its part (kernel)
+A placed joint feature (ball, socket — its fingers and lips —, pin, barrel) lost material in
+its final part: a later `cut` or trim removed part of it, so the analytic proofs (which read
+the builder's geometry) no longer describe the part. The message names the feature, the
+missing volume and where it was lost. **Fix:** keep cuts and trims clear of the placed joint
+features.
+
+#### E0737 — a jointed assembly cannot be put together (before a write)
+The joints' assembly motion — a snap joint's straight push through its hooks, a keyed joint's
+turn to its assembly pose and push — is blocked by other geometry (a bridge over the socket,
+a post in the turn's way), so `build -o` / `export` / `assembly -o` write nothing. The message
+carries the insertion-order detail (the trapped parts). **Fix:** clear the joint's assembly
+path, or reorder / split the parts.
 
 #### W0720 — keyed retention is conditional (warning)
 Every keyed joint that passes (or cannot decide) its proofs is retained only INSIDE its

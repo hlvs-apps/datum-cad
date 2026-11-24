@@ -240,3 +240,41 @@ fn a_keyed_hinge_proves_and_assembles() {
     let r = report(&d);
     assert_eq!(r.status(), Status::Pass, "{}", r.render_table());
 }
+
+#[test]
+fn a_socket_wall_cut_away_later_is_caught_on_every_side() {
+    // Review 1 (probe): the socket's +X wall is cut away after placing it. The hanger
+    // could slide out along +X with zero overlap — the feature-integrity check and the
+    // sideways cross-check both catch it (never a PASS on stale builder dims).
+    let cup = "cut(fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock), \
+               move(box(20mm, 30mm, 60mm), 10mm, -15mm, 4mm))";
+    let d = design(&pair("process fdm;", SNAP, cup, ""));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.intact.status, Status::Fail, "{:#?}", row.kernel);
+    assert_eq!(row.kernel.intact.code, "E0736");
+    assert!(
+        row.kernel.intact.detail.contains("socket"),
+        "{}",
+        row.kernel.intact.detail
+    );
+    assert_eq!(
+        row.kernel.cross_check.status,
+        Status::Fail,
+        "{:#?}",
+        row.kernel.cross_check
+    );
+    assert_eq!(row.status(), Status::Fail);
+}
+
+#[test]
+fn a_socket_trimmed_to_thin_fingers_is_not_intact() {
+    // Review 1 variant: trimming the socket to |y| > 6 mm thins half the fingers — the
+    // analytic pull-out figure no longer describes the part.
+    let cup = "cut(fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock), \
+               cut(move(box(40mm, 40mm, 60mm), -10mm, -20mm, 4mm), move(box(40mm, 12mm, 60mm), -10mm, -6mm, 4mm)))";
+    let d = design(&pair("process fdm;", SNAP, cup, ""));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.intact.code, "E0736", "{:#?}", row.kernel.intact);
+}
