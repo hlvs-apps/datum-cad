@@ -516,7 +516,8 @@ Notes:
 - An `obligation` predicate must compare a metric (`clearance`/`interference`/
   `center_distance`) to a **constant threshold** to be measurable; metric-vs-metric
   is well-typed but yields INDETERMINATE at verify time (exit 3). A FEM metric
-  (`safety_factor`/`max_deflection`) that is not ONE call against a constant is `E0805`.
+  (`safety_factor`/`max_deflection`) that is not ONE call against a constant is `E0805` — and so is
+  any direction but `safety_factor(…) >= x` / `max_deflection(…) <= y` (FEM bounds are one-sided).
 - **FEM obligations run only in `datum simulate` and with `--fem`** (`build`/`verify`/`export`).
   A plain `build`/`verify` of a design that has them exits **3** with `FEM obligations not run
   (datum simulate or --fem)` (`W0800`) — that is the command, not the source: do not edit.
@@ -1182,7 +1183,8 @@ Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exi
 
 FEM (§6.10, `docs/ERRORS.md` §4c): check time `E0800` bad `fixture`/`force`/`load_case` argument,
 `E0801` no fixture, `E0802` no nonzero force, `E0803` bad mesh size, `E0804` loaded part without
-a material, `E0805` malformed FEM obligation; `simulate`/`--fem` `E0806` empty region, `E0807` bad
+a material, `E0805` malformed FEM obligation (incl. `safety_factor <=`/`==`, `max_deflection >=`/`==`),
+`E0812` loaded part without a process; `simulate`/`--fem` `E0806` empty region, `E0807` bad
 region, `E0808` force on a fixture, `E0809` unconstrained piece, `E0810` exclusion covers the part,
 `E0811` `simulate -o` output; INDETERMINATE `W0800` not run (no `--fem`), `W0801` tools missing,
 `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline failure, `W0805` FAIL on a

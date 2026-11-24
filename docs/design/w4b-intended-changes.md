@@ -20,7 +20,7 @@ variants, which no existing obligation uses), new builtins (`fixture`, `force`,
 |---|---|---|---|---|
 | `examples` | 61 | 61 | 0 | 0 |
 | `positive` | 7 | 7 | 0 | 2 |
-| `negative` | 208 | 208 | 0 | 14 |
+| `negative` | 208 | 208 | 0 | 18 |
 
 ### Added (new cases, not changes)
 
@@ -41,6 +41,17 @@ variants, which no existing obligation uses), new builtins (`fixture`, `force`,
   (a force vector in mm, a safety-factor threshold with a unit); `concat`: `E0118` × 2 (a
   non-list argument, one argument), `E0114` (`[Length]` + `[Angle]`), `E0497` (120000
   elements).
+
+### W4b review (false-PASS fixes) — added / changed W4b cases only
+
+- `negative/w4b__e0805_max_deflection_bounded_from_below` (`>= 4.1mm`) and
+  `negative/w4b__e0805_safety_factor_compared_with_equality` (`== 2.5`): only
+  `safety_factor >=` / `max_deflection <=` are provable (finding 1).
+- `negative/w4b__e0802_forces_cancelling_on_one_region` (±500 N on `tip`, finding 2).
+- `negative/w4b__e0812_load_case_part_without_process` (no process: never a silent
+  "100 % solid", finding 3).
+- `negative/w4b__e0801_*`, `w4b__e0802_load_case_with_a_zero_force`, `w4b__e0803_*` gained
+  `process fdm;` so each still reports exactly its own code (only spans moved).
 
 ## Not in the golden (needs the tools)
 

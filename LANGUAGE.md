@@ -1556,14 +1556,16 @@ fn main() {
 - **One frame.** The part, every region and every force vector are in the part's OWN modeling frame
   (the frame its function built it in, before any connector places it). The **build direction is
   the part's `+Z`**: the layers are the XY planes.
-- **Forces** are `Force` vectors — `(0N, 0N, -50N)`, `(2kN, 0N, 0N)`; at least one must be nonzero
-  (`E0802`). At least one fixture is required (`E0801`). A force region overlapping a fixture is
+- **Forces** are `Force` vectors — `(0N, 0N, -50N)`, `(2kN, 0N, 0N)`; at least one must be nonzero,
+  and the forces on ONE region solid must not cancel (`E0802`; opposite forces on different regions
+  are fine). At least one fixture is required (`E0801`). A force region overlapping a fixture is
   `E0808`; a piece of the part with no fixture is `E0809`.
 - **The part** is ONE solid (an `assembly(...)` is `E0800`: give each member its own case). Its
   **material is required** — `part.material = petg;` on the part or an enclosing assembly
-  (`E0804`); its print model is its resolved `fdm { … }` settings (perimeters × line width of
-  solid shell, the rest infill of stiffness `E · infill^k`); a part made by any other process (or
-  none) is analysed as fully solid.
+  (`E0804`) — and so is its **process** — `process fdm;` in `fn main` or `part.process = fdm;`
+  (`E0812`): FEM assumes neither. An `fdm` part's print model is its resolved `fdm { … }`
+  settings (perimeters × line width of solid shell, the rest infill of stiffness `E · infill^k`);
+  a part made by any other declared process (`cnc_mill`, `casting`, …) is analysed as fully solid.
 - **Mesh size.** Omitted, it is automatic (about two quadratic elements through the thinnest wall,
   capped at 1,000,000 tetrahedra); `load_case(…, 0.8mm)` sets the base size (`> 0`, else
   `E0803`). Every case is solved at `h` and `0.6 h`; a quantity that GROWS under refinement (a sharp
@@ -1577,13 +1579,17 @@ fn main() {
   on the layer plane is checked against the across-layer strength. `max_deflection(part, case)` is
   the largest displacement magnitude. Write `obligation(safety_factor(body, bend) >= 2.0, fdm);` —
   ONE metric call compared with a constant, the part and case bound to names, the part being the
-  case's own part (else `E0805`). Outside `obligation(...)` both are `E0313`. The `fdm` target is
+  case's own part, and pointing the PROVABLE way (else `E0805`): every FEM value is a safe-side
+  envelope — a LOWER bound of the safety factor, an UPPER bound of the deflection — so only
+  `safety_factor(…) >= x` (`>`) and `max_deflection(…) <= y` (`<`) can be proven, never `<=` /
+  `==` on a safety factor or `>=` / `==` on a deflection. Outside `obligation(...)` both are `E0313`. The `fdm` target is
   a label as for every obligation; the material and print model always come from the part.
 - **When they run (decision D5).** FEM takes seconds to minutes per case, so FEM obligations are
   measured only by **`datum simulate`** and by `build` / `verify` / `export` **with `--fem`**. A
   plain `build` / `verify` of a design with FEM obligations reports each INDETERMINATE —
   `FEM obligations not run (datum simulate or --fem)` (`W0800`) — and exits **3**, never 0. A
-  FAIL whose value is a mesh-limited upper bound is INDETERMINATE (`W0805`: refine the mesh), and
+  FAIL whose value is a mesh-limited bound is INDETERMINATE (`W0805`: refine the mesh), a numerically
+  zero response under a nonzero load is INDETERMINATE (`W0804`, never a pass), and
   a governing stress at a fixture's edge is flagged `governed at fixture edge (idealized clamp)`
   (an all-DOF clamp concentrates stress at its rim; read it as a conservative value).
 - **Tools.** gmsh and CalculiX `ccx` must be installed (`apt install gmsh calculix-ccx`; or pin
@@ -1876,7 +1882,8 @@ direction `(ax, ay, az)` is zero (no rotation axis).
 **FEM load cases (`E08xx` / `W08xx`, §9.2)** — at check time: `E0800` a bad
 `fixture`/`force`/`load_case` argument, `E0801` no fixture, `E0802` no nonzero force, `E0803` an
 out-of-range number (mesh size), `E0804` a loaded part without a material, `E0805` a malformed FEM
-obligation (or one on another part than its case). From `datum simulate` / `--fem`: `E0806` a
+obligation (one on another part than its case, or an unprovable direction), `E0812` a loaded part
+without a process. From `datum simulate` / `--fem`: `E0806` a
 region that selects no surface, `E0807` a region that is not a usable solid, `E0808` a force on a
 fixture, `E0809` an unconstrained piece, `E0810` the fixture exclusion covering the part, `E0811` a
 `simulate -o` output problem; INDETERMINATE (exit 3): `W0800` FEM not run (no `--fem`), `W0801`

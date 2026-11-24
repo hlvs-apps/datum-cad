@@ -47,7 +47,7 @@
 use crate::fem_run::{FemCaseRun, FemRunOptions, FemRunOutcome};
 use crate::geom::{
     lower_with_placements_with_warnings, placement_of, FemBound, FemIndeterminate, FemInvalid,
-    FemOutcome, FemRegionKind, FemStressMode, GeometryBackend, Handle, Placements,
+    FemOutcome, FemRegionKind, FemReport, FemStressMode, GeometryBackend, Handle, Placements,
 };
 use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate};
 use crate::span::Span;
@@ -438,12 +438,63 @@ pub fn fem_indeterminate_span(
     Some(span.unwrap_or(lc.span))
 }
 
+/// Whether `op` bounds `metric` from the side FEM can PROVE. Every FEM value is a
+/// safe-side envelope — the stress an upper bound, so the safety factor a LOWER bound;
+/// the deflection an UPPER bound — which proves `safety_factor >= x` (`>`) and
+/// `max_deflection <= y` (`<`) and nothing else: `safety_factor <= x`, `==`, or
+/// `max_deflection >= y` could PASS on a value the refined mesh contradicts. The
+/// evaluator rejects the other directions (`E0805`); discharge never passes them.
+pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
+    match metric {
+        Metric::SafetyFactor(_) => matches!(op, CompareOp::Ge | CompareOp::Gt),
+        Metric::MaxDeflection(_) => matches!(op, CompareOp::Le | CompareOp::Lt),
+        Metric::Clearance | Metric::Interference => true,
+    }
+}
+
+/// A MEASURED case whose response is numerically ZERO under a nonzero load — loads
+/// that cancel each other in a way the check-time `E0802` cannot see (two coincident
+/// regions pushing against each other): `Some(why)`. Such a case is never a measurement
+/// (A8: a ~0 MPa result never passes). Judged against the largest applied traction
+/// `|F| / area` of the case's forces: the stresses are at least of that order where the
+/// load acts, so a peak below a millionth of it is numerical noise.
+pub fn fem_null_response(r: &FemReport) -> Option<String> {
+    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if r.run.forces.is_empty() {
+        return None;
+    }
+    let total: f64 = r.run.forces.iter().map(|f| norm(f.applied)).sum();
+    if total <= 0.0 {
+        return Some("no force reached the part (every applied force is zero)".to_string());
+    }
+    let traction = r
+        .run
+        .forces
+        .iter()
+        .filter(|f| f.area > 0.0)
+        .map(|f| norm(f.applied) / f.area)
+        .fold(0.0, f64::max);
+    let floor = 1e-6 * traction;
+    if traction > 0.0 && r.max_von_mises.value <= floor && r.max_interlayer.value <= floor {
+        return Some(format!(
+            "the stress is numerically zero (max von Mises {:e} MPa) under an applied traction \
+             of {} MPa: the loads cancel each other (e.g. opposite forces on coincident \
+             regions) — never a measurement",
+            r.max_von_mises.value,
+            trim(traction)
+        ));
+    }
+    None
+}
+
 /// Decide one FEM obligation against its case's run (see the module docs' lattice and
 /// [`crate::geom::fem`]): MEASURED → PASS / FAIL on the safety factor or the max
-/// deflection (a FAIL whose value is a mesh-limited upper bound is INDETERMINATE
-/// `W0805`: the bound is on the safe side for a PASS only); INDETERMINATE →
-/// INDETERMINATE with the reason (`W0801`–`W0804`); a defective case → FAIL with its
-/// `E08xx` at the region / load case to fix (never a ~0 MPa pass, A8).
+/// deflection (a FAIL whose value is a mesh-limited bound is INDETERMINATE `W0805`: the
+/// bound is on the safe side for a PASS only; a numerically zero response is
+/// INDETERMINATE `W0804`; only the provable directions `safety_factor >=` /
+/// `max_deflection <=` ever decide, [`fem_op_is_sound`]); INDETERMINATE →
+/// INDETERMINATE with the reason (`W0801`–`W0804`, `W0806`); a defective case → FAIL
+/// with its `E08xx` at the region / load case to fix (never a ~0 MPa pass, A8).
 pub fn fem_obligation_result(
     design: &Design,
     obligation: &Obligation,
@@ -451,6 +502,20 @@ pub fn fem_obligation_result(
     run: &FemCaseRun,
 ) -> ObligationResult {
     let case = &run.case;
+    if !fem_op_is_sound(pred.metric, pred.op) {
+        // The evaluator rejects these (E0805); never decide one here.
+        return fem_indeterminate(
+            obligation,
+            pred,
+            "W0804",
+            format!(
+                "load case `{case}`: `{} {}` cannot be proven by FEM (a safe-side bound only \
+                 proves `safety_factor >=` / `max_deflection <=`, E0805); left indeterminate",
+                pred.metric.name(),
+                pred.op.symbol()
+            ),
+        );
+    }
     let outcome = match &run.outcome {
         FemRunOutcome::Failed(msg) => {
             return fem_indeterminate(
@@ -496,6 +561,14 @@ pub fn fem_obligation_result(
         }
         FemOutcome::Measured(r) => r,
     };
+    if let Some(why) = fem_null_response(report) {
+        return fem_indeterminate(
+            obligation,
+            pred,
+            "W0804",
+            format!("load case `{case}`: {why}; left indeterminate, not silently passed"),
+        );
+    }
     let (measured, upper, at) = match pred.metric {
         Metric::MaxDeflection(_) => (
             report.max_deflection.value,
@@ -540,8 +613,16 @@ pub fn fem_obligation_result(
     if status == Status::Fail && upper {
         status = Status::Indeterminate;
         code = Some("W0805");
+        // A safety factor from an upper-bound stress is a LOWER bound; a deflection
+        // envelope is an UPPER bound. Either way the true value may still satisfy it.
+        let bound = match pred.metric {
+            Metric::SafetyFactor(_) => "LOWER bound (its stress shrank under mesh refinement",
+            _ => "UPPER bound (it shrank under mesh refinement",
+        };
         detail = format!(
-            "measured {} {}{} is a mesh-limited UPPER BOUND (it shrank under mesh              refinement) that violates the required {} {}{}: it may still pass on a finer              mesh — give `load_case` a smaller mesh size to decide",
+            "measured {} {}{} is a mesh-limited {bound}, so the larger base-mesh value was \
+             used) that violates the required {} {}{}: it may still pass on a finer mesh — \
+             give `load_case` a smaller mesh size to decide",
             pred.metric.name(),
             trim(measured),
             pred.metric.unit(),

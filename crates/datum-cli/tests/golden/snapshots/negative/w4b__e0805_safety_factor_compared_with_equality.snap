@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0805_safety_factor_compared_with_equality.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2377 bytes, sha256 ee0b6972059b3565f8240cba36851e22970ed4c6e396c679f9ef31bc7440441f
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0805] Error: `safety_factor(…) == …` cannot be proven by FEM: the analysis reports a LOWER bound of the safety factor (its stresses are upper bounds), so only `safety_factor(part, case) >= x` (or `>`) can be proven — a value the mesh overstates on the safe side could otherwise PASS a predicate the true value fails
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0805_safety_factor_compared_with_equality.datum:8:16 ]
+   │
+ 8 │     obligation(safety_factor(body, bend) == 2.5, fdm);
+   │                ────────────────┬───────────────  
+   │                                ╰───────────────── `safety_factor(…) == …` cannot be proven by FEM: the analysis reports a LOWER bound of the safety factor (its stresses are upper bounds), so only `safety_factor(part, case) >= x` (or `>`) can be proven — a value the mesh overstates on the safe side could otherwise PASS a predicate the true value fails
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0805_safety_factor_compared_with_equality.datum` rejected with 1 error
+----- end -----

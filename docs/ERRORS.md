@@ -851,7 +851,7 @@ Message: `` this part has no material: assign one first (`part.material = petg;`
 [, mesh_size])` and the obligation metrics `safety_factor(part, case)` /
 `max_deflection(part, case)` (LANGUAGE.md §9.2). Three moments report them:
 
-- **`datum check`** (no tools run): `E0800`, `E0801`–`E0805` — the source is rejected (exit 1).
+- **`datum check`** (no tools run): `E0800`–`E0805`, `E0812` — the source is rejected (exit 1).
 - **`datum simulate` / `--fem`**: a defective case is `E0806`–`E0810` (exit 1, at the region
   or `load_case` to fix — never a ~0 MPa pass); `E0806` / `E0807` are decided on the exact
   geometry before any tool runs, the others on the mesh. A case that cannot be measured is
@@ -881,14 +881,19 @@ The fixtures list is empty (e.g. an empty comprehension): an unsupported part mo
 body. Also reported by the analysis. Message: `` load case `bend`: the load case has no fixture:
 an unsupported part moves as a rigid body ``. **Fix:** add `fixture(region)` on the supported face.
 
-#### E0802 — load case without a nonzero force
-No force, or every force is `(0N, 0N, 0N)`: the stress would be trivially zero (a false pass).
-Message: `` load case `bend`: the load case has no nonzero force: the stress would be trivially
-zero ``.
+#### E0802 — load case without a net load
+No force, every force is `(0N, 0N, 0N)`, or the forces on ONE region solid cancel (their net is
+zero within a relative `1e-9`): the part would be unloaded and the stress trivially zero (a
+false pass, A8). Opposite forces on DIFFERENT regions are legal (a self-equilibrated squeeze).
+Messages: `` load case `bend`: the load case has no nonzero force: the stress would be trivially
+zero `` / `` load case `bend`: the forces `tip` + `tip-2` act on ONE region and cancel (net zero)
+… ``. (Cancelling loads on two coincident but different region solids are caught after the
+analysis instead: `W0804`, never a pass.)
 ```
 let c = load_case(body, [fixture(root)], [force(tip, (0N, 0N, 0N))]);   // [E0802]
+let c = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -500N)), force(tip, (0N, 0N, 500N))]);   // [E0802]
 ```
-**Fix:** give the load a nonzero force vector.
+**Fix:** give the region its net force vector (one `force` per region is usual).
 
 #### E0803 — FEM input out of range
 A number of the case is out of range: the mesh size `<= 0mm`, a material / print value outside
@@ -907,15 +912,25 @@ fn main() { process fdm; let b = beam(); emit b; }   // beam() has a load case �
 
 #### E0805 — malformed FEM obligation
 A FEM obligation must compare ONE `safety_factor(part, case)` / `max_deflection(part, case)` with a
-constant, the part and the case bound to names; and `part` must be the part the case was defined
-on. Messages: `` a FEM obligation must compare ONE `safety_factor(part, case)` or
+constant, the part and the case bound to names; `part` must be the part the case was defined on;
+and the comparison must point the PROVABLE way: `safety_factor(…) >= x` (or `>`) and
+`max_deflection(…) <= y` (or `<`), either way round (`2.0 <= safety_factor(…)` is fine). FEM
+reports safe-side envelopes — a stress upper bound, so a safety-factor LOWER bound, and a
+deflection UPPER bound — which can prove only those directions: `max_deflection >= 4.1mm` could
+PASS on a 4.22 mm bound whose true (refined) value is 3.97 mm, and `==` is never provable.
+Messages: `` a FEM obligation must compare ONE `safety_factor(part, case)` or
 `max_deflection(part, case)` call against a constant … `` / `` this obligation measures another part
-than its load case: load case `bend` is defined on part `body` … ``.
+than its load case: load case `bend` is defined on part `body` … `` / `` `max_deflection(…) >= …`
+cannot be proven by FEM: the analysis reports an UPPER bound of the deflection, so only
+`max_deflection(part, case) <= y` (or `<`) can be proven … ``.
 ```
 obligation(safety_factor(other, bend) >= 2.0, fdm);       // [E0805] bend is on `body`
 obligation(2.0 * safety_factor(body, bend) >= 4.0, fdm);  // [E0805] not a plain comparison
+obligation(max_deflection(body, bend) >= 4.1mm, fdm);     // [E0805] unprovable direction
+obligation(safety_factor(body, bend) == 2.5, fdm);        // [E0805] unprovable direction
 ```
-**Fix:** `let bend = load_case(body, …); obligation(safety_factor(body, bend) >= 2.0, fdm);`.
+**Fix:** `let bend = load_case(body, …); obligation(safety_factor(body, bend) >= 2.0, fdm);` — a
+minimum safety factor, a maximum deflection.
 
 #### E0806 — a region does not touch the part's surface (`simulate` / `--fem`)
 The exact area of the part's surface inside-or-on a fixture or force region solid is zero — a
@@ -945,6 +960,19 @@ separately.
 The stress extrema skip nodes within one mesh size of a fixture; the mesh is so coarse that this
 covers every node. **Fix:** give `load_case` a smaller mesh size.
 
+#### E0812 — a loaded part without a process
+The part of a load case resolves to NO process (no `process …;` in `fn main`, no
+`part.process = …` on it or an enclosing assembly). FEM never assumes one: a silent "fully solid"
+model would overstate a sparse-infill print (the review probe: SF 1.32 instead of 0.87). A
+resolved non-FDM process (`cnc_mill`, `casting`, …) is fine and analysed as fully solid. Message:
+`` load case `bend`: part `body` has no process, and FEM never assumes one …; declare the build's
+process in `fn main` (`process fdm;`) or give the part one (`part.process = fdm;`) ``.
+```
+fn main() { let b = beam(); b.material = petg; emit b; }   // beam() has a load case → [E0812]
+```
+**Fix:** `process fdm;` (with its settings, `process fdm { infill: 0.2 };`) as the first statement
+of `fn main`, or `b.process = fdm;` on the part.
+
 #### E0811 — `datum simulate -o` output problem
 `-o` names an existing non-directory (exit 2, before anything runs), or a VTU file could not be
 written (exit 1; the analysis and the obligations still stand). **Fix:** pass a writable
@@ -970,10 +998,14 @@ Exit 3. **Fix:** fillet the sharp corner at that location, or spread the load ov
 The mesh would exceed the element cap (1,000,000 tetrahedra) or a tool run exceeded its
 wall-clock limit (600 s) and was killed (A4). Exit 3. **Fix:** give `load_case` a larger mesh size.
 
-#### W0804 — FEM pipeline failure
+#### W0804 — FEM pipeline failure (or a numerically zero response)
 gmsh could not mesh the part, CalculiX failed, a part / region did not build, or another pipeline
-step failed. Exit 3. **Fix:** check the part is ONE valid closed solid; try another mesh size; if it
-persists, report the case.
+step failed. Also a MEASURED case whose stresses are numerically zero (below a millionth of the
+largest applied traction `|F| / area`) under a nonzero load — loads that cancel each other in a
+way `E0802` cannot see, e.g. opposite forces on two coincident region solids: `` … the stress is
+numerically zero … the loads cancel each other … never a measurement ``. Exit 3, never a pass.
+**Fix:** check the part is ONE valid closed solid; try another mesh size; for a zero response,
+give each region its net force; if it persists, report the case.
 
 #### W0806 — a region the mesh cannot resolve
 The region overlaps the part (positive exact area), but on a mesh level no surface facet was
@@ -986,10 +1018,13 @@ by more than 50 %) `` / `` … covers 4.000 mm² of the part but the mesh (h = �
 facet in it `` + the fix. **Fix:** give `load_case` a mesh size below about a third of the
 region's width, or enlarge the region.
 
-#### W0805 — a FAIL on a mesh-limited upper bound
-The measured value violates the threshold, but it is a mesh-limited UPPER BOUND (it shrank under
-refinement, so the larger base-mesh value was reported — safe for a PASS, not proof of a FAIL).
-Exit 3. **Fix:** give `load_case` a smaller mesh size so the value settles.
+#### W0805 — a FAIL on a mesh-limited bound
+The measured value violates the threshold, but it is a mesh-limited bound: a quantity shrank
+under refinement, so the larger base-mesh value was reported — for `max_deflection` an UPPER
+bound, for `safety_factor` (computed from an upper-bound stress) a LOWER bound. Safe for a PASS,
+not proof of a FAIL. Message: `` measured safety factor 1.8 is a mesh-limited LOWER bound (its
+stress shrank under mesh refinement, so the larger base-mesh value was used) that violates the
+required >= 2 … ``. Exit 3. **Fix:** give `load_case` a smaller mesh size so the value settles.
 
 ---
 
@@ -1804,6 +1839,10 @@ measured failure — not a false alarm.
   `E0811`); **3** a case / obligation not measured (`W0801`–`W0806`); **0** otherwise (also with
   no load case). `-o` an existing non-directory → **2** (`E0811`). A result that could not be
   stored in the result cache is a `note:` on stderr, never a failure.
+- **`datum export … --fem` / `build -o … --fem`** write their files FIRST and then run the FEM
+  obligations, exactly as the geometric obligations are discharged after the write: a FEM FAIL
+  exits 1 with the files already written (the exit code, not the absence of files, is the
+  verdict).
 - **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
   obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
   is indeterminate; **0** only when fully measured and all-clear.
@@ -1905,6 +1944,9 @@ discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 | `let s = safety_factor(b, c);` | E0313 | only inside `obligation(safety_factor(b, c) >= 2.0, fdm);` |
 | a load case on a part with no material | E0804 | `part.material = petg;` |
 | `obligation(safety_factor(other, c) >= 2, fdm)` | E0805 | name the case's own part |
+| `max_deflection(b, c) >= 1mm` / `safety_factor(b, c) == 2` | E0805 | only `safety_factor >=` and `max_deflection <=` are provable |
+| a load case on a part with no `process` | E0812 | `process fdm;` in `fn main` (or `part.process = fdm;`) |
+| `[force(tip, (0N,0N,-5N)), force(tip, (0N,0N,5N))]` | E0802 | one net force per region |
 | `force(region, …)` region off the part | E0806 | move the region solid onto the face it loads (part frame) |
 | a thin region the mesh misses | W0806 | `load_case(…, smaller_mesh_size)` or a wider region |
 | `datum build` exits 3, "FEM obligations not run" | W0800 | `datum simulate` or `--fem` (not a source bug) |

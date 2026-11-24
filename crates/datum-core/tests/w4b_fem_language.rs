@@ -13,10 +13,10 @@ use datum_core::discharge::{
 };
 use datum_core::fem_run::{run_fem_cases, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{
-    FemBound, FemCase, FemChanges, FemExtremum, FemIndeterminate, FemInvalid, FemLayerPeak,
-    FemLevel, FemOutcome, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStressMode,
-    FemTimings, FemTool, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle,
-    StubBackend,
+    FemBound, FemCase, FemChanges, FemExtremum, FemForceReport, FemIndeterminate, FemInvalid,
+    FemLayerPeak, FemLevel, FemOutcome, FemRegionKind, FemReport, FemRun, FemSafetyFactor,
+    FemStressMode, FemTimings, FemTool, FemZone, GeometryBackend, GeometryError, GeometryResult,
+    Handle, StubBackend,
 };
 use datum_core::ir::{CompareOp, Design, FemCaseId, Metric};
 use datum_core::pipeline::{compile, CompileResult};
@@ -404,7 +404,16 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
             auto_mesh_size: true,
             exclusion_distance: 2.0,
             fixtures: Vec::new(),
-            forces: Vec::new(),
+            // The 50 N tip load over the 10 × 10 mm end face (0.5 MPa traction).
+            forces: vec![FemForceReport {
+                name: "tip".into(),
+                facets: 10,
+                area: 100.0,
+                exact_area: 100.0,
+                requested: [0.0, 0.0, -50.0],
+                applied: [0.0, 0.0, -50.0],
+                fixture_share: 0.0,
+            }],
             gmsh_version: "4.12.1".into(),
             ccx_version: "2.21".into(),
             elapsed: Duration::ZERO,
@@ -495,8 +504,24 @@ fn a_fail_on_a_mesh_limited_upper_bound_is_indeterminate_w0805() {
     for o in &r.results {
         assert_eq!(o.status, Status::Indeterminate, "{}", o.detail);
         assert_eq!(o.code, Some("W0805"));
-        assert!(o.detail.contains("UPPER BOUND"), "{}", o.detail);
+        assert!(
+            !o.detail.contains("  "),
+            "no leaked indentation: {}",
+            o.detail
+        );
     }
+    // A safety factor from an upper-bound stress is a LOWER bound; the deflection an
+    // UPPER bound (review finding 4).
+    assert!(
+        r.results[0].detail.contains("mesh-limited LOWER bound"),
+        "{}",
+        r.results[0].detail
+    );
+    assert!(
+        r.results[1].detail.contains("mesh-limited UPPER bound"),
+        "{}",
+        r.results[1].detail
+    );
     // Passing on an upper bound is a sound PASS (the bound is on the safe side).
     let mut b = Scripted::new(report(3.0, 1.0, bound, false));
     let r = discharge_with(&d, &mut b, &fem_opts());
@@ -748,4 +773,169 @@ fn concat_errors_are_localized() {
          let parts = concat([a], [assembly(b)]);\n    emit assembly(..parts);\n}\n",
     );
     assert!(!d.parts.is_empty());
+}
+
+// ---- W4b review: false-PASS paths --------------------------------------------------
+
+#[test]
+fn only_the_provable_comparison_directions_are_accepted() {
+    // A safe-side envelope proves `safety_factor >=` and `max_deflection <=` only. The
+    // probe: `max_deflection >= 4.1mm` PASSed on a 4.22 mm upper bound the refined mesh
+    // (3.97 mm) contradicts; `==` and `safety_factor <=` had the same hole.
+    for bad in [
+        "obligation(max_deflection(body, bend) >= 4.1mm, fdm);",
+        "obligation(max_deflection(body, bend) > 4.1mm, fdm);",
+        "obligation(max_deflection(body, bend) == 4.22mm, fdm);",
+        "obligation(safety_factor(body, bend) <= 3.0, fdm);",
+        "obligation(safety_factor(body, bend) < 3.0, fdm);",
+        "obligation(safety_factor(body, bend) == 2.5, fdm);",
+        "obligation(4.1mm <= max_deflection(body, bend), fdm);",
+        "obligation(3.0 >= safety_factor(body, bend), fdm);",
+    ] {
+        let r = rejected_with(&beam_src(bad, ""), "E0805");
+        let d = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0805"))
+            .unwrap();
+        assert!(
+            d.message.contains("cannot be proven by FEM"),
+            "{bad}: {}",
+            d.message
+        );
+        assert!(
+            d.message.contains("LOWER bound") || d.message.contains("UPPER bound"),
+            "{bad}: {}",
+            d.message
+        );
+    }
+    // The provable forms, either way round, compile.
+    accepted(&beam_src(
+        "obligation(safety_factor(body, bend) > 1.5, fdm);\n    \
+         obligation(2.0 <= safety_factor(body, bend), fdm);\n    \
+         obligation(max_deflection(body, bend) < 3mm, fdm);\n    \
+         obligation(3mm >= max_deflection(body, bend), fdm);",
+        "",
+    ));
+}
+
+#[test]
+fn discharge_never_decides_an_unprovable_direction() {
+    // Defense in depth behind E0805: a predicate built around the evaluator (here by
+    // editing the IR) is INDETERMINATE, never a PASS.
+    let mut d = accepted(&beam_src("", ""));
+    for o in &mut d.obligations {
+        let p = o.predicate.as_mut().unwrap();
+        p.op = match p.op {
+            CompareOp::Ge => CompareOp::Le,
+            _ => CompareOp::Ge,
+        };
+    }
+    let mut b = Scripted::new(report(3.0, 1.0, FemBound::Settled, false));
+    let r = discharge_with(&d, &mut b, &fem_opts());
+    for o in &r.results {
+        assert_eq!(o.status, Status::Indeterminate, "{}", o.detail);
+        assert!(o.detail.contains("cannot be proven by FEM"), "{}", o.detail);
+    }
+}
+
+#[test]
+fn forces_cancelling_on_one_region_are_e0802_but_not_across_regions() {
+    // The probe: ±500 N on `tip` gave SF 2.26e16 and zero deflection — both PASS.
+    let src = beam_src("", "").replace(
+        "[force(tip, (0N, 0N, -50N))]",
+        "[force(tip, (0N, 0N, -500N)), force(tip, (0N, 0N, 500N))]",
+    );
+    let r = rejected_with(&src, "E0802");
+    assert!(
+        r.diagnostics.iter().any(|d| d
+            .message
+            .contains("`tip` + `tip-2` act on ONE region and cancel")),
+        "{:#?}",
+        r.diagnostics
+    );
+    // Opposite forces on DIFFERENT regions are a legal (self-equilibrated) case.
+    accepted(&beam_src(
+        "let mid = move(box(1mm, 20mm, 20mm), 30mm, -5mm, -5mm);\n    \
+         let squeeze = load_case(body, [fixture(root)], \
+         [force(tip, (0N, 0N, -50N)), force(mid, (0N, 0N, 50N))]);",
+        "",
+    ));
+}
+
+#[test]
+fn a_numerically_zero_response_under_load_is_indeterminate_never_a_pass() {
+    // Cancelling loads the check cannot see (coincident regions): the analysis measures
+    // ~0 stress and ~0 deflection under a 0.5 MPa traction — never a PASS.
+    let d = accepted(&beam_src("", ""));
+    let mut outcome = report(2.26e16, 0.0, FemBound::Settled, false);
+    if let FemOutcome::Measured(r) = &mut outcome {
+        r.max_von_mises.value = 2.2e-15;
+        r.max_interlayer.value = 1.0e-15;
+    }
+    let mut b = Scripted::new(outcome);
+    let r = discharge_with(&d, &mut b, &fem_opts());
+    assert!(!r.is_all_pass());
+    for o in &r.results {
+        assert_eq!(o.status, Status::Indeterminate, "{}", o.detail);
+        assert_eq!(o.code, Some("W0804"));
+        assert!(o.detail.contains("numerically zero"), "{}", o.detail);
+    }
+}
+
+#[test]
+fn a_loaded_part_without_a_process_is_e0812_a_machined_one_is_solid() {
+    // The probe: without `process fdm;` the beam was analysed 100 % solid (SF 1.32
+    // instead of 0.87, the unsafe side).
+    let src = beam_src("", "").replace("process fdm { infill: 0.4, perimeters: 3 };", "");
+    let r = rejected_with(&src, "E0812");
+    let d = r
+        .diagnostics
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E0812"))
+        .unwrap();
+    assert!(d.message.contains("`process fdm;`"), "{}", d.message);
+    assert!(d.message.contains("`part.process = fdm;`"), "{}", d.message);
+    // A part given its process directly is fine.
+    let src =
+        beam_src("", "b.process = fdm;").replace("process fdm { infill: 0.4, perimeters: 3 };", "");
+    accepted(&src);
+    // A resolved non-FDM process is analysed as fully solid.
+    let src = beam_src("", "b.process = cnc_mill;")
+        .replace("process fdm { infill: 0.4, perimeters: 3 };", "")
+        .replace("b.material = petg;", "b.material = aluminium_6061;");
+    let d = accepted(&src);
+    let mut b = Scripted::new(report(3.0, 1.0, FemBound::Settled, false));
+    let runs = run_fem_cases(&d, &mut b, &[], &FemRunOptions::default());
+    assert_eq!(runs[0].print, "solid (cnc_mill)");
+    assert_eq!(b.seen[0].print.infill, 1.0);
+}
+
+#[test]
+fn doubling_nested_lists_with_concat_is_e0300_fast() {
+    // W3a review probe on the merged tree: every copied cell is fuel, at every nesting
+    // level, so repeated doubling of a list of 4000-element lists, and a comprehension
+    // copying a big list per element, stop at E0300 long before memory runs out.
+    let mut body = String::from("let a = [i for i in 0..4000];\n    let l0 = [a, a];\n");
+    for k in 1..25 {
+        body.push_str(&format!("    let l{k} = concat(l{}, l{});\n", k - 1, k - 1));
+    }
+    for src in [
+        format!("fn main() {{\n    {body}    emit box(1mm, 1mm, 1mm);\n}}\n"),
+        "fn main() {\n    let a = [i for i in 0..60000];\n    let big = [a for j in 0..4096];\n    \
+         emit box(1mm, 1mm, 1mm);\n}\n"
+            .to_string(),
+        "fn main() {\n    let a = [i for i in 0..4000];\n    let big = [a for j in 0..100];\n    \
+         let x = concat(big, big, big, big, big, big, big, big);\n    \
+         emit box(1mm, 1mm, 1mm);\n}\n"
+            .to_string(),
+    ] {
+        let start = std::time::Instant::now();
+        rejected_with(&src, "E0300");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "E0300 must be fast: {:?}",
+            start.elapsed()
+        );
+    }
 }

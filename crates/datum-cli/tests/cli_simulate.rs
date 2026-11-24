@@ -328,3 +328,53 @@ fn simulate_without_load_cases_and_a_bad_output_path() {
     assert!(err.contains("[E0811]"), "{err}");
     let _ = dir;
 }
+
+#[test]
+fn opposite_forces_on_coincident_regions_are_never_a_pass() {
+    // W4b review finding 2 (A8), the defensive half: two DIFFERENT but coincident region
+    // solids pushing against each other pass the check-time E0802 (it compares region
+    // solids, not their geometry) but the analysis measures a numerically zero
+    // response — INDETERMINATE W0804 (exit 3), never the 1e16 safety factor PASS.
+    let src = beam("1.1", "20mm", true, "60mm").replace(
+        "[force(tip, (0N, 0N, -50N))]",
+        "[force(tip, (0N, 0N, -500N)), force(move(box(1mm, 20mm, 20mm), 60mm, -5mm, -5mm), \
+         (0N, 0N, 500N))]",
+    );
+    let (_, file) = source("coincident", &src);
+    let (code, out, err) = run(&["simulate", file.to_str().unwrap()], None, &[]);
+    assert_eq!(code, Some(3), "{TOOLS}\nstdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.contains("[W0804]") && err.contains("numerically zero"),
+        "{err}"
+    );
+    assert!(!out.contains("PASS"), "{out}");
+    assert!(out.contains("INDETERMINATE (W0804)"), "{out}");
+}
+
+#[test]
+fn unprovable_directions_and_a_missing_process_are_rejected_by_check() {
+    // W4b review findings 1 and 3 through the binary (no tools needed).
+    let (_, file) = source(
+        "direction",
+        &beam("1.1", "20mm", true, "60mm").replace(
+            "max_deflection(body, bend) <= 20mm",
+            "max_deflection(body, bend) >= 4.1mm",
+        ),
+    );
+    let (code, _, err) = run(&["check", file.to_str().unwrap()], None, &[]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("[E0805]") && err.contains("UPPER bound"),
+        "{err}"
+    );
+    let (_, file) = source(
+        "no_process",
+        &beam("1.1", "20mm", true, "60mm").replace("process fdm { infill: 1.0 };", ""),
+    );
+    let (code, _, err) = run(&["check", file.to_str().unwrap()], None, &[]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("[E0812]") && err.contains("`process fdm;`"),
+        "{err}"
+    );
+}
