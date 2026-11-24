@@ -81,7 +81,9 @@ fn tension(geometry: &Geometry) -> Analysis {
 }
 
 fn check_tension(a: &Analysis) {
-    let sol = a.result().expect("a smooth tension bar converges");
+    let r = a.result().expect("a smooth tension bar converges");
+    assert_eq!(r.bound, Bound::Settled);
+    let sol = &a.refined;
     let sigma = 1000.0 / (B * H);
     let delta = 1000.0 * L / (pla().youngs_modulus * B * H);
     let f = &sol.field;
@@ -108,11 +110,11 @@ fn check_tension(a: &Analysis) {
     let mean = tip.iter().sum::<f64>() / tip.len() as f64;
     assert!(rel(mean, delta) < 0.02, "tip u {mean} vs FL/EA {delta}");
     assert!(
-        rel(sol.max_von_mises.value, sigma) < 0.10,
+        rel(r.max_von_mises.value, sigma) < 0.10,
         "max vM {}",
-        sol.max_von_mises.value
+        r.max_von_mises.value
     );
-    assert!(rel(sol.max_deflection.value, delta) < 0.03);
+    assert!(rel(r.max_deflection.value, delta) < 0.03);
     // Every requested newton reached free nodes.
     let applied = sol.forces[0].applied;
     assert!(
@@ -174,9 +176,11 @@ fn cantilever_matches_beam_theory() {
         )
         .unwrap();
     report("cantilever", &a);
-    let sol = a
+    let r = a
         .result()
         .expect("a cantilever away from its clamp converges");
+    assert_eq!(r.bound, Bound::Settled);
+    let sol = &a.refined;
     let i = B * H * H * H / 12.0;
     let tip_analytic = p * L * L * L / (3.0 * m.youngs_modulus * i);
     let f = &sol.field;
@@ -194,8 +198,8 @@ fn cantilever_matches_beam_theory() {
         rel(-tip_mean, tip_analytic) < 0.03,
         "tip {tip_mean} vs PL³/3EI {tip_analytic}"
     );
-    assert!(rel(sol.max_deflection.value, tip_analytic) < 0.03);
-    assert!((sol.max_deflection.location[0] - L).abs() < 1e-9);
+    assert!(rel(r.max_deflection.value, tip_analytic) < 0.03);
+    assert!((r.max_deflection.location[0] - L).abs() < 1e-9);
 
     // Top fibre (z = H) is in tension: σxx = 6P(L−x)/(b·h²).
     let bending = |x: f64| 6.0 * p * (L - x) / (B * H * H);
@@ -212,7 +216,7 @@ fn cantilever_matches_beam_theory() {
 
     // Root bending stress: the reported max sits just outside the exclusion
     // zone (≤ one coarse mesh size from the clamp).
-    let mx = sol.max_von_mises;
+    let mx = r.max_von_mises;
     assert!(
         mx.location[0] <= 2.0 * a.coarse.mesh_size,
         "max at {:?}",
@@ -227,6 +231,6 @@ fn cantilever_matches_beam_theory() {
     );
     assert!(mx.value <= bending(0.0) * 1.05 && mx.value >= bending(0.0) * 0.85);
     // Safety factor: in-plane von Mises against the XY strength governs.
-    assert_eq!(sol.safety_factor.direction, StressDirection::InPlane);
-    assert!(rel(sol.safety_factor.value, m.tensile_strength_xy / mx.value) < 1e-12);
+    assert_eq!(r.safety_factor.direction, StressDirection::InPlane);
+    assert!(rel(r.safety_factor.value, m.tensile_strength_xy / mx.value) < 1e-12);
 }

@@ -39,7 +39,10 @@ fn reentrant_corner_is_non_converged_at_the_corner() {
         nc.refined > nc.coarse,
         "a singular peak grows under refinement"
     );
-    assert!(nc.grows());
+    assert_eq!(
+        a.result().err().map(|n| n.quantity),
+        Some(Quantity::MaxVonMises)
+    );
     assert!(nc.relative_change > DEFAULT_STRESS_TOLERANCE);
     // The location names the re-entrant edge (x = y = 10, any z).
     let d = ((nc.location[0] - 10.0).powi(2) + (nc.location[1] - 10.0).powi(2)).sqrt();

@@ -116,33 +116,38 @@ fn sparse_infill_box_beam_matches_thin_wall_theory() {
         an.refined.elements,
         an.convergence
     );
-    // The shell model converges from above: if the strict gate refuses, the
-    // stress must be *shrinking* under refinement (the coarse answer was
-    // conservative), never growing like a singularity.
-    if let Err(nc) = an.result() {
-        assert!(
-            !nc.grows(),
-            "a smooth thin-wall beam must not look singular: {nc:?}"
-        );
-        assert!(nc.refined < nc.coarse || nc.quantity == Quantity::SafetyFactor);
+    // The shell model converges from above, so the one-sided gate accepts
+    // it: settled, or a mesh-limited upper bound — never refused, never a
+    // value below either mesh's.
+    let r = an
+        .result()
+        .expect("a smooth thin-wall beam is accepted (settled or upper bound)");
+    let (c, f) = (&an.coarse, &an.refined);
+    assert_eq!(
+        r.max_von_mises.value,
+        c.max_von_mises.value.max(f.max_von_mises.value)
+    );
+    assert_eq!(
+        r.max_deflection.value,
+        c.max_deflection.value.max(f.max_deflection.value)
+    );
+    if c.max_von_mises.value > f.max_von_mises.value * 1.12 {
+        assert!(an.is_upper_bound(), "{:?}", r.bound);
     }
-    let s = &an.refined;
     let i = (a.powi(4) - (a - 2.0 * t).powi(4)) / 12.0;
     let g_mod = m.youngs_modulus / (2.0 * (1.0 + m.poisson_ratio));
     let delta = p * l.powi(3) / (3.0 * m.youngs_modulus * i) + p * l / (g_mod * 2.0 * a * t);
     eprintln!(
-        "box beam tip {:.4} mm (coarse {:.4}) vs thin-wall {:.4} mm",
-        s.max_deflection.value, an.coarse.max_deflection.value, delta
+        "box beam tip {:.4} mm reported (refined {:.4}) vs thin-wall {:.4} mm; bound {:?}",
+        r.max_deflection.value, f.max_deflection.value, delta, r.bound
     );
-    assert!((s.max_deflection.value - delta).abs() / delta < 0.08);
-    // Deflection (a global quantity) has settled.
-    let dd =
-        (an.coarse.max_deflection.value - s.max_deflection.value).abs() / s.max_deflection.value;
-    assert!(dd < DEFAULT_DEFLECTION_TOLERANCE, "deflection change {dd}");
-    // Strain equivalence: strengths are never scaled.
-    let sf = s.safety_factor;
+    assert!((r.max_deflection.value - delta).abs() / delta < 0.08);
+    assert!((f.max_deflection.value - delta).abs() / delta < 0.08);
+    // Strain equivalence: strengths are never scaled; SF from the envelope.
+    let sf = r.safety_factor;
     assert!(sf.strength == 50.0 || sf.strength == 30.0);
     assert!((sf.value - sf.strength / sf.stress).abs() < 1e-12);
+    let s = f;
     assert!(s.mixed_elements > 0 && s.infill_elements > 0 && s.shell_elements > 0);
 }
 

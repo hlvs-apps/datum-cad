@@ -253,7 +253,8 @@ fn predicate_selector_sees_facet_geometry() {
             [1000.0, 0.0, 0.0],
         );
     let a = analyze(&bar(), &case, &Settings::with_mesh_size(5.0)).unwrap();
-    let s = a.result().unwrap();
+    assert!(a.is_converged());
+    let s = &a.refined;
     assert!((s.forces[0].area - 100.0).abs() < 1e-9);
     assert!((s.fixtures[0].area - 100.0).abs() < 1e-9);
 }

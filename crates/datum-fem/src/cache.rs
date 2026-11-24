@@ -22,7 +22,7 @@ use crate::solve::Problem;
 use crate::tools::Toolchain;
 
 /// Bump when the stored format or the meaning of any result field changes.
-pub const CACHE_FORMAT_VERSION: u32 = 1;
+pub const CACHE_FORMAT_VERSION: u32 = 2;
 
 /// A directory of cached analyses.
 #[derive(Debug, Clone, PartialEq, Eq)]

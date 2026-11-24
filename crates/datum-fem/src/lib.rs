@@ -47,8 +47,14 @@
 //! let problem = Problem { geometry: &geometry, case: &case, material: &material, print: &print };
 //! let analysis = engine.analyze(&problem, &Settings::with_mesh_size(2.0))?;
 //! match analysis.result() {
-//!     Ok(sol) => println!("SF {:.2} at {:?}", sol.safety_factor.value, sol.safety_factor.location),
-//!     Err(nc) => println!("INDETERMINATE: {:?} did not converge at {:?}", nc.quantity, nc.location),
+//!     Ok(r) => {
+//!         let bound = match r.bound {
+//!             Bound::Settled => "",
+//!             Bound::MeshLimitedUpperBound { .. } => " (mesh-limited upper bound)",
+//!         };
+//!         println!("SF {:.2} at {:?}{bound}", r.safety_factor.value, r.safety_factor.location)
+//!     }
+//!     Err(nc) => println!("INDETERMINATE: {:?} grows under refinement at {:?}", nc.quantity, nc.location),
 //! }
 //! write_vtu(&analysis.refined, std::path::Path::new("out/link.vtu"))?;
 //! # Ok(()) }
@@ -62,7 +68,13 @@
 //!   3D meshing from the solid volume and again on the written mesh.
 //! * **No false PASS** (A8): empty regions, missing fixture, no load, a load
 //!   swallowed by a fixture, unconstrained mesh pieces → typed errors; a
-//!   non-converging stress → [`Convergence::NonConverged`] naming the location.
+//!   stress that grows under mesh refinement (singularity) →
+//!   [`Convergence::NonConverged`] naming the location, never a number.
+//! * **Never on the unsafe side**: the convergence gate is one-sided
+//!   (approximate FEM, user decision D1). Every reported value is the larger
+//!   of the base- and refined-mesh values; a value that shrank under
+//!   refinement is reported as a [`Bound::MeshLimitedUpperBound`]. See
+//!   [`analysis`] for the rule.
 //! * **Deterministic**: gmsh and ccx pinned to one thread with fixed
 //!   options; all iteration is over `Vec`s / sorted keys. Identical inputs give
 //!   identical numbers run-to-run (tested).
@@ -97,8 +109,9 @@ pub mod tools;
 pub mod vtu;
 
 pub use analysis::{
-    convergence, Analysis, Convergence, ConvergencePolicy, Engine, NonConvergence, Quantity,
-    Settings, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_REFINEMENT, DEFAULT_STRESS_TOLERANCE,
+    convergence, Analysis, Bound, Changes, Convergence, ConvergencePolicy, Engine, NonConvergence,
+    Quantity, Reported, Settings, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_REFINEMENT,
+    DEFAULT_STRESS_TOLERANCE,
 };
 pub use cache::{cache_key, CacheKey, ResultCache, CACHE_FORMAT_VERSION};
 pub use case::{

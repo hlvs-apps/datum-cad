@@ -128,9 +128,9 @@ impl PrintModel {
     /// side). Measured with gmsh 4.12.1 / ccx 2.21: a 12 mm box beam with a
     /// 1.5 mm shell changed 0.3 % in peak stress between h = 1.2·d and
     /// 0.72·d; a 10 mm beam with a 0.9 mm shell still changed 23 % between
-    /// h = 1.67·d and 1.0·d. Coarser meshes make the convergence gate report
-    /// NON-CONVERGED with a *shrinking* stress ([`crate::NonConvergence::grows`]
-    /// is `false`): refine rather than fillet.
+    /// h = 1.67·d and 1.0·d. On coarser meshes the one-sided convergence
+    /// gate reports the larger (base-mesh) value as a
+    /// [`crate::Bound::MeshLimitedUpperBound`]; refining tightens it.
     pub fn resolving_mesh_size(&self) -> f64 {
         1.2 * self.shell_depth()
     }

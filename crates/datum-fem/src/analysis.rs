@@ -1,13 +1,47 @@
 //! The engine entry points and the mesh-convergence gate.
 //!
 //! [`Engine::analyze`] solves the problem at the mesh size `h` and again at
-//! `h × refinement`. If the maximum von Mises stress, the governing safety
-//! factor or the maximum deflection changes by more than its tolerance
-//! between the two, the analysis is [`Convergence::NonConverged`] and names
-//! where: a stress singularity (sharp re-entrant corner, point-like load)
-//! grows without bound under refinement, so its number must never be used as
-//! a measurement. Callers get the numbers only through
-//! [`Analysis::result`], which refuses for a non-converged analysis.
+//! `h × refinement` and compares the maximum von Mises stress, the maximum
+//! layer-normal (build-axis) tensile stress and the maximum deflection.
+//!
+//! ## The one-sided (conservative) gate
+//!
+//! This is approximate FEM by the user's decision (D1: "approximately …
+//! with assumptions like 20 % infill"), so the gate accepts a result that is
+//! provably on the safe side and only refuses a number that could be on the
+//! unsafe side. Per quantity, with `δ` the signed change from the base to the
+//! refined mesh and `t` its tolerance:
+//!
+//! | change | verdict | reported value |
+//! |---|---|---|
+//! | `|δ| ≤ t` | settled | the larger of the two |
+//! | `δ < −t` (shrinks under refinement) | accepted: **mesh-limited upper bound** | the larger (= base-mesh) value |
+//! | `δ > t` (grows under refinement) | **NON-CONVERGED** (INDETERMINATE) | none |
+//!
+//! * A **growing** stress is the signature of a singularity (sharp
+//!   re-entrant corner, point-like load, clamp rim) or an unresolved
+//!   concentration: it has no finite answer, so no number is ever reported;
+//!   [`NonConvergence::location`] names the spot to fillet.
+//! * A **shrinking** stress or deflection means the base mesh was too coarse
+//!   and erred on the safe side — typically the print-shell zone model, which
+//!   converges from above ([`crate::PrintModel::resolving_mesh_size`]). The
+//!   larger (base-mesh) value is an upper bound of the refined one, so it is
+//!   reported, flagged [`Bound::MeshLimitedUpperBound`] for display (`datum
+//!   simulate` prints it); refining the mesh tightens it.
+//! * A growing deflection means the mesh is too coarse for the part's
+//!   stiffness (or a point-like load): NON-CONVERGED.
+//!
+//! The reported values are therefore the envelope (maximum) of both meshes
+//! for every quantity, never a value on the unsafe side; the safety factor is
+//! computed from the envelope stresses ([`Reported::safety_factor`]).
+//!
+//! Stress changes are measured as changes of *utilization* (stress /
+//! strength: von Mises / XY strength, layer-normal tension / Z strength),
+//! relative to the larger governing utilization of the two meshes. When a
+//! stress governs this is its own relative change; a stress far below its
+//! share of the strength (e.g. layer-normal noise of 1 MPa next to a clamp in
+//! a part loaded in-plane at 10 MPa) cannot trip the gate on noise. The
+//! deflection change is relative to the larger of the two deflections.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,7 +49,11 @@ use std::time::{Duration, Instant};
 use crate::cache::ResultCache;
 use crate::error::FemError;
 use crate::geom::Vec3;
-use crate::solve::{solve_level, FixtureExclusion, Limits, Problem, Solution};
+use crate::material::{Material, Zone};
+use crate::solve::{
+    solve_level, Extremum, FixtureExclusion, Limits, Problem, SafetyFactor, Solution,
+    StressDirection,
+};
 use crate::tools::Toolchain;
 
 /// Default refinement factor: the second solve uses `0.6 × h` (about 4.6×
@@ -24,10 +62,10 @@ use crate::tools::Toolchain;
 /// keep the cost of the gate bounded.
 pub const DEFAULT_REFINEMENT: f64 = 0.6;
 
-/// Default stress tolerance of the convergence gate: 10 % relative change of
-/// the maximum von Mises stress and of the governing safety factor between
-/// `h` and the refined size. A smooth field on second-order tetrahedra
-/// changes by a few percent at this refinement step; a singularity by ~25 %.
+/// Default stress tolerance of the convergence gate: 10 % (of the governing
+/// utilization) between `h` and the refined size. A smooth field on
+/// second-order tetrahedra changes by a few percent at this refinement step;
+/// a re-entrant-corner singularity grows by ~20–25 %.
 pub const DEFAULT_STRESS_TOLERANCE: f64 = 0.10;
 
 /// Default deflection tolerance: 5 % relative change of the maximum
@@ -39,11 +77,10 @@ pub const DEFAULT_DEFLECTION_TOLERANCE: f64 = 0.05;
 pub struct ConvergencePolicy {
     /// Refined size factor, `0 < refinement < 1` ([`DEFAULT_REFINEMENT`]).
     pub refinement: f64,
-    /// Maximum relative change of max von Mises and of the safety factor
+    /// Stress tolerance `t` for von Mises and layer-normal stress
     /// ([`DEFAULT_STRESS_TOLERANCE`]).
     pub stress_tolerance: f64,
-    /// Maximum relative change of the max deflection
-    /// ([`DEFAULT_DEFLECTION_TOLERANCE`]).
+    /// Deflection tolerance `t` ([`DEFAULT_DEFLECTION_TOLERANCE`]).
     pub deflection_tolerance: f64,
 }
 
@@ -88,64 +125,92 @@ impl Settings {
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum Quantity {
-    /// Maximum von Mises stress.
+    /// Maximum von Mises (material) stress.
     MaxVonMises,
-    /// Governing safety factor.
-    SafetyFactor,
+    /// Maximum layer-normal (build-axis) tensile stress.
+    MaxLayerNormal,
     /// Maximum deflection.
     MaxDeflection,
 }
 
-/// Why an analysis did not converge.
+/// Why an analysis did not converge: a quantity GREW beyond its tolerance
+/// under refinement (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonConvergence {
-    /// Which quantity failed to settle (checked in the order max von Mises,
-    /// safety factor, max deflection; the first failure is reported).
+    /// Which quantity grew (checked in the order max von Mises, max
+    /// layer-normal, max deflection; the first failure is reported). A
+    /// stress: a singularity or unresolved concentration — fillet the corner
+    /// or spread the load at `location`. Deflection: the mesh is too coarse
+    /// (or the load is point-like).
     pub quantity: Quantity,
-    /// Its value at the base size.
+    /// Its value at the base size (MPa or mm).
     pub coarse: f64,
-    /// Its value at the refined size.
+    /// Its value at the refined size (MPa or mm).
     pub refined: f64,
-    /// `|refined − coarse| / |refined|`.
+    /// The signed change `δ` (> `tolerance`), normalized as in the module docs.
     pub relative_change: f64,
     /// The tolerance it exceeded.
     pub tolerance: f64,
-    /// Where it occurs on the refined mesh, mm (for a stress singularity:
-    /// the corner to fillet).
+    /// Where it occurs on the refined mesh, mm.
     pub location: Vec3,
 }
 
-impl NonConvergence {
-    /// `true` when the stress grew under refinement (max von Mises or max
-    /// deflection increased, or the safety factor dropped): the signature of
-    /// a stress singularity or an unresolved concentration — report
-    /// "add a fillet / spread the load" at [`NonConvergence::location`].
-    ///
-    /// `false` when it shrank: the coarse mesh was too coarse (typically
-    /// for the print shell, see [`crate::PrintModel::resolving_mesh_size`]);
-    /// the hint is "use a smaller mesh size". Either way the analysis is
-    /// INDETERMINATE.
-    pub fn grows(&self) -> bool {
-        match self.quantity {
-            Quantity::MaxVonMises | Quantity::MaxDeflection => self.refined > self.coarse,
-            Quantity::SafetyFactor => self.refined < self.coarse,
-        }
-    }
+/// How exact a reported value is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Bound {
+    /// Every quantity settled within its tolerance.
+    Settled,
+    /// At least one quantity shrank beyond its tolerance under refinement:
+    /// the reported value is the base-mesh value, an upper bound (safe side)
+    /// limited by the mesh. The flags say which.
+    MeshLimitedUpperBound {
+        /// Max von Mises is a mesh-limited upper bound.
+        von_mises: bool,
+        /// Max layer-normal stress is a mesh-limited upper bound.
+        layer_normal: bool,
+        /// Max deflection is a mesh-limited upper bound.
+        deflection: bool,
+    },
+}
+
+/// Signed changes from the base to the refined mesh, normalized as in the
+/// module docs (positive = grew).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Changes {
+    /// Von Mises change (relative to the governing utilization).
+    pub von_mises: f64,
+    /// Layer-normal tension change (relative to the governing utilization).
+    pub layer_normal: f64,
+    /// Deflection change (relative to the larger deflection).
+    pub deflection: f64,
+}
+
+/// The measured values of a gated analysis: the envelope (maximum) of the
+/// base and refined solves for every quantity.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Reported {
+    /// Max von Mises material stress, MPa, with the location of the level it came from.
+    pub max_von_mises: Extremum,
+    /// Max layer-normal material stress, MPa (`≤ 0`: no layer-normal tension).
+    pub max_layer_normal: Extremum,
+    /// Safety factor from the envelope stresses:
+    /// `min(S_xy / max_von_mises, S_z / max(max_layer_normal, 0))`.
+    pub safety_factor: SafetyFactor,
+    /// Max deflection, mm.
+    pub max_deflection: Extremum,
+    /// Settled, or a mesh-limited upper bound (print it).
+    pub bound: Bound,
+    /// The measured changes.
+    pub changes: Changes,
 }
 
 /// Outcome of the convergence gate.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Convergence {
-    /// All three quantities settled; relative changes reported.
-    Converged {
-        /// Relative change of max von Mises.
-        stress_change: f64,
-        /// Relative change of the safety factor.
-        safety_factor_change: f64,
-        /// Relative change of the max deflection.
-        deflection_change: f64,
-    },
-    /// NON-CONVERGED: the numbers are not measurements (INDETERMINATE).
+    /// The gate passed (settled or a mesh-limited upper bound): the reported
+    /// values are measurements.
+    Converged(Reported),
+    /// NON-CONVERGED: a quantity grew; no number is a measurement (INDETERMINATE).
     NonConverged(NonConvergence),
 }
 
@@ -154,11 +219,11 @@ pub enum Convergence {
 pub struct Analysis {
     /// The load case name.
     pub case: String,
-    /// Gate outcome.
+    /// Gate outcome (and, when it passed, the reported values).
     pub convergence: Convergence,
-    /// Solve at the base size h.
+    /// Solve at the base size h (fields for probing / VTU).
     pub coarse: Solution,
-    /// Solve at `h × refinement`. Its numbers are the reported result.
+    /// Solve at `h × refinement` (fields for probing / VTU).
     pub refined: Solution,
     /// gmsh version used.
     pub gmsh_version: String,
@@ -172,83 +237,171 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    /// The measured result (the refined solve), or the reason it is not one.
-    pub fn result(&self) -> Result<&Solution, &NonConvergence> {
+    /// The measured (envelope) values, or why there are none.
+    pub fn result(&self) -> Result<&Reported, &NonConvergence> {
         match &self.convergence {
-            Convergence::Converged { .. } => Ok(&self.refined),
+            Convergence::Converged(r) => Ok(r),
             Convergence::NonConverged(nc) => Err(nc),
         }
     }
 
-    /// `true` when the gate passed.
+    /// `true` when the gate passed (settled or upper bound).
     pub fn is_converged(&self) -> bool {
-        matches!(self.convergence, Convergence::Converged { .. })
+        matches!(self.convergence, Convergence::Converged(_))
+    }
+
+    /// `true` when the gate passed with a mesh-limited upper bound.
+    pub fn is_upper_bound(&self) -> bool {
+        matches!(
+            self.convergence,
+            Convergence::Converged(Reported {
+                bound: Bound::MeshLimitedUpperBound { .. },
+                ..
+            })
+        )
     }
 }
 
-fn rel_change(coarse: f64, refined: f64) -> f64 {
+/// Signed change `(refined − coarse) / scale`; non-finite inputs or a NaN
+/// give `+∞` (refused).
+fn signed_change(coarse: f64, refined: f64, scale: f64) -> f64 {
     if coarse == refined {
         return 0.0;
     }
-    if !coarse.is_finite() || !refined.is_finite() {
+    if !coarse.is_finite() || !refined.is_finite() || !scale.is_finite() {
         return f64::INFINITY;
     }
-    (refined - coarse).abs() / refined.abs().max(f64::MIN_POSITIVE)
+    (refined - coarse) / scale.max(f64::MIN_POSITIVE)
 }
 
-/// Apply the gate to two solves.
+/// The larger of two extrema (ties → the refined one).
+fn envelope(coarse: Extremum, refined: Extremum) -> Extremum {
+    if coarse.value > refined.value {
+        coarse
+    } else {
+        refined
+    }
+}
+
+/// Apply the one-sided gate to two solves of the same problem
+/// (`material` supplies the strengths for utilization and the envelope
+/// safety factor).
 pub fn convergence(
     coarse: &Solution,
     refined: &Solution,
     policy: &ConvergencePolicy,
+    material: &Material,
 ) -> Convergence {
-    let vm = rel_change(coarse.max_von_mises.value, refined.max_von_mises.value);
-    let sf = rel_change(coarse.safety_factor.value, refined.safety_factor.value);
-    let df = rel_change(coarse.max_deflection.value, refined.max_deflection.value);
+    let (s_xy, s_z) = (material.tensile_strength_xy, material.tensile_strength_z);
+    let u_vm = |s: &Solution| s.max_von_mises.value / s_xy;
+    let u_ln = |s: &Solution| s.max_layer_normal.value.max(0.0) / s_z;
+    let governing = u_vm(coarse)
+        .max(u_vm(refined))
+        .max(u_ln(coarse))
+        .max(u_ln(refined));
+    let changes = Changes {
+        von_mises: signed_change(u_vm(coarse), u_vm(refined), governing),
+        layer_normal: signed_change(u_ln(coarse), u_ln(refined), governing),
+        deflection: signed_change(
+            coarse.max_deflection.value,
+            refined.max_deflection.value,
+            coarse
+                .max_deflection
+                .value
+                .max(refined.max_deflection.value),
+        ),
+    };
     let checks = [
         (
             Quantity::MaxVonMises,
-            vm,
+            changes.von_mises,
             policy.stress_tolerance,
-            coarse.max_von_mises.value,
-            refined.max_von_mises.value,
-            refined.max_von_mises.location,
+            coarse.max_von_mises,
+            refined.max_von_mises,
         ),
         (
-            Quantity::SafetyFactor,
-            sf,
+            Quantity::MaxLayerNormal,
+            changes.layer_normal,
             policy.stress_tolerance,
-            coarse.safety_factor.value,
-            refined.safety_factor.value,
-            refined.safety_factor.location,
+            coarse.max_layer_normal,
+            refined.max_layer_normal,
         ),
         (
             Quantity::MaxDeflection,
-            df,
+            changes.deflection,
             policy.deflection_tolerance,
-            coarse.max_deflection.value,
-            refined.max_deflection.value,
-            refined.max_deflection.location,
+            coarse.max_deflection,
+            refined.max_deflection,
         ),
     ];
-    for (quantity, change, tolerance, c, r, location) in checks {
-        // NaN never passes: `change <= tolerance` is false for NaN.
+    for (quantity, change, tolerance, c, r) in checks {
+        // Grows beyond the tolerance (or NaN: `change <= tolerance` is false).
         let within = change <= tolerance;
         if !within {
             return Convergence::NonConverged(NonConvergence {
                 quantity,
-                coarse: c,
-                refined: r,
+                coarse: c.value,
+                refined: r.value,
                 relative_change: change,
                 tolerance,
-                location,
+                location: r.location,
             });
         }
     }
-    Convergence::Converged {
-        stress_change: vm,
-        safety_factor_change: sf,
-        deflection_change: df,
+    let shrunk = |change: f64, tolerance: f64| change < -tolerance;
+    let (lim_vm, lim_ln, lim_d) = (
+        shrunk(changes.von_mises, policy.stress_tolerance),
+        shrunk(changes.layer_normal, policy.stress_tolerance),
+        shrunk(changes.deflection, policy.deflection_tolerance),
+    );
+    let bound = if lim_vm || lim_ln || lim_d {
+        Bound::MeshLimitedUpperBound {
+            von_mises: lim_vm,
+            layer_normal: lim_ln,
+            deflection: lim_d,
+        }
+    } else {
+        Bound::Settled
+    };
+    let max_von_mises = envelope(coarse.max_von_mises, refined.max_von_mises);
+    let max_layer_normal = envelope(coarse.max_layer_normal, refined.max_layer_normal);
+    let max_deflection = envelope(coarse.max_deflection, refined.max_deflection);
+    Convergence::Converged(Reported {
+        max_von_mises,
+        max_layer_normal,
+        safety_factor: envelope_safety_factor(&max_von_mises, &max_layer_normal, s_xy, s_z),
+        max_deflection,
+        bound,
+        changes,
+    })
+}
+
+/// `min(S_xy / σ_vm, S_z / σ_n⁺)` from envelope stresses. Strengths are not
+/// zone-scaled (strain equivalence, see [`crate::material`]), so this equals
+/// the per-node minimum.
+fn envelope_safety_factor(vm: &Extremum, ln: &Extremum, s_xy: f64, s_z: f64) -> SafetyFactor {
+    let sf_vm = if vm.value > 0.0 {
+        s_xy / vm.value
+    } else {
+        f64::INFINITY
+    };
+    let sf_ln = if ln.value > 0.0 {
+        s_z / ln.value
+    } else {
+        f64::INFINITY
+    };
+    let (sf, ext, direction, strength) = if sf_ln < sf_vm {
+        (sf_ln, ln, StressDirection::LayerNormal, s_z)
+    } else {
+        (sf_vm, vm, StressDirection::InPlane, s_xy)
+    };
+    SafetyFactor {
+        value: sf,
+        location: ext.location,
+        zone: ext.zone.unwrap_or(Zone::Shell),
+        direction,
+        stress: ext.value,
+        strength,
     }
 }
 
@@ -407,7 +560,7 @@ impl Engine {
             scratch.path(),
             "h1",
         )?;
-        let convergence = convergence(&coarse, &refined, &settings.convergence);
+        let convergence = convergence(&coarse, &refined, &settings.convergence, problem.material);
         let analysis = Analysis {
             case: problem.case.name.clone(),
             convergence,
@@ -468,13 +621,208 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::TetMesh;
+    use crate::solve::{Field, Timings};
+
+    const S_XY: f64 = 50.0;
+    const S_Z: f64 = 30.0;
+
+    fn material() -> Material {
+        Material {
+            name: "test".into(),
+            youngs_modulus: 3500.0,
+            poisson_ratio: 0.35,
+            tensile_strength_xy: S_XY,
+            tensile_strength_z: S_Z,
+        }
+    }
+
+    fn ext(value: f64, x: f64) -> Extremum {
+        Extremum {
+            value,
+            location: [x, 0.0, 0.0],
+            zone: Some(Zone::Shell),
+        }
+    }
+
+    /// A solution with only the headline values set; `x` tags locations.
+    fn sol(vm: f64, ln: f64, defl: f64, x: f64) -> Solution {
+        let zero = Duration::ZERO;
+        Solution {
+            mesh_size: 1.0,
+            nodes: 0,
+            elements: 0,
+            shell_elements: 0,
+            infill_elements: 0,
+            mixed_elements: 0,
+            exclusion_distance: 0.0,
+            excluded_nodes: 0,
+            max_von_mises: ext(vm, x),
+            max_layer_normal: ext(ln, x),
+            safety_factor: envelope_safety_factor(&ext(vm, x), &ext(ln, x), S_XY, S_Z),
+            max_deflection: Extremum {
+                value: defl,
+                location: [x, 1.0, 0.0],
+                zone: None,
+            },
+            fixtures: Vec::new(),
+            forces: Vec::new(),
+            timings: Timings {
+                mesh: zero,
+                setup: zero,
+                solve: zero,
+                post: zero,
+            },
+            field: Field {
+                mesh: TetMesh {
+                    nodes: Vec::new(),
+                    elements: Vec::new(),
+                },
+                shell_level: Vec::new(),
+                zones: Vec::new(),
+                displacement: Vec::new(),
+                stress: Vec::new(),
+                von_mises: Vec::new(),
+                layer_normal: Vec::new(),
+                safety_factor: Vec::new(),
+                excluded: Vec::new(),
+            },
+        }
+    }
+
+    fn gate(c: &Solution, r: &Solution) -> Convergence {
+        convergence(c, r, &ConvergencePolicy::default(), &material())
+    }
 
     #[test]
-    fn relative_change_edge_cases() {
-        assert_eq!(rel_change(1.0, 1.0), 0.0);
-        assert!((rel_change(1.0, 1.25) - 0.2).abs() < 1e-12);
-        assert_eq!(rel_change(f64::INFINITY, f64::INFINITY), 0.0);
-        assert!(rel_change(0.0, 1.0) > 0.99);
-        assert!(rel_change(1.0, f64::INFINITY).is_infinite());
+    fn settled_reports_the_larger_value() {
+        let Convergence::Converged(rep) =
+            gate(&sol(10.0, 1.0, 1.0, 0.0), &sol(10.5, 1.0, 1.02, 1.0))
+        else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.bound, Bound::Settled);
+        assert_eq!(rep.max_von_mises.value, 10.5);
+        assert_eq!(rep.max_von_mises.location[0], 1.0);
+        assert_eq!(rep.max_deflection.value, 1.02);
+        assert_eq!(rep.safety_factor.value, S_XY / 10.5);
+        assert!(rep.changes.von_mises > 0.0 && rep.changes.von_mises < 0.1);
+    }
+
+    #[test]
+    fn shrinking_stress_is_a_mesh_limited_upper_bound() {
+        // −20 %: the coarse (larger) value is reported and flagged.
+        let Convergence::Converged(rep) = gate(&sol(10.0, 1.0, 1.0, 0.0), &sol(8.0, 1.0, 1.0, 1.0))
+        else {
+            panic!("a shrinking stress is accepted conservatively");
+        };
+        assert_eq!(
+            rep.bound,
+            Bound::MeshLimitedUpperBound {
+                von_mises: true,
+                layer_normal: false,
+                deflection: false
+            }
+        );
+        assert_eq!(rep.max_von_mises.value, 10.0);
+        assert_eq!(rep.max_von_mises.location[0], 0.0);
+        // The safety factor comes from the envelope (unsafe side never reported).
+        assert_eq!(rep.safety_factor.value, S_XY / 10.0);
+        assert_eq!(rep.safety_factor.direction, StressDirection::InPlane);
+    }
+
+    #[test]
+    fn growing_stress_is_non_converged() {
+        // +20 % (normalized by the larger utilization: 2/12 = 16.7 %).
+        let Convergence::NonConverged(nc) =
+            gate(&sol(10.0, 1.0, 1.0, 0.0), &sol(12.0, 1.0, 1.0, 7.0))
+        else {
+            panic!("a growing stress must be refused");
+        };
+        assert_eq!(nc.quantity, Quantity::MaxVonMises);
+        assert_eq!((nc.coarse, nc.refined), (10.0, 12.0));
+        assert!(nc.relative_change > nc.tolerance);
+        assert_eq!(nc.location[0], 7.0);
+    }
+
+    #[test]
+    fn layer_normal_noise_far_below_the_governing_stress_is_ignored() {
+        // von Mises utilization 20/50 = 0.4; layer-normal 0.2 → 1.0 MPa is a
+        // utilization change of 0.027 / 0.4 = 6.7 %.
+        let Convergence::Converged(rep) =
+            gate(&sol(20.0, 0.2, 1.0, 0.0), &sol(20.0, 1.0, 1.0, 1.0))
+        else {
+            panic!("noise must not refuse");
+        };
+        assert_eq!(rep.bound, Bound::Settled);
+        assert_eq!(rep.max_layer_normal.value, 1.0);
+    }
+
+    #[test]
+    fn governing_layer_normal_growth_is_non_converged() {
+        // Layer-normal governs (13/30 > 12/50) and grows 30 %.
+        let Convergence::NonConverged(nc) =
+            gate(&sol(12.0, 10.0, 1.0, 0.0), &sol(12.0, 13.0, 1.0, 1.0))
+        else {
+            panic!("a growing governing layer-normal stress must be refused");
+        };
+        assert_eq!(nc.quantity, Quantity::MaxLayerNormal);
+    }
+
+    #[test]
+    fn layer_normal_governs_the_envelope_safety_factor() {
+        let Convergence::Converged(rep) =
+            gate(&sol(12.0, 12.0, 1.0, 0.0), &sol(12.0, 11.5, 1.0, 1.0))
+        else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.safety_factor.direction, StressDirection::LayerNormal);
+        assert_eq!(rep.safety_factor.value, S_Z / 12.0);
+        assert_eq!(rep.safety_factor.strength, S_Z);
+        assert_eq!(rep.safety_factor.location[0], 0.0);
+    }
+
+    #[test]
+    fn deflection_rules() {
+        // Grows 1.0 → 1.1 (9.1 % > 5 %): mesh too coarse, refused.
+        let Convergence::NonConverged(nc) =
+            gate(&sol(10.0, 1.0, 1.0, 0.0), &sol(10.0, 1.0, 1.1, 1.0))
+        else {
+            panic!("a growing deflection must be refused");
+        };
+        assert_eq!(nc.quantity, Quantity::MaxDeflection);
+        // Shrinks 1.0 → 0.9: the larger is reported as an upper bound.
+        let Convergence::Converged(rep) =
+            gate(&sol(10.0, 1.0, 1.0, 0.0), &sol(10.0, 1.0, 0.9, 1.0))
+        else {
+            panic!("a shrinking deflection is accepted conservatively");
+        };
+        assert_eq!(rep.max_deflection.value, 1.0);
+        assert_eq!(
+            rep.bound,
+            Bound::MeshLimitedUpperBound {
+                von_mises: false,
+                layer_normal: false,
+                deflection: true
+            }
+        );
+    }
+
+    #[test]
+    fn non_finite_values_are_refused() {
+        assert!(matches!(
+            gate(&sol(10.0, 1.0, 1.0, 0.0), &sol(f64::NAN, 1.0, 1.0, 1.0)),
+            Convergence::NonConverged(_)
+        ));
+        assert!(matches!(
+            gate(
+                &sol(10.0, 1.0, 1.0, 0.0),
+                &sol(10.0, 1.0, f64::INFINITY, 1.0)
+            ),
+            Convergence::NonConverged(_)
+        ));
+        assert_eq!(signed_change(1.0, 1.0, 0.0), 0.0);
+        assert!((signed_change(1.0, 1.25, 1.25) - 0.2).abs() < 1e-12);
+        assert!((signed_change(1.25, 1.0, 1.25) + 0.2).abs() < 1e-12);
     }
 }
