@@ -405,7 +405,9 @@ fn an_open_s_curve_keeps_the_profile_upright_and_a_straight_open_path_is_a_prism
 /// A climb that turns VERTICAL (the conveyor's tower): 40 mm flat along +X, a 30 mm-radius
 /// quarter bend up, then 40 mm straight up — with the per-point `up` turning from +Z to −X
 /// with the path (the climb angle φ: up = (−sin φ, 0, cos φ)).
-fn tower() -> (Vec<(f64, f64, f64)>, Vec<(f64, f64, f64)>) {
+type P3 = (f64, f64, f64);
+
+fn tower() -> (Vec<P3>, Vec<P3>) {
     let mut pts = Vec::new();
     let mut ups = Vec::new();
     for i in 0..8 {

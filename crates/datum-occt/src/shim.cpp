@@ -18,6 +18,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <array>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -3872,25 +3874,30 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
       throw std::runtime_error("could not build the auxiliary spine");
     }
 
-    // ---- stretches: pieces turning <= PP_PIECE_TURN each ------------------------------
-    // A loop is built from them (sewn); an open path is swept whole, and its stretches
-    // only serve the self-intersection check below.
+    // ---- stretches: pieces turning <= PP_PIECE_TURN each, balanced -------------------
+    // A loop is built from them (sewn); for an open path they only scope the
+    // self-intersection check below. The cuts split the total turning EVENLY, so no
+    // stretch is a sliver.
+    std::vector<double> cum(st.size(), 0.0);
+    for (std::size_t k = 1; k < st.size(); ++k) {
+      cum[k] = cum[k - 1] + st[k - 1].d1.Angle(st[k].d1);
+    }
+    const double total_turn = cum.back();
+    std::size_t np = static_cast<std::size_t>(std::ceil(total_turn / PP_PIECE_TURN - 1e-9));
+    np = std::max<std::size_t>(np, closed ? 4 : 1);
     std::vector<std::size_t> cuts;
     cuts.push_back(0);
-    double turn = 0.0;
-    for (std::size_t k = 1; k < st.size(); ++k) {
-      turn += st[k - 1].d1.Angle(st[k].d1);
-      if (turn >= PP_PIECE_TURN && k + 1 < st.size()) {
-        cuts.push_back(k);
-        turn = 0.0;
+    for (std::size_t j = 1; j < np; ++j) {
+      const double target = total_turn * static_cast<double>(j) / static_cast<double>(np);
+      std::size_t k = static_cast<std::size_t>(
+          std::lower_bound(cum.begin(), cum.end(), target) - cum.begin());
+      if (total_turn <= 0.0) {
+        k = st.size() * j / np;  // a straight loop cannot happen; keep cuts ordered anyway
       }
+      k = std::min(std::max(k, cuts.back() + 1), st.size() - 1 - (np - j));
+      cuts.push_back(k);
     }
     cuts.push_back(st.size() - 1);
-    if (closed && cuts.size() < 4) {
-      // A loop needs at least three stretches to sew (a loop turns >= 2*pi, so this only
-      // guards a degenerate fit): split evenly instead.
-      cuts = {0, st.size() / 3, 2 * st.size() / 3, st.size() - 1};
-    }
     // The loop's last station IS its first (periodic spine): reuse it bit-for-bit so the
     // closing stretch meets the first one exactly.
     if (closed) {
@@ -3898,50 +3905,115 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
       st.back() = st.front();
       st.back().u = ulast;
     }
-    const std::size_t np = cuts.size() - 1;
     const double margin = 0.25 * (u1 - u0) / static_cast<double>(np);
+    // The guide range for the spine stretch [ua, ub]: the same stretch of the auxiliary
+    // spine, a little longer (a periodic loop guide may run past the seam; an open one
+    // is clamped).
+    auto guide_range = [&](double ua, double ub, double& ga, double& gb) {
+      ga = ua - margin;
+      gb = ub + margin;
+      if (!closed) {
+        ga = std::max(ga, u0);
+        gb = std::min(gb, u1);
+      }
+    };
     std::vector<PipePiece> pieces;
-    const bool need_pieces = closed || np >= 3;
-    if (need_pieces) {
+    if (closed) {
       for (std::size_t i = 0; i < np; ++i) {
-        const SpineStation& a = st[cuts[i]];
-        const SpineStation& b = st[cuts[i + 1]];
-        // The stretch's guide: the same stretch of the auxiliary spine, a little longer (a
-        // periodic loop guide may run past the seam; an open one is clamped).
-        double ga = a.u - margin, gb = b.u + margin;
-        if (!closed) {
-          ga = std::max(ga, u0);
-          gb = std::min(gb, u1);
-        }
-        pieces.push_back(pipe_piece(curve, a, b, /*seat_end=*/closed, face, guide, ga, gb));
+        double ga = 0.0, gb = 0.0;
+        guide_range(st[cuts[i]].u, st[cuts[i + 1]].u, ga, gb);
+        pieces.push_back(
+            pipe_piece(curve, st[cuts[i]], st[cuts[i + 1]], /*seat_end=*/true, face, guide, ga, gb));
       }
     }
 
     // ---- global self-intersection: non-adjacent stretches must stay apart ------------
     // Two stretches sharing an end (consecutive, or last + first of a loop) together turn
     // < pi, so with no local fold their sweeps meet only in the shared section; every
-    // OTHER pair must be strictly apart (exact BRepExtrema distance, bbox prefilter).
-    std::vector<Bnd_Box> boxes;
-    for (const PipePiece& pc : pieces) {
-      Bnd_Box bx;
-      BRepBndLib::Add(pc.solid, bx);
-      bx.Enlarge(PP_TOUCH_TOL);
-      boxes.push_back(bx);
+    // OTHER pair must be strictly apart. Every point of a stretch lies within R (the
+    // profile's largest reach from its origin) of a spine point, and every spine point
+    // within one station spacing of a station: so only material near station pairs closer
+    // than 2R + both spacings can touch. Such pairs are found on a deterministic grid, and
+    // the EXACT distance (BRepExtrema) is taken between short sub-stretches covering just
+    // those stations — sound, and cheap unless the path really comes close to itself.
+    double reach_max = 0.0;
+    for (const gp_XY& q : prof) {
+      reach_max = std::max(reach_max, q.Modulus());
     }
-    for (std::size_t i = 0; i < pieces.size(); ++i) {
-      for (std::size_t j = i + 2; j < pieces.size(); ++j) {
+    std::vector<double> spacing(np, 0.0);
+    std::vector<Bnd_Box> sboxes(np);
+    for (std::size_t i = 0; i < np; ++i) {
+      for (std::size_t k = cuts[i]; k <= cuts[i + 1]; ++k) {
+        if (k < cuts[i + 1]) {
+          spacing[i] = std::max(spacing[i], st[k].p.Distance(st[k + 1].p));
+        }
+        sboxes[i].Add(st[k].p);
+      }
+      sboxes[i].Enlarge(reach_max + spacing[i] + PP_TOUCH_TOL);
+    }
+    for (std::size_t i = 0; i < np; ++i) {
+      for (std::size_t j = i + 2; j < np; ++j) {
         if (closed && i == 0 && j == np - 1) {
           continue;  // the loop's last stretch shares the seam section with the first
         }
-        if (boxes[i].IsOut(boxes[j])) {
+        if (sboxes[i].IsOut(sboxes[j])) {
           continue;
         }
-        BRepExtrema_DistShapeShape dss(pieces[i].solid, pieces[j].solid);
+        const double thr = 2.0 * reach_max + spacing[i] + spacing[j] + PP_TOUCH_TOL;
+        std::map<std::array<long, 3>, std::vector<std::size_t>> grid;
+        auto cell = [&](const gp_Pnt& p) {
+          return std::array<long, 3>{static_cast<long>(std::floor(p.X() / thr)),
+                                     static_cast<long>(std::floor(p.Y() / thr)),
+                                     static_cast<long>(std::floor(p.Z() / thr))};
+        };
+        for (std::size_t m = cuts[j]; m <= cuts[j + 1]; ++m) {
+          grid[cell(st[m].p)].push_back(m);
+        }
+        std::size_t ki0 = st.size(), ki1 = 0, mj0 = st.size(), mj1 = 0;
+        for (std::size_t k = cuts[i]; k <= cuts[i + 1]; ++k) {
+          const std::array<long, 3> c = cell(st[k].p);
+          for (long dx = -1; dx <= 1; ++dx) {
+            for (long dy = -1; dy <= 1; ++dy) {
+              for (long dz = -1; dz <= 1; ++dz) {
+                auto it = grid.find({c[0] + dx, c[1] + dy, c[2] + dz});
+                if (it == grid.end()) {
+                  continue;
+                }
+                for (std::size_t m : it->second) {
+                  if (st[k].p.Distance(st[m].p) <= thr) {
+                    ki0 = std::min(ki0, k);
+                    ki1 = std::max(ki1, k);
+                    mj0 = std::min(mj0, m);
+                    mj1 = std::max(mj1, m);
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (ki0 > ki1) {
+          continue;  // the spines never come within reach: apart
+        }
+        // The sub-stretches holding all material that could touch (one station beyond
+        // the close ones on each side, within the stretch).
+        auto sub = [&](std::size_t a, std::size_t b, std::size_t lo, std::size_t hi) {
+          a = a > lo ? a - 1 : lo;
+          b = std::min(b + 1, hi);
+          if (a == b) {
+            b < hi ? ++b : --a;
+          }
+          double ga = 0.0, gb = 0.0;
+          guide_range(st[a].u, st[b].u, ga, gb);
+          return pipe_piece(curve, st[a], st[b], /*seat_end=*/false, face, guide, ga, gb).solid;
+        };
+        const TopoDS_Shape si = sub(ki0, ki1, cuts[i], cuts[i + 1]);
+        const TopoDS_Shape sj = sub(mj0, mj1, cuts[j], cuts[j + 1]);
+        BRepExtrema_DistShapeShape dss(si, sj);
         if (!dss.IsDone()) {
           throw std::runtime_error("could not check the sweep for self-intersection");
         }
         if (dss.Value() <= PP_TOUCH_TOL) {
-          const gp_Pnt q = dss.NbSolution() > 0 ? dss.PointOnShape1(1) : st[cuts[i]].p;
+          const gp_Pnt q = dss.NbSolution() > 0 ? dss.PointOnShape1(1) : st[ki0].p;
           throw std::runtime_error("the swept solid intersects itself near " + pp_point(q) +
                                    ": the path passes through its own profile there");
         }

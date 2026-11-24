@@ -342,7 +342,9 @@ struct OcctCtx {
   // same parameters). Frame: the profile's local +Z runs along the TRUE tangent and its
   // local +Y along `up` with the tangential part removed, at every station (an auxiliary
   // spine in normal-plane mode — never Frenet), so every section stays perpendicular to
-  // the path and never twists or flips. Throws for: too few points (open < 2, closed < 3),
+  // the path and never twists or flips. A loop is built from open stretches (each turning
+  // <= 1.5 rad, seated at both ends with the same station frames) sewn into one solid —
+  // OCCT's guide law cannot sweep a closed spine. Throws for: too few points (open < 2, closed < 3),
   // a non-finite point, consecutive (or last/first) points closer than 1e-4 mm, collinear
   // loop points, a zero/non-finite `up`, a wrong `up` count, consecutive per-point `up`s
   // more than 90 deg apart, a path running within 1 deg of `up`, a bend tighter than the

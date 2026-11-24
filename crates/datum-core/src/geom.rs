@@ -706,7 +706,7 @@ pub fn validate_point_path(spec: &PointPathSpec) -> Result<(), PointPathDefect> 
                 (c.0 * c.0 + c.1 * c.1 + c.2 * c.2).sqrt() / alen
             })
             .fold(0.0_f64, f64::max);
-        if !(off >= POINT_PATH_MIN_SPACING) {
+        if off.is_nan() || off < POINT_PATH_MIN_SPACING {
             return Err(PointPathDefect::CollinearLoop);
         }
     }
