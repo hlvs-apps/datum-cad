@@ -991,7 +991,8 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   a material (`petg`, …). Any other assignment target (e.g. `xs[0] = v;`) is rejected.
 - A part's process, settings and material belong to its **geometry**: `let b = a;` makes
   `b` the same part (giving `a` and `b` different processes, settings or materials is
-  `E0707`). Set them on an
+  `E0707` — and so is any part written differently by two bindings, e.g. two calls of a
+  helper `fn`). Set them on an
   `assembly(...)` result and its members inherit them (a member's own setting wins; a
   `union(...)` passes nothing on; one part in two assemblies that make it differently is
   `E0707`).

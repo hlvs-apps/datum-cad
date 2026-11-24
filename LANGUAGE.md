@@ -846,7 +846,10 @@ expr_or_assign := expr ( '=' expr )? ';'
   target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
 - **A part's process, settings and material belong to its geometry.** Two names bound to the
   same geometry (`let b = a;`) are one part: an assignment through either applies to both;
-  two names that WRITE different processes, settings or materials are `E0707`, and so is a
+  two BINDINGS that WRITE different processes, settings or materials are `E0707` — a binding
+  is one `let` / parameter / loop-variable instance, so two calls of one function writing
+  different values are `E0707` whatever their parameters are called; one binding may
+  re-assign its own value only while no other binding has written that field — and so is a
   name emitted or assembled with another process than the one assigned through the other
   name (a name that assigned nothing is made by the build default, which agrees with an
   assignment of that same process). An assignment on an **assembly** (the `assembly(...)` result) is inherited by

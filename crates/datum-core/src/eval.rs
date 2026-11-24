@@ -222,14 +222,84 @@ pub fn evaluate_for_configure(
 // Runtime values
 // ---------------------------------------------------------------------------
 
-/// The last `.process` and `.material` writes to one part's geometry, each with the
-/// binding name it was written through (see `Evaluator::part_writers`).
+/// The `.process` and `.material` writes to one part's geometry (see
+/// `Evaluator::part_writers`).
 #[derive(Clone, Debug, Default)]
 struct PartWriters {
-    /// `(name, process ident, settings)` of the last `.process` write.
-    process: Option<(String, String, BTreeMap<String, Quantity>)>,
-    /// `(name, material ident)` of the last `.material` write.
-    material: Option<(String, &'static str)>,
+    /// `(process ident, settings)` as written by `.process`.
+    process: Option<FieldWriters<(String, BTreeMap<String, Quantity>)>>,
+    /// The material ident written by `.material`.
+    material: Option<FieldWriters<&'static str>>,
+}
+
+/// The writes of ONE manufacturing field of one part (W3a review). The rule (`E0707`):
+/// every BINDING that writes the field must write the same value. A binding is one
+/// `let` / parameter / loop variable instance ([`Scope::lookup_serial`]) — not a name:
+/// two calls of one function, two loop iterations, or two names are two bindings,
+/// whatever they are called. Re-writing through the SAME binding is a plain update
+/// while no other binding has written the field.
+///
+/// Every check keeps the invariant that all bindings that wrote agree on [`Self::value`]
+/// (or only one binding wrote), so remembering the value and the two most recent
+/// distinct writers is enough — O(1) per write, never a scan of the history.
+#[derive(Clone, Debug)]
+struct FieldWriters<V> {
+    /// The value every writer agrees on (the last write).
+    value: V,
+    /// The two most recent DISTINCT bindings that wrote it, oldest first:
+    /// `(binding serial, binding name)`.
+    writers: Vec<(u64, String)>,
+}
+
+impl<V: PartialEq> FieldWriters<V> {
+    /// A binding other than `serial` that wrote this field with a value other than
+    /// `value` — the `E0707` conflict, by that binding's name — if there is one.
+    fn conflict(&self, serial: u64, value: &V) -> Option<&str> {
+        if self.value == *value {
+            return None;
+        }
+        self.writers
+            .iter()
+            .rev()
+            .find(|(s, _)| *s != serial)
+            .map(|(_, n)| n.as_str())
+    }
+
+    /// Record an (agreeing) write of `value` through binding `serial` named `name`.
+    fn record(slot: &mut Option<Self>, serial: u64, name: &str, value: V) {
+        match slot.as_mut() {
+            Some(fw) => fw.value = value,
+            None => {
+                *slot = Some(FieldWriters {
+                    value,
+                    writers: Vec::new(),
+                })
+            }
+        }
+        let Some(fw) = slot.as_mut() else {
+            return;
+        };
+        if let Some(pos) = fw.writers.iter().position(|(s, _)| *s == serial) {
+            let w = fw.writers.remove(pos);
+            fw.writers.push(w);
+        } else {
+            fw.writers.push((serial, name.to_string()));
+            if fw.writers.len() > 2 {
+                fw.writers.remove(0);
+            }
+        }
+    }
+}
+
+/// `the same part (bound to `a`)` — the other writer of an `E0707`, named so that a
+/// same-named binding (another call of the function, another loop iteration) reads
+/// as what it is.
+fn other_binding(other: &str, name: &str) -> String {
+    if other == name {
+        format!("through another binding also named `{other}`")
+    } else {
+        format!("bound to `{other}`")
+    }
 }
 
 /// `fdm` / `fdm { infill: 1.0 }` — a process assignment as written, for E0707.
@@ -384,10 +454,10 @@ struct Evaluator<'a> {
     emits: Vec<EmittedDeliverable>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
-    /// The LAST `part.process` / `part.material` write to each part's geometry and the
-    /// NAME it was written through (W2 review): a later write through ANOTHER name
-    /// bound to the same geometry that disagrees is `E0707`, never a silent
-    /// last-wins. Writes through the same name are plain reassignments.
+    /// The `part.process` / `part.material` writes to each part's geometry, per
+    /// BINDING (W2 + W3a review): a write through another binding of the same geometry
+    /// that disagrees is `E0707`, never a silent last-wins — whatever the bindings are
+    /// named ([`FieldWriters`]). Re-writes through one binding are plain updates.
     part_writers: BTreeMap<ShapeId, PartWriters>,
     /// Which override names actually matched a `main` argument. After the run,
     /// any unmatched override is reported (a typo'd variable is a clean error).
@@ -1501,22 +1571,24 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         };
         if let Some(shape) = current.as_shape() {
+            let serial = scope.lookup_serial(name).unwrap_or(0);
+            let written = (process.clone(), settings.clone());
             let writers = self.part_writers.entry(shape).or_default();
-            if let Some((other, ident, set)) = &writers.process {
-                if other != name && (ident != &process || set != &settings) {
+            if let Some(fw) = &writers.process {
+                if let Some(other) = fw.conflict(serial, &written) {
                     let msg = format!(
-                        "this part's process is {} here, but the same part (bound to `{}`) \
-                         was assigned {}; a part has one process and one set of settings — \
-                         build a separate part (call the builder again) for each",
+                        "this part's process is {} here, but the same part ({}) was assigned \
+                         {}; a part has one process and one set of settings — build a \
+                         separate part (call the builder again) for each",
                         describe_process(&process, &settings),
-                        other,
-                        describe_process(ident, set)
+                        other_binding(other, name),
+                        describe_process(&fw.value.0, &fw.value.1)
                     );
                     self.fatal(msg, value.span(), "E0707");
                     return Err(Abort);
                 }
             }
-            writers.process = Some((name.to_string(), process.clone(), settings.clone()));
+            FieldWriters::record(&mut writers.process, serial, name, written);
             let spec = self.design.manufacturing.parts.entry(shape).or_default();
             spec.process = Some(process.clone());
             spec.settings = settings;
@@ -1601,20 +1673,23 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        let serial = scope.lookup_serial(name).unwrap_or(0);
         let writers = self.part_writers.entry(shape).or_default();
-        if let Some((other, ident)) = &writers.material {
-            if other != name && *ident != material.ident {
+        if let Some(fw) = &writers.material {
+            if let Some(other) = fw.conflict(serial, &material.ident) {
                 let msg = format!(
-                    "this part's material is `{}` here, but the same part (bound to `{}`) was \
-                     assigned `{}`; a part has one material — build a separate part (call the \
-                     builder again) for each",
-                    material.ident, other, ident
+                    "this part's material is `{}` here, but the same part ({}) was assigned \
+                     `{}`; a part has one material — build a separate part (call the builder \
+                     again) for each",
+                    material.ident,
+                    other_binding(other, name),
+                    fw.value
                 );
                 self.fatal(msg, value.span(), "E0707");
                 return Err(Abort);
             }
         }
-        writers.material = Some((name.to_string(), material.ident));
+        FieldWriters::record(&mut writers.material, serial, name, material.ident);
         let spec = self.design.manufacturing.parts.entry(shape).or_default();
         spec.material = Some(material.ident.to_string());
         spec.material_span = Some(value.span());
@@ -5454,6 +5529,13 @@ impl<'a> Evaluator<'a> {
 /// A flat local scope: a `Vec` of bindings searched most-recent-first.
 struct Scope {
     bindings: Vec<(String, Value)>,
+    /// Each binding's SERIAL, index-aligned with the live prefix of [`Self::bindings`]
+    /// (the identity of one `let` / parameter / loop-variable instance — two calls or
+    /// iterations binding the same name are two serials). Callers shrink `bindings`
+    /// with `truncate`; `bind` re-aligns this before it pushes, so entries
+    /// `0..bindings.len()` are always the live bindings'. Used only for equality
+    /// ([`FieldWriters`]); never observable.
+    serials: Vec<u64>,
     /// Parallel argument-provenance tags, keyed by binding name. Populated ONLY in
     /// `datum configure` mode (otherwise stays empty). A name with no tag here is
     /// treated as [`crate::ir::Provenance::None`].
@@ -5464,18 +5546,36 @@ impl Scope {
     fn new() -> Self {
         Scope {
             bindings: Vec::new(),
+            serials: Vec::new(),
             prov: Vec::new(),
         }
     }
 
     fn bind(&mut self, name: String, value: Value) {
+        self.push_serial();
         self.bindings.push((name, value));
     }
 
     /// Bind a value AND its argument-provenance tag (configure mode).
     fn bind_prov(&mut self, name: String, value: Value, prov: crate::ir::Provenance) {
         self.prov.push((name.clone(), prov));
+        self.push_serial();
         self.bindings.push((name, value));
+    }
+
+    /// Re-align [`Self::serials`] with the (possibly truncated) bindings and push a
+    /// fresh serial for the binding about to be pushed.
+    fn push_serial(&mut self) {
+        static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.serials.truncate(self.bindings.len());
+        self.serials
+            .push(NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// The serial of the binding `name` resolves to (the most recent), if bound.
+    fn lookup_serial(&self, name: &str) -> Option<u64> {
+        let i = self.bindings.iter().rposition(|(n, _)| n == name)?;
+        self.serials.get(i).copied()
     }
 
     /// The most-recent provenance tag for `name`, if any was recorded.
