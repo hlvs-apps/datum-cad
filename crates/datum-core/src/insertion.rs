@@ -550,6 +550,11 @@ fn solve_order_located(
         handles.push(h);
         boxes.push(b);
     }
+    // RETAINED JOINTS (W5): a member withdrawn through its parent JOINT moves the way
+    // that joint is assembled — a keyed joint turns to its assembly pose first (the
+    // turn itself swept against every present part), a snap joint passes its partner's
+    // hooks through the CERTIFIED interference region only (OV3).
+    let motions = joint_motions(design, graph, solved, &parents, &handles, backend);
     let project = |b: &crate::geom::BBox, d: [f64; 3]| -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
@@ -592,23 +597,72 @@ fn solve_order_located(
             let retraction = (far - lo).max(0.0) + RETRACTION_MARGIN_MM;
             let mut statics = Vec::new();
             let mut excused = Vec::new();
+            let mut moving = handles[m];
             for o in 0..n {
                 if o != m && present[o] {
-                    statics.push(handles[o]);
+                    let h = match &motions[m] {
+                        JointMotion::Snap {
+                            partner,
+                            carved_partner: Some(c),
+                            ..
+                        } if *partner == o => *c,
+                        _ => handles[o],
+                    };
+                    statics.push(h);
                     excused.push(coaxially_mated(design, graph, m, o));
                 }
             }
-            let status = sweep_overlap_status(
-                backend,
-                handles[m],
-                d,
-                retraction,
-                sample_count(retraction),
-                &statics,
-                &excused,
-                false,
-                PRESS_FIT_ALLOWANCE,
-            );
+            let mut pre = Status::Pass;
+            match &motions[m] {
+                JointMotion::Snap {
+                    carved_self: Some(c),
+                    ..
+                } => moving = *c,
+                JointMotion::Snap {
+                    carved_partner: None,
+                    carved_self: None,
+                    ..
+                } => pre = Status::Indeterminate,
+                JointMotion::Keyed { axis, loc, angle } => {
+                    let r = crate::joint::reach_from(*loc, &boxes[m]).max(1.0);
+                    pre = conservative_twist_clearance(
+                        backend,
+                        moving,
+                        &statics,
+                        *axis,
+                        *loc,
+                        *angle,
+                        JOINT_TWIST_SAFE_STEP_MM / r,
+                    );
+                    match rotate_about_axis(backend, moving, *axis, *loc, *angle) {
+                        Ok(h) => moving = h,
+                        Err(_) => pre = Status::Indeterminate,
+                    }
+                }
+                _ => {}
+            }
+            let status = if pre == Status::Fail {
+                Status::Fail
+            } else {
+                let swept = sweep_overlap_status(
+                    backend,
+                    moving,
+                    d,
+                    retraction,
+                    sample_count(retraction),
+                    &statics,
+                    &excused,
+                    false,
+                    PRESS_FIT_ALLOWANCE,
+                );
+                match (pre, swept) {
+                    (_, Status::Fail) => Status::Fail,
+                    (Status::Indeterminate, _) | (_, Status::Indeterminate) => {
+                        Status::Indeterminate
+                    }
+                    _ => Status::Pass,
+                }
+            };
             match status {
                 Status::Pass => {
                     first_clear.get_or_insert(m);
@@ -663,6 +717,117 @@ fn solve_order_located(
             detail,
         };
     }
+}
+
+/// The arc (mm) a keyed joint's assembly turn may move its outermost point between two
+/// samples of the turn sweep — below the thinnest printable wall, so a lip cannot tunnel.
+pub const JOINT_TWIST_SAFE_STEP_MM: f64 = 0.4;
+
+/// How a member is withdrawn through its parent connector when that is a retained joint.
+#[derive(Clone, Debug)]
+enum JointMotion {
+    /// Not a joint (or no joint motion): the plain straight withdrawal.
+    Straight,
+    /// A keyed joint: turn by `angle` about `axis` through `loc` (to the assembly pose),
+    /// then withdraw straight.
+    Keyed {
+        axis: [f64; 3],
+        loc: [f64; 3],
+        angle: f64,
+    },
+    /// A snap joint: straight, with the receiver's CERTIFIED interference region carved
+    /// out — of the partner (`carved_partner`, the member is the mover) or of the member
+    /// itself (`carved_self`, the member is the receiver). Both `None`: the region could
+    /// not be built (indeterminate, never a bypass).
+    Snap {
+        partner: usize,
+        carved_partner: Option<Handle>,
+        carved_self: Option<Handle>,
+    },
+}
+
+/// The joint motion of every member (index-aligned with the graph's parts).
+fn joint_motions(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    parents: &[Option<usize>],
+    handles: &[Handle],
+    backend: &mut impl GeometryBackend,
+) -> Vec<JointMotion> {
+    let n = graph.parts.len();
+    let mut out = vec![JointMotion::Straight; n];
+    if design.joints.is_empty() {
+        return out;
+    }
+    let resolver = design.manufacturing_resolver();
+    for (m, motion) in out.iter_mut().enumerate().skip(1) {
+        let Some(edge) = parents.get(m).copied().flatten().and_then(|e| graph.edges.get(e)) else {
+            continue;
+        };
+        let Some(conn) = design.connectors.get(edge.connector) else {
+            continue;
+        };
+        let Some(spec) = conn.kind.joint().and_then(|k| design.joints.get(k)) else {
+            continue;
+        };
+        // The receiver is the member owning the connector's first interface.
+        let recv = if crate::assembly::interface_owner(design, conn.a) == Some(edge.b) {
+            edge.b
+        } else {
+            edge.a
+        };
+        let partner = if edge.a == m { edge.b } else { edge.a };
+        let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, recv)
+        else {
+            continue;
+        };
+        let sign = if m == recv { -1.0 } else { 1.0 };
+        match spec.style {
+            crate::joint::JointStyle::Keyed => {
+                let (axis, angle) = match spec.kind {
+                    crate::joint::JointKind::Ball => (w.z_axis(), std::f64::consts::FRAC_PI_2),
+                    crate::joint::JointKind::Hinge => (
+                        [w.rot[0][0], w.rot[1][0], w.rot[2][0]],
+                        crate::joint::keyed_hinge_assembly_angle(spec),
+                    ),
+                };
+                *motion = JointMotion::Keyed {
+                    axis,
+                    loc: w.trans,
+                    angle: sign * angle,
+                };
+            }
+            crate::joint::JointStyle::Snap { .. } => {
+                let tol = |member: usize| {
+                    graph
+                        .parts
+                        .get(member)
+                        .and_then(|p| resolver.part(p.shape).fdm)
+                        .map(|s| crate::joint::size_tolerance(&s))
+                        .unwrap_or_else(|| crate::joint::size_tolerance(&spec.sizing))
+                };
+                let mover = if recv == edge.a { edge.b } else { edge.a };
+                let deflection = crate::joint::snap_deflection(spec, tol(mover), tol(recv));
+                let carved = crate::joint::certified_region(spec, deflection, &w, backend)
+                    .and_then(|region| backend.cut(handles[recv], region).ok());
+                *motion = if m == recv {
+                    JointMotion::Snap {
+                        partner,
+                        carved_partner: None,
+                        carved_self: carved,
+                    }
+                } else {
+                    JointMotion::Snap {
+                        partner,
+                        carved_partner: carved,
+                        carved_self: None,
+                    }
+                };
+            }
+        }
+    }
+    out
 }
 
 /// Decide whether `candidate` can be inserted (along `+Z`, from the retracted start
