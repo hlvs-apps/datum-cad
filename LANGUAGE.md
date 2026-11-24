@@ -890,7 +890,7 @@ fn main() {
     plate.material = aluminium_6061;
     let clip = clip_part();
     clip.process = fdm { infill: 1.0 };  // solid clip; other settings inherited
-    clip.material = pla;
+    clip.material = petg;
     emit plate;
     emit clip;
 }
@@ -1541,7 +1541,7 @@ fn beam() -> Solid {
 fn main() {
     process fdm { infill: 1.0 };
     let b = beam();
-    b.material = pla;        // REQUIRED: FEM never assumes a material (E0804)
+    b.material = petg;        // REQUIRED: FEM never assumes a material (E0804)
     emit b;
 }
 ```
@@ -1563,7 +1563,7 @@ fn main() {
   are fine). At least one fixture is required (`E0801`). A force region overlapping a fixture is
   `E0808`; a piece of the part with no fixture is `E0809`.
 - **The part** is ONE solid (an `assembly(...)` is `E0800`: give each member its own case). Its
-  **material is required** — `part.material = pla;` on the part or an enclosing assembly
+  **material is required** — `part.material = petg;` on the part or an enclosing assembly
   (`E0804`) — and so is its **process** — `process fdm;` in `fn main` or `part.process = fdm;`
   (`E0812`): FEM assumes neither. An `fdm` part's print model is its resolved `fdm { … }`
   settings (perimeters × line width of solid shell, the rest infill of stiffness `E · infill^k`);
@@ -1661,10 +1661,10 @@ translations and leaves the rotations INTENTIONALLY free; a `Hinge` leaves only 
 ```datum
 fn main() {
     process fdm;
-    let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
+    let j = ball_joint(10mm, 20deg, 360deg, snap, pla);              // fingers sized for PLA
     let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);   // socket on the cup's bar
     let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);
-    cup.material = pla;                                              // snap fingers need one
+    cup.material = pla;                                               // snap fingers need one
     let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);      // ball hangs into it
     let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
     hanger.material = pla;

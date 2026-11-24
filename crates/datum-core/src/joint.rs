@@ -1943,7 +1943,7 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
                          the recoverable snap strain and the forces depend on it",
                         spec.kind.name()
                     ),
-                    format!("give it a material: `{rname}.material = pla;` (or pla / abs)"),
+                    format!("give it a material: `{rname}.material = petg;` (or pla / abs)"),
                 ));
                 return p;
             };
@@ -4529,7 +4529,7 @@ mod tests {
             .iter()
             .find(|d| d.code.as_deref() == Some("E0726"))
             .expect("E0726");
-        assert!(d.message.contains("a.material = pla;"), "{}", d.message);
+        assert!(d.message.contains("a.material = petg;"), "{}", d.message);
         // A metal has no permissible snap strain: indeterminate, never a pass.
         let r = compile(&ball_src(
             "",
