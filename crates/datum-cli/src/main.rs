@@ -1252,16 +1252,22 @@ static ALLOW_INDETERMINATE: std::sync::atomic::AtomicBool =
 ///
 /// `DATUM_JOINT_KERNEL=off` forces the stub for the kernel half (a diagnostic knob: the
 /// kernel proofs then read INDETERMINATE — exit 3 before a write — never a pass).
+///
+/// `DATUM_JOINT_MEMO=off` proves every joint on its own instead of reusing the verdict of
+/// a structurally identical joint (the verdicts are identical; a debugging knob).
 fn joint_report(design: &datum_core::ir::Design) -> datum_core::joint::JointReport {
+    let options = datum_core::joint::KernelOptions {
+        memo: !std::env::var("DATUM_JOINT_MEMO").is_ok_and(|v| v == "off"),
+    };
     if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
         let mut backend = datum_core::geom::StubBackend::new();
-        return datum_core::joint::report(design, &mut backend);
+        return datum_core::joint::report_with(design, &mut backend, options);
     }
     #[cfg(feature = "occt")]
     let mut backend = datum_occt::OcctBackend::new();
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
-    datum_core::joint::report(design, &mut backend)
+    datum_core::joint::report_with(design, &mut backend, options)
 }
 
 /// D13 enforcement of a computed joint report: render the kernel diagnostics (the
