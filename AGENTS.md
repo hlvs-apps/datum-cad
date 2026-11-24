@@ -265,6 +265,19 @@ docker run --rm --network host --init \
 `--network host` is the configuration known to work on the dev box;
 `--entrypoint bash` replaces the base image's `datum` entrypoint; the trailing
 `chown` hands the root-owned build files back to the host user (use your uid).
+Under `--network host` every container shares ONE abstract X socket namespace, while
+`xvfb-run -a` only looks at the container's own `/tmp` and always picks `:99`: when two
+gates run at once, the second Xvfb cannot start (or a client reaches the OTHER
+container's server and dies with it). Give concurrent gates distinct displays —
+`xvfb-run -n <unique number>` instead of `-a`.
+
+**Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with
+its own `OcctBackend`, so every OCCT entry point that touches process-global kernel
+state is serialized in the shim (`exchange_mutex` STEP/XCAF, `hlr_mutex` HLR,
+`blend_mutex` fillets/chamfers, `render_mutex` GL) and the kernel's lazily-created
+globals are built once in `new_ctx()`. A new shim op on such a path takes the SAME
+lock — never a fresh function-local mutex, which only serializes the op against
+itself.
 
 #### Regression contracts (they fail loudly — read the message)
 
