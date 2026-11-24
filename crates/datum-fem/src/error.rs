@@ -196,8 +196,8 @@ pub enum FemError {
     /// The load case has no force with a nonzero vector (the result would be a
     /// trivially zero stress field).
     NoLoad,
-    /// More than half of a force region's load sits on fixed nodes, so the
-    /// structure would never feel it.
+    /// More than [`crate::case::MAX_FIXTURE_SHARE`] (5 %) of a force
+    /// region's load sits on fixed nodes, where the structure never feels it.
     LoadAbsorbedByFixture {
         /// The force region's name.
         name: String,
@@ -335,8 +335,9 @@ impl fmt::Display for FemError {
                 applied_fraction,
             } => write!(
                 f,
-                "force region `{name}` overlaps a fixture: only {:.1} % of its force reaches free nodes",
-                applied_fraction * 100.0
+                "force region `{name}` overlaps a fixture: {:.1} % of its load would sit on fixed nodes \
+                 (at most 5 % is redistributed); move the load off the support",
+                (1.0 - applied_fraction) * 100.0
             ),
             FemError::Unconstrained {
                 component,

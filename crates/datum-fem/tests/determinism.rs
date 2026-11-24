@@ -173,6 +173,8 @@ fn vtu_export_round_trips() {
         "displacement",
         "von_mises",
         "layer_normal_stress",
+        "layer_shear_stress",
+        "interlayer_stress",
         "safety_factor",
         "excluded",
         "zone",

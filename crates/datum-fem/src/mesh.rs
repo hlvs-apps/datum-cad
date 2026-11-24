@@ -41,9 +41,12 @@ pub enum Geometry {
     /// Pass one part (one solid) per analysis.
     Step(Vec<u8>),
     /// A gmsh `.geo` script that builds the solid(s) with the OpenCASCADE
-    /// kernel (`SetFactory("OpenCASCADE"); Box(1) = {...};`). Used by tests.
+    /// kernel (`SetFactory("OpenCASCADE"); Box(1) = {...};`). Test-only
+    /// (feature `geo-script`, off by default): the `.geo` language can run
+    /// shell commands (`System`), so untrusted text must never reach it.
     /// The script must only build geometry: no `Mesh`, `Save`, or physical
     /// groups (the driver adds those). Units are millimetres.
+    #[cfg(feature = "geo-script")]
     GeoScript(String),
 }
 
@@ -61,6 +64,7 @@ impl Geometry {
     pub fn content_bytes(&self) -> &[u8] {
         match self {
             Geometry::Step(b) => b,
+            #[cfg(feature = "geo-script")]
             Geometry::GeoScript(s) => s.as_bytes(),
         }
     }
@@ -68,6 +72,7 @@ impl Geometry {
     fn file_name(&self) -> &'static str {
         match self {
             Geometry::Step(_) => "model.step",
+            #[cfg(feature = "geo-script")]
             Geometry::GeoScript(_) => "model.geo",
         }
     }
@@ -255,6 +260,7 @@ impl TetMesh {
 fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
     let load = match geometry {
         Geometry::Step(_) => "Merge \"model.step\";".to_string(),
+        #[cfg(feature = "geo-script")]
         Geometry::GeoScript(_) => "Include \"model.geo\";".to_string(),
     };
     let h = opts.size;

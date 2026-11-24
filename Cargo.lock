@@ -644,6 +644,7 @@ dependencies = [
 name = "datum-fem"
 version = "0.0.0"
 dependencies = [
+ "datum-fem",
  "postcard",
  "rstar",
  "serde",

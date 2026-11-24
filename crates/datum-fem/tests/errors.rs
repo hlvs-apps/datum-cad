@@ -296,6 +296,65 @@ fn load_on_the_fixture_is_rejected() {
     );
 }
 
+/// Reviewer probe (vanishing load): a force strip on the top face next to
+/// the clamped root used to apply only part of its force (662 of 1000 N)
+/// without an error. More than 5 % on fixed nodes is now an error; below
+/// that the full force is applied.
+#[test]
+fn force_next_to_a_fixture_is_full_or_an_error() {
+    let strip = |w: f64| {
+        LoadCase::new("strip").fix("root", plane_x(0.0)).force(
+            "top strip",
+            FacetSelector::in_box([-1.0, -1.0, 10.0 - 1e-6], [w, 11.0, 10.0 + 1e-6]),
+            [0.0, 0.0, -1000.0],
+        )
+    };
+    let (m, p) = (pla(), PrintModel::solid());
+    let g = bar();
+    let solve = |case: &LoadCase| {
+        engine().solve(
+            &Problem {
+                geometry: &g,
+                case,
+                material: &m,
+                print: &p,
+            },
+            5.0,
+            FixtureExclusion::MeshSize,
+            &Limits::default(),
+        )
+    };
+    for w in [2.5, 5.0] {
+        match solve(&strip(w)) {
+            Err(FemError::LoadAbsorbedByFixture {
+                name,
+                applied_fraction,
+            }) => {
+                assert_eq!(name, "top strip");
+                assert!(
+                    applied_fraction < 1.0 - MAX_FIXTURE_SHARE,
+                    "w = {w}: {applied_fraction}"
+                );
+            }
+            other => panic!("w = {w}: expected LoadAbsorbedByFixture, got {other:?}"),
+        }
+    }
+    for w in [10.0, 20.0] {
+        let s = solve(&strip(w)).unwrap();
+        let fr = &s.forces[0];
+        assert!(
+            fr.fixture_share > 0.0 && fr.fixture_share <= MAX_FIXTURE_SHARE,
+            "w = {w}"
+        );
+        assert!(fr.applied[0].abs() < 1e-9 && fr.applied[1].abs() < 1e-9);
+        assert!(
+            (fr.applied[2] + 1000.0).abs() < 1e-9,
+            "w = {w}: applied {:?}",
+            fr.applied
+        );
+    }
+}
+
 #[test]
 fn unconstrained_second_piece() {
     // Two disjoint boxes; only the first is fixed.

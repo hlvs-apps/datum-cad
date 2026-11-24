@@ -2,7 +2,8 @@
 //!
 //! [`Engine::analyze`] solves the problem at the mesh size `h` and again at
 //! `h × refinement` and compares the maximum von Mises stress, the maximum
-//! layer-normal (build-axis) tensile stress and the maximum deflection.
+//! interlayer equivalent stress (`√(max(σn,0)² + 3τ²)` on the layer plane,
+//! see [`crate::solve`]) and the maximum deflection.
 //!
 //! ## The one-sided (conservative) gate
 //!
@@ -36,12 +37,21 @@
 //! computed from the envelope stresses ([`Reported::safety_factor`]).
 //!
 //! Stress changes are measured as changes of *utilization* (stress /
-//! strength: von Mises / XY strength, layer-normal tension / Z strength),
+//! strength: von Mises / XY strength, interlayer equivalent / Z strength),
 //! relative to the larger governing utilization of the two meshes. When a
 //! stress governs this is its own relative change; a stress far below its
-//! share of the strength (e.g. layer-normal noise of 1 MPa next to a clamp in
+//! share of the strength (e.g. interlayer noise of 1 MPa next to a clamp in
 //! a part loaded in-plane at 10 MPa) cannot trip the gate on noise. The
 //! deflection change is relative to the larger of the two deflections.
+//!
+//! ## Fixture rim
+//!
+//! The gate judges stresses outside the fixture-rim exclusion zone (see
+//! [`crate::solve`]); stresses inside it (the idealized clamp's singular
+//! edge) are still reported: every reported stress is the maximum over the
+//! whole part, and when the governing value lies in the rim zone the result
+//! says so ([`Reported::fixture_rim_governs`]) — never a silently higher
+//! safety factor.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -51,7 +61,7 @@ use crate::error::FemError;
 use crate::geom::Vec3;
 use crate::material::{Material, Zone};
 use crate::solve::{
-    solve_level, Extremum, FixtureExclusion, Limits, Problem, SafetyFactor, Solution,
+    solve_level, Extremum, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor, Solution,
     StressDirection,
 };
 use crate::tools::Toolchain;
@@ -127,8 +137,8 @@ impl Settings {
 pub enum Quantity {
     /// Maximum von Mises (material) stress.
     MaxVonMises,
-    /// Maximum layer-normal (build-axis) tensile stress.
-    MaxLayerNormal,
+    /// Maximum interlayer equivalent stress.
+    MaxInterlayer,
     /// Maximum deflection.
     MaxDeflection,
 }
@@ -138,7 +148,7 @@ pub enum Quantity {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonConvergence {
     /// Which quantity grew (checked in the order max von Mises, max
-    /// layer-normal, max deflection; the first failure is reported). A
+    /// interlayer, max deflection; the first failure is reported). A
     /// stress: a singularity or unresolved concentration — fillet the corner
     /// or spread the load at `location`. Deflection: the mesh is too coarse
     /// (or the load is point-like).
@@ -166,8 +176,8 @@ pub enum Bound {
     MeshLimitedUpperBound {
         /// Max von Mises is a mesh-limited upper bound.
         von_mises: bool,
-        /// Max layer-normal stress is a mesh-limited upper bound.
-        layer_normal: bool,
+        /// Max interlayer stress is a mesh-limited upper bound.
+        interlayer: bool,
         /// Max deflection is a mesh-limited upper bound.
         deflection: bool,
     },
@@ -179,22 +189,29 @@ pub enum Bound {
 pub struct Changes {
     /// Von Mises change (relative to the governing utilization).
     pub von_mises: f64,
-    /// Layer-normal tension change (relative to the governing utilization).
-    pub layer_normal: f64,
+    /// Interlayer change (relative to the governing utilization).
+    pub interlayer: f64,
     /// Deflection change (relative to the larger deflection).
     pub deflection: f64,
 }
 
 /// The measured values of a gated analysis: the envelope (maximum) of the
-/// base and refined solves for every quantity.
+/// base and refined solves for every quantity, over the whole part (fixture
+/// rim zone included).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reported {
     /// Max von Mises material stress, MPa, with the location of the level it came from.
     pub max_von_mises: Extremum,
-    /// Max layer-normal material stress, MPa (`≤ 0`: no layer-normal tension).
+    /// Max interlayer equivalent stress, with its layer-plane normal / shear.
+    pub max_interlayer: LayerPeak,
+    /// Max layer-normal stress outside the rim zone, MPa (informational;
+    /// `≤ 0`: no tension across the layers).
     pub max_layer_normal: Extremum,
+    /// Max layer-plane shear stress outside the rim zone, MPa (informational).
+    pub max_layer_shear: Extremum,
     /// Safety factor from the envelope stresses:
-    /// `min(S_xy / max_von_mises, S_z / max(max_layer_normal, 0))`.
+    /// `min(S_xy / max_von_mises, S_z / max_interlayer)`, with the governing
+    /// mode (xy / layer-normal / layer-shear).
     pub safety_factor: SafetyFactor,
     /// Max deflection, mm.
     pub max_deflection: Extremum,
@@ -202,14 +219,17 @@ pub struct Reported {
     pub bound: Bound,
     /// The measured changes.
     pub changes: Changes,
+    /// The governing stress lies in the fixture-rim exclusion zone: an
+    /// idealized-clamp value (reported, not judged by the gate; print it).
+    pub fixture_rim_governs: bool,
 }
 
 /// Outcome of the convergence gate.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Convergence {
     /// The gate passed (settled or a mesh-limited upper bound): the reported
     /// values are measurements.
-    Converged(Reported),
+    Converged(Box<Reported>),
     /// NON-CONVERGED: a quantity grew; no number is a measurement (INDETERMINATE).
     NonConverged(NonConvergence),
 }
@@ -240,7 +260,7 @@ impl Analysis {
     /// The measured (envelope) values, or why there are none.
     pub fn result(&self) -> Result<&Reported, &NonConvergence> {
         match &self.convergence {
-            Convergence::Converged(r) => Ok(r),
+            Convergence::Converged(r) => Ok(r.as_ref()),
             Convergence::NonConverged(nc) => Err(nc),
         }
     }
@@ -252,13 +272,10 @@ impl Analysis {
 
     /// `true` when the gate passed with a mesh-limited upper bound.
     pub fn is_upper_bound(&self) -> bool {
-        matches!(
-            self.convergence,
-            Convergence::Converged(Reported {
-                bound: Bound::MeshLimitedUpperBound { .. },
-                ..
-            })
-        )
+        match &self.convergence {
+            Convergence::Converged(r) => matches!(r.bound, Bound::MeshLimitedUpperBound { .. }),
+            Convergence::NonConverged(_) => false,
+        }
     }
 }
 
@@ -274,13 +291,26 @@ fn signed_change(coarse: f64, refined: f64, scale: f64) -> f64 {
     (refined - coarse) / scale.max(f64::MIN_POSITIVE)
 }
 
-/// The larger of two extrema (ties → the refined one).
-fn envelope(coarse: Extremum, refined: Extremum) -> Extremum {
-    if coarse.value > refined.value {
-        coarse
+/// The larger of two extrema (ties → the second).
+fn envelope(a: Extremum, b: Extremum) -> Extremum {
+    if a.value > b.value {
+        a
     } else {
-        refined
+        b
     }
+}
+
+/// One level's whole-part maxima: (von Mises, from rim?), (interlayer, from rim?).
+fn whole_part(s: &Solution) -> ((Extremum, bool), (LayerPeak, bool)) {
+    let vm = match s.rim_max_von_mises {
+        Some(r) if r.value > s.max_von_mises.value => (r, true),
+        _ => (s.max_von_mises, false),
+    };
+    let il = match s.rim_max_interlayer {
+        Some(r) if r.value > s.max_interlayer.value => (r, true),
+        _ => (s.max_interlayer, false),
+    };
+    (vm, il)
 }
 
 /// Apply the one-sided gate to two solves of the same problem
@@ -294,14 +324,14 @@ pub fn convergence(
 ) -> Convergence {
     let (s_xy, s_z) = (material.tensile_strength_xy, material.tensile_strength_z);
     let u_vm = |s: &Solution| s.max_von_mises.value / s_xy;
-    let u_ln = |s: &Solution| s.max_layer_normal.value.max(0.0) / s_z;
+    let u_il = |s: &Solution| s.max_interlayer.value / s_z;
     let governing = u_vm(coarse)
         .max(u_vm(refined))
-        .max(u_ln(coarse))
-        .max(u_ln(refined));
+        .max(u_il(coarse))
+        .max(u_il(refined));
     let changes = Changes {
         von_mises: signed_change(u_vm(coarse), u_vm(refined), governing),
-        layer_normal: signed_change(u_ln(coarse), u_ln(refined), governing),
+        interlayer: signed_change(u_il(coarse), u_il(refined), governing),
         deflection: signed_change(
             coarse.max_deflection.value,
             refined.max_deflection.value,
@@ -316,92 +346,121 @@ pub fn convergence(
             Quantity::MaxVonMises,
             changes.von_mises,
             policy.stress_tolerance,
-            coarse.max_von_mises,
-            refined.max_von_mises,
+            (coarse.max_von_mises.value, refined.max_von_mises.value),
+            refined.max_von_mises.location,
         ),
         (
-            Quantity::MaxLayerNormal,
-            changes.layer_normal,
+            Quantity::MaxInterlayer,
+            changes.interlayer,
             policy.stress_tolerance,
-            coarse.max_layer_normal,
-            refined.max_layer_normal,
+            (coarse.max_interlayer.value, refined.max_interlayer.value),
+            refined.max_interlayer.location,
         ),
         (
             Quantity::MaxDeflection,
             changes.deflection,
             policy.deflection_tolerance,
-            coarse.max_deflection,
-            refined.max_deflection,
+            (coarse.max_deflection.value, refined.max_deflection.value),
+            refined.max_deflection.location,
         ),
     ];
-    for (quantity, change, tolerance, c, r) in checks {
+    for (quantity, change, tolerance, (c, r), location) in checks {
         // Grows beyond the tolerance (or NaN: `change <= tolerance` is false).
         let within = change <= tolerance;
         if !within {
             return Convergence::NonConverged(NonConvergence {
                 quantity,
-                coarse: c.value,
-                refined: r.value,
+                coarse: c,
+                refined: r,
                 relative_change: change,
                 tolerance,
-                location: r.location,
+                location,
             });
         }
     }
     let shrunk = |change: f64, tolerance: f64| change < -tolerance;
-    let (lim_vm, lim_ln, lim_d) = (
+    let (lim_vm, lim_il, lim_d) = (
         shrunk(changes.von_mises, policy.stress_tolerance),
-        shrunk(changes.layer_normal, policy.stress_tolerance),
+        shrunk(changes.interlayer, policy.stress_tolerance),
         shrunk(changes.deflection, policy.deflection_tolerance),
     );
-    let bound = if lim_vm || lim_ln || lim_d {
+    let bound = if lim_vm || lim_il || lim_d {
         Bound::MeshLimitedUpperBound {
             von_mises: lim_vm,
-            layer_normal: lim_ln,
+            interlayer: lim_il,
             deflection: lim_d,
         }
     } else {
         Bound::Settled
     };
-    let max_von_mises = envelope(coarse.max_von_mises, refined.max_von_mises);
-    let max_layer_normal = envelope(coarse.max_layer_normal, refined.max_layer_normal);
-    let max_deflection = envelope(coarse.max_deflection, refined.max_deflection);
-    Convergence::Converged(Reported {
+    let ((vm_c, vm_c_rim), (il_c, il_c_rim)) = whole_part(coarse);
+    let ((vm_r, vm_r_rim), (il_r, il_r_rim)) = whole_part(refined);
+    let (max_von_mises, vm_rim) = if vm_c.value > vm_r.value {
+        (vm_c, vm_c_rim)
+    } else {
+        (vm_r, vm_r_rim)
+    };
+    let (max_interlayer, il_rim) = if il_c.value > il_r.value {
+        (il_c, il_c_rim)
+    } else {
+        (il_r, il_r_rim)
+    };
+    let safety_factor =
+        envelope_safety_factor(&max_von_mises, vm_rim, &max_interlayer, il_rim, s_xy, s_z);
+    Convergence::Converged(Box::new(Reported {
         max_von_mises,
-        max_layer_normal,
-        safety_factor: envelope_safety_factor(&max_von_mises, &max_layer_normal, s_xy, s_z),
-        max_deflection,
+        max_interlayer,
+        max_layer_normal: envelope(coarse.max_layer_normal, refined.max_layer_normal),
+        max_layer_shear: envelope(coarse.max_layer_shear, refined.max_layer_shear),
+        fixture_rim_governs: safety_factor.at_fixture_rim,
+        safety_factor,
+        max_deflection: envelope(coarse.max_deflection, refined.max_deflection),
         bound,
         changes,
-    })
+    }))
 }
 
-/// `min(S_xy / σ_vm, S_z / σ_n⁺)` from envelope stresses. Strengths are not
+/// `min(S_xy / σ_vm, S_z / σ_il)` from envelope stresses. Strengths are not
 /// zone-scaled (strain equivalence, see [`crate::material`]), so this equals
 /// the per-node minimum.
-fn envelope_safety_factor(vm: &Extremum, ln: &Extremum, s_xy: f64, s_z: f64) -> SafetyFactor {
+fn envelope_safety_factor(
+    vm: &Extremum,
+    vm_rim: bool,
+    il: &LayerPeak,
+    il_rim: bool,
+    s_xy: f64,
+    s_z: f64,
+) -> SafetyFactor {
     let sf_vm = if vm.value > 0.0 {
         s_xy / vm.value
     } else {
         f64::INFINITY
     };
-    let sf_ln = if ln.value > 0.0 {
-        s_z / ln.value
+    let sf_il = if il.value > 0.0 {
+        s_z / il.value
     } else {
         f64::INFINITY
     };
-    let (sf, ext, direction, strength) = if sf_ln < sf_vm {
-        (sf_ln, ln, StressDirection::LayerNormal, s_z)
+    if sf_il < sf_vm {
+        SafetyFactor {
+            value: sf_il,
+            location: il.location,
+            zone: il.zone,
+            direction: il.mode(),
+            stress: il.value,
+            strength: s_z,
+            at_fixture_rim: il_rim,
+        }
     } else {
-        (sf_vm, vm, StressDirection::InPlane, s_xy)
-    };
-    SafetyFactor {
-        value: sf,
-        location: ext.location,
-        zone: ext.zone.unwrap_or(Zone::Shell),
-        direction,
-        stress: ext.value,
-        strength,
+        SafetyFactor {
+            value: sf_vm,
+            location: vm.location,
+            zone: vm.zone.unwrap_or(Zone::Shell),
+            direction: StressDirection::InPlane,
+            stress: vm.value,
+            strength: s_xy,
+            at_fixture_rim: vm_rim,
+        }
     }
 }
 
@@ -645,8 +704,19 @@ mod tests {
         }
     }
 
+    /// An interlayer peak of pure layer-normal tension `value`.
+    fn layer(value: f64, x: f64) -> LayerPeak {
+        LayerPeak {
+            value,
+            normal: value,
+            shear: 0.0,
+            location: [x, 0.0, 0.0],
+            zone: Zone::Shell,
+        }
+    }
+
     /// A solution with only the headline values set; `x` tags locations.
-    fn sol(vm: f64, ln: f64, defl: f64, x: f64) -> Solution {
+    fn sol(vm: f64, il: f64, defl: f64, x: f64) -> Solution {
         let zero = Duration::ZERO;
         Solution {
             mesh_size: 1.0,
@@ -658,8 +728,19 @@ mod tests {
             exclusion_distance: 0.0,
             excluded_nodes: 0,
             max_von_mises: ext(vm, x),
-            max_layer_normal: ext(ln, x),
-            safety_factor: envelope_safety_factor(&ext(vm, x), &ext(ln, x), S_XY, S_Z),
+            max_interlayer: layer(il, x),
+            max_layer_normal: ext(il, x),
+            max_layer_shear: ext(0.0, x),
+            rim_max_von_mises: None,
+            rim_max_interlayer: None,
+            safety_factor: envelope_safety_factor(
+                &ext(vm, x),
+                false,
+                &layer(il, x),
+                false,
+                S_XY,
+                S_Z,
+            ),
             max_deflection: Extremum {
                 value: defl,
                 location: [x, 1.0, 0.0],
@@ -684,6 +765,8 @@ mod tests {
                 stress: Vec::new(),
                 von_mises: Vec::new(),
                 layer_normal: Vec::new(),
+                layer_shear: Vec::new(),
+                interlayer: Vec::new(),
                 safety_factor: Vec::new(),
                 excluded: Vec::new(),
             },
@@ -706,6 +789,7 @@ mod tests {
         assert_eq!(rep.max_von_mises.location[0], 1.0);
         assert_eq!(rep.max_deflection.value, 1.02);
         assert_eq!(rep.safety_factor.value, S_XY / 10.5);
+        assert!(!rep.fixture_rim_governs);
         assert!(rep.changes.von_mises > 0.0 && rep.changes.von_mises < 0.1);
     }
 
@@ -720,7 +804,7 @@ mod tests {
             rep.bound,
             Bound::MeshLimitedUpperBound {
                 von_mises: true,
-                layer_normal: false,
+                interlayer: false,
                 deflection: false
             }
         );
@@ -746,8 +830,8 @@ mod tests {
     }
 
     #[test]
-    fn layer_normal_noise_far_below_the_governing_stress_is_ignored() {
-        // von Mises utilization 20/50 = 0.4; layer-normal 0.2 → 1.0 MPa is a
+    fn interlayer_noise_far_below_the_governing_stress_is_ignored() {
+        // von Mises utilization 20/50 = 0.4; interlayer 0.2 → 1.0 MPa is a
         // utilization change of 0.027 / 0.4 = 6.7 %.
         let Convergence::Converged(rep) =
             gate(&sol(20.0, 0.2, 1.0, 0.0), &sol(20.0, 1.0, 1.0, 1.0))
@@ -755,22 +839,22 @@ mod tests {
             panic!("noise must not refuse");
         };
         assert_eq!(rep.bound, Bound::Settled);
-        assert_eq!(rep.max_layer_normal.value, 1.0);
+        assert_eq!(rep.max_interlayer.value, 1.0);
     }
 
     #[test]
-    fn governing_layer_normal_growth_is_non_converged() {
-        // Layer-normal governs (13/30 > 12/50) and grows 30 %.
+    fn governing_interlayer_growth_is_non_converged() {
+        // Interlayer governs (13/30 > 12/50) and grows 30 %.
         let Convergence::NonConverged(nc) =
             gate(&sol(12.0, 10.0, 1.0, 0.0), &sol(12.0, 13.0, 1.0, 1.0))
         else {
-            panic!("a growing governing layer-normal stress must be refused");
+            panic!("a growing governing interlayer stress must be refused");
         };
-        assert_eq!(nc.quantity, Quantity::MaxLayerNormal);
+        assert_eq!(nc.quantity, Quantity::MaxInterlayer);
     }
 
     #[test]
-    fn layer_normal_governs_the_envelope_safety_factor() {
+    fn interlayer_governs_the_envelope_safety_factor() {
         let Convergence::Converged(rep) =
             gate(&sol(12.0, 12.0, 1.0, 0.0), &sol(12.0, 11.5, 1.0, 1.0))
         else {
@@ -780,6 +864,46 @@ mod tests {
         assert_eq!(rep.safety_factor.value, S_Z / 12.0);
         assert_eq!(rep.safety_factor.strength, S_Z);
         assert_eq!(rep.safety_factor.location[0], 0.0);
+        // A shear-dominated interlayer peak reports the shear mode.
+        let mut c = sol(12.0, 12.0, 1.0, 0.0);
+        c.max_interlayer = LayerPeak {
+            value: 12.0,
+            normal: 0.0,
+            shear: 12.0 / 3f64.sqrt(),
+            location: [0.0; 3],
+            zone: Zone::Shell,
+        };
+        let Convergence::Converged(rep) = gate(&c, &sol(12.0, 11.5, 1.0, 1.0)) else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.safety_factor.direction, StressDirection::LayerShear);
+    }
+
+    #[test]
+    fn a_higher_fixture_rim_stress_is_reported_and_flagged() {
+        // The gated region peaks at 10 MPa; the clamp rim reads 13 MPa. The
+        // gate judges 10 → 10.2 (settled) but the reported stress and the
+        // safety factor come from the rim, flagged — never a silent higher SF.
+        let mut c = sol(10.0, 1.0, 1.0, 0.0);
+        c.rim_max_von_mises = Some(ext(13.0, -1.0));
+        let mut r = sol(10.2, 1.0, 1.0, 1.0);
+        r.rim_max_von_mises = Some(ext(12.5, -2.0));
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.bound, Bound::Settled);
+        assert_eq!(rep.max_von_mises.value, 13.0);
+        assert_eq!(rep.safety_factor.value, S_XY / 13.0);
+        assert!(rep.safety_factor.at_fixture_rim);
+        assert!(rep.fixture_rim_governs);
+        // A lower rim stress changes nothing.
+        let mut c2 = sol(10.0, 1.0, 1.0, 0.0);
+        c2.rim_max_von_mises = Some(ext(4.0, -1.0));
+        let Convergence::Converged(rep) = gate(&c2, &sol(10.2, 1.0, 1.0, 1.0)) else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.max_von_mises.value, 10.2);
+        assert!(!rep.fixture_rim_governs);
     }
 
     #[test]
@@ -802,7 +926,7 @@ mod tests {
             rep.bound,
             Bound::MeshLimitedUpperBound {
                 von_mises: false,
-                layer_normal: false,
+                interlayer: false,
                 deflection: true
             }
         );

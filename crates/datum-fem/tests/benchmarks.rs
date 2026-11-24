@@ -109,11 +109,25 @@ fn check_tension(a: &Analysis) {
         .collect();
     let mean = tip.iter().sum::<f64>() / tip.len() as f64;
     assert!(rel(mean, delta) < 0.02, "tip u {mean} vs FL/EA {delta}");
+    // Outside the clamp-rim zone the field is F/A (10 %: the clamp's
+    // disturbance at one mesh size from the rim).
     assert!(
-        rel(r.max_von_mises.value, sigma) < 0.10,
-        "max vM {}",
+        rel(a.refined.max_von_mises.value, sigma) < 0.10,
+        "gated max vM {}",
+        a.refined.max_von_mises.value
+    );
+    // The reported whole-part value is never below F/A, and the safety factor
+    // never above the nominal S_xy / (F/A); the clamp rim's Poisson
+    // constraint raises them, flagged.
+    assert!(
+        r.max_von_mises.value >= 0.99 * sigma && r.max_von_mises.value <= 1.3 * sigma,
+        "reported max vM {}",
         r.max_von_mises.value
     );
+    assert!(r.safety_factor.value <= pla().tensile_strength_xy / sigma);
+    if r.safety_factor.at_fixture_rim {
+        assert!(r.fixture_rim_governs);
+    }
     assert!(rel(r.max_deflection.value, delta) < 0.03);
     // Every requested newton reached free nodes.
     let applied = sol.forces[0].applied;
@@ -214,23 +228,66 @@ fn cantilever_matches_beam_theory() {
     assert!(probes > 20, "only {probes} top-fibre probes");
     assert!(worst < 0.05, "worst top-fibre σxx error {worst}");
 
-    // Root bending stress: the reported max sits just outside the exclusion
-    // zone (≤ one coarse mesh size from the clamp).
+    // Root bending stress: the reported max is the whole-part maximum
+    // (fixture rim included), so it is never below the beam-theory root
+    // stress (3 %: discretization); the clamp rim's Poisson constraint may
+    // raise it (≤ 25 %).
     let mx = r.max_von_mises;
     assert!(
-        mx.location[0] <= 2.0 * a.coarse.mesh_size,
+        mx.value >= 0.97 * bending(0.0) && mx.value <= 1.25 * bending(0.0),
+        "reported max {} vs root stress {}",
+        mx.value,
+        bending(0.0)
+    );
+    assert!(
+        mx.location[0] <= a.coarse.mesh_size,
         "max at {:?}",
         mx.location
     );
-    assert!(
-        rel(mx.value, bending(mx.location[0])) < 0.05,
-        "max {} vs {} at x = {}",
-        mx.value,
-        bending(mx.location[0]),
-        mx.location[0]
-    );
-    assert!(mx.value <= bending(0.0) * 1.05 && mx.value >= bending(0.0) * 0.85);
-    // Safety factor: in-plane von Mises against the XY strength governs.
-    assert_eq!(r.safety_factor.direction, StressDirection::InPlane);
-    assert!(rel(r.safety_factor.value, m.tensile_strength_xy / mx.value) < 1e-12);
+    // The safety factor never exceeds the beam-theory one (3 % slack).
+    assert!(r.safety_factor.value <= m.tensile_strength_xy / (0.97 * bending(0.0)));
+    assert!(r.safety_factor.value <= m.tensile_strength_xy / mx.value + 1e-12);
+}
+
+/// Reviewer probe (fixture exclusion): a 20 mm cantilever, 10×10, 100 N tip
+/// load: beam-theory root stress 12.0 MPa, SF 50 / 12 = 4.17. Excluding the
+/// whole clamp neighbourhood used to report 9.41 MPa / SF 5.31 at h = 4 and
+/// 10.42 MPa / SF 4.80 at h = 2 (unsafe), and the gate agreed. The reported
+/// stress must now never fall below the root stress, the safety factor
+/// never above the beam-theory one, and a clamp-rim value must be flagged.
+#[test]
+fn short_cantilever_never_under_reports_the_root_stress() {
+    let (l, p) = (20.0, 100.0);
+    let root = 6.0 * p * l / (B * H * H);
+    assert!((root - 12.0).abs() < 1e-12);
+    let g = box_geo(l, B, H);
+    let case = LoadCase::new("short cantilever")
+        .fix("root", plane_x(0.0))
+        .force("tip", plane_x(l), [0.0, 0.0, -p]);
+    let (m, print) = (pla(), PrintModel::solid());
+    for h in [4.0, 2.0] {
+        let a = engine()
+            .analyze(
+                &solid_problem(&g, &case, &m, &print),
+                &Settings::with_mesh_size(h),
+            )
+            .unwrap();
+        report(&format!("short cantilever h={h}"), &a);
+        let r = a.result().expect("accepted");
+        assert!(
+            r.max_von_mises.value >= 0.97 * root,
+            "h = {h}: reported {} < root stress {root}",
+            r.max_von_mises.value
+        );
+        assert!(
+            r.safety_factor.value <= m.tensile_strength_xy / (0.97 * root),
+            "h = {h}: SF {} above beam theory {}",
+            r.safety_factor.value,
+            m.tensile_strength_xy / root
+        );
+        // The governing value sits on the idealized clamp's rim: flagged.
+        assert!(r.fixture_rim_governs, "h = {h}: {:?}", r.safety_factor);
+        assert!(a.refined.excluded_nodes > 0);
+        assert!(a.refined.rim_max_von_mises.is_some());
+    }
 }

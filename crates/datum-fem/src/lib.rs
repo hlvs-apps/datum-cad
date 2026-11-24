@@ -15,7 +15,7 @@
 //!   → LoadCase resolved on facets (fixtures: all DOF; forces: uniform traction, consistent loads)
 //!   → CalculiX .inp (C3D10, *STATIC, one material per shell-fraction level) → ccx (1 thread) → .dat
 //!   → per-element extrapolated, stiffness-weighted nodal material stress
-//!   → Solution (max von Mises, max layer-normal stress, safety factor, max deflection)
+//!   → Solution (max von Mises, interlayer stress (layer normal + shear), safety factor, max deflection)
 //! Engine::analyze = Solution at h and at h × refinement + convergence gate → Analysis
 //! ```
 //!
@@ -79,6 +79,14 @@
 //!   options; all iteration is over `Vec`s / sorted keys. Identical inputs give
 //!   identical numbers run-to-run (tested).
 //! * **Units**: millimetres, newtons, megapascals throughout.
+//! * **Print strength in three modes**: in-plane von Mises vs XY strength,
+//!   and the interlayer traction (tension across and shear along the layer
+//!   plane) vs Z strength ([`StressDirection`]).
+//! * **Sandboxed input**: production accepts STEP bytes only; gmsh `.geo`
+//!   scripts (which can run shell commands) need the test-only `geo-script`
+//!   feature.
+//! * **Cache keyed on the code**: [`SOURCE_HASH`] (a build-time hash of this
+//!   crate's source) is part of every cache key.
 //!
 //! ## Print-aware material model
 //!
@@ -113,10 +121,10 @@ pub use analysis::{
     Quantity, Reported, Settings, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_REFINEMENT,
     DEFAULT_STRESS_TOLERANCE,
 };
-pub use cache::{cache_key, CacheKey, ResultCache, CACHE_FORMAT_VERSION};
+pub use cache::{cache_key, CacheKey, ResultCache, CACHE_FORMAT_VERSION, SOURCE_HASH};
 pub use case::{
     FacetGeometry, FacetPredicate, FacetSelector, Fixture, FixtureReport, ForceLoad, ForceReport,
-    LoadCase,
+    LoadCase, MAX_FIXTURE_SHARE,
 };
 pub use error::{FemError, RegionKind, Stage, ToolKind, INSTALL_HINT};
 pub use geom::Vec3;
@@ -127,8 +135,8 @@ pub use mesh::{
     mesh_geometry, parse_msh, BoundaryFacet, Geometry, MeshOptions, TetMesh, TETS_PER_CUBIC_SIZE,
 };
 pub use solve::{
-    Extremum, Field, FixtureExclusion, Limits, Problem, SafetyFactor, Solution, StressDirection,
-    Timings, DEFAULT_ELEMENT_CAP, DEFAULT_TIMEOUT,
+    Extremum, Field, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor, Solution,
+    StressDirection, Timings, DEFAULT_ELEMENT_CAP, DEFAULT_TIMEOUT,
 };
 pub use tools::{Tool, Toolchain, PROBE_TIMEOUT};
 pub use vtu::{write_vtu, VTU_SAFETY_FACTOR_CAP};

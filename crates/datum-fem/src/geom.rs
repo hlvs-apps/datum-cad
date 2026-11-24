@@ -129,6 +129,67 @@ impl TriangleIndex {
     }
 }
 
+/// Squared distance from `p` to segment `(a, b)`.
+pub(crate) fn point_segment_dist2(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let ab = sub(b, a);
+    let len2 = dot(ab, ab);
+    let t = if len2 > 0.0 {
+        (dot(sub(p, a), ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let d = sub(p, add(a, scale(ab, t)));
+    dot(d, d)
+}
+
+struct Seg {
+    a: Vec3,
+    b: Vec3,
+}
+
+impl RTreeObject for Seg {
+    type Envelope = AABB<[f64; 3]>;
+    fn envelope(&self) -> Self::Envelope {
+        let lo = [
+            self.a[0].min(self.b[0]),
+            self.a[1].min(self.b[1]),
+            self.a[2].min(self.b[2]),
+        ];
+        let hi = [
+            self.a[0].max(self.b[0]),
+            self.a[1].max(self.b[1]),
+            self.a[2].max(self.b[2]),
+        ];
+        AABB::from_corners(lo, hi)
+    }
+}
+
+/// Answers "is `p` within distance `d` of any of these segments".
+pub(crate) struct SegmentIndex {
+    tree: RTree<Seg>,
+}
+
+impl SegmentIndex {
+    pub(crate) fn new(segs: impl IntoIterator<Item = [Vec3; 2]>) -> SegmentIndex {
+        let segs: Vec<Seg> = segs.into_iter().map(|[a, b]| Seg { a, b }).collect();
+        SegmentIndex {
+            tree: RTree::bulk_load(segs),
+        }
+    }
+
+    /// `true` when some segment is within `d` (inclusive) of `p`.
+    pub(crate) fn within(&self, p: Vec3, d: f64) -> bool {
+        let env = AABB::from_corners(
+            [p[0] - d, p[1] - d, p[2] - d],
+            [p[0] + d, p[1] + d, p[2] + d],
+        );
+        let d2 = d * d;
+        self.tree
+            .locate_in_envelope_intersecting(env)
+            .any(|s| point_segment_dist2(p, s.a, s.b) <= d2)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +206,17 @@ mod tests {
         assert!((d2 - 0.5).abs() < 1e-12, "{d2}");
         // Beyond edge ab.
         assert!((point_triangle_dist2([0.5, -3.0, 0.0], a, b, c) - 9.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn segment_distance_and_index() {
+        let (a, b) = ([0.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
+        assert!((point_segment_dist2([1.0, 1.0, 0.0], a, b) - 1.0).abs() < 1e-12);
+        assert!((point_segment_dist2([3.0, 0.0, 0.0], a, b) - 1.0).abs() < 1e-12);
+        assert!((point_segment_dist2([-1.0, 0.0, 1.0], a, b) - 2.0).abs() < 1e-12);
+        let idx = SegmentIndex::new([[a, b]]);
+        assert!(idx.within([1.0, 0.5, 0.0], 0.5));
+        assert!(!idx.within([1.0, 0.51, 0.0], 0.5));
     }
 
     #[test]

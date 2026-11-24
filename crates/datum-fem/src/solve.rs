@@ -1,25 +1,46 @@
 //! One solve at one mesh size: mesh → shell fractions → load resolution →
 //! `.inp` → ccx → stress recovery → extrema and safety factor.
 //!
-//! Stress recovery: CalculiX reports the stress tensor at the four
-//! integration points of each C3D10. Within an element the four values
-//! define a linear field exactly; it is extrapolated to the corners
-//! (`c_i = (f_i − b·Σf) / (a − b)` with the 4-point rule's barycentric
-//! coordinates `a = 0.5854…`, `b = 0.1382…`; mid-edge nodes take the edge
-//! mean). The nodal material stress is the stiffness-weighted mean of the
-//! sharing elements' material stresses `σ*_e = σ_e · E / E_e` (see
-//! [`crate::material`]), i.e. `Σ σ_e / Σ (E_e / E)`: at a shell/infill
-//! interface the load-carrying material dominates, so a coarse element
-//! mostly made of soft infill cannot inflate the wall stress.
-//! Extrapolation recovers surface peaks (bending) that the interior
+//! ## Stress recovery
+//!
+//! CalculiX reports the stress tensor at the four integration points of each
+//! C3D10. Within an element the four values define a linear field exactly;
+//! it is extrapolated to the corners (`c_i = (f_i − b·Σf) / (a − b)` with the
+//! 4-point rule's barycentric coordinates `a = 0.5854…`, `b = 0.1382…`;
+//! mid-edge nodes take the edge mean). The nodal material stress is the
+//! stiffness-weighted mean of the sharing elements' material stresses
+//! `σ*_e = σ_e · E / E_e` (see [`crate::material`]), i.e. `Σ σ_e / Σ (E_e /
+//! E)`: at a shell/infill interface the load-carrying material dominates, so
+//! a coarse element mostly made of soft infill cannot inflate the wall
+//! stress. Extrapolation recovers surface peaks (bending) that the interior
 //! integration points underestimate.
 //!
-//! Fixture exclusion: an all-DOF clamp is an idealization with a stress
-//! singularity along its rim. Nodes within the exclusion distance of a
-//! fixture facet are left out of the stress extrema and the safety factor
-//! (St-Venant: the clamp's local disturbance decays within about one
-//! cross-section); deflection is never excluded. The count of excluded nodes
-//! is reported.
+//! ## Strength checks (three modes)
+//!
+//! * **In-plane** ([`StressDirection::InPlane`]): von Mises of the material
+//!   stress against the XY tensile strength.
+//! * **Interlayer**: the traction on the layer plane (normal = build axis)
+//!   splits into the normal stress `σn` and the in-plane shear `τ`; the
+//!   interlayer equivalent stress `√(max(σn, 0)² + 3·τ²)` (von Mises form of
+//!   the interface traction) is checked against the Z tensile strength. It is
+//!   reported as [`StressDirection::LayerNormal`] when the tension term
+//!   dominates (`σn² ≥ 3τ²`), else [`StressDirection::LayerShear`]. With no
+//!   cited interlayer shear strength available for the generic FDM
+//!   materials, the shear allowable is the von Mises one, `S_z / √3`.
+//!
+//! ## Fixture-rim exclusion (convergence gate only)
+//!
+//! An all-DOF fixture is an idealized clamp; only its **rim** — the edges
+//! where the fixed region meets free surface — is singular. Nodes within the
+//! exclusion distance of a rim edge are left out of the *gated* extrema
+//! ([`Solution::max_von_mises`], [`Solution::max_interlayer`]) so the
+//! singular rim cannot make every clamped part NON-CONVERGED. Their stresses
+//! are never hidden: [`Solution::rim_max_von_mises`] /
+//! [`Solution::rim_max_interlayer`] carry the maxima inside the zone, and
+//! the safety factor is the minimum over **all** nodes
+//! ([`SafetyFactor::at_fixture_rim`] says when the rim governs). The clamp
+//! face interior is evaluated like any other surface. Deflection is never
+//! excluded.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -27,12 +48,12 @@ use std::time::{Duration, Instant};
 use crate::case::{resolve, FixtureReport, ForceReport, LoadCase};
 use crate::ccx::{parse_dat, run_ccx, write_inp};
 use crate::error::FemError;
-use crate::geom::{norm, TriangleIndex, Vec3};
+use crate::geom::{norm, SegmentIndex, TriangleIndex, Vec3};
 use crate::material::{
     check as check_material, level_fraction, sub_tet_centroids, Material, PrintModel, Zone,
     SHELL_SAMPLES,
 };
-use crate::mesh::{mesh_geometry, Geometry, MeshOptions, TetMesh};
+use crate::mesh::{mesh_geometry, BoundaryFacet, Geometry, MeshOptions, TetMesh};
 use crate::tools::Toolchain;
 
 /// Default cap on tetrahedra per mesh (A4; the plan's estimated value).
@@ -65,15 +86,16 @@ impl Default for Limits {
     }
 }
 
-/// Where stresses next to a fixture are not evaluated (see the module docs).
+/// Which nodes next to a fixture's rim the convergence gate skips (see the
+/// module docs; their stresses are still reported).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FixtureExclusion {
-    /// Exclude nodes within one (coarse) mesh size of a fixture facet. The
+    /// Skip nodes within one (coarse) mesh size of a fixture rim edge. The
     /// default: the same zone at every refinement level of an analysis.
     MeshSize,
-    /// Exclude nodes within this distance (mm) of a fixture facet.
+    /// Skip nodes within this distance (mm) of a fixture rim edge.
     Distance(f64),
-    /// Evaluate everywhere (clamp-rim singularities included).
+    /// Gate everywhere (the clamp rim included).
     Off,
 }
 
@@ -112,6 +134,34 @@ pub struct Extremum {
     pub zone: Option<Zone>,
 }
 
+/// The peak interlayer equivalent stress and its traction components.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LayerPeak {
+    /// `√(max(σn, 0)² + 3·τ²)`, MPa (checked against the Z strength).
+    pub value: f64,
+    /// Normal stress on the layer plane `σn` there, MPa (signed).
+    pub normal: f64,
+    /// Shear stress on the layer plane `τ` there, MPa.
+    pub shear: f64,
+    /// Where, mm.
+    pub location: Vec3,
+    /// Zone label at that node.
+    pub zone: Zone,
+}
+
+impl LayerPeak {
+    /// [`StressDirection::LayerNormal`] when the tension term dominates
+    /// (`max(σn, 0)² ≥ 3τ²`), else [`StressDirection::LayerShear`].
+    pub fn mode(&self) -> StressDirection {
+        let t = self.normal.max(0.0);
+        if t * t >= 3.0 * self.shear * self.shear {
+            StressDirection::LayerNormal
+        } else {
+            StressDirection::LayerShear
+        }
+    }
+}
+
 /// Which strength check governs a safety factor.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
@@ -119,8 +169,12 @@ pub struct Extremum {
 pub enum StressDirection {
     /// von Mises stress against the in-plane (XY) tensile strength.
     InPlane,
-    /// Tensile normal stress along the build axis against the Z strength.
+    /// Interlayer criterion, tension across the layers dominating, against
+    /// the Z strength.
     LayerNormal,
+    /// Interlayer criterion, shear along the layer plane dominating, against
+    /// the Z strength.
+    LayerShear,
 }
 
 /// The governing (minimum) safety factor.
@@ -133,12 +187,15 @@ pub struct SafetyFactor {
     /// Zone label at that node (shell when the mean shell fraction of the
     /// elements sharing it is ≥ 1/2).
     pub zone: Zone,
-    /// Against which strength.
+    /// The governing mode (xy / layer-normal / layer-shear).
     pub direction: StressDirection,
-    /// The stress used, MPa.
+    /// The stress used (von Mises or interlayer equivalent), MPa.
     pub stress: f64,
     /// The strength used (XY or Z tensile strength), MPa.
     pub strength: f64,
+    /// `true` when the governing node lies in the fixture-rim exclusion zone:
+    /// an idealized-clamp value the convergence gate did not judge.
+    pub at_fixture_rim: bool,
 }
 
 // gstack-shortcut(dec-1f1d6b27): no enforced budgets, upgrade when measured timings exceed the aims
@@ -179,11 +236,15 @@ pub struct Field {
     pub stress: Vec<[f64; 6]>,
     /// von Mises of the material stress per node, MPa.
     pub von_mises: Vec<f64>,
-    /// Material normal stress along the build axis per node, MPa.
+    /// Material normal stress on the layer plane per node, MPa (signed).
     pub layer_normal: Vec<f64>,
-    /// Safety factor per node, min over both directions.
+    /// Material shear stress on the layer plane per node, MPa.
+    pub layer_shear: Vec<f64>,
+    /// Interlayer equivalent stress `√(max(σn,0)² + 3τ²)` per node, MPa.
+    pub interlayer: Vec<f64>,
+    /// Safety factor per node, min over the in-plane and interlayer checks.
     pub safety_factor: Vec<f64>,
-    /// `true` for nodes inside the fixture exclusion zone.
+    /// `true` for nodes inside the fixture-rim exclusion zone.
     pub excluded: Vec<bool>,
 }
 
@@ -202,16 +263,24 @@ pub struct Solution {
     pub infill_elements: usize,
     /// Elements that straddle the shell depth (0 < shell fraction < 1).
     pub mixed_elements: usize,
-    /// The fixture exclusion distance used, mm.
+    /// The fixture-rim exclusion distance used, mm.
     pub exclusion_distance: f64,
-    /// Nodes left out of stress extrema (fixture exclusion zone).
+    /// Nodes in the fixture-rim exclusion zone.
     pub excluded_nodes: usize,
-    /// Maximum von Mises material stress, MPa (outside the exclusion zone).
+    /// Maximum von Mises material stress outside the rim zone, MPa (gated).
     pub max_von_mises: Extremum,
-    /// Maximum material normal stress along the build axis, MPa (outside
-    /// the exclusion zone). `value ≤ 0` means no layer-normal tension anywhere.
+    /// Maximum interlayer equivalent stress outside the rim zone (gated).
+    pub max_interlayer: LayerPeak,
+    /// Maximum layer-normal stress outside the rim zone, MPa (`≤ 0`: no
+    /// tension across the layers there).
     pub max_layer_normal: Extremum,
-    /// Governing safety factor (min over nodes and both directions).
+    /// Maximum layer-plane shear stress outside the rim zone, MPa.
+    pub max_layer_shear: Extremum,
+    /// Maximum von Mises stress inside the rim zone (`None`: zone empty).
+    pub rim_max_von_mises: Option<Extremum>,
+    /// Maximum interlayer equivalent stress inside the rim zone.
+    pub rim_max_interlayer: Option<LayerPeak>,
+    /// Governing safety factor over ALL nodes (rim zone included).
     pub safety_factor: SafetyFactor,
     /// Maximum displacement magnitude, mm (all nodes).
     pub max_deflection: Extremum,
@@ -232,12 +301,28 @@ pub(crate) fn von_mises(s: &[f64; 6]) -> f64 {
         .sqrt()
 }
 
-pub(crate) fn normal_stress(s: &[f64; 6], n: Vec3) -> f64 {
+/// Traction `σ·n` on the plane with unit normal `n`.
+pub(crate) fn traction(s: &[f64; 6], n: Vec3) -> Vec3 {
     let [xx, yy, zz, xy, xz, yz] = *s;
-    xx * n[0] * n[0]
-        + yy * n[1] * n[1]
-        + zz * n[2] * n[2]
-        + 2.0 * (xy * n[0] * n[1] + xz * n[0] * n[2] + yz * n[1] * n[2])
+    [
+        xx * n[0] + xy * n[1] + xz * n[2],
+        xy * n[0] + yy * n[1] + yz * n[2],
+        xz * n[0] + yz * n[1] + zz * n[2],
+    ]
+}
+
+/// Normal stress `σn` and shear magnitude `τ` on the plane with unit normal `n`.
+pub(crate) fn plane_stress(s: &[f64; 6], n: Vec3) -> (f64, f64) {
+    let t = traction(s, n);
+    let sn = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+    let shear = [t[0] - sn * n[0], t[1] - sn * n[1], t[2] - sn * n[2]];
+    (sn, norm(shear))
+}
+
+/// The interlayer equivalent stress `√(max(σn, 0)² + 3τ²)`.
+pub(crate) fn interlayer_stress(sn: f64, tau: f64) -> f64 {
+    let t = sn.max(0.0);
+    (t * t + 3.0 * tau * tau).sqrt()
 }
 
 /// Shell volume fraction level (`0..=SHELL_SAMPLES`) of every element:
@@ -283,6 +368,73 @@ pub(crate) fn shell_levels(mesh: &TetMesh, boundary: &TriangleIndex, shell_depth
         .collect()
 }
 
+/// Rim edges of the fixture region: corner edges of fixture facets that are
+/// not shared with another fixture facet (the boundary surface is closed, so
+/// their other neighbour is a free facet). Sorted, deterministic.
+pub(crate) fn fixture_rim_edges(
+    facets: &[BoundaryFacet],
+    fixture_facets: &[usize],
+) -> Vec<[u32; 2]> {
+    let mut edges: Vec<[u32; 2]> = Vec::with_capacity(fixture_facets.len() * 3);
+    for &i in fixture_facets {
+        let c = &facets[i].nodes;
+        for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
+            edges.push(if a < b { [a, b] } else { [b, a] });
+        }
+    }
+    edges.sort_unstable();
+    let mut rim = Vec::new();
+    let mut i = 0;
+    while i < edges.len() {
+        let mut j = i + 1;
+        while j < edges.len() && edges[j] == edges[i] {
+            j += 1;
+        }
+        if j - i == 1 {
+            rim.push(edges[i]);
+        }
+        i = j;
+    }
+    rim
+}
+
+/// Running maxima over a node set.
+#[derive(Default)]
+struct Peaks {
+    vm: Option<Extremum>,
+    layer: Option<LayerPeak>,
+    normal: Option<Extremum>,
+    shear: Option<Extremum>,
+}
+
+impl Peaks {
+    fn add(&mut self, loc: Vec3, zone: Zone, vm: f64, sn: f64, tau: f64, il: f64) {
+        let ext = |value| Extremum {
+            value,
+            location: loc,
+            zone: Some(zone),
+        };
+        if self.vm.is_none_or(|b| vm > b.value) {
+            self.vm = Some(ext(vm));
+        }
+        if self.normal.is_none_or(|b| sn > b.value) {
+            self.normal = Some(ext(sn));
+        }
+        if self.shear.is_none_or(|b| tau > b.value) {
+            self.shear = Some(ext(tau));
+        }
+        if self.layer.is_none_or(|b| il > b.value) {
+            self.layer = Some(LayerPeak {
+                value: il,
+                normal: sn,
+                shear: tau,
+                location: loc,
+                zone,
+            });
+        }
+    }
+}
+
 /// Solve `problem` once at mesh size `h` inside `work_dir`.
 pub(crate) fn solve_level(
     tools: &Toolchain,
@@ -311,7 +463,7 @@ pub(crate) fn solve_level(
 
     let t1 = Instant::now();
     let facets = mesh.boundary_facets();
-    let tri = |f: &crate::mesh::BoundaryFacet| {
+    let tri = |f: &BoundaryFacet| {
         [
             mesh.nodes[f.nodes[0] as usize],
             mesh.nodes[f.nodes[1] as usize],
@@ -339,12 +491,15 @@ pub(crate) fn solve_level(
     let t_solve = t2.elapsed();
 
     let t3 = Instant::now();
-    let fixture_index =
-        TriangleIndex::new(resolved.fixture_facets.iter().map(|&i| tri(&facets[i])));
     let excluded: Vec<bool> = if exclusion_distance > 0.0 {
+        let rim = SegmentIndex::new(
+            fixture_rim_edges(&facets, &resolved.fixture_facets)
+                .into_iter()
+                .map(|[a, b]| [mesh.nodes[a as usize], mesh.nodes[b as usize]]),
+        );
         mesh.nodes
             .iter()
-            .map(|&p| fixture_index.within(p, exclusion_distance))
+            .map(|&p| rim.within(p, exclusion_distance))
             .collect()
     } else {
         vec![false; mesh.nodes.len()]
@@ -398,9 +553,11 @@ pub(crate) fn solve_level(
     let mut stress = vec![[0.0f64; 6]; n];
     let mut vm_field = vec![0.0f64; n];
     let mut ln_field = vec![0.0f64; n];
+    let mut ls_field = vec![0.0f64; n];
+    let mut il_field = vec![0.0f64; n];
     let mut sf_field = vec![f64::INFINITY; n];
-    let mut best_vm: Option<Extremum> = None;
-    let mut best_ln: Option<Extremum> = None;
+    let mut gated = Peaks::default();
+    let mut rim = Peaks::default();
     let mut best_sf: Option<SafetyFactor> = None;
     for node in 0..n {
         let c = cnt[node].max(1) as f64;
@@ -416,34 +573,34 @@ pub(crate) fn solve_level(
             Zone::Infill
         };
         let vm = von_mises(&s);
-        let sn = normal_stress(&s, build_axis);
+        let (sn, tau) = plane_stress(&s, build_axis);
+        let il = interlayer_stress(sn, tau);
         let sf_vm = if vm > 0.0 { s_xy / vm } else { f64::INFINITY };
-        let sf_n = if sn > 0.0 { s_z / sn } else { f64::INFINITY };
+        let sf_il = if il > 0.0 { s_z / il } else { f64::INFINITY };
         stress[node] = s;
         vm_field[node] = vm;
         ln_field[node] = sn;
-        sf_field[node] = sf_vm.min(sf_n);
-        if excluded[node] {
-            continue;
-        }
+        ls_field[node] = tau;
+        il_field[node] = il;
+        sf_field[node] = sf_vm.min(sf_il);
         let loc = mesh.nodes[node];
-        if best_vm.is_none_or(|b| vm > b.value) {
-            best_vm = Some(Extremum {
-                value: vm,
-                location: loc,
-                zone: Some(zone),
-            });
+        let at_rim = excluded[node];
+        if at_rim {
+            rim.add(loc, zone, vm, sn, tau, il);
+        } else {
+            gated.add(loc, zone, vm, sn, tau, il);
         }
-        if best_ln.is_none_or(|b| sn > b.value) {
-            best_ln = Some(Extremum {
-                value: sn,
-                location: loc,
-                zone: Some(zone),
-            });
+        let layer_mode = LayerPeak {
+            value: il,
+            normal: sn,
+            shear: tau,
+            location: loc,
+            zone,
         }
+        .mode();
         for (sf, direction, st, strength) in [
             (sf_vm, StressDirection::InPlane, vm, s_xy),
-            (sf_n, StressDirection::LayerNormal, sn, s_z),
+            (sf_il, layer_mode, il, s_z),
         ] {
             if best_sf.is_none_or(|b| sf < b.value) {
                 best_sf = Some(SafetyFactor {
@@ -453,13 +610,19 @@ pub(crate) fn solve_level(
                     direction,
                     stress: st,
                     strength,
+                    at_fixture_rim: at_rim,
                 });
             }
         }
     }
-    let (Some(max_von_mises), Some(max_layer_normal), Some(safety_factor)) =
-        (best_vm, best_ln, best_sf)
+    let (Some(max_von_mises), Some(max_interlayer), Some(max_layer_normal), Some(max_layer_shear)) =
+        (gated.vm, gated.layer, gated.normal, gated.shear)
     else {
+        return Err(FemError::ExclusionCoversModel {
+            distance: exclusion_distance,
+        });
+    };
+    let Some(safety_factor) = best_sf else {
         return Err(FemError::ExclusionCoversModel {
             distance: exclusion_distance,
         });
@@ -495,7 +658,11 @@ pub(crate) fn solve_level(
         exclusion_distance,
         excluded_nodes: excluded.iter().filter(|x| **x).count(),
         max_von_mises,
+        max_interlayer,
         max_layer_normal,
+        max_layer_shear,
+        rim_max_von_mises: rim.vm,
+        rim_max_interlayer: rim.layer,
         safety_factor,
         max_deflection,
         fixtures: resolved.fixtures,
@@ -514,6 +681,8 @@ pub(crate) fn solve_level(
             stress,
             von_mises: vm_field,
             layer_normal: ln_field,
+            layer_shear: ls_field,
+            interlayer: il_field,
             safety_factor: sf_field,
             excluded,
         },
@@ -549,9 +718,48 @@ mod tests {
         assert!((von_mises(&uniaxial) - 10.0).abs() < 1e-12);
         let shear = [0.0, 0.0, 0.0, 5.0, 0.0, 0.0];
         assert!((von_mises(&shear) - 5.0 * 3f64.sqrt()).abs() < 1e-12);
-        assert!((normal_stress(&uniaxial, [1.0, 0.0, 0.0]) - 10.0).abs() < 1e-12);
-        assert!(normal_stress(&uniaxial, [0.0, 0.0, 1.0]).abs() < 1e-12);
+        let x = [1.0, 0.0, 0.0];
+        let z = [0.0, 0.0, 1.0];
+        assert_eq!(plane_stress(&uniaxial, x), (10.0, 0.0));
+        assert_eq!(plane_stress(&uniaxial, z), (0.0, 0.0));
         let d = std::f64::consts::FRAC_1_SQRT_2;
-        assert!((normal_stress(&shear, [d, d, 0.0]) - 5.0).abs() < 1e-12);
+        let (sn, tau) = plane_stress(&shear, [d, d, 0.0]);
+        assert!((sn - 5.0).abs() < 1e-12 && tau.abs() < 1e-12);
+    }
+
+    #[test]
+    fn layer_plane_shear_and_interlayer_criterion() {
+        // Torsion-like state: τ_xz = 10 on a part printed along +Z.
+        let s = [0.0, 0.0, 0.0, 0.0, 10.0, 0.0];
+        let (sn, tau) = plane_stress(&s, [0.0, 0.0, 1.0]);
+        assert_eq!((sn, tau), (0.0, 10.0));
+        assert!((interlayer_stress(sn, tau) - 10.0 * 3f64.sqrt()).abs() < 1e-12);
+        // Pure tension across the layers reduces to σn; compression is ignored.
+        assert_eq!(interlayer_stress(7.0, 0.0), 7.0);
+        assert_eq!(interlayer_stress(-7.0, 0.0), 0.0);
+        let peak = |normal, shear| LayerPeak {
+            value: interlayer_stress(normal, shear),
+            normal,
+            shear,
+            location: [0.0; 3],
+            zone: Zone::Shell,
+        };
+        assert_eq!(peak(10.0, 1.0).mode(), StressDirection::LayerNormal);
+        assert_eq!(peak(1.0, 10.0).mode(), StressDirection::LayerShear);
+    }
+
+    #[test]
+    fn rim_edges_of_a_fixture_patch() {
+        // Two facets sharing the edge (1,2): the patch rim is the 4 outer edges.
+        let f = |a: u32, b: u32, c: u32| BoundaryFacet {
+            element: 0,
+            nodes: [a, b, c, 0, 0, 0],
+            centroid: [0.0; 3],
+            normal: [0.0; 3],
+            area: 1.0,
+        };
+        let facets = [f(0, 1, 2), f(2, 1, 3)];
+        let rim = fixture_rim_edges(&facets, &[0, 1]);
+        assert_eq!(rim, vec![[0, 1], [0, 2], [1, 3], [2, 3]]);
     }
 }

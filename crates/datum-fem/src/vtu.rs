@@ -3,7 +3,8 @@
 //!
 //! Cells are `QUADRATIC_TETRA` (VTK type 24; same node order as CalculiX
 //! C3D10). Point arrays: `displacement` (mm, vector), `von_mises` (MPa),
-//! `layer_normal_stress` (MPa), `safety_factor` (capped at 1e9 for display),
+//! `layer_normal_stress`, `layer_shear_stress`, `interlayer_stress` (MPa),
+//! `safety_factor` (capped at 1e9 for display),
 //! `excluded` (1 inside the fixture exclusion zone). Cell arrays: `zone`
 //! (0 shell, 1 infill) and `shell_fraction` (0..=1).
 
@@ -83,6 +84,8 @@ pub fn write_vtu(solution: &Solution, path: &Path) -> Result<(), FemError> {
                     Attribute::vectors("displacement").with_data(displacement),
                     Attribute::scalars("von_mises", 1).with_data(f.von_mises.clone()),
                     Attribute::scalars("layer_normal_stress", 1).with_data(layer),
+                    Attribute::scalars("layer_shear_stress", 1).with_data(f.layer_shear.clone()),
+                    Attribute::scalars("interlayer_stress", 1).with_data(f.interlayer.clone()),
                     Attribute::scalars("safety_factor", 1).with_data(sf),
                     Attribute::scalars("excluded", 1).with_data(excluded),
                 ],

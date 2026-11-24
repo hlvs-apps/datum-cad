@@ -1,7 +1,8 @@
 //! Content-addressed result cache (plan Section 4, P4).
 //!
 //! Key = SHA-256 over a canonical binary encoding (postcard) of: the cache
-//! format version, this crate's version, the geometry bytes' SHA-256, the
+//! format version, this crate's version, a build-time SHA-256 of this
+//! crate's source ([`SOURCE_HASH`]), the geometry bytes' SHA-256, the
 //! load case (names, selector boxes as exact float bits, predicate keys,
 //! force vectors as exact bits), the material, the print model, the analysis
 //! settings except the timeout, and the gmsh / ccx versions. Values are the
@@ -21,8 +22,14 @@ use crate::error::FemError;
 use crate::solve::Problem;
 use crate::tools::Toolchain;
 
-/// Bump when the stored format or the meaning of any result field changes.
+/// Bump when the stored format changes (the source hash below already
+/// covers every code change).
 pub const CACHE_FORMAT_VERSION: u32 = 2;
+
+/// SHA-256 of this crate's source (`src/**`, `Cargo.toml`, `build.rs`),
+/// computed by the build script. Part of every cache key, so any change to
+/// the code that produces results invalidates cached results.
+pub const SOURCE_HASH: &str = env!("DATUM_FEM_SOURCE_HASH");
 
 /// A directory of cached analyses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +49,7 @@ pub struct CacheKey {
 struct KeyMaterial<'a> {
     format: u32,
     crate_version: &'static str,
+    source_hash: &'static str,
     geometry_kind: u8,
     geometry_sha256: [u8; 32],
     case_name: &'a str,
@@ -70,8 +78,10 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
     let km = KeyMaterial {
         format: CACHE_FORMAT_VERSION,
         crate_version: env!("CARGO_PKG_VERSION"),
+        source_hash: SOURCE_HASH,
         geometry_kind: match problem.geometry {
             crate::mesh::Geometry::Step(_) => 0,
+            #[cfg(feature = "geo-script")]
             crate::mesh::Geometry::GeoScript(_) => 1,
         },
         geometry_sha256,
@@ -174,5 +184,52 @@ impl ResultCache {
             let _ = std::fs::remove_file(&tmp);
             err(format!("rename into {}", dst.display()), &e)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_hash_is_a_sha256_and_part_of_every_key() {
+        assert_eq!(SOURCE_HASH.len(), 64);
+        assert!(SOURCE_HASH.chars().all(|c| c.is_ascii_hexdigit()));
+        let km = KeyMaterial {
+            format: CACHE_FORMAT_VERSION,
+            crate_version: env!("CARGO_PKG_VERSION"),
+            source_hash: SOURCE_HASH,
+            geometry_kind: 0,
+            geometry_sha256: [0; 32],
+            case_name: "c",
+            fixtures: Vec::new(),
+            forces: Vec::new(),
+            material: &crate::material::Material {
+                name: "m".into(),
+                youngs_modulus: 1.0,
+                poisson_ratio: 0.3,
+                tensile_strength_xy: 1.0,
+                tensile_strength_z: 1.0,
+            },
+            print: &crate::material::PrintModel::solid(),
+            mesh_size: 1,
+            element_cap: 1,
+            convergence: &crate::analysis::ConvergencePolicy::default(),
+            exclusion: &crate::solve::FixtureExclusion::MeshSize,
+            gmsh_version: "g",
+            ccx_version: "c",
+        };
+        let bytes = postcard::to_stdvec(&km).unwrap();
+        let needle = SOURCE_HASH.as_bytes();
+        assert!(
+            bytes.windows(needle.len()).any(|w| w == needle),
+            "the encoded key material must contain the source hash"
+        );
+        // A different source hash gives a different key material.
+        let other = KeyMaterial {
+            source_hash: "0000000000000000000000000000000000000000000000000000000000000000",
+            ..km
+        };
+        assert_ne!(bytes, postcard::to_stdvec(&other).unwrap());
     }
 }

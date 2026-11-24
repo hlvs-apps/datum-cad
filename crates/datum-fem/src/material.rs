@@ -36,11 +36,12 @@
 //! solid's failure strain, so one criterion holds for both zones:
 //!
 //! * in-plane: von Mises of `σ*` against the XY tensile strength;
-//! * layer-normal: the tensile normal component of `σ*` along the build axis
-//!   against the reduced Z tensile strength.
+//! * interlayer: the traction of `σ*` on the layer plane — normal `σn` and
+//!   shear `τ` — as `√(max(σn, 0)² + 3τ²)` against the reduced Z tensile
+//!   strength (layer-normal or layer-shear mode, see [`crate::solve`]).
 //!
 //! The reported stresses ([`crate::Solution::max_von_mises`],
-//! [`crate::Solution::max_layer_normal`]) are these material stresses.
+//! [`crate::Solution::max_interlayer`], …) are these material stresses.
 
 use crate::error::FemError;
 use crate::geom::{norm, Vec3};

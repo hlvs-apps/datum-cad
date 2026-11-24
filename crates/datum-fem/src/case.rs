@@ -13,6 +13,12 @@ use crate::error::{FemError, RegionKind};
 use crate::geom::{norm, Vec3};
 use crate::mesh::{BoundaryFacet, TetMesh};
 
+/// Largest fraction of a force region's load that may sit on fixed nodes
+/// (5 %). Above it the region overlaps a fixture so much that the load
+/// would largely flow straight into the support:
+/// [`FemError::LoadAbsorbedByFixture`].
+pub const MAX_FIXTURE_SHARE: f64 = 0.05;
+
 /// What a facet predicate sees of one boundary facet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FacetGeometry {
@@ -205,9 +211,12 @@ pub struct ForceReport {
     pub area: f64,
     /// The requested total force, N.
     pub requested: Vec3,
-    /// The part of it that lands on free (unfixed) nodes, N. Equal to
-    /// `requested` unless the region touches a fixture.
+    /// The force applied to the structure, N: always the full `requested`
+    /// force (up to rounding), spread over the free nodes.
     pub applied: Vec3,
+    /// Fraction of the region's consistent load that sat on fixed nodes and
+    /// was redistributed to the free ones (`≤ MAX_FIXTURE_SHARE`).
+    pub fixture_share: f64,
 }
 
 /// A load case resolved against one mesh.
@@ -361,10 +370,36 @@ pub(crate) fn resolve(
                 fl.name
             )));
         }
-        // Uniform traction t = F / A. For a straight-sided quadratic triangle
-        // the consistent nodal loads of a uniform traction are 0 at the
-        // corners and t·a/3 at each mid-edge node (∫N_i dA).
-        let t = [fl.force[0] / area, fl.force[1] / area, fl.force[2] / area];
+        // Uniform traction over the region. For a straight-sided quadratic
+        // triangle the consistent nodal loads of a uniform traction are 0 at
+        // the corners and t·a/3 at each mid-edge node (∫N_i dA). Shares that
+        // would land on fixed nodes never load the structure: if they exceed
+        // MAX_FIXTURE_SHARE of the region it is an error; otherwise the full
+        // requested force is spread over the free mid-edge nodes.
+        let free_weight: f64 = sel
+            .iter()
+            .map(|&i| {
+                let f = &facets[i];
+                f.nodes[3..6]
+                    .iter()
+                    .filter(|&&n| !fixed[n as usize])
+                    .count() as f64
+                    * f.area
+                    / 3.0
+            })
+            .sum();
+        let free_fraction = free_weight / area;
+        if norm(fl.force) > 0.0 && free_fraction < 1.0 - MAX_FIXTURE_SHARE {
+            return Err(FemError::LoadAbsorbedByFixture {
+                name: fl.name.clone(),
+                applied_fraction: free_fraction,
+            });
+        }
+        let t = [
+            fl.force[0] / free_weight,
+            fl.force[1] / free_weight,
+            fl.force[2] / free_weight,
+        ];
         let mut applied = [0.0; 3];
         for &i in &sel {
             let f = &facets[i];
@@ -378,22 +413,13 @@ pub(crate) fn resolve(
                 }
             }
         }
-        let req = norm(fl.force);
-        if req > 0.0 {
-            let frac = norm(applied) / req;
-            if frac < 0.5 {
-                return Err(FemError::LoadAbsorbedByFixture {
-                    name: fl.name.clone(),
-                    applied_fraction: frac,
-                });
-            }
-        }
         forces.push(ForceReport {
             name: fl.name.clone(),
             facets: sel.len(),
             area,
             requested: fl.force,
             applied,
+            fixture_share: 1.0 - free_fraction,
         });
     }
     let nodal_forces = loads
