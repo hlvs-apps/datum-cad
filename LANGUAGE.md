@@ -680,6 +680,11 @@ list_comp := '[' expr 'for' Ident 'in' expr ( '..' expr )? ']'
 - **Bounded:** every element spends evaluation fuel (nested comprehensions that outrun the budget
   are `E0300`, never a hang), and one comprehension may produce at most **100000** elements —
   checked before any element is built (`E0497`). An empty range gives an empty list.
+- **Copies cost fuel:** lists are values, so reading a list binding (`let ys = xs;`, passing `xs`
+  to a function, `[xs for x in xs]`) copies it and spends one step per element copied (at every
+  nesting level). `xs[i]`, `xs[i][j]` and `len(xs)` on a list binding read it IN PLACE — only the
+  selected element is copied — so indexing in a loop stays linear. A program that copies big lists
+  over and over runs out of fuel (`E0300`) instead of memory.
 - It is the way to build point lists and per-point directions: `[(r * cos(i * 360deg / n),
   r * sin(i * 360deg / n), 0mm) for i in 0..n]` (a circle of `n` points for a
   `closed_point_path`, §8.1). Comprehensions nest: `[[i + j for i in 0..3] for j in 0..2]`.

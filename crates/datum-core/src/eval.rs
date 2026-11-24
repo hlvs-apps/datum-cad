@@ -669,6 +669,39 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// Charge the COPY of `v` before it is made: one unit of fuel per list/tuple cell
+    /// it materializes ([`value_cells`]; a scalar or handle copies for free). W3a
+    /// review: an uncharged copy on every read let `[xs for x in xs]` hold n² values
+    /// at < 5 % of the budget. With every cell paid for — built by a literal or a
+    /// comprehension (one step per element) or copied here — the live list memory of
+    /// an evaluation is bounded by its fuel, and a runaway is E0300 at `span`, never
+    /// an OOM. The hot reads that need no copy — `xs[i]` and `len(xs)` on a bound list —
+    /// read in place ([`Self::eval_index`], [`Self::eval_call`]).
+    fn charge_copy(&mut self, v: &Value, span: Span) -> EvalOut<()> {
+        match value_cells(v) {
+            0 => Ok(()),
+            cells => self.spend_n(cells, span),
+        }
+    }
+
+    /// `eval_expr`'s per-node prologue (one step of fuel + the nesting-depth guard)
+    /// for a node evaluated in place by [`Self::eval_index_place`]; the caller
+    /// decrements `expr_depth` when the node is done.
+    fn enter_expr_in_place(&mut self, span: Span) -> EvalOut<()> {
+        self.spend(span)?;
+        self.expr_depth += 1;
+        if self.expr_depth > MAX_EXPR_DEPTH {
+            self.fatal(
+                "expression nested too deeply: the nesting depth limit was exceeded",
+                span,
+                "E0330",
+            );
+            self.expr_depth -= 1;
+            return Err(Abort);
+        }
+        Ok(())
+    }
+
     fn fatal(&mut self, message: impl Into<String>, span: Span, code: &str) {
         self.diagnostics
             .push(Diagnostic::error(message, span).with_code(code));
@@ -891,12 +924,15 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Evaluate a list comprehension `[elem for var in iter]` (W3). Like a `for`
-    /// loop it spends fuel FIRST for every element (a runaway is E0300, never a hang)
-    /// and never materializes a range; on top, the element count is capped at
-    /// [`MAX_COMPREHENSION_LEN`] and checked BEFORE the first element is built
-    /// (`E0497`). `var` is bound for `elem` only. A call inside counts as nested (not
-    /// override-eligible), exactly like one in a loop body.
+    /// Evaluate a list comprehension `[elem for var in iter]` (W3). Like a `for` loop
+    /// it is a COUNTED loop over a range (the range is never materialized) that spends
+    /// fuel FIRST for every element, before the element is built — a runaway is E0300,
+    /// never a hang or an allocation the budget did not pay for. On top, the element
+    /// count is capped at [`MAX_COMPREHENSION_LEN`] and checked BEFORE the first element
+    /// is built (`E0497`). Iterating a list reads it through [`Self::eval_expr`], whose
+    /// copy of a bound list is itself charged per cell ([`Self::charge_copy`]). `var` is
+    /// bound for `elem` only. A call inside counts as nested (not override-eligible),
+    /// exactly like one in a loop body.
     fn eval_list_comp(
         &mut self,
         elem: &Expr,
@@ -917,7 +953,8 @@ impl<'a> Evaluator<'a> {
             );
             Err(Abort)
         };
-        let items: Vec<Value> = match iter {
+        let mut out = Vec::new();
+        match iter {
             ForIter::Range { start, end } => {
                 let lo = self.eval_count(start, scope)?;
                 let hi = self.eval_count(end, scope)?;
@@ -925,42 +962,60 @@ impl<'a> Evaluator<'a> {
                 if n > MAX_COMPREHENSION_LEN {
                     return too_long(self, n);
                 }
-                (lo..hi.max(lo))
-                    .map(|i| Value::Number(Quantity::count(i as f64)))
-                    .collect()
+                // Never reserve more than the remaining fuel can pay for.
+                out.reserve(n.min(self.fuel) as usize);
+                let mut i = lo;
+                while i < hi {
+                    self.spend(span)?; // <-- MANDATORY per-element fuel, FIRST
+                    let item = Value::Number(Quantity::count(i as f64));
+                    out.push(self.eval_comp_elem(elem, var, item, scope)?);
+                    i += 1;
+                }
             }
-            ForIter::List(list_e) => match self.eval_expr(list_e, scope)? {
-                Value::List(items) => {
-                    if items.len() as u64 > MAX_COMPREHENSION_LEN {
-                        return too_long(self, items.len() as u64);
+            ForIter::List(list_e) => {
+                let items = match self.eval_expr(list_e, scope)? {
+                    Value::List(items) => items,
+                    other => {
+                        self.fatal(
+                            format!(
+                                "a list comprehension can only iterate a list or a range, \
+                                 found {}",
+                                other.kind_name()
+                            ),
+                            list_e.span(),
+                            "E0393",
+                        );
+                        return Err(Abort);
                     }
-                    items
+                };
+                if items.len() as u64 > MAX_COMPREHENSION_LEN {
+                    return too_long(self, items.len() as u64);
                 }
-                other => {
-                    self.fatal(
-                        format!(
-                            "a list comprehension can only iterate a list or a range, found {}",
-                            other.kind_name()
-                        ),
-                        list_e.span(),
-                        "E0393",
-                    );
-                    return Err(Abort);
+                out.reserve(items.len());
+                for item in items {
+                    self.spend(span)?; // <-- MANDATORY per-element fuel, FIRST
+                    out.push(self.eval_comp_elem(elem, var, item, scope)?);
                 }
-            },
-        };
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            self.spend(span)?; // <-- MANDATORY per-element fuel
-            let mark = scope.bindings.len();
-            scope.bind(var.node.clone(), item);
-            self.block_nesting += 1; // override gate: nested => ineligible
-            let v = self.eval_expr(elem, scope);
-            self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
-            scope.bindings.truncate(mark);
-            out.push(v?);
+            }
         }
         Ok(Value::List(out))
+    }
+
+    /// One comprehension element: `elem` with `var` bound to `item` (for `elem` only).
+    fn eval_comp_elem(
+        &mut self,
+        elem: &Expr,
+        var: &Spanned<String>,
+        item: Value,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let mark = scope.bindings.len();
+        scope.bind(var.node.clone(), item);
+        self.block_nesting += 1; // override gate: nested => ineligible
+        let v = self.eval_expr(elem, scope);
+        self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
+        scope.bindings.truncate(mark);
+        v
     }
 
     /// Evaluate an expr that must be a non-negative whole Count, returning `i64`.
@@ -1659,7 +1714,11 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Evaluate `base[index]`. Bounds-checked via `Vec::get` (NEVER a panic): an
-    /// out-of-bounds (or empty-list) index is a clean `E0398`.
+    /// out-of-bounds (or empty-list) index is a clean `E0398`. An index chain into a
+    /// BOUND list (`xs[i]`, `grid[i][j]`) is read in place: only the selected element
+    /// is copied (and charged, [`Self::charge_copy`]) — never the whole list, so `xs[i]`
+    /// in a loop stays linear. Fuel, evaluation order and diagnostics are exactly those
+    /// of evaluating the base first.
     fn eval_index(
         &mut self,
         base: &Expr,
@@ -1667,18 +1726,69 @@ impl<'a> Evaluator<'a> {
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
-        let base_v = self.eval_expr(base, scope)?;
-        let items = match &base_v {
-            Value::List(xs) => xs,
-            other => {
-                self.fatal(
-                    format!("cannot index a {}", other.kind_name()),
-                    base.span(),
-                    "E0397",
-                );
-                return Err(Abort);
+        match self.eval_index_place(base, index, span, scope)? {
+            IndexPlace::Owned(v) => Ok(v),
+            IndexPlace::Bound { name, path } => {
+                let Some(v) = bound_element(scope, name, &path) else {
+                    // Unreachable: the place was checked just now and an expression
+                    // cannot rebind a name. Defensive, never a panic.
+                    self.fatal("cannot index this list here", span, "E0397");
+                    return Err(Abort);
+                };
+                self.charge_copy(v, span)?;
+                Ok(v.clone())
             }
+        }
+    }
+
+    /// `base[index]` as a PLACE: the bound list + element path it selects, or (when the
+    /// base is not a bound list) the selected element itself.
+    fn eval_index_place<'e>(
+        &mut self,
+        base: &'e Expr,
+        index: &Expr,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<IndexPlace<'e>> {
+        // 1. The base — in place when it is a bound list or an index chain into one.
+        let place = match base {
+            Expr::Ident { name, span: at }
+                if matches!(scope.lookup(name), Some(Value::List(_))) =>
+            {
+                self.enter_expr_in_place(*at)?;
+                self.expr_depth -= 1;
+                IndexPlace::Bound {
+                    name: name.as_str(),
+                    path: Vec::new(),
+                }
+            }
+            Expr::Index {
+                base: inner,
+                index: inner_index,
+                span: at,
+            } => {
+                self.enter_expr_in_place(*at)?;
+                let place = self.eval_index_place(inner, inner_index, *at, scope);
+                self.expr_depth -= 1;
+                place?
+            }
+            _ => IndexPlace::Owned(self.eval_expr(base, scope)?),
         };
+        // 2. It must be a list (checked BEFORE the index is evaluated).
+        let not_a_list = match &place {
+            IndexPlace::Owned(Value::List(_)) => None,
+            IndexPlace::Owned(other) => Some(other.kind_name()),
+            IndexPlace::Bound { name, path } => match bound_element(scope, name, path) {
+                Some(Value::List(_)) => None,
+                Some(other) => Some(other.kind_name()),
+                None => Some("list element"),
+            },
+        };
+        if let Some(kind) = not_a_list {
+            self.fatal(format!("cannot index a {}", kind), base.span(), "E0397");
+            return Err(Abort);
+        }
+        // 3. The index.
         let idx_v = self.eval_expr(index, scope)?;
         let i = match idx_v {
             Value::Number(q)
@@ -1695,21 +1805,37 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
-        match items.get(i) {
-            Some(v) => Ok(v.clone()),
-            None => {
-                self.fatal(
-                    format!("index {} out of bounds (length {})", i, items.len()),
-                    span,
-                    "E0398",
-                );
-                Err(Abort)
-            }
+        // 4. Bounds, then select.
+        let len = match &place {
+            IndexPlace::Owned(Value::List(xs)) => xs.len(),
+            IndexPlace::Bound { name, path } => match bound_element(scope, name, path) {
+                Some(Value::List(xs)) => xs.len(),
+                _ => 0,
+            },
+            IndexPlace::Owned(_) => 0,
+        };
+        if i >= len {
+            self.fatal(
+                format!("index {} out of bounds (length {})", i, len),
+                span,
+                "E0398",
+            );
+            return Err(Abort);
         }
+        Ok(match place {
+            IndexPlace::Bound { name, mut path } => {
+                path.push(i);
+                IndexPlace::Bound { name, path }
+            }
+            IndexPlace::Owned(Value::List(mut xs)) => IndexPlace::Owned(xs.swap_remove(i)),
+            IndexPlace::Owned(other) => IndexPlace::Owned(other),
+        })
     }
 
     fn eval_ident(&mut self, name: &str, span: Span, scope: &Scope) -> EvalOut<Value> {
         if let Some(v) = scope.lookup(name) {
+            // Reading a binding COPIES its value: a bound list is paid for per cell.
+            self.charge_copy(v, span)?;
             return Ok(v.clone());
         }
         // A module-scoped `import_geometry` binding is an immutable `Solid`
@@ -2323,6 +2449,28 @@ impl<'a> Evaluator<'a> {
                 return self.eval_standard_builder(&name, args, span)
             }
             _ => {}
+        }
+
+        // `len(xs)` of a BOUND list reads its length in place: evaluating `xs` would
+        // copy it (charged per cell), making `len(xs)` in a loop quadratic.
+        if name == "len" {
+            if let [Arg {
+                name: None,
+                value:
+                    Expr::Ident {
+                        name: list,
+                        span: at,
+                    },
+                ..
+            }] = args
+            {
+                if let Some(Value::List(xs)) = scope.lookup(list) {
+                    let n = xs.len();
+                    self.enter_expr_in_place(*at)?;
+                    self.expr_depth -= 1;
+                    return Ok(Value::Number(Quantity::count(n as f64)));
+                }
+            }
         }
 
         // Built-in library builders / accessors win over a same-named user fn (as
@@ -3419,18 +3567,20 @@ impl<'a> Evaluator<'a> {
                 Err(Abort)
             }
             "len" => {
-                let (v, vspan) = argv.first().cloned().unwrap_or((Value::Unit, span));
-                match v {
-                    Value::List(xs) => Ok(Some(Value::Number(Quantity::count(xs.len() as f64)))),
-                    other => {
-                        self.fatal(
-                            format!("`len` expects a list, found {}", other.kind_name()),
-                            vspan,
-                            "E0397",
-                        );
-                        Err(Abort)
+                // Read in place: copying the list just to count it is wasted work.
+                let (kind, vspan) = match argv.first() {
+                    Some((Value::List(xs), _)) => {
+                        return Ok(Some(Value::Number(Quantity::count(xs.len() as f64))))
                     }
-                }
+                    Some((other, vspan)) => (other.kind_name(), *vspan),
+                    None => (Value::Unit.kind_name(), span),
+                };
+                self.fatal(
+                    format!("`len` expects a list, found {}", kind),
+                    vspan,
+                    "E0397",
+                );
+                Err(Abort)
             }
             _ => Ok(None),
         }
@@ -5358,6 +5508,46 @@ impl Scope {
 // ---------------------------------------------------------------------------
 // Free helpers
 // ---------------------------------------------------------------------------
+
+/// Where an index chain's base lives (see [`Evaluator::eval_index_place`]).
+enum IndexPlace<'e> {
+    /// A list BOUND in scope as `name`, and the element path selected below it.
+    Bound { name: &'e str, path: Vec<usize> },
+    /// An evaluated (owned) value.
+    Owned(Value),
+}
+
+/// The element at `path` below the binding `name`, if every step is a list index in
+/// bounds.
+fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s Value> {
+    let mut v = scope.lookup(name)?;
+    for &i in path {
+        match v {
+            Value::List(xs) => v = xs.get(i)?,
+            _ => return None,
+        }
+    }
+    Some(v)
+}
+
+/// The list/tuple CELLS a copy of `v` materializes: one per element, at every
+/// nesting level (a scalar, shape or other handle is 0 — it copies in O(1)).
+/// Iterative, and it visits only nested containers, so it is O(cells) with no
+/// recursion.
+fn value_cells(v: &Value) -> u64 {
+    let mut cells = 0u64;
+    let mut stack: Vec<&Value> = vec![v];
+    while let Some(v) = stack.pop() {
+        if let Value::List(xs) | Value::Tuple(xs) = v {
+            cells = cells.saturating_add(xs.len() as u64);
+            stack.extend(
+                xs.iter()
+                    .filter(|x| matches!(x, Value::List(_) | Value::Tuple(_))),
+            );
+        }
+    }
+    cells
+}
 
 /// The sorted-unique top-level argument names a provenance reads.
 fn prov_reads(p: &crate::ir::Provenance) -> Vec<String> {

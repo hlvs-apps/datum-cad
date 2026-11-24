@@ -266,13 +266,16 @@ are the runtime-semantic ones typeck cannot see.
 ### Budget / arithmetic / names
 
 #### E0300 — evaluation budget exceeded (genuinely fires)
-Fuel ran out (per-step + per-`for`-iteration). Even a huge `for` range terminates here rather than
-hanging. Message: `evaluation budget exceeded: the design did not reduce within the step limit`.
+Fuel ran out (per-step + per-`for`-iteration + one step per list element COPIED — reading a list
+binding or passing it to a function copies it; `xs[i]` / `len(xs)` read in place). Even a huge
+`for` range terminates here rather than hanging, and repeatedly copying a big list stops here
+rather than exhausting memory. Message: `evaluation budget exceeded: the design did not reduce within the step limit`.
 ```
 fn main() { for i in 0..1000000000 { } emit cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0300]
 ```
 **Fix:** shrink the loop bound / nesting. A design should not need billions of iterations; if you
-generated a giant range, reduce it to the count you actually need.
+generated a giant range, reduce it to the count you actually need. Index a big list (`xs[i]`)
+instead of copying it per element.
 
 #### E0301 — bad numeric literal at eval
 `quantity_from_literal` failed (e.g. an impossible unit conversion). Message comes from the units
