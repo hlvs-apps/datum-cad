@@ -415,11 +415,12 @@ pub(crate) fn resolve(
     fixture_facets.sort_unstable();
     fixture_facets.dedup();
 
-    // Every connected mesh piece needs a fixture (rigid-body modes).
+    // Every connected mesh piece needs a fixture (rigid-body modes). Nodes no
+    // element uses (label usize::MAX) are no piece.
     let (labels, n_comp) = mesh.node_components();
     let mut comp_fixed = vec![false; n_comp];
     for (n, &is_fixed) in fixed.iter().enumerate() {
-        if is_fixed {
+        if is_fixed && labels[n] != usize::MAX {
             comp_fixed[labels[n]] = true;
         }
     }

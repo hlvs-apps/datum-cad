@@ -3,17 +3,38 @@
 //! Key = SHA-256 over a canonical binary encoding (postcard) of: the cache
 //! format version, this crate's version, a build-time SHA-256 of this
 //! crate's source ([`SOURCE_HASH`]), the geometry bytes' SHA-256, the
-//! load case (names, selector boxes as exact float bits, predicate keys,
-//! force vectors as exact bits), the material, the print model, the analysis
-//! settings except the timeout, and the gmsh / ccx versions. Values are the
-//! whole [`Analysis`] encoded with postcard (floats stored bit-exact, so a
-//! cached rerun returns identical numbers).
+//! load case (names, selector boxes as exact float bits, predicate / external
+//! keys, force vectors as exact bits), the material, the print model, the
+//! analysis settings except the timeout (local refinement boxes included), and
+//! the gmsh / ccx versions. Values are the [`Analysis`] encoded with postcard
+//! (floats stored bit-exact, so a cached rerun returns identical numbers).
 //!
-//! A missing, unreadable or foreign entry is a cache miss (recompute); a
-//! failed write is [`FemError::Cache`]. Entries are written to a temporary
-//! file and renamed into place, so readers never see a partial entry.
+//! ## Compact entries, bounded size
+//!
+//! An entry stores every reported number but NOT the per-node fields (a full
+//! entry of both meshes is megabytes to hundreds of megabytes): the fields are
+//! dropped from both levels unless the caller asks for them
+//! ([`crate::Engine::cache_fields`], e.g. for a VTU export), and then only the
+//! refined level's are kept. The directory is capped at
+//! [`ResultCache::max_bytes`] ([`DEFAULT_CACHE_MAX_BYTES`]): after each store
+//! the least recently used entries (file modification time, refreshed on
+//! every hit; ties by file name — deterministic) are deleted until the total
+//! fits. An entry larger than the cap is not stored.
+//!
+//! ## Failure handling
+//!
+//! A missing, unreadable or foreign entry is a cache miss (recompute). A
+//! failed write is [`FemError::Cache`], which [`crate::Engine::analyze`]
+//! reports as [`crate::Analysis::cache_warning`] — storing is best effort and
+//! never discards a finished result. Entries are written to a uniquely named
+//! temporary file in the cache directory and atomically renamed into place
+//! (`tempfile::NamedTempFile::persist`), so readers never see a partial entry
+//! and concurrent writers (threads or processes) never share a temp file; the
+//! temporary file is deleted on every error path.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
@@ -24,17 +45,21 @@ use crate::tools::Toolchain;
 
 /// Bump when the stored format changes (the source hash below already
 /// covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 2;
+pub const CACHE_FORMAT_VERSION: u32 = 3;
+
+/// Default size cap of a cache directory: 256 MiB.
+pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// SHA-256 of this crate's source (`src/**`, `Cargo.toml`, `build.rs`),
 /// computed by the build script. Part of every cache key, so any change to
 /// the code that produces results invalidates cached results.
 pub const SOURCE_HASH: &str = env!("DATUM_FEM_SOURCE_HASH");
 
-/// A directory of cached analyses.
+/// A directory of cached analyses, size-capped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultCache {
     dir: PathBuf,
+    max_bytes: u64,
 }
 
 /// An opaque cache key (hex SHA-256 plus the encoded key material).
@@ -58,6 +83,7 @@ struct KeyMaterial<'a> {
     material: &'a crate::material::Material,
     print: &'a crate::material::PrintModel,
     mesh_size: u64,
+    local_sizes: Vec<([u64; 3], [u64; 3], u64)>,
     element_cap: u64,
     convergence: &'a crate::analysis::ConvergencePolicy,
     exclusion: &'a crate::solve::FixtureExclusion,
@@ -70,6 +96,26 @@ struct Entry {
     format: u32,
     key: Vec<u8>,
     analysis: Analysis,
+}
+
+/// `a` as stored: both levels without fields, unless `keep_refined_fields`
+/// (then the refined level keeps its fields).
+fn compact(a: &Analysis, keep_refined_fields: bool) -> Analysis {
+    Analysis {
+        case: a.case.clone(),
+        convergence: a.convergence.clone(),
+        coarse: a.coarse.without_field(),
+        refined: if keep_refined_fields {
+            a.refined.clone()
+        } else {
+            a.refined.without_field()
+        },
+        gmsh_version: a.gmsh_version.clone(),
+        ccx_version: a.ccx_version.clone(),
+        elapsed: a.elapsed,
+        from_cache: false,
+        cache_warning: None,
+    }
 }
 
 /// Compute the cache key of an analysis request.
@@ -107,6 +153,17 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
         material: problem.material,
         print: problem.print,
         mesh_size: settings.mesh_size.to_bits(),
+        local_sizes: settings
+            .local_sizes
+            .iter()
+            .map(|l| {
+                (
+                    l.min.map(f64::to_bits),
+                    l.max.map(f64::to_bits),
+                    l.size.to_bits(),
+                )
+            })
+            .collect(),
         element_cap: settings.limits.element_cap,
         convergence: &settings.convergence,
         exclusion: &settings.exclusion,
@@ -122,9 +179,24 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
 }
 
 impl ResultCache {
-    /// A cache rooted at `dir` (created on first store).
+    /// A cache rooted at `dir` (created on first store), capped at
+    /// [`DEFAULT_CACHE_MAX_BYTES`].
     pub fn new(dir: impl Into<PathBuf>) -> ResultCache {
-        ResultCache { dir: dir.into() }
+        ResultCache {
+            dir: dir.into(),
+            max_bytes: DEFAULT_CACHE_MAX_BYTES,
+        }
+    }
+
+    /// Cap the directory's total entry size at `max_bytes` (LRU eviction).
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> ResultCache {
+        self.max_bytes = max_bytes;
+        self
+    }
+
+    /// The size cap, bytes.
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
     }
 
     /// `$XDG_CACHE_HOME/datum/fem`, else `$HOME/.cache/datum/fem`; `None`
@@ -148,42 +220,130 @@ impl ResultCache {
     }
 
     /// Load the analysis stored under `key` (with `from_cache = true`), or
-    /// `None` on a miss / unreadable / foreign entry.
+    /// `None` on a miss / unreadable / foreign entry. A hit refreshes the
+    /// entry's modification time (LRU order for eviction; best effort). The
+    /// fields are empty unless the entry was stored with them
+    /// ([`crate::Solution::has_field`]).
     pub fn load(&self, key: &CacheKey) -> Option<Analysis> {
-        let bytes = std::fs::read(self.path(key)).ok()?;
+        let path = self.path(key);
+        let bytes = std::fs::read(&path).ok()?;
         let entry: Entry = postcard::from_bytes(&bytes).ok()?;
         if entry.format != CACHE_FORMAT_VERSION || entry.key != key.material {
             return None;
         }
+        if let Ok(f) = std::fs::File::options().write(true).open(&path) {
+            let _ = f.set_modified(SystemTime::now());
+        }
         let mut analysis = entry.analysis;
         analysis.from_cache = true;
+        analysis.cache_warning = None;
         Some(analysis)
     }
 
-    /// Store `analysis` under `key` (atomic rename).
-    pub fn store(&self, key: &CacheKey, analysis: &Analysis) -> Result<(), FemError> {
+    /// Store `analysis` under `key` — compact (no fields) unless
+    /// `keep_refined_fields` — then evict least recently used entries down to
+    /// the cap. Atomic: a uniquely named temporary file in the cache directory,
+    /// persisted (renamed) into place; it is deleted on every error.
+    pub fn store(
+        &self,
+        key: &CacheKey,
+        analysis: &Analysis,
+        keep_refined_fields: bool,
+    ) -> Result<(), FemError> {
         let err = |what: String, e: &dyn std::fmt::Display| FemError::Cache {
             detail: format!("{what}: {e}"),
         };
-        std::fs::create_dir_all(&self.dir)
-            .map_err(|e| err(format!("create {}", self.dir.display()), &e))?;
-        let mut stored = analysis.clone();
-        stored.from_cache = false;
         let entry = Entry {
             format: CACHE_FORMAT_VERSION,
             key: key.material.clone(),
-            analysis: stored,
+            analysis: compact(analysis, keep_refined_fields),
         };
         let bytes = postcard::to_stdvec(&entry).map_err(|e| err("encode entry".into(), &e))?;
-        let tmp = self
-            .dir
-            .join(format!("{}.bin.tmp-{}", key.hex, std::process::id()));
-        std::fs::write(&tmp, &bytes).map_err(|e| err(format!("write {}", tmp.display()), &e))?;
+        if bytes.len() as u64 > self.max_bytes {
+            return Err(FemError::Cache {
+                detail: format!(
+                    "the entry ({} bytes) is larger than the cache cap ({} bytes); not stored",
+                    bytes.len(),
+                    self.max_bytes
+                ),
+            });
+        }
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| err(format!("create {}", self.dir.display()), &e))?;
+        // Dropped (= deleted) on every early return below.
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".tmp-")
+            .suffix(".part")
+            .tempfile_in(&self.dir)
+            .map_err(|e| {
+                err(
+                    format!("create a temporary file in {}", self.dir.display()),
+                    &e,
+                )
+            })?;
+        tmp.write_all(&bytes)
+            .and_then(|()| tmp.flush())
+            .map_err(|e| err(format!("write {}", tmp.path().display()), &e))?;
         let dst = self.path(key);
-        std::fs::rename(&tmp, &dst).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            err(format!("rename into {}", dst.display()), &e)
-        })
+        tmp.persist(&dst)
+            .map_err(|e| err(format!("rename into {}", dst.display()), &e.error))?;
+        self.evict(&dst)
+            .map_err(|e| err(format!("evict in {}", self.dir.display()), &e))
+    }
+
+    /// Total size (bytes) of the entries (`*.bin`) in the directory.
+    pub fn total_bytes(&self) -> u64 {
+        self.entries().iter().map(|e| e.2).sum()
+    }
+
+    /// `(modified, file name, size, path)` of every entry, sorted oldest first
+    /// (ties by name).
+    fn entries(&self) -> Vec<(SystemTime, String, u64, PathBuf)> {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(SystemTime, String, u64, PathBuf)> = rd
+            .filter_map(Result::ok)
+            .filter_map(|d| {
+                let path = d.path();
+                let name = path.file_name()?.to_str()?.to_string();
+                if !name.ends_with(".bin") {
+                    return None;
+                }
+                let meta = d.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                Some((modified, name, meta.len(), path))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Delete the least recently used entries (never `keep`) until the total
+    /// fits the cap.
+    fn evict(&self, keep: &Path) -> std::io::Result<()> {
+        let entries = self.entries();
+        let mut total: u64 = entries.iter().map(|e| e.2).sum();
+        for (_, _, size, path) in &entries {
+            if total <= self.max_bytes {
+                break;
+            }
+            if path == keep {
+                continue;
+            }
+            match std::fs::remove_file(path) {
+                Ok(()) => total = total.saturating_sub(*size),
+                // A concurrent evictor got there first.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    total = total.saturating_sub(*size)
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -213,6 +373,7 @@ mod tests {
             },
             print: &crate::material::PrintModel::solid(),
             mesh_size: 1,
+            local_sizes: Vec::new(),
             element_cap: 1,
             convergence: &crate::analysis::ConvergencePolicy::default(),
             exclusion: &crate::solve::FixtureExclusion::MeshSize,
