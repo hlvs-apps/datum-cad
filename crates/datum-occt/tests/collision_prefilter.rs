@@ -1,9 +1,13 @@
 //! The collision BOUNDING-BOX PREFILTER (perf P1) against real OCCT geometry.
 //!
-//! The prefilter may only skip a pair that provably cannot collide, so on every
-//! assembly example its report must equal the exhaustive (boolean-every-pair)
-//! reference: same pairs, same verdicts, same measured volumes (a skipped pair's proven
-//! `0` against the kernel's measured `~0`). The test also times both runs and prints
+//! The prefilter may only skip a pair that provably cannot collide. Its verdict equals the
+//! exhaustive (boolean-every-pair) reference wherever that boolean MEASURES; the one
+//! allowed difference is a provably-apart pair whose boolean errors (exhaustive:
+//! INDETERMINATE, prefilter: proven PASS — see `assembly_collision`'s module docs). On
+//! every assembly example below no boolean errors, so the reports must match row by row:
+//! same pairs, same verdicts, same measured volumes (a skipped pair's proven `0` against
+//! the kernel's measured `~0`) — and [`assert_same_verdicts`] checks exactly that allowed
+//! difference shape if one ever appears. The test also times both runs and prints
 //! them (`--nocapture`), which is how the P1 speed-up is measured — never asserted
 //! (D12: performance is measured and reported, not gated).
 
@@ -45,14 +49,26 @@ fn prefiltered(report: &CollisionReport) -> usize {
         .count()
 }
 
+/// The one allowed difference: the exhaustive boolean errored (INDETERMINATE, unmeasured)
+/// where the prefilter PROVED the pair apart (PASS, proven 0).
+fn proven_where_unmeasured(e: (Status, Option<f64>), f: (Status, &str)) -> bool {
+    e == (Status::Indeterminate, None) && f.0 == Status::Pass && f.1.starts_with("bounding boxes ")
+}
+
 /// Assert two reports carry the same verdicts and (within kernel round-off) the same
-/// measured volumes, row by row.
-fn assert_same_verdicts(name: &str, exhaustive: &CollisionReport, filtered: &CollisionReport) {
+/// measured volumes, row by row — except the allowed [`proven_where_unmeasured`] rows,
+/// which are counted (and must reconcile the tallies). Returns that count.
+fn assert_same_verdicts(
+    name: &str,
+    exhaustive: &CollisionReport,
+    filtered: &CollisionReport,
+) -> usize {
     let same_measure = |a: Option<f64>, b: Option<f64>| match (a, b) {
         (Some(x), Some(y)) => (x - y).abs() <= 1e-6,
         (None, None) => true,
         _ => false,
     };
+    let mut upgraded = 0;
     assert_eq!(
         exhaustive.pairs.len(),
         filtered.pairs.len(),
@@ -60,6 +76,10 @@ fn assert_same_verdicts(name: &str, exhaustive: &CollisionReport, filtered: &Col
     );
     for (e, f) in exhaustive.pairs.iter().zip(&filtered.pairs) {
         assert_eq!((e.a, e.b), (f.a, f.b), "{name}: pair order");
+        if proven_where_unmeasured((e.status, e.measured), (f.status, &f.detail)) {
+            upgraded += 1;
+            continue;
+        }
         assert_eq!(
             e.status, f.status,
             "{name}: pair #{}/#{} verdict differs — exhaustive `{}` vs prefiltered `{}`",
@@ -85,6 +105,10 @@ fn assert_same_verdicts(name: &str, exhaustive: &CollisionReport, filtered: &Col
             (f.connector, f.member),
             "{name}: nut order"
         );
+        if proven_where_unmeasured((e.status, e.measured), (f.status, &f.detail)) {
+            upgraded += 1;
+            continue;
+        }
         assert_eq!(
             e.status, f.status,
             "{name}: nut verdict `{}` vs `{}`",
@@ -99,10 +123,11 @@ fn assert_same_verdicts(name: &str, exhaustive: &CollisionReport, filtered: &Col
     );
     assert_eq!(
         exhaustive.indeterminate(),
-        filtered.indeterminate(),
+        filtered.indeterminate() + upgraded,
         "{name}"
     );
-    assert_eq!(exhaustive.passed(), filtered.passed(), "{name}");
+    assert_eq!(exhaustive.passed() + upgraded, filtered.passed(), "{name}");
+    upgraded
 }
 
 /// Run both filters on `design` (prefiltered FIRST, so any kernel warm-up favours the
@@ -132,7 +157,12 @@ fn run_both(
         PairFilter::Exhaustive,
     );
     let t_exhaustive = t.elapsed();
-    assert_same_verdicts(name, &exhaustive, &filtered);
+    let upgraded = assert_same_verdicts(name, &exhaustive, &filtered);
+    // No example has a boolean that fails to measure, so here the reports are identical.
+    assert_eq!(
+        upgraded, 0,
+        "{name}: an exact boolean errored on a provably-apart pair"
+    );
     let skipped = prefiltered(&filtered);
     assert_eq!(
         prefiltered(&exhaustive),

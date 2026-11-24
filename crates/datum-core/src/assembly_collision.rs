@@ -24,12 +24,18 @@
 //! solid including its shape tolerances) is measured ONCE, and a pair whose boxes are
 //! separated by more than [`PREFILTER_MARGIN_MM`] along some axis is decided without a
 //! boolean: two solids inside disjoint boxes share no volume, so the common volume is
-//! provably `0` and the verdict is exactly the PASS the boolean would have produced. The
-//! filter only ever SKIPS a pair that provably cannot collide — a box that cannot be
-//! measured (stub backend, kernel error, non-finite or inverted corners), touching or
-//! near-touching boxes, and every coaxially SEATED pair (whose verdict text is the seat's)
-//! all take the exact path, so the report is identical to the exhaustive one
-//! ([`PairFilter::Exhaustive`], kept as the reference the prefilter is tested against).
+//! provably `0` and the verdict is a PASS. The filter only ever SKIPS a pair that
+//! provably cannot collide — a box that cannot be measured (stub backend, kernel error,
+//! non-finite or inverted corners), touching or near-touching boxes, and every coaxially
+//! SEATED pair (whose verdict text is the seat's) all take the exact path.
+//!
+//! Relation to the exhaustive check ([`PairFilter::Exhaustive`], kept as the reference):
+//! for every pair whose exact boolean MEASURES, the verdicts are identical (the boolean
+//! of a provably-apart pair measures `0` → PASS). They differ only for a provably-apart
+//! pair whose boolean would FAIL TO MEASURE (a kernel error): the exhaustive check calls
+//! it INDETERMINATE, the prefilter a proven PASS. That is never less safe — disjoint
+//! conservative boxes prove the zero overlap the boolean could not report — but it is a
+//! difference, so neither the docs nor the tests claim the reports are identical.
 //!
 //! Determinism: pairs are measured in `(i, j)` member order with `i < j` (a `Vec`,
 //! never a `HashMap`), so the report is reproducible. Finiteness is validated at
@@ -160,8 +166,10 @@ impl CollisionReport {
 /// never a silent pass. Generic over any [`GeometryBackend`].
 ///
 /// Pairs whose bounding boxes are provably apart skip the boolean
-/// ([`PairFilter::BoundingBox`], see the module docs); the verdicts are identical to
-/// [`check_collisions_with`]`(…, PairFilter::Exhaustive)`.
+/// ([`PairFilter::BoundingBox`]): their verdict equals the exhaustive check's
+/// ([`check_collisions_with`]`(…, PairFilter::Exhaustive)`) whenever that boolean would
+/// measure, and is a proven PASS where the boolean would have errored (INDETERMINATE
+/// there) — see the module docs.
 pub fn check_collisions(
     design: &Design,
     graph: &AssemblyGraph,
@@ -616,6 +624,8 @@ mod tests {
         boxes: Boxes,
         booleans: usize,
         boxed: usize,
+        /// `common_volume` errors (an unmeasurable kernel boolean) instead of answering.
+        boolean_errors: bool,
     }
     impl FakeBackend {
         fn with_common_volume(v: f64) -> Self {
@@ -625,6 +635,7 @@ mod tests {
                 boxes: Boxes::Unmeasurable,
                 booleans: 0,
                 boxed: 0,
+                boolean_errors: false,
             }
         }
         fn with_boxes(v: f64, boxes: Boxes) -> Self {
@@ -661,6 +672,9 @@ mod tests {
         }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
             self.booleans += 1;
+            if self.boolean_errors {
+                return Err(crate::geom::GeometryError::new("scripted kernel failure"));
+            }
             Ok(self.common_volume)
         }
         fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
@@ -926,5 +940,30 @@ mod tests {
         // An unknown box proves nothing.
         assert_eq!(box_gap(&None, &unit(100.0)), None);
         assert_eq!(box_gap(&unit(100.0), &None), None);
+    }
+
+    #[test]
+    fn an_apart_pair_whose_boolean_would_error_is_a_proven_pass_not_indeterminate() {
+        // The ONE documented difference from the exhaustive check: when the kernel boolean
+        // cannot measure, the exhaustive run reports INDETERMINATE, while disjoint
+        // conservative boxes still PROVE the zero overlap — so the prefilter says PASS.
+        let d = design_of(THREE_LOOSE);
+        let g = build_graph(&d);
+        let failing = |boxes| FakeBackend {
+            boolean_errors: true,
+            ..FakeBackend::with_boxes(0.0, boxes)
+        };
+        let exhaustive =
+            check_collisions_with(&d, &g, &mut failing(Boxes::Apart), PairFilter::Exhaustive);
+        assert!(exhaustive
+            .pairs
+            .iter()
+            .all(|p| p.status == Status::Indeterminate));
+        let filtered = check_collisions(&d, &g, &mut failing(Boxes::Apart));
+        assert!(filtered.pairs.iter().all(|p| p.status == Status::Pass));
+        // Without the proof (overlapping boxes) the prefiltered run is just as
+        // INDETERMINATE as the exhaustive one — never a silent pass.
+        let near = check_collisions(&d, &g, &mut failing(Boxes::Overlapping));
+        assert!(near.pairs.iter().all(|p| p.status == Status::Indeterminate));
     }
 }
