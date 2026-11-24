@@ -381,4 +381,44 @@ mod tests {
         let kinds: Vec<Token> = res.tokens.iter().map(|t| t.node.clone()).collect();
         assert_eq!(kinds, vec![Token::Fn, Token::Ident("module".into())]);
     }
+
+    #[test]
+    fn every_unit_suffix_lexes_as_one_number_token() {
+        // The `Number` regex in token.rs must spell exactly `units::UNIT_SUFFIXES`:
+        // every suffix in the table lexes JOINED to its digits (both integer and
+        // fractional forms), never as a number followed by an identifier.
+        for u in &crate::units::UNIT_SUFFIXES {
+            for text in [format!("20{}", u.suffix), format!("2.5{}", u.suffix)] {
+                let toks = lex_kinds(&text);
+                assert_eq!(toks, vec![Token::Number(text.clone())], "`{text}`");
+            }
+        }
+        let toks = lex_kinds("20N 2.5kN 30MPa 2GPa");
+        assert_eq!(
+            toks,
+            vec![
+                Token::Number("20N".into()),
+                Token::Number("2.5kN".into()),
+                Token::Number("30MPa".into()),
+                Token::Number("2GPa".into()),
+            ]
+        );
+        // A suffix is not a prefix match on a longer word: `2Nx` is `2N` then `x`.
+        assert_eq!(
+            lex_kinds("2Nx"),
+            vec![Token::Number("2N".into()), Token::Ident("x".into())]
+        );
+    }
+
+    #[test]
+    fn a_literal_whose_canonical_conversion_overflows_is_e0004() {
+        // 1e307 is a finite f64, but 1e307 kN = 1e310 N is not: rejected at lex
+        // time like any other out-of-range literal, never an infinite Force.
+        let big = format!("1{}", "0".repeat(307));
+        let res = lex(&format!("let f: Force = {big}kN;"));
+        assert_eq!(res.errors.len(), 1, "exactly one out-of-range error");
+        assert_eq!(res.errors[0].code.as_deref(), Some("E0004"));
+        // The same magnitude in the canonical unit is fine.
+        assert!(lex(&format!("let f: Force = {big}N;")).errors.is_empty());
+    }
 }

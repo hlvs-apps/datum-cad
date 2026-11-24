@@ -15,11 +15,16 @@ semantics in commit `1b79027` before any W1 code landed.
 | Group | Cases | Byte-identical after W1 | Changed |
 |---|---|---|---|
 | `examples` | 61 | 61 (incl. every evaluated value) | 0 |
-| `positive` (value fixtures) | 3 | 3 (incl. every evaluated value) | 0 |
+| `positive` (value fixtures) | 3 (+1 added by W1) | 3 (incl. every evaluated value) | 0 |
 | `negative` | 162 | 159 | 3 (listed below) |
 
 No evaluated value changed anywhere. Every change is a diagnostic in a case that
 was already rejected and stays rejected (exit 1).
+
+**Added (not a change):** `positive/units_derived_dimensions` — a new value fixture
+that pins the W1 semantics for later waves: `N`/`kN`/`MPa`/`GPa` literals, `Area`,
+`Stress` (`N/mm²`), `Torque`, `Stiffness`, a ratio and an anonymous `N·mm/rad`, each
+flowing back into a `Length` that builds the box (so the numbers are in the dump).
 
 ## The list
 

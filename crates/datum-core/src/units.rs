@@ -991,4 +991,280 @@ mod tests {
             );
         }
     }
+
+    // ---- general dimensional algebra (W1, D6): table-driven -------------------
+
+    fn lit(v: f64, unit: &str) -> Quantity {
+        quantity_from_literal(v, unit).unwrap_or_else(|e| panic!("{v}{unit}: {e:?}"))
+    }
+
+    /// `a op b` for the four arithmetic operators.
+    fn apply(a: Quantity, op: char, b: Quantity) -> Result<Quantity, UnitError> {
+        match op {
+            '+' => a.checked_add(b),
+            '-' => a.checked_sub(b),
+            '*' => a.checked_mul(b),
+            '/' => a.checked_div(b),
+            _ => unreachable!("test table uses + - * / only"),
+        }
+    }
+
+    #[test]
+    fn derived_dimensions_table() {
+        let mm = |v| lit(v, "mm");
+        let area = Quantity::new(100.0, Dimension::Area);
+        // (lhs, op, rhs, expected display name, expected canonical magnitude)
+        let cases: Vec<(Quantity, char, Quantity, &str, f64)> = vec![
+            (mm(2.0), '*', mm(3.0), "Area", 6.0),
+            (area, '*', mm(4.0), "Volume", 400.0),
+            (lit(50.0, "N"), '/', area, "Stress", 0.5),
+            (lit(20.0, "N"), '*', mm(10.0), "Torque", 200.0),
+            (lit(20.0, "N"), '/', mm(4.0), "Stiffness", 5.0),
+            (lit(30.0, "MPa"), '*', area, "Force", 3000.0),
+            (lit(2.0, "kN"), '/', lit(500.0, "N"), "Dimensionless", 4.0),
+            (
+                lit(1.0, "GPa"),
+                '/',
+                lit(250.0, "MPa"),
+                "Dimensionless",
+                4.0,
+            ),
+            (area, '/', mm(4.0), "Length", 25.0),
+            (mm(10.0), '/', mm(4.0), "Dimensionless", 2.5),
+            (Quantity::count(1.0), '/', mm(4.0), "1/mm", 0.25),
+            (mm(2.0), '/', area, "1/mm", 0.02),
+            (mm(2.0), '*', lit(1.0, "rad"), "mm·rad", 2.0),
+            (mm(3.0), '/', lit(2.0, "rad"), "mm/rad", 1.5),
+            (lit(200.0, "N"), '*', mm(1.0), "Torque", 200.0),
+            (
+                Quantity::new(10.0, Dimension::Torque),
+                '/',
+                lit(2.0, "rad"),
+                "N·mm/rad",
+                5.0,
+            ),
+            (
+                Quantity::count(1.0),
+                '/',
+                Quantity::new(2.0, Dimension::from_exponents(0, 1, 0, 1)),
+                "1/(mm·rad)",
+                0.5,
+            ),
+            (lit(4.0, "N"), '*', lit(2.0, "N"), "N²", 8.0),
+            (area, '*', area, "mm⁴", 10000.0),
+            (
+                mm(6.0),
+                '/',
+                Quantity::new(2.0, Dimension::Time),
+                "mm/s",
+                3.0,
+            ),
+            (
+                Quantity::new(2.0, Dimension::Mass),
+                '*',
+                mm(1.0),
+                "t·mm",
+                2.0,
+            ),
+            (
+                Quantity::new(3.0, Dimension::Density),
+                '*',
+                Quantity::new(2.0, Dimension::Volume),
+                "Mass",
+                6.0,
+            ),
+            // Count / ratio rules are preserved exactly.
+            (Quantity::count(3.0), '*', lit(20.0, "N"), "Force", 60.0),
+            (lit(20.0, "N"), '/', Quantity::count(4.0), "Force", 5.0),
+            (
+                Quantity::ratio(2.0),
+                '*',
+                Quantity::ratio(3.0),
+                "Count",
+                6.0,
+            ),
+            (
+                Quantity::ratio(6.0),
+                '/',
+                Quantity::count(3.0),
+                "Count",
+                2.0,
+            ),
+            (
+                Quantity::count(1.0),
+                '+',
+                Quantity::ratio(0.5),
+                "Count",
+                1.5,
+            ),
+            (lit(1.0, "kN"), '+', lit(250.0, "N"), "Force", 1250.0),
+            (lit(1.0, "GPa"), '-', lit(1.0, "MPa"), "Stress", 999.0),
+        ];
+        for (a, op, b, want, value) in cases {
+            let r = apply(a, op, b)
+                .unwrap_or_else(|e| panic!("{a:?} {op} {b:?} must be accepted: {e:?}"));
+            assert_eq!(r.dim.type_name(), want, "{a:?} {op} {b:?}");
+            assert!(
+                approx_eq(r.value, value, 1e-9),
+                "{a:?} {op} {b:?} = {} (want {value})",
+                r.value
+            );
+        }
+    }
+
+    #[test]
+    fn stress_from_force_over_area_equals_the_mpa_literal() {
+        // The plan's acceptance case: `50N / (10mm * 10mm) == 0.5MPa`.
+        let area = lit(10.0, "mm").checked_mul(lit(10.0, "mm")).unwrap();
+        let s = lit(50.0, "N").checked_div(area).unwrap();
+        assert_eq!(s.dim, Dimension::Stress);
+        assert_eq!(s.dim, lit(0.5, "MPa").dim);
+        assert!(approx_eq(s.value, lit(0.5, "MPa").value, DEFAULT_EPSILON));
+    }
+
+    #[test]
+    fn incompatible_dimensions_table() {
+        let area = Quantity::new(1.0, Dimension::Area);
+        let cases: Vec<(Quantity, char, Quantity)> = vec![
+            (lit(20.0, "N"), '+', lit(2.0, "mm")),
+            (lit(30.0, "MPa"), '-', lit(30.0, "N")),
+            (area, '+', lit(1.0, "mm")),
+            (Quantity::new(1.0, Dimension::Torque), '+', lit(1.0, "MPa")),
+            (lit(1.0, "N"), '+', Quantity::count(1.0)),
+            (lit(1.0, "rad"), '-', Quantity::ratio(1.0)),
+        ];
+        for (a, op, b) in cases {
+            let e = apply(a, op, b).expect_err("must be a dimension mismatch");
+            assert!(
+                e.message.contains("incompatible dimensions"),
+                "{}",
+                e.message
+            );
+            // Comparisons share the additive rule.
+            assert!(a.dim.add_sub(b.dim).is_none());
+        }
+        // The mismatch names derived dimensions by their type name.
+        let e = lit(20.0, "N").checked_add(lit(2.0, "mm")).unwrap_err();
+        assert_eq!(
+            e.message,
+            "cannot add Force and Length: incompatible dimensions"
+        );
+    }
+
+    #[test]
+    fn dimension_exponents_are_bounded_not_wrapped() {
+        let mut q = lit(1.0, "mm");
+        for _ in 1..MAX_EXPONENT {
+            q = q
+                .checked_mul(lit(1.0, "mm"))
+                .expect("within the exponent bound");
+        }
+        assert_eq!(q.dim.exponents()[LENGTH], MAX_EXPONENT);
+        let e = q.checked_mul(lit(1.0, "mm")).expect_err("beyond the bound");
+        assert!(e.message.contains("exponent"), "{}", e.message);
+        // The same bound on the negative side, via division.
+        let inv = Quantity::count(1.0)
+            .checked_div(q)
+            .expect("1/mm^64 is in range");
+        assert!(inv.checked_div(lit(1.0, "mm")).is_err());
+    }
+
+    #[test]
+    fn sqrt_halves_even_exponents() {
+        let area = Quantity::new(9.0, Dimension::Area);
+        let r = ok("sqrt", &[area]);
+        assert_eq!(r.dim, Dimension::Length);
+        assert!((r.value - 3.0).abs() < 1e-12);
+        let mm4 = area
+            .checked_mul(Quantity::new(4.0, Dimension::Area))
+            .unwrap();
+        assert_eq!(ok("sqrt", &[mm4]).dim, Dimension::Area);
+        assert_eq!(
+            ok("sqrt", &[Quantity::count(4.0)]).dim,
+            Dimension::Dimensionless
+        );
+        for odd in [
+            lit(4.0, "mm"),
+            lit(4.0, "N"),
+            lit(4.0, "MPa"),
+            lit(4.0, "rad"),
+        ] {
+            assert!(
+                matches!(
+                    math_builtin("sqrt", &[odd]),
+                    Some(Err(MathError::Signature(_)))
+                ),
+                "sqrt({odd:?}) has no root dimension"
+            );
+        }
+        assert_eq!(Dimension::Stress.sqrt(), None);
+        assert_eq!(Dimension::Volume.sqrt(), None);
+    }
+
+    #[test]
+    fn suffix_table_round_trips_and_converts() {
+        for u in &UNIT_SUFFIXES {
+            let text = format!("2.5{}", u.suffix);
+            assert_eq!(split_unit(&text), ("2.5", u.suffix), "{text}");
+            assert_eq!(dimension_of_suffix(u.suffix), Some(u.dim));
+            assert_eq!(lit(2.5, u.suffix).dim, u.dim);
+        }
+        // `kN` must not split as `k` + `N`.
+        assert_eq!(split_unit("3kN"), ("3", "kN"));
+        assert_eq!(lit(2.5, "kN").value, 2500.0);
+        assert_eq!(lit(2.0, "GPa").value, 2000.0);
+        assert_eq!(lit(20.0, "N").value, 20.0);
+        assert_eq!(lit(30.0, "MPa").value, 30.0);
+        // `deg` keeps its exact historical rounding (value * PI / 180).
+        assert_eq!(lit(30.0, "deg").value, 30.0 * std::f64::consts::PI / 180.0);
+        assert_eq!(split_unit("2.0"), ("2.0", ""));
+        assert_eq!(dimension_of_suffix(""), Some(Dimension::Count));
+        // A finite magnitude whose canonical conversion overflows is an error.
+        assert!(quantity_from_literal(1e307, "kN").is_err());
+        assert!(quantity_from_literal(1e307, "N").is_ok());
+    }
+
+    #[test]
+    fn named_dimensions_resolve_both_ways() {
+        let names: Vec<&str> = Dimension::named_type_names().collect();
+        assert_eq!(
+            names,
+            [
+                "Length",
+                "Angle",
+                "Count",
+                "Dimensionless",
+                "Area",
+                "Volume",
+                "Mass",
+                "Time",
+                "Force",
+                "Stress",
+                "Torque",
+                "Stiffness",
+                "Density"
+            ]
+        );
+        for name in names {
+            let d = Dimension::from_type_name(name).expect("a named dimension");
+            assert_eq!(d.named(), Some(name));
+            assert_eq!(d.type_name(), name);
+            assert_eq!(format!("{d:?}"), name);
+        }
+        assert_eq!(Dimension::from_type_name("Solid"), None);
+        assert_eq!(Dimension::Force.canonical_unit(), "N");
+        assert_eq!(Dimension::Stress.canonical_unit(), "MPa");
+        assert_eq!(Dimension::Torque.canonical_unit(), "N·mm");
+        // An anonymous dimension's unit IS its name.
+        let d = Dimension::from_exponents(1, 2, -2, -1);
+        assert_eq!(d.named(), None);
+        assert_eq!(d.type_name(), "N·mm/rad");
+        assert_eq!(d.canonical_unit(), "N·mm/rad");
+        // Count and the cancelled ratio share the zero vector but stay distinct.
+        assert_ne!(Dimension::Count, Dimension::Dimensionless);
+        assert_eq!(
+            Dimension::Count.exponents(),
+            Dimension::Dimensionless.exponents()
+        );
+    }
 }
