@@ -793,11 +793,15 @@ fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material
 ```
 **Fix:** build a separate part (call the builder again) for each process.
 
-The same code fires when ONE part (or sub-assembly) is a member of two `assembly(...)`s that
-make it differently — another process, other FDM settings, or another material — so it would
-otherwise silently follow whichever assembly came first. Message: `` this assembly makes a
-member part [fdm, aluminium_6061], but another assembly containing the same part makes it
-[cnc_mill, aluminium_6061] … `` (the other assembly is labelled). Only `assembly(...)` passes
+The same code fires when ONE part is reached through two `assembly(...)`s (directly, or
+through a shared sub-assembly) that make it differently — another process, other FDM settings,
+or another material — so it would otherwise silently follow whichever assembly came first.
+What counts is what the PART resolves to: a sub-assembly placed in two differently-assigned
+assemblies is fine when its parts' own assignments win in both. Message: `` this assembly
+makes a member part [fdm, aluminium_6061], but another assembly containing the same part makes
+it [cnc_mill, aluminium_6061] … `` — at the assembly whose own assignment differs (else the
+outermost assembly that way came down from), with the other one labelled; one clash shared by
+the parts of a sub-assembly is reported once. Only `assembly(...)` passes
 assignments on to its members; a `union(...)` passes nothing.
 ```
 fn main() { let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061;

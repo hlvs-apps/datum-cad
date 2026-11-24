@@ -219,3 +219,61 @@ fn agreeing_writers_and_rewrites_through_one_binding_stay_accepted() {
          a.process = fdm { infill: 1.0 }; a.process = fdm { infill: 0.1 }; emit a;",
     ));
 }
+
+// ---------------------------------------------------------------------------------------
+// Finding 4 (MEDIUM): false E0707 on sub-assemblies whose parts decide for themselves.
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn a_sub_assembly_is_judged_by_what_its_parts_resolve_to() {
+    // `a` sets its own process and material, so both outer assemblies make it the same
+    // part — the whole-context comparison at `sub` named `[cnc_mill, aluminium_6061]`.
+    let r = accepted(
+        "fn main() { let a = box(1mm, 1mm, 1mm); a.process = fdm; a.material = petg; \
+           let sub = assembly(a); \
+           let s1 = assembly(sub); s1.process = cnc_mill; s1.material = mild_steel; \
+           let s2 = assembly(sub); s2.material = aluminium_6061; emit s1; emit s2; }",
+    );
+    let d = r.design.as_ref().unwrap();
+    let pm = d.part_manufacturing(datum_core::ir::ShapeId(0));
+    assert_eq!(pm.material.map(|m| m.ident), Some("petg"));
+    // The settings layers of OUTER processes that the sub-assembly overrides are not
+    // in force ("[fdm, petg] … [fdm, petg]" before).
+    accepted(
+        "fn main() { let a = box(1mm, 1mm, 1mm); let sub = assembly(a); \
+           sub.process = fdm; sub.material = petg; \
+           let s1 = assembly(sub); s1.process = sla; \
+           let s2 = assembly(sub); s2.process = cnc_mill; emit s1; emit s2; }",
+    );
+    accepted(
+        "fn main() { let a = box(1mm, 1mm, 1mm); let sub = assembly(a); sub.process = fdm; \
+           let s1 = assembly(sub); s1.process = fdm { infill: 0.5 }; \
+           let s2 = assembly(s1); s2.process = cnc_mill; \
+           let s3 = assembly(sub); s3.process = fdm { infill: 0.5 }; emit s2; emit s3; }",
+    );
+}
+
+#[test]
+fn a_real_sub_assembly_clash_names_the_assemblies_that_disagree_once() {
+    // `a` and `b` inherit everything: `s1` mills them, `s2` prints them.
+    let src = "fn main() { let a = box(1mm, 1mm, 1mm); let b = box(2mm, 2mm, 2mm); \
+                 let sub = assembly(a, b); \
+                 let s1 = assembly(sub); s1.process = cnc_mill; \
+                 let s2 = assembly(sub); s2.process = fdm; emit s1; emit s2; }";
+    let r = compile(src);
+    // One clash, reported once (not once per member part).
+    assert_eq!(codes(&r), vec!["E0707".to_string()], "{:#?}", r.diagnostics);
+    let d = &r.diagnostics[0];
+    let at = |needle: &str| src.find(needle).unwrap();
+    // Primary span on `s2`'s assembly, the label on `s1`'s — not on `sub`.
+    assert!(d.span.start > at("let s2 ="), "{:?}", d.span);
+    assert_eq!(d.labels.len(), 1);
+    let l = &d.labels[0].span;
+    assert!(l.start > at("let s1 =") && l.end < at("let s2 ="), "{l:?}");
+    assert!(d.message.contains("[fdm, no material]"), "{}", d.message);
+    assert!(
+        d.message.contains("[cnc_mill, no material]"),
+        "{}",
+        d.message
+    );
+}

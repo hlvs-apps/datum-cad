@@ -854,10 +854,13 @@ expr_or_assign := expr ( '=' expr )? ';'
   name (a name that assigned nothing is made by the build default, which agrees with an
   assignment of that same process). An assignment on an **assembly** (the `assembly(...)` result) is inherited by
   its members that do not set their own (nearest assignment wins; FDM settings layer
-  outermost-first). Only `assembly(...)` passes assignments on — a `union(...)` compound
-  passes nothing to its members. A part (or sub-assembly) that is a member of two assemblies
-  which make it differently (another process, other settings, another material) is `E0707`:
-  assign it on the part itself, or build a separate part per assembly.
+  outermost-first, and only those of the process in force — a nearer assignment of ANOTHER
+  process drops the outer settings). Only `assembly(...)` passes assignments on — a `union(...)` compound
+  passes nothing to its members. A part reached through two assemblies (directly or via a
+  shared sub-assembly) which make it differently (another process, other settings, another
+  material) is `E0707` — judged by what the PART resolves to, so a sub-assembly whose parts
+  assign their own is fine in both: assign it on the part itself, or build a separate part per
+  assembly.
 
 ```datum
 fn main() {
