@@ -1,0 +1,671 @@
+//! The FEM LANGUAGE half (wave W4b, T8), kernel-free: the load-case syntax and its IR,
+//! the check-time E-codes (`E0800`–`E0805`, `E0313`), the `safety_factor` /
+//! `max_deflection` obligation predicates, and their discharge lattice against a
+//! SCRIPTED backend (every `FemOutcome` → PASS / FAIL / INDETERMINATE with its code),
+//! plus `concat`. The real gmsh + CalculiX runs are `datum-cli/tests/cli_simulate.rs`.
+
+use std::cell::Cell;
+use std::time::Duration;
+
+use datum_core::discharge::{
+    discharge, discharge_fem, discharge_with, has_fem_obligations, DischargeOptions, Status,
+    FEM_NOT_RUN,
+};
+use datum_core::fem_run::{run_fem_cases, FemRunOptions, FemRunOutcome};
+use datum_core::geom::{
+    FemBound, FemCase, FemChanges, FemExtremum, FemIndeterminate, FemInvalid, FemLayerPeak,
+    FemLevel, FemOutcome, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStressMode,
+    FemTimings, FemTool, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle,
+    StubBackend,
+};
+use datum_core::ir::{CompareOp, Design, FemCaseId, Metric};
+use datum_core::pipeline::{compile, CompileResult};
+
+// ---- sources ----------------------------------------------------------------------
+
+/// A PETG cantilever with one load case and the two FEM obligations; `extra` is
+/// spliced into `beam()` before its `return`, `main_extra` into `main` before `emit`.
+fn beam_src(extra: &str, main_extra: &str) -> String {
+    format!(
+        r#"
+fn main() {{
+    process fdm {{ infill: 0.4, perimeters: 3 }};
+    let b = beam();
+    b.material = petg;
+    {main_extra}
+    emit b;
+}}
+
+fn beam() -> Solid {{
+    let body = box(60mm, 10mm, 10mm);
+    let root = move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm);
+    let tip = move(box(1mm, 20mm, 20mm), 60mm, -5mm, -5mm);
+    let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -50N))]);
+    obligation(safety_factor(body, bend) >= 2.0, fdm);
+    obligation(max_deflection(body, bend) <= 1.5mm, fdm);
+    {extra}
+    return body;
+}}
+"#
+    )
+}
+
+fn accepted(src: &str) -> Design {
+    let r = compile(src);
+    assert!(r.accepted(), "rejected: {:#?}", r.diagnostics);
+    r.design.expect("a design")
+}
+
+fn codes(r: &CompileResult) -> Vec<String> {
+    r.diagnostics.iter().filter_map(|d| d.code.clone()).collect()
+}
+
+fn rejected_with(src: &str, code: &str) -> CompileResult {
+    let r = compile(src);
+    assert!(!r.accepted(), "expected {code}, but it compiled");
+    assert!(
+        codes(&r).iter().any(|c| c == code),
+        "expected {code}, got {:#?}",
+        r.diagnostics
+    );
+    r
+}
+
+// ---- the IR -----------------------------------------------------------------------
+
+#[test]
+fn a_load_case_is_recorded_with_its_names_vectors_and_part() {
+    let d = accepted(&beam_src("", ""));
+    assert_eq!(d.fem_cases.len(), 1);
+    let c = &d.fem_cases[0];
+    assert_eq!(c.name, "bend", "named by its first `let`");
+    assert_eq!(c.part_label, "body");
+    assert_eq!(c.fixtures.len(), 1);
+    assert_eq!(c.fixtures[0].name, "root");
+    assert_eq!(c.forces.len(), 1);
+    assert_eq!(c.forces[0].name, "tip");
+    assert_eq!(c.forces[0].force, [0.0, 0.0, -50.0]);
+    assert_eq!(c.mesh_size, None);
+    // The regions are separate solids, not the part.
+    assert_ne!(c.fixtures[0].region, c.part);
+    assert_ne!(c.forces[0].region, c.part);
+
+    // Both obligations are structured single-part predicates on that case.
+    assert_eq!(d.obligations.len(), 2);
+    let sf = d.obligations[0].predicate.as_ref().expect("structured");
+    assert_eq!(sf.metric, Metric::SafetyFactor(FemCaseId(0)));
+    assert_eq!((sf.a, sf.b), (c.part, c.part));
+    assert_eq!(sf.op, CompareOp::Ge);
+    assert_eq!(sf.threshold.value, 2.0);
+    let df = d.obligations[1].predicate.as_ref().expect("structured");
+    assert_eq!(df.metric, Metric::MaxDeflection(FemCaseId(0)));
+    assert_eq!(df.op, CompareOp::Le);
+    assert_eq!(df.threshold.value, 1.5);
+    assert!(has_fem_obligations(&d));
+}
+
+#[test]
+fn kilonewtons_inline_regions_mesh_size_and_fallback_names() {
+    // An inline region gets a positional name, an unbound case `case-<n>`, and kN
+    // converts to N; the mesh size is kept.
+    let src = beam_src(
+        "let c2 = load_case(body, [fixture(move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm))], \
+         [force(tip, (0.1kN, 0N, 0N)), force(tip, (0N, 1N, 0N))], 1.5mm);\n    \
+         let alias = c2;\n    \
+         let unbound = [load_case(body, [fixture(root)], [force(tip, (0N, 2N, 0N))])];",
+        "",
+    );
+    let d = accepted(&src);
+    assert_eq!(d.fem_cases.len(), 3);
+    let c2 = &d.fem_cases[1];
+    assert_eq!(c2.name, "c2", "an alias does not rename it");
+    assert_eq!(c2.fixtures[0].name, "fixture-1");
+    assert_eq!(c2.forces[0].name, "tip");
+    assert_eq!(c2.forces[0].force, [100.0, 0.0, 0.0]);
+    assert_eq!(c2.forces[1].name, "tip-2", "names are unique within a case");
+    assert_eq!(c2.mesh_size, Some(1.5));
+    assert_eq!(d.fem_cases[2].name, "case-3");
+}
+
+#[test]
+fn a_design_without_load_cases_keeps_its_ir_dump_unchanged() {
+    // The golden contract (D9): `fem_cases` is rendered only when non-empty.
+    let d = accepted("fn main() { emit box(1mm, 2mm, 3mm); }");
+    assert!(d.fem_cases.is_empty());
+    assert!(!format!("{d:#?}").contains("fem_cases"));
+    let d = accepted(&beam_src("", ""));
+    assert!(format!("{d:#?}").contains("fem_cases"));
+}
+
+// ---- check-time E-codes -------------------------------------------------------------
+
+#[test]
+fn a_part_without_a_material_is_e0804_with_the_fix() {
+    let src = beam_src("", "").replace("b.material = petg;", "");
+    let r = rejected_with(&src, "E0804");
+    let d = r
+        .diagnostics
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E0804"))
+        .unwrap();
+    assert!(d.message.contains("`part.material = petg;`"), "{}", d.message);
+    assert!(d.message.contains("load case `bend`"), "{}", d.message);
+}
+
+#[test]
+fn an_assembly_material_is_inherited_by_its_member() {
+    let src = r#"
+fn main() {
+    process fdm;
+    let a = arm();
+    let base = box(5mm, 5mm, 5mm);
+    let asm = assembly(base, a);
+    asm.material = pla;
+    emit asm;
+}
+fn arm() -> Solid {
+    let body = box(40mm, 6mm, 6mm);
+    let root = move(box(1mm, 10mm, 10mm), -1mm, -2mm, -2mm);
+    let tip = move(box(1mm, 10mm, 10mm), 40mm, -2mm, -2mm);
+    let c = load_case(body, [fixture(root)], [force(tip, (0N, 5N, 0N))]);
+    obligation(safety_factor(body, c) >= 2.0, fdm);
+    return body;
+}
+"#;
+    let d = accepted(src);
+    let pm = d.part_manufacturing(d.fem_cases[0].part);
+    assert_eq!(pm.material.map(|m| m.ident), Some("pla"));
+}
+
+#[test]
+fn no_fixture_no_load_and_a_bad_mesh_size_are_e_codes() {
+    // An empty fixture list (a comprehension over an empty range).
+    let src = beam_src("", "").replace("[fixture(root)]", "[fixture(root) for i in 0..0]");
+    rejected_with(&src, "E0801");
+    // Every force zero.
+    let src = beam_src("", "").replace("(0N, 0N, -50N)", "(0N, 0N, 0N)");
+    rejected_with(&src, "E0802");
+    // A non-positive mesh size.
+    let src = beam_src("", "").replace(
+        "[force(tip, (0N, 0N, -50N))]);",
+        "[force(tip, (0N, 0N, -50N))], 0mm);",
+    );
+    rejected_with(&src, "E0803");
+}
+
+#[test]
+fn an_assembly_as_the_part_is_e0800() {
+    let src = r#"
+fn main() {
+    process fdm;
+    let a = box(10mm, 10mm, 10mm);
+    let b = box(10mm, 10mm, 10mm);
+    let both = assembly(a, b);
+    both.material = petg;
+    let r = move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm);
+    let c = load_case(both, [fixture(r)], [force(r, (1N, 0N, 0N))]);
+    emit both;
+}
+"#;
+    rejected_with(src, "E0800");
+}
+
+#[test]
+fn malformed_fem_obligations_are_e0805() {
+    // Another part than the case's.
+    let src = beam_src(
+        "let other = box(5mm, 5mm, 5mm);\n    obligation(safety_factor(other, bend) >= 2.0, fdm);",
+        "",
+    );
+    let r = rejected_with(&src, "E0805");
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.message.contains("load case `bend` is defined on part `body`")),
+        "{:#?}",
+        r.diagnostics
+    );
+    // Not one metric call against a constant.
+    let src = beam_src(
+        "obligation(2.0 * safety_factor(body, bend) >= 4.0, fdm);",
+        "",
+    );
+    rejected_with(&src, "E0805");
+}
+
+#[test]
+fn fem_metrics_outside_an_obligation_are_e0313() {
+    rejected_with(&beam_src("let s = safety_factor(body, bend);", ""), "E0313");
+    rejected_with(&beam_src("let d = max_deflection(body, bend);", ""), "E0313");
+}
+
+#[test]
+fn shape_errors_are_typeck_e0100() {
+    // A force vector in mm, a fixture on a number, a mesh size in degrees, a threshold
+    // with a unit, an annotation of the wrong type.
+    for bad in [
+        "let x = force(tip, (0mm, 0mm, 1mm));",
+        "let x = fixture(5mm);",
+        "let x = load_case(body, [fixture(root)], [force(tip, (0N, 0N, 1N))], 5deg);",
+        "obligation(safety_factor(body, bend) >= 2mm, fdm);",
+        "let x: LoadCase = fixture(root);",
+        "let x = load_case(body, [force(tip, (0N, 0N, 1N))], [fixture(root)]);",
+    ] {
+        rejected_with(&beam_src(bad, ""), "E0100");
+    }
+    // The types are annotatable.
+    let d = accepted(&beam_src(
+        "let f: Fixture = fixture(root);\n    let l: ForceLoad = force(tip, (1N, 0N, 0N));\n    \
+         let c: LoadCase = load_case(body, [f], [l]);",
+        "",
+    ));
+    assert_eq!(d.fem_cases.len(), 2);
+}
+
+// ---- discharge (scripted backend) ----------------------------------------------------
+
+/// A stub backend whose `structural` returns a scripted outcome and counts its calls.
+struct Scripted {
+    inner: StubBackend,
+    outcome: FemOutcome,
+    calls: Cell<usize>,
+    seen: Vec<FemCase>,
+}
+
+impl Scripted {
+    fn new(outcome: FemOutcome) -> Self {
+        Scripted {
+            inner: StubBackend::new(),
+            outcome,
+            calls: Cell::new(0),
+            seen: Vec::new(),
+        }
+    }
+}
+
+impl GeometryBackend for Scripted {
+    fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+        self.inner.cylinder(d, h)
+    }
+    fn cone(&mut self, a: f64, b: f64, h: f64) -> GeometryResult<Handle> {
+        self.inner.cone(a, b, h)
+    }
+    fn box3(&mut self, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+        self.inner.box3(x, y, z)
+    }
+    fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.inner.cut(a, b)
+    }
+    fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.inner.fuse(a, b)
+    }
+    fn translate(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+        self.inner.translate(h, x, y, z)
+    }
+    fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+        self.inner.compound(parts)
+    }
+    fn distance(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+        Err(GeometryError::new("scripted: no distance"))
+    }
+    fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+        Err(GeometryError::new("scripted: no common volume"))
+    }
+    fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+        self.inner.volume(h)
+    }
+    fn bounding_extent(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<f64> {
+        self.inner.bounding_extent(h, x, y, z)
+    }
+    fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+        self.inner.write_step(h, p)
+    }
+    fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+        self.inner.write_stl(h, p, d)
+    }
+    fn structural(&mut self, case: &FemCase) -> GeometryResult<FemOutcome> {
+        self.calls.set(self.calls.get() + 1);
+        self.seen.push(case.clone());
+        Ok(self.outcome.clone())
+    }
+}
+
+fn level() -> FemLevel {
+    FemLevel {
+        mesh_size: 2.0,
+        nodes: 100,
+        elements: 300,
+        shell_elements: 100,
+        infill_elements: 150,
+        mixed_elements: 50,
+        excluded_nodes: 4,
+        timings: FemTimings {
+            mesh: Duration::ZERO,
+            setup: Duration::ZERO,
+            solve: Duration::ZERO,
+            post: Duration::ZERO,
+        },
+    }
+}
+
+fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
+    let ex = |v| FemExtremum {
+        value: v,
+        location: [1.0, 2.0, 3.0],
+        zone: Some(FemZone::Shell),
+    };
+    FemOutcome::Measured(Box::new(FemReport {
+        case: "bend".into(),
+        max_von_mises: ex(10.0),
+        max_interlayer: FemLayerPeak {
+            value: 5.0,
+            normal: 4.0,
+            shear: 1.0,
+            location: [0.0; 3],
+            zone: FemZone::Shell,
+            mode: FemStressMode::LayerNormal,
+        },
+        max_layer_normal: ex(4.0),
+        max_layer_shear: ex(1.0),
+        safety_factor: FemSafetyFactor {
+            value: sf,
+            location: [0.0, 5.0, 10.0],
+            zone: FemZone::Shell,
+            mode: FemStressMode::InPlane,
+            stress: 50.0 / sf,
+            strength: 50.0,
+            at_fixture_rim: rim,
+        },
+        max_deflection: FemExtremum {
+            value: defl,
+            location: [60.0, 5.0, 10.0],
+            zone: None,
+        },
+        bound,
+        changes: FemChanges {
+            von_mises: 0.0,
+            interlayer: 0.0,
+            deflection: 0.0,
+        },
+        fixture_rim_governs: rim,
+        run: FemRun {
+            coarse: level(),
+            refined: level(),
+            auto_mesh_size: true,
+            exclusion_distance: 2.0,
+            fixtures: Vec::new(),
+            forces: Vec::new(),
+            gmsh_version: "4.12.1".into(),
+            ccx_version: "2.21".into(),
+            elapsed: Duration::ZERO,
+            from_cache: false,
+            vtu: None,
+        },
+    }))
+}
+
+fn fem_opts() -> DischargeOptions {
+    DischargeOptions {
+        fem: Some(FemRunOptions::default()),
+    }
+}
+
+#[test]
+fn without_fem_every_fem_obligation_is_indeterminate_not_run() {
+    let d = accepted(&beam_src("", ""));
+    let mut b = Scripted::new(report(3.0, 1.0, FemBound::Settled, false));
+    let r = discharge(&d, &mut b);
+    assert_eq!(b.calls.get(), 0, "plain discharge never runs FEM (D5)");
+    assert_eq!(r.results.len(), 2);
+    for o in &r.results {
+        assert_eq!(o.status, Status::Indeterminate);
+        assert_eq!(o.code, Some("W0800"));
+        assert_eq!(o.detail, FEM_NOT_RUN);
+        assert!(o.measured.is_none());
+    }
+    assert!(!r.is_all_pass() && !r.has_hard_failure());
+}
+
+#[test]
+fn with_fem_a_measured_case_passes_or_fails_and_runs_once() {
+    let d = accepted(&beam_src("", ""));
+    // SF 3.0 >= 2 passes; deflection 1.0 <= 1.5 passes.
+    let mut b = Scripted::new(report(3.0, 1.0, FemBound::Settled, false));
+    let r = discharge_with(&d, &mut b, &fem_opts());
+    assert_eq!(b.calls.get(), 1, "two obligations on one case: ONE analysis");
+    assert!(r.is_all_pass(), "{:#?}", r.results);
+    assert_eq!(r.results[0].measured, Some(3.0));
+    assert!(r.results[0].detail.contains("load case `bend`"));
+    assert_eq!(r.results[1].measured, Some(1.0));
+
+    // The case handed to the backend: PETG (resolved), the declared FDM settings
+    // (3 perimeters, 40 % infill, the default 0.45 mm line width), build axis +Z.
+    let c = &b.seen[0];
+    assert_eq!(c.name, "bend");
+    assert_eq!(c.material.name, "PETG");
+    assert_eq!(c.print.perimeters, 3);
+    assert_eq!(c.print.infill, 0.4);
+    assert_eq!(c.print.line_width, 0.45);
+    assert_eq!(c.print.build_axis, [0.0, 0.0, 1.0]);
+    assert_eq!(c.fixtures[0].name, "root");
+    assert_eq!(c.forces[0].force, [0.0, 0.0, -50.0]);
+    assert_eq!(c.mesh.size, None);
+    assert!(c.precheck().is_ok());
+
+    // SF 1.5 < 2 fails (hard), deflection 2.0 > 1.5 fails.
+    let mut b = Scripted::new(report(1.5, 2.0, FemBound::Settled, true));
+    let r = discharge_with(&d, &mut b, &fem_opts());
+    assert_eq!(r.failed(), 2, "{:#?}", r.results);
+    assert!(r.results.iter().all(|o| o.code.is_none()));
+    assert!(
+        r.results[0]
+            .detail
+            .contains("governed at fixture edge (idealized clamp)"),
+        "{}",
+        r.results[0].detail
+    );
+}
+
+#[test]
+fn a_fail_on_a_mesh_limited_upper_bound_is_indeterminate_w0805() {
+    let d = accepted(&beam_src("", ""));
+    let bound = FemBound::MeshLimitedUpperBound {
+        von_mises: true,
+        interlayer: false,
+        deflection: true,
+    };
+    // Failing on upper bounds: INDETERMINATE (refine the mesh), never a hard FAIL.
+    let mut b = Scripted::new(report(1.5, 2.0, bound, false));
+    let r = discharge_with(&d, &mut b, &fem_opts());
+    for o in &r.results {
+        assert_eq!(o.status, Status::Indeterminate, "{}", o.detail);
+        assert_eq!(o.code, Some("W0805"));
+        assert!(o.detail.contains("UPPER BOUND"), "{}", o.detail);
+    }
+    // Passing on an upper bound is a sound PASS (the bound is on the safe side).
+    let mut b = Scripted::new(report(3.0, 1.0, bound, false));
+    let r = discharge_with(&d, &mut b, &fem_opts());
+    assert!(r.is_all_pass(), "{:#?}", r.results);
+    assert!(r.results[0].detail.contains("mesh-limited upper bound"));
+}
+
+#[test]
+fn an_indeterminate_case_carries_its_reason_and_code() {
+    let d = accepted(&beam_src("", ""));
+    let cases: Vec<(FemIndeterminate, &str, &str)> = vec![
+        (
+            FemIndeterminate::ToolMissing {
+                tool: FemTool::Gmsh,
+                searched: "DATUM_GMSH=/nonexistent".into(),
+                hint: "apt install gmsh calculix-ccx".into(),
+            },
+            "W0801",
+            "apt install gmsh calculix-ccx",
+        ),
+        (
+            FemIndeterminate::Timeout {
+                stage: datum_core::geom::FemStage::Solve,
+                limit: Duration::from_secs(600),
+            },
+            "W0803",
+            "larger mesh size",
+        ),
+        (
+            FemIndeterminate::ElementCap {
+                count: 2_000_000,
+                cap: 1_000_000,
+                estimated: true,
+            },
+            "W0803",
+            "element cap",
+        ),
+        (
+            FemIndeterminate::MeshFailed {
+                detail: "boom".into(),
+            },
+            "W0804",
+            "gmsh meshing failed",
+        ),
+        (
+            FemIndeterminate::NoKernel {
+                detail: "no OCCT".into(),
+            },
+            "W0801",
+            "OCCT",
+        ),
+    ];
+    for (i, code, needle) in cases {
+        let mut b = Scripted::new(FemOutcome::Indeterminate(Box::new(i)));
+        let r = discharge_with(&d, &mut b, &fem_opts());
+        for o in &r.results {
+            assert_eq!(o.status, Status::Indeterminate);
+            assert_eq!(o.code, Some(code), "{}", o.detail);
+            assert!(o.detail.contains(needle), "{} lacks {needle}", o.detail);
+        }
+    }
+}
+
+#[test]
+fn an_invalid_case_is_a_hard_fail_with_its_e_code_at_the_region() {
+    let src = beam_src("", "");
+    let d = accepted(&src);
+    let tip_span = d.fem_cases[0].forces[0].span;
+    let invalid: Vec<(FemInvalid, &str)> = vec![
+        (
+            FemInvalid::EmptyRegion {
+                kind: FemRegionKind::Force,
+                name: "tip".into(),
+            },
+            "E0806",
+        ),
+        (
+            FemInvalid::BadRegion {
+                kind: FemRegionKind::Force,
+                name: "tip".into(),
+                detail: "open".into(),
+            },
+            "E0807",
+        ),
+        (
+            FemInvalid::LoadAbsorbedByFixture {
+                name: "tip".into(),
+                applied_fraction: 0.5,
+            },
+            "E0808",
+        ),
+        (
+            FemInvalid::Unconstrained {
+                component: 1,
+                elements: 10,
+                location: [0.0; 3],
+            },
+            "E0809",
+        ),
+        (FemInvalid::ExclusionCoversModel { distance: 9.0 }, "E0810"),
+    ];
+    for (e, code) in invalid {
+        let region_defect = matches!(
+            e,
+            FemInvalid::EmptyRegion { .. }
+                | FemInvalid::BadRegion { .. }
+                | FemInvalid::LoadAbsorbedByFixture { .. }
+        );
+        let mut b = Scripted::new(FemOutcome::Invalid(e));
+        let r = discharge_with(&d, &mut b, &fem_opts());
+        assert!(r.has_hard_failure());
+        for o in &r.results {
+            assert_eq!(o.status, Status::Fail);
+            assert_eq!(o.code, Some(code));
+            assert!(o.measured.is_none(), "never a number for a defective case");
+            if region_defect {
+                assert_eq!(o.span, tip_span, "the caret sits on the region to fix");
+            } else {
+                assert_eq!(o.span, d.fem_cases[0].span);
+            }
+        }
+    }
+}
+
+#[test]
+fn simulate_runs_every_case_once_and_discharges_from_the_runs() {
+    let d = accepted(&beam_src(
+        "let twist = load_case(body, [fixture(root)], [force(tip, (0N, 5N, 0N))], 2mm);",
+        "",
+    ));
+    let mut b = Scripted::new(report(3.0, 1.0, FemBound::Settled, false));
+    let runs = run_fem_cases(&d, &mut b, &[], &FemRunOptions::default());
+    assert_eq!(runs.len(), 2);
+    assert_eq!(b.calls.get(), 2);
+    assert_eq!(runs[0].case, "bend");
+    assert_eq!(runs[1].case, "twist");
+    assert_eq!(runs[0].part, "body");
+    assert_eq!(runs[0].material, "PETG");
+    assert!(runs[0].print.starts_with("fdm: 3 × 0.45 mm walls, 40 % infill"), "{}", runs[0].print);
+    assert!(matches!(runs[0].outcome, FemRunOutcome::Outcome(FemOutcome::Measured(_))));
+    assert_eq!(b.seen[1].mesh.size, Some(2.0));
+    let r = discharge_fem(&d, &runs);
+    assert_eq!(r.results.len(), 2, "only the FEM obligations");
+    assert!(r.is_all_pass());
+}
+
+#[test]
+fn the_stub_backend_is_indeterminate_never_a_number() {
+    let d = accepted(&beam_src("", ""));
+    let mut b = StubBackend::new();
+    let r = discharge_with(&d, &mut b, &fem_opts());
+    for o in &r.results {
+        assert_eq!(o.status, Status::Indeterminate);
+        assert_eq!(o.code, Some("W0801"), "{}", o.detail);
+    }
+}
+
+// ---- concat -------------------------------------------------------------------------
+
+#[test]
+fn concat_joins_lists_in_order() {
+    let d = accepted(
+        "fn main() {\n    let a = [1mm, 2mm];\n    let c = concat(a, [3mm], [i * 1mm for i in 4..6]);\n    \
+         emit box(c[4], len(c) * 1mm, c[0] + c[2]);\n}\n",
+    );
+    let dump = format!("{:?}", d.shapes[0].kind);
+    assert!(dump.contains("value: 5.0"), "{dump}");
+    assert!(dump.contains("value: 4.0"), "{dump}");
+}
+
+#[test]
+fn concat_errors_are_localized() {
+    let wrap = |e: &str| format!("fn main() {{\n    let x = {e};\n    emit box(1mm, 1mm, 1mm);\n}}\n");
+    rejected_with(&wrap("concat([1mm])"), "E0118");
+    rejected_with(&wrap("concat([1mm], 2mm)"), "E0118");
+    rejected_with(&wrap("concat([1mm], [2deg])"), "E0114");
+    rejected_with(
+        &wrap("concat([i for i in 0..60000], [i for i in 0..60000])"),
+        "E0497",
+    );
+    // A list of solids joins with a list of parts.
+    let d = accepted(
+        "fn main() {\n    let a = box(1mm, 1mm, 1mm);\n    let b = box(2mm, 2mm, 2mm);\n    \
+         let parts = concat([a], [assembly(b)]);\n    emit assembly(..parts);\n}\n",
+    );
+    assert!(!d.parts.is_empty());
+}

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0114_concat_of_disagreeing_lists.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1348 bytes, sha256 9484bdf187caac5d905422c270df4c700ebf2eee920ce2882a50d448e8233db8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0114] Error: `concat` joins lists of one element type: argument 2 is `[Angle]`, but the lists before it are `[Length]`
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0114_concat_of_disagreeing_lists.datum:2:28 ]
+   │
+ 2 │     let xs = concat([1mm], [2deg]);
+   │                            ───┬──  
+   │                               ╰──── `concat` joins lists of one element type: argument 2 is `[Angle]`, but the lists before it are `[Length]`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0114_concat_of_disagreeing_lists.datum` rejected with 1 error
+----- end -----

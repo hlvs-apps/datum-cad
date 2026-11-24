@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0804_load_case_part_without_material.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2851 bytes, sha256 959d28e56118a292ae0f5ea39949f77eb2b126f9a2240802cfb7623200599a69
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0804] Error: load case `bend`: part `body` has no material, and FEM never assumes one; give the part (or the name it is emitted / assembled as) a material: `part.material = petg;`
+    ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0804_load_case_part_without_material.datum:10:16 ]
+    │
+ 10 │     let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -50N))]);
+    │                ───────────────────────────────┬──────────────────────────────  
+    │                                               ╰──────────────────────────────── load case `bend`: part `body` has no material, and FEM never assumes one; give the part (or the name it is emitted / assembled as) a material: `part.material = petg;`
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0804_load_case_part_without_material.datum` rejected with 1 error
+----- end -----

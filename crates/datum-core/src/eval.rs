@@ -5624,6 +5624,24 @@ impl<'a> Evaluator<'a> {
                 span,
             );
         }
+        // Names are unique within a case (reports and errors name regions by them):
+        // a repeated one gets `-2`, `-3`, … in source order, fixtures first.
+        let mut taken: Vec<String> = Vec::new();
+        let mut unique = |name: &mut String| {
+            let base = name.clone();
+            let mut k = 2;
+            while taken.contains(name) {
+                *name = format!("{base}-{k}");
+                k += 1;
+            }
+            taken.push(name.clone());
+        };
+        for f in &mut fixtures {
+            unique(&mut f.name);
+        }
+        for f in &mut forces {
+            unique(&mut f.name);
+        }
         let id = crate::ir::FemCaseId(self.design.fem_cases.len());
         self.design.fem_cases.push(crate::ir::FemLoadCase {
             name: String::new(),

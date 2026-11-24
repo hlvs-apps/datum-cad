@@ -202,6 +202,9 @@ type := Ident                              ; a named type
 | ProcessSettings | *(not writable as an annotation)* | a process settings literal `fdm { infill: 1.0 }` ([§11.2](#112-process-settings-fdm)) — assignable to `part.process`, NOT an obligation target |
 | Material | `Material` | a material ident (`pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`), or `part.material` ([§11.3](#113-materials)) |
 | StandardPart | `StandardPart` | `cap_screw` / `hex_nut` / `ball_bearing` |
+| Fixture | `Fixture` | `fixture(region)` — a FEM support ([§9.2](#92-fem-load-cases-and-structural-obligations)) |
+| ForceLoad | `ForceLoad` | `force(region, (Fx, Fy, Fz))` — a FEM load (§9.2) |
+| LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
 | Unit | *(shown as `()` in diagnostics)* | statement / void fn; `provide`/`connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit |
@@ -209,7 +212,8 @@ type := Ident                              ; a named type
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
 `Stress`, `Torque`, `Stiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
-`Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, any declared struct name, plus
+`Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
+any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
 `struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension (`N·mm/rad`) has **no**
 annotation: leave such a `let` unannotated. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
@@ -660,6 +664,19 @@ builtin and wins over any user `fn len`. Wrong arity or a non-list argument → 
 ```datum
 let n: Count = len(lengths);
 let first: Length = lengths[0];
+```
+
+**`concat(xs, ys, …)`** joins two or more lists, in argument order, into one list whose element
+type is the join of theirs (`concat([Solid], [Part])` is `[Part]`). Fewer than two arguments, a
+named argument or a non-list → `E0118`; element types that do not join → `E0114`. Like a
+comprehension it is **bounded**: every element spends fuel, and the result may hold at most
+**100000** elements (`E0497`, checked before anything is copied). It is how point lists are
+joined — e.g. a straight run followed by an arc for a `point_path`:
+
+```datum
+let run = [(i * 10mm, 0mm, 0mm) for i in 0..5];
+let arc = [(40mm + 20mm * sin(i * 18deg), 20mm - 20mm * cos(i * 18deg), 0mm) for i in 1..11];
+let track = concat(run, arc);                            // 15 points
 ```
 
 **List comprehensions** build a list from a range or another list — the expression twin of
@@ -1480,6 +1497,82 @@ fn main() {
 }
 ```
 
+### 9.2 FEM load cases and structural obligations
+
+A part can carry **load cases**: where it is held, where it is pushed, and how hard. They are
+measured by a finite-element analysis (gmsh meshes the part, CalculiX solves it; the print-aware
+two-zone model reads the part's FDM settings and material) — and they gate the design through two
+**single-part obligation metrics**.
+
+| Form | Arguments | Result |
+|---|---|---|
+| `fixture(region)` | `Solid` | `Fixture` — the part's surface inside `region` is clamped (every DOF) |
+| `force(region, (Fx, Fy, Fz))` | `Solid`, `(Force, Force, Force)` | `ForceLoad` — the TOTAL force, spread evenly over the part's surface inside `region` |
+| `load_case(part, fixtures, forces)` / `load_case(part, fixtures, forces, mesh_size)` | `Part` (one solid), `[Fixture]`, `[ForceLoad]`, optional `Length` | `LoadCase`, recorded on the design |
+| `safety_factor(part, case)` | `Part`, `LoadCase` | `Dimensionless` — **only inside `obligation(...)`** |
+| `max_deflection(part, case)` | `Part`, `LoadCase` | `Length` — **only inside `obligation(...)`** |
+
+```datum
+fn beam() -> Solid {
+    let body = box(60mm, 10mm, 10mm);                                // x 0..60, y 0..10, z 0..10
+    let root = move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm);        // slab flush with x = 0
+    let tip  = move(box(1mm, 20mm, 20mm), 60mm, -5mm, -5mm);        // slab flush with x = 60
+    let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -50N))]);
+    obligation(safety_factor(body, bend) >= 1.2, fdm);
+    obligation(max_deflection(body, bend) <= 5mm, fdm);
+    return body;
+}
+fn main() {
+    process fdm { infill: 1.0 };
+    let b = beam();
+    b.material = petg;        // REQUIRED: FEM never assumes a material (E0804)
+    emit b;
+}
+```
+
+- **Regions are solids.** A fixture or force names a REGION SOLID — usually a thin `move(box(…),
+  …)` slab around the face you mean, or a `cylinder` around a bore. A surface triangle of the
+  meshed part is selected when its centroid lies INSIDE or ON the region, so a region whose face is
+  flush with the part face selects that face. A region that selects nothing is `E0806` — never a
+  load on nothing reported as a ~0 MPa pass.
+- **One frame.** The part, every region and every force vector are in the part's OWN modeling frame
+  (the frame its function built it in, before any connector places it). The **build direction is
+  the part's `+Z`**: the layers are the XY planes.
+- **Forces** are `Force` vectors — `(0N, 0N, -50N)`, `(2kN, 0N, 0N)`; at least one must be nonzero
+  (`E0802`). At least one fixture is required (`E0801`). A force region overlapping a fixture is
+  `E0808`; a piece of the part with no fixture is `E0809`.
+- **The part** is ONE solid (an `assembly(...)` is `E0800`: give each member its own case). Its
+  **material is required** — `part.material = petg;` on the part or an enclosing assembly
+  (`E0804`); its print model is its resolved `fdm { … }` settings (perimeters × line width of
+  solid shell, the rest infill of stiffness `E · infill^k`); a part made by any other process (or
+  none) is analysed as fully solid.
+- **Mesh size.** Omitted, it is automatic (about two quadratic elements through the thinnest wall,
+  capped at 1,000,000 tetrahedra); `load_case(…, 0.8mm)` sets the base size (`> 0`, else
+  `E0803`). Every case is solved at `h` and `0.6 h`; a quantity that GROWS under refinement (a sharp
+  re-entrant corner, a point load) is NOT CONVERGED (INDETERMINATE `W0802`, the location named);
+  one that shrinks is reported at its larger value, flagged as a **mesh-limited upper bound**.
+- **Names.** A load case is named by the first `let` that binds it (`let bend = load_case(…)` →
+  `bend`; else `case-<n>`); a fixture / force by its region's binding (`fixture(root)` → `root`;
+  else `fixture-<k>` / `force-<k>`). The names appear in every report.
+- **Obligations.** `safety_factor(part, case)` is the governing (minimum) safety factor:
+  `min(S_xy / σ_vonMises, S_z / σ_interlayer)`, where the interlayer stress `√(max(σn, 0)² + 3τ²)`
+  on the layer plane is checked against the across-layer strength. `max_deflection(part, case)` is
+  the largest displacement magnitude. Write `obligation(safety_factor(body, bend) >= 2.0, fdm);` —
+  ONE metric call compared with a constant, the part and case bound to names, the part being the
+  case's own part (else `E0805`). Outside `obligation(...)` both are `E0313`. The `fdm` target is
+  a label as for every obligation; the material and print model always come from the part.
+- **When they run (decision D5).** FEM takes seconds to minutes per case, so FEM obligations are
+  measured only by **`datum simulate`** and by `build` / `verify` / `export` **with `--fem`**. A
+  plain `build` / `verify` of a design with FEM obligations reports each INDETERMINATE —
+  `FEM obligations not run (datum simulate or --fem)` (`W0800`) — and exits **3**, never 0. A
+  FAIL whose value is a mesh-limited upper bound is INDETERMINATE (`W0805`: refine the mesh), and
+  a governing stress at a fixture's edge is flagged `governed at fixture edge (idealized clamp)`
+  (an all-DOF clamp concentrates stress at its rim; read it as a conservative value).
+- **Tools.** gmsh and CalculiX `ccx` must be installed (`apt install gmsh calculix-ccx`; or pin
+  `DATUM_GMSH` / `DATUM_CCX`). A missing tool is INDETERMINATE `W0801` with the install hint, exit
+  3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables), so an unchanged rerun is
+  instant and gives identical numbers.
+
 ---
 
 ## 10. Standard (norm) parts
@@ -1690,7 +1783,7 @@ collection / control-flow band carries precise codes:
 | `E0114` | bad list/tuple literal (empty list, `Unit` element, non-joining, arity < 2, `()`) |
 | `E0116` | non-`Count` index |
 | `E0117` | indexing a tuple (destructure instead) |
-| `E0118` | `len` misuse / indexing a non-list |
+| `E0118` | `len` / `concat` misuse / indexing a non-list |
 | `E0119` | bad spread (non-variadic target, non-list, or outside arg position) |
 
 **Evaluator (`E03xx`)** — notable: `E0300` fuel exhausted, `E0301` arithmetic, `E0302` unbound
@@ -1735,8 +1828,8 @@ The W3 modeling vocabulary (§8.1): `E0492` a `sphere` with a non-positive diame
 `E0493` a `revolve(profile, …)` whose profile crosses its axis (kernel), `E0494` a degenerate
 `point_path` / `closed_point_path` (eval), `E0495` a point-path sweep whose path runs along `up`
 (kernel), `E0496` a point-path sweep that folds / self-intersects (kernel), `E0497` a list
-comprehension longer than 100000 elements (eval, §6.1). `E0485` also covers `asin`/`acos` outside
-`[-1, 1]`.
+comprehension (or `concat`) longer than 100000 elements (eval, §6.1). `E0485` also covers
+`asin`/`acos` outside `[-1, 1]`.
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no
@@ -1759,6 +1852,16 @@ direction `(ax, ay, az)` is zero (no rotation axis).
 **Buildability / DFM (`E05xx`)** — a hard manufacturability rejection in the `check` phase (see
 §11.1): `E0500` minimum wall below the declared process `min_wall`.
 
+**FEM load cases (`E08xx` / `W08xx`, §9.2)** — at check time: `E0800` a bad
+`fixture`/`force`/`load_case` argument, `E0801` no fixture, `E0802` no nonzero force, `E0803` an
+out-of-range number (mesh size), `E0804` a loaded part without a material, `E0805` a malformed FEM
+obligation (or one on another part than its case). From `datum simulate` / `--fem`: `E0806` a
+region that selects no surface, `E0807` a region that is not a usable solid, `E0808` a force on a
+fixture, `E0809` an unconstrained piece, `E0810` the fixture exclusion covering the part, `E0811` a
+`simulate -o` output problem; INDETERMINATE (exit 3): `W0800` FEM not run (no `--fem`), `W0801`
+tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline
+failure, `W0805` a FAIL on a mesh-limited upper bound. Full entries: `docs/ERRORS.md` §4c.
+
 ---
 
 ## 14. CLI and exit codes
@@ -1766,8 +1869,16 @@ direction `(ax, ay, az)` is zero (no rotation axis).
 Subcommands (each accepts a `.datum` file or a module directory):
 
 - `datum check FILE` — compile + static checks (runs typeck and eval; no output written).
-- `datum build FILE -o out.stl|.step` — compile, lower, export, discharge obligations.
-- `datum verify FILE` — compile + measure obligations (no export).
+- `datum build FILE -o out.stl|.step [--fem]` — compile, lower, export, discharge obligations.
+- `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
+  (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
+- `datum simulate FILE [-o DIR]` — run every FEM load case (§9.2): a deterministic table (part,
+  case, material, max von Mises, max interlayer stress + its mode, safety factor + its check, max
+  deflection, mesh, status: settled / mesh-limited upper bound / `rim`), per-case notes, the FEM
+  obligations' PASS / FAIL / INDETERMINATE, one `<part>-<case>.vtu` per case into `DIR` (ParaView),
+  and LAST a `timings` block — the only non-deterministic lines (wall clock; whether the result
+  came from the cache). Exit `1` on a defective case / failed FEM obligation, `3` when something
+  could not be measured, else `0`.
 - `datum assembly FILE [-o out.step]` — solve the assembly: instructions, no-loose-parts (DOF +
   the `nest` retention proof), collision, fastener access, insertion order. With `-o` it also writes
   ONE **assembled STEP** (`.step`/`.stp`, else `E0501`, exit 2): every member at its solved pose as a

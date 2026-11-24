@@ -1834,7 +1834,8 @@ pub struct FemLoadCase {
 /// A fixture of a [`FemLoadCase`]: the part's surface inside `region` is clamped.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FemRegionRef {
-    /// The region's binding name (`fixture(root)` → `root`), else `fixture-<k>`.
+    /// The region's binding name (`fixture(root)` → `root`), else `fixture-<k>`;
+    /// unique within the case (a repeat gets `-2`, `-3`, …, fixtures first).
     pub name: String,
     /// The region solid.
     pub region: ShapeId,
@@ -1846,7 +1847,8 @@ pub struct FemRegionRef {
 /// part's surface inside `region`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FemForceRef {
-    /// The region's binding name (`force(tip, …)` → `tip`), else `force-<k>`.
+    /// The region's binding name (`force(tip, …)` → `tip`), else `force-<k>`; unique
+    /// within the case like [`FemRegionRef::name`].
     pub name: String,
     /// The region solid.
     pub region: ShapeId,

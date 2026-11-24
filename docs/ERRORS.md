@@ -197,6 +197,10 @@ elements disagree: `A` vs `B` ``.
 fn main() { let xs = [1mm, 20deg]; emit datum_z(); }   // [E0114] elements disagree
 fn main() { let xs = []; emit datum_z(); }             // [E0114] empty list, no element type
 ```
+The same code fires when `concat(xs, ys, …)` joins lists whose element types do not join:
+`` `concat` joins lists of one element type: argument 2 is `[Angle]`, but the lists before it
+are `[Length]` ``.
+
 **Fix:** lists are homogeneous — all elements must join to one type (`[Solid, Part]` joins to
 `[Part]` by covariance; `[Length, Angle]` does not join). A tuple needs ≥ 2 elements and no
 `()`-typed element (so never put a `provide(...)`/`connect(...)` call, which returns `()`, in a
@@ -219,15 +223,18 @@ fn main() { let t = pair(); let x = t[0]; emit cylinder(1.0mm, 2.0mm, datum_z())
 ```
 **Fix:** destructure: `let (a, b) = pair();` then use `a`/`b`.
 
-### E0118 — indexing a non-list, or `len` misuse
-Indexing a non-list base, OR calling `len` other than with exactly one positional list argument.
+### E0118 — indexing a non-list, or `len` / `concat` misuse
+Indexing a non-list base, OR calling `len` other than with exactly one positional list argument,
+OR calling `concat` with fewer than two arguments, a named argument or a non-list argument.
 Messages: `` cannot index a value of type `T` `` / `` `len` takes exactly one positional list
-argument `` / `` `len` expects a list, found `T` ``.
+argument `` / `` `len` expects a list, found `T` `` / `` `concat` joins two or more lists
+(`concat(xs, ys)`), found 1 argument `` / `` argument 2 of `concat` must be a list, found `Length` ``.
 ```
 fn main() { let x = len(5); emit cylinder(1.0mm, 2.0mm, datum_z()); }   // [E0118]
+fn main() { let xs = concat([1mm], 2mm); emit box(1mm, 1mm, 1mm); }     // [E0118]
 ```
-**Fix:** `len(xs)` where `xs` is a list; index only lists. `len` is a builtin and wins over any
-user `fn len`.
+**Fix:** `len(xs)` / `concat(xs, ys)` where `xs`, `ys` are lists (wrap a single value: `[2mm]`);
+index only lists. `len` and `concat` are builtins and win over any user `fn len` / `fn concat`.
 
 ### E0119 — bad `..` spread
 A spread used wrongly. Messages: `` `..` spread is only valid for a variadic builtin `` / `` spread
@@ -362,11 +369,13 @@ Message: `center_distance(...): the parts have no derivable pitch diameter`. (In
 **Fix:** call `center_distance` only on parts that are gears (carry a `GearMesh`), or whose pitch is
 derivable.
 
-#### E0313 — `clearance`/`interference` used outside `obligation`, or empty `assembly` (genuinely fires)
-`clearance(...)`/`interference(...)` are **measurement-only**: they may appear **only inside the
+#### E0313 — a measurement (`clearance`/`interference`/`safety_factor`/`max_deflection`) used outside `obligation`, or empty `assembly` (genuinely fires)
+`clearance(...)`/`interference(...)` and the FEM metrics `safety_factor(...)`/`max_deflection(...)`
+are **measurement-only**: they may appear **only inside the
 predicate of `obligation(...)`**. Also covers `assembly()` with no members. Messages: `assembly(...)
 needs at least one part to compose` / `clearance(...) cannot be evaluated without geometry; it may
-only appear inside obligation(...)` / `interference(...) …`.
+only appear inside obligation(...)` / `interference(...) …` / `safety_factor(...) is a FEM
+measurement; it may only appear inside obligation(...) …`.
 ```
 fn main() { let g = cylinder(2.0mm, 3.0mm, datum_z()); let c = clearance(g, g); emit g; }   // [E0313]
 ```
@@ -655,8 +664,8 @@ Spread of a non-list, or a stray spread. **Fix:** spread only a list into a vari
 #### E0396 — non-`Count` list index at eval *(usually typeck `E0116` first)*
 **Fix:** index with a non-negative whole `Count`.
 
-#### E0397 — index/`len` on a non-list at eval *(usually typeck `E0118` first)*
-**Fix:** index/`len` only lists.
+#### E0397 — index/`len`/`concat` on a non-list at eval *(usually typeck `E0118` first)*
+**Fix:** index/`len`/`concat` only lists.
 
 #### E0398 — list index out of bounds (genuinely fires — runtime-only)
 `list[i]` with `i >= len`. Typeck cannot know the index value, so this is a genuine runtime error.
@@ -677,7 +686,9 @@ like a `for` loop every element also spends fuel, so nested comprehensions that 
 budget are `E0300`. The iterable follows the `for` rules: a range bound that is not a whole
 `Count` is `E0111` (typeck) / `E0394` (eval); a non-list, non-range iterable is `E0112` /
 `E0393`; a `()` element is `E0114`. Message: `` a list comprehension may produce at most 100000
-elements, but this one would produce … ``.
+elements, but this one would produce … ``. The same cap applies to `concat(xs, ys, …)` (checked
+before anything is copied; every element spends fuel): `` a list may hold at most 100000 elements,
+but this `concat` would produce … ``.
 ```
 let xs = [i * 1.0mm for i in 0..1000000];   // [E0497]
 ```
@@ -812,6 +823,138 @@ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = aluminium_6061
 `part.material` was read before any `part.material = …;` assignment on that part.
 Message: `` this part has no material: assign one first (`part.material = petg;`) ``.
 **Fix:** assign the material first, or read the material ident directly (`petg.…`).
+
+---
+
+## 4c. FEM load cases and obligations — the `E08xx` / `W08xx` band (W4b)
+
+`fixture(region)`, `force(region, (Fx, Fy, Fz))`, `load_case(part, fixtures, forces
+[, mesh_size])` and the obligation metrics `safety_factor(part, case)` /
+`max_deflection(part, case)` (LANGUAGE.md §9.2). Three moments report them:
+
+- **`datum check`** (no tools run): `E0800`, `E0801`–`E0805` — the source is rejected (exit 1).
+- **`datum simulate` / `--fem`** (gmsh + CalculiX run): a defective case found on the mesh is
+  `E0806`–`E0810` (exit 1, at the region or `load_case` to fix — never a ~0 MPa pass); a case
+  that cannot be measured is `W0801`–`W0805` (exit 3, INDETERMINATE).
+- **plain `build` / `verify` / `export`**: every FEM obligation is `W0800` (exit 3) — FEM runs
+  only in `datum simulate` and with `--fem` (decision D5).
+
+`W08xx` are INDETERMINATE results, not defects of the design: exit 3 means "not measured".
+Only `W0802` / `W0803` / `W0805` suggest a source change (a fillet, a coarser or finer mesh).
+
+#### E0800 — bad `fixture` / `force` / `load_case` argument (eval)
+The part of a `load_case` is an assembly (FEM analyses ONE solid), a region is not a solid, the
+force vector is not three forces, a list holds the wrong kind of value, or the mesh size is not
+a `Length` (most shape errors are pre-empted by typeck `E0100`). Messages: `` FEM analyses ONE
+solid part, but this is an assembly; give each member its own `load_case(member, …)` `` / `` the
+force vector of `force` takes three forces `(Fx, Fy, Fz)` like `(0N, 0N, -50N)`; component 3 is a
+Length ``.
+```
+let c = load_case(assembly(a, b), [fixture(r)], [force(t, (0N, 0N, -5N))]);   // [E0800]
+```
+**Fix:** one load case per solid part; regions are solids (`move(box(…), …)`); forces are
+`(Fx, Fy, Fz)` with `N` / `kN` units.
+
+#### E0801 — load case without a fixture
+The fixtures list is empty (e.g. an empty comprehension): an unsupported part moves as a rigid
+body. Also reported by the analysis. Message: `` load case `bend`: the load case has no fixture:
+an unsupported part moves as a rigid body ``. **Fix:** add `fixture(region)` on the supported face.
+
+#### E0802 — load case without a nonzero force
+No force, or every force is `(0N, 0N, 0N)`: the stress would be trivially zero (a false pass).
+Message: `` load case `bend`: the load case has no nonzero force: the stress would be trivially
+zero ``.
+```
+let c = load_case(body, [fixture(root)], [force(tip, (0N, 0N, 0N))]);   // [E0802]
+```
+**Fix:** give the load a nonzero force vector.
+
+#### E0803 — FEM input out of range
+A number of the case is out of range: the mesh size `<= 0mm`, a material / print value outside
+its range, or (from the analysis) a part with no volume. Message: `` load case `c`: invalid FEM
+input: mesh size must be > 0 mm, got -1 ``. **Fix:** a positive mesh size (or omit it: automatic).
+
+#### E0804 — a loaded part without a material
+The part of a load case resolves to no material (its own `part.material`, nor an enclosing
+assembly's). FEM never assumes one. Message: `` load case `bend`: part `body` has no material,
+and FEM never assumes one; give the part (or the name it is emitted / assembled as) a material:
+`part.material = petg;` ``.
+```
+fn main() { process fdm; let b = beam(); emit b; }   // beam() has a load case → [E0804]
+```
+**Fix:** `b.material = petg;` (or `pla`, `abs`, `aluminium_6061`, `mild_steel`) on the part.
+
+#### E0805 — malformed FEM obligation
+A FEM obligation must compare ONE `safety_factor(part, case)` / `max_deflection(part, case)` with a
+constant, the part and the case bound to names; and `part` must be the part the case was defined
+on. Messages: `` a FEM obligation must compare ONE `safety_factor(part, case)` or
+`max_deflection(part, case)` call against a constant … `` / `` this obligation measures another part
+than its load case: load case `bend` is defined on part `body` … ``.
+```
+obligation(safety_factor(other, bend) >= 2.0, fdm);       // [E0805] bend is on `body`
+obligation(2.0 * safety_factor(body, bend) >= 4.0, fdm);  // [E0805] not a plain comparison
+```
+**Fix:** `let bend = load_case(body, …); obligation(safety_factor(body, bend) >= 2.0, fdm);`.
+
+#### E0806 — a region selects no surface of the part (`simulate` / `--fem`)
+A fixture or force region solid contains no boundary facet of the meshed part — a load on
+nothing would read as a false ~0 MPa pass (A8). A facet is selected when its centroid lies in or
+on the region, so a region flush with a face selects it. Message: `` force region `tip` selects no
+surface of the part … move the region solid onto the face it should load ``.
+**Fix:** move / enlarge the region solid so it overlaps the face (in the part's OWN frame).
+
+#### E0807 — a region is not a usable solid (`simulate` / `--fem`)
+The region solid is open, inverted or has no volume. **Fix:** build the region from a closed
+primitive (`box`, `cylinder`, `sphere`) and `move` it.
+
+#### E0808 — a force region sits on a fixture (`simulate` / `--fem`)
+More than 5 % of a force's load lands on clamped nodes. Message: `` force region `tip` overlaps a
+fixture: 40.0 % of its load would sit on clamped nodes … ``. **Fix:** separate the force region
+from every fixture region.
+
+#### E0809 — an unconstrained piece (`simulate` / `--fem`)
+A connected piece of the mesh has no fixture (e.g. a `union` of disjoint solids, one of them
+unsupported): it would move as a rigid body. **Fix:** fix every piece, or analyse each solid
+separately.
+
+#### E0810 — the fixture exclusion zone covers the whole part (`simulate` / `--fem`)
+The stress extrema skip nodes within one mesh size of a fixture; the mesh is so coarse that this
+covers every node. **Fix:** give `load_case` a smaller mesh size.
+
+#### E0811 — `datum simulate -o` output problem
+`-o` names an existing non-directory (exit 2, before anything runs), or a VTU file could not be
+written (exit 1; the analysis and the obligations still stand). **Fix:** pass a writable
+directory.
+
+#### W0800 — FEM obligations not run (plain `build` / `verify` / `export`)
+The design has FEM obligations and the command ran without `--fem`. Each is INDETERMINATE with
+`FEM obligations not run (datum simulate or --fem)`; exit 3 — never a pass. **Fix (the command,
+not the source):** `datum simulate <PATH>`, or add `--fem`.
+
+#### W0801 — FEM cannot run here (tools / kernel)
+gmsh or `ccx` was not found or failed its version probe (the message names the tool, where it
+looked — `DATUM_GMSH=…` / `DATUM_CCX=…` / `PATH` — and the install hint `apt install gmsh
+calculix-ccx`), or this `datum` has no geometry kernel (built without OCCT). Exit 3. **Fix (the
+machine, not the source):** install the tools or fix `DATUM_GMSH` / `DATUM_CCX`.
+
+#### W0802 — FEM not converged (a stress singularity)
+A quantity GREW under mesh refinement beyond its tolerance (a sharp re-entrant corner, a point-like
+load): it has no finite answer. The message names the quantity, both values and the location.
+Exit 3. **Fix:** fillet the sharp corner at that location, or spread the load over a larger region.
+
+#### W0803 — FEM resource limit (element cap / timeout)
+The mesh would exceed the element cap (1,000,000 tetrahedra) or a tool run exceeded its
+wall-clock limit (600 s) and was killed (A4). Exit 3. **Fix:** give `load_case` a larger mesh size.
+
+#### W0804 — FEM pipeline failure
+gmsh could not mesh the part, CalculiX failed, a part / region did not build, or another pipeline
+step failed. Exit 3. **Fix:** check the part is ONE valid closed solid; try another mesh size; if it
+persists, report the case.
+
+#### W0805 — a FAIL on a mesh-limited upper bound
+The measured value violates the threshold, but it is a mesh-limited UPPER BOUND (it shrank under
+refinement, so the larger base-mesh value was reported — safe for a PASS, not proof of a FAIL).
+Exit 3. **Fix:** give `load_case` a smaller mesh size so the value settles.
 
 ---
 
@@ -1565,6 +1708,10 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
   **3**.
 - **D0003** (note) — the obligation **PASSED**.
 
+A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its
+specific code instead (§4c): `E0801`–`E0810` for a FAIL caused by a defective load case,
+`W0800`–`W0805` for an INDETERMINATE one.
+
 **Fix for D0001:** the design genuinely violates the obligation as built. Change the design so the
 measured predicate holds (e.g. increase the gap so `clearance >= 0.2mm`). A `D0001` is a real,
 measured failure — not a false alarm.
@@ -1613,6 +1760,14 @@ measured failure — not a false alarm.
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
   obligations verifies at **0**.
+- **FEM obligations** (`safety_factor` / `max_deflection`) are measured only by `datum simulate`
+  and by `build` / `verify` / `export` **with `--fem`**. Without `--fem` each is `W0800` and the
+  command exits **3** ("FEM obligations not run (datum simulate or --fem)") — never a pass.
+- **`datum simulate FILE [-o DIR]`** — compile, run every FEM load case (gmsh + CalculiX), print
+  the table, discharge the FEM obligations, write one VTU per case into `DIR`. **1** rejected, a
+  defective load case (`E0806`–`E0810`) or a FAILED FEM obligation (or a VTU write failure,
+  `E0811`); **3** a case / obligation not measured (`W0801`–`W0805`); **0** otherwise (also with
+  no load case). `-o` an existing non-directory → **2** (`E0811`).
 - **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
   obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
   is indeterminate; **0** only when fully measured and all-clear.
@@ -1661,8 +1816,8 @@ listed here (retire a code by moving it into this table). Only the FIRST column 
 | `E0415` | retired — was the old `project_faces()` painter's-fill stub (see §6) |
 | `W0421` | retired — a no-op cut is now the hard error `E0468` (see §7) |
 
-`discharge.rs` emits no `E`-codes; it produces a `Status` (Pass/Fail/Indeterminate) that the CLI
-renders as the discharge results of §7.
+`discharge.rs` produces a `Status` (Pass/Fail/Indeterminate) that the CLI renders as the
+discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 
 ---
 
@@ -1711,3 +1866,9 @@ renders as the discharge results of §7.
 | connect mismatched interfaces | E0404 (check) | connect matching interface kinds/params |
 | `H7/H7` fit pair | E0408 (check) | pair one hole (UPPER) with one shaft (lower) |
 | measured `clearance 0mm` vs `>= 0.2mm` | D0001 / exit 1 | widen the gap so the obligation holds |
+| `let s = safety_factor(b, c);` | E0313 | only inside `obligation(safety_factor(b, c) >= 2.0, fdm);` |
+| a load case on a part with no material | E0804 | `part.material = petg;` |
+| `obligation(safety_factor(other, c) >= 2, fdm)` | E0805 | name the case's own part |
+| `force(region, …)` region off the part | E0806 | move the region solid onto the face it loads (part frame) |
+| `datum build` exits 3, "FEM obligations not run" | W0800 | `datum simulate` or `--fem` (not a source bug) |
+| `concat(xs, 2mm)` | E0118 | `concat(xs, [2mm])` |

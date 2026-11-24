@@ -1,0 +1,8 @@
+// W4b: `concat(xs, ys, …)` joins lists in order (fuel-metered, at most 100000 elements).
+// The box's extents pin the joined values: x = c[4] = 5 mm, y = len(c) = 6 mm,
+// z = c[0] + c[5] = 1 mm + 30 mm.
+fn main() {
+    let a = [1mm, 2mm];
+    let c = concat(a, [3mm], [i * 1mm for i in 4..6], [30mm]);
+    emit box(c[4], len(c) * 1mm, c[0] + c[5]);
+}

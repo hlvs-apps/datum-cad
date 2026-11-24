@@ -27,6 +27,9 @@
 //!     `revolve(profile, …)`, point paths, list comprehensions, `asin`/`acos`/`hypot`/
 //!     `min`/`max`): every eval-time E-code path (`E0428`, `E0485`, `E0492`, `E0494`,
 //!     `E0497`, `E0300`) and the typeck shapes (`E0100`, `E0111`, `E0112`, `E0114`).
+//!   * `w4b__<case>` — negative cases for the W4b FEM load cases (`E0800`–`E0805`, `E0313`
+//!     for `safety_factor` outside an obligation, the typeck `E0100` shapes) and `concat`
+//!     (`E0114`, `E0118`, `E0497`).
 //!   * `units__<test>[__n]` — source-level mirrors of the negative `units.rs` tests
 //!     (those drive the `Quantity` API directly, so they have no source of their own),
 //!     plus `units__comparison_needs_equal_dimensions` (an R7 preserved rule).
@@ -41,8 +44,9 @@
 //! - **`positive`** (`tests/golden/positive/`): small ACCEPTED programs written for the
 //!   value contract — every unit suffix (`mm`, `deg`, `rad`), Count / ratio arithmetic,
 //!   math builtins, derived parameter defaults, `require`/`ensure` outcomes, a solved
-//!   assembly, (W2) process settings + materials, and (W3a) the modeling vocabulary —
-//!   sphere, general revolve, point paths, comprehensions — so a change that shifts a NUMBER
+//!   assembly, (W2) process settings + materials, (W3a) the modeling vocabulary —
+//!   sphere, general revolve, point paths, comprehensions — and (W4b) FEM load cases and
+//!   `concat`, so a change that shifts a NUMBER
 //!   (not just a diagnostic) is caught.
 //!
 //! **Snapshot body.** The command, the exit status, then each stream's raw byte length +

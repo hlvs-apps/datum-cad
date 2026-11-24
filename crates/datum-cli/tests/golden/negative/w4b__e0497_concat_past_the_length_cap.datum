@@ -1,0 +1,4 @@
+fn main() {
+    let xs = concat([i for i in 0..60000], [i for i in 0..60000]);
+    emit box(1mm, 1mm, 1mm);
+}

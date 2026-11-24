@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0803_load_case_non_positive_mesh_size.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2738 bytes, sha256 bc511e98ef03fbef6dafa9d1b0c50f567f511e2a4694368be9af1d632a00b813
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0803] Error: load case `c`: invalid FEM input: mesh size must be > 0 mm, got -1
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0803_load_case_non_positive_mesh_size.datum:6:13 ]
+   │
+ 6 │     let c = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -5N))], -1mm);
+   │             ─────────────────────────────────┬─────────────────────────────────  
+   │                                              ╰─────────────────────────────────── load case `c`: invalid FEM input: mesh size must be > 0 mm, got -1
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0803_load_case_non_positive_mesh_size.datum` rejected with 1 error
+----- end -----

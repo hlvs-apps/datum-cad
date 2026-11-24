@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0497_concat_past_the_length_cap.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2417 bytes, sha256 ea6b1230ddcc8b16a6056d81fa49961d6072b8881b5c58753877d3e94667d810
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0497] Error: a list may hold at most 100000 elements, but this `concat` would produce 120000; sample more coarsely or split the list
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0497_concat_past_the_length_cap.datum:2:14 ]
+   │
+ 2 │     let xs = concat([i for i in 0..60000], [i for i in 0..60000]);
+   │              ──────────────────────────┬─────────────────────────  
+   │                                        ╰─────────────────────────── a list may hold at most 100000 elements, but this `concat` would produce 120000; sample more coarsely or split the list
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0497_concat_past_the_length_cap.datum` rejected with 1 error
+----- end -----
