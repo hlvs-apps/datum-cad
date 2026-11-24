@@ -122,6 +122,10 @@ pub mod gear;
 // — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.
 pub mod discharge;
 
+// W4b (T8): FEM load cases → `GeometryBackend::structural` runs, shared by
+// `datum simulate` and the `--fem` obligation discharge.
+pub mod fem_run;
+
 // Milestone 4: the connector-derived ASSEMBLY layer. `assembly` is kernel-agnostic
 // (the positioning solver, the no-loose-parts DOF check, and the deterministic
 // assembly-instruction generator need no OCCT). `assembly_collision` reuses the

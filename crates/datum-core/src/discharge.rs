@@ -44,10 +44,12 @@
 //! `Indeterminate` — exercising the soft-fail path without a kernel. `datum-core`
 //! therefore builds and tests this engine with NO OCCT dependency.
 
+use crate::fem_run::{FemCaseRun, FemRunOptions, FemRunOutcome};
 use crate::geom::{
-    lower_with_placements_with_warnings, placement_of, GeometryBackend, Handle, Placements,
+    lower_with_placements_with_warnings, placement_of, FemBound, FemIndeterminate, FemInvalid,
+    FemOutcome, FemRegionKind, FemStressMode, GeometryBackend, Handle, Placements,
 };
-use crate::ir::{CompareOp, Design, Metric, Obligation, ObligationPredicate};
+use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate};
 use crate::span::Span;
 use crate::units::approx_eq;
 
@@ -115,8 +117,14 @@ pub struct ObligationResult {
     /// A human-readable detail line explaining the verdict (e.g.
     /// "measured clearance 0mm < required 0.2mm").
     pub detail: String,
-    /// The source span of the predicate (for a localized caret).
+    /// The source span of the predicate (for a localized caret) — for a defective FEM
+    /// load case, the region or `load_case(...)` call to fix.
     pub span: Span,
+    /// The specific diagnostic code of this result, when it has one beyond the generic
+    /// `D0001` / `D0002` / `D0003`: the FEM codes (W4b) — `E08xx` for a defective load
+    /// case (a [`Status::Fail`]), `W08xx` for an unmeasurable / not-run FEM obligation
+    /// (a [`Status::Indeterminate`]). `None` for every geometric obligation.
+    pub code: Option<&'static str>,
 }
 
 /// The full discharge report over a design's obligations, in IR (source) order.
@@ -177,6 +185,31 @@ impl DischargeReport {
 /// If the geometry cannot be built at all, every obligation is reported
 /// indeterminate with the lowering error as its detail (never a panic).
 pub fn discharge(design: &Design, backend: &mut impl GeometryBackend) -> DischargeReport {
+    discharge_with(design, backend, &DischargeOptions::default())
+}
+
+/// How [`discharge_with`] treats the FEM obligations (W4b, decision D5).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DischargeOptions {
+    /// `Some` runs every FEM obligation's load case (once per case, on the same
+    /// backend) — `datum build/verify --fem`. `None` (the default, plain
+    /// `build`/`verify`) reports each FEM obligation INDETERMINATE with
+    /// [`FEM_NOT_RUN`] (`W0800`): it is never measured, never a pass.
+    pub fem: Option<FemRunOptions>,
+}
+
+/// The detail of a FEM obligation that plain `build`/`verify` did not run (D5).
+pub const FEM_NOT_RUN: &str = "FEM obligations not run (datum simulate or --fem)";
+
+/// [`discharge`] with options: whether the FEM obligations run (see
+/// [`DischargeOptions`]). The geometric obligations discharge exactly as in
+/// [`discharge`]; a FEM obligation's case runs at most once however many obligations
+/// read it.
+pub fn discharge_with(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    opts: &DischargeOptions,
+) -> DischargeReport {
     // Build the assembly once, capturing each member's placed handle so parts are
     // measured in their assembled positions.
     let (placements, warnings) = match lower_with_placements_with_warnings(design, backend) {
@@ -202,11 +235,276 @@ pub fn discharge(design: &Design, backend: &mut impl GeometryBackend) -> Dischar
     };
     let placements = placements.unwrap_or_default();
 
+    let mut fem_runs: std::collections::BTreeMap<FemCaseId, FemCaseRun> =
+        std::collections::BTreeMap::new();
+    let fem_names = crate::fem_run::fem_run_names(design, &[]);
+    let resolver = design.manufacturing_resolver();
     let mut results = Vec::with_capacity(design.obligations.len());
     for obligation in &design.obligations {
-        results.push(discharge_one(obligation, &placements, backend));
+        let fem_case = obligation
+            .predicate
+            .as_ref()
+            .and_then(|p| p.metric.fem_case().map(|c| (p, c)));
+        let result = match (fem_case, &opts.fem) {
+            (Some((pred, _)), None) => fem_not_run(obligation, pred),
+            (Some((pred, id)), Some(fem)) => {
+                let run = fem_runs.entry(id).or_insert_with(|| {
+                    let names = fem_names.get(id.0).cloned().unwrap_or_default();
+                    crate::fem_run::run_fem_case(design, backend, &resolver, id, &names, fem)
+                });
+                fem_obligation_result(design, obligation, pred, run)
+            }
+            (None, _) => discharge_one(obligation, &placements, backend),
+        };
+        results.push(result);
     }
     DischargeReport { results, warnings }
+}
+
+/// Discharge ONLY the FEM obligations of `design` against already-run load cases
+/// (`datum simulate`, which runs every case once for its table), in IR order. An
+/// obligation whose case has no run is INDETERMINATE (`W0804`), never a pass.
+pub fn discharge_fem(design: &Design, runs: &[FemCaseRun]) -> DischargeReport {
+    let results = design
+        .obligations
+        .iter()
+        .filter_map(|o| {
+            let pred = o.predicate.as_ref()?;
+            let id = pred.metric.fem_case()?;
+            Some(match runs.iter().find(|r| r.id == id) {
+                Some(run) => fem_obligation_result(design, o, pred, run),
+                None => fem_indeterminate(
+                    o,
+                    pred,
+                    "W0804",
+                    "internal: the load case was not run".to_string(),
+                ),
+            })
+        })
+        .collect();
+    DischargeReport {
+        results,
+        warnings: Vec::new(),
+    }
+}
+
+/// Whether `design` has any FEM obligation (a structured `safety_factor` /
+/// `max_deflection` predicate) — the condition for plain `build`/`verify` to exit 3.
+pub fn has_fem_obligations(design: &Design) -> bool {
+    design.obligations.iter().any(|o| {
+        o.predicate
+            .as_ref()
+            .is_some_and(|p| p.metric.fem_case().is_some())
+    })
+}
+
+/// A FEM obligation plain `build`/`verify` did not run (D5): INDETERMINATE, `W0800`.
+fn fem_not_run(obligation: &Obligation, pred: &ObligationPredicate) -> ObligationResult {
+    fem_indeterminate(obligation, pred, "W0800", FEM_NOT_RUN.to_string())
+}
+
+fn fem_indeterminate(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    code: &'static str,
+    detail: String,
+) -> ObligationResult {
+    ObligationResult {
+        status: Status::Indeterminate,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: None,
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail,
+        span: pred.span,
+        code: Some(code),
+    }
+}
+
+/// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`).
+pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
+    match i {
+        FemIndeterminate::NoKernel { .. }
+        | FemIndeterminate::ToolMissing { .. }
+        | FemIndeterminate::ToolUnusable { .. } => "W0801",
+        FemIndeterminate::NonConverged { .. } => "W0802",
+        FemIndeterminate::Timeout { .. } | FemIndeterminate::ElementCap { .. } => "W0803",
+        FemIndeterminate::MeshFailed { .. }
+        | FemIndeterminate::SolverFailed { .. }
+        | FemIndeterminate::Failed { .. } => "W0804",
+    }
+}
+
+/// The reason + fix of an INDETERMINATE FEM outcome in one line (the tool variants'
+/// messages carry their install hint already).
+pub fn fem_indeterminate_detail(i: &FemIndeterminate) -> String {
+    match i {
+        FemIndeterminate::ToolMissing { .. } | FemIndeterminate::ToolUnusable { .. } => {
+            i.to_string()
+        }
+        _ => format!("{i}; fix: {}", i.hint()),
+    }
+}
+
+/// The code of a defective FEM case (`E0801`–`E0810`).
+pub fn fem_invalid_code(e: &FemInvalid) -> &'static str {
+    match e {
+        FemInvalid::NoFixture => "E0801",
+        FemInvalid::NoLoad => "E0802",
+        FemInvalid::InvalidInput { .. } => "E0803",
+        FemInvalid::EmptyRegion { .. } => "E0806",
+        FemInvalid::BadRegion { .. } => "E0807",
+        FemInvalid::LoadAbsorbedByFixture { .. } => "E0808",
+        FemInvalid::Unconstrained { .. } => "E0809",
+        FemInvalid::ExclusionCoversModel { .. } => "E0810",
+    }
+}
+
+/// Where a defective FEM case is fixed: the named region's `fixture(...)` /
+/// `force(...)` call for a region defect, else the `load_case(...)` call.
+pub fn fem_invalid_span(design: &Design, id: FemCaseId, e: &FemInvalid) -> Option<Span> {
+    let lc = design.fem_cases.get(id.0)?;
+    let region = |kind: FemRegionKind, name: &str| match kind {
+        FemRegionKind::Fixture => lc.fixtures.iter().find(|f| f.name == name).map(|f| f.span),
+        FemRegionKind::Force => lc.forces.iter().find(|f| f.name == name).map(|f| f.span),
+    };
+    let span = match e {
+        FemInvalid::EmptyRegion { kind, name } | FemInvalid::BadRegion { kind, name, .. } => {
+            region(*kind, name)
+        }
+        FemInvalid::LoadAbsorbedByFixture { name, .. } => region(FemRegionKind::Force, name),
+        _ => None,
+    };
+    Some(span.unwrap_or(lc.span))
+}
+
+/// Decide one FEM obligation against its case's run (see the module docs' lattice and
+/// [`crate::geom::fem`]): MEASURED → PASS / FAIL on the safety factor or the max
+/// deflection (a FAIL whose value is a mesh-limited upper bound is INDETERMINATE
+/// `W0805`: the bound is on the safe side for a PASS only); INDETERMINATE →
+/// INDETERMINATE with the reason (`W0801`–`W0804`); a defective case → FAIL with its
+/// `E08xx` at the region / load case to fix (never a ~0 MPa pass, A8).
+pub fn fem_obligation_result(
+    design: &Design,
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    run: &FemCaseRun,
+) -> ObligationResult {
+    let case = &run.case;
+    let outcome = match &run.outcome {
+        FemRunOutcome::Failed(msg) => {
+            return fem_indeterminate(
+                obligation,
+                pred,
+                "W0804",
+                format!("load case `{case}`: FEM could not run: {msg}; left indeterminate"),
+            )
+        }
+        FemRunOutcome::Outcome(o) => o,
+    };
+    let report = match outcome {
+        FemOutcome::Indeterminate(i) => {
+            return fem_indeterminate(
+                obligation,
+                pred,
+                fem_indeterminate_code(i),
+                format!(
+                    "load case `{case}`: {}; left indeterminate, not silently passed",
+                    fem_indeterminate_detail(i)
+                ),
+            )
+        }
+        FemOutcome::Invalid(e) => {
+            return ObligationResult {
+                status: Status::Fail,
+                description: obligation.description.clone(),
+                target: obligation.target.clone(),
+                measured: None,
+                threshold: Some(pred.threshold.value),
+                metric: Some(pred.metric),
+                detail: format!("load case `{case}`: {e}"),
+                span: fem_invalid_span(design, run.id, e).unwrap_or(pred.span),
+                code: Some(fem_invalid_code(e)),
+            }
+        }
+        FemOutcome::Measured(r) => r,
+    };
+    let (measured, upper, at) = match pred.metric {
+        Metric::MaxDeflection(_) => (
+            report.max_deflection.value,
+            matches!(report.bound, FemBound::MeshLimitedUpperBound { deflection: true, .. }),
+            format!("at {}", fmt_point(&report.max_deflection.location)),
+        ),
+        _ => {
+            let sf = &report.safety_factor;
+            let upper = match (report.bound, sf.mode) {
+                (FemBound::MeshLimitedUpperBound { von_mises, .. }, FemStressMode::InPlane) => {
+                    von_mises
+                }
+                (FemBound::MeshLimitedUpperBound { interlayer, .. }, _) => interlayer,
+                (FemBound::Settled, _) => false,
+            };
+            (
+                sf.value,
+                upper,
+                format!(
+                    "{} check, {} MPa vs {} MPa at {}, {} zone",
+                    sf.mode.label(),
+                    trim(sf.stress),
+                    trim(sf.strength),
+                    fmt_point(&sf.location),
+                    match sf.zone {
+                        crate::geom::FemZone::Shell => "shell",
+                        crate::geom::FemZone::Infill => "infill",
+                    }
+                ),
+            )
+        }
+    };
+    let mut status = evaluate_predicate(measured, pred);
+    let mut code = None;
+    let mut detail = verdict_detail(status, measured, pred);
+    if status == Status::Fail && upper {
+        status = Status::Indeterminate;
+        code = Some("W0805");
+        detail = format!(
+            "measured {} {}{} is a mesh-limited UPPER BOUND (it shrank under mesh              refinement) that violates the required {} {}{}: it may still pass on a finer              mesh — give `load_case` a smaller mesh size to decide",
+            pred.metric.name(),
+            trim(measured),
+            pred.metric.unit(),
+            pred.op.symbol(),
+            trim(pred.threshold.value),
+            pred.metric.unit()
+        );
+    }
+    let mut notes = format!(" — load case `{case}` ({at}");
+    if report.bound.is_upper_bound() {
+        notes.push_str("; mesh-limited upper bound");
+    }
+    if report.fixture_rim_governs && pred.metric.fem_case().is_some() {
+        if let Metric::SafetyFactor(_) = pred.metric {
+            notes.push_str("; governed at fixture edge (idealized clamp)");
+        }
+    }
+    notes.push(')');
+    detail.push_str(&notes);
+    ObligationResult {
+        status,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: Some(measured),
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail,
+        span: pred.span,
+        code,
+    }
+}
+
+/// `(x, y, z) mm` with three decimals (deterministic).
+fn fmt_point(p: &[f64; 3]) -> String {
+    format!("({:.3}, {:.3}, {:.3}) mm", p[0], p[1], p[2])
 }
 
 /// Discharge a single obligation against the (already-built) placed geometry.
@@ -230,6 +528,7 @@ fn discharge_one(
                 obligation.description
             ),
             span: obligation.span,
+            code: None,
         };
     };
 
@@ -249,6 +548,7 @@ fn discharge_one(
                 "could not resolve a referenced part to built geometry; left indeterminate"
                     .to_string(),
             span: pred.span,
+            code: None,
         };
     };
 
@@ -271,6 +571,7 @@ fn discharge_one(
                     message
                 ),
                 span: pred.span,
+                code: None,
             };
         }
     };
@@ -287,6 +588,7 @@ fn discharge_one(
         metric: Some(pred.metric),
         detail,
         span: pred.span,
+        code: None,
     }
 }
 
@@ -302,6 +604,11 @@ fn measure(
     let result = match metric {
         Metric::Clearance => backend.distance(a, b),
         Metric::Interference => backend.common_volume(a, b),
+        // FEM metrics never reach here: `discharge_with` routes them to the load-case
+        // run. Defensive, never a number.
+        Metric::SafetyFactor(_) | Metric::MaxDeflection(_) => {
+            return Err("a FEM metric is measured by its load case, not here".to_string())
+        }
     };
     result.map_err(|e| e.message)
 }
@@ -417,6 +724,7 @@ fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> Obligation
             .as_ref()
             .map(|p| p.span)
             .unwrap_or(obligation.span),
+        code: None,
     }
 }
 

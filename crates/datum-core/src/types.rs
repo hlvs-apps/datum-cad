@@ -87,6 +87,17 @@ pub enum Type {
     /// standard part is bought (it carries mounting interfaces + an envelope, not
     /// a fabrication model), so it is NOT interchangeable with a made solid.
     StandardPart,
+    /// A FEM FIXTURE (W4b): `fixture(region)` — the part's surface inside a region
+    /// solid is clamped. Annotatable as `Fixture`; consumed by `load_case(...)`.
+    Fixture,
+    /// A FEM FORCE (W4b): `force(region, (Fx, Fy, Fz))` — a total force spread over the
+    /// part's surface inside a region solid. Annotatable as `ForceLoad`; consumed by
+    /// `load_case(...)`.
+    ForceLoad,
+    /// A FEM LOAD CASE (W4b): `load_case(part, fixtures, forces [, mesh_size])`, recorded
+    /// in the IR ([`crate::ir::FemLoadCase`]) and read by the `safety_factor` /
+    /// `max_deflection` obligation metrics. Annotatable as `LoadCase`.
+    LoadCase,
     /// A homogeneous list `[T]`. An eval-time-only collection; never reaches IR.
     List(Box<Type>),
     /// A heterogeneous, fixed-arity tuple `(T1, T2, ...)`. Eval-time only;
@@ -149,6 +160,10 @@ impl Type {
             "StandardPart" => Some(Type::StandardPart),
             // A tabulated material (`fn link(m: Material = petg)`).
             "Material" => Some(Type::Material),
+            // FEM load cases (W4b), annotatable so a helper can build one.
+            "Fixture" => Some(Type::Fixture),
+            "ForceLoad" => Some(Type::ForceLoad),
+            "LoadCase" => Some(Type::LoadCase),
             _ => None,
         }
     }
@@ -219,6 +234,9 @@ impl Type {
             Type::ProcessSettings => "ProcessSettings".to_string(),
             Type::Material => "Material".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
+            Type::Fixture => "Fixture".to_string(),
+            Type::ForceLoad => "ForceLoad".to_string(),
+            Type::LoadCase => "LoadCase".to_string(),
             Type::List(t) => format!("[{}]", t.display()),
             Type::Tuple(ts) => format!(
                 "({})",

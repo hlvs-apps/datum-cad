@@ -1510,6 +1510,19 @@ impl Checker {
             return Type::count();
         }
 
+        // `concat(xs, ys, …) -> [T]` (W4b): list concatenation. Like `len` its
+        // parameters are `[T]` for any `T`, which the fixed table cannot express, so it
+        // is checked inline (and wins over a user `fn concat`).
+        if name == "concat" {
+            return self.check_concat(args, span, scope);
+        }
+
+        // FEM load cases (W4b): `fixture` / `force` / `load_case` and the obligation
+        // metrics `safety_factor` / `max_deflection` (see `check_fem_builtin`).
+        if is_fem_builtin(&name) {
+            return self.check_fem_builtin(&name, args, span, scope);
+        }
+
         // `shell(solid, open_faces, thickness) -> Solid` (Pillar 2 Phase 1). Its
         // second parameter is OVERLOADED — a single `FaceSet` (`b.face_top`) OR a
         // `[FaceSet]` (`[b.face_top, b.face_xmin]`), the single form being sugar for a
@@ -2302,6 +2315,178 @@ impl Checker {
 }
 
 // ---------------------------------------------------------------------------
+// W4b: list concatenation and FEM load cases
+// ---------------------------------------------------------------------------
+
+impl Checker {
+    /// `concat(xs, ys, …) -> [T]`: two or more positional LIST arguments whose element
+    /// types join (the list-literal rule, so `concat([Solid], [Part])` is `[Part]`). A
+    /// non-list argument or a wrong arity is `E0118` (the `len` band), elements that do
+    /// not join `E0114` (the list-literal band). The evaluator meters fuel per element
+    /// and caps the length (`E0497`).
+    fn check_concat(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if args.iter().any(|a| a.is_named()) {
+            self.error_code("`concat` does not take named arguments", span, "E0118");
+        }
+        if args.len() < 2 {
+            self.error_code(
+                format!(
+                    "`concat` joins two or more lists (`concat(xs, ys)`), found {} argument{}",
+                    args.len(),
+                    if args.len() == 1 { "" } else { "s" }
+                ),
+                span,
+                "E0118",
+            );
+        }
+        let mut elem: Option<Type> = None;
+        for (i, (t, s)) in arg_types.iter().enumerate() {
+            let inner = match t {
+                Type::List(inner) => inner.as_ref().clone(),
+                Type::Error => Type::Error,
+                other => {
+                    self.error_code(
+                        format!(
+                            "argument {} of `concat` must be a list, found `{}`",
+                            i + 1,
+                            other.display()
+                        ),
+                        *s,
+                        "E0118",
+                    );
+                    Type::Error
+                }
+            };
+            elem = match elem {
+                None => Some(inner),
+                Some(prev) => match join(&prev, &inner) {
+                    Some(j) => Some(j),
+                    None => {
+                        self.error_code(
+                            format!(
+                                "`concat` joins lists of one element type: argument {} is \
+                                 `[{}]`, but the lists before it are `[{}]`",
+                                i + 1,
+                                inner.display(),
+                                prev.display()
+                            ),
+                            *s,
+                            "E0114",
+                        );
+                        Some(Type::Error)
+                    }
+                },
+            };
+        }
+        match elem {
+            Some(Type::Error) | None => Type::Error,
+            Some(t) => Type::List(Box::new(t)),
+        }
+    }
+
+    /// The FEM load-case builtins (positional arguments only; see LANGUAGE.md §9.2):
+    ///
+    /// - `fixture(region: Solid) -> Fixture`
+    /// - `force(region: Solid, (Fx, Fy, Fz): (Force, Force, Force)) -> ForceLoad`
+    /// - `load_case(part: Part, fixtures: [Fixture], forces: [ForceLoad]
+    ///   [, mesh_size: Length]) -> LoadCase`
+    /// - `safety_factor(part: Part, case: LoadCase) -> Dimensionless` and
+    ///   `max_deflection(part: Part, case: LoadCase) -> Length` — obligation metrics,
+    ///   legal only inside `obligation(...)` (the evaluator's `E0313`, like `clearance`).
+    ///
+    /// Shape errors are `E0100` like every other builtin; the semantic checks (an
+    /// assembly as the part, a missing material, no fixture / load, a mismatched part)
+    /// are the evaluator's `E08xx`.
+    fn check_fem_builtin(&mut self, name: &str, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            self.error(format!("`{name}` does not take named arguments"), n.span);
+        }
+        let force3 = Type::Tuple(vec![Type::Scalar(Dimension::Force); 3]);
+        let list = |t: Type| Type::List(Box::new(t));
+        let (params, optional, ret): (Vec<(Type, &str)>, usize, Type) = match name {
+            "fixture" => (vec![(Type::Solid, "the region solid")], 0, Type::Fixture),
+            "force" => (
+                vec![
+                    (Type::Solid, "the region solid"),
+                    (force3, "the force vector `(Fx, Fy, Fz)`"),
+                ],
+                0,
+                Type::ForceLoad,
+            ),
+            "load_case" => (
+                vec![
+                    (Type::Part, "the part"),
+                    (list(Type::Fixture), "the fixtures `[fixture(…), …]`"),
+                    (list(Type::ForceLoad), "the forces `[force(…), …]`"),
+                    (Type::length(), "the mesh size"),
+                ],
+                1,
+                Type::LoadCase,
+            ),
+            "safety_factor" => (
+                vec![(Type::Part, "the part"), (Type::LoadCase, "the load case")],
+                0,
+                Type::dimensionless(),
+            ),
+            // `max_deflection`
+            _ => (
+                vec![(Type::Part, "the part"), (Type::LoadCase, "the load case")],
+                0,
+                Type::length(),
+            ),
+        };
+        let max = params.len();
+        let min = max - optional;
+        if arg_types.len() < min || arg_types.len() > max {
+            let want = if optional == 0 {
+                format!("{max}")
+            } else {
+                format!("{min} or {max}")
+            };
+            self.error(
+                format!(
+                    "`{name}` takes {want} arguments, but {} were given",
+                    arg_types.len()
+                ),
+                span,
+            );
+            return ret;
+        }
+        for (i, ((t, s), (expected, what))) in arg_types.iter().zip(&params).enumerate() {
+            if !t.assignable_to(expected) {
+                self.error(
+                    format!(
+                        "argument {} of `{name}` ({what}) expects `{}`, found `{}`",
+                        i + 1,
+                        expected.display(),
+                        t.display()
+                    ),
+                    *s,
+                );
+            }
+        }
+        ret
+    }
+}
+
+/// Whether `name` is one of the FEM load-case builtins handled by
+/// [`Checker::check_fem_builtin`] (and the evaluator's `eval_fem_builtin`).
+pub(crate) fn is_fem_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "fixture" | "force" | "load_case" | "safety_factor" | "max_deflection"
+    )
+}
+
+// ---------------------------------------------------------------------------
 // Lexical scope
 // ---------------------------------------------------------------------------
 
@@ -2384,7 +2569,8 @@ fn join(a: &Type, b: &Type) -> Option<Type> {
 /// then every builtin) — the call-site resolution the declaration can never win.
 fn shadows_builtin(name: &str) -> bool {
     builtin(name).is_some()
-        || matches!(name, "len" | "shell" | "fillet_profile")
+        || matches!(name, "len" | "concat" | "shell" | "fillet_profile")
+        || is_fem_builtin(name)
         || is_reserved_callee(name)
         || is_standard_builder(name)
 }
