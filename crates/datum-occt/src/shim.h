@@ -74,8 +74,9 @@ struct OcctCtx {
   // through (ax, ay) along (dx, dy) by `angle` radians in (0, 2*pi]. The result is
   // RE-SEATED so that axis is the global +Z axis: the axis point maps to the origin, the
   // axis direction to +Z, its right-hand perpendicular (dy, -dx) to +X (radial), so the
-  // profile sits in the X-Z half-plane exactly like `revolve`'s rectangle and the partial
-  // revolution starts there, turning counter-clockwise about +Z. Throws for: a non-face /
+  // profile sits in the X-Z half-plane exactly like `revolve`'s rectangle (a profile on the
+  // far side of its axis is first turned half a revolution about it, into +X) and the
+  // partial revolution starts there, turning counter-clockwise about +Z. Throws for: a non-face /
   // non-planar / off-z=0 profile; a zero or non-finite axis; an angle outside (0, 2*pi];
   // a profile that CROSSES the axis (reaches > 1e-6 mm to both sides — touching it is
   // fine); a kernel failure or an invalid / empty result.
@@ -291,8 +292,10 @@ struct OcctCtx {
   // point the classifier cannot decide.
   rust::Vec<std::uint8_t> classify_points(std::size_t region, rust::Slice<const double> pts,
                                           double tol);
-  // The FACES of `h` lying entirely inside-or-on ONE solid of `region` (boundary edges by
-  // the fillet_in edge rule + a 9x9 interior (u, v) grid, tolerance 1e-4 mm), appended to
+  // The FACES of `h` lying inside-or-on ONE solid of `region` by a SAMPLED test (boundary
+  // edges by the fillet_in edge rule, exact at region-boundary crossings + a 9x9 interior
+  // (u, v) grid — a region hole the face's interior passes over between grid samples is
+  // missed; facet-level selection should use classify_points), tolerance 1e-4 mm, appended to
   // `out` as [index, cx, cy, cz, area] per face (5 doubles), `index` the face's 0-based
   // position in TopExp::MapShapes(h, FACE) order, (cx, cy, cz) its area centroid, ascending
   // index. An empty selection is NOT an error (the caller decides). Throws for a null
@@ -342,9 +345,12 @@ struct OcctCtx {
   // same parameters). Frame: the profile's local +Z runs along the TRUE tangent and its
   // local +Y along `up` with the tangential part removed, at every station (an auxiliary
   // spine in normal-plane mode — never Frenet), so every section stays perpendicular to
-  // the path and never twists or flips. A loop is built from open stretches (each turning
-  // <= 1.5 rad, seated at both ends with the same station frames) sewn into one solid —
-  // OCCT's guide law cannot sweep a closed spine. Throws for: too few points (open < 2, closed < 3),
+  // the path and never twists or flips. Unless it is short (turning <= 1.5 rad over <= 64
+  // spine spans) — and always for a loop — it is built from stretches (each within both
+  // limits, seated at both ends with the same station frames) sewn into one solid, plus
+  // planar end caps for an open path: OCCT's guide law cannot sweep a closed spine or many
+  // turns in one pipe, and one surface over a long straight plus a tight bend is inaccurate.
+  // Throws for: too few points (open < 2, closed < 3),
   // a non-finite point, consecutive (or last/first) points closer than 1e-4 mm, collinear
   // loop points, a zero/non-finite `up`, a wrong `up` count, consecutive per-point `up`s
   // more than 90 deg apart, a path running within 1 deg of `up`, a bend tighter than the

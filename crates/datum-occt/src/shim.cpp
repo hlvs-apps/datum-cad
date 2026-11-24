@@ -533,8 +533,17 @@ std::size_t OcctCtx::revolve_profile(std::size_t h, double ax, double ay, double
       throw std::runtime_error(buf);
     }
     const gp_Ax1 zaxis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
+    // A profile drawn on the far side of its axis (the -X half-plane after re-seating) is
+    // turned half a revolution about the axis, so every revolution — partial ones in
+    // particular — starts in the +X half-plane and turns counter-clockwise from there.
+    TopoDS_Face section = placed;
+    if (rmax <= REVOLVE_AXIS_TOL) {
+      gp_Trsf half;
+      half.SetRotation(zaxis, M_PI);
+      section = TopoDS::Face(BRepBuilderAPI_Transform(placed, half, Standard_True).Shape());
+    }
     const bool full = angle >= 2.0 * M_PI - 1e-12;
-    BRepPrimAPI_MakeRevol revol(placed, zaxis, full ? 2.0 * M_PI : angle);
+    BRepPrimAPI_MakeRevol revol(section, zaxis, full ? 2.0 * M_PI : angle);
     revol.Build();
     if (!revol.IsDone()) {
       throw std::runtime_error("the revolution failed");
@@ -3515,7 +3524,8 @@ static const int PP_GUIDE_MIN = 64;              // ... at least
 static const int PP_GUIDE_MAX = 1 << 16;         // ... at most
 static const double PP_MIN_SPACING = 1e-4;       // mm — closer consecutive points coincide
 static const double PP_UP_MIN_SIN = 0.017452406; // sin(1 deg): the path may not run along `up`
-static const double PP_PIECE_TURN = 1.5;         // rad (< pi/2) — tangent turning per check piece
+static const double PP_PIECE_TURN = 1.5;         // rad (< pi/2) — tangent turning per stretch
+static const double PP_PIECE_SPANS = 64.0;       // spine spans per stretch, at most
 static const double PP_TOUCH_TOL = 1e-6;         // mm — non-adjacent pieces this close meet
 static const int PP_PROFILE_CURVE_SAMPLES = 33;  // samples per curved profile edge
 
@@ -3706,6 +3716,16 @@ static PipePiece pipe_piece(const Handle(Geom_BSplineCurve)& curve, const SpineS
   }
   BRepOffsetAPI_MakePipeShell mk(spine.Wire());
   mk.SetMode(aux.Wire(), /*CurvilinearEquivalence=*/Standard_False, BRepFill_NoContact);
+  // The swept surfaces are B-spline approximations; OCCT's default cap of 30 segments
+  // cannot follow a stretch spanning hundreds of spine spans (its walls bulge ~0.01 mm on
+  // a 1 m straight). Allow a few segments per spine span of the stretch.
+  Standard_Integer spans = 1;
+  for (Standard_Integer k = 1; k <= curve->NbKnots(); ++k) {
+    if (curve->Knot(k) > a.u && curve->Knot(k) < b.u) {
+      ++spans;
+    }
+  }
+  mk.SetMaxSegments(std::max<Standard_Integer>(30, 4 * spans));
   // Pin each section to its spine vertex rather than letting the builder search for the
   // nearest spine point.
   mk.Add(seat_section(face, a.p, a.T, a.X), TopExp::FirstVertex(edge, /*CumOri=*/Standard_True),
@@ -3728,19 +3748,24 @@ static PipePiece pipe_piece(const Handle(Geom_BSplineCurve)& curve, const SpineS
   return out;
 }
 
-// Sew the lateral shells of a loop's stretches (consecutive ones share bit-identical
-// sections) into ONE closed solid with no internal caps.
-static TopoDS_Shape sew_loop(const std::vector<PipePiece>& pieces) {
+// Sew the lateral shells of consecutive stretches (which share bit-identical sections) —
+// plus, for an open path, its two planar end `caps` — into ONE closed solid with no
+// internal caps.
+static TopoDS_Shape sew_stretches(const std::vector<PipePiece>& pieces,
+                                  const std::vector<TopoDS_Face>& caps) {
   BRepBuilderAPI_Sewing sew(1e-6);
   for (const PipePiece& pc : pieces) {
     for (TopExp_Explorer ex(pc.shell, TopAbs_FACE); ex.More(); ex.Next()) {
       sew.Add(ex.Current());
     }
   }
+  for (const TopoDS_Face& cap : caps) {
+    sew.Add(cap);
+  }
   sew.Perform();
   const TopoDS_Shape sewn = sew.SewedShape();
   if (sewn.IsNull() || sew.NbFreeEdges() != 0) {
-    throw std::runtime_error("could not close the swept loop (its stretches do not meet)");
+    throw std::runtime_error("could not close the sweep (its stretches do not meet)");
   }
   TopoDS_Shell shell;
   int nshells = 0;
@@ -3749,13 +3774,65 @@ static TopoDS_Shape sew_loop(const std::vector<PipePiece>& pieces) {
     ++nshells;
   }
   if (nshells != 1) {
-    throw std::runtime_error("the swept loop did not sew into one closed shell");
+    throw std::runtime_error("the sweep did not sew into one closed shell");
   }
   BRepBuilderAPI_MakeSolid mks(shell);
   if (!mks.IsDone()) {
-    throw std::runtime_error("could not make a solid of the swept loop");
+    throw std::runtime_error("could not make a solid of the sweep");
   }
   return require_valid_positive_solid(mks.Solid());
+}
+
+// Whether two sub-stretch solids touch or overlap (`where` = a meeting point). Disjoint
+// bounding boxes (BRepBndLib boxes never undersize a shape) settle "apart" outright. A
+// BRepExtrema distance of ~0 is NOT trusted on its own — on long B-spline sweeps it can
+// report a spurious zero-distance solution between disjoint solids — but CONFIRMED: by a
+// solution whose two points coincide and lie IN/ON the other solid, else by a positive
+// boolean common volume. An unconfirmable zero (the common itself fails) is an error,
+// never a silent pass.
+static bool sub_stretches_meet(const TopoDS_Shape& a, const TopoDS_Shape& b, gp_Pnt& where) {
+  Bnd_Box ba, bb;
+  BRepBndLib::Add(a, ba);
+  BRepBndLib::Add(b, bb);
+  ba.Enlarge(PP_TOUCH_TOL);
+  if (ba.IsOut(bb)) {
+    return false;
+  }
+  BRepExtrema_DistShapeShape dss(a, b);
+  if (!dss.IsDone()) {
+    throw std::runtime_error("could not check the sweep for self-intersection");
+  }
+  if (dss.Value() > PP_TOUCH_TOL) {
+    return false;
+  }
+  BRepClass3d_SolidClassifier in_a(a), in_b(b);
+  for (Standard_Integer k = 1; k <= dss.NbSolution(); ++k) {
+    const gp_Pnt pa = dss.PointOnShape1(k);
+    const gp_Pnt pb = dss.PointOnShape2(k);
+    if (pa.Distance(pb) > PP_TOUCH_TOL) {
+      continue;
+    }
+    in_b.Perform(pa, PP_TOUCH_TOL);
+    in_a.Perform(pb, PP_TOUCH_TOL);
+    const bool a_in_b = in_b.State() == TopAbs_IN || in_b.State() == TopAbs_ON;
+    const bool b_in_a = in_a.State() == TopAbs_IN || in_a.State() == TopAbs_ON;
+    if (a_in_b && b_in_a) {
+      where = pa;
+      return true;
+    }
+  }
+  BRepAlgoAPI_Common common(a, b);
+  common.Build();
+  if (!common.IsDone() || common.Shape().IsNull()) {
+    throw std::runtime_error("could not check the sweep for self-intersection");
+  }
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(common.Shape(), props);
+  if (std::fabs(props.Mass()) > 1e-9) {
+    where = props.CentreOfMass();
+    return true;
+  }
+  return false;
 }
 
 std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> path_pts,
@@ -3942,22 +4019,33 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
     // A loop is built from them (sewn); for an open path they only scope the
     // self-intersection check below. The cuts split the total turning EVENLY, so no
     // stretch is a sliver.
+    // Work along the spine: turning in units of PP_PIECE_TURN plus spine spans in units of
+    // PP_PIECE_SPANS. Cutting it into equal parts of at most 1 keeps every stretch within
+    // both limits — the turn limit for the self-intersection argument, the span limit for
+    // the swept surfaces' accuracy (one approximated surface over a long straight AND a
+    // tight bend leaves its walls ~0.01 mm off).
     std::vector<double> cum(st.size(), 0.0);
-    for (std::size_t k = 1; k < st.size(); ++k) {
-      cum[k] = cum[k - 1] + st[k - 1].d1.Angle(st[k].d1);
+    {
+      Standard_Integer knot = 2;  // the next interior knot to pass
+      for (std::size_t k = 1; k < st.size(); ++k) {
+        double passed = 0.0;
+        while (knot < curve->NbKnots() && curve->Knot(knot) <= st[k].u) {
+          passed += 1.0;
+          ++knot;
+        }
+        cum[k] = cum[k - 1] + st[k - 1].d1.Angle(st[k].d1) / PP_PIECE_TURN +
+                 passed / PP_PIECE_SPANS;
+      }
     }
-    const double total_turn = cum.back();
-    std::size_t np = static_cast<std::size_t>(std::ceil(total_turn / PP_PIECE_TURN - 1e-9));
+    const double total_work = cum.back() + 1.0 / PP_PIECE_SPANS;
+    std::size_t np = static_cast<std::size_t>(std::ceil(total_work - 1e-9));
     np = std::max<std::size_t>(np, closed ? 4 : 1);
     std::vector<std::size_t> cuts;
     cuts.push_back(0);
     for (std::size_t j = 1; j < np; ++j) {
-      const double target = total_turn * static_cast<double>(j) / static_cast<double>(np);
+      const double target = cum.back() * static_cast<double>(j) / static_cast<double>(np);
       std::size_t k = static_cast<std::size_t>(
           std::lower_bound(cum.begin(), cum.end(), target) - cum.begin());
-      if (total_turn <= 0.0) {
-        k = st.size() * j / np;  // a straight loop cannot happen; keep cuts ordered anyway
-      }
       k = std::min(std::max(k, cuts.back() + 1), st.size() - 1 - (np - j));
       cuts.push_back(k);
     }
@@ -3982,8 +4070,10 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
         gb = std::min(gb, u1);
       }
     };
+    // The sweep itself is built stretch by stretch whenever there is more than one: one
+    // long pipe over many turns (a coil of 10+ turns) makes OCCT's guide law fail.
     std::vector<PipePiece> pieces;
-    if (closed) {
+    if (closed || np > 1) {
       for (std::size_t i = 0; i < np; ++i) {
         double ga = 0.0, gb = 0.0;
         guide_range(st[cuts[i]].u, st[cuts[i + 1]].u, ga, gb);
@@ -4073,23 +4163,35 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
         };
         const TopoDS_Shape si = sub(ki0, ki1, cuts[i], cuts[i + 1]);
         const TopoDS_Shape sj = sub(mj0, mj1, cuts[j], cuts[j + 1]);
-        BRepExtrema_DistShapeShape dss(si, sj);
-        if (!dss.IsDone()) {
-          throw std::runtime_error("could not check the sweep for self-intersection");
-        }
-        if (dss.Value() <= PP_TOUCH_TOL) {
-          const gp_Pnt q = dss.NbSolution() > 0 ? dss.PointOnShape1(1) : st[ki0].p;
-          throw std::runtime_error("the swept solid intersects itself near " + pp_point(q) +
+        gp_Pnt where;
+        if (sub_stretches_meet(si, sj, where)) {
+          throw std::runtime_error("the swept solid intersects itself near " + pp_point(where) +
                                    ": the path passes through its own profile there");
         }
       }
     }
 
     // ---- the sweep ---------------------------------------------------------------------
-    const TopoDS_Shape solid =
-        closed ? sew_loop(pieces)
-               : pipe_piece(curve, st.front(), st.back(), /*seat_end=*/false, face, guide, u0, u1)
-                     .solid;
+    TopoDS_Shape solid;
+    if (closed) {
+      solid = sew_stretches(pieces, {});
+    } else if (np == 1) {
+      solid = pipe_piece(curve, st.front(), st.back(), /*seat_end=*/false, face, guide, u0, u1)
+                  .solid;
+    } else {
+      // An open path's two end caps: the profile seated at its first and last station
+      // (bit-identical to the stretches' end sections, so they sew exactly).
+      std::vector<TopoDS_Face> caps;
+      for (const SpineStation* s : {&st.front(), &st.back()}) {
+        BRepBuilderAPI_MakeFace cap(TopoDS::Wire(seat_section(face, s->p, s->T, s->X)),
+                                    /*OnlyPlane=*/Standard_True);
+        if (!cap.IsDone()) {
+          throw std::runtime_error("could not build an end cap of the sweep");
+        }
+        caps.push_back(cap.Face());
+      }
+      solid = sew_stretches(pieces, caps);
+    }
     return push(solid);
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT sweep_point_path: ") + e.GetMessageString());
