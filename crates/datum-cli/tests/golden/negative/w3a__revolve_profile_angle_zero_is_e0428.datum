@@ -1,0 +1,5 @@
+// W3a: the profile revolve angle must be in (0, 2π].
+fn main() {
+    process fdm;
+    emit revolve(circle_profile(4.0mm), 0deg, 10.0mm);
+}

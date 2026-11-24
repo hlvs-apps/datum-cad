@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__two_names_two_settings_is_e0707.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1742 bytes, sha256 354c1e418c56fc9249f149521c2408a222cd1a79a3e97a4248dc5313cfe30c2a
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0707] Error: this part's process is `fdm { infill: 0.1 }` here, but the same part (bound to `a`) was assigned `fdm { infill: 1 }`; a part has one process and one set of settings — build a separate part (call the builder again) for each
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__two_names_two_settings_is_e0707.datum:6:17 ]
+   │
+ 6 │     b.process = fdm { infill: 0.1 };
+   │                 ─────────┬─────────  
+   │                          ╰─────────── this part's process is `fdm { infill: 0.1 }` here, but the same part (bound to `a`) was assigned `fdm { infill: 1 }`; a part has one process and one set of settings — build a separate part (call the builder again) for each
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__two_names_two_settings_is_e0707.datum` rejected with 1 error
+----- end -----

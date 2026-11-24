@@ -1,0 +1,5 @@
+// W3a: min/max take numbers.
+fn main() {
+    process fdm;
+    emit box(max(box(1mm, 1mm, 1mm), 2.0mm), 1mm, 1mm);
+}

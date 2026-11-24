@@ -56,6 +56,11 @@ No existing snapshot changed because of the W2 feature. No example uses the new 
 - PETG joins the material table between PLA and aluminium (lightest-first). For every
   `datum optimize --material <grams>` budget the chosen material is unchanged: ABS is both
   the lightest and the cheapest, so it wins whenever anything fits, exactly as before.
+  **Correction (W2 review):** the API-only `MaterialConstraint::MinDensityGCm3` stub
+  strength proxy (not reachable from the CLI) DOES change — a minimum density in
+  `(1.24, 1.27]` g/cm³ now admits PETG (1.27), which wins on mass and cost where before
+  only aluminium/steel qualified. Pinned by
+  `optimize::tests::material_selection_min_density_between_pla_and_petg_picks_petg`.
 - Material idents (`pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`) are now names in
   every scope (a local binding shadows them, like the process idents); no example used
   them as names.

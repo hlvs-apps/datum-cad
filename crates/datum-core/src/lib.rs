@@ -107,6 +107,10 @@ pub mod placement;
 pub mod dfm;
 pub mod geom;
 pub mod geom_stub;
+// W3 modeling vocabulary: the evaluator/lowerer glue for `sphere`, the general
+// `revolve(profile, …)` and the point-path sweep — geometry-free validation and the
+// kernel-failure -> E-code mapping (E0492–E0496).
+pub mod modeling;
 pub mod typeck;
 
 // Milestone 8: involute gear tooth-profile generation. Pure f64 math (no kernel) —

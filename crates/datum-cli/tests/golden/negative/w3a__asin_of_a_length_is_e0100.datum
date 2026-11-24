@@ -1,0 +1,5 @@
+// W3a: asin takes a dimensionless ratio.
+fn main() {
+    process fdm;
+    emit box(1.0mm * cos(asin(0.5mm)), 1mm, 1mm);
+}

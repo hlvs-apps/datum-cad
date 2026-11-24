@@ -16,17 +16,24 @@ factor that covers this, and calibrate critical parts with printed test coupons.
 Canonical units: stresses in MPa, strains as fractions (`0.052` = 5.2 %), density in
 g/cm³ here (the language reads `Density` in t/mm³: 1 g/cm³ = 1e-9 t/mm³).
 
-| ident | density g/cm³ | E MPa | ν | σ XY MPa | σ Z MPa | τ interlayer MPa | ε break | snap ε single | snap ε repeated | Z knockdown |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `pla` | 1.24 | 2200 | 0.36 [est.] | 50.8 | 37.6 | 21.7 [derived] | 0.052 | 0.0203 [derived] | 0.0122 [derived] | 0.655 [derived] |
-| `petg` | 1.27 | 1500 | 0.38 [est.] | 47.0 | 30.0 | 17.3 [derived] | 0.068 | 0.0357 [derived] | 0.0214 [derived] | 0.490 [derived] |
-| `abs` | 1.04 | 2174 | 0.35 [est.] | 33.3 | 25.4 | 14.7 [derived] | 0.027 | 0.0135 [derived] | 0.0081 [derived] | 0.763 [derived] |
-| `aluminium_6061` | 2.70 | 68 900 | 0.33 | 276 (yield) | 276 | 159 [derived] | 0.12 | — | — | 1 |
-| `mild_steel` | 7.85 | 205 000 | 0.29 | 370 (yield) | 370 | 214 [derived] | 0.15 | — | — | 1 |
+| ident | density g/cm³ | E MPa | ν | σ XY MPa | σ Z MPa | τ interlayer MPa | ε break XY | ε break Z | snap ε single | snap ε repeated | Z knockdown | snap ε single across layers |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `pla` | 1.24 | 2200 | 0.36 [est.] | 50.8 | 37.6 | 21.7 [derived] | 0.052 | 0.0341 [derived] | 0.0203 [derived] | 0.0122 [derived] | 0.655 [derived] | 0.0133 [derived] |
+| `petg` | 1.27 [unverified] | 1500 | 0.38 [est.] | 47.0 [unverified] | 30.0 [unverified] | 17.3 [derived] | 0.068 | 0.013 | 0.0357 [derived] | 0.0214 [derived] | 0.490 [derived] | 0.0065 [derived, capped] |
+| `abs` | 1.04 | 2174 | 0.35 [est.] | 33.3 | 25.4 | 14.7 [derived] | 0.027 | 0.024 | 0.0135 [derived] | 0.0081 [derived] | 0.763 [derived] | 0.0103 [derived] |
+| `aluminium_6061` | 2.70 | 68 900 | 0.33 | 276 (yield) | 276 | 159 [derived] | 0.12 | 0.12 | — | — | 1 | — |
+| `mild_steel` | 7.85 | 205 000 | 0.29 | 370 (yield) | 370 | 214 [derived] | 0.15 | 0.15 | — | — | 1 | — |
+
+**[unverified]** — the Prusament PETG data sheet these come from (Prusa Polymers 2020) is no
+longer reachable at its published link (HTTP 404) and no saved copy exists in this
+repository, so the PETG density, the XY/Z yield strengths and the 5.1 % / 2.5 % yield strains
+(which drive the PETG snap strain and Z knockdown) could not be re-verified. Treat them as
+provisional; PolyLite PETG V5.2 (13.4 MPa across layers) shows how wide the spread is.
 
 Language property names: `density`, `youngs_modulus`, `poisson_ratio`,
 `tensile_strength_xy`, `tensile_strength_z`, `interlayer_shear_strength`,
-`elongation_at_break`, `snap_strain_single`, `snap_strain_repeated`, `z_knockdown`.
+`elongation_at_break`, `elongation_at_break_z`, `snap_strain_single`, `snap_strain_repeated`,
+`z_knockdown`.
 `fdm` parts need a filament (`pla`, `petg`, `abs`) — a metal on an `fdm` part is `E0708`.
 
 ### Sources
@@ -35,12 +42,14 @@ Language property names: `density`, `youngs_modulus`, `poisson_ratio`,
   printed specimens (ISO 527-1; Original Prusa i3 MK3, 0.20 mm FAST, 100 % rectilinear):
   horizontal E 2.2 GPa, tensile yield 50.8 MPa, yield strain 2.9 %; vertical Z yield
   37.6 MPa, yield strain 1.9 %. Elongation at break 5.2 %: Ultimaker, *PLA Technical
-  Data Sheet* v3.006 (ISO 527, printed XY). Density 1.24 g/cm³: NatureWorks Ingeo 3D850
-  TDS (unchanged pre-W2 value).
+  Data Sheet* v3.006 (ISO 527, printed XY). Neither sheet gives a Z break strain: it is
+  derived as `0.052 × z_knockdown` = 0.0341 [derived]. Density 1.24 g/cm³: NatureWorks
+  Ingeo 3D850 TDS (unchanged pre-W2 value).
 - **PETG** — Prusa Polymers, *Technical Data Sheet: Prusament PETG* (2020), printed
   specimens (ISO 527-1): horizontal E 1.5 GPa, tensile yield 47 MPa, yield strain 5.1 %;
-  vertical Z yield 30 MPa, yield strain 2.5 %; specific gravity 1.27 (ISO 1183).
-  Elongation at break 6.8 % (X-Y): Polymaker, *PolyLite PETG TDS* V5.2 (ISO 527).
+  vertical Z yield 30 MPa, yield strain 2.5 %; specific gravity 1.27 (ISO 1183) —
+  **[unverified – datasheet link 404]** (see above). Elongation at break 6.8 % (X-Y) and
+  1.3 % (Z): Polymaker, *PolyLite PETG TDS* V5.2 (ISO 527).
 - **ABS** — Polymaker, *PolyLite ABS TDS* V5.2 (ISO 527, printed X-Y / Z): E 2174 MPa,
   tensile strength 33.3 / 25.4 MPa, elongation at break 2.7 % / 2.4 %. (The sheet gives
   no yield point.) Density 1.04 g/cm³: MatWeb *Overview of materials for ABS* (unchanged
@@ -77,7 +86,12 @@ Language property names: `density`, `youngs_modulus`, `poisson_ratio`,
   strain ratio from the same sheet, so it is safe for both stress and strain checks. PLA:
   min(37.6/50.8, 1.9/2.9) = 0.655; PETG: min(30/47, 2.5/5.1) = 0.490; ABS: min(25.4/33.3,
   2.4/2.7 break strains) = 0.763. Metals: 1. A snap finger whose bending strain runs across
-  layers is sized against `snap_strain_* × z_knockdown`.
+  layers is sized against `snap_strain_* × z_knockdown`, **capped** so the single-snap value
+  is at most `0.5 × ε break Z` (the Bayer guide's "about half the elongation at break" — a
+  layer bond has no yield point); the repeated value keeps its 60 %. Only PETG reaches the
+  cap: `0.0357 × 0.490 = 1.75 %` would exceed its 1.3 % Z break strain, so it is 0.65 %
+  (repeated 0.39 %). For every material the permissible strain is below the break strain in
+  the same direction (a unit test enforces it).
 
 ## FDM process settings
 
@@ -87,17 +101,17 @@ resolved settings: built-in default ← the declared block ← enclosing assembl
 
 | setting | type | default | valid | source |
 |---|---|---|---|---|
-| `running_clearance` | Length | 0.3 mm | ≥ 0 | [estimated] per-side gap for separately printed parts that slide/rotate — the reviewed plan's value; ≥ the ~0.2 mm printer accuracy below plus margin. Calibrate with a clearance-ladder coupon. |
-| `print_in_place_clearance` | Length | 0.4 mm | ≥ 0 | [estimated] per-side gap between parts printed already assembled (adjacent extrusions must not fuse), larger than `running_clearance`. |
-| `xy_tolerance` | Length | 0.2 mm | ≥ 0 | ± in-plane deviation: "an Original Prusa will be accurate to at least 0.2 mm" — Prusa Knowledge Base, *Modeling with 3D printing in mind*. |
-| `z_tolerance` | Length | 0.1 mm | ≥ 0 | [estimated] ± vertical deviation: half of the default 0.2 mm layer (a feature edge snaps to the nearest layer boundary). |
-| `line_width` | Length | 0.45 mm | > 0 | PrusaSlicer 2.6.0 `resources/profiles/PrusaResearch.ini`, `[print:*common*]` `extrusion_width = 0.45` (0.4 mm nozzle). |
-| `layer_height` | Length | 0.2 mm | > 0 | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `layer_height = 0.2`. |
+| `running_clearance` | Length | 0.3 mm | [0, 5 mm] | [estimated] per-side gap for separately printed parts that slide/rotate — the reviewed plan's value; ≥ the ~0.2 mm printer accuracy below plus margin. Calibrate with a clearance-ladder coupon. |
+| `print_in_place_clearance` | Length | 0.4 mm | [0, 5 mm] | [estimated] per-side gap between parts printed already assembled (adjacent extrusions must not fuse), larger than `running_clearance`. |
+| `xy_tolerance` | Length | 0.2 mm | [0, 5 mm] | ± in-plane deviation: "an Original Prusa will be accurate to at least 0.2 mm" — Prusa Knowledge Base, *Modeling with 3D printing in mind*. |
+| `z_tolerance` | Length | 0.1 mm | [0, 5 mm] | [estimated] ± vertical deviation: half of the default 0.2 mm layer (a feature edge snaps to the nearest layer boundary). |
+| `line_width` | Length | 0.45 mm | (0, 5 mm] | PrusaSlicer 2.6.0 `resources/profiles/PrusaResearch.ini`, `[print:*common*]` `extrusion_width = 0.45` (0.4 mm nozzle). |
+| `layer_height` | Length | 0.2 mm | (0, 5 mm], ≤ `line_width` | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `layer_height = 0.2`. |
 | `perimeters` | Count | 2 | whole ≥ 1 | PrusaSlicer 2.6.0, `[print:*common*]` `perimeters = 2`. |
 | `top_layers` | Count | 5 | whole ≥ 0 | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `top_solid_layers = 5`. |
 | `bottom_layers` | Count | 4 | whole ≥ 0 | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `bottom_solid_layers = 4`. |
 | `infill` | ratio | 0.2 | 0 < x ≤ 1 | PrusaSlicer 2.6.0, `[print:*common*]` `fill_density = 20%`. A FRACTION, `1` = solid. |
-| `infill_stiffness_exponent` | ratio | 2.0 | > 0 | `k` in the infill stiffness `E · infill^k`: L. J. Gibson & M. F. Ashby, *Cellular Solids*, 2nd ed. (CUP 1997), ch. 5 — bending-dominated `E*/E_s ≈ (ρ*/ρ_s)²`, the conservative (more compliant) choice; the same default as `datum_fem::DEFAULT_INFILL_STIFFNESS_EXPONENT`. |
+| `infill_stiffness_exponent` | ratio | 2.0 | [1, 4] | `k` in the infill stiffness `E · infill^k`: L. J. Gibson & M. F. Ashby, *Cellular Solids*, 2nd ed. (CUP 1997), ch. 5 — bending-dominated `E*/E_s ≈ (ρ*/ρ_s)²`, the conservative (more compliant) choice; the same default as `datum_fem::DEFAULT_INFILL_STIFFNESS_EXPONENT`. |
 
 The build direction is the part's own **+Z** (its modeling frame is its print frame). The
 two-zone FEM model's shell depth is `perimeters × line_width` (0.9 mm by default).

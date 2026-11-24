@@ -399,6 +399,17 @@ pub enum Expr {
     },
     /// A list literal: `[a, b, c]` (possibly empty `[]`).
     List { elems: Vec<Expr>, span: Span },
+    /// A list COMPREHENSION (W3): `[elem for var in lo..hi]` or `[elem for var in xs]`
+    /// — `elem` evaluated once per value of `var` (the integers of the half-open range,
+    /// or the list's elements, in order), collected into a list. `var` is visible in
+    /// `elem` only. Fuel-metered per element and length-capped
+    /// ([`crate::eval::MAX_COMPREHENSION_LEN`], `E0497`), like a `for` loop.
+    ListComp {
+        elem: Box<Expr>,
+        var: Spanned<String>,
+        iter: Box<ForIter>,
+        span: Span,
+    },
     /// A tuple literal: `(a, b)` — arity >= 2 (a 1-paren is just grouping).
     Tuple { elems: Vec<Expr>, span: Span },
     /// Indexing: `base[index]`.
@@ -428,6 +439,7 @@ impl Expr {
             Expr::Field { span, .. } => *span,
             Expr::StructLit { span, .. } => *span,
             Expr::List { span, .. } => *span,
+            Expr::ListComp { span, .. } => *span,
             Expr::Tuple { span, .. } => *span,
             Expr::Index { span, .. } => *span,
             Expr::Spread { span, .. } => *span,

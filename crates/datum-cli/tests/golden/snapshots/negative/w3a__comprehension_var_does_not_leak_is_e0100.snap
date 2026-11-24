@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__comprehension_var_does_not_leak_is_e0100.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1083 bytes, sha256 56bbe3eb42c937e56c82521313e1c618afb5221cf6ee41cadb38d0fcbc020cde
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: unknown name `i`
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__comprehension_var_does_not_leak_is_e0100.datum:5:14 ]
+   │
+ 5 │     emit box(i * 1.0mm, 1mm, 1mm);
+   │              ┬  
+   │              ╰── unknown name `i`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__comprehension_var_does_not_leak_is_e0100.datum` rejected with 1 error
+----- end -----

@@ -255,6 +255,8 @@ pub(crate) fn construction_frame(
             | ShapeKind::Cone { .. }
             | ShapeKind::Box { .. }
             | ShapeKind::Revolve { .. }
+            | ShapeKind::Sphere { .. }
+            | ShapeKind::RevolveProfile { .. }
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }
             | ShapeKind::Loft { .. }

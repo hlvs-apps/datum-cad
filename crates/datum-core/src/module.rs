@@ -1525,6 +1525,28 @@ impl Rewriter<'_> {
                 elems: elems.into_iter().map(|e| self.rewrite_expr(e)).collect(),
                 span: self.sp(span),
             },
+            // The comprehension variable is a local binding (like a `for` loop var):
+            // only its span is rebased.
+            Expr::ListComp {
+                elem,
+                var,
+                iter,
+                span,
+            } => {
+                let iter = match *iter {
+                    ForIter::Range { start, end } => ForIter::Range {
+                        start: self.rewrite_expr(start),
+                        end: self.rewrite_expr(end),
+                    },
+                    ForIter::List(list_e) => ForIter::List(self.rewrite_expr(list_e)),
+                };
+                Expr::ListComp {
+                    elem: Box::new(self.rewrite_expr(*elem)),
+                    var: Spanned::new(var.node, self.sp(var.span)),
+                    iter: Box::new(iter),
+                    span: self.sp(span),
+                }
+            }
             Expr::Index { base, index, span } => Expr::Index {
                 base: Box::new(self.rewrite_expr(*base)),
                 index: Box::new(self.rewrite_expr(*index)),

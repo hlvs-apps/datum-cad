@@ -1,0 +1,6 @@
+// W3a: a comprehension range bound is a Count.
+fn main() {
+    process fdm;
+    let xs = [i for i in 0..2.5mm];
+    emit box(1mm, 1mm, 1mm);
+}

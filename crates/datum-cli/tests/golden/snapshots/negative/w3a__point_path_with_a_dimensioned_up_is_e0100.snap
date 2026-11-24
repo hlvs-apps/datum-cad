@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__point_path_with_a_dimensioned_up_is_e0100.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2924 bytes, sha256 264578f1f13450fc1681c5776cf07793bafeb9893895bbcff8696f0c404307bd
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `point_path` expects `(Dimensionless, Dimensionless, Dimensionless)`, found `(Length, Length, Length)`
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__point_path_with_a_dimensioned_up_is_e0100.datum:4:98 ]
+   │
+ 4 │     emit sweep(circle_profile(1.0mm), point_path([(0.0mm, 0.0mm, 0.0mm), (5.0mm, 0.0mm, 0.0mm)], (0mm, 0mm, 1mm)));
+   │                                                                                                  ───────┬───────  
+   │                                                                                                         ╰───────── argument 2 of `point_path` expects `(Dimensionless, Dimensionless, Dimensionless)`, found `(Length, Length, Length)`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__point_path_with_a_dimensioned_up_is_e0100.datum` rejected with 1 error
+----- end -----

@@ -1,0 +1,5 @@
+// W2 review: a 6 mm running clearance is a unit slip — E0702.
+fn main() {
+    process fdm { running_clearance: 6mm };
+    emit box(1mm, 1mm, 1mm);
+}

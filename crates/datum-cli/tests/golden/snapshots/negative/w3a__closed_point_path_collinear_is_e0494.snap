@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__closed_point_path_collinear_is_e0494.datum
+exit: 1
+stdout: 0 bytes
+stderr: 4286 bytes, sha256 720f74a8c9e3169a40e3d41bd1019b0923309465c3d07347f94cde06a47d2244
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0494] Error: invalid closed_point_path: the points of a closed point path are all collinear — a closed loop must enclose an area: move a point off the line
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__closed_point_path_collinear_is_e0494.datum:4:39 ]
+   │
+ 4 │     emit sweep(circle_profile(1.0mm), closed_point_path([(0.0mm, 0.0mm, 0.0mm), (1.0mm, 0.0mm, 0.0mm), (2.0mm, 0.0mm, 0.0mm)], (0, 0, 1)));
+   │                                       ─────────────────────────────────────────────────┬─────────────────────────────────────────────────  
+   │                                                                                        ╰─────────────────────────────────────────────────── invalid closed_point_path: the points of a closed point path are all collinear — a closed loop must enclose an area: move a point off the line
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__closed_point_path_collinear_is_e0494.datum` rejected with 1 error
+----- end -----

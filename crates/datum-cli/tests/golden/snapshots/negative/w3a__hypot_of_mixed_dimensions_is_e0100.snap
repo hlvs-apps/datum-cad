@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__hypot_of_mixed_dimensions_is_e0100.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1347 bytes, sha256 267d4c42e77917cc3c7d61bc8cd2c53f5bff48e7dd0703b250addbe3589409bd
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `hypot` expects `Length`, found `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__hypot_of_mixed_dimensions_is_e0100.datum:4:27 ]
+   │
+ 4 │     emit box(hypot(3.0mm, 4deg), 1mm, 1mm);
+   │                           ──┬─  
+   │                             ╰─── argument 2 of `hypot` expects `Length`, found `Angle`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__hypot_of_mixed_dimensions_is_e0100.datum` rejected with 1 error
+----- end -----

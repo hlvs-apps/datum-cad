@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__point_path_one_point_is_e0494.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2724 bytes, sha256 ea12346c250a3b48eb5e090a7f42890c9235615c8a493d8b05b793562b71ce5b
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0494] Error: invalid point_path: a point path needs at least 2 points here (got 1) — give at least 2 points (a `closed_point_path` needs 3)
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__point_path_one_point_is_e0494.datum:4:39 ]
+   │
+ 4 │     emit sweep(circle_profile(1.0mm), point_path([(0.0mm, 0.0mm, 0.0mm)], (0, 0, 1)));
+   │                                       ───────────────────────┬──────────────────────  
+   │                                                              ╰──────────────────────── invalid point_path: a point path needs at least 2 points here (got 1) — give at least 2 points (a `closed_point_path` needs 3)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__point_path_one_point_is_e0494.datum` rejected with 1 error
+----- end -----

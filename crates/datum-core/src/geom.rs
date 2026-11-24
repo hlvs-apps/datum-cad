@@ -3499,6 +3499,14 @@ fn path_wire(path: &crate::ir::Path, span: Span) -> Result<PathSpec, Diagnostic>
                 points: pts,
             })
         }
+        // A point path is never discretized here: `lower_sweep` hands it to the
+        // backend's `sweep_point_path` before reaching this function.
+        Path::Points { .. } => Err(Diagnostic::error(
+            "internal error: a point path has no fixed-resolution wire (it is swept by \
+             sweep_point_path)",
+            span,
+        )
+        .with_code("E0440")),
         Path::Helix {
             radius,
             pitch,
@@ -4434,6 +4442,26 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .gear_prism(&profile, width.value, twist)
                     .map_err(|e| e.into_diagnostic(span))?
             }
+            // W3: `sphere(d)` and the general `revolve(profile, angle, axis_offset)` —
+            // validation + kernel-failure -> E-code mapping live in `crate::modeling`.
+            ShapeKind::Sphere { diameter } => {
+                crate::modeling::build_sphere(&mut *self.backend, diameter.value, span)?
+            }
+            ShapeKind::RevolveProfile {
+                profile,
+                angle,
+                axis_offset,
+            } => {
+                crate::modeling::check_revolve(angle.value, axis_offset.value, span)?;
+                let face = self.profile_face(*profile, span, "the revolve profile face")?;
+                crate::modeling::build_revolve_profile(
+                    &mut *self.backend,
+                    face,
+                    angle.value,
+                    axis_offset.value,
+                    span,
+                )?
+            }
             ShapeKind::BoreHole { bore } => self.lower_bore_hole(shape, bore.value, span)?,
             ShapeKind::Fillet { radius } => self.lower_fillet(shape, radius.value, span)?,
             ShapeKind::Chamfer { distance } => {
@@ -5352,13 +5380,35 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // The DETERMINISM-CRITICAL path discretization (the §3 contract) is done here,
         // in datum-core. A degenerate path is E0440.
         let spec = {
-            let path = self.design.paths.get(path_id.0).ok_or_else(|| {
+            // Copy the `&'a Design` out so `path` does not borrow `self` (the point-path
+            // branch below needs `&mut self` for the profile face).
+            let design = self.design;
+            let path = design.paths.get(path_id.0).ok_or_else(|| {
                 Diagnostic::error(
                     format!("internal error: dangling path id {}", path_id.0),
                     span,
                 )
                 .with_code("E0440")
             })?;
+            // A W3 POINT path is swept upright along its authored spine by the
+            // backend's `sweep_point_path` (validation E0494, kernel failures
+            // E0495/E0496/E0443 — see `crate::modeling`).
+            if let crate::ir::Path::Points { points, closed, up } = path {
+                let builder = if *closed {
+                    "closed_point_path"
+                } else {
+                    "point_path"
+                };
+                let spec = crate::modeling::point_path_spec(points, *closed, up);
+                crate::modeling::check_point_path(builder, &spec, span)?;
+                let face = self.profile_face(profile_id, span, "the sweep profile face")?;
+                return crate::modeling::build_point_path_sweep(
+                    &mut *self.backend,
+                    face,
+                    &spec,
+                    span,
+                );
+            }
             path_wire(path, span)?
         };
         // Build the planar section face, then sweep it along the path. A kernel failure

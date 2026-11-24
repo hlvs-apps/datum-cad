@@ -125,7 +125,8 @@ unsupported form — avoid it up front. From `docs/AUTHORING.md` / `LANGUAGE.md`
 - **No if-expression.** `if` is a *statement*, not an expression — there is no
   `let x = if … { … } else { … };`. (`for` is likewise a statement.)
 - **No `while`, no `loop`, no `break`/`continue`, no `match`.** The only loop is
-  the bounded `for` (over an integer range `lo..hi` or a list).
+  the bounded `for` (over an integer range `lo..hi` or a list), plus its expression
+  twin, the fuel-metered list comprehension `[e for i in lo..hi]`.
 - **No `else if` keyword** — nest `else { if … { … } else { … } }`.
 - **A non-unit `fn` needs a top-level `return`.** A `return` only inside an
   `if`/`for` block does not count — use early-return-then-fallthrough.

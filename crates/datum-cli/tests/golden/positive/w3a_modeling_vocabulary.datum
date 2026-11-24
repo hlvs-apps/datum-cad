@@ -1,0 +1,42 @@
+// W3a modeling vocabulary — accepted VALUES: sphere, the general revolve(profile, …),
+// point paths (open + closed, fixed + per-point up) swept by `sweep`, list
+// comprehensions, and asin/acos/hypot/min/max routed into box dimensions so the value
+// dump pins every number.
+fn ring() -> Solid {
+    let section = polygon_profile([(5.0mm, 0.0mm), (10.0mm, 0.0mm), (10.0mm, 4.0mm), (5.0mm, 4.0mm)]);
+    return revolve(section, 270deg);
+}
+
+fn torus() -> Solid {
+    return revolve(circle_profile(8.0mm), 360deg, 20.0mm);
+}
+
+fn track() -> Solid {
+    let n = 12;
+    let pts = [(30.0mm * cos(i * 360deg / n), 20.0mm * sin(i * 360deg / n), 0.0mm) for i in 0..n];
+    return sweep(rounded_rect_profile(6.0mm, 3.0mm, 1.0mm), closed_point_path(pts, (0, 0, 1)));
+}
+
+fn climb() -> Solid {
+    let pts = [(i * 10.0mm, 0.0mm, i * i * 1.0mm) for i in 0..5];
+    let ups = [(0 - sin(atan2(2.0mm * i, 10.0mm)), 0, cos(atan2(2.0mm * i, 10.0mm))) for i in 0..5];
+    return sweep(rect_profile(4.0mm, 2.0mm), point_path(pts, ups));
+}
+
+fn gauge() -> Solid {
+    let lens = [d * 2.0mm for d in [1, 2, 3]];
+    let x = hypot(lens[0], lens[1]) + max(lens[2], 1.0mm);
+    let y = 10.0mm * sin(asin(0.25)) + min(2.0mm, 3.0mm);
+    let z = 10.0mm * cos(acos(3.0mm / 5.0mm));
+    return box(x, y, z);
+}
+
+fn main() {
+    process fdm;
+    emit sphere(12.0mm);
+    emit ring();
+    emit torus();
+    emit track();
+    emit climb();
+    emit gauge();
+}

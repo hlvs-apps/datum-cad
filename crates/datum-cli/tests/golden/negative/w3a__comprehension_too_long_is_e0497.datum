@@ -1,0 +1,6 @@
+// W3a: a comprehension may produce at most 100000 elements.
+fn main() {
+    process fdm;
+    let xs = [i * 1.0mm for i in 0..1000000];
+    emit box(1mm, 1mm, 1mm);
+}

@@ -241,14 +241,17 @@ fn main() { let x = cylinder(..[1.0mm], 2.0mm, datum_z()); emit x; }   // [E0119
 (`[Solid]` for `union`, `[Part]` for `assembly`). Spreading into a fixed-arity builtin (`cylinder`,
 `bore_hole`, etc.) is illegal.
 
-### E0120 — a struct named like a built-in type
+### E0120 — a struct named like a built-in type or process
 A `struct` declaration takes the name of a built-in type (`Length`, `Angle`, `Count`,
 `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
 `Density`, `Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `FitClass`, `StandardPart`,
-`Material`). Annotations resolve built-ins first, so such a struct could never be named. Message:
-`` struct `Time` has the name of a built-in type; rename the struct … ``.
+`Material`) or of a built-in process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+Annotations resolve built-ins first, and `sla { … }` is a process settings literal, so such a
+struct could never be named. Message: `` struct `Time` has the name of a built-in type; rename
+the struct … `` / `` struct `sla` has the name of a built-in process; rename the struct … ``.
 ```
 struct Area { w: Length, h: Length }   // [E0120]
+struct sla { w: Length }               // [E0120]
 ```
 **Fix:** rename the struct (`struct Footprint { w: Length, h: Length }`).
 
@@ -667,6 +670,20 @@ indexing.
 #### E0399 — tuple destructuring/arity at eval *(usually typeck `E0113`/`E0114` first)*
 **Fix:** destructure tuples with the matching arity.
 
+#### E0497 — list comprehension too long (genuinely fires — runtime-only)
+A list comprehension `[elem for i in lo..hi]` / `[elem for x in xs]` would produce more than
+**100000** elements. Checked BEFORE any element is built (a `0..10^12` range never allocates);
+like a `for` loop every element also spends fuel, so nested comprehensions that outrun the
+budget are `E0300`. The iterable follows the `for` rules: a range bound that is not a whole
+`Count` is `E0111` (typeck) / `E0394` (eval); a non-list, non-range iterable is `E0112` /
+`E0393`; a `()` element is `E0114`. Message: `` a list comprehension may produce at most 100000
+elements, but this one would produce … ``.
+```
+let xs = [i * 1.0mm for i in 0..1000000];   // [E0497]
+```
+**Fix:** sample more coarsely (a point path takes at most 10000 points anyway), or build the
+list in parts.
+
 ---
 
 ## 4b. Process settings and materials — the `E07xx` band (W2)
@@ -702,10 +719,16 @@ fn main() { process fdm { running_clearance: 0.3 }; emit box(1mm, 1mm, 1mm); }  
 #### E0702 — process setting out of range (eval)
 `infill` must be in `(0, 1]` (a fraction, `1` = solid — not a percentage); `perimeters` a
 whole number `>= 1`; `top_layers` / `bottom_layers` whole `>= 0`; clearances and
-tolerances `>= 0mm`; `line_width` / `layer_height` `> 0mm`; `infill_stiffness_exponent`
-`> 0`. Message: `` setting `infill` of `fdm` must be in (0, 1] (1 = solid), got 2 ``.
+tolerances in `[0mm, 5mm]`; `line_width` / `layer_height` in `(0mm, 5mm]`;
+`infill_stiffness_exponent` in `[1, 4]`. Message: `` setting `infill` of `fdm` must be in
+(0, 1] (1 = solid), got 2 ``. The cross-field rule `layer_height <= line_width` is checked on
+the layered settings (defaults ← the declared block ← the literal): `` `layer_height` (0.5mm)
+must not exceed `line_width` (0.45mm) … ``; where it only fails once an assembly's and a
+member's `fdm { … }` fields combine, it is reported after `main` at the member: `` this part's
+resolved FDM settings (its own and its assemblies') are unprintable: … ``.
 ```
 fn main() { process fdm { infill: 20 }; emit box(1mm, 1mm, 1mm); }   // [E0702] 20 % is 0.2
+fn main() { process fdm { layer_height: 0.5mm }; emit box(1mm, 1mm, 1mm); }   // [E0702] > line_width
 ```
 **Fix:** write the value in range (`infill: 0.2`, `perimeters: 3`, `running_clearance: 0.3mm`).
 
@@ -742,15 +765,38 @@ a material has no property `E` (expected one of density, youngs_modulus, …) ``
 material `mild_steel` tabulates no `snap_strain_single` … ``. **Fix:** use a property
 from [`docs/MATERIALS.md`](MATERIALS.md); snap strains exist for `pla`, `petg`, `abs` only.
 
-#### E0707 — one part, two processes (eval)
-A part's process and settings belong to its GEOMETRY. Two names bound to the same
-geometry were given different processes, and one of them is then emitted or assembled.
-Message: `` this part's process is `fdm` here, but the same part (another name bound to
-the same geometry) was assigned `cnc_mill` … ``.
+#### E0707 — one part, two processes / settings / materials (eval)
+A part's process, settings and material belong to its GEOMETRY. Two names bound to the same
+geometry disagree:
+- one name is emitted or assembled while the other was assigned a different process (a name
+  that assigned nothing is made by the build default — which agrees with an assignment of
+  that same process). Message: `` this part's process is the build default `fdm` here, but
+  the same part (another name bound to the same geometry) was assigned `cnc_mill` … ``;
+- two names WRITE different values: another process or other settings
+  (`` this part's process is `fdm { infill: 0.1 }` here, but the same part (bound to `a`) was
+  assigned `fdm { infill: 1.0 }` … ``), or another material
+  (`` this part's material is `pla` here, but the same part (bound to `a`) was assigned
+  `petg` … ``). Re-assigning through the SAME name is a plain update.
 ```
 fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_mill; emit a; }   // [E0707]
+fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = pla; emit a; }   // [E0707]
 ```
 **Fix:** build a separate part (call the builder again) for each process.
+
+The same code fires when ONE part (or sub-assembly) is a member of two `assembly(...)`s that
+make it differently — another process, other FDM settings, or another material — so it would
+otherwise silently follow whichever assembly came first. Message: `` this assembly makes a
+member part [fdm, aluminium_6061], but another assembly containing the same part makes it
+[cnc_mill, aluminium_6061] … `` (the other assembly is labelled). Only `assembly(...)` passes
+assignments on to its members; a `union(...)` passes nothing.
+```
+fn main() { let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061;
+            let s1 = assembly(b); s1.process = cnc_mill;
+            let s2 = assembly(b); s2.process = fdm;            // [E0707]
+            emit s1; emit s2; }
+```
+**Fix:** assign the process/material on the part itself (it then wins in every assembly), make
+both assemblies agree, or build a separate part for each assembly.
 
 #### E0708 — an FDM part with a non-filament material (eval)
 A part whose effective process is `fdm` (its own, an enclosing assembly's, or the build
@@ -882,7 +928,7 @@ disambiguation.
 | E0425 | — | `a circular_pattern needs a count of at least 1` |
 | E0426 | — | `a circular_pattern's radius must be positive` |
 | E0427 | — | `a revolve's width and height must both be positive` |
-| E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` |
+| E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)`; for the profile form `revolve(profile, angle[, axis_offset])` the evaluator reports it at the call: `invalid revolve: the revolve angle must be greater than 0 and at most 2π (got … rad)` |
 | E0429 | — | `a fillet's radius must be positive` / `fillet_in's radius must be positive` |
 | E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count) |
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
@@ -897,7 +943,7 @@ disambiguation.
 | E0440 | — | `a path's … must be positive` / `an arc_path's angle must be greater than 0 and at most 2π` / `a helix_path's segment count exceeds the maximum` (a degenerate or runaway sweep path) |
 | E0441 | — | `an extrude's height must be positive` / `a loft's height must be positive` |
 | E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
-| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` |
+| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) |
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
@@ -921,12 +967,18 @@ disambiguation.
 | E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
-| E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, or `atan2(0mm, 0mm)` (a zero vector has no direction) — never a silent `inf`/`NaN` |
+| E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, `atan2(0mm, 0mm)` (a zero vector has no direction), or `asin(x)`/`acos(x)` with `x` outside `[-1, 1]` — never a silent `inf`/`NaN` |
 | E0486 | — | (eval) an **invalid `polygon_profile`**: fewer than 3 / more than 1024 points, two consecutive points coincide (incl. repeating the first point at the end), zero area (collinear points), or the outline **self-intersects** (edges cross/touch, or a zero-width fold-back spike) — the message names the point/edge indices |
 | E0487 | — | `offset_profile by <d>mm failed`: an **inward offset collapses** the outline (deeper than its narrowest half-width) or **splits** it into several loops, or the kernel offset failed |
 | E0488 | — | a **`fillet_profile` radius is unusable**: non-positive (negative per-corner), all `0mm`, a per-corner list whose length ≠ the corner count, a positive radius on a straight-through vertex, a radius that **does not fit** its edges, an already-round base (`circle_profile`/`rounded_rect_profile`), a per-corner list on an offset/fillet result, no sharp corner left, or the kernel fillet failed |
 | E0489 | — | a **`mirror` plane normal is zero** — `(0, 0, 0)` names no mirror plane |
 | E0490 | — | `intersect is empty`: the two solids **do not overlap** (disjoint, or only touching), so no material is inside both |
+| E0492 | — | (eval / geom) `a sphere's diameter must be positive (got …)` — a `sphere(d)` with `d <= 0` (or a kernel sphere failure) |
+| E0493 | — | (geom) `cannot revolve the profile: the profile crosses the revolve axis …` — a `revolve(profile, angle[, axis_offset])` whose profile reaches **both sides** of its axis (it would sweep through itself); also a non-finite `axis_offset` |
+| E0494 | — | (eval) `invalid point_path: …` / `invalid closed_point_path: …` — a **degenerate point path**: too few points (open 2, closed 3) or more than 10000, two consecutive points coincide (incl. a loop repeating its first point), a closed loop whose points are all collinear, a zero/non-finite `up`, a per-point `up` list whose length ≠ the point count, or two consecutive `up`s more than 90° apart |
+| E0495 | — | (geom) `cannot sweep the profile along the point path: the path runs parallel to `up` near (x, y, z) …` / `… the `up` directions turn too fast near …` — the sweep frame degenerates where the path runs along `up` |
+| E0496 | — | (geom) `cannot sweep the profile along the point path: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
+| E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
@@ -966,8 +1018,9 @@ disambiguation.
   than the solid's footprint so the copies do not overlap).
 - **`E0427` (geom): degenerate revolve section.** A `revolve(width, height, angle, axis)` with a zero or
   negative `width` or `height` (a zero-area, no-volume section). **Fix:** give both a positive length.
-- **`E0428` (geom): degenerate revolve angle.** A `revolve(...)` with an `angle` of zero or less, or
-  greater than `2π` (a full turn, where the section would self-overlap). **Fix:** give an angle in
+- **`E0428` (geom / eval): degenerate revolve angle.** A `revolve(...)` with an `angle` of zero or less,
+  or greater than `2π` (a full turn, where the section would self-overlap). The profile form
+  `revolve(profile, angle[, axis_offset])` is checked at the call, so `datum check` reports it. **Fix:** give an angle in
   `(0, 2π]` — e.g. `360deg` for a full disc, `90deg` for a quarter wedge.
 - **`E0429` (geom): degenerate fillet radius.** A `fillet(solid, radius)` with a zero or negative
   `radius` (rounds nothing / inverts). **Fix:** give a positive radius length.
@@ -1293,7 +1346,8 @@ disambiguation.
 - **`E0485` (eval): a math function was called outside its domain.** Fired by the evaluator (so plain
   `datum check` reports it, at the call) for `tan(θ)` with `|cos θ| < 1e-12` (a pole: `tan(90deg)`,
   `tan(-270deg)` — in f64 `cos(π/2)` is `6e-17`, so an exact-zero test would silently return `1.6e16`),
-  `sqrt(x)` with `x < 0`, and `atan2(0mm, 0mm)`. **Fix:** the angle/argument is usually a derived value
+  `sqrt(x)` with `x < 0`, `atan2(0mm, 0mm)`, and `asin(x)`/`acos(x)` with `x` outside `[-1, 1]`
+  (a computed ratio within 1e-12 of ±1 is read as exactly ±1). **Fix:** the angle/argument is usually a derived value
   that crossed a limit — guard it with a `require(...)` on the driver (`require(draft < 89deg);`) or
   restate the geometry (`atan2(rise, run)` instead of `tan` when the run can be zero). A wrong argument
   *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)` — `sqrt` needs even exponents, e.g. an `Area`) is typeck
@@ -1321,6 +1375,41 @@ disambiguation.
 - **`E0490` (geom): an `intersect` is empty.** The two operands are disjoint or only share a face/edge,
   so their common volume is zero — never returned as an empty solid. **Fix:** move the operands so they
   overlap (check the `move` offsets — a common slip is offsetting by the full size instead of half).
+- **`E0492` (eval / geom): a sphere with a non-positive diameter.** `sphere(d)` builds a ball of
+  DIAMETER `d` centred on the origin; `d <= 0` has no volume. Reported at the call (plain `datum check`
+  catches it); a kernel failure building the sphere carries the same code. **Fix:** give a positive
+  diameter (`sphere(12.0mm)`; note it is a diameter, not a radius).
+- **`E0493` (geom): a revolved profile crosses its axis.** `revolve(profile, angle[, axis_offset])` spins
+  the profile about the line parallel to its local `+Y` axis at `x = -axis_offset` (the profile's own
+  `+Y` axis when the offset is omitted). A profile reaching more than 1e-6 mm to BOTH sides of that axis
+  would sweep through itself; the message gives how far it reaches on each side. The kernel decides
+  this, so it fires at `build`/`verify`/`export`, not `check`. `rect_profile`/`circle_profile`/… are
+  centred on their origin, so they always cross the default axis. **Fix:** pass an `axis_offset` of at
+  least the profile's half-width (`revolve(circle_profile(4.0mm), 360deg, 20.0mm)` — a torus of major
+  radius 20 mm), or draw the section with `polygon_profile` at `x >= 0` (`x` = radius, `y` = height).
+  A non-finite `axis_offset` (only reachable through an overflowed computation) is also `E0493`.
+- **`E0494` (eval): a degenerate point path.** Fired at the call (plain `datum check` reports it) by
+  `point_path(points, up)` / `closed_point_path(points, up)` for: fewer than 2 points (a closed path
+  needs 3) or more than **10000**; two consecutive points closer than 1e-4 mm (a repeated point — for a
+  `closed_point_path` this includes repeating the first point at the end: a loop closes by itself); a
+  closed path whose points all lie on one line; an `up` that is zero (`(0, 0, 0)`); a per-point `up`
+  list whose length differs from the point count; or two consecutive per-point `up`s more than 90° apart
+  (a loop's last and first included). The message names the point/direction indices and the fix.
+  **Fix:** as the message says — drop the duplicate, add an off-line point, give one `up` per point,
+  or insert intermediate points where `up` turns.
+- **`E0495` (geom): the point-path sweep frame degenerates.** The profile's local `+Y` follows `up` with
+  its along-path part removed, so the path must never run (within 1°) along the `up` in force there:
+  `the path runs parallel to `up` near (x, y, z)`. A single fixed `(0, 0, 1)` therefore cannot frame a
+  path that climbs VERTICALLY (a tower); `the `up` directions turn too fast near …` is a per-point blend
+  that collapses between two points. Fires at `build`/`verify`/`export`. **Fix:** give `up` one direction
+  PER POINT that turns with the path — e.g. on a climb at angle φ in the X-Z plane use
+  `(-sin(φ), 0, cos(φ))`, so `up` stays perpendicular to the travel — and add points where it turns.
+- **`E0496` (geom): the point-path sweep would self-intersect.** `the sweep folds on itself near
+  (x, y, z): the path bends at radius R mm there but the profile reaches E mm toward the bend` (a bend
+  tighter than the section), `the swept solid intersects itself near …` (two non-adjacent stretches of
+  the sweep touch or overlap — a figure-eight, a coil whose turns are closer than the section), or `the
+  spine has a cusp …` (the points double back). Fires at `build`/`verify`/`export`. **Fix:** widen the
+  bend (spread the points, a larger radius), shrink the profile, or route the stretches farther apart.
 - **`W0491` (geom, warning): a `cut_opt` removed nothing.** `cut_opt(base, tool)` is the optional cut:
   when the tool's measured overlap with the base is zero it returns the base unchanged and warns
   instead of failing. **Fix:** nothing, if the miss is intended (that is what `cut_opt` is for);

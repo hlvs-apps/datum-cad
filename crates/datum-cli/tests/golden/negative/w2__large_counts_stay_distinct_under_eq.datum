@@ -1,0 +1,6 @@
+// W2 review: `==` on counts is exact for whole numbers — 1000000 == 1000001 is false.
+fn main() {
+    process fdm;
+    require(1000000 == 1000001);
+    emit box(1mm, 1mm, 1mm);
+}

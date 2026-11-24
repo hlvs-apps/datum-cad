@@ -1,0 +1,5 @@
+// W3a: sphere takes a Length diameter.
+fn main() {
+    process fdm;
+    emit sphere(10deg);
+}

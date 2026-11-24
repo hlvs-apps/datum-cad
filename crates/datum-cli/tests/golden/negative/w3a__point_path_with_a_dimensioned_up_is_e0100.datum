@@ -1,0 +1,5 @@
+// W3a: `up` is a unit-less direction.
+fn main() {
+    process fdm;
+    emit sweep(circle_profile(1.0mm), point_path([(0.0mm, 0.0mm, 0.0mm), (5.0mm, 0.0mm, 0.0mm)], (0mm, 0mm, 1mm)));
+}

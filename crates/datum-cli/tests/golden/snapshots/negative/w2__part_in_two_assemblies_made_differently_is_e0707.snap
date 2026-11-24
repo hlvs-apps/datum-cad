@@ -1,0 +1,23 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__part_in_two_assemblies_made_differently_is_e0707.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2371 bytes, sha256 8f64d2cb6b0c7089c06269bcafd8e3100ef65837d6828591bb8c3fbc3d760f7c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0707] Error: this assembly makes a member part [fdm, aluminium_6061], but another assembly containing the same part makes it [cnc_mill, aluminium_6061]; a part has one process and material — assign them on the part itself, or build a separate part for each assembly
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__part_in_two_assemblies_made_differently_is_e0707.datum:8:14 ]
+   │
+ 6 │     let s1 = assembly(a, b);
+   │              ───────┬──────  
+   │                     ╰──────── this assembly makes it [cnc_mill, aluminium_6061]
+   │ 
+ 8 │     let s2 = assembly(b);
+   │              ─────┬─────  
+   │                   ╰─────── this assembly makes a member part [fdm, aluminium_6061], but another assembly containing the same part makes it [cnc_mill, aluminium_6061]; a part has one process and material — assign them on the part itself, or build a separate part for each assembly
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__part_in_two_assemblies_made_differently_is_e0707.datum` rejected with 1 error
+----- end -----

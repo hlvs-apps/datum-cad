@@ -1,0 +1,6 @@
+// W3a: the comprehension variable is visible in its element only.
+fn main() {
+    process fdm;
+    let xs = [i for i in 0..3];
+    emit box(i * 1.0mm, 1mm, 1mm);
+}

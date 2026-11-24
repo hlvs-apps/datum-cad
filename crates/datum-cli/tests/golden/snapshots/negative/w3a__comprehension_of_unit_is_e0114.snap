@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__comprehension_of_unit_is_e0114.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1468 bytes, sha256 6a47dfbc8bc04921230907bd116bddf86cac08ac19a7ce45ae854a7b4893d70c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0114] Error: a list element must be a value, found `()`
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__comprehension_of_unit_is_e0114.datum:4:15 ]
+   │
+ 4 │     let xs = [require(i >= 0) for i in 0..2];
+   │               ───────┬───────  
+   │                      ╰───────── a list element must be a value, found `()`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__comprehension_of_unit_is_e0114.datum` rejected with 1 error
+----- end -----

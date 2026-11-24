@@ -44,6 +44,12 @@ use crate::units::Quantity;
 /// The default step budget for evaluation.
 pub const DEFAULT_FUEL: u64 = 1_000_000;
 
+/// The most elements one list comprehension may produce (`E0497` past it, checked
+/// BEFORE any element is built — a `[x for i in 0..10^12]` never allocates). Well
+/// below the fuel budget (each element costs at least one step), and 10× a point
+/// path's [`crate::geom::MAX_POINT_PATH_POINTS`].
+pub const MAX_COMPREHENSION_LEN: u64 = 100_000;
+
 /// The maximum function-call recursion depth.
 pub const MAX_CALL_DEPTH: usize = 256;
 
@@ -216,6 +222,29 @@ pub fn evaluate_for_configure(
 // Runtime values
 // ---------------------------------------------------------------------------
 
+/// The last `.process` and `.material` writes to one part's geometry, each with the
+/// binding name it was written through (see `Evaluator::part_writers`).
+#[derive(Clone, Debug, Default)]
+struct PartWriters {
+    /// `(name, process ident, settings)` of the last `.process` write.
+    process: Option<(String, String, BTreeMap<String, Quantity>)>,
+    /// `(name, material ident)` of the last `.material` write.
+    material: Option<(String, &'static str)>,
+}
+
+/// `fdm` / `fdm { infill: 1.0 }` — a process assignment as written, for E0707.
+fn describe_process(ident: &str, settings: &BTreeMap<String, Quantity>) -> String {
+    if settings.is_empty() {
+        format!("`{ident}`")
+    } else {
+        let fields: Vec<String> = settings
+            .iter()
+            .map(|(k, v)| format!("{k}: {}", crate::ir::format_quantity(v)))
+            .collect();
+        format!("`{ident} {{ {} }}`", fields.join(", "))
+    }
+}
+
 /// A fully-evaluated value. The evaluator is total: every expression reduces to
 /// one of these (or to a diagnostic).
 #[derive(Clone, Debug)]
@@ -355,6 +384,11 @@ struct Evaluator<'a> {
     emits: Vec<EmittedDeliverable>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
+    /// The LAST `part.process` / `part.material` write to each part's geometry and the
+    /// NAME it was written through (W2 review): a later write through ANOTHER name
+    /// bound to the same geometry that disagrees is `E0707`, never a silent
+    /// last-wins. Writes through the same name are plain reassignments.
+    part_writers: BTreeMap<ShapeId, PartWriters>,
     /// Which override names actually matched a `main` argument. After the run,
     /// any unmatched override is reported (a typo'd variable is a clean error).
     overrides_applied: std::collections::BTreeSet<String>,
@@ -435,6 +469,7 @@ impl<'a> Evaluator<'a> {
             diagnostics: Vec::new(),
             emits: Vec::new(),
             default_process: None,
+            part_writers: BTreeMap::new(),
             overrides_applied: std::collections::BTreeSet::new(),
             fuel,
             depth: 0,
@@ -856,6 +891,78 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Evaluate a list comprehension `[elem for var in iter]` (W3). Like a `for`
+    /// loop it spends fuel FIRST for every element (a runaway is E0300, never a hang)
+    /// and never materializes a range; on top, the element count is capped at
+    /// [`MAX_COMPREHENSION_LEN`] and checked BEFORE the first element is built
+    /// (`E0497`). `var` is bound for `elem` only. A call inside counts as nested (not
+    /// override-eligible), exactly like one in a loop body.
+    fn eval_list_comp(
+        &mut self,
+        elem: &Expr,
+        var: &Spanned<String>,
+        iter: &ForIter,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let too_long = |me: &mut Self, n: u64| {
+            me.fatal(
+                format!(
+                    "a list comprehension may produce at most {MAX_COMPREHENSION_LEN} \
+                     elements, but this one would produce {n}; sample more coarsely or split \
+                     the list"
+                ),
+                span,
+                "E0497",
+            );
+            Err(Abort)
+        };
+        let items: Vec<Value> = match iter {
+            ForIter::Range { start, end } => {
+                let lo = self.eval_count(start, scope)?;
+                let hi = self.eval_count(end, scope)?;
+                let n = u64::try_from(hi.saturating_sub(lo)).unwrap_or(0);
+                if n > MAX_COMPREHENSION_LEN {
+                    return too_long(self, n);
+                }
+                (lo..hi.max(lo))
+                    .map(|i| Value::Number(Quantity::count(i as f64)))
+                    .collect()
+            }
+            ForIter::List(list_e) => match self.eval_expr(list_e, scope)? {
+                Value::List(items) => {
+                    if items.len() as u64 > MAX_COMPREHENSION_LEN {
+                        return too_long(self, items.len() as u64);
+                    }
+                    items
+                }
+                other => {
+                    self.fatal(
+                        format!(
+                            "a list comprehension can only iterate a list or a range, found {}",
+                            other.kind_name()
+                        ),
+                        list_e.span(),
+                        "E0393",
+                    );
+                    return Err(Abort);
+                }
+            },
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            self.spend(span)?; // <-- MANDATORY per-element fuel
+            let mark = scope.bindings.len();
+            scope.bind(var.node.clone(), item);
+            self.block_nesting += 1; // override gate: nested => ineligible
+            let v = self.eval_expr(elem, scope);
+            self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
+            scope.bindings.truncate(mark);
+            out.push(v?);
+        }
+        Ok(Value::List(out))
+    }
+
     /// Evaluate an expr that must be a non-negative whole Count, returning `i64`.
     /// Takes the LIVE scope so a range bound like `for i in 0..n` can resolve a
     /// local binding `n`. A bound above 2^53 cannot round-trip through f64 (the
@@ -918,7 +1025,9 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        let settings = self.eval_settings(ident, settings, scope)?;
+        let fields = settings;
+        let settings = self.eval_settings(ident, fields, scope)?;
+        self.check_settings_consistent(ident, &settings, fields, ident_span)?;
         if self.in_main {
             self.default_process = Some(ident.to_string());
             self.design.manufacturing.default_process = Some(ident.to_string());
@@ -1020,6 +1129,39 @@ impl<'a> Evaluator<'a> {
         Ok(out)
     }
 
+    /// The cross-field rule of a settings block / literal (`layer_height <=
+    /// line_width`, [`FdmSettings::consistency_error`]) on its layered resolution
+    /// (built-in defaults ← the declared block ← these fields): `E0702` at the first
+    /// of the two fields written, else at `span`. (A conflict that only arises where an
+    /// assembly's and a member's settings layer is caught after `main`.)
+    fn check_settings_consistent(
+        &mut self,
+        process: &str,
+        settings: &BTreeMap<String, Quantity>,
+        fields: &[FieldInit],
+        span: Span,
+    ) -> EvalOut<()> {
+        let Some(builtin) = BuiltinProcess::from_ident(process) else {
+            return Ok(());
+        };
+        if builtin.settings().is_empty() {
+            return Ok(());
+        }
+        if let Some(msg) = self
+            .resolved_settings(builtin, settings)
+            .consistency_error()
+        {
+            let at = fields
+                .iter()
+                .find(|f| f.name.node == "layer_height" || f.name.node == "line_width")
+                .map(|f| f.value.span())
+                .unwrap_or(span);
+            self.fatal(msg, at, "E0702");
+            return Err(Abort);
+        }
+        Ok(())
+    }
+
     /// The RESOLVED FDM-style settings a `fdm.<setting>` read sees at this point of
     /// evaluation: the built-in defaults ← the declared `process … { … }` block (when
     /// it names `process`) ← `overrides` (a settings literal's own fields).
@@ -1054,14 +1196,22 @@ impl<'a> Evaluator<'a> {
             .get(&shape)
             .and_then(|p| p.process.clone());
         if let Some(recorded) = recorded {
-            if own != Some(recorded.as_str()) {
+            // A name that assigned nothing makes the part by the BUILD DEFAULT — which
+            // agrees with a recorded assignment of that very process (W2 review: `process
+            // fdm; let b = a; b.process = fdm; emit a;` is one fdm part, not a conflict).
+            let effective = own.or(self.default_process.as_deref());
+            if effective != Some(recorded.as_str()) {
+                let here = match (own, &self.default_process) {
+                    (Some(p), _) => format!("`{p}`"),
+                    (None, Some(d)) => format!("the build default `{d}`"),
+                    (None, None) => "unassigned (no build default)".to_string(),
+                };
                 self.fatal(
                     format!(
-                        "this part's process is `{}` here, but the same part (another name \
+                        "this part's process is {} here, but the same part (another name \
                          bound to the same geometry) was assigned `{}`; a part has one \
                          process — build a separate part for each process",
-                        own.unwrap_or("the build default"),
-                        recorded
+                        here, recorded
                     ),
                     span,
                     "E0707",
@@ -1072,36 +1222,104 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
-    /// After `main`: every part that resolves to the `fdm` process must use an FDM
-    /// filament (`E0708`) — FEM and joint sizing would otherwise apply print
-    /// settings to, say, aluminium. Checked per material assignment, over every leaf
-    /// part it applies to (an assembly's material reaches its members).
+    /// After `main`, over ONE linear [`crate::ir::ManufacturingResolver`] pass (W2
+    /// review: a per-leaf re-walk was quadratic outside the fuel budget):
+    ///  - a part (or sub-assembly) that two `assembly(...)`s make DIFFERENTLY — another
+    ///    process, other settings, another material — is `E0707` (a part has one
+    ///    process and material; a reused part does not silently follow whichever
+    ///    assembly came first);
+    ///  - every part that resolves to the `fdm` process must use an FDM filament
+    ///    (`E0708`) — FEM and joint sizing would otherwise apply print settings to,
+    ///    say, aluminium. Reported once per offending material assignment.
     fn check_material_process_compatibility(&mut self) {
-        let mut findings: Vec<(Span, String)> = Vec::new();
-        for (shape, spec) in &self.design.manufacturing.parts {
-            let (Some(ident), Some(span)) = (spec.material.as_deref(), spec.material_span) else {
+        let resolver = self.design.manufacturing_resolver();
+        let mut out: Vec<Diagnostic> = Vec::new();
+        for c in resolver.conflicts() {
+            let span_of = |id: ShapeId| self.design.shapes.get(id.0).map(|s| s.span);
+            let (Some(here), Some(there)) = (span_of(c.second), span_of(c.first)) else {
                 continue;
             };
-            for leaf in crate::assembly::leaf_members(&self.design, *shape) {
-                let pm = self.design.part_manufacturing(leaf);
-                if let (Some(BuiltinProcess::Fdm), Some(m)) = (pm.process, pm.material) {
-                    if m.ident == ident && !m.fdm_filament() {
-                        findings.push((
-                            span,
-                            format!(
-                                "material `{}` cannot be printed by `fdm` (an FDM part needs a \
-                                 filament: pla, petg or abs); give the part an FDM material or \
-                                 a process that can make it (`cnc_mill`, `turning`, `casting`)",
-                                ident
-                            ),
-                        ));
-                        break;
+            out.push(
+                Diagnostic::error(
+                    format!(
+                        "this assembly makes a member part [{}], but another assembly \
+                         containing the same part makes it [{}]; a part has one process and \
+                         material — assign them on the part itself, or build a separate \
+                         part for each assembly",
+                        c.second_makes, c.first_makes
+                    ),
+                    here,
+                )
+                .with_code("E0707")
+                .with_label(crate::diag::Label::new(
+                    there,
+                    format!("this assembly makes it [{}]", c.first_makes),
+                )),
+            );
+        }
+        let m = &self.design.manufacturing;
+        let mut has_parent = vec![false; self.design.shapes.len()];
+        for a in &m.assemblies {
+            if let Some(s) = self.design.shapes.get(a.0) {
+                for input in &s.inputs {
+                    if let Some(f) = has_parent.get_mut(input.0) {
+                        *f = true;
                     }
                 }
             }
         }
-        for (span, msg) in findings {
-            self.fatal(msg, span, "E0708");
+        let mut reported: std::collections::BTreeSet<Span> = std::collections::BTreeSet::new();
+        for (i, member) in has_parent.iter().enumerate() {
+            let id = ShapeId(i);
+            if !(*member || m.parts.contains_key(&id)) || m.assemblies.contains(&id) {
+                continue;
+            }
+            let pm = resolver.part(id);
+            // A part whose settings only clash once its assemblies' and its own
+            // `fdm { … }` fields layer (each literal alone was consistent).
+            if let Some(msg) = pm.fdm.as_ref().and_then(|f| f.consistency_error()) {
+                if let Some(shape) = self.design.shapes.get(i) {
+                    if reported.insert(shape.span) {
+                        out.push(
+                            Diagnostic::error(
+                                format!(
+                                    "this part's resolved FDM settings (its own and its \
+                                     assemblies') are unprintable: {msg}"
+                                ),
+                                shape.span,
+                            )
+                            .with_code("E0702"),
+                        );
+                    }
+                }
+            }
+            let (Some(BuiltinProcess::Fdm), Some(mat)) = (pm.process, pm.material) else {
+                continue;
+            };
+            if mat.fdm_filament() {
+                continue;
+            }
+            let Some((ident, Some(span))) = resolver.material_source(id) else {
+                continue;
+            };
+            if reported.insert(span) {
+                out.push(
+                    Diagnostic::error(
+                        format!(
+                            "material `{}` cannot be printed by `fdm` (an FDM part needs a \
+                             filament: pla, petg or abs); give the part an FDM material or \
+                             a process that can make it (`cnc_mill`, `turning`, `casting`)",
+                            ident
+                        ),
+                        span,
+                    )
+                    .with_code("E0708"),
+                );
+            }
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
         }
     }
 
@@ -1228,6 +1446,22 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         };
         if let Some(shape) = current.as_shape() {
+            let writers = self.part_writers.entry(shape).or_default();
+            if let Some((other, ident, set)) = &writers.process {
+                if other != name && (ident != &process || set != &settings) {
+                    let msg = format!(
+                        "this part's process is {} here, but the same part (bound to `{}`) \
+                         was assigned {}; a part has one process and one set of settings — \
+                         build a separate part (call the builder again) for each",
+                        describe_process(&process, &settings),
+                        other,
+                        describe_process(ident, set)
+                    );
+                    self.fatal(msg, value.span(), "E0707");
+                    return Err(Abort);
+                }
+            }
+            writers.process = Some((name.to_string(), process.clone(), settings.clone()));
             let spec = self.design.manufacturing.parts.entry(shape).or_default();
             spec.process = Some(process.clone());
             spec.settings = settings;
@@ -1312,6 +1546,20 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        let writers = self.part_writers.entry(shape).or_default();
+        if let Some((other, ident)) = &writers.material {
+            if other != name && *ident != material.ident {
+                let msg = format!(
+                    "this part's material is `{}` here, but the same part (bound to `{}`) was \
+                     assigned `{}`; a part has one material — build a separate part (call the \
+                     builder again) for each",
+                    material.ident, other, ident
+                );
+                self.fatal(msg, value.span(), "E0707");
+                return Err(Abort);
+            }
+        }
+        writers.material = Some((name.to_string(), material.ident));
         let spec = self.design.manufacturing.parts.entry(shape).or_default();
         spec.material = Some(material.ident.to_string());
         spec.material_span = Some(value.span());
@@ -1363,6 +1611,12 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(Value::List(out))
             }
+            Expr::ListComp {
+                elem,
+                var,
+                iter,
+                span,
+            } => self.eval_list_comp(elem, var, iter, *span, scope),
             Expr::Tuple { elems, span } => {
                 // typeck normally rejects a `< 2`-elem tuple with E0114; this is
                 // a defensive eval guard honoring the "a 0/1-tuple never reaches
@@ -1917,6 +2171,7 @@ impl<'a> Evaluator<'a> {
         // W2: `fdm { infill: 1.0 }` — a process SETTINGS literal.
         if is_process(name) {
             let settings = self.eval_settings(name, fields, scope)?;
+            self.check_settings_consistent(name, &settings, fields, span)?;
             return Ok(Value::ProcessSettings {
                 process: name.to_string(),
                 settings,
@@ -2300,12 +2555,13 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::datum_z(&mut self.design, span);
                 Ok(Some(Value::Shape(id)))
             }
-            // `sin`/`cos`/`tan`/`atan2`/`sqrt` — PURE math over already-evaluated
-            // numbers, via the single shared `units::math_builtin` table (the const
-            // folders use the same table, so a derived default folds identically). A
-            // domain error (a pole of `tan`, `sqrt` of a negative, `atan2(0, 0)`) is
+            // `sin`/`cos`/`tan`/`asin`/`acos`/`atan2`/`sqrt`/`hypot`/`min`/`max` — PURE
+            // math over already-evaluated numbers, via the single shared
+            // `units::math_builtin` table (the const folders use the same table, so a
+            // derived default folds identically). A domain error (a pole of `tan`,
+            // `sqrt` of a negative, `atan2(0, 0)`, `asin`/`acos` outside [-1, 1]) is
             // E0485; a wrong dimension/arity (pre-empted by typeck E0100) is E0305.
-            "sin" | "cos" | "tan" | "atan2" | "sqrt" => {
+            _ if crate::units::is_math_builtin(name) => {
                 let mut qs = Vec::with_capacity(argv.len());
                 for i in 0..argv.len() {
                     qs.push(self.arg_number(name, argv, i, span)?);
@@ -2360,6 +2616,49 @@ impl<'a> Evaluator<'a> {
             // sketch grammar). A single IR node like `box`/`cylinder`. Degenerate
             // width/height (E0427) or an out-of-range angle (E0428) is rejected at
             // lowering.
+            // `revolve(profile, angle[, axis_offset])` — the GENERAL revolve (W3): a
+            // `Profile` first argument. The angle range (E0428) is checked HERE so
+            // `datum check` reports it; a profile crossing its axis needs the kernel
+            // (E0493 at lowering).
+            "revolve" if matches!(argv.first(), Some((Value::Profile(_), _))) => {
+                let profile = self.arg_profile(name, argv, 0, span)?;
+                let angle = self.arg_number(name, argv, 1, span)?;
+                let axis_offset = if argv.len() > 2 {
+                    self.arg_number(name, argv, 2, span)?
+                } else {
+                    Quantity::mm(0.0)
+                };
+                if let Err(d) = crate::modeling::check_revolve(angle.value, axis_offset.value, span)
+                {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self.design.add_shape(
+                    ShapeKind::RevolveProfile {
+                        profile,
+                        angle,
+                        axis_offset,
+                    },
+                    span,
+                    Vec::new(),
+                );
+                Ok(Some(Value::Shape(id)))
+            }
+            // `sphere(diameter)` (W3) — a solid sphere centred on the origin. A
+            // non-positive diameter is E0492 at the call.
+            "sphere" => {
+                let diameter = self.arg_number(name, argv, 0, span)?;
+                if let Err(d) = crate::modeling::check_sphere(diameter.value, span) {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self
+                    .design
+                    .add_shape(ShapeKind::Sphere { diameter }, span, Vec::new());
+                Ok(Some(Value::Shape(id)))
+            }
             "revolve" => {
                 let width = self.arg_number(name, argv, 0, span)?;
                 let height = self.arg_number(name, argv, 1, span)?;
@@ -2561,6 +2860,28 @@ impl<'a> Evaluator<'a> {
                 let pitch = self.arg_number(name, argv, 1, span)?;
                 let turns = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::helix_path(&mut self.design, radius, pitch, turns);
+                Ok(Some(Value::Path(id)))
+            }
+            // `point_path(points, up)` / `closed_point_path(points, up)` (W3) — a smooth
+            // spine through FEATURE-LOCAL `(x, y, z)` points, kept upright by `up` (one
+            // direction, or one per point). Validated HERE by the shared
+            // `geom::validate_point_path` (E0494 at the call, so `datum check` reports
+            // it); the linear validation is charged to fuel. Kernel failures (the path
+            // along `up`, a fold, a self-intersection) are E0495/E0496 at lowering.
+            "point_path" | "closed_point_path" => {
+                let closed = name == "closed_point_path";
+                let points = self.arg_point3_list(name, argv, 0, span)?;
+                let up = self.arg_path_up(name, argv, 1, span)?;
+                self.spend_n(1 + points.len() as u64 / 16, span)?;
+                let spec = crate::modeling::point_path_spec(&points, closed, &up);
+                if let Err(d) = crate::modeling::check_point_path(name, &spec, span) {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self
+                    .design
+                    .add_path(crate::ir::Path::Points { points, closed, up });
                 Ok(Some(Value::Path(id)))
             }
             // `sweep(profile, path)` drags the 2D `profile` along `path`, producing a
@@ -3022,6 +3343,9 @@ impl<'a> Evaluator<'a> {
                 // positioned by the connector solver on export, emitted as a
                 // compound — never a boolean fuse).
                 let shape = geom_stub::union(&mut self.design, &ids, span);
+                // Only an ASSEMBLY's compound passes its process / settings / material
+                // on to its members (a plain `union(...)` does not).
+                self.design.manufacturing.assemblies.insert(shape);
                 // Attribute the connectors joining THIS assembly's members by
                 // MEMBERSHIP, not creation order: a connector belongs here iff BOTH
                 // of its interface endpoints sit on a shape inside some member's
@@ -4603,6 +4927,101 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Fetch argument `i` as a list of `(Length, Length, Length)` points — a point
+    /// path's spine. The runtime safety net for the typeck-checked slot (E0329).
+    fn arg_point3_list(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<Vec<(Quantity, Quantity, Quantity)>> {
+        let want = "a list of (Length, Length, Length) points";
+        match argv.get(i) {
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match triple(v) {
+                        Some((x, y, z))
+                            if [x, y, z]
+                                .iter()
+                                .all(|q| q.dim == crate::units::Dimension::Length) =>
+                        {
+                            out.push((x, y, z))
+                        }
+                        _ => return self.bad_arg(fname, i, want, "another element", *aspan),
+                    }
+                }
+                Ok(out)
+            }
+            Some((other, aspan)) => {
+                let found = other.kind_name();
+                self.bad_arg(fname, i, want, found, *aspan)
+            }
+            None => self.bad_arg(fname, i, want, "nothing", span),
+        }
+    }
+
+    /// Fetch argument `i` as a point path's `up`: ONE unit-less direction `(x, y, z)`
+    /// ([`PointPathUp::Fixed`]) or a list of them, one per point
+    /// ([`PointPathUp::PerPoint`]). The runtime safety net for the typeck-checked slot.
+    fn arg_path_up(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<crate::ir::PointPathUp> {
+        let want = "a unit-less direction (x, y, z) or a list of them";
+        let dir = |v: &Value| {
+            triple(v).filter(|(x, y, z)| [x, y, z].iter().all(|q| q.dim.is_scalar_like()))
+        };
+        match argv.get(i) {
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match dir(v) {
+                        Some(d) => out.push(d),
+                        None => return self.bad_arg(fname, i, want, "another element", *aspan),
+                    }
+                }
+                Ok(crate::ir::PointPathUp::PerPoint(out))
+            }
+            Some((v, aspan)) => match dir(v) {
+                Some(d) => Ok(crate::ir::PointPathUp::Fixed(d)),
+                None => {
+                    let found = v.kind_name();
+                    self.bad_arg(fname, i, want, found, *aspan)
+                }
+            },
+            None => self.bad_arg(fname, i, want, "nothing", span),
+        }
+    }
+
+    /// The E0329 "argument `i` of `fname` must be `want`" abort (`found` names what
+    /// was there; `at` is the argument's span — the call's when it is missing).
+    fn bad_arg<T>(
+        &mut self,
+        fname: &str,
+        i: usize,
+        want: &str,
+        found: &str,
+        at: Span,
+    ) -> EvalOut<T> {
+        self.fatal(
+            format!(
+                "argument {} of `{}` must be {}, found {}",
+                i + 1,
+                fname,
+                want,
+                found
+            ),
+            at,
+            "E0329",
+        );
+        Err(Abort)
+    }
+
     /// Fetch argument `i` of `fillet_profile` as its radius spec: a single `Length`
     /// (every sharp corner) or a `[Length]` (one per corner). Runtime safety net for
     /// the overloaded typeck slot.
@@ -4967,6 +5386,17 @@ fn prov_join(a: crate::ir::Provenance, b: crate::ir::Provenance) -> crate::ir::P
     }
 }
 
+/// A `(number, number, number)` tuple value's three quantities, else `None`.
+fn triple(v: &Value) -> Option<(Quantity, Quantity, Quantity)> {
+    match v {
+        Value::Tuple(xs) => match xs.as_slice() {
+            [Value::Number(x), Value::Number(y), Value::Number(z)] => Some((*x, *y, *z)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether `name` is a built-in library function (geometry builder or measurement
 /// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
 /// name takes precedence over a same-named user function (matching v1).
@@ -4999,6 +5429,9 @@ fn is_builtin(name: &str) -> bool {
             | "extrude"
             | "arc_path"
             | "helix_path"
+            | "point_path"
+            | "closed_point_path"
+            | "sphere"
             | "sweep"
             | "loft"
             | "shell"
@@ -7921,6 +8354,54 @@ mod manufacturing_tests {
     }
 
     #[test]
+    fn implausible_settings_and_a_layer_thicker_than_the_line_are_e0702() {
+        // W2 review 7: no upper bounds, and no cross-field check.
+        for bad in [
+            "running_clearance: 6mm",
+            "print_in_place_clearance: 5.5mm",
+            "xy_tolerance: 10mm",
+            "line_width: 8mm",
+            "infill_stiffness_exponent: 0.5",
+            "infill_stiffness_exponent: 5",
+            // a layer thicker than the line is wide (defaults: line 0.45mm)
+            "layer_height: 0.5mm",
+            "layer_height: 0.3mm, line_width: 0.25mm",
+        ] {
+            let src = format!("fn main() {{ process fdm {{ {bad} }}; emit box(1mm, 1mm, 1mm); }}");
+            let r = eval(&src);
+            assert_eq!(
+                codes(&r),
+                vec!["E0702".to_string()],
+                "{bad}: {:?}",
+                r.diagnostics
+            );
+        }
+        // A per-part literal is checked over the declared block it layers on.
+        let r = eval(
+            "fn main() { process fdm { layer_height: 0.3mm }; let p = box(1mm, 1mm, 1mm); \
+             p.process = fdm { line_width: 0.25mm }; emit p; }",
+        );
+        assert_eq!(codes(&r), vec!["E0702".to_string()], "{:?}", r.diagnostics);
+        // ... and a clash that only appears where an assembly's and a member's fields
+        // layer is caught after `main`, at the member.
+        let r = eval(
+            "fn main() { let p = box(1mm, 1mm, 1mm); p.process = fdm { line_width: 0.25mm }; \
+             let a = assembly(p); a.process = fdm { layer_height: 0.3mm }; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0702".to_string()], "{:?}", r.diagnostics);
+        assert!(r.diagnostics[0].message.contains("resolved FDM settings"));
+        // Boundaries are accepted.
+        ok(
+            "fn main() { process fdm { running_clearance: 5mm, layer_height: 0.45mm, \
+            infill_stiffness_exponent: 1 }; emit box(1mm, 1mm, 1mm); }",
+        );
+        ok(
+            "fn main() { process fdm { infill_stiffness_exponent: 4, line_width: 5mm, \
+            layer_height: 5mm }; emit box(1mm, 1mm, 1mm); }",
+        );
+    }
+
+    #[test]
     fn out_of_range_settings_are_e0702() {
         for bad in [
             "infill: 2.0",
@@ -8003,6 +8484,162 @@ mod manufacturing_tests {
         assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
         // Re-assigning through the same name is fine.
         ok("fn main() { let a = box(1mm, 1mm, 1mm); a.process = fdm; a.process = sla; emit a; }");
+    }
+
+    #[test]
+    fn a_union_does_not_hide_an_assemblys_material_from_its_members() {
+        // W2 review 1: a preview `union(a, b)` listed `a` first, so `a` inherited from
+        // the union (nothing) instead of the assembly's aluminium — the E0708 vanished.
+        for preview in ["", "let preview = union(a, b);"] {
+            let src = format!(
+                "fn main() {{ process fdm; let a = box(1mm, 1mm, 1mm); let b = box(2mm, 2mm, 2mm); \
+                 {preview} let asm = assembly(a, b); asm.material = aluminium_6061; emit asm; }}"
+            );
+            let r = eval(&src);
+            assert_eq!(
+                codes(&r),
+                vec!["E0708".to_string()],
+                "{preview}: {:?}",
+                r.diagnostics
+            );
+        }
+        // A union's own assignments reach nobody: its members stay unassigned.
+        let r = ok(
+            "fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let u = union(a, box(2mm, 2mm, 2mm)); \
+             u.material = mild_steel; emit u; }",
+        );
+        let d = &r.design;
+        let a = ShapeId(0);
+        assert_eq!(d.part_manufacturing(a).material, None);
+        assert_eq!(
+            d.part_manufacturing(emitted(&r, 0))
+                .material
+                .map(|m| m.ident),
+            Some("mild_steel")
+        );
+    }
+
+    #[test]
+    fn a_part_two_assemblies_make_differently_is_e0707() {
+        // W2 review 1: `b` reused in a cnc_mill assembly and an fdm one silently took
+        // the first assembly's process.
+        let r = eval(
+            "fn main() { let a = box(1mm, 1mm, 1mm); let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061; \
+             let s1 = assembly(a, b); s1.process = cnc_mill; let s2 = assembly(b); s2.process = fdm; \
+             emit s1; emit s2; }",
+        );
+        assert_eq!(codes(&r)[0], "E0707", "{:?}", r.diagnostics);
+        let d = &r.diagnostics[0];
+        assert!(d.message.contains("[fdm, aluminium_6061]"), "{}", d.message);
+        assert!(
+            d.message.contains("[cnc_mill, aluminium_6061]"),
+            "{}",
+            d.message
+        );
+        assert_eq!(d.labels.len(), 1, "the other assembly is labelled");
+        // Different materials through two assemblies, too.
+        let r = eval(
+            "fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let s1 = assembly(a); s1.material = mild_steel; \
+             let s2 = assembly(a); s2.material = aluminium_6061; emit s1; emit s2; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        // ... but not when both make it the same, or the part decides for itself.
+        ok("fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let s1 = assembly(a); s1.material = mild_steel; \
+            let s2 = assembly(a); s2.material = mild_steel; emit s1; emit s2; }");
+        ok("fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); a.material = petg; a.process = fdm; \
+            let s1 = assembly(a); s1.material = mild_steel; let s2 = assembly(a); s2.process = sla; \
+            emit s1; emit s2; }");
+        // A sub-assembly reused in two assemblies with different settings.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let sub = assembly(a); \
+             let s1 = assembly(sub); s1.process = fdm { infill: 1.0 }; \
+             let s2 = assembly(sub); s2.process = fdm { infill: 0.1 }; emit s1; emit s2; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn resolving_every_part_is_linear_not_quadratic() {
+        // W2 review 2: the per-leaf parent-map rebuild made 20k parts take seconds. The
+        // resolver walks the design ONCE: 20k leaves in one assembly with a material
+        // must resolve far below a second even in a debug build.
+        let mut d = Design::default();
+        let mut ids = Vec::new();
+        for _ in 0..20_000 {
+            ids.push(d.add_shape(
+                ShapeKind::Box {
+                    dx: Quantity::mm(1.0),
+                    dy: Quantity::mm(1.0),
+                    dz: Quantity::mm(1.0),
+                },
+                Span::new(0, 0),
+                Vec::new(),
+            ));
+        }
+        let asm = d.add_shape(ShapeKind::Union, Span::new(0, 0), ids.clone());
+        d.manufacturing.assemblies.insert(asm);
+        d.manufacturing.default_process = Some("fdm".into());
+        d.manufacturing.parts.insert(
+            asm,
+            crate::ir::PartSpec {
+                material: Some("petg".into()),
+                ..Default::default()
+            },
+        );
+        let t = std::time::Instant::now();
+        let r = d.manufacturing_resolver();
+        for id in &ids {
+            assert_eq!(r.part(*id).material.map(|m| m.ident), Some("petg"));
+        }
+        assert!(r.conflicts().is_empty());
+        assert!(t.elapsed().as_secs_f64() < 2.0, "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn two_names_writing_different_settings_or_materials_is_e0707() {
+        // W2 review 3: the same process with different settings through two names was
+        // silent (last-wins overwrote the settings) ...
+        let r = eval(
+            "fn main() { let a = box(1mm, 1mm, 1mm); let b = a; \
+             a.process = fdm { infill: 1.0 }; b.process = fdm { infill: 0.1 }; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        assert!(
+            r.diagnostics[0].message.contains("`fdm { infill: 0.1 }`")
+                && r.diagnostics[0].message.contains("bound to `a`"),
+            "{}",
+            r.diagnostics[0].message
+        );
+        // ... and so were two materials.
+        let r = eval(
+            "fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; \
+             b.material = pla; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        // Agreeing writes through two names, and rewrites through ONE name, are fine.
+        ok("fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = petg; \
+            a.process = fdm { infill: 0.5 }; b.process = fdm { infill: 0.5 }; emit a; }");
+        ok(
+            "fn main() { let a = box(1mm, 1mm, 1mm); a.material = petg; a.material = pla; \
+            a.process = fdm { infill: 1.0 }; a.process = fdm { infill: 0.1 }; emit a; }",
+        );
+    }
+
+    #[test]
+    fn an_unassigned_name_agrees_with_the_build_default_it_is_made_by() {
+        // W2 review 3 false positive: `a` is made by the default fdm, and `b` assigned fdm
+        // — one fdm part, not "two processes".
+        ok("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = fdm; emit a; }");
+        // A different process is still the conflict, and the message names the default.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_mill; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        assert!(
+            r.diagnostics[0].message.contains("the build default `fdm`"),
+            "{}",
+            r.diagnostics[0].message
+        );
     }
 
     #[test]

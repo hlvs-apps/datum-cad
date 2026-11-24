@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__asin_of_a_length_is_e0100.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1465 bytes, sha256 5c970f806a2cb43a04c30040b9729c880ba6a1382a70e4fd95304da82f167d53
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 1 of `asin` expects `Dimensionless`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__asin_of_a_length_is_e0100.datum:4:31 ]
+   │
+ 4 │     emit box(1.0mm * cos(asin(0.5mm)), 1mm, 1mm);
+   │                               ──┬──  
+   │                                 ╰──── argument 1 of `asin` expects `Dimensionless`, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__asin_of_a_length_is_e0100.datum` rejected with 1 error
+----- end -----

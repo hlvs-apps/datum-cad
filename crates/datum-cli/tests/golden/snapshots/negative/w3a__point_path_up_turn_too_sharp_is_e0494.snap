@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__point_path_up_turn_too_sharp_is_e0494.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3932 bytes, sha256 8f072a438d053d231773759caf565fc6f863525049b46d8ee12548f3097142cc
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0494] Error: invalid point_path: the `up` directions at points 0 and 1 differ by more than 90° — consecutive `up` directions must be at most 90° apart — add intermediate points that turn `up` gradually
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__point_path_up_turn_too_sharp_is_e0494.datum:4:39 ]
+   │
+ 4 │     emit sweep(circle_profile(1.0mm), point_path([(0.0mm, 0.0mm, 0.0mm), (5.0mm, 0.0mm, 0.0mm)], [(0, 0, 1), (0, 0, -1)]));
+   │                                       ─────────────────────────────────────────┬─────────────────────────────────────────  
+   │                                                                                ╰─────────────────────────────────────────── invalid point_path: the `up` directions at points 0 and 1 differ by more than 90° — consecutive `up` directions must be at most 90° apart — add intermediate points that turn `up` gradually
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__point_path_up_turn_too_sharp_is_e0494.datum` rejected with 1 error
+----- end -----

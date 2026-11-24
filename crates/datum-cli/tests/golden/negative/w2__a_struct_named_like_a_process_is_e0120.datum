@@ -1,0 +1,7 @@
+// W2 review: a struct named like a process could never be written (`sla { … }` is a
+// settings literal) — rejected at the declaration.
+struct sla { w: Length }
+fn main() {
+    process fdm;
+    emit box(1mm, 1mm, 1mm);
+}
