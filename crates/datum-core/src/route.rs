@@ -405,6 +405,121 @@ fn mid(a: V3, b: V3) -> V3 {
 fn dist(a: V3, b: V3) -> f64 {
     norm(sub(a, b))
 }
+/// Whether `m` is a proper rotation (orthonormal, det +1) within 1e-6.
+fn orthonormal(m: &[[f64; 3]; 3]) -> bool {
+    if !m.iter().flatten().all(|v| v.is_finite()) {
+        return false;
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            let d: f64 = (0..3).map(|k| m[k][i] * m[k][j]).sum();
+            if (d - if i == j { 1.0 } else { 0.0 }).abs() > 1e-6 {
+                return false;
+            }
+        }
+    }
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    (det - 1.0).abs() <= 1e-6
+}
+
+fn mat3(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut m = [[0.0; 3]; 3];
+    for (i, row) in m.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            *cell = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    m
+}
+
+fn transpose3(a: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut m = [[0.0; 3]; 3];
+    for (i, row) in m.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            *cell = a[j][i];
+        }
+    }
+    m
+}
+
+/// The unit quaternion `(w, x, y, z)` of a rotation matrix (Shepperd's method).
+fn quat_of(m: &[[f64; 3]; 3]) -> [f64; 4] {
+    let tr = m[0][0] + m[1][1] + m[2][2];
+    if tr > 0.0 {
+        let s = (tr + 1.0).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+        ]
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).max(0.0).sqrt() * 2.0;
+        [
+            (m[2][1] - m[1][2]) / s,
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[0][2] + m[2][0]) / s,
+        ]
+    } else if m[1][1] > m[2][2] {
+        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).max(0.0).sqrt() * 2.0;
+        [
+            (m[0][2] - m[2][0]) / s,
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+        ]
+    } else {
+        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).max(0.0).sqrt() * 2.0;
+        [
+            (m[1][0] - m[0][1]) / s,
+            (m[0][2] + m[2][0]) / s,
+            (m[1][2] + m[2][1]) / s,
+            0.25 * s,
+        ]
+    }
+}
+
+/// A link frame's axes as COLUMNS (`[x y z]`).
+fn link_axes(l: &LinkPose) -> [[f64; 3]; 3] {
+    [
+        [l.x[0], l.y[0], l.z[0]],
+        [l.x[1], l.y[1], l.z[1]],
+        [l.x[2], l.y[2], l.z[2]],
+    ]
+}
+
+/// The mover's joint frame relative to the receiver's at one pose (see
+/// [`JointRangeLimit`]): the identity at the neutral pose.
+pub fn joint_rotation(limit: &JointRangeLimit, prev: &LinkPose, next: &LinkPose) -> [[f64; 3]; 3] {
+    let wp = mat3(&link_axes(prev), &limit.prev_frame);
+    let wn = mat3(&link_axes(next), &limit.next_frame);
+    let (recv, mov) = if limit.mover_next { (wp, wn) } else { (wn, wp) };
+    mat3(&transpose3(&recv), &mov)
+}
+
+/// The two measures of a joint range at relative rotation `r`, in [`JointMeasure::of`]
+/// order: a ball's `[tilt, |twist|]`, a hinge's `[turn, off-axis]` (the turn unwrapped to
+/// within a half turn of the range's middle).
+pub fn range_measures(limit: &JointRangeLimit, r: &[[f64; 3]; 3]) -> [f64; 2] {
+    match limit.range {
+        crate::joint::JointRange::Ball { .. } => {
+            let (tilt, _, tau) = crate::joint::swing_twist(r);
+            [tilt, tau.abs()]
+        }
+        crate::joint::JointRange::Hinge { lo, hi } => {
+            let off = r[0][0].clamp(-1.0, 1.0).acos();
+            let q = quat_of(r);
+            let mut a = 2.0 * q[1].atan2(q[0]);
+            let mid = 0.5 * (lo + hi);
+            a += std::f64::consts::TAU * ((mid - a) / std::f64::consts::TAU).round();
+            [a, off]
+        }
+    }
+}
+
 fn unit(a: V3) -> Option<V3> {
     let n = norm(a);
     if n.is_finite() && n > 0.0 {
@@ -2123,6 +2238,9 @@ pub struct MotionSpec {
     /// The sample budget (each sample is one closure solve). Hitting it leaves sound but
     /// looser bounds ([`MotionReport::refinement_capped`]).
     pub max_samples: usize,
+    /// Joint operating ranges checked in each JOINT's own frame (W6b: the retained ball /
+    /// hinge joints between consecutive links), per kind pair. Empty = none.
+    pub joint_ranges: Vec<JointRangeLimit>,
 }
 
 impl MotionSpec {
@@ -2136,8 +2254,104 @@ impl MotionSpec {
             deviation_resolution: DEFAULT_DEVIATION_RESOLUTION,
             tension_resolution: DEFAULT_TENSION_RESOLUTION,
             max_samples: DEFAULT_MAX_SAMPLES,
+            joint_ranges: Vec::new(),
         }
     }
+}
+
+/// A retained joint's OPERATING RANGE checked in the joint's own frame along the motion
+/// (W6b): every joint between a link of kind `prev` and the next link, of kind `next`.
+///
+/// The joint frame is fixed in both links (`prev_frame` / `next_frame`: its axes as
+/// COLUMNS in the link frame `(x, y, z)` of [`LinkPose`]); at a phase the mover's joint
+/// frame relative to the receiver's is `R = J_r^T L_r^T L_m J_m` (identity = the neutral
+/// pose). A ball is checked by its swing–twist decomposition (the tilt of the mover's
+/// `+Z` and its twist about it, [`crate::joint::swing_twist`]); a hinge by its turn about
+/// `+X` (the swing–twist twist about `+X`) and its OFF-AXIS bend (the angle its `+X`
+/// leaves the receiver's — a hinge only allows its pin's play, `off_axis`).
+///
+/// Certified between samples like the link angles: the relative rotation's path length
+/// is at most `Ω = ω_(j-1) + ω_j` (the two link frames' turn bounds), the tilt / off-axis
+/// angle is 1-Lipschitz in it and a swing–twist twist `1 / cos(swing_max / 2)`-Lipschitz
+/// (`dτ = 2 (w dz − z dw) / (w² + z²)`, `|dq| = |ω| / 2`, `w² + z² = cos²(swing / 2)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointRangeLimit {
+    /// The kind of the link before the joint.
+    pub prev: usize,
+    /// The kind of the link after the joint.
+    pub next: usize,
+    /// The joint frame's axes (columns) in the previous link's frame.
+    pub prev_frame: [[f64; 3]; 3],
+    /// The joint frame's axes (columns) in the next link's frame.
+    pub next_frame: [[f64; 3]; 3],
+    /// Whether the joint's MOVER (ball / pin) is on the next link (else the previous).
+    pub mover_next: bool,
+    /// The operating range.
+    pub range: crate::joint::JointRange,
+    /// A hinge's allowed off-axis bend (rad, ≥ 0: the pin's play); ignored for a ball.
+    pub off_axis: f64,
+}
+
+/// One checked quantity of a joint range ([`JointRangeLimit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum JointMeasure {
+    /// A ball's tilt: the angle between the mover's `+Z` and the receiver's (rad, ≥ 0).
+    Tilt,
+    /// A ball's |twist| about its neck (rad, in `[0, π]`).
+    Twist,
+    /// A hinge's turn about `+X` (rad, unwrapped to within a half turn of the range's middle).
+    Turn,
+    /// A hinge's off-axis bend: the angle between the mover's `+X` and the receiver's (rad).
+    OffAxis,
+}
+
+impl JointMeasure {
+    /// The lower-case name (`tilt`, `twist`, `turn`, `off-axis`).
+    pub fn name(self) -> &'static str {
+        match self {
+            JointMeasure::Tilt => "tilt",
+            JointMeasure::Twist => "twist",
+            JointMeasure::Turn => "turn",
+            JointMeasure::OffAxis => "off-axis",
+        }
+    }
+
+    /// The (up to two) measures of a range, in report order, with their limits — `None`
+    /// for an unlimited one (a ball's twist of ±180° or more, a hinge's full turn).
+    pub fn of(limit: &JointRangeLimit) -> [(JointMeasure, Option<(f64, f64)>); 2] {
+        match limit.range {
+            crate::joint::JointRange::Ball { tilt, twist } => [
+                (JointMeasure::Tilt, Some((f64::NEG_INFINITY, tilt))),
+                (
+                    JointMeasure::Twist,
+                    (twist < std::f64::consts::PI).then_some((f64::NEG_INFINITY, twist)),
+                ),
+            ],
+            crate::joint::JointRange::Hinge { lo, hi } => [
+                (
+                    JointMeasure::Turn,
+                    (hi - lo < std::f64::consts::TAU - 1e-9).then_some((lo, hi)),
+                ),
+                (
+                    JointMeasure::OffAxis,
+                    Some((f64::NEG_INFINITY, limit.off_axis.max(0.0))),
+                ),
+            ],
+        }
+    }
+}
+
+/// The checked measures of the joints between one kind pair.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangeReport {
+    /// The kind before the joint.
+    pub prev: usize,
+    /// The kind after the joint.
+    pub next: usize,
+    /// The range checked.
+    pub range: crate::joint::JointRange,
+    /// Per LIMITED measure (unlimited ones are not checked), its extremes and verdict.
+    pub measures: Vec<(JointMeasure, DofReport)>,
 }
 
 /// The relative angles at one joint.
@@ -2309,16 +2523,24 @@ pub struct MotionReport {
     pub tension: TensionEnvelope,
     /// One entry per link kind that occurs, ordered by kind.
     pub deviation: Vec<KindDeviation>,
+    /// The joint operating ranges ([`MotionSpec::joint_ranges`]), one per kind pair that
+    /// has one and occurs, ordered by `(prev, next)`.
+    pub ranges: Vec<RangeReport>,
 }
 
 impl MotionReport {
-    /// The worst verdict over every pair and DOF (an incomplete span never passes: its
-    /// best is [`Verdict::Indeterminate`]).
+    /// The worst verdict over every pair and DOF and every joint-range measure (an
+    /// incomplete span never passes: its best is [`Verdict::Indeterminate`]).
     pub fn verdict(&self) -> Verdict {
         let v = self
             .pairs
             .iter()
             .flat_map(|p| p.dofs.iter().map(|d| d.verdict))
+            .chain(
+                self.ranges
+                    .iter()
+                    .flat_map(|r| r.measures.iter().map(|(_, d)| d.verdict)),
+            )
             .max()
             .unwrap_or(Verdict::Pass);
         if !self.complete && v == Verdict::Pass {
@@ -2356,6 +2578,29 @@ struct Sample {
     dp: Vec<V3>,
     /// Per joint: the weight spline `W` at its parameter.
     wv: Vec<f64>,
+}
+
+/// One sampled phase of a [`Ride`] ([`Ride::sample_at`]): the chain closed and posed,
+/// plus what [`Ride::motion_between`] needs to certify the motion to another sample.
+#[derive(Clone, Debug)]
+pub struct RideSample(Sample);
+
+impl RideSample {
+    /// The closed, posed chain at this phase.
+    pub fn pose(&self) -> &ChainPose {
+        &self.0.pose
+    }
+}
+
+/// Certified motion bounds between two samples ([`Ride::motion_between`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkMotion {
+    /// Per link `k`: a bound on the path length of its frame's origin (joint `k`), mm.
+    pub travel: Vec<f64>,
+    /// Per link: a bound on the rotation path length of its frame (rad).
+    pub turn: Vec<f64>,
+    /// A bound on the tensioner travel's total variation (mm).
+    pub tension: f64,
 }
 
 /// A chain riding a closed route, closed by a tensioner: poses at a phase and the motion
@@ -2693,6 +2938,98 @@ impl<'a> Ride<'a> {
         Ok((rates, t_rate.mag() * u0p * inflate))
     }
 
+    /// The end phase of `span` starting at sample `first`, and whether the span is a
+    /// proven period (see [`MotionSpan`]). Errors: [`RouteError::InvalidMotion`] for a
+    /// pattern period that does not tile the chain or an empty window.
+    fn span_end(&self, span: MotionSpan, first: &Sample) -> Result<(f64, bool), RouteError> {
+        let n = self.chain.links;
+        let start = first.pose.phase;
+        match span {
+            MotionSpan::FullCirculation => Ok((start + self.route.length(), true)),
+            MotionSpan::PatternPeriod => {
+                let m = self.pattern.period();
+                if !n.is_multiple_of(m) {
+                    return Err(RouteError::InvalidMotion {
+                        reason: format!(
+                            "the pattern period ({m} links) does not tile the {n}-link chain; \
+                             use the full circulation"
+                        ),
+                    });
+                }
+                let um = if m == n {
+                    first.us[0] + self.route.param_length()
+                } else {
+                    first.us[m]
+                };
+                Ok((self.route.arc_at_param(um), true))
+            }
+            MotionSpan::Window { end } => {
+                if !end.is_finite() || end <= start {
+                    return Err(RouteError::InvalidMotion {
+                        reason: "a phase window needs end > start".into(),
+                    });
+                }
+                Ok((end, false))
+            }
+        }
+    }
+
+    /// The chain closed and posed at `phase`, kept for a caller's own between-sample
+    /// certification (the W6b link-vs-structure clearance). `hint`: a tensioner travel
+    /// near the expected one (a neighbouring sample's), or `None`.
+    pub fn sample_at(&self, phase: f64, hint: Option<f64>) -> Result<RideSample, RouteError> {
+        Ok(RideSample(self.sample(phase, hint)?))
+    }
+
+    /// The end phase of `span` from the sample `first` and whether it is a proven period
+    /// (complete circulation, or the pattern period — see [`MotionSpan`]).
+    pub fn span_from(
+        &self,
+        span: MotionSpan,
+        first: &RideSample,
+    ) -> Result<(f64, bool), RouteError> {
+        self.span_end(span, &first.0)
+    }
+
+    /// CERTIFIED bounds on how far every link moves between two samples `a` and `b`
+    /// (`a` before `b`): per link the path length of its origin and the rotation path
+    /// length of its frame, and the tensioner's total variation — TOTAL variation, so no
+    /// monotone motion is assumed ([`Ride::enclose`]). A point rigidly attached to link
+    /// `k` at distance `r` from its origin moves at most `travel[k] + turn[k] · r`.
+    /// `None` when the interval cannot be enclosed as it stands (split it and retry).
+    pub fn motion_between(&self, a: &RideSample, b: &RideSample) -> Option<LinkMotion> {
+        if b.0.pose.phase.is_nan() || a.0.pose.phase.is_nan() || b.0.pose.phase <= a.0.pose.phase {
+            return None;
+        }
+        let ctx = SweepCtx {
+            ride: self,
+            limits: &[],
+            joint_pair: &[],
+            spec: &MotionSpec::full_circulation(a.0.pose.phase),
+        };
+        let m = ctx.motion(&a.0, &b.0).ok()?;
+        Some(LinkMotion {
+            travel: m.tau,
+            turn: m.omega,
+            tension: m.enc.dt,
+        })
+    }
+
+    /// The route the chain rides.
+    pub fn route(&self) -> &Route {
+        self.route
+    }
+
+    /// The chain.
+    pub fn chain(&self) -> ChainSpec {
+        self.chain
+    }
+
+    /// The link pattern.
+    pub fn pattern(&self) -> &LinkPattern {
+        &self.pattern
+    }
+
     /// Check the motion over `spec.span`: per kind pair and DOF the sampled and certified
     /// extremes (with phase and joint) against the limits, the tensioner travel envelope,
     /// and per link kind the chord-vs-path deviation. See the module docs for the
@@ -2764,6 +3101,45 @@ impl<'a> Ride<'a> {
                 limits[i] = l.ranges;
             }
         }
+        // The joint operating ranges: at most one per kind pair, sane frames.
+        let nk = self.pattern.kinds.len();
+        for (i, r) in spec.joint_ranges.iter().enumerate() {
+            if r.prev >= nk || r.next >= nk {
+                return bad(format!(
+                    "a joint range names an unknown kind pair ({}, {})",
+                    r.prev, r.next
+                ));
+            }
+            if spec.joint_ranges[..i]
+                .iter()
+                .any(|o| o.prev == r.prev && o.next == r.next)
+            {
+                return bad(format!(
+                    "two joint ranges for the kind pair ({}, {})",
+                    r.prev, r.next
+                ));
+            }
+            if !orthonormal(&r.prev_frame) || !orthonormal(&r.next_frame) {
+                return bad(format!(
+                    "the joint frames of kind pair ({}, {}) are not rotations",
+                    r.prev, r.next
+                ));
+            }
+            if !r.off_axis.is_finite() || r.off_axis < 0.0 {
+                return bad("a hinge's off-axis play must be finite and ≥ 0".into());
+            }
+        }
+        let joint_range: Vec<Option<usize>> = (0..n)
+            .map(|j| {
+                let key = (
+                    self.pattern.kind_of((j + n - 1) % n),
+                    self.pattern.kind_of(j),
+                );
+                spec.joint_ranges
+                    .iter()
+                    .position(|r| (r.prev, r.next) == key)
+            })
+            .collect();
         let kinds: Vec<usize> = {
             let mut k: Vec<usize> = (0..n).map(|i| self.pattern.kind_of(i)).collect();
             k.sort_unstable();
@@ -2771,31 +3147,15 @@ impl<'a> Ride<'a> {
             k
         };
         let first = self.sample(spec.start_phase, None)?;
-        let (end, complete) = match spec.span {
-            MotionSpan::FullCirculation => (spec.start_phase + self.route.length(), true),
-            MotionSpan::PatternPeriod => {
-                let m = self.pattern.period();
-                if !n.is_multiple_of(m) {
-                    return bad(format!(
-                        "the pattern period ({m} links) does not tile the {n}-link chain; use the \
-                         full circulation"
-                    ));
-                }
-                let um = if m == n {
-                    first.us[0] + self.route.param_length()
-                } else {
-                    first.us[m]
-                };
-                (self.route.arc_at_param(um), true)
-            }
-            MotionSpan::Window { end } => {
-                if !end.is_finite() || end <= spec.start_phase {
-                    return bad("a phase window needs end > start".into());
-                }
-                (end, false)
-            }
-        };
-        let mut acc = Acc::new(pair_index.len(), &kinds, &first, &joint_pair);
+        let (end, complete) = self.span_end(spec.span, &first)?;
+        let mut acc = Acc::new(
+            pair_index.len(),
+            &kinds,
+            &first,
+            &joint_pair,
+            spec.joint_ranges.clone(),
+            joint_range.clone(),
+        );
         let ctx = SweepCtx {
             ride: self,
             limits: &limits,
@@ -2921,16 +3281,33 @@ struct Acc {
     t_bound: (f64, f64),
     samples: usize,
     capped: bool,
+    /// The joint ranges checked ([`MotionSpec::joint_ranges`]).
+    range_limits: Vec<JointRangeLimit>,
+    /// Per joint: its range entry (index into `range_limits`), if any.
+    joint_range: Vec<Option<usize>>,
+    /// Per range entry, per measure: (max extreme, min extreme, bound max, bound min).
+    ranges: Vec<[(Extreme, Extreme, f64, f64); 2]>,
 }
 
 impl Acc {
-    fn new(pairs: usize, kinds: &[usize], first: &Sample, joint_pair: &[usize]) -> Acc {
+    fn new(
+        pairs: usize,
+        kinds: &[usize],
+        first: &Sample,
+        joint_pair: &[usize],
+        range_limits: Vec<JointRangeLimit>,
+        joint_range: Vec<Option<usize>>,
+    ) -> Acc {
         let none = Extreme {
             value: f64::NAN,
             phase: first.pose.phase,
             index: 0,
         };
+        let nr = range_limits.len();
         let mut acc = Acc {
+            range_limits,
+            joint_range,
+            ranges: vec![[(none, none, f64::NEG_INFINITY, f64::INFINITY); 2]; nr],
             pairs: vec![[(none, none, f64::NEG_INFINITY, f64::INFINITY); 3]; pairs],
             dev: kinds
                 .iter()
@@ -2953,9 +3330,44 @@ impl Acc {
         acc
     }
 
+    /// Joint `j`'s range entry and its two measures at sample `s`.
+    fn measures_at(&self, s: &Sample, j: usize) -> Option<(usize, [f64; 2])> {
+        let e = self.joint_range.get(j).copied().flatten()?;
+        let n = s.pose.links.len();
+        let lim = self.range_limits.get(e)?;
+        let r = joint_rotation(lim, &s.pose.links[(j + n - 1) % n], &s.pose.links[j]);
+        Some((e, range_measures(lim, &r)))
+    }
+
     fn add_sample(&mut self, s: &Sample, joint_pair: &[usize]) {
         self.samples += 1;
         let phase = s.pose.phase;
+        for j in 0..s.pose.links.len() {
+            let Some((e, m)) = self.measures_at(s, j) else {
+                continue;
+            };
+            let limits = JointMeasure::of(&self.range_limits[e]);
+            for (i, slot) in self.ranges[e].iter_mut().enumerate() {
+                if limits[i].1.is_none() {
+                    continue;
+                }
+                let v = m[i];
+                if slot.0.value.is_nan() || v > slot.0.value {
+                    slot.0 = Extreme {
+                        value: v,
+                        phase,
+                        index: j,
+                    };
+                }
+                if slot.1.value.is_nan() || v < slot.1.value {
+                    slot.1 = Extreme {
+                        value: v,
+                        phase,
+                        index: j,
+                    };
+                }
+            }
+        }
         for (j, ja) in s.pose.joint_angles.iter().enumerate() {
             let pr = &mut self.pairs[joint_pair[j]];
             for (d, slot) in pr.iter_mut().enumerate() {
@@ -3048,12 +3460,57 @@ impl Acc {
                 up: d.up,
             })
             .collect();
+        let mut used: Vec<usize> = self.joint_range.iter().flatten().copied().collect();
+        used.sort_unstable();
+        used.dedup();
+        let mut ranges: Vec<RangeReport> = used
+            .into_iter()
+            .filter_map(|e| {
+                let lim = self.range_limits.get(e)?;
+                let measures = JointMeasure::of(lim)
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &(m, limit))| {
+                        let (lo, hi) = limit?;
+                        let (mx, mn, bmax, bmin) = self.ranges[e][i];
+                        let bound_max = bmax.max(mx.value);
+                        let bound_min = bmin.min(mn.value);
+                        let verdict = if mx.value > hi || mn.value < lo {
+                            Verdict::Fail
+                        } else if bound_max <= hi && bound_min >= lo {
+                            Verdict::Pass
+                        } else {
+                            Verdict::Indeterminate
+                        };
+                        Some((
+                            m,
+                            DofReport {
+                                limits: (lo, hi),
+                                max: mx,
+                                min: mn,
+                                bound_max,
+                                bound_min,
+                                verdict,
+                            },
+                        ))
+                    })
+                    .collect();
+                Some(RangeReport {
+                    prev: lim.prev,
+                    next: lim.next,
+                    range: lim.range,
+                    measures,
+                })
+            })
+            .collect();
+        ranges.sort_by_key(|r| (r.prev, r.next));
         MotionReport {
             phase_start: spec.start_phase,
             phase_end: end,
             complete,
             samples: self.samples,
             refinement_capped: self.capped,
+            ranges,
             pairs,
             tension: {
                 let bound_min = self.t_bound.0.min(self.t_min.0);
@@ -3141,6 +3598,20 @@ struct IntervalBounds {
     dev: Vec<f64>,
     /// The tensioner travel: (lower, upper).
     tension: (f64, f64),
+    /// Per joint with a range entry, per measure: (lower, upper) — `(-∞, ∞)` where the
+    /// interval does not bound it (the sweep then splits the interval).
+    ranges: Vec<Option<[(f64, f64); 2]>>,
+}
+
+/// The certified link motion over one interval (see [`SweepCtx::motion`]).
+struct IntervalMotion {
+    enc: Enclosure,
+    /// Per joint: the path-length bound of the joint centre.
+    tau: Vec<f64>,
+    /// Per link: the rotation path-length bound of its frame.
+    omega: Vec<f64>,
+    /// Per link: the certified deviation bound.
+    dev: Vec<f64>,
 }
 
 /// Why an interval cannot be bounded as it stands.
@@ -3161,6 +3632,108 @@ impl SweepCtx<'_, '_> {
     /// The Lipschitz-split bounds over `[a, b]` (see the module docs). Every travel term
     /// comes from [`Ride::enclose`] — total-variation bounds, no monotonicity assumed.
     fn bounds(&self, a: &Sample, b: &Sample) -> Result<IntervalBounds, Irregular> {
+        let n = self.ride.chain.links;
+        let IntervalMotion {
+            enc,
+            tau: _,
+            omega,
+            dev,
+        } = self.motion(a, b)?;
+        let (ta, tb) = (a.pose.tension, b.pose.tension);
+        let tension = (0.5 * (ta + tb - enc.dt), 0.5 * (ta + tb + enc.dt));
+        let mut dof = Vec::with_capacity(n);
+        for j in 0..n {
+            let big_omega = omega[(j + n - 1) % n] + omega[j];
+            let (ta, tb) = (a.pose.joint_angles[j].angles, b.pose.joint_angles[j].angles);
+            let rho = 0.5 * (ta[1].abs() + tb[1].abs() + big_omega);
+            if rho >= std::f64::consts::FRAC_PI_2 - 1e-3 {
+                return Err(Irregular {
+                    joint: j,
+                    reason: "a joint pitches too close to 90° between samples",
+                });
+            }
+            let g = [big_omega / rho.cos(), big_omega, big_omega / rho.cos()];
+            let mut out = [(0.0, 0.0); 3];
+            for d in 0..3 {
+                if (ta[d] - tb[d]).abs() > g[d] + 1e-12 {
+                    return Err(Irregular {
+                        joint: j,
+                        reason: "a joint angle jumps by more than its proven bound",
+                    });
+                }
+                out[d] = (0.5 * (ta[d] + tb[d] - g[d]), 0.5 * (ta[d] + tb[d] + g[d]));
+            }
+            dof.push(out);
+        }
+        let ranges = (0..n)
+            .map(|j| self.range_bounds(a, b, j, omega[(j + n - 1) % n] + omega[j]))
+            .collect();
+        Ok(IntervalBounds {
+            dof,
+            dev,
+            tension,
+            ranges,
+        })
+    }
+
+    /// The certified bounds of joint `j`'s range measures over `[a, b]` given the bound
+    /// `big_omega` on its relative rotation's path length (see [`JointRangeLimit`]).
+    fn range_bounds(
+        &self,
+        a: &Sample,
+        b: &Sample,
+        j: usize,
+        big_omega: f64,
+    ) -> Option<[(f64, f64); 2]> {
+        let e = self.joint_range(j)?;
+        let lim = &self.spec.joint_ranges[e];
+        let n = a.pose.links.len();
+        let ra = joint_rotation(lim, &a.pose.links[(j + n - 1) % n], &a.pose.links[j]);
+        let rb = joint_rotation(lim, &b.pose.links[(j + n - 1) % n], &b.pose.links[j]);
+        let (ma, mb) = (range_measures(lim, &ra), range_measures(lim, &rb));
+        // Lipschitz factors: the swing angle (ball tilt / hinge off-axis) is 1-Lipschitz
+        // in the relative rotation; a swing–twist twist is 1 / cos(swing_max / 2).
+        let pi = std::f64::consts::PI;
+        let (swing_i, twist_i) = match lim.range {
+            crate::joint::JointRange::Ball { .. } => (0, 1),
+            crate::joint::JointRange::Hinge { .. } => (1, 0),
+        };
+        let swing_max = 0.5 * (ma[swing_i] + mb[swing_i] + big_omega);
+        let mut g = [0.0; 2];
+        g[swing_i] = big_omega;
+        g[twist_i] = if swing_max < pi - 1e-6 {
+            big_omega / (0.5 * swing_max).cos()
+        } else {
+            f64::INFINITY
+        };
+        let mut out = [(f64::NEG_INFINITY, f64::INFINITY); 2];
+        for i in 0..2 {
+            // A hinge turn is unwrapped near the range's middle: a bound of a half turn
+            // or more could straddle the wrap, so it bounds nothing.
+            let wraps = i == twist_i
+                && matches!(lim.range, crate::joint::JointRange::Hinge { .. })
+                && g[i] >= pi;
+            if g[i].is_finite() && !wraps && (ma[i] - mb[i]).abs() <= g[i] + 1e-12 {
+                out[i] = (0.5 * (ma[i] + mb[i] - g[i]), 0.5 * (ma[i] + mb[i] + g[i]));
+            }
+        }
+        Some(out)
+    }
+
+    /// Joint `j`'s range entry (index into the spec's joint ranges), if any.
+    fn joint_range(&self, j: usize) -> Option<usize> {
+        let n = self.ride.chain.links;
+        let p = &self.ride.pattern;
+        let key = (p.kind_of((j + n - 1) % n), p.kind_of(j));
+        self.spec
+            .joint_ranges
+            .iter()
+            .position(|r| (r.prev, r.next) == key)
+    }
+
+    /// The certified motion of every joint and link over `[a, b]`: the enclosure, the
+    /// joint path lengths `τ`, the link frame turns `ω`, the deviation bounds.
+    fn motion(&self, a: &Sample, b: &Sample) -> Result<IntervalMotion, Irregular> {
         let ride = self.ride;
         let curve = &ride.route.curve;
         let n = ride.chain.links;
@@ -3227,33 +3800,12 @@ impl SweepCtx<'_, '_> {
             }
             dev.push(0.5 * (da.bound + db.bound + g_dev));
         }
-        let (ta, tb) = (a.pose.tension, b.pose.tension);
-        let tension = (0.5 * (ta + tb - enc.dt), 0.5 * (ta + tb + enc.dt));
-        let mut dof = Vec::with_capacity(n);
-        for j in 0..n {
-            let big_omega = omega[(j + n - 1) % n] + omega[j];
-            let (ta, tb) = (a.pose.joint_angles[j].angles, b.pose.joint_angles[j].angles);
-            let rho = 0.5 * (ta[1].abs() + tb[1].abs() + big_omega);
-            if rho >= std::f64::consts::FRAC_PI_2 - 1e-3 {
-                return Err(Irregular {
-                    joint: j,
-                    reason: "a joint pitches too close to 90° between samples",
-                });
-            }
-            let g = [big_omega / rho.cos(), big_omega, big_omega / rho.cos()];
-            let mut out = [(0.0, 0.0); 3];
-            for d in 0..3 {
-                if (ta[d] - tb[d]).abs() > g[d] + 1e-12 {
-                    return Err(Irregular {
-                        joint: j,
-                        reason: "a joint angle jumps by more than its proven bound",
-                    });
-                }
-                out[d] = (0.5 * (ta[d] + tb[d] - g[d]), 0.5 * (ta[d] + tb[d] + g[d]));
-            }
-            dof.push(out);
-        }
-        Ok(IntervalBounds { dof, dev, tension })
+        Ok(IntervalMotion {
+            enc,
+            tau,
+            omega,
+            dev,
+        })
     }
 
     /// Bound `[a, b]`, bisecting while the bound is undecided against a limit or more than
@@ -3294,10 +3846,25 @@ impl SweepCtx<'_, '_> {
                 for d in &mut acc.dev {
                     d.bound = f64::INFINITY;
                 }
+                for r in &mut acc.ranges {
+                    for slot in r.iter_mut() {
+                        slot.2 = f64::INFINITY;
+                        slot.3 = f64::NEG_INFINITY;
+                    }
+                }
                 acc.t_bound = (f64::NEG_INFINITY, f64::INFINITY);
                 Ok(())
             }
             Ok(ib) => {
+                for (j, rb) in ib.ranges.iter().enumerate() {
+                    let (Some(rb), Some(e)) = (rb, self.joint_range(j)) else {
+                        continue;
+                    };
+                    for (slot, &(lo, hi)) in acc.ranges[e].iter_mut().zip(rb) {
+                        slot.2 = slot.2.max(hi);
+                        slot.3 = slot.3.min(lo);
+                    }
+                }
                 for (j, jb) in ib.dof.iter().enumerate() {
                     let pr = &mut acc.pairs[self.joint_pair[j]];
                     for (slot, &(lo, hi)) in pr.iter_mut().zip(jb) {
@@ -3338,6 +3905,30 @@ impl SweepCtx<'_, '_> {
                 }
                 // Not resolved against the worst sample of this pair.
                 if hi > pr[d].0.value + res || lo < pr[d].1.value - res {
+                    return true;
+                }
+            }
+        }
+        for (j, rb) in ib.ranges.iter().enumerate() {
+            let (Some(rb), Some(e)) = (rb, self.joint_range(j)) else {
+                continue;
+            };
+            let limits = JointMeasure::of(&self.spec.joint_ranges[e]);
+            let (Some((_, ma)), Some((_, mb))) = (acc.measures_at(a, j), acc.measures_at(b, j))
+            else {
+                continue;
+            };
+            for i in 0..2 {
+                let Some((llo, lhi)) = limits[i].1 else {
+                    continue;
+                };
+                let (lo, hi) = rb[i];
+                let (va, vb) = (ma[i], mb[i]);
+                if (hi > lhi && va.max(vb) <= lhi) || (lo < llo && va.min(vb) >= llo) {
+                    return true;
+                }
+                let slot = &acc.ranges[e][i];
+                if hi > slot.0.value + res || lo < slot.1.value - res {
                     return true;
                 }
             }
