@@ -13,9 +13,9 @@ use std::path::Path;
 
 use datum_core::geom::{
     canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox, EdgeKey,
-    EdgeKind, FaceKey, FemCase, FemOutcome, GeometryBackend, GeometryError, GeometryResult, Handle,
-    MateMeasurement, PathSpec, PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis,
-    RegionFace, SectionCut, Segment2D, SpineSample, TriMesh,
+    EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo, GeometryBackend, GeometryError,
+    GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats, PathSpec, PathSpecKind, PathUp,
+    PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut, Segment2D, SpineSample, TriMesh,
 };
 
 mod fem;
@@ -301,6 +301,9 @@ mod ffi {
         fn arena_len(self: &OcctCtx) -> usize;
         fn arena_epoch(self: &OcctCtx) -> u64;
         fn arena_truncate(self: Pin<&mut OcctCtx>, len: usize, epoch: u64) -> Result<()>;
+        // Geometry memo (P2): kept shapes live OUTSIDE the truncatable arena.
+        fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
+        fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -383,15 +386,33 @@ pub struct OcctBackend {
     ctx: cxx::UniquePtr<ffi::OcctCtx>,
     /// FEM configuration + the once-per-backend gmsh / ccx lookup (W4b).
     fem: fem::FemState,
+    /// The P2 geometry memo (`datum_core::geom::memo`): ON unless `DATUM_GEOM_MEMO=off`
+    /// when the backend is created; the kept shapes themselves live in the shim, outside
+    /// the truncatable arena.
+    memo: GeomMemo,
 }
 
 impl OcctBackend {
-    /// Create a fresh backend with an empty shape arena.
+    /// Create a fresh backend with an empty shape arena. The geometry memo is on unless
+    /// `DATUM_GEOM_MEMO` is `off` / `0` / `false` / `no` ([`GeomMemo::from_env`]).
     pub fn new() -> Self {
         OcctBackend {
             ctx: ffi::new_ctx(),
             fem: fem::FemState::default(),
+            memo: GeomMemo::from_env(),
         }
+    }
+
+    /// Switch the P2 geometry memo on or off for later lowerings (overrides the
+    /// `DATUM_GEOM_MEMO` environment default). Results are identical either way; only
+    /// the kernel work differs.
+    pub fn set_geom_memo(&mut self, enabled: bool) {
+        self.memo.set_enabled(enabled);
+    }
+
+    /// The geometry memo's counters so far (hits, kept shapes, fallbacks).
+    pub fn geom_memo_stats(&self) -> MemoStats {
+        self.memo.stats()
     }
 }
 
@@ -1014,6 +1035,22 @@ impl GeometryBackend for OcctBackend {
 
     fn arena_len(&self) -> Option<usize> {
         Some(self.ctx.arena_len())
+    }
+
+    fn geom_memo(&mut self) -> Option<&mut GeomMemo> {
+        Some(&mut self.memo)
+    }
+
+    fn memo_keep(&mut self, h: Handle) -> GeometryResult<MemoSlot> {
+        self.ctx.pin_mut().memo_keep(h.0).map(MemoSlot).map_err(err)
+    }
+
+    fn memo_instance(&mut self, slot: MemoSlot) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .memo_instance(slot.0)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {

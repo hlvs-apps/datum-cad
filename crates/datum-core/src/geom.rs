@@ -33,6 +33,10 @@
 //!    deliverables need. To WELD overlapping solids into ONE cuttable body use `fuse`
 //!    -> a folded [`GeometryBackend::fuse`] (a boolean weld); a `cut` against a
 //!    compound (a `union`/pattern) is the no-op hard error `E0468`.
+//!  - A STRUCTURALLY identical unplaced subtree (128 links from the same call) is built
+//!    once per backend and every other instance is a private copy of it — the backend
+//!    geometry memo ([`memo`], P2). The IR and every instance's identity and placement
+//!    are untouched; `DATUM_GEOM_MEMO=off` turns it off with identical results.
 //!  - Each union member's PLACEMENT is the connector-derived solve, not a local
 //!    heuristic: [`crate::assembly::build_graph`] + [`crate::assembly::solve`] are
 //!    the AUTHORITATIVE positioner. Every member's frame is DERIVED from the
@@ -56,6 +60,7 @@ use crate::ir::{
 use crate::span::Span;
 
 pub mod fem;
+pub mod memo;
 
 pub use fem::{
     FemBound, FemCase, FemChanges, FemExtremum, FemFixture, FemFixtureReport, FemForce,
@@ -63,6 +68,7 @@ pub use fem::{
     FemMeshSpec, FemOutcome, FemPrint, FemQuantity, FemRegionKind, FemReport, FemRun,
     FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone,
 };
+pub use memo::{GeomMemo, MemoSlot, MemoStats, StructId, GEOM_MEMO_ENV};
 
 /// An opaque handle to a shape owned by a [`GeometryBackend`]. It is an index
 /// into a backend-private arena; it is only meaningful to the backend that
@@ -1857,6 +1863,36 @@ pub trait GeometryBackend {
         None
     }
 
+    /// P2 — the backend's geometry MEMO ([`memo`]: the structural intern table, the
+    /// kept-shape index and its counters), consulted by the lowering to reuse identical
+    /// unplaced geometry instead of rebuilding it. `None` (the default) means the backend
+    /// does not memoize and the lowering builds every shape. A backend that returns
+    /// `Some` must also implement [`memo_keep`](Self::memo_keep) and
+    /// [`memo_instance`](Self::memo_instance).
+    fn geom_memo(&mut self) -> Option<&mut GeomMemo> {
+        None
+    }
+
+    /// P2 — KEEP a pristine deep copy of shape `h` OUTSIDE the truncatable shape arena
+    /// and return its slot. The copy shares no kernel topology with `h`, and no
+    /// [`arena_truncate`](Self::arena_truncate) ever releases it, so a memo slot can never
+    /// go stale. The default refuses (the lowering then simply builds every instance).
+    fn memo_keep(&mut self, _h: Handle) -> GeometryResult<MemoSlot> {
+        Err(GeometryError::new(
+            "this backend has no geometry memo storage (memo_keep unimplemented)",
+        ))
+    }
+
+    /// P2 — a FRESH arena handle holding a private deep copy of the kept shape `slot`
+    /// (from [`memo_keep`](Self::memo_keep)). Each call copies again, so two instances
+    /// never share kernel topology — exactly like two independent builds. The default
+    /// refuses.
+    fn memo_instance(&mut self, _slot: MemoSlot) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend has no geometry memo storage (memo_instance unimplemented)",
+        ))
+    }
+
     /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
 
@@ -2061,6 +2097,10 @@ pub enum StubNode {
     /// `datum-core` builds/tests with NO OCCT, and the determinism of the recorded
     /// hash is exercised without a kernel). The real OCCT backend reads the file.
     Imported { path: String, hash: String },
+    /// `memo_instance(slot)` (P2) — a private copy of the shape kept in memo `slot`
+    /// (recorded only when a test opts the stub into the geometry memo,
+    /// [`StubBackend::with_geom_memo`]).
+    MemoInstance { slot: usize },
 }
 
 /// A dependency-free [`GeometryBackend`] that records the construction graph
@@ -2080,6 +2120,12 @@ pub struct StubBackend {
     gens: Vec<u32>,
     /// Advances once per (non-empty) [`GeometryBackend::arena_truncate`].
     epoch: u32,
+    /// The P2 geometry memo — OFF unless a test opts in ([`StubBackend::with_geom_memo`]),
+    /// so the recorded call sequence stays the historical one by default.
+    memo: GeomMemo,
+    /// The kept memo nodes ([`GeometryBackend::memo_keep`]), OUTSIDE the truncatable
+    /// node arena — an arena truncate never touches them.
+    memo_store: Vec<StubNode>,
 }
 
 /// The stub's handle encoding — the same scheme as the OCCT shim: a handle is
@@ -2091,6 +2137,21 @@ impl StubBackend {
     /// A fresh, empty stub backend.
     pub fn new() -> Self {
         StubBackend::default()
+    }
+
+    /// A fresh stub backend with the P2 geometry memo switched ON (it is off by
+    /// default): a repeated structure is then recorded as a [`StubNode::MemoInstance`]
+    /// of the node kept at its first build. For the memo's own tests.
+    pub fn with_geom_memo() -> Self {
+        StubBackend {
+            memo: GeomMemo::new(true),
+            ..StubBackend::default()
+        }
+    }
+
+    /// The kept memo nodes, by [`MemoSlot`] index. For tests/inspection.
+    pub fn memo_nodes(&self) -> &[StubNode] {
+        &self.memo_store
     }
 
     /// The recorded construction nodes, in creation order (only the live ones after an
@@ -2783,6 +2844,30 @@ impl GeometryBackend for StubBackend {
 
     fn arena_len(&self) -> Option<usize> {
         Some(self.nodes.len())
+    }
+
+    fn geom_memo(&mut self) -> Option<&mut GeomMemo> {
+        Some(&mut self.memo)
+    }
+
+    fn memo_keep(&mut self, h: Handle) -> GeometryResult<MemoSlot> {
+        self.require(h)?;
+        let node = self
+            .node(h)
+            .cloned()
+            .ok_or_else(|| GeometryError::new("stub backend: memo_keep: no such node"))?;
+        self.memo_store.push(node);
+        Ok(MemoSlot(self.memo_store.len() - 1))
+    }
+
+    fn memo_instance(&mut self, slot: MemoSlot) -> GeometryResult<Handle> {
+        if slot.0 >= self.memo_store.len() {
+            return Err(GeometryError::new(format!(
+                "stub backend: memo slot {} is out of range",
+                slot.0
+            )));
+        }
+        Ok(self.push(StubNode::MemoInstance { slot: slot.0 }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3962,13 +4047,7 @@ pub fn build_channel(
         )
         .with_code("E0402"));
     };
-    let mut lowerer = Lowerer {
-        design,
-        backend,
-        cache: vec![None; design.shapes.len()],
-        placements: Vec::new(),
-        warnings: Vec::new(),
-    };
+    let mut lowerer = Lowerer::new(design, backend);
     lowerer.channel_build(
         shape,
         entry,
@@ -4015,13 +4094,7 @@ pub fn explode_imported_assembly(
         )
         .with_code("E0402"));
     };
-    let mut lowerer = Lowerer {
-        design,
-        backend,
-        cache: vec![None; design.shapes.len()],
-        placements: Vec::new(),
-        warnings: Vec::new(),
-    };
+    let mut lowerer = Lowerer::new(design, backend);
     lowerer.explode_assembly_members(asset, shape.span)
 }
 
@@ -4136,14 +4209,7 @@ fn lower_root(
     backend: &mut impl GeometryBackend,
     root: ShapeId,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    let mut lowerer = Lowerer {
-        design,
-        backend,
-        // `cache[i]` is the lowered handle for shape `ShapeId(i)`, once built.
-        cache: vec![None; design.shapes.len()],
-        placements: Vec::new(),
-        warnings: Vec::new(),
-    };
+    let mut lowerer = Lowerer::new(design, backend);
     match lowerer.lower_shape(root) {
         Ok(Some(h)) => {
             // The root itself is a placed member (covers a single-part design,
@@ -4333,16 +4399,104 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// NON-FATAL diagnostics raised while lowering (e.g. a `cut_opt` whose tool removed
     /// nothing, W0491), in lowering order. Surfaced by the `*_with_warnings` entry points.
     warnings: Vec<Diagnostic>,
+    /// P2: this lowering's structural memo plan ([`memo`]) — `None` when the backend
+    /// does not memoize (or its memo is switched off), and then every shape is built.
+    memo: Option<memo::MemoPlan>,
+}
+
+impl<'a, B: GeometryBackend> Lowerer<'a, B> {
+    /// A fresh walker over `design`, planning the backend geometry memo (P2) when the
+    /// backend has one switched on.
+    fn new(design: &'a Design, backend: &'a mut B) -> Self {
+        let memo = backend
+            .geom_memo()
+            .filter(|m| m.enabled())
+            .map(|m| m.plan(design));
+        Lowerer {
+            design,
+            backend,
+            // `cache[i]` is the lowered handle for shape `ShapeId(i)`, once built.
+            cache: vec![None; design.shapes.len()],
+            placements: Vec::new(),
+            warnings: Vec::new(),
+            memo,
+        }
+    }
 }
 
 impl<B: GeometryBackend> Lowerer<'_, B> {
     /// Lower one IR shape to a backend handle. Returns `Ok(None)` for a pure
-    /// construction datum (an axis), which has no geometry. Memoized: a shape
-    /// referenced by several parents is built once.
+    /// construction datum (an axis), which has no geometry. Memoized twice over: a shape
+    /// referenced by several parents is built once (the per-`ShapeId` cache), and a
+    /// shape STRUCTURALLY identical to one built before is served as a private copy of
+    /// it by the backend geometry memo (P2, [`memo`]) instead of being rebuilt. Only the
+    /// kernel work is shared: the IR shape keeps its own id, membership and placement.
     fn lower_shape(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
         if let Some(Some(h)) = self.cache.get(id.0) {
             return Ok(Some(*h));
         }
+        let sid = self.memo.as_ref().and_then(|plan| plan.struct_of(id));
+        if let Some(h) = sid.and_then(|sid| self.memo_instance(sid)) {
+            if let Some(slot) = self.cache.get_mut(id.0) {
+                *slot = Some(h);
+            }
+            return Ok(Some(h));
+        }
+        let side_effects = (self.warnings.len(), self.placements.len());
+        let built = self.build_shape(id)?;
+        if let (Some(sid), Some(h)) = (sid, built) {
+            // Belt and braces: an eligible kind's only product is its handle. A build that
+            // recorded a warning or a placement could not be replayed by a copy, so it is
+            // never kept (and therefore never served).
+            if (self.warnings.len(), self.placements.len()) == side_effects {
+                self.memo_keep(sid, h);
+            }
+        }
+        Ok(built)
+    }
+
+    /// P2: a fresh private copy of the kept shape of structure `sid`, or `None` (build it)
+    /// when none is kept or the backend refuses — a refusal forgets the entry, so the
+    /// shape is rebuilt; never an error, the memo only ever saves work.
+    fn memo_instance(&mut self, sid: memo::StructId) -> Option<Handle> {
+        let slot = self.backend.geom_memo()?.kept(sid)?;
+        let result = self.backend.memo_instance(slot);
+        let memo = self.backend.geom_memo()?;
+        match result {
+            Ok(h) => {
+                memo.note_hit();
+                Some(h)
+            }
+            Err(_) => {
+                memo.note_fallback(Some(sid));
+                None
+            }
+        }
+    }
+
+    /// P2: right after the FIRST build of a structure the design holds more than once,
+    /// keep a pristine copy of it (before any consumer sees the shape) for the later
+    /// instances. A refusal is counted and ignored (the instances are then built).
+    fn memo_keep(&mut self, sid: memo::StructId, h: Handle) {
+        if !self.memo.as_ref().is_some_and(|plan| plan.shared(sid)) {
+            return;
+        }
+        match self.backend.geom_memo() {
+            Some(memo) if memo.kept(sid).is_none() && memo.has_room() => {}
+            _ => return,
+        }
+        let result = self.backend.memo_keep(h);
+        if let Some(memo) = self.backend.geom_memo() {
+            match result {
+                Ok(slot) => memo.record_kept(sid, slot),
+                Err(_) => memo.note_fallback(None),
+            }
+        }
+    }
+
+    /// Build one IR shape (and, recursively, its inputs) with the kernel — the uncached
+    /// half of [`lower_shape`](Self::lower_shape), which owns the memo layers.
+    fn build_shape(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
         let shape = self.design.shapes.get(id.0).ok_or_else(|| {
             Diagnostic::error(
                 format!("internal error: dangling shape id {}", id.0),
@@ -9384,6 +9538,7 @@ mod tests {
                 StubNode::Sweep { .. } => "sweep",
                 StubNode::Loft { .. } => "loft",
                 StubNode::Imported { .. } => "imported",
+                StubNode::MemoInstance { .. } => "memo_instance",
             })
             .collect();
         assert_eq!(

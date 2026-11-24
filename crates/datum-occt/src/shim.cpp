@@ -20,6 +20,7 @@
 #include <fstream>
 #include <array>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -150,6 +151,8 @@
 #include <StlAPI_Writer.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_TShape.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
@@ -252,6 +255,95 @@ void OcctCtx::arena_truncate(std::size_t len, std::uint64_t mark_epoch) {
   shapes.resize(len);
   gens.resize(len);
   ++epoch;
+}
+
+// ---- the geometry MEMO (P2) ------------------------------------------------------
+// Every TShape of `s` (the root and all its sub-shapes), by identity. Membership tests
+// only — the set's pointer order never reaches a result.
+static void memo_collect_tshapes(const TopoDS_Shape& s,
+                                 std::set<const TopoDS_TShape*>& out) {
+  if (!out.insert(s.TShape().get()).second) {
+    return;  // a shared sub-shape: already walked
+  }
+  for (TopoDS_Iterator it(s, Standard_False, Standard_False); it.More(); it.Next()) {
+    memo_collect_tshapes(it.Value(), out);
+  }
+}
+
+// Whether `s` (or any sub-shape) is one of the TShapes in `src`.
+static bool memo_shares_tshape(const TopoDS_Shape& s,
+                               const std::set<const TopoDS_TShape*>& src,
+                               std::set<const TopoDS_TShape*>& seen) {
+  const TopoDS_TShape* t = s.TShape().get();
+  if (src.count(t) != 0) {
+    return true;
+  }
+  if (!seen.insert(t).second) {
+    return false;
+  }
+  for (TopoDS_Iterator it(s, Standard_False, Standard_False); it.More(); it.Next()) {
+    if (memo_shares_tshape(it.Value(), src, seen)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A deep copy (BRepBuilderAPI_Copy: geometry copied, no triangulation) that shares NO
+// TShape with its source, so a destructive boolean, a mesh or a tolerance fix applied to
+// one copy can never reach another — each instance behaves exactly like an independent
+// build. The copier returns a GEOMETRY-FREE part (an empty compound — e.g. a cut that
+// removed everything) unchanged, i.e. SHARED; such a shape is refused (the lowering then
+// simply rebuilds it), so the no-sharing contract is verified, never assumed.
+static TopoDS_Shape memo_deep_copy(const TopoDS_Shape& s, const char* what) {
+  if (s.IsNull()) {
+    throw std::runtime_error(std::string(what) + ": the shape is null");
+  }
+  BRepBuilderAPI_Copy copier(s, /*copyGeom=*/Standard_True, /*copyMesh=*/Standard_False);
+  if (!copier.IsDone()) {
+    throw std::runtime_error(std::string(what) + ": the deep copy failed");
+  }
+  TopoDS_Shape out = copier.Shape();
+  if (out.IsNull()) {
+    throw std::runtime_error(std::string(what) + ": the deep copy is null");
+  }
+  std::set<const TopoDS_TShape*> src;
+  memo_collect_tshapes(s, src);
+  std::set<const TopoDS_TShape*> seen;
+  if (memo_shares_tshape(out, src, seen)) {
+    throw std::runtime_error(std::string(what) +
+                             ": the copy would share topology with its source (a "
+                             "geometry-free part); not memoized");
+  }
+  return out;
+}
+
+std::size_t OcctCtx::memo_keep(std::size_t h) {
+  try {
+    memo_shapes.push_back(memo_deep_copy(at(h), "memo_keep"));
+    return memo_shapes.size() - 1;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT memo_keep: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;  // already a clear std::runtime_error (e.g. a stale arena handle)
+  } catch (...) {
+    throw std::runtime_error("OCCT memo_keep: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::memo_instance(std::size_t slot) {
+  try {
+    if (slot >= memo_shapes.size()) {
+      throw std::runtime_error("memo_instance: memo slot out of range");
+    }
+    return push(memo_deep_copy(memo_shapes[slot], "memo_instance"));
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT memo_instance: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT memo_instance: unknown C++ exception");
+  }
 }
 
 std::size_t OcctCtx::cylinder(double diameter, double height) {
