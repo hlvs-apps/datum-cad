@@ -197,3 +197,46 @@ fn check_warns_about_keyed_conditional_retention() {
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("E0731"), "{stderr}");
 }
+
+#[test]
+fn a_blocked_assembly_motion_writes_nothing() {
+    // Review 2 (probe): a bridge on the cup over the hanger — the ball cannot come down
+    // through it (it must rise ~6 mm to clear the hooks), so the snap joint cannot be put
+    // together. `build -o` used to PASS and write; now E0737, exit 1, nothing written.
+    let dir = tmp("bridge");
+    let src = pair(SNAP, false).replace(
+        "let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);",
+        "let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, \
+         move(box(20mm, 2mm, 4mm + j.receiver_bottom + j.mover_top + 6.2mm), 0mm, 7mm, 0mm), \
+         move(box(20mm, 15mm, 1mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top + 5.2mm));",
+    );
+    let src = write(&dir, "bridge.datum", &src);
+    let out = dir.join("bridge.stl");
+    let (code, _, stderr) = run(&["build", &src, "-o", out.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("E0737"), "{stderr}");
+    assert!(
+        !out.exists(),
+        "a joint that cannot be assembled must not be written"
+    );
+}
+
+#[test]
+fn a_blocked_keyed_turn_writes_nothing() {
+    // Review 2: a post next to the hanger's bar stops its 90° assembly turn.
+    let dir = tmp("keyedpost");
+    let src = pair(KEYED, false).replace(
+        "let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);",
+        "let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, \
+         move(box(4mm, 4mm, 4mm + j.receiver_bottom + j.mover_top + 2mm), 16mm, 7mm, 0mm));",
+    );
+    let src = write(&dir, "post.datum", &src);
+    let out = dir.join("post.stl");
+    let (code, _, stderr) = run(&["build", &src, "-o", out.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("E0737") || stderr.contains("E0734"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+}
