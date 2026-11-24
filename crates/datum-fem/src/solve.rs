@@ -141,7 +141,9 @@ pub struct SafetyFactor {
     pub strength: f64,
 }
 
-/// Wall-clock timings of one solve.
+// gstack-shortcut(dec-1f1d6b27): no enforced budgets, upgrade when measured timings exceed the aims
+/// Wall-clock timings of one solve (measured and reported only; no budget
+/// is enforced besides the per-subprocess timeout).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Timings {
     /// gmsh run + parse.
