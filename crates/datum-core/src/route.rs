@@ -75,11 +75,16 @@
 //! `(τ_0 + τ_1) / p`, its upright frame by at most that plus the `up` projection's
 //! sensitivity, so each angle changes by at most a known `G`, LINEAR in the travel; hence on
 //! `[a, b]` the angle never exceeds `(θ_a + θ_b + G) / 2`. Intervals are bisected until that
-//! bound is within the requested resolution of the worst sample (or decides a limit). The
-//! bound assumes each joint parameter and the tensioner move monotonically within one
-//! interval (the sampler checks forward motion and endpoint consistency `|θ_a - θ_b| ≤ G`
-//! for every interval and refines — or fails with [`RouteError::MotionIrregular`] — when
-//! either is violated).
+//! bound is within the requested resolution of the worst sample (or decides a limit).
+//!
+//! The certificate holds under one stated REGULARITY assumption: within one interval every
+//! joint parameter and the tensioner travel move monotonically (so the endpoint differences
+//! bound the travel in between). The sampler checks what it can — forward joint motion and
+//! endpoint consistency `|θ_a - θ_b| ≤ G` on every interval — and refines, or fails with
+//! [`RouteError::MotionIrregular`] at the finest level; a tensioner extremum strictly inside
+//! an interval is NOT detected (its excursion is second order in the step, and the `W·Δt`
+//! term it affects is small next to the joints' own travel). Dense brute-force sampling in
+//! the tests never exceeds the certified bounds.
 
 use std::collections::BTreeMap;
 
@@ -223,7 +228,9 @@ pub enum RouteError {
         /// The residual at the travel's upper end.
         residual_at_max: f64,
     },
-    /// The closure root-finder ran out of iterations.
+    /// The closure root-finder did not reach [`CLOSURE_TOL`]: it ran out of iterations, or
+    /// the residual JUMPS across zero (a joint switching between pitch-sphere crossings, a
+    /// path grazing a pitch sphere) so no tensioner position closes the loop there.
     ClosureNotConverged {
         /// The phase (mm).
         phase: f64,
@@ -1831,8 +1838,13 @@ fn solve_tension(
         if e.residual.abs() < best.residual.abs() {
             best = e.clone();
         }
-        if e.residual.abs() <= CLOSURE_TOL || (b.t - a.t) <= width_tol {
+        if e.residual.abs() <= CLOSURE_TOL {
             return Ok((best, evals));
+        }
+        if (b.t - a.t) <= width_tol {
+            // The bracket collapsed onto a sign change the residual JUMPS across (a joint
+            // switching crossings): no closure there, never a silent "closed".
+            break;
         }
         if (e.residual < 0.0) == (fb < 0.0) {
             fb = e.residual;
@@ -1849,9 +1861,6 @@ fn solve_tension(
             }
             side = 1;
         }
-    }
-    if best.residual.abs() <= CLOSURE_TOL * 10.0 {
-        return Ok((best, evals));
     }
     Err(RouteError::ClosureNotConverged {
         phase,
@@ -2524,7 +2533,11 @@ impl<'a> Ride<'a> {
             spec,
         };
         let span_len = end - spec.start_phase;
-        let n0 = ((span_len / (self.chain.pitch / 8.0)).ceil() as usize).max(4);
+        // An initial grid of pitch / 8 (each joint travels about that per step), never more
+        // than half the sample budget: coarser steps stay sound, their bounds just open up.
+        let n0 = (span_len / (self.chain.pitch / 8.0))
+            .ceil()
+            .clamp(4.0, (spec.max_samples / 2).max(4) as f64) as usize;
         let mut prev = first;
         let t_start = prev.pose.tension;
         for i in 1..=n0 {
