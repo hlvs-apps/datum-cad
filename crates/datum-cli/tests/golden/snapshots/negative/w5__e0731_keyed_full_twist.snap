@@ -903,6 +903,8 @@ design: Design {
                 twist: 3.141592653589793,
             },
             hold: 0.5,
+            hold_set: false,
+            max_insert: 50.0,
             sized_for: None,
             sizing: FdmSettings {
                 running_clearance: Quantity {

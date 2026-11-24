@@ -1,6 +1,6 @@
 fn main() {
     process fdm;
-    let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
+    let j = ball_joint(10mm, 20deg, 360deg, snap, pla, 0.5N, 500N);
     let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
     let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);
     cup.material = pla; cup.process = fdm { xy_tolerance: 0.35mm };
