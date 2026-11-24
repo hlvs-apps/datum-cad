@@ -51,6 +51,16 @@ struct OcctCtx {
   std::uint64_t arena_epoch() const;
   void arena_truncate(std::size_t len, std::uint64_t epoch);
 
+  // Geometry memo (P2 — reuse structurally identical unplaced geometry). Kept shapes live
+  // in `memo_shapes`, OUTSIDE the truncatable arena: `arena_truncate` never releases one,
+  // so a memo slot can never go stale. `memo_keep(h)` stores a PRISTINE deep copy of
+  // `at(h)` (geometry copied, no mesh) and returns its slot; `memo_instance(slot)` pushes
+  // a FRESH deep copy of the kept shape into the arena and returns its handle, so two
+  // instances never share kernel topology (exactly like two independent builds).
+  std::vector<TopoDS_Shape> memo_shapes;
+  std::size_t memo_keep(std::size_t h);
+  std::size_t memo_instance(std::size_t slot);
+
   // Primitives.
   std::size_t cylinder(double diameter, double height);
   // A solid right circular cone/frustum: base radius `base_r`, top radius
