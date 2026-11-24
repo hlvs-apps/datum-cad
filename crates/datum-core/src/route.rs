@@ -151,6 +151,10 @@ const DEV_SAMPLES: usize = 16;
 /// How far a complete span's end tension may differ from its start (mm).
 const PERIOD_TOL: f64 = 1e-5;
 const UP_BOUND_MAX_DEPTH: u32 = 10;
+/// The absolute slack (mm / spine-parameter units) on a PROVEN-monotone quantity's
+/// endpoint difference: the two samples are closure solutions to within the solver's
+/// tolerances ([`CLOSURE_TOL`], [`PLACE_TOL`]), so their difference is known to about that.
+const MONOTONE_SLACK: f64 = 1e-6;
 /// Bootstrap rounds of the per-interval rate enclosure before the interval is split.
 const ENCLOSE_ROUNDS: usize = 8;
 
@@ -2813,7 +2817,8 @@ impl<'a> Ride<'a> {
             0.0
         };
         for _ in 0..ENCLOSE_ROUNDS {
-            let (rates, rate_t) = self.rate_bounds(a, &radius, radius_t, u0p)?;
+            let br = self.rate_bounds(a, &radius, radius_t, u0p)?;
+            let (rates, rate_t) = (&br.rates, br.rate_t);
             let fits = (1..n).all(|j| rates[j] * h <= radius[j]) && rate_t * h <= radius_t;
             if fits {
                 return Ok(Enclosure {
@@ -2821,6 +2826,11 @@ impl<'a> Ride<'a> {
                     dt: rate_t * h,
                     radius,
                     radius_t,
+                    monotone: br.monotone,
+                    monotone_t: br.monotone_t,
+                    sin_rear: br.sin_rear,
+                    sin_front: br.sin_front,
+                    dw: br.dw,
                 });
             }
             for j in 1..n {
@@ -2842,7 +2852,7 @@ impl<'a> Ride<'a> {
         radius: &[f64],
         radius_t: f64,
         u0p: f64,
-    ) -> Result<(Vec<f64>, f64), Irregular> {
+    ) -> Result<BoxRates, Irregular> {
         let n = self.chain.links;
         let curve = &self.route.curve;
         let reach = a.pose.tension.abs() + radius_t;
@@ -2876,6 +2886,9 @@ impl<'a> Ride<'a> {
         let mut big_a = Iv::point(1.0);
         let mut big_b = Iv::point(0.0);
         let mut per_joint = Vec::with_capacity(n);
+        let mut sin_rear = vec![1.0; n];
+        let mut sin_front = vec![1.0; n];
+        let mut dw = vec![0.0; n];
         for k in 1..=n {
             let (jp, jk) = (k - 1, k % n);
             let m = sub(q(k), q(k - 1));
@@ -2900,6 +2913,14 @@ impl<'a> Ride<'a> {
                 }
                 Ok(Iv::new((th + g).cos(), (th - g).max(0.0).cos()))
             };
+            // The chord–tangent angles' sine bounds (the same enclosure, below 90°).
+            let sine = |j: usize| {
+                let th = dot(c, tangent[j]).clamp(-1.0, 1.0).acos();
+                (th + gc + turn[j]).min(half_pi).sin()
+            };
+            sin_rear[jp] = sine(jp);
+            sin_front[jp] = sine(jk);
+            dw[jp] = weight[jk].sub(weight[jp]).mag();
             let num = speed[jp].mul(cosine(jp)?);
             let den = speed[jk].mul(cosine(jk)?);
             let alpha = num.div(den).ok_or(Irregular {
@@ -2930,12 +2951,30 @@ impl<'a> Ride<'a> {
             Iv::point(0.0)
         };
         let inflate = 1.0 + 1e-9;
+        // A rate interval that excludes zero (with a rounding margin) proves the quantity
+        // monotone over the box: `du_0/dφ > 0` always (the phase is joint 0's arc length).
+        let excludes_zero = |iv: Iv| {
+            let tol = 1e-9 * iv.mag() + 1e-15;
+            iv.lo > tol || iv.hi < -tol
+        };
         let mut rates = Vec::with_capacity(n);
+        let mut monotone = Vec::with_capacity(n);
         rates.push(u0p * inflate);
+        monotone.push(true);
         for &(ak, bk) in &per_joint {
-            rates.push(ak.add(bk.mul(t_rate)).mag() * u0p * inflate);
+            let iv = ak.add(bk.mul(t_rate));
+            rates.push(iv.mag() * u0p * inflate);
+            monotone.push(excludes_zero(iv));
         }
-        Ok((rates, t_rate.mag() * u0p * inflate))
+        Ok(BoxRates {
+            rates,
+            rate_t: t_rate.mag() * u0p * inflate,
+            monotone,
+            monotone_t: self.family.has_travel() && excludes_zero(t_rate),
+            sin_rear,
+            sin_front,
+            dw,
+        })
     }
 
     /// The end phase of `span` starting at sample `first`, and whether the span is a
@@ -3588,6 +3627,35 @@ struct Enclosure {
     du: Vec<f64>,
     /// `sup |dt/dφ| · h` — a bound on the tensioner's total variation.
     dt: f64,
+    /// Per joint: whether `u_j` is PROVEN monotone over the box (its rate interval excludes
+    /// 0) — then its total variation is exactly its endpoint difference.
+    monotone: Vec<bool>,
+    /// Whether the tensioner travel is proven monotone over the box.
+    monotone_t: bool,
+    /// Per link `k`: an upper bound of `sin` of the angle between its chord and the track
+    /// tangent at its REAR joint (`k`) over the box.
+    sin_rear: Vec<f64>,
+    /// … and at its FRONT joint (`k + 1`).
+    sin_front: Vec<f64>,
+    /// Per link `k`: a bound on `|W(u_(k+1)) − W(u_k)|` over the box (the tensioner weights).
+    dw: Vec<f64>,
+}
+
+/// What [`Ride::rate_bounds`] proves over one box.
+struct BoxRates {
+    /// `D_j ≥ |du_j/dφ|`.
+    rates: Vec<f64>,
+    /// `D_t ≥ |dt/dφ|`.
+    rate_t: f64,
+    /// Per joint: the rate interval excludes zero (monotone).
+    monotone: Vec<bool>,
+    /// The tensioner's rate interval excludes zero.
+    monotone_t: bool,
+    /// Per link: `sin` bounds of the chord–tangent angles at its rear / front joint.
+    sin_rear: Vec<f64>,
+    sin_front: Vec<f64>,
+    /// Per link: `|W_(k+1) − W_k|` bound.
+    dw: Vec<f64>,
 }
 
 /// The certified bounds of one interval.
@@ -3752,29 +3820,68 @@ impl SweepCtx<'_, '_> {
                 reason: "the tensioner moves farther than its proven rate allows",
             });
         }
-        // Joint path-length bounds τ_j (over the joint's box, any t in the tensioner box).
-        let mut tau = Vec::with_capacity(n);
+        // The total variations: a quantity PROVEN monotone over the box (its rate interval
+        // excludes zero, `BoxRates`) varies by exactly its endpoint difference; otherwise
+        // by at most its rate bound times `h`.
+        // (+ MONOTONE_SLACK: the samples are closure solutions to within the solver's
+        // tolerances, so their endpoint difference is known to about that much.)
+        let tv_t = if enc.monotone_t {
+            ((b.pose.tension - a.pose.tension).abs() + MONOTONE_SLACK).min(enc.dt)
+        } else {
+            enc.dt
+        };
+        let mut du = Vec::with_capacity(n);
         for j in 0..n {
-            let (lo, hi) = (a.us[j] - rad(j), a.us[j] + rad(j));
             if (b.us[j] - a.us[j]).abs() > enc.du[j] * (1.0 + 1e-9) + 1e-12 {
                 return Err(Irregular {
                     joint: j,
                     reason: "a joint moves farther than its proven rate allows",
                 });
             }
+            du.push(if enc.monotone[j] {
+                ((b.us[j] - a.us[j]).abs() + MONOTONE_SLACK).min(enc.du[j])
+            } else {
+                enc.du[j]
+            });
+        }
+        // Joint path-length bounds τ_j = τp_j (along the spine) + W·TV(t) (the tensioner
+        // sliding the spine), over the joint's box, any t in the tensioner box. Along the
+        // spine: |∂P_t/∂u| ≤ |P_0'| + |t||W'|, so a monotone joint travels at most the base
+        // arc length between its endpoints (proven arc-length bound) + |t|·|W'|·Δu.
+        let arc_err = 2.0 * ride.route.length_error_bound();
+        let mut tau = Vec::with_capacity(n);
+        let mut tau_path = Vec::with_capacity(n);
+        for (j, &duj) in du.iter().enumerate() {
+            let (lo, hi) = (a.us[j] - rad(j), a.us[j] + rad(j));
             let w = curve.range_max(&ride.w0, lo, hi);
-            tau.push(speed(lo, hi) * enc.du[j] + w * enc.dt);
+            let mut tp = speed(lo, hi) * duj;
+            if enc.monotone[j] {
+                let arc0 = (ride.route.arc_at_param(b.us[j]) - ride.route.arc_at_param(a.us[j]))
+                    .abs()
+                    + arc_err;
+                let wd = curve.range_max(&ride.vw, lo, hi);
+                tp = tp.min(arc0 + reach * wd * duj);
+            }
+            tau_path.push(tp);
+            tau.push(tp + w * tv_t);
         }
         // Link frame rotation (path length) bounds ω_k and deviation bounds.
         let mut omega = Vec::with_capacity(n);
         let mut dev = Vec::with_capacity(n);
         for k in 0..n {
             let k1 = (k + 1) % n;
-            let alpha = (tau[k] + tau[k1]) / p;
+            // The chord x = (q_(k+1) − q_k) / p has constant length, so ẋ = ċ / p with ċ ⟂ x:
+            // only the joints' velocity components PERPENDICULAR to the chord turn it —
+            // |q̇_j^⊥| ≤ |∂P_t/∂u|·|u̇_j|·sin(chord, tangent) along the spine, and the
+            // tensioner slides both joints by (W_(k+1) − W_k)·d·ṫ relative to each other.
+            let alpha = (enc.sin_rear[k] * tau_path[k]
+                + enc.sin_front[k] * tau_path[k1]
+                + enc.dw[k] * tv_t)
+                / p;
             let ma = 0.5 * (param(a, k) + param(a, k + 1));
             let mr = 0.5 * (rad(k) + rad(k + 1));
             let mu = curve.range_max(&ride.up_rate, ma - mr, ma + mr);
-            let beta = mu * 0.5 * (enc.du[k] + enc.du[k1]);
+            let beta = mu * 0.5 * (du[k] + du[k1]);
             let psi_lb = 0.5 * (a.psi[k] + b.psi[k] - alpha - beta);
             if psi_lb.is_nan() || psi_lb < PSI_MIN || !beta.is_finite() {
                 return Err(Irregular {
@@ -3782,15 +3889,14 @@ impl SweepCtx<'_, '_> {
                     reason: "a link's frame comes too close to degenerate between samples",
                 });
             }
-            // |Ω| ≤ √(|ẋ|² + |ż|²) and |ż| ≤ c·|ẋ| + |û'|/sin ψ (c = 1 + cot ψ), so
-            // |Ω| ≤ √(1 + c²)·|ẋ| + |û'|/sin ψ pointwise; integrate.
-            let c = 1.0 + psi_lb.cos() / psi_lb.sin();
-            omega.push((1.0 + c * c).sqrt() * alpha + beta / psi_lb.sin());
+            // The frame (x, y, z) turns at |Ω|² = |ẋ|² + (ż·y)² (|ẋ|² = Ω_y² + Ω_z²), and
+            // ż·y = −(û'·y − cos ψ · ẋ·y) / sin ψ (z = (û − (û·x)x) / sin ψ), so
+            // |Ω| ≤ |ẋ| / sin ψ + |û'| / sin ψ pointwise; integrate.
+            omega.push((alpha + beta) / psi_lb.sin());
             // Deviation: chord points move ≤ max τ, their path points ≤ V·|Δũ| + W·|Δt|.
             let (lo, hi) = (param(a, k) - rad(k), param(a, k + 1) + rad(k + 1));
             let w = curve.range_max(&ride.w0, lo, hi);
-            let g_dev =
-                tau[k].max(tau[k1]) + speed(lo, hi) * enc.du[k].max(enc.du[k1]) + w * enc.dt;
+            let g_dev = tau[k].max(tau[k1]) + speed(lo, hi) * du[k].max(du[k1]) + w * tv_t;
             let (da, db) = (&a.pose.links[k].deviation, &b.pose.links[k].deviation);
             if da.sampled > db.bound + g_dev + 1e-12 || db.sampled > da.bound + g_dev + 1e-12 {
                 return Err(Irregular {
@@ -3800,6 +3906,8 @@ impl SweepCtx<'_, '_> {
             }
             dev.push(0.5 * (da.bound + db.bound + g_dev));
         }
+        let mut enc = enc;
+        enc.dt = tv_t;
         Ok(IntervalMotion {
             enc,
             tau,

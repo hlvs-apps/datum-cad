@@ -442,6 +442,8 @@ struct Partition {
     turn: Vec<Vec<f64>>,
     /// The prefix sums of the tensioner variation bounds.
     tension: Vec<f64>,
+    /// Per sample: the chain placed (member placements rel. the track member).
+    placed: Vec<ride::RidePlacement>,
     /// Whether some interval could not be enclosed even at the finest split (its bounds are
     /// infinite: nothing across it is certified).
     capped: bool,
@@ -450,6 +452,7 @@ struct Partition {
 impl Partition {
     fn build(
         ride: &Ride<'_>,
+        setup: &RideSetup,
         start: &RideSample,
         end: f64,
         pitch: f64,
@@ -513,11 +516,13 @@ impl Partition {
             }
             tension[i + 1] = tension[i] + m.as_ref().map(|m| m.tension).unwrap_or(f64::INFINITY);
         }
+        let placed = samples.iter().map(|s| setup.place(s.pose())).collect();
         Ok(Partition {
             samples,
             travel,
             turn,
             tension,
+            placed,
             capped,
         })
     }
@@ -538,7 +543,6 @@ impl Partition {
 }
 
 struct ClearCtx<'r, B: GeometryBackend> {
-    setup: &'r RideSetup,
     carriers: &'r [Carrier],
     /// Per member: its placed handle at the build pose and its build-pose bbox.
     bodies: Vec<Option<(Handle, BBox)>>,
@@ -573,12 +577,17 @@ impl<B: GeometryBackend> ClearCtx<'_, B> {
     /// A lower bound of the distance (mm) between members `a` and `b` with the chain at
     /// `pose`: the bounding-box gap when it alone is at least `enough`, else the kernel
     /// distance (never below the box gap). `None`: unmeasurable.
-    fn lower(&mut self, a: usize, b: usize, pose: &route::ChainPose, enough: f64) -> Option<f64> {
+    fn lower(
+        &mut self,
+        a: usize,
+        b: usize,
+        placed: &ride::RidePlacement,
+        enough: f64,
+    ) -> Option<f64> {
         let (Some((ha, ba)), Some((hb, bb))) = (self.bodies[a], self.bodies[b]) else {
             return None;
         };
-        let placed = self.setup.place(pose);
-        let (da, db) = (self.delta(a, &placed), self.delta(b, &placed));
+        let (da, db) = (self.delta(a, placed), self.delta(b, placed));
         let gap = box_gap(&moved_box(&ba, &da), &moved_box(&bb, &db));
         if gap >= enough {
             return Some(gap);
@@ -637,7 +646,7 @@ fn certify_pair<B: GeometryBackend>(
             if let Some(v) = memo[i] {
                 return v;
             }
-            let v = ctx.lower(a, b, part.samples[i].pose(), enough);
+            let v = ctx.lower(a, b, &part.placed[i], enough);
             if let Some(x) = v {
                 if x < res.min_sampled.0 {
                     res.min_sampled = (x, part.samples[i].pose().phase);
@@ -838,13 +847,12 @@ fn clearance_sweep(
     // The partition (closure solves only), then each pair over it.
     let part = match ride_obj.sample_at(start, None).and_then(|first| {
         let (end, _) = ride_obj.span_from(span, &first)?;
-        Partition::build(ride_obj, &first, end, setup.chain.pitch)
+        Partition::build(ride_obj, setup, &first, end, setup.chain.pitch)
     }) {
         Ok(p) => p,
         Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
     };
     let mut ctx = ClearCtx {
-        setup,
         carriers,
         bodies,
         radius,

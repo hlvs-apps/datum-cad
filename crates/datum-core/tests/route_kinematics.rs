@@ -931,3 +931,84 @@ fn the_stub_backend_cannot_sample_a_spine() {
         err.message
     );
 }
+
+/// The angle (rad) of the rotation between two link frames.
+fn frame_turn(a: &datum_core::route::LinkPose, b: &datum_core::route::LinkPose) -> f64 {
+    // trace(Ra^T Rb) = x_a·x_b + y_a·y_b + z_a·z_b
+    let tr = dot(a.x, b.x) + dot(a.y, b.y) + dot(a.z, b.z);
+    ((tr - 1.0) / 2.0).clamp(-1.0, 1.0).acos()
+}
+
+/// W6b: `Ride::motion_between`'s certified per-link travel / turn and tensioner bounds hold
+/// against DENSE sampling inside each interval (the path length and rotation path of every
+/// link frame, the tensioner's variation), on the paddle square (arcs + straights) and the
+/// conveyor loop (a tensioner, S-bends, a vertical tower) — the bounds the clearance check
+/// relies on, including the monotone (endpoint-difference) and chord-perpendicular terms.
+#[test]
+fn link_motion_bounds_hold_under_dense_sampling() {
+    let (route_a, tens_a, chain_a, pattern_a) = paddle_square();
+    let (_, route_b, tens_b, chain_b) = conveyor_ride_parts();
+    let cases = [
+        (route_a, tens_a, chain_a, pattern_a),
+        (route_b, tens_b, chain_b, LinkPattern::uniform("link")),
+    ];
+    for (route, tens, chain, pattern) in &cases {
+        let ride = Ride::new(route, tens, *chain, pattern.clone()).unwrap();
+        let n = chain.links;
+        let len = route.length();
+        let mut checked = 0;
+        for i in 0..40 {
+            let a_phase = len * (i as f64 + 0.13) / 40.0;
+            for h in [0.05, 0.2, 0.8, 3.0] {
+                let a = ride.sample_at(a_phase, None).unwrap();
+                let b = ride.sample_at(a_phase + h, Some(a.pose().tension)).unwrap();
+                let Some(m) = ride.motion_between(&a, &b) else {
+                    continue;
+                };
+                checked += 1;
+                // Dense sub-sampling of the true motion (each pose a closure solution to within
+                // the solver's tolerances: the summed steps carry that noise, hence the 1e-5).
+                let steps = 40;
+                let mut prev = a.pose().clone();
+                let mut travel = vec![0.0; n];
+                let mut turn = vec![0.0; n];
+                let mut tension = 0.0;
+                for s in 1..=steps {
+                    let ph = a_phase + h * s as f64 / steps as f64;
+                    let cur = ride.pose(ph).unwrap();
+                    for k in 0..n {
+                        travel[k] += norm(sub(cur.links[k].origin, prev.links[k].origin));
+                        turn[k] += frame_turn(&prev.links[k], &cur.links[k]);
+                    }
+                    tension += (cur.tension - prev.tension).abs();
+                    prev = cur;
+                }
+                for k in 0..n {
+                    assert!(
+                        travel[k] <= m.travel[k] * (1.0 + 1e-9) + 1e-5,
+                        "phase {a_phase} h {h} link {k}: travel {} > bound {} (arc err {}, arc {} -> {}, t {} -> {})",
+                        travel[k],
+                        m.travel[k],
+                        route.length_error_bound(),
+                        a.pose().joints[k].arc,
+                        b.pose().joints[k].arc,
+                        a.pose().tension,
+                        b.pose().tension
+                    );
+                    assert!(
+                        turn[k] <= m.turn[k] * (1.0 + 1e-9) + 1e-6,
+                        "phase {a_phase} h {h} link {k}: turn {} > bound {}",
+                        turn[k],
+                        m.turn[k]
+                    );
+                }
+                assert!(
+                    tension <= m.tension + 1e-5,
+                    "tension {tension} > {}",
+                    m.tension
+                );
+            }
+        }
+        assert!(checked >= 20, "too few enclosable intervals: {checked}");
+    }
+}
