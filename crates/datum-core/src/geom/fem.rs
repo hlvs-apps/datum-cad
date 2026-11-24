@@ -739,7 +739,8 @@ impl FemIndeterminate {
     pub fn hint(&self) -> String {
         match self {
             FemIndeterminate::NoKernel { .. } => {
-                "build datum with the OCCT backend (`--features occt`) to run FEM".to_string()
+                "build datum with the OCCT backend (the default `occt` feature) to run FEM"
+                    .to_string()
             }
             FemIndeterminate::ToolMissing { hint, .. }
             | FemIndeterminate::ToolUnusable { hint, .. } => hint.clone(),
