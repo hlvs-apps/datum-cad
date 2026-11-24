@@ -9,4 +9,241 @@ stderr: 0 bytes
 OK: hex_post [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for hex_post (fdm)
 ----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "hex_post",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                1,
+            ),
+        ),
+        span: 1394..1446,
+    },
+]
+args of `hex_post`: Ok(
+    ArgModel {
+        fn_name: "hex_post",
+        callee: "hex_post",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [
+            ArgRow {
+                name: "across_flats",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 12.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "height",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 25.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                1,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Axis,
+            span: 1798..1807,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Extrude {
+                profile: ProfileId(
+                    0,
+                ),
+                height: Quantity {
+                    value: 25.0,
+                    dim: Length,
+                },
+            },
+            span: 1773..1808,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+    ],
+    profiles: [
+        Regular {
+            n: Quantity {
+                value: 6.0,
+                dim: Count,
+            },
+            across_flats: Quantity {
+                value: 12.0,
+                dim: Length,
+            },
+        },
+    ],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "across_flats > 0mm",
+            span: 1552..1572,
+        },
+        Requirement {
+            holds: true,
+            description: "height > 0mm",
+            span: 1637..1651,
+        },
+    ],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
 ----- end -----

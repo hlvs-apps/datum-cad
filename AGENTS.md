@@ -250,10 +250,17 @@ docker run --rm --network host --init \
   `crates/datum-cli/tests/golden_check.rs` pins `datum check`'s exit code,
   stdout and stderr for every example under `examples/` (each file, and each
   sub-directory as a module) and for every negative units/typeck fixture in
-  `crates/datum-cli/tests/golden/negative/`, one insta snapshot per case in
+  `crates/datum-cli/tests/golden/negative/`, plus small accepted VALUE
+  fixtures in `crates/datum-cli/tests/golden/positive/` (every unit suffix,
+  Count/ratio arithmetic, derived defaults), one insta snapshot per case in
   `crates/datum-cli/tests/golden/snapshots/`. Byte-exact (each stream's raw
-  length + SHA-256) with an ANSI-stripped copy for readable per-case diffs. A
-  new example fails until its snapshot is blessed. After an INTENDED change:
+  length + SHA-256) with an ANSI-stripped copy for readable per-case diffs.
+  Because a successful `datum check` prints only a headline, every case that
+  EVALUATES also snapshots its computed VALUES: each emit's parameter values,
+  the full IR `Design` and the kernel-free assembly solve, rendered with
+  `{:#?}` (exact round-trip `f64`), so a change that shifts any number fails
+  even when no message changes. A new example fails until its snapshot is
+  blessed. After an INTENDED change:
 
   ```sh
   INSTA_UPDATE=always cargo test -p datum-cli --test golden_check   # bless (also deletes stale snapshots)

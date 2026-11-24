@@ -1,0 +1,338 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/positive/count_ratio_arithmetic.datum
+exit: 0
+stdout: 135 bytes, sha256 e299bcf6435a8c8b2b10f7b923f941212efec4cfdf436e091b46adb0a837de25
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: rack [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for rack (fdm)
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "rack",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                3,
+            ),
+        ),
+        span: 286..298,
+    },
+]
+args of `rack`: Ok(
+    ArgModel {
+        fn_name: "rack",
+        callee: "rack",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [
+            ArgRow {
+                name: "pitch",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 7.5,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "span",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 37.5,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                3,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 2.8125,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 5.675967597906661,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.5,
+                    dim: Length,
+                },
+            },
+            span: 934..981,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Count,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Count,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Count,
+                },
+                angle: Quantity {
+                    value: 0.35877067027057225,
+                    dim: Angle,
+                },
+            },
+            span: 1009..1037,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Axis,
+            span: 1049..1058,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: LinearPattern {
+                count: Quantity {
+                    value: 5.0,
+                    dim: Dimensionless,
+                },
+                spacing: Quantity {
+                    value: 7.5,
+                    dim: Length,
+                },
+            },
+            span: 994..1059,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+                ShapeId(
+                    2,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "i < k",
+            span: 669..674,
+        },
+        Requirement {
+            holds: true,
+            description: "i < k",
+            span: 669..674,
+        },
+        Requirement {
+            holds: true,
+            description: "i < k",
+            span: 669..674,
+        },
+        Requirement {
+            holds: true,
+            description: "i < k",
+            span: 669..674,
+        },
+        Requirement {
+            holds: true,
+            description: "i < k",
+            span: 669..674,
+        },
+        Requirement {
+            holds: true,
+            description: "l > 0mm",
+            span: 719..728,
+        },
+        Requirement {
+            holds: true,
+            description: "l > 0mm",
+            span: 719..728,
+        },
+        Requirement {
+            holds: true,
+            description: "l > 0mm",
+            span: 719..728,
+        },
+        Requirement {
+            holds: true,
+            description: "r > 0.9",
+            span: 854..861,
+        },
+        Requirement {
+            holds: true,
+            description: "lean < 21deg",
+            span: 876..888,
+        },
+    ],
+    ensures: [
+        Ensure {
+            holds: true,
+            description: "frac * 8 == 3",
+            span: 902..915,
+        },
+    ],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
+----- end -----

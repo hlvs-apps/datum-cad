@@ -1,0 +1,30 @@
+// Golden VALUE fixture: Count / Dimensionless (ratio) arithmetic — the ratio-to-Count
+// coercions accepted today (`let n: Count = mm / mm`, a `0..(mm/mm)` range bound),
+// list length, and every math builtin. The snapshot pins each computed number.
+fn main() {
+    process fdm;
+    emit rack();
+}
+
+pub fn rack(pitch: Length = 7.5mm, span: Length = 37.5mm) -> Solid {
+    let ratio = span / pitch;
+    let n: Count = span / pitch;
+    let k = ratio * 2 + 1;
+    let frac: Dimensionless = 3.0mm / 8.0mm;
+    let scaled = pitch * frac;
+    let lens: [Length] = [pitch, scaled, pitch / 3];
+    let m: Count = len(lens);
+    for i in 0..(span / pitch) {
+        require(i < k);
+    }
+    for l in lens {
+        require(l > 0.0mm);
+    }
+    let r = sqrt(2) * cos(60deg) + sin(30deg) * tan(0.5rad);
+    let lean: Angle = atan2(scaled, pitch);
+    require(r > 0.9);
+    require(lean < 21deg);
+    ensure(frac * 8 == 3);
+    let tooth = box(scaled, 2.0mm + 0.5 * pitch * r, 1.5mm * m);
+    return linear_pattern(rotate(tooth, 0, 0, 1, lean), n, pitch, datum_z());
+}

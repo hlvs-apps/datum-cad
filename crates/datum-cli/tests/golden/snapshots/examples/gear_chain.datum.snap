@@ -17,4 +17,691 @@ DFM: manufacturability checks passed for gear_chain (fdm)
     │                                       ╰─────────────────────────────── 2 obligations deferred to post-build
 ────╯
 
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 2
+emits: [
+    EmittedDeliverable {
+        name: "gear_chain",
+        process: Some(
+            "fdm",
+        ),
+        part: Some(
+            PartId(
+                3,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                9,
+            ),
+        ),
+        span: 2153..2195,
+    },
+]
+args of `gear_chain`: Ok(
+    ArgModel {
+        fn_name: "gear_chain",
+        callee: "gear_chain",
+        import: None,
+        ret: Some(
+            "Part",
+        ),
+        rows: [
+            ArgRow {
+                name: "module",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 2.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "pa",
+                dim: Angle,
+                default: Some(
+                    Quantity {
+                        value: 0.3490658503988659,
+                        dim: Angle,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                2,
+            ),
+            index: 0,
+        },
+        SubPart {
+            shape: ShapeId(
+                5,
+            ),
+            index: 1,
+        },
+        SubPart {
+            shape: ShapeId(
+                8,
+            ),
+            index: 2,
+        },
+    ],
+    edges: [
+        AssemblyEdge {
+            a: 0,
+            b: 1,
+            connector: 0,
+        },
+        AssemblyEdge {
+            a: 1,
+            b: 2,
+            connector: 1,
+        },
+    ],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    40.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    80.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Axis,
+            span: 1260..1269,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Gear {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                teeth: Quantity {
+                    value: 23.0,
+                    dim: Count,
+                },
+                pressure_angle: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                width: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                helix_angle: Quantity {
+                    value: 0.0,
+                    dim: Angle,
+                },
+            },
+            span: 1296..1331,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: BoreHole {
+                bore: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+            },
+            span: 1286..1345,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Axis,
+            span: 1260..1269,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Gear {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                teeth: Quantity {
+                    value: 17.0,
+                    dim: Count,
+                },
+                pressure_angle: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                width: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                helix_angle: Quantity {
+                    value: 0.0,
+                    dim: Angle,
+                },
+            },
+            span: 1296..1331,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: BoreHole {
+                bore: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+            },
+            span: 1286..1345,
+            inputs: [
+                ShapeId(
+                    4,
+                ),
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Axis,
+            span: 1260..1269,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                7,
+            ),
+            kind: Gear {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                teeth: Quantity {
+                    value: 23.0,
+                    dim: Count,
+                },
+                pressure_angle: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                width: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                helix_angle: Quantity {
+                    value: 0.0,
+                    dim: Angle,
+                },
+            },
+            span: 1296..1331,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                8,
+            ),
+            kind: BoreHole {
+                bore: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+            },
+            span: 1286..1345,
+            inputs: [
+                ShapeId(
+                    7,
+                ),
+                ShapeId(
+                    6,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                9,
+            ),
+            kind: Union,
+            span: 2043..2060,
+            inputs: [
+                ShapeId(
+                    2,
+                ),
+                ShapeId(
+                    5,
+                ),
+                ShapeId(
+                    8,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    2,
+                ),
+                name: "axis",
+            },
+            signature: GearMesh {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                pa: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                teeth: Quantity {
+                    value: 23.0,
+                    dim: Count,
+                },
+            },
+            span: 1351..1420,
+            frame: None,
+            locator: None,
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    5,
+                ),
+                name: "axis",
+            },
+            signature: GearMesh {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                pa: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                teeth: Quantity {
+                    value: 17.0,
+                    dim: Count,
+                },
+            },
+            span: 1351..1420,
+            frame: None,
+            locator: None,
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    8,
+                ),
+                name: "axis",
+            },
+            signature: GearMesh {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                pa: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                teeth: Quantity {
+                    value: 23.0,
+                    dim: Count,
+                },
+            },
+            span: 1351..1420,
+            frame: None,
+            locator: None,
+        },
+    ],
+    connections: [
+        Connection {
+            lhs: 0,
+            rhs: 1,
+            span: 1910..1953,
+        },
+        Connection {
+            lhs: 1,
+            rhs: 2,
+            span: 1910..1953,
+        },
+    ],
+    connectors: [
+        Connector {
+            kind: GearMesh,
+            a: 0,
+            b: 1,
+            intended_free: DofSet {
+                bits: 32,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 1910..1953,
+        },
+        Connector {
+            kind: GearMesh,
+            a: 1,
+            b: 2,
+            intended_free: DofSet {
+                bits: 32,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 1910..1953,
+        },
+    ],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    2,
+                ),
+            ),
+            process: None,
+            span: 2052..2059,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Solid(
+                ShapeId(
+                    5,
+                ),
+            ),
+            process: None,
+            span: 2052..2059,
+        },
+        Part {
+            id: PartId(
+                2,
+            ),
+            kind: Solid(
+                ShapeId(
+                    8,
+                ),
+            ),
+            process: None,
+            span: 2052..2059,
+        },
+        Part {
+            id: PartId(
+                3,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                    PartId(
+                        1,
+                    ),
+                    PartId(
+                        2,
+                    ),
+                ],
+                connectors: [
+                    0,
+                    1,
+                ],
+            },
+            process: None,
+            span: 2043..2060,
+        },
+    ],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "teeth >= 8",
+            span: 1226..1236,
+        },
+        Requirement {
+            holds: true,
+            description: "teeth >= 8",
+            span: 1226..1236,
+        },
+        Requirement {
+            holds: true,
+            description: "teeth >= 8",
+            span: 1226..1236,
+        },
+    ],
+    ensures: [],
+    obligations: [
+        Obligation {
+            description: "interference(gears[i - 1], gears[i]) <= 0",
+            target: "fdm",
+            predicate: Some(
+                ObligationPredicate {
+                    metric: Interference,
+                    a: ShapeId(
+                        2,
+                    ),
+                    b: ShapeId(
+                        5,
+                    ),
+                    op: Le,
+                    threshold: Quantity {
+                        value: 0.0,
+                        dim: Count,
+                    },
+                    span: 1974..2017,
+                },
+            ),
+            span: 1963..2023,
+        },
+        Obligation {
+            description: "interference(gears[i - 1], gears[i]) <= 0",
+            target: "fdm",
+            predicate: Some(
+                ObligationPredicate {
+                    metric: Interference,
+                    a: ShapeId(
+                        5,
+                    ),
+                    b: ShapeId(
+                        8,
+                    ),
+                    op: Le,
+                    threshold: Quantity {
+                        value: 0.0,
+                        dim: Count,
+                    },
+                    span: 1974..2017,
+                },
+            ),
+            span: 1963..2023,
+        },
+    ],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
 ----- end -----
