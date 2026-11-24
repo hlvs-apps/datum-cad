@@ -100,6 +100,9 @@
 #include <gp_XY.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_TrimmedCurve.hxx>
+#include <Geom_OffsetCurve.hxx>
+#include <GeomConvert_ApproxCurve.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <Graphic3d_Camera.hxx>
 #include <Image_PixMap.hxx>
 #include <HLRAlgo_Projector.hxx>
@@ -132,6 +135,9 @@
 #include <StepBasic_Product.hxx>
 #include <StepRepr_NextAssemblyUsageOccurrence.hxx>
 #include <StepData_StepModel.hxx>
+#include <XSControl_WorkSession.hxx>
+#include <Interface_CheckIterator.hxx>
+#include <Interface_Check.hxx>
 #include <TCollection_ExtendedString.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <TDataStd_Name.hxx>
@@ -1306,6 +1312,59 @@ std::size_t OcctCtx::prism_solid(std::size_t h, double dx, double dy, double dz)
   }
 }
 
+// Replace every edge of `w` whose 3D curve is a Geom_OffsetCurve (BRepOffsetAPI_MakeOffset
+// emits them for the offset of a B-spline segment) by a B-spline approximation within
+// 1e-6 mm, keeping the edge order. OCCT's STEP writer cannot translate offset curves (it
+// writes null references and reports a failed write), so a cutter built on them would
+// carve a part that can never be exported. Lines and arcs are kept as they are.
+static TopoDS_Wire offset_curves_to_bsplines(const TopoDS_Wire& w) {
+  bool any = false;
+  BRepBuilderAPI_MakeWire mkw;
+  for (BRepTools_WireExplorer ex(w); ex.More(); ex.Next()) {
+    const TopoDS_Edge& e = ex.Current();
+    Standard_Real f = 0.0, l = 0.0;
+    TopLoc_Location loc;
+    Handle(Geom_Curve) c = BRep_Tool::Curve(e, loc, f, l);
+    Handle(Geom_Curve) basis = c;
+    Handle(Geom_TrimmedCurve) tc = Handle(Geom_TrimmedCurve)::DownCast(c);
+    if (!tc.IsNull()) {
+      basis = tc->BasisCurve();
+    }
+    if (c.IsNull() || !basis->IsKind(STANDARD_TYPE(Geom_OffsetCurve))) {
+      mkw.Add(e);
+      continue;
+    }
+    any = true;
+    Handle(Geom_Curve) piece = new Geom_TrimmedCurve(c, f, l);
+    if (!loc.IsIdentity()) {
+      piece = Handle(Geom_Curve)::DownCast(piece->Transformed(loc.Transformation()));
+    }
+    GeomConvert_ApproxCurve appr(piece, 1e-6, GeomAbs_C2, 200, 8);
+    if (!appr.HasResult() || appr.MaxError() > 1e-5) {
+      throw std::runtime_error("could not convert an offset silhouette edge to a B-spline");
+    }
+    Handle(Geom_BSplineCurve) bs = appr.Curve();
+    if (e.Orientation() == TopAbs_REVERSED) {
+      bs->Reverse();
+    }
+    BRepBuilderAPI_MakeEdge mke(bs);
+    if (!mke.IsDone()) {
+      throw std::runtime_error("could not rebuild an offset silhouette edge");
+    }
+    mkw.Add(mke.Edge());
+    if (!mkw.IsDone()) {
+      throw std::runtime_error("could not reconnect the converted silhouette wire");
+    }
+  }
+  if (!any) {
+    return w;
+  }
+  if (!mkw.IsDone() || !BRep_Tool::IsClosed(mkw.Wire())) {
+    throw std::runtime_error("the converted silhouette wire is not closed");
+  }
+  return mkw.Wire();
+}
+
 std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
                                    double dz, double length, double clearance) {
   try {
@@ -1472,6 +1531,11 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
             "clearance or supply a simpler (STEP) solid");
       }
     }
+
+    // The offset of a B-spline silhouette segment is a Geom_OffsetCurve, which the STEP
+    // writer cannot translate: approximate those (only) as B-splines, so the carved part
+    // stays exportable.
+    grown = offset_curves_to_bsplines(grown);
 
     // (4) Build a planar FACE from the grown wire (it lies on the projection plane).
     BRepBuilderAPI_MakeFace face_mk(grown, /*OnlyPlane=*/Standard_True);
@@ -4820,6 +4884,32 @@ static void name_step_products(const Handle(StepData_StepModel)& model, const st
   }
 }
 
+// The first few distinct failures the STEP writer recorded on its last run, as
+// " (Entity: message; …)" — empty when it recorded none.
+static std::string step_write_failures(STEPControl_Writer& writer) {
+  std::vector<std::string> seen;
+  Interface_CheckIterator ci = writer.WS()->LastRunCheckList();
+  for (ci.Start(); ci.More() && seen.size() < 3; ci.Next()) {
+    const Handle(Interface_Check)& ch = ci.Value();
+    for (Standard_Integer i = 1; i <= ch->NbFails() && seen.size() < 3; ++i) {
+      const std::string what =
+          std::string(ch->Entity().IsNull() ? "?" : ch->Entity()->DynamicType()->Name()) +
+          ": " + ch->CFail(i);
+      if (std::find(seen.begin(), seen.end(), what) == seen.end()) {
+        seen.push_back(what);
+      }
+    }
+  }
+  if (seen.empty()) {
+    return std::string();
+  }
+  std::string out = " (";
+  for (std::size_t i = 0; i < seen.size(); ++i) {
+    out += (i ? "; " : "") + seen[i];
+  }
+  return out + ")";
+}
+
 void OcctCtx::write_step(std::size_t h, rust::Str path) {
   try {
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
@@ -4835,7 +4925,10 @@ void OcctCtx::write_step(std::size_t h, rust::Str path) {
     pin_step_header(writer.Model(), base);
     name_step_products(writer.Model(), dot == std::string::npos ? base : base.substr(0, dot));
     if (writer.Write(p.c_str()) != IFSelect_RetDone) {
-      throw std::runtime_error("STEP write failed");
+      // The writer may have written a file with invalid (null-reference) entities before
+      // reporting the failure: never leave that behind, and say which entities failed.
+      std::remove(p.c_str());
+      throw std::runtime_error("STEP write failed" + step_write_failures(writer));
     }
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT STEP export: ") +

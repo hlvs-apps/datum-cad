@@ -826,3 +826,33 @@ fn a_single_shape_step_export_is_byte_deterministic_across_paths_and_rebuilds() 
     let _ = std::fs::remove_dir_all(d1);
     let _ = std::fs::remove_dir_all(d2);
 }
+
+/// The insertion-channel cutter of a curved insert (the re-entrant spool fixture, whose
+/// silhouette has B-spline segments) must stay STEP-exportable: its clearance offset used
+/// to leave `Geom_OffsetCurve` edges the STEP writer cannot translate.
+#[test]
+fn a_swept_outline_cutter_of_a_curved_insert_writes_step() {
+    let mut b = OcctBackend::new();
+    let fixture = format!(
+        "{}/../../examples/vendor/widget.step",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let (spool, _) = b
+        .import_step(std::path::Path::new(&fixture))
+        .expect("widget fixture");
+    let cutter = b
+        .swept_outline(spool, 0.0, 0.0, 1.0, 40.0, 0.3)
+        .expect("cutter");
+    assert!(b.volume(cutter).unwrap() > 0.0);
+    let block = b.box3(60.0, 40.0, 40.0).unwrap();
+    let carved = b.cut(block, cutter).expect("carve");
+    let dir = scratch("cutter");
+    for (h, name) in [(cutter, "cutter.step"), (carved, "carved.step")] {
+        let f = dir.join(name);
+        b.write_step(h, &f)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.message));
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.starts_with("ISO-10303-21;") && !text.contains("OFFSET_CURVE"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
