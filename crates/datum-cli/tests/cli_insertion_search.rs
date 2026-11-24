@@ -2,7 +2,8 @@
 //! through the real CLI: `datum assembly` prints the same report, byte for byte, and
 //! exits with the same code under the pruned search (the default) and the exhaustive
 //! reference (`DATUM_INSERTION_EXHAUSTIVE=1`) — on every example, every W5 joint golden,
-//! and the glued link chain / stair fixtures at N = 4, 8, 16. The one documented
+//! the retained-joint probes (snap, keyed, altered E0736 / E0739, blocked E0737, a 4-link
+//! snap chain), and the glued link chain / stair fixtures at N = 4, 8, 16. The one documented
 //! difference (an unmeasurable sample on provably separated geometry is a proven clear
 //! one) does not arise on any of them, so the reports must be identical.
 //!
@@ -115,6 +116,124 @@ fn link_fixture(dir: &Path, n: usize, stair: bool) -> PathBuf {
     path
 }
 
+/// The retained-joint probes of `cli_joints.rs` / `datum-occt/tests/joints.rs` (a
+/// hanging-ball link `pair` with `cup` / `hanger` variants) plus an open 4-link snap
+/// chain at 26 mm pitch: every joint motion the located search sweeps — the snap carve,
+/// the keyed turn, an ALTERED joint whose partner moves uncarved (E0736 / E0739) and a
+/// blocked motion (E0737). Written to `dir`; returns the paths.
+fn joint_fixtures(dir: &Path) -> Vec<PathBuf> {
+    const SNAP: &str = "ball_joint(10mm, 20deg, 360deg, snap, pla)";
+    const KEYED: &str = "ball_joint(10mm, 20deg, 30deg, keyed)";
+    const CUP: &str = "fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock)";
+    let pair = |joint: &str, cup: &str| {
+        format!(
+            "fn main() {{
+                process fdm;
+                let j = {joint};
+                let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+                let cup = {cup};
+                cup.material = pla;
+                let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
+                let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
+                hanger.material = pla;
+                joint(sock, ball);
+                emit assembly(cup, hanger);
+            }}"
+        )
+    };
+    let cases: Vec<(&str, String)> = vec![
+        ("joint_snap", pair(SNAP, CUP)),
+        ("joint_keyed", pair(KEYED, CUP)),
+        // E0736 + E0735: the hooks cut away after the socket was placed.
+        (
+            "joint_cut_open",
+            pair(
+                SNAP,
+                "cut(fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock), \
+                 move(cylinder(11.5mm, 20mm, datum_z()), 10mm, 0mm, 4mm + j.receiver_bottom))",
+            ),
+        ),
+        // E0736: the socket's +X wall cut away.
+        (
+            "joint_wall_cut",
+            pair(
+                SNAP,
+                "cut(fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock), \
+                 move(box(20mm, 30mm, 60mm), 10mm, -15mm, 4mm))",
+            ),
+        ),
+        // E0739: a collar fused around the fingers (an altered joint: uncarved push).
+        (
+            "joint_collar",
+            pair(
+                SNAP,
+                "fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, \
+                 move(cut(cylinder(j.receiver_width + 4mm, j.receiver_bottom + 3mm, datum_z()), \
+                 cylinder(12mm, j.receiver_bottom + 3mm, datum_z())), 10mm, 0mm, 4mm))",
+            ),
+        ),
+        // E0737: a bridge over the hanger blocks the snap push.
+        (
+            "joint_bridge",
+            pair(
+                SNAP,
+                "fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, \
+                 move(box(20mm, 2mm, 4mm + j.receiver_bottom + j.mover_top + 6.2mm), 0mm, 7mm, 0mm), \
+                 move(box(20mm, 15mm, 1mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top + 5.2mm))",
+            ),
+        ),
+        // E0737 / E0734: a post stops the keyed assembly turn.
+        (
+            "joint_keyed_post",
+            pair(
+                KEYED,
+                "fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, \
+                 move(box(4mm, 4mm, 4mm + j.receiver_bottom + j.mover_top + 2mm), 16mm, 7mm, 0mm))",
+            ),
+        ),
+        (
+            "joint_snap_chain4",
+            "fn cup(j: Joint) -> (Solid, Solid, Solid) {
+                let s0 = move(j.socket, 0mm, 0mm, 4mm + j.receiver_bottom);
+                let s1 = move(j.socket, 26mm, 0mm, 4mm + j.receiver_bottom);
+                return (fuse(move(box(26mm, 8mm, 4mm), 0mm, -4mm, 0mm), s0, s1), s0, s1);
+            }
+            fn hanger(j: Joint) -> (Solid, Solid, Solid) {
+                let b0 = move(j.ball, 0mm, 0mm, 4mm + j.receiver_bottom);
+                let b1 = move(j.ball, 26mm, 0mm, 4mm + j.receiver_bottom);
+                return (fuse(move(box(26mm, 8mm, 3mm), 0mm, -4mm, 4mm + j.receiver_bottom + j.mover_top), b0, b1), b0, b1);
+            }
+            fn body_of(t: (Solid, Solid, Solid)) -> Solid { let (b, x, y) = t; return b; }
+            fn main() {
+                process fdm;
+                let j = ball_joint(10mm, 20deg, 30deg, snap, pla);
+                let cups = [cup(j) for i in 0..2];
+                let hangers = [hanger(j) for i in 0..2];
+                for i in 0..2 {
+                    let (a, a0, a1) = cups[i];
+                    let (b, b0, b1) = hangers[i];
+                    a.material = pla;
+                    b.material = pla;
+                    joint(a1, b0);
+                }
+                let (a, a0, a1) = cups[1];
+                let (b, b0, b1) = hangers[0];
+                joint(a0, b1);
+                emit assembly(..concat([body_of(cups[i]) for i in 0..2], [body_of(hangers[i]) for i in 0..2]));
+            }"
+            .to_string(),
+        ),
+    ];
+    cases
+        .into_iter()
+        .map(|(name, src)| {
+            let path = dir.join(format!("{name}.datum"));
+            std::fs::write(&path, src).expect("write the joint fixture");
+            path
+        })
+        .collect()
+}
+
 /// One `datum assembly` run: (exit code, stdout, stderr, wall time).
 fn assemble(path: &Path, exhaustive: bool) -> (Option<i32>, String, String, Duration) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
@@ -202,6 +321,7 @@ fn the_pruned_search_reports_exactly_what_the_exhaustive_search_reports() {
         cases.push(link_fixture(&dir, n, false));
         cases.push(link_fixture(&dir, n, true));
     }
+    cases.extend(joint_fixtures(&dir));
     let failures = compare_all(&cases);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
