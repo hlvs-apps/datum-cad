@@ -61,8 +61,13 @@
 //! **PETG** (added in W2): 1.27 g/cm³ [unverified — the sheet's link is 404] (Prusament PETG technical data sheet,
 //! Prusa Polymers 2020, *Specific Gravity*, ISO 1183); cost factor 1.0 (Prusament PLA
 //! and PETG list at the same price per kg). It sits between PLA and aluminium in the
-//! lightest-first order, so the material optimizer's choice for any mass budget is
-//! unchanged (ABS, the lightest and cheapest, still wins whenever anything fits).
+//! lightest-first order, so the material optimizer's choice for any MASS budget is
+//! unchanged (ABS, the lightest and cheapest, still wins whenever anything fits). The
+//! API-only `MinDensityGCm3` stub strength proxy DID change (W2 review): a minimum
+//! density in `(1.24, 1.27]` g/cm³ now admits PETG, which then wins on mass and cost —
+//! before W2 only the metals qualified there. Every tabulated material is a candidate
+//! whatever the design's process (the proxy is process-blind by design; a metal on an
+//! `fdm` part is the evaluator's E0708, not the optimizer's concern).
 //!
 //! ## Source idents
 //!
