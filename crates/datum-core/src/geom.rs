@@ -5317,7 +5317,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             // backend's `sweep_point_path` (validation E0494, kernel failures
             // E0495/E0496/E0443 — see `crate::modeling`).
             if let crate::ir::Path::Points { points, closed, up } = path {
-                let builder = if *closed { "closed_point_path" } else { "point_path" };
+                let builder = if *closed {
+                    "closed_point_path"
+                } else {
+                    "point_path"
+                };
                 let spec = crate::modeling::point_path_spec(points, *closed, up);
                 crate::modeling::check_point_path(builder, &spec, span)?;
                 let face = self.profile_face(profile_id, span, "the sweep profile face")?;

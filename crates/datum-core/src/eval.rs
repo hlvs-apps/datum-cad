@@ -1147,7 +1147,10 @@ impl<'a> Evaluator<'a> {
         if builtin.settings().is_empty() {
             return Ok(());
         }
-        if let Some(msg) = self.resolved_settings(builtin, settings).consistency_error() {
+        if let Some(msg) = self
+            .resolved_settings(builtin, settings)
+            .consistency_error()
+        {
             let at = fields
                 .iter()
                 .find(|f| f.name.node == "layer_height" || f.name.node == "line_width")
@@ -2876,7 +2879,9 @@ impl<'a> Evaluator<'a> {
                     self.aborted = true;
                     return Err(Abort);
                 }
-                let id = self.design.add_path(crate::ir::Path::Points { points, closed, up });
+                let id = self
+                    .design
+                    .add_path(crate::ir::Path::Points { points, closed, up });
                 Ok(Some(Value::Path(id)))
             }
             // `sweep(profile, path)` drags the 2D `profile` along `path`, producing a
@@ -4944,9 +4949,7 @@ impl<'a> Evaluator<'a> {
                         {
                             out.push((x, y, z))
                         }
-                        _ => {
-                            return self.bad_arg(fname, i, want, "another element", *aspan)
-                        }
+                        _ => return self.bad_arg(fname, i, want, "another element", *aspan),
                     }
                 }
                 Ok(out)
@@ -4979,9 +4982,7 @@ impl<'a> Evaluator<'a> {
                 for v in items {
                     match dir(v) {
                         Some(d) => out.push(d),
-                        None => {
-                            return self.bad_arg(fname, i, want, "another element", *aspan)
-                        }
+                        None => return self.bad_arg(fname, i, want, "another element", *aspan),
                     }
                 }
                 Ok(crate::ir::PointPathUp::PerPoint(out))
@@ -8368,7 +8369,12 @@ mod manufacturing_tests {
         ] {
             let src = format!("fn main() {{ process fdm {{ {bad} }}; emit box(1mm, 1mm, 1mm); }}");
             let r = eval(&src);
-            assert_eq!(codes(&r), vec!["E0702".to_string()], "{bad}: {:?}", r.diagnostics);
+            assert_eq!(
+                codes(&r),
+                vec!["E0702".to_string()],
+                "{bad}: {:?}",
+                r.diagnostics
+            );
         }
         // A per-part literal is checked over the declared block it layers on.
         let r = eval(
@@ -8385,10 +8391,14 @@ mod manufacturing_tests {
         assert_eq!(codes(&r), vec!["E0702".to_string()], "{:?}", r.diagnostics);
         assert!(r.diagnostics[0].message.contains("resolved FDM settings"));
         // Boundaries are accepted.
-        ok("fn main() { process fdm { running_clearance: 5mm, layer_height: 0.45mm, \
-            infill_stiffness_exponent: 1 }; emit box(1mm, 1mm, 1mm); }");
-        ok("fn main() { process fdm { infill_stiffness_exponent: 4, line_width: 5mm, \
-            layer_height: 5mm }; emit box(1mm, 1mm, 1mm); }");
+        ok(
+            "fn main() { process fdm { running_clearance: 5mm, layer_height: 0.45mm, \
+            infill_stiffness_exponent: 1 }; emit box(1mm, 1mm, 1mm); }",
+        );
+        ok(
+            "fn main() { process fdm { infill_stiffness_exponent: 4, line_width: 5mm, \
+            layer_height: 5mm }; emit box(1mm, 1mm, 1mm); }",
+        );
     }
 
     #[test]
@@ -8486,7 +8496,12 @@ mod manufacturing_tests {
                  {preview} let asm = assembly(a, b); asm.material = aluminium_6061; emit asm; }}"
             );
             let r = eval(&src);
-            assert_eq!(codes(&r), vec!["E0708".to_string()], "{preview}: {:?}", r.diagnostics);
+            assert_eq!(
+                codes(&r),
+                vec!["E0708".to_string()],
+                "{preview}: {:?}",
+                r.diagnostics
+            );
         }
         // A union's own assignments reach nobody: its members stay unassigned.
         let r = ok(
@@ -8497,7 +8512,9 @@ mod manufacturing_tests {
         let a = ShapeId(0);
         assert_eq!(d.part_manufacturing(a).material, None);
         assert_eq!(
-            d.part_manufacturing(emitted(&r, 0)).material.map(|m| m.ident),
+            d.part_manufacturing(emitted(&r, 0))
+                .material
+                .map(|m| m.ident),
             Some("mild_steel")
         );
     }
@@ -8514,7 +8531,11 @@ mod manufacturing_tests {
         assert_eq!(codes(&r)[0], "E0707", "{:?}", r.diagnostics);
         let d = &r.diagnostics[0];
         assert!(d.message.contains("[fdm, aluminium_6061]"), "{}", d.message);
-        assert!(d.message.contains("[cnc_mill, aluminium_6061]"), "{}", d.message);
+        assert!(
+            d.message.contains("[cnc_mill, aluminium_6061]"),
+            "{}",
+            d.message
+        );
         assert_eq!(d.labels.len(), 1, "the other assembly is labelled");
         // Different materials through two assemblies, too.
         let r = eval(
@@ -8598,8 +8619,10 @@ mod manufacturing_tests {
         // Agreeing writes through two names, and rewrites through ONE name, are fine.
         ok("fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = petg; \
             a.process = fdm { infill: 0.5 }; b.process = fdm { infill: 0.5 }; emit a; }");
-        ok("fn main() { let a = box(1mm, 1mm, 1mm); a.material = petg; a.material = pla; \
-            a.process = fdm { infill: 1.0 }; a.process = fdm { infill: 0.1 }; emit a; }");
+        ok(
+            "fn main() { let a = box(1mm, 1mm, 1mm); a.material = petg; a.material = pla; \
+            a.process = fdm { infill: 1.0 }; a.process = fdm { infill: 0.1 }; emit a; }",
+        );
     }
 
     #[test]

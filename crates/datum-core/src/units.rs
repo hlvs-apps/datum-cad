@@ -913,7 +913,10 @@ mod tests {
         // W2 review: the relative band made large neighbouring counts equal.
         let c = Quantity::count;
         assert!(!quantity_approx_eq(c(1_000_000.0), c(1_000_001.0)));
-        assert!(!quantity_approx_eq(c(9_007_199_254_740_990.0), c(9_007_199_254_740_992.0)));
+        assert!(!quantity_approx_eq(
+            c(9_007_199_254_740_990.0),
+            c(9_007_199_254_740_992.0)
+        ));
         assert!(quantity_approx_eq(c(1_000_000.0), c(1_000_000.0)));
         // A bare real keeps its float-noise tolerance.
         assert!(quantity_approx_eq(c(0.1 + 0.2), c(0.3)));
@@ -1153,7 +1156,10 @@ mod tests {
         assert_eq!(c.dim, Dimension::Angle);
         assert!((c.value - std::f64::consts::FRAC_PI_3).abs() < 1e-12);
         assert_eq!(ok("acos", &[Quantity::ratio(1.0)]).value, 0.0);
-        assert_eq!(ok("asin", &[Quantity::ratio(-1.0)]).value, -std::f64::consts::FRAC_PI_2);
+        assert_eq!(
+            ok("asin", &[Quantity::ratio(-1.0)]).value,
+            -std::f64::consts::FRAC_PI_2
+        );
         // A computed ratio a hair past 1 (float noise) reads as exactly 1 ...
         assert_eq!(ok("acos", &[Quantity::ratio(1.0 + 1e-15)]).value, 0.0);
         // ... but a real excursion is a domain error, never NaN.
@@ -1193,7 +1199,10 @@ mod tests {
             ("max", vec![deg(1.0)]),
             ("asin", vec![Quantity::mm(0.5)]),
             ("acos", vec![deg(0.5)]),
-            ("hypot", vec![Quantity::mm(1.0), Quantity::mm(1.0), Quantity::mm(1.0)]),
+            (
+                "hypot",
+                vec![Quantity::mm(1.0), Quantity::mm(1.0), Quantity::mm(1.0)],
+            ),
         ] {
             assert!(
                 matches!(

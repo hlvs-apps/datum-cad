@@ -1693,14 +1693,20 @@ mod tests {
             other => panic!("expected nested ListComp, got {:?}", other),
         }
         // A comprehension takes exactly one element expression.
-        assert!(!parse_source("fn f() { let a = [x, y for i in 0..2]; }").errors.is_empty());
+        assert!(!parse_source("fn f() { let a = [x, y for i in 0..2]; }")
+            .errors
+            .is_empty());
     }
 
     #[test]
     fn nested_list_literals_parse_in_linear_time() {
         // The comprehension shares the first element's parse with the literal form, so
         // a 40-deep `[[[…]]]` is not 2^40 re-parses.
-        let src = format!("fn f() {{ let a = {}1{}; }}", "[".repeat(40), "]".repeat(40));
+        let src = format!(
+            "fn f() {{ let a = {}1{}; }}",
+            "[".repeat(40),
+            "]".repeat(40)
+        );
         let t = std::time::Instant::now();
         let _ = parse_ok(&src);
         assert!(t.elapsed().as_secs_f64() < 5.0, "took {:?}", t.elapsed());

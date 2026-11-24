@@ -1644,7 +1644,11 @@ mod tests {
                 objective,
                 &mut b,
             );
-            assert_eq!(outcome.choice().unwrap().material.name, "PETG", "{objective:?}");
+            assert_eq!(
+                outcome.choice().unwrap().material.name,
+                "PETG",
+                "{objective:?}"
+            );
         }
     }
 

@@ -971,7 +971,11 @@ impl Checker {
         let mut t = self.infer_expr(elem, scope);
         scope.bindings.truncate(mark);
         if matches!(t, Type::Unit) {
-            self.error_code("a list element must be a value, found `()`", elem.span(), "E0114");
+            self.error_code(
+                "a list element must be a value, found `()`",
+                elem.span(),
+                "E0114",
+            );
             t = Type::Error;
         }
         Type::List(Box::new(t))
@@ -1841,7 +1845,6 @@ impl Checker {
         span: Span,
         scope: &mut Scope,
     ) -> Vec<Type> {
-
         for a in args {
             if let Some(n) = &a.name {
                 self.error(
@@ -2786,10 +2789,9 @@ fn builtin(name: &str) -> Option<Builtin> {
         // `(x, y, z)` (unit-less, like `rotate`'s axis) — this row — or one PER POINT
         // `[(x, y, z)]` (picked by `resolve_overload`). Degenerate inputs are the
         // evaluator's E0494.
-        "point_path" | "closed_point_path" => b(
-            vec![point_list_type(), direction_type()],
-            Type::Path,
-        ),
+        "point_path" | "closed_point_path" => {
+            b(vec![point_list_type(), direction_type()], Type::Path)
+        }
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
@@ -2893,7 +2895,9 @@ fn setting_type_phrase(kind: SettingKind) -> &'static str {
     match kind {
         SettingKind::NonNegativeLength | SettingKind::PositiveLength => "a `Length` (e.g. `0.3mm`)",
         SettingKind::WholeCount { .. } => "a whole `Count` (e.g. `3`)",
-        SettingKind::UnitInterval | SettingKind::StiffnessExponent => "a unit-less number (e.g. `0.2`)",
+        SettingKind::UnitInterval | SettingKind::StiffnessExponent => {
+            "a unit-less number (e.g. `0.2`)"
+        }
     }
 }
 
@@ -3035,9 +3039,8 @@ mod tests {
     fn a_struct_named_like_a_process_is_e0120() {
         // W2 review: `struct sla { … }` + `sla { w: 2mm }` gave an E0700 naming `fdm`.
         for name in ["fdm", "sla", "cnc_mill", "turning", "casting"] {
-            let src = format!(
-                "struct {name} {{ w: Length }}\nfn f() {{ let s = {name} {{ w: 2mm }}; }}"
-            );
+            let src =
+                format!("struct {name} {{ w: Length }}\nfn f() {{ let s = {name} {{ w: 2mm }}; }}");
             let r = typeck(&src);
             assert_eq!(
                 error_codes(&r).first().map(String::as_str),
