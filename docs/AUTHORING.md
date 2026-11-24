@@ -480,6 +480,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `bolt(a: Face, b: Face, fastener: StandardPart)` | join two interfaces through a fastener | `bolt(plate_a.inner, plate_b.inner, screw);` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
 | `joint(receiver: Solid, mover: Solid)` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` (idiom 6.11) | `joint(sock, ball);` |
+| `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
 
 Notes:
 - `bayonet(a, b, angle)` seats the mated part coaxially and turns it by `angle` to lock. The twist
@@ -1033,6 +1034,33 @@ Attach the mover's body at or above `j.mover_top` and the receiver's at or below
 material but is retained only inside its range (`W0720` names how it comes apart); a hinge is
 `hinge_joint(d, width, lo, hi, style)` with features `j.pin` / `j.barrel`. Never model a ball
 in an open cup — with `nest`/`connect` it is (rightly) loose or unretained.
+
+### 6.12 A chain that runs round a track — `ride` + `tensioner`
+
+A closed chain is ONE connector: `ride(track, path, links, phase, tensioner)` puts every link's
+joint centres on the track's closed path, one pitch apart, and closes the loop by sliding the
+tensioner's path points (and the idler part) — never place the links yourself. Rules that
+make it compile: (1) every consecutive pair of `links` AND the last→first pair is joined by
+one `joint(...)`; (2) each link is modelled UPRIGHT on its own `+Z` with its two joint centres
+one pitch apart side by side (the same pitch for every link); (3) the path is a
+`closed_point_path` in the track solid's own frame, at joint-centre height; (4) the tensioner
+lists the path point indices of the sliding end. `datum check` validates the build phase
+(closure `E0755`, joint ranges `E0756`); `datum simulate --motion` runs a whole circulation
+(joint ranges, tensioner, clearance). The complete worked example is
+`examples/stand_in_chain.datum`:
+
+```datum
+// an EXCERPT of examples/stand_in_chain.datum (the full program compiles)
+let path = closed_point_path(concat(right_end, left_end), (0, 0, 1));    // joint-centre line
+let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -4mm, 4mm, post);   // the right end
+ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);
+emit assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7);
+```
+
+Choose the joint range from the track: the twist on a bend of radius `R` is about
+`2·asin(pitch / 2R)` per joint (≈ 63° for a 26 mm pitch on R 25), a climb or a bump tilts it.
+If `E0755` says the chain is too long / short, change the track length or the link count, or
+widen the tensioner travel.
 
 ## 7. The `..` spread
 

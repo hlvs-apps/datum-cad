@@ -211,8 +211,8 @@ enum Command {
     /// joint's tilt / twist (turn / off-axis) against its operating range, certified
     /// between samples; the tensioner's closing travel; the chord deviation; and the
     /// clearance of every moving body against the track / structure, kernel-measured and
-    /// certified between samples. Exit 1 on a violation (E0747–E0749), 3 on an undecided
-    /// bound (W0740).
+    /// certified between samples. Exit 1 on a violation (E0757–E0759), 3 on an undecided
+    /// bound (W0750).
     Simulate {
         /// The .datum source file (or module directory) to simulate.
         file: PathBuf,
@@ -1907,13 +1907,24 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // connector path). These do not re-position anything — the first derivation is
     // kept — but they still contribute to the DOF tally (a second bolt pins spin),
     // so this is an informational note, never an error or a loop.
-    if !solved.redundant_connectors.is_empty() {
-        let n = solved.redundant_connectors.len();
+    // (W6b) The joints between consecutive links of a ride are articulated by the ride,
+    // not redundant positioning; the rides' build-phase closure is reported here.
+    let ride_joints = datum_core::ride::ride_resolved_joints(design, &graph);
+    let redundant = solved
+        .redundant_connectors
+        .iter()
+        .filter(|c| !ride_joints.contains(c))
+        .count();
+    if redundant > 0 {
+        let n = redundant;
         let plural = if n == 1 { "" } else { "s" };
         println!(
             "note: {n} redundant positioning connector{plural} (a part reached by more than one \
              connector path); the first derivation is kept for placement"
         );
+    }
+    for line in datum_core::ride::build_phase_summary(design, &graph) {
+        println!("{line}");
     }
 
     // (2) No-loose-parts (DOF) check, then the geometric RETENTION proof for every

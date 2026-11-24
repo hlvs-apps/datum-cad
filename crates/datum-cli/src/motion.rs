@@ -15,9 +15,9 @@
 //!    (the smallest certified clearance), colliding and undecided, with the samples and
 //!    kernel calls it took.
 //!
-//! Then the diagnostics (stderr, with carets): `E0747` a joint out of its range at some
-//! phase, `E0748` a loop that cannot close / an irregular motion, `E0749` a collision at
-//! some phase, `W0740` an undecided bound. LAST, under its own header, the wall-clock
+//! Then the diagnostics (stderr, with carets): `E0757` a joint out of its range at some
+//! phase, `E0758` a loop that cannot close / an irregular motion, `E0759` a collision at
+//! some phase, `W0750` an undecided bound. LAST, under its own header, the wall-clock
 //! timings (the only non-deterministic lines).
 //!
 //! The verdict: FAIL (exit 1) on any of the errors, INDETERMINATE (exit 3) on an undecided
@@ -166,7 +166,7 @@ fn report_ride(
             out.push_str(&format!("  motion: NOT CHECKED — {e}\n"));
             let mut d =
                 datum_core::ride::route_error_diag(e, spec, tspan, "during the circulation");
-            d.code = Some("E0748".to_string());
+            d.code = Some("E0758".to_string());
             diags.push(d);
             return out;
         }
@@ -239,7 +239,7 @@ fn report_ride(
                             ),
                             conn_span(joint),
                         )
-                        .with_code("E0747"),
+                        .with_code("E0757"),
                     ),
                     Verdict::Indeterminate => diags.push(
                         Diagnostic::warning(
@@ -262,7 +262,7 @@ fn report_ride(
                             ),
                             conn_span(joint),
                         )
-                        .with_code("W0740"),
+                        .with_code("W0750"),
                     ),
                     Verdict::Pass => {}
                 }
@@ -302,7 +302,7 @@ fn report_ride(
                         ),
                         ts.span,
                     )
-                    .with_code("W0740"),
+                    .with_code("W0750"),
                 );
             }
         }
@@ -377,7 +377,7 @@ fn clearance_lines(
                 format!("the ride's clearance could not be measured: {why}"),
                 spec.span,
             )
-            .with_code("W0740"),
+            .with_code("W0750"),
         );
         return out;
     }
@@ -435,7 +435,7 @@ fn clearance_lines(
                         ),
                         spec.span,
                     )
-                    .with_code("E0749"),
+                    .with_code("E0759"),
                 );
             }
             Status::Indeterminate => {
@@ -464,7 +464,7 @@ fn clearance_lines(
                         ),
                         spec.span,
                     )
-                    .with_code("W0740"),
+                    .with_code("W0750"),
                 );
             }
             Status::Pass => {}

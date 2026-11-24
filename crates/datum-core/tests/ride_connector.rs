@@ -1,0 +1,263 @@
+//! W6b — the `ride(...)` connector in the assembly walk, kernel-free: the stand-in chain
+//! (`examples/stand_in_chain.datum`) closes at its build phase, its links' joint centres
+//! coincide and sit on the track path, the tensioner's solve MOVES the idler, and the
+//! check-phase E-codes (E0750–E0756) fire for the broken variants. The motion check's
+//! joint-range sweep (E0757's data) runs with the stub backend too (its clearance needs a
+//! kernel: INDETERMINATE there, never a pass).
+
+use datum_core::assembly::{build_graph, solve};
+use datum_core::discharge::Status;
+use datum_core::pipeline::compile;
+use datum_core::route::{JointMeasure, MotionSpan, Verdict};
+
+const STAND_IN: &str = include_str!("../../../examples/stand_in_chain.datum");
+
+fn codes(src: &str) -> Vec<String> {
+    let r = compile(src);
+    r.diagnostics
+        .iter()
+        .filter(|d| d.severity == datum_core::Severity::Error)
+        .filter_map(|d| d.code.clone())
+        .collect()
+}
+
+fn messages(src: &str) -> String {
+    compile(src)
+        .diagnostics
+        .iter()
+        .map(|d| format!("[{}] {}", d.code.clone().unwrap_or_default(), d.message))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+#[test]
+fn the_stand_in_closes_and_places_every_link_on_the_track() {
+    let r = compile(STAND_IN);
+    assert!(r.accepted(), "{}", messages(STAND_IN));
+    let design = r.design.as_ref().expect("a design");
+    assert_eq!(design.rides.len(), 1);
+    let graph = build_graph(design);
+    let solved = solve(design, &graph);
+    assert!(solved.disconnected.is_empty(), "{solved:#?}");
+    let setups = datum_core::ride::setups(design, &graph);
+    let setup = setups[0].as_ref().expect("the ride resolves");
+    assert_eq!(setup.links.len(), 8);
+    assert!((setup.chain.pitch - 26.0).abs() < 1e-9);
+    let placed = setup.place_at(design.rides[0].phase).expect("closes");
+    assert!(placed.pose.residual.abs() < 1e-6);
+    let track = solved.placement(setup.track_member).expect("track placed");
+    // Every joint: both links' joint frames share one centre, ON the path.
+    for (j, rj) in setup.joints.iter().enumerate() {
+        let n = setup.links.len();
+        let (pm, nm) = (setup.links[(j + n - 1) % n], setup.links[j]);
+        let wp = solved
+            .placement(pm)
+            .unwrap()
+            .compose(&rj.prev_member_frame)
+            .trans;
+        let wn = solved
+            .placement(nm)
+            .unwrap()
+            .compose(&rj.next_member_frame)
+            .trans;
+        assert!(dist(wp, wn) < 1e-6, "joint {j}: {wp:?} vs {wn:?}");
+        let on_path = track
+            .compose(&setup.track_frame)
+            .apply(placed.pose.joints[j].point);
+        assert!(dist(wn, on_path) < 1e-6, "joint {j} off the path");
+    }
+    // Every link stands upright: its modelling +Z is the track's up (a flat track).
+    for &m in &setup.links {
+        let z = solved.placement(m).unwrap().z_axis();
+        assert!((z[2] - 1.0).abs() < 1e-9, "{z:?}");
+    }
+    // The consecutive-link joints are redundant for placement but NOT an E0365.
+    let resolved = datum_core::ride::ride_resolved_joints(design, &graph);
+    assert_eq!(resolved.len(), 8);
+    assert!(datum_core::assembly::frame_diagnostics(design, &graph, &solved).is_empty());
+}
+
+#[test]
+fn the_tensioner_solve_moves_the_idler() {
+    let r = compile(STAND_IN);
+    let design = r.design.as_ref().expect("a design");
+    let graph = build_graph(design);
+    let solved = solve(design, &graph);
+    let setup = datum_core::ride::setups(design, &graph)[0]
+        .clone()
+        .expect("resolves");
+    let idler = setup.idler_member.expect("the stand-in has an idler");
+    let t = setup
+        .place_at(design.rides[0].phase)
+        .expect("closes")
+        .pose
+        .tension;
+    assert!(
+        t.abs() > 1e-4,
+        "the stand-in's loop needs some travel (t = {t})"
+    );
+    // Without the ride's tensioner the idler would sit exactly on its seat: the seat is at
+    // x = l / 2 = 14.5 mm on the plate top (z = -45 mm); the tensioner slides it along +X.
+    let p = solved.placement(idler).expect("idler placed").trans;
+    assert!((p[0] - (14.5 + t)).abs() < 1e-9, "{p:?} vs t = {t}");
+    assert!(p[1].abs() < 1e-9 && (p[2] + 45.0).abs() < 1e-9, "{p:?}");
+    // A different travel range that forces a different closing t moves the idler with it.
+    let shifted = STAND_IN.replace("let l = 29mm;", "let l = 27mm;");
+    let r2 = compile(&shifted);
+    assert!(r2.accepted(), "{}", messages(&shifted));
+    let d2 = r2.design.as_ref().unwrap();
+    let g2 = build_graph(d2);
+    let s2 = solve(d2, &g2);
+    let set2 = datum_core::ride::setups(d2, &g2)[0].clone().unwrap();
+    let t2 = set2.place_at(0.0).unwrap().pose.tension;
+    assert!(
+        t2 > t + 1.0,
+        "a shorter track needs more travel: {t2} vs {t}"
+    );
+    let p2 = s2.placement(set2.idler_member.unwrap()).unwrap().trans;
+    assert!((p2[0] - (13.5 + t2)).abs() < 1e-9, "{p2:?}");
+}
+
+#[test]
+fn a_chain_too_long_for_the_tensioner_is_e0745_with_the_residual() {
+    let src = STAND_IN.replace("let l = 29mm;", "let l = 60mm;");
+    let c = codes(&src);
+    assert!(c.contains(&"E0755".to_string()), "{}", messages(&src));
+    let m = messages(&src);
+    assert!(m.contains("too SHORT"), "{m}");
+    let src = STAND_IN.replace("let l = 29mm;", "let l = 2mm;");
+    let m = messages(&src);
+    assert!(m.contains("[E0755]") && m.contains("too LONG"), "{m}");
+}
+
+#[test]
+fn a_missing_joint_between_neighbours_is_e0742() {
+    let src = STAND_IN.replace("    joint(a4f, b5r);\n", "");
+    let c = codes(&src);
+    assert!(c.contains(&"E0752".to_string()), "{}", messages(&src));
+    // Links out of chain order: b1 and a2 swapped in the list.
+    let src = STAND_IN.replace("[a0, b1, a2, b3", "[a0, a2, b1, b3");
+    assert!(
+        codes(&src).contains(&"E0752".to_string()),
+        "{}",
+        messages(&src)
+    );
+}
+
+#[test]
+fn a_link_of_another_pitch_is_e0743() {
+    let src = STAND_IN.replace(
+        "let (b5, b5r, b5f) = ball_link(j, pitch);",
+        "let (b5, b5r, b5f) = ball_link(j, pitch + 1mm);",
+    );
+    let m = messages(&src);
+    assert!(m.contains("[E0753]") && m.contains("pitch"), "{m}");
+}
+
+#[test]
+fn ride_argument_errors_are_e0740() {
+    for (from, to) in [
+        (
+            "closed_point_path(concat(right, left), (0, 0, 1))",
+            "point_path(concat(right, left), (0, 0, 1))",
+        ),
+        (
+            "[a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide",
+            "[a0, b1], 0mm, slide",
+        ),
+        (
+            "[0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0)",
+            "[0, 1, 2, 30], (1, 0, 0)",
+        ),
+        ("(1, 0, 0), -4mm, 4mm, post", "(0, 0, 0), -4mm, 4mm, post"),
+        ("(1, 0, 0), -4mm, 4mm, post", "(1, 0, 0), 4mm, -4mm, post"),
+        ("0mm, slide)", "0deg, slide)"),
+    ] {
+        let src = STAND_IN.replace(from, to);
+        assert_ne!(src, STAND_IN, "{from}");
+        let c = codes(&src);
+        assert!(c.contains(&"E0750".to_string()), "{to}: {}", messages(&src));
+    }
+}
+
+#[test]
+fn a_joint_out_of_range_at_the_build_phase_is_e0746() {
+    // The flat stand-in twists each joint ~63° on the ends: a ±40° twist range is too small.
+    let src = STAND_IN.replace(
+        "ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N)",
+        "ball_joint(10mm, 15deg, 40deg, snap, pla, 0.5N)",
+    );
+    let m = messages(&src);
+    assert!(m.contains("[E0756]") && m.contains("twist"), "{m}");
+}
+
+/// The stand-in with a 5 mm BUMP in the middle of the top straight: at the build phase it
+/// lies mid-chord (the joints straddle it), so `check` passes; a joint passing over it
+/// tilts ~22° > 15°, which only the circulation sees.
+pub fn bumped() -> String {
+    STAND_IN.replace(
+        "closed_point_path(concat(right, left), (0, 0, 1))",
+        "closed_point_path(concat(concat(right, [(5mm, r, 0mm), (0mm, r, 5mm), (-5mm, r, 0mm)]), left), (0, 0, 1))",
+    )
+}
+
+#[test]
+fn a_tilt_only_reached_mid_circulation_passes_check_but_fails_the_motion_sweep() {
+    let src = bumped();
+    let r = compile(&src);
+    assert!(r.accepted(), "{}", messages(&src));
+    let design = r.design.as_ref().unwrap();
+    let graph = build_graph(design);
+    let mut backend = datum_core::geom::StubBackend::new();
+    let res = datum_core::ride_motion::check_rides(design, &graph, &mut backend);
+    let rm = res[0].as_ref().expect("the ride resolves");
+    assert_eq!(rm.span, MotionSpan::PatternPeriod);
+    assert_eq!(rm.kinds.len(), 2);
+    let m = rm.motion.as_ref().expect("the sweep runs");
+    assert!(m.complete);
+    let tilt_fail = m.ranges.iter().any(|r| {
+        r.measures
+            .iter()
+            .any(|(meas, d)| *meas == JointMeasure::Tilt && d.verdict == Verdict::Fail)
+    });
+    assert!(tilt_fail, "{:#?}", m.ranges);
+    assert_eq!(rm.status(), Status::Fail);
+    // The stand-in itself passes the joint sweep; its clearance needs the kernel.
+    let r = compile(STAND_IN);
+    let design = r.design.as_ref().unwrap();
+    let graph = build_graph(design);
+    let res = datum_core::ride_motion::check_rides(design, &graph, &mut backend);
+    let rm = res[0].as_ref().expect("resolves");
+    assert_eq!(rm.motion.as_ref().unwrap().verdict(), Verdict::Pass);
+    let c = rm.clearance.as_ref().expect("attempted");
+    assert!(c.unavailable.is_some() || c.status() != Status::Pass);
+    assert_eq!(rm.status(), Status::Indeterminate);
+}
+
+#[test]
+fn the_ride_report_is_deterministic() {
+    let r = compile(&bumped());
+    let design = r.design.as_ref().unwrap();
+    let graph = build_graph(design);
+    let a = datum_core::ride_motion::check_rides(
+        design,
+        &graph,
+        &mut datum_core::geom::StubBackend::new(),
+    );
+    let b = datum_core::ride_motion::check_rides(
+        design,
+        &graph,
+        &mut datum_core::geom::StubBackend::new(),
+    );
+    let pick = |x: &Vec<Result<datum_core::ride_motion::RideMotion, datum_core::Diagnostic>>| {
+        format!(
+            "{:?}",
+            x[0].as_ref().map(|m| (&m.motion, &m.kinds, &m.span)).ok()
+        )
+    };
+    assert_eq!(pick(&a), pick(&b));
+}

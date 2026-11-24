@@ -32,7 +32,7 @@
 //! The joints between consecutive links are then REDUNDANT for placement (both ends are
 //! placed by the ride): their joint centres coincide by construction and their relative
 //! rotation is the joint's articulation, checked against the joint's operating range at
-//! the build phase ([`ride_diagnostics`], `E0746`) and over a whole circulation by
+//! the build phase ([`ride_diagnostics`], `E0756`) and over a whole circulation by
 //! `datum simulate --motion` ([`crate::ride_motion`]). They are exempt from `E0365` (which
 //! still guards every genuinely redundant connector elsewhere).
 
@@ -220,7 +220,7 @@ fn name_of(names: &[String], m: usize) -> String {
 }
 
 /// Resolve every ride of `design` against `graph` (see the module docs), in ride order.
-/// `Err` carries the localized diagnostic that stops the ride (`E0741`–`E0744`).
+/// `Err` carries the localized diagnostic that stops the ride (`E0751`–`E0754`).
 pub fn setups(design: &Design, graph: &AssemblyGraph) -> Vec<Result<RideSetup, Diagnostic>> {
     if design.rides.is_empty() {
         return Vec::new();
@@ -261,7 +261,7 @@ fn setup_one(
                     None => track_member = Some(e.a),
                     Some(t) if t != e.a => {
                         return Err(err(
-                            "E0741",
+                            "E0751",
                             "internal: a ride's track resolves to two members",
                             spec.span,
                         ))
@@ -273,7 +273,7 @@ fn setup_one(
     }
     if let Some(k) = links.iter().position(|&m| m == usize::MAX) {
         return Err(err(
-            "E0741",
+            "E0751",
             format!(
                 "link {k} of this ride is not its own member of the emitted assembly (or it \
                  is part of the track's member): emit `assembly(track, ..links, …)` with every \
@@ -284,7 +284,7 @@ fn setup_one(
     }
     let Some(track_member) = track_member else {
         return Err(err(
-            "E0741",
+            "E0751",
             "the ride's track is not in the emitted assembly",
             spec.span,
         ));
@@ -292,7 +292,7 @@ fn setup_one(
     for (k, &m) in links.iter().enumerate() {
         if links[..k].contains(&m) {
             return Err(err(
-                "E0741",
+                "E0751",
                 format!(
                     "links {} and {k} of this ride are the same assembly member ({})",
                     links[..k].iter().position(|&x| x == m).unwrap_or(0),
@@ -303,7 +303,7 @@ fn setup_one(
         }
         if let Some(&(_, other)) = used.iter().find(|(um, _)| *um == m) {
             return Err(err(
-                "E0741",
+                "E0751",
                 format!(
                     "{} is a link of ride #{other} already; a link rides one track",
                     name_of(names, m)
@@ -316,11 +316,11 @@ fn setup_one(
         .parts
         .get(track_member)
         .map(|p| p.shape)
-        .ok_or_else(|| err("E0741", "internal: no track member", spec.span))?;
+        .ok_or_else(|| err("E0751", "internal: no track member", spec.span))?;
     let track_frame =
         crate::assembly::path_transform(design, track_shape, spec.track).map_err(|why| {
             err(
-                "E0741",
+                "E0751",
                 format!(
                     "the ride's path frame (the track solid) cannot be carried into its \
                      assembly member: {why}. Pass the track part itself, or a feature it is \
@@ -336,14 +336,14 @@ fn setup_one(
             let tspan = spec.tensioner.as_ref().map(|t| t.span).unwrap_or(spec.span);
             let m = shape_member(design, graph, sh).ok_or_else(|| {
                 err(
-                    "E0741",
+                    "E0751",
                     "the tensioner's idler is not part of the emitted assembly",
                     tspan,
                 )
             })?;
             if m == track_member || links.contains(&m) || m == 0 {
                 return Err(err(
-                    "E0741",
+                    "E0751",
                     format!(
                         "the tensioner's idler ({}) must be its own member — not the track, a \
                          link, or the ground part (the idler is what slides)",
@@ -360,7 +360,7 @@ fn setup_one(
         Some(crate::ir::Path::Points { points, closed, up }) => (points, *closed, up),
         _ => {
             return Err(err(
-                "E0744",
+                "E0754",
                 "internal: the ride's path is not a point path",
                 spec.span,
             ))
@@ -369,7 +369,7 @@ fn setup_one(
     let pspec = crate::modeling::point_path_spec(points, closed, up);
     let route = Route::from_point_path(&pspec).map_err(|e| {
         err(
-            "E0744",
+            "E0754",
             format!("the ride's track path is unusable: {e}"),
             spec.span,
         )
@@ -401,7 +401,7 @@ fn setup_one(
             [e] => *e,
             [] => {
                 return Err(err(
-                    "E0742",
+                    "E0752",
                     format!(
                         "{} are consecutive in this ride but not joined: join every \
                          consecutive pair (and the last link to the first) with one retained \
@@ -413,7 +413,7 @@ fn setup_one(
             }
             _ => {
                 return Err(err(
-                    "E0742",
+                    "E0752",
                     format!(
                         "{} are joined by {} retained joints; a ride's consecutive links share \
                          exactly one",
@@ -434,7 +434,7 @@ fn setup_one(
                 .flatten()
                 .ok_or_else(|| {
                     err(
-                        "E0742",
+                        "E0752",
                         format!("the joint frame of {} cannot be derived", pair()),
                         conn.span,
                     )
@@ -471,7 +471,7 @@ fn setup_one(
         };
         if !joints.iter().any(|rj| rj.connector == e.connector) {
             return Err(err(
-                "E0742",
+                "E0752",
                 format!(
                     "links {ia} and {ib} of this ride ({} / {}) are joined but not consecutive \
                      in the ride's link list: list the links in chain order",
@@ -493,7 +493,7 @@ fn setup_one(
         let lname = name_of(names, links[k]);
         if pitch.is_nan() || pitch <= 1e-6 {
             return Err(err(
-                "E0743",
+                "E0753",
                 format!(
                     "link {k} ({lname}): its two joint centres coincide — a ride link joins its \
                      neighbours at two different points (one pitch apart)"
@@ -505,7 +505,7 @@ fn setup_one(
             pitch0 = pitch;
         } else if (pitch - pitch0).abs() > PITCH_TOL {
             return Err(err(
-                "E0743",
+                "E0753",
                 format!(
                     "link {k} ({lname}) has its joint centres {} mm apart but link 0 has {} mm: \
                      every link of a ride has the same pitch",
@@ -520,7 +520,7 @@ fn setup_one(
         let zn = (zraw[0] * zraw[0] + zraw[1] * zraw[1] + zraw[2] * zraw[2]).sqrt();
         if zn < UP_MIN_SIN {
             return Err(err(
-                "E0743",
+                "E0753",
                 format!(
                     "link {k} ({lname}): its joint-to-joint axis runs along its own +Z, so it \
                      has no up: model each link upright (joint centres side by side, +Z toward \
@@ -614,7 +614,7 @@ pub fn solve_rides(
 
 /// The joint connectors a ride resolves (between consecutive links of a ride that could
 /// be set up): redundant for placement and exempt from `E0365`; their articulation is the
-/// ride's own check (`E0746`, `datum simulate --motion`).
+/// ride's own check (`E0756`, `datum simulate --motion`).
 pub fn ride_resolved_joints(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
     let mut out: Vec<usize> = setups(design, graph)
         .into_iter()
@@ -661,9 +661,9 @@ pub fn limit_text(limit: (f64, f64)) -> String {
 }
 
 /// The ride diagnostics of the check phase (kernel-free): a ride that cannot be resolved
-/// (`E0741`–`E0744`), a loop that does not close inside the tensioner travel at the build
-/// phase (`E0745`, with the best residual — plan OV5), and a joint outside its operating
-/// range at the build phase (`E0746`). The full circulation is `datum simulate --motion`.
+/// (`E0751`–`E0754`), a loop that does not close inside the tensioner travel at the build
+/// phase (`E0755`, with the best residual — plan OV5), and a joint outside its operating
+/// range at the build phase (`E0756`). The full circulation is `datum simulate --motion`.
 pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     if design.rides.is_empty() {
@@ -697,7 +697,7 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
                         .map(|c| c.span)
                         .unwrap_or(spec.span);
                     out.push(err(
-                        "E0746",
+                        "E0756",
                         format!(
                             "at the build phase ({} mm) the joint between links {} and {j} ({} / \
                              {}) is at {} {}°, outside its operating range ({} {}): the track \
@@ -721,8 +721,8 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
     out
 }
 
-/// The localized diagnostic of a route error during a ride solve (`E0745` for a loop that
-/// does not close, `E0744` otherwise); `when` says where (`at the build phase`).
+/// The localized diagnostic of a route error during a ride solve (`E0755` for a loop that
+/// does not close, `E0754` otherwise); `when` says where (`at the build phase`).
 pub fn route_error_diag(e: &RouteError, spec: &RideSpec, tspan: Span, when: &str) -> Diagnostic {
     match e {
         RouteError::NoClosure {
@@ -748,7 +748,7 @@ pub fn route_error_diag(e: &RouteError, spec: &RideSpec, tspan: Span, when: &str
                  pitch or the track"
             };
             err(
-                "E0745",
+                "E0755",
                 format!(
                     "the chain loop cannot close inside the tensioner travel {when} ({} mm..{} \
                      mm): best residual {} mm at t = {} mm (> 0 = chain too long, < 0 = too \
@@ -764,12 +764,12 @@ pub fn route_error_diag(e: &RouteError, spec: &RideSpec, tspan: Span, when: &str
             )
         }
         RouteError::ClosureNotConverged { .. } => err(
-            "E0745",
+            "E0755",
             format!("the chain loop cannot close {when}: {e}"),
             tspan,
         ),
         other => err(
-            "E0744",
+            "E0754",
             format!("the ride cannot be solved {when}: {other}"),
             spec.span,
         ),
@@ -782,4 +782,69 @@ fn format_residual(v: f64) -> String {
     } else {
         format!("{v:.3e}")
     }
+}
+
+/// One line per ride for `datum assembly`: how the loop closed at the build phase (the
+/// tensioner travel, its slack to either end of the range, the closure residual) and each
+/// joint DOF's worst build-phase angle against its range. A ride that cannot be solved is
+/// reported by [`ride_diagnostics`] instead (`None` line).
+pub fn build_phase_summary(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
+    let mut out = Vec::new();
+    for (r, s) in setups(design, graph).into_iter().enumerate() {
+        let Ok(s) = s else { continue };
+        let spec = &design.rides[r];
+        let Ok(placed) = s.place_at(spec.phase) else {
+            continue;
+        };
+        let t = placed.pose.tension;
+        let tens = match &spec.tensioner {
+            Some(ts) => format!(
+                "the tensioner at t = {} mm (travel {}..{} mm: slack {} mm below, {} mm above)",
+                mm(t),
+                mm(ts.travel.0),
+                mm(ts.travel.1),
+                mm(t - ts.travel.0),
+                mm(ts.travel.1 - t)
+            ),
+            None => "no tensioner".to_string(),
+        };
+        // The worst angle per DOF over the joints, with its range.
+        let mut worst: Vec<(route::JointMeasure, f64, (f64, f64))> = Vec::new();
+        for j in 0..s.links.len() {
+            for (m, v, lim) in joint_measures_at(design, &s, &placed.pose, j) {
+                match worst.iter_mut().find(|(wm, _, _)| *wm == m) {
+                    Some(w) if v.abs() > w.1.abs() => *w = (m, v, lim),
+                    Some(_) => {}
+                    None => worst.push((m, v, lim)),
+                }
+            }
+        }
+        worst.sort_by_key(|w| w.0);
+        let angles: Vec<String> = worst
+            .iter()
+            .map(|(m, v, lim)| {
+                format!(
+                    "{} {}° ({})",
+                    m.name(),
+                    crate::joint::deg(*v),
+                    limit_text(*lim)
+                )
+            })
+            .collect();
+        out.push(format!(
+            "RIDE #{r}: {} links, pitch {} mm, closed at the build phase {} mm with {}, residual \
+             {} mm; worst joint {} — the full circulation is `datum simulate --motion`",
+            s.links.len(),
+            mm(s.chain.pitch),
+            mm(spec.phase),
+            tens,
+            format_residual(placed.pose.residual),
+            if angles.is_empty() {
+                "angles: none checked".to_string()
+            } else {
+                angles.join(", ")
+            }
+        ));
+    }
+    out
 }

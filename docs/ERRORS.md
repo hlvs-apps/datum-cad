@@ -1227,6 +1227,105 @@ required >= 2 … ``. Exit 3. **Fix:** give `load_case` a smaller mesh size so t
 
 ---
 
+## 4d. Rides — the `E075x` / `W0750` band (W6b)
+
+`tensioner(points, direction, lo, hi [, idler])` and `ride(track, path, links, phase
+[, tensioner])` put a CLOSED chain of links on a closed track path (LANGUAGE.md §9.4). Three
+moments report them:
+
+- **eval / typeck** (`datum check`): `E0750` — a bad argument.
+- **check** (`datum check`, and every lowering): `E0751`–`E0756` — the ride cannot be resolved,
+  its loop does not close inside the tensioner travel at the BUILD phase, or a joint is out of
+  its operating range there.
+- **`datum simulate --motion`** (and `build` / `verify` with `--motion`): `E0757`–`E0759` over the
+  whole circulation, `W0750` (exit 3) when a bound could not be certified.
+
+#### E0750 — bad `ride` / `tensioner` argument (typeck / eval)
+Wrong arity or type, a path that is not a `closed_point_path` (`` a ride's chain is a closed loop,
+so its path must be CLOSED ``), fewer than 3 links, a link given twice or equal to the track, a
+non-finite phase, tensioner point indices that are not distinct non-negative whole numbers or lie
+past the path's last point, a zero direction, `lo > hi`, a tensioner that moves EVERY point, an
+idler that is not a solid.
+```
+ride(track, point_path(pts, (0, 0, 1)), links, 0mm);   // [E0750] the path must be closed
+```
+**Fix:** `closed_point_path(...)`, ≥ 3 distinct link solids, `tensioner([i, …], (x, y, z), lo, hi)`.
+
+#### E0751 — a ride's members are not usable (check)
+A link is not its own member of the emitted assembly (or is part of the track's member), two
+links are the same member, a link rides two tracks, the track solid's frame cannot be carried
+into its member (it is not in the member's construction), or the tensioner's idler is not a
+member / is the track, a link or the ground part.
+**Fix:** `emit assembly(track, idler, ..links)` with every link its own member; pass the track
+part (or a feature it is built from) as the ride's first argument; the idler is its own part with
+a seat connector.
+
+#### E0752 — consecutive links are not joined by exactly one retained joint (check)
+Every consecutive pair of the ride's links — and the last link back to the first — must share
+exactly ONE `joint(...)` (§9.3). Also fires for a joint between two links of the ride that are
+not consecutive in the list (the list is not in chain order). Message: `` links 3 and 4 (b3 / a4)
+are consecutive in this ride but not joined ``.
+**Fix:** list the links in chain order and join each neighbour pair once (`joint(socket, ball)`).
+
+#### E0753 — a link's joint centres do not make a link (check)
+A link's two joint centres (its rear and front joints) coincide, lie along the link's own `+Z`
+(no up: the link is not modelled upright), or are a different distance apart than link 0's —
+every link of a ride has the same PITCH. Message: `` link 5 (b5) has its joint centres 25.5 mm
+apart but link 0 has 26 mm ``.
+**Fix:** place both joint features of every link one pitch apart, side by side, on a link
+modelled upright on its `+Z`.
+
+#### E0754 — the ride's path or chain cannot be solved (check)
+The track path is degenerate for a chain (a cusp, the path running along `up`, an `up` blend that
+collapses, too complex), the pitch exceeds the loop, or placing a joint does not converge.
+**Fix:** as the message says — smooth the path, give per-point `up`s on a climb, shorten the
+pitch.
+
+#### E0755 — the loop cannot close inside the tensioner travel (check; plan OV5)
+At the build phase no tensioner travel `t ∈ [lo, hi]` makes the last link's front joint land on
+link 0's rear joint. The message gives the best residual and its `t`, and the residual at both
+ends of the travel (`> 0`: the chain is too LONG for the track, `< 0`: too SHORT), e.g. `` the
+chain loop cannot close inside the tensioner travel at the build phase (-4 mm..4 mm): best
+residual 21.6 mm at t = 4 mm … the chain is too LONG for the track even at the tensioner's
+extreme ``.
+**Fix:** remove / add a link, lengthen / shorten the track, or extend the tensioner travel.
+
+#### E0756 — a joint is outside its operating range at the build phase (check)
+With the chain closed at the build phase, the relative rotation of a joint between consecutive
+links — measured in the JOINT's own frame: a ball's tilt / twist, a hinge's turn / off-axis bend
+(a hinge only allows its pin's play off its axis) — lies outside the joint's operating range.
+Message names the link pair, the DOF, the angle and the range.
+**Fix:** widen the joint's range (if its proofs still hold), shorten the pitch, or ease the bend.
+
+#### E0757 — a joint leaves its operating range during the circulation (`simulate --motion`)
+Over the complete circulation (or the proven pattern period) a SAMPLED joint angle lies outside
+its range — e.g. only when a joint passes a tight bend or a bump that the build phase straddles.
+Message: `` the joint between links 3 and 4 (b3 / a4) reaches tilt 21.4° at phase 93.1 mm of the
+circulation, outside its operating range (tilt ≤ 15°) ``.
+**Fix:** as for `E0756` — at the place the phase names.
+
+#### E0758 — the loop cannot close somewhere in the circulation (`simulate --motion`)
+At some phase of the circulation no tensioner travel closes the loop (the polygon effect needs
+more travel than `[lo, hi]`), the closure jumps (a joint switching branches), the motion is
+irregular (a link at 90° to the track — the chain would jam) or the span is not a period. The
+message names the phase and the best residual.
+**Fix:** extend the tensioner travel, ease the track, or change the pitch.
+
+#### E0759 — a body collides at some phase (`simulate --motion`)
+A moving body — a link, or a part a link or the idler carries — touches or overlaps the track /
+structure or another (non-neighbouring) link at a SAMPLED phase of the circulation, e.g. a paddle
+that passes a post only when its link reaches it. Message: `` a0 hits track at phase 160.4 mm of
+the circulation (distance 0 mm) ``.
+**Fix:** move the obstacle out of the swept path or reshape the part.
+
+#### W0750 — a motion bound could not be certified (`simulate --motion`; INDETERMINATE)
+Every sample is inside its limits but the certified bound between samples is not (refinement
+capped), the tensioner's certified envelope reaches past its travel between samples, or a
+clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
+resolve). Exit 3.
+**Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
+an OCCT build.
+
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
 These fire when resolving `import "…";` and `module::name` references. Note: a **missing _entry_

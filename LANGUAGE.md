@@ -1412,6 +1412,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
 | `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint`) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands) |
+| `ride(track, path, links, phase [, tensioner])` | 4–5 | `Solid`, `Path` (a `closed_point_path`), `[Solid]`, `Length`, optional `Tensioner` | a CLOSED CHAIN of `links` riding the track path, its loop closed by the tensioner (§9.4) — the links' poses are SOLVED, never stated |
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
@@ -1707,6 +1708,93 @@ every other overlap or obstacle is still a collision.
 
 ---
 
+### 9.4 Rides — a closed chain on a track (`ride`, `tensioner`)
+
+A chain of links that runs round a track (a conveyor belt, a bicycle-style chain) is ONE
+connector: `ride(...)` puts every link on the track at once and closes the loop — the links
+are never placed one by one, and never by a coordinate.
+
+| Form | Signature | Returns |
+|---|---|---|
+| `tensioner(points, direction, lo, hi [, idler])` | `([Count], (n, n, n), Length, Length [, Solid])` | `Tensioner` |
+| `ride(track, path, links, phase [, tensioner])` | `(Solid, Path, [Solid], Length [, Tensioner])` | `()` (a statement) |
+
+- **`track`** — the solid the path is DRAWN IN: the track part, or a feature it is built from
+  (a channel cutter, a rail) — the path's points are FEATURE-LOCAL coordinates in its modelling
+  frame, carried into its assembly member like a locator.
+- **`path`** — a `closed_point_path(...)` (an open path, an arc or a helix is `E0750`): the line
+  the links' JOINT CENTRES ride on (usually the channel's centre line at joint height — the same
+  point list the channel is swept along, or an offset copy). Its `up` is the links' up.
+- **`links`** — the links in CHAIN ORDER (the direction of travel = increasing arc length along
+  the path), at least 3, each its own member of the emitted assembly. Every CONSECUTIVE pair —
+  and the last link back to the first — must be joined by exactly one retained joint (§9.3:
+  `joint(socket, ball)`), else `E0752`. Joint `k` is the one between link `k-1` and link `k`.
+- **`phase`** — the BUILD PHASE: the arc length (from the path's first point) of link 0's REAR
+  joint centre (the joint it shares with the last link). The assembled pose, the STEP export and
+  every static check use it.
+- **`tensioner(points, direction, lo, hi [, idler])`** — the path points (0-based indices) that
+  slide rigidly by `t · direction` for a travel `t ∈ [lo, hi]` — a sliding idler end; the loop is
+  closed by solving `t` (it cannot be stated). `direction` is three bare numbers in the track's
+  frame. The optional `idler` (a part, or a feature of one) is MOVED by the same `t · direction`,
+  together with every part placed through it — give it a seat connector (a `glue` / `bolt` …) at
+  its `t = 0` position. Without a tensioner the loop must close on the bare path at every phase,
+  which a real (polygon-effect) loop never does.
+
+**How the links are placed (derived, never stated).** Each link's LINK FRAME comes from its own
+two joints: origin = its rear joint centre, `+X` toward its front joint centre, `+Z` = the
+link's own modelling `+Z` made perpendicular to `+X` — so **model every link upright** (its
+`+Z` toward the track's `up`; joint centres side by side, not stacked: `E0753`). The distance
+between the two centres is the link's PITCH, the same for every link of the ride (`E0753`
+otherwise). The solve puts joint 0 at the phase on the path and every next joint at the first
+point ahead exactly one pitch away (chord), then finds the tensioner travel that makes the last
+link's front joint land on joint 0 (`E0755` when no `t` in `[lo, hi]` closes it, with the best
+residual: chain too long / too short). Link `k` is placed so its link frame coincides with
+`(joint k → joint k+1, path up)`. The joints between consecutive links are then ARTICULATED
+(their joint centres coincide by construction, their frames turn with the track): instead of
+`E0365`, their relative rotation is checked against each joint's OPERATING RANGE in the joint's
+own frame — a ball's tilt and twist, a hinge's turn and its off-axis bend (at most the pin's
+play) — at the build phase by `datum check` (`E0756`), over the whole circulation by
+`datum simulate --motion` (below). A ride link is placed ONLY by its ride; other connectors to
+it (a paddle glued on) are placed from it, and a genuinely redundant connector is still `E0365`.
+
+```datum
+// an EXCERPT of examples/stand_in_chain.datum (the full program compiles)
+let path = closed_point_path(concat(right_end, left_end), (0, 0, 1));
+let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -4mm, 4mm, idler_post);
+ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);
+```
+
+The whole worked example (8 retained snap-ball links, a stadium track, a sliding idler) is
+`examples/stand_in_chain.datum`.
+
+**The motion check — `datum simulate --motion` (on demand, like FEM).** The chain is moved over
+a COMPLETE CIRCULATION — or over the link pattern's period when that is a proven period: the
+links fall into KINDS by their exact construction (geometry, link frame, joints, every part
+they carry), and when the kind sequence repeats with a period that divides the link count, one
+period visits every configuration (the same kinds at the same places, the tensioner at the same
+travel) — never a single pitch. It reports, per kind pair, each joint DOF's worst sampled angle
+and a CERTIFIED bound over the whole span (a Lipschitz bound between samples from proven rates
+— no monotone motion assumed): a sampled angle outside the range is `E0757` (naming the link
+pair, the DOF, the phase, the angle vs the range). It reports the tensioner's closing travel
+(certified envelope + the travel left), each kind's chord-vs-path deviation, and the
+CLEARANCE of every moving body (each link and every part it — or the idler — carries) against
+the track and the rest of the structure and against the other links (a link's joint partners
+are the joint proofs' business; directly mated parts touch by design): kernel distances at
+sample phases, certified between them by the bodies' proven motion bounds — a contact or
+overlap at some phase is `E0759`. A loop that cannot close somewhere in the circulation is
+`E0758`; a bound that stays undecided is INDETERMINATE (`W0750`, exit 3). `datum build` /
+`verify` take `--motion` to run the same check after their own work; without it they validate
+the ride at its build phase only (by `check`), like FEM obligations without `--fem` — but a
+ride carries no explicit obligation, so a plain build/verify does not exit 3 for it.
+
+**Limits.** Retention of the chain IN the track (a link lifting out of its channel) is not
+proven — check it with the clearance (a channel with a lip) or keep the links captive by
+geometry. Insertion: a closed chain's closing link snaps through two joints at once; the
+insertion search passes every coaxial snap joint's certified region (a keyed closed chain has no
+single straight insertion). Rides of OPEN chains are not supported (`E0750`).
+
+---
+
 ## 10. Standard (norm) parts
 
 Three builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
@@ -1992,6 +2080,16 @@ material, `E0727`–`E0729` not assembleable, `E0730`–`E0732` not retained / t
 free); the kernel proofs before any write (`E0734` collision in range, `E0735` the real geometry
 lets the feature out). `W0720`: keyed retention is conditional; `W0721`: indeterminate.
 
+**Rides (`E0750`–`E0759`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` argument (eval /
+typeck); at check: `E0751` a ride's members (track, links, idler) are not usable, `E0752`
+consecutive links not joined by exactly one retained joint, `E0753` a link's joint centres (pitch
+mismatch, coincident, along its `+Z`), `E0754` the track path / chain cannot be solved, `E0755` no
+closure inside the tensioner travel at the build phase (with the best residual), `E0756` a joint
+outside its operating range at the build phase; from `datum simulate --motion` / `--motion`:
+`E0757` a joint outside its range at some phase of the circulation, `E0758` the loop cannot close
+somewhere in it, `E0759` a body collides at some phase; `W0750` a motion / clearance bound that
+could not be certified (exit 3).
+
 **FEM load cases (`E08xx` / `W08xx`, §9.2)** — at check time: `E0800` a bad
 `fixture`/`force`/`load_case` argument, `E0801` no fixture, `E0802` no nonzero force, `E0803` an
 out-of-range number (mesh size), `E0804` a loaded part without a material, `E0805` a malformed FEM
@@ -2014,6 +2112,13 @@ Subcommands (each accepts a `.datum` file or a module directory):
 - `datum build FILE -o out.stl|.step [--fem]` — compile, lower, export, discharge obligations.
 - `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
   (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
+- `datum simulate FILE --motion [--fem]` — the MOTION check of every `ride(...)` (§9.4): per ride
+  the kinds and the span (complete circulation or the proven pattern period), a per-kind-pair
+  per-DOF joint-range table (range, worst sampled + joint + phase, certified bound, verdict), the
+  tensioner envelope + slack, the chord deviation per kind and the clearance summary, then the
+  `E0757`–`E0759` / `W0750` diagnostics and LAST the timings. `--fem` runs the FEM cases too.
+  Exit `1` on a violation, `3` on an undecided bound, else `0`. `build` / `verify` accept
+  `--motion` to run it after their own work.
 - `datum simulate FILE [-o DIR]` — run every FEM load case (§9.2): a deterministic table (part,
   case, material, max von Mises, max interlayer stress + its mode, safety factor + its check, max
   deflection, mesh, status: settled / mesh-limited upper bound / `rim`), per-case notes, the FEM

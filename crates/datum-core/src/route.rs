@@ -4167,4 +4167,91 @@ mod tests {
             }
         }
     }
+
+    /// W6b: on a flat circle every joint turns by `2π/N` about the links' common `up`:
+    /// a ball whose joint `+Z` is that up reads it as TWIST (no tilt); a hinge whose `+X` is
+    /// that up reads it as TURN (no off-axis bend) — certified, and a too-small range FAILs.
+    #[test]
+    fn joint_ranges_measure_the_relative_rotation_in_the_joint_frame() {
+        let n = 12;
+        let r = 50.0;
+        let route = Route::from_point_path(&circle(48, r)).expect("route");
+        let pitch = 2.0 * r * (std::f64::consts::PI / n as f64).sin();
+        let chain = ChainSpec {
+            links: n,
+            pitch,
+            closed: true,
+        };
+        let moved: Vec<usize> = (0..12).collect();
+        let tens = Tensioner::rigid(48, &moved, [1.0, 0.0, 0.0], (-1.0, 1.0));
+        let ride = Ride::new(&route, &tens, chain, LinkPattern::uniform("link")).expect("ride");
+        let step = std::f64::consts::TAU / n as f64;
+        let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let ball = |twist: f64| JointRangeLimit {
+            prev: 0,
+            next: 0,
+            prev_frame: id,
+            next_frame: id,
+            mover_next: true,
+            range: crate::joint::JointRange::Ball { tilt: 0.2, twist },
+            off_axis: 0.0,
+        };
+        let run = |lim: JointRangeLimit| {
+            ride.simulate(&MotionSpec {
+                span: MotionSpan::Window { end: pitch },
+                joint_ranges: vec![lim],
+                ..MotionSpec::full_circulation(0.0)
+            })
+            .expect("sweep")
+        };
+        let rep = run(ball(0.8));
+        let rr = &rep.ranges[0];
+        let (m0, tilt) = &rr.measures[0];
+        let (m1, twist) = &rr.measures[1];
+        assert_eq!((*m0, *m1), (JointMeasure::Tilt, JointMeasure::Twist));
+        assert!(
+            tilt.max.value < 1e-6 && tilt.verdict == Verdict::Pass,
+            "{tilt:?}"
+        );
+        assert!((twist.max.value - step).abs() < 0.01, "{twist:?} vs {step}");
+        assert!(twist.bound_max >= twist.max.value && twist.verdict == Verdict::Pass);
+        assert_eq!(
+            run(ball(0.4)).ranges[0].measures[1].1.verdict,
+            Verdict::Fail
+        );
+        // A hinge whose +X is the links' up (joint axes: x = link z, y = link x, z = link y).
+        let j = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        let hinge = JointRangeLimit {
+            prev: 0,
+            next: 0,
+            prev_frame: j,
+            next_frame: j,
+            mover_next: true,
+            range: crate::joint::JointRange::Hinge { lo: -1.0, hi: 1.0 },
+            off_axis: 0.02,
+        };
+        let rep = run(hinge);
+        let (m0, turn) = &rep.ranges[0].measures[0];
+        let (m1, off) = &rep.ranges[0].measures[1];
+        assert_eq!((*m0, *m1), (JointMeasure::Turn, JointMeasure::OffAxis));
+        assert!((turn.max.value.abs() - step).abs() < 0.01, "{turn:?}");
+        assert!(off.max.value < 1e-6, "{off:?}");
+        assert_eq!(
+            rep.verdict(),
+            Verdict::Indeterminate,
+            "a window is never complete"
+        );
+        assert!(rep.ranges[0]
+            .measures
+            .iter()
+            .all(|(_, d)| d.verdict == Verdict::Pass));
+        // A hinge whose axis lies IN the plane bends off-axis: beyond its play.
+        let flat = JointRangeLimit {
+            prev_frame: id,
+            next_frame: id,
+            ..hinge
+        };
+        let rep = run(flat);
+        assert_eq!(rep.ranges[0].measures[1].1.verdict, Verdict::Fail);
+    }
 }

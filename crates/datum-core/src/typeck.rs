@@ -2233,7 +2233,7 @@ impl Checker {
             }
             "ride" => {
                 // `ride(track, path, links, phase [, tensioner])` (W6b): the semantic
-                // checks (a CLOSED point path, ≥ 3 distinct links, …) are eval's E0740.
+                // checks (a CLOSED point path, ≥ 3 distinct links, …) are eval's E0750.
                 if arg_types.len() != 4 && arg_types.len() != 5 {
                     self.error_code(
                         format!(
@@ -2242,7 +2242,7 @@ impl Checker {
                             arg_types.len()
                         ),
                         span,
-                        "E0740",
+                        "E0750",
                     );
                 }
                 let expected: [(Type, &str); 5] = [
@@ -2275,7 +2275,7 @@ impl Checker {
                                 t.display()
                             ),
                             *s,
-                            "E0740",
+                            "E0750",
                         );
                     }
                 }
@@ -2663,7 +2663,7 @@ impl Checker {
 
 impl Checker {
     /// `tensioner(points: [Count], direction: (n, n, n), lo: Length, hi: Length
-    /// [, idler: Solid]) -> Tensioner` (W6b). Shape errors are `E0740`; the value checks
+    /// [, idler: Solid]) -> Tensioner` (W6b). Shape errors are `E0750`; the value checks
     /// (point indices, a zero direction, `lo > hi`) are the evaluator's.
     fn check_tensioner(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
         let arg_types: Vec<(Type, Span)> = args
@@ -2684,7 +2684,7 @@ impl Checker {
                     arg_types.len()
                 ),
                 span,
-                "E0740",
+                "E0750",
             );
             return Type::Tensioner;
         }
@@ -2716,7 +2716,7 @@ impl Checker {
                         t.display()
                     ),
                     *s,
-                    "E0740",
+                    "E0750",
                 );
             }
         }

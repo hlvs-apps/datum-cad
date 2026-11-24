@@ -202,7 +202,7 @@ pub mod route;
 // W6b RIDES: the `ride(track, path, links, phase [, tensioner])` connector in the assembly
 // walk — resolve the chain against the graph (link frames derived from the joints, one
 // pitch), close the loop with the tensioner at the build phase, place every link and the
-// idler, and report (E0741–E0746) — plus `ride_motion`, the on-demand full-circulation
+// idler, and report (E0751–E0756) — plus `ride_motion`, the on-demand full-circulation
 // motion check (joint ranges in each joint's own frame, tensioner envelope, chord
 // deviation, kernel clearance against the track / structure) run by `datum simulate
 // --motion` and `--motion` on build / verify.

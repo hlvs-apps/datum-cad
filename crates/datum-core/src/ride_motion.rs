@@ -8,22 +8,26 @@
 //!  - **Joint ranges** — every joint's tilt / twist (ball) or turn / off-axis bend (hinge)
 //!    in its OWN frame against the joint's operating range ([`crate::route::JointRangeLimit`]),
 //!    sampled AND certified between samples ([`Ride::simulate`]: Lipschitz split on proven
-//!    rate bounds, no monotone motion assumed). A sample outside the range is `E0747`
+//!    rate bounds, no monotone motion assumed). A sample outside the range is `E0757`
 //!    naming the link pair, the DOF, the phase and the angle vs the range.
 //!  - **The tensioner envelope** — the certified range of the closing travel `t` over the
 //!    span and the travel left at either end; a loop that cannot close at some phase is
-//!    `E0748`.
+//!    `E0758`.
 //!  - **Chord deviation** — per link kind, how far a link's chord strays from the path.
 //!  - **Clearance** — every MOVING body (each link, and every part placed through a link or
 //!    through the tensioner's idler) against every body it moves relative to (the track and
 //!    the rest of the structure, the idler, the other links — except a link's own
-//!    joint partners, whose bodies are the joint proofs' business, `E0734`): the kernel
-//!    distance at sample phases, bounding-box prefiltered, CERTIFIED between samples by
-//!    `(c_a + c_b − D) / 2` where `D` bounds how far the two bodies' points move over the
-//!    interval ([`Ride::motion_between`]: a point at radius `r` from its link's origin moves
-//!    at most `travel + turn · r`; the idler at most the tensioner's variation). A sampled
-//!    contact or overlap is `E0749`; a bound that stays undecided at the finest refinement
-//!    is INDETERMINATE (`W0740`).
+//!    joint partners, whose bodies are the joint proofs' business, `E0734`, and two members
+//!    joined directly by another connector, which touch by design). The span is first
+//!    PARTITIONED until every interval has certified motion bounds ([`Ride::motion_between`]:
+//!    closure solves only, no kernel); the bounds are prefix-summed (total variation adds),
+//!    so `D_ij` — how far the two bodies' points can move between partition samples `i` and
+//!    `j` (a point at radius `r` from its link's chord midpoint moves at most
+//!    `(travel_k + travel_(k+1)) / 2 + turn · r`; the idler at most the tensioner's
+//!    variation) — is a sum. Each pair is then certified greedily, `(c_i + c_j − D_ij) / 2 > 0`
+//!    (the Lipschitz split), with `c` the bounding-box gap when that alone suffices and the
+//!    kernel distance otherwise. A sampled contact or overlap is `E0759`; a pair that cannot
+//!    be certified at the partition's resolution is INDETERMINATE (`W0750`).
 //!
 //! ## Link kinds and the pattern period
 //!
@@ -196,7 +200,7 @@ pub fn check_rides(
             }
         };
         let spec = &design.rides[r];
-        let carriers = carriers(design, graph, &parent, &setup);
+        let carriers = carriers(graph, &parent, &setup);
         let canon = crate::joint::Canon::new(design);
         let (kinds, sequence) = link_kinds(design, graph, &solved, &setup, &carriers, &canon);
         let names: Vec<String> = kinds.iter().map(|k| k.name.clone()).collect();
@@ -290,12 +294,10 @@ pub fn check_rides(
 
 /// Per member: how it moves along the ride's circulation (by its walk-parent chain).
 pub fn carriers(
-    design: &Design,
     graph: &AssemblyGraph,
     parent: &[Option<usize>],
     setup: &RideSetup,
 ) -> Vec<Carrier> {
-    let _ = design;
     let n = graph.parts.len();
     (0..n)
         .map(|m| {
@@ -410,7 +412,6 @@ fn link_kinds(
             unique
         };
         keys.push(key);
-        let _ = seq.len();
     }
     for (k, key) in keys.iter().enumerate() {
         let kind = match keys[..k].iter().position(|x| x == key) {

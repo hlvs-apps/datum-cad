@@ -30,6 +30,10 @@
 //!   * `w4b__<case>` — negative cases for the W4b FEM load cases (`E0800`–`E0805`, `E0313`
 //!     for `safety_factor` outside an obligation, the typeck `E0100` shapes) and `concat`
 //!     (`E0114`, `E0118`, `E0497`).
+//!   * `w6__<case>` — negative cases for the W6b `ride` / `tensioner` connector (`E0750`
+//!     arguments, `E0752` a missing neighbour joint, `E0753` a pitch mismatch, `E0755` a loop
+//!     that cannot close inside the tensioner travel, `E0756` a joint out of range at the
+//!     build phase), each a variant of `examples/stand_in_chain.datum`.
 //!   * `units__<test>[__n]` — source-level mirrors of the negative `units.rs` tests
 //!     (those drive the `Quantity` API directly, so they have no source of their own),
 //!     plus `units__comparison_needs_equal_dimensions` (an R7 preserved rule).

@@ -5012,11 +5012,11 @@ impl<'a> Evaluator<'a> {
     /// `tensioner(points, direction, lo, hi [, idler])` (W6b): the path points (0-based
     /// indices, distinct, non-negative integers) that slide by `t · direction` for a travel
     /// `t ∈ [lo, hi]`, and the optional idler part moved with them. The indices are
-    /// checked against the path in `ride(...)`. Bad values are `E0740`.
+    /// checked against the path in `ride(...)`. Bad values are `E0750`.
     fn eval_tensioner(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let argv = self.eval_positional_args("tensioner", args, scope)?;
         let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
-            me.fatal(msg, at, "E0740");
+            me.fatal(msg, at, "E0750");
             Err(Abort)
         };
         if argv.len() != 4 && argv.len() != 5 {
@@ -5193,11 +5193,11 @@ impl<'a> Evaluator<'a> {
     /// [`crate::ir::RideSpec`], one interface on the track and one per link (identity
     /// frames: the members' own modelling frames) and one [`ConnectorKind::Ride`] per
     /// link. The poses are solved in the assembly walk ([`crate::ride`]). Bad operands
-    /// are `E0740`.
+    /// are `E0750`.
     fn eval_ride(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let argv = self.eval_positional_args("ride", args, scope)?;
         let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
-            me.fatal(msg, at, "E0740");
+            me.fatal(msg, at, "E0750");
             Err(Abort)
         };
         if argv.len() != 4 && argv.len() != 5 {

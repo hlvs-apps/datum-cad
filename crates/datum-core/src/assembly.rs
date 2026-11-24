@@ -664,7 +664,7 @@ pub(crate) fn solve_walk(
             continue;
         };
         // The members placed through the idler (its walk subtree). An idler that carries
-        // the track is rejected by the ride diagnostics (E0741); leave it unmoved.
+        // the track is rejected by the ride diagnostics (E0751); leave it unmoved.
         let subtree = walk_subtree(graph, &parent, idler);
         if subtree.contains(&setup.track_member) {
             continue;
@@ -1345,7 +1345,7 @@ pub fn frame_diagnostics(
             continue;
         };
         // A ride's frames are the members' own (its placement is the solved chain's);
-        // a ride that cannot be resolved is the ride diagnostics' E0741.
+        // a ride that cannot be resolved is the ride diagnostics' E0751.
         if !connector_is_located(design, conn) || conn.kind.ride().is_some() {
             continue;
         }
@@ -1410,7 +1410,7 @@ pub fn frame_diagnostics(
         return diags;
     }
     // The joints a ride resolves (consecutive links, both placed by the ride) are
-    // articulated by design: checked by the ride (E0746 / `simulate --motion`), not here.
+    // articulated by design: checked by the ride (E0756 / `simulate --motion`), not here.
     let ride_joints = if design.rides.is_empty() {
         Vec::new()
     } else {

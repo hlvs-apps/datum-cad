@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w6__e0750_two_links.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1374 bytes, sha256 f41c353f2f6a97bb35922e1eee1b1d32df1f5536f71571712f42dcfaa9caacd4
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0750] Error: a ride's closed chain needs at least 3 links, found 2
+    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0750_two_links.datum:77:23 ]
+    │
+ 77 │     ride(track, path, [a0, b1], 0mm, slide);
+    │                       ────┬───  
+    │                           ╰───── a ride's closed chain needs at least 3 links, found 2
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/w6__e0750_two_links.datum` rejected with 1 error
+----- end -----
