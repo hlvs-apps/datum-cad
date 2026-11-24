@@ -126,14 +126,13 @@
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
-    box_separation, member_box, trusted_box, PREFILTER_MARGIN_MM, PRESS_FIT_ALLOWANCE,
+    box_separation, member_box, trusted_box, CoaxialPairs, PREFILTER_MARGIN_MM, PRESS_FIT_ALLOWANCE,
 };
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{
     lower_with_placements, placement_of, BBox, GeometryBackend, GeometryResult, Handle, Placements,
 };
 use crate::ir::{ConnectorKind, Design};
-use std::collections::BTreeSet;
 
 /// The environment variable that switches [`solve_order`] back to the EXHAUSTIVE
 /// reference search ([`OrderSearch::Exhaustive`]) — `1`, `true`, `on` or `yes`
@@ -1751,32 +1750,6 @@ fn member_from_pairs(
         }
     }
     acc
-}
-
-/// The coaxially-seated member pairs (`(min, max)`), built once — the set form of
-/// [`coaxially_mated`] (same edges, same connector test).
-struct CoaxialPairs(BTreeSet<(usize, usize)>);
-
-impl CoaxialPairs {
-    fn new(design: &Design, graph: &AssemblyGraph) -> Self {
-        CoaxialPairs(
-            graph
-                .edges
-                .iter()
-                .filter(|e| {
-                    design
-                        .connectors
-                        .get(e.connector)
-                        .is_some_and(|c| c.kind == ConnectorKind::Coaxial)
-                })
-                .map(|e| (e.a.min(e.b), e.a.max(e.b)))
-                .collect(),
-        )
-    }
-
-    fn contains(&self, i: usize, j: usize) -> bool {
-        self.0.contains(&(i.min(j), i.max(j)))
-    }
 }
 
 /// Each member's graph neighbours (one entry per incident edge), built once — the
