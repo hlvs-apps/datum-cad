@@ -151,6 +151,9 @@ fn cantilever_matches_beam_theory_through_the_backend() {
         "{:?}",
         r.run.forces
     );
+    // The exact overlap of each flush slab is the 10 × 10 end face.
+    assert!((r.run.fixtures[0].exact_area - B * H).abs() < 1e-6);
+    assert!((r.run.forces[0].exact_area - B * H).abs() < 1e-6);
     let applied = r.run.forces[0].applied;
     assert!(applied[0].abs() < 1e-9 && applied[1].abs() < 1e-9);
     assert!((applied[2] + P).abs() < 1e-9, "{applied:?}");
@@ -329,6 +332,25 @@ fn defective_cases_are_invalid_before_any_tool_runs() {
         }
         other => panic!("expected BadRegion, got {other:?}"),
     }
+    // A region that does not touch the part is EMPTY on the exact geometry — no
+    // tool, no mesh involved (review W4b #3).
+    let mut case = cantilever(&mut b);
+    case.forces[0].region = slab_x(&mut b, 150.0, 160.0);
+    assert_eq!(
+        b.structural(&case).unwrap(),
+        FemOutcome::Invalid(FemInvalid::EmptyRegion {
+            kind: FemRegionKind::Force,
+            name: "tip".into()
+        })
+    );
+    // Touching only along an edge has no area: EMPTY too.
+    let mut case = cantilever(&mut b);
+    let edge = b.box3(10.0, 10.0, 10.0).unwrap();
+    case.forces[0].region = b.translate(edge, 100.0, 10.0, 0.0).unwrap();
+    assert!(matches!(
+        b.structural(&case).unwrap(),
+        FemOutcome::Invalid(FemInvalid::EmptyRegion { .. })
+    ));
     // A part without volume.
     let mut case = cantilever(&mut b);
     case.part = face;
@@ -512,7 +534,15 @@ fn a_sharp_reentrant_corner_is_not_converged_and_names_the_corner() {
                     ..
                 } => {
                     eprintln!("[fem] L bracket: {msg}");
-                    assert_eq!(quantity, FemQuantity::MaxVonMises);
+                    // A stress (von Mises or interlayer — both are singular at the
+                    // sharp edge; the gate names the first that grows).
+                    assert!(
+                        matches!(
+                            quantity,
+                            FemQuantity::MaxVonMises | FemQuantity::MaxInterlayer
+                        ),
+                        "{quantity:?}"
+                    );
                     assert!(refined > coarse);
                     let d = ((location[0] - 10.0).powi(2) + (location[1] - 10.0).powi(2)).sqrt();
                     assert!(d <= run.refined.mesh_size, "location {location:?}");

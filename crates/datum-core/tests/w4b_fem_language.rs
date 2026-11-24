@@ -410,6 +410,7 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
             elapsed: Duration::ZERO,
             from_cache: false,
             vtu: None,
+            cache_warning: None,
         },
     }))
 }
@@ -547,6 +548,17 @@ fn an_indeterminate_case_carries_its_reason_and_code() {
             "W0801",
             "OCCT",
         ),
+        (
+            FemIndeterminate::RegionUnderResolved {
+                kind: FemRegionKind::Force,
+                name: "tip".into(),
+                exact_area: 4.0,
+                selected_area: None,
+                mesh_size: 2.5,
+            },
+            "W0806",
+            "a mesh size below about a third of the region's width",
+        ),
     ];
     for (i, code, needle) in cases {
         let mut b = Scripted::new(FemOutcome::Indeterminate(Box::new(i)));
@@ -557,6 +569,50 @@ fn an_indeterminate_case_carries_its_reason_and_code() {
             assert!(o.detail.contains(needle), "{} lacks {needle}", o.detail);
         }
     }
+}
+
+#[test]
+fn an_under_resolved_region_is_indeterminate_w0806_at_the_region() {
+    let d = accepted(&beam_src("", ""));
+    let tip_span = d.fem_cases[0].forces[0].span;
+    let mut b = Scripted::new(FemOutcome::Indeterminate(Box::new(
+        FemIndeterminate::RegionUnderResolved {
+            kind: FemRegionKind::Force,
+            name: "tip".into(),
+            exact_area: 100.0,
+            selected_area: Some(20.0),
+            mesh_size: 4.0,
+        },
+    )));
+    let r = discharge_with(&d, &mut b, &fem_opts());
+    assert!(!r.has_hard_failure(), "a real region is never a hard FAIL");
+    for o in &r.results {
+        assert_eq!(o.status, Status::Indeterminate);
+        assert_eq!(o.code, Some("W0806"));
+        assert_eq!(o.span, tip_span, "the caret sits on the region to resolve");
+        assert!(
+            o.detail
+                .contains("20.000 mm² for an exact overlap of 100.000 mm²"),
+            "{}",
+            o.detail
+        );
+    }
+}
+
+#[test]
+fn a_cache_warning_is_a_note_never_a_failure() {
+    let d = accepted(&beam_src("", ""));
+    let mut outcome = report(3.0, 1.0, FemBound::Settled, false);
+    if let FemOutcome::Measured(r) = &mut outcome {
+        r.run.cache_warning = Some("cannot write /ro/cache: read-only file system".into());
+    }
+    let mut b = Scripted::new(outcome);
+    let r = discharge_with(&d, &mut b, &fem_opts());
+    assert!(r.is_all_pass(), "{:#?}", r.results);
+    assert_eq!(
+        r.notes,
+        vec!["load case `bend`: result cache: cannot write /ro/cache: read-only file system"]
+    );
 }
 
 #[test]

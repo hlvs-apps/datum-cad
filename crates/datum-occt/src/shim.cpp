@@ -2951,6 +2951,69 @@ static bool face_inside_region(const TopoDS_Face& face, RegionSolid& rs) {
   return true;
 }
 
+void OcctCtx::region_overlap(std::size_t h, std::size_t region, rust::Vec<double>& out) {
+  try {
+    const TopoDS_Shape& part = at(h);
+    const TopoDS_Shape& reg = at(region);
+    if (part.IsNull() || reg.IsNull()) {
+      throw std::runtime_error("the part or the region is null");
+    }
+    BRep_Builder bb;
+    TopoDS_Compound faces;
+    bb.MakeCompound(faces);
+    int nfaces = 0;
+    for (TopExp_Explorer ex(part, TopAbs_FACE); ex.More(); ex.Next()) {
+      bb.Add(faces, ex.Current());
+      ++nfaces;
+    }
+    if (nfaces == 0) {
+      throw std::runtime_error("the part has no faces");
+    }
+    std::vector<RegionSolid> rsolids = load_region_solids(reg, "", REGION_TOL);
+    double area = 0.0;
+    Bnd_Box box;
+    for (RegionSolid& rs : rsolids) {
+      BRepAlgoAPI_Common common(faces, rs.shape);
+      if (!common.IsDone() || common.HasErrors()) {
+        throw std::runtime_error(
+            "the boolean overlap of the part surface with the region failed");
+      }
+      const TopoDS_Shape& res = common.Shape();
+      if (res.IsNull()) {
+        continue;
+      }
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(res, props);
+      const double a = props.Mass();
+      if (!std::isfinite(a)) {
+        throw std::runtime_error("the overlap area is not finite");
+      }
+      if (a > 0.0) {
+        area += a;
+        BRepBndLib::AddOptimal(res, box, Standard_False, Standard_False);
+      }
+    }
+    out.push_back(area);
+    if (area > 0.0 && !box.IsVoid()) {
+      double x0, y0, z0, x1, y1, z1;
+      box.Get(x0, y0, z0, x1, y1, z1);
+      for (double v : {x0, y0, z0, x1, y1, z1}) {
+        out.push_back(v);
+      }
+    } else {
+      for (int i = 0; i < 6; ++i) {
+        out.push_back(0.0);
+      }
+    }
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT region_overlap: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("region_overlap: ") + untagged(e));
+  } catch (...) {
+    throw std::runtime_error("OCCT region_overlap: unknown C++ exception");
+  }
+}
+
 void OcctCtx::faces_in_region(std::size_t h, std::size_t region, rust::Vec<double>& out) {
   try {
     const TopoDS_Shape& shape = at(h);
