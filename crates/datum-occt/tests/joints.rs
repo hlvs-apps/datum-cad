@@ -87,6 +87,12 @@ fn the_hanging_ball_chain_link_is_proven_retained_and_assembles_by_snapping() {
         "{:#?}",
         row.kernel
     );
+    assert_eq!(
+        row.kernel.attached.status,
+        Status::Pass,
+        "{:#?}",
+        row.kernel
+    );
     assert!(
         r.render_table().contains("UNCONDITIONAL (snap)"),
         "{}",
@@ -479,4 +485,152 @@ fn the_joint_memo_gives_the_same_verdicts_as_proving_every_joint() {
     assert_eq!(ids[0], ids[1], "two cups");
     assert_eq!(ids[2], ids[3], "two hangers");
     assert_ne!(ids[0], ids[2]);
+}
+
+/// The hanging-ball chain link with the joint centre at `z` and the hanger's plate at
+/// `plate` above it (`extra` fused into the cup) — the re-review's attachment probes.
+fn link_at(z: &str, plate: &str, cup_extra: &str) -> String {
+    format!(
+        "fn main() {{
+            process fdm;
+            let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
+            let c = {z};
+            let sock = move(j.socket, 10mm, 0mm, c);
+            let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock{cup_extra});
+            cup.material = pla;
+            let ball = move(j.ball, 10mm, 0mm, c);
+            let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, c + {plate}), ball);
+            hanger.material = pla;
+            joint(sock, ball);
+            emit assembly(cup, hanger);
+        }}"
+    )
+}
+
+#[test]
+fn a_socket_floating_above_its_plate_is_not_attached_e0740() {
+    // Re-review probe `floatsock`: the socket sits 1 mm above the cup's plate. Every other
+    // proof passes — the feature PAIR is retained — but printed, the socket and the
+    // hanger come off the cup with zero force: E0740, never "UNCONDITIONAL".
+    let d = design(&link_at("5mm + j.receiver_bottom", "j.mover_top", ""));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.intact.status, Status::Pass, "{:#?}", row.kernel);
+    assert_eq!(
+        row.kernel.attached.status,
+        Status::Fail,
+        "{:#?}",
+        row.kernel
+    );
+    assert_eq!(row.kernel.attached.code, "E0740");
+    assert!(
+        row.kernel.attached.detail.contains("the socket's part")
+            && row.kernel.attached.detail.contains("2 separate pieces"),
+        "{}",
+        row.kernel.attached.detail
+    );
+    assert_eq!(row.status(), Status::Fail);
+    assert!(row.detached());
+    let table = r.render_table();
+    assert!(!table.contains("UNCONDITIONAL"), "{table}");
+    assert!(table.contains("not attached to its part"), "{table}");
+    // The diagnostic names the joint and its parts.
+    assert!(r
+        .kernel_diagnostics()
+        .iter()
+        .any(|x| x.code.as_deref() == Some("E0740") && x.message.contains("`cup` ⟵ `hanger`")));
+}
+
+#[test]
+fn a_hanger_plate_floating_above_the_neck_is_not_attached_e0740() {
+    // Re-review probe `floatball`: the hanger's plate 1 mm above the neck top.
+    let d = design(&link_at("4mm + j.receiver_bottom", "j.mover_top + 1mm", ""));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.attached.code, "E0740", "{:#?}", row.kernel);
+    assert!(
+        row.kernel.attached.detail.contains("the ball's part"),
+        "{}",
+        row.kernel.attached.detail
+    );
+    assert_eq!(row.status(), Status::Fail);
+}
+
+#[test]
+fn a_hairline_stem_is_not_an_attachment_e0741() {
+    // One piece, but the floating socket hangs on a 0.5 × 0.5 mm stem: 0.25 mm² of
+    // contact against the 3.24 mm² print floor (two 0.9 mm shells each way).
+    let stem = ", move(box(0.5mm, 0.5mm, 1.2mm), 9.75mm, -0.25mm, 3.9mm)";
+    let d = design(&link_at("5mm + j.receiver_bottom", "j.mover_top", stem));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.attached.code, "E0741", "{:#?}", row.kernel);
+    assert!(
+        row.kernel.attached.detail.contains("0.25mm²")
+            && row.kernel.attached.detail.contains("3.24mm²"),
+        "{}",
+        row.kernel.attached.detail
+    );
+    assert_eq!(row.status(), Status::Fail);
+    // The intact original is fused over the socket's whole base.
+    let d = design(&link_at("4mm + j.receiver_bottom", "j.mover_top", ""));
+    let r = report(&d);
+    assert_eq!(
+        r.rows[0].kernel.attached.status,
+        Status::Pass,
+        "{:#?}",
+        r.rows[0].kernel
+    );
+}
+
+#[test]
+fn a_layer_thick_slice_is_caught_at_any_scale() {
+    // Re-review: the old allowance (1e-4 × the feature's volume) grew with d³ — a
+    // 0.2 mm (one layer) slice 1 mm deep into a Ø60 mm keyed socket's wall (0.2 mm³)
+    // passed as "intact". The allowance is now a quarter of one extrusion voxel.
+    let src = |cut: bool| {
+        format!(
+            "fn main() {{
+                process fdm;
+                let j = ball_joint(60mm, 20deg, 30deg, keyed);
+                let c = 4mm + j.receiver_bottom;
+                let sock = move(j.socket, 0mm, 0mm, c);
+                let body = fuse(move(box(j.receiver_width + 4mm, j.receiver_width + 4mm, 4mm), -j.receiver_width / 2.0 - 2mm, -j.receiver_width / 2.0 - 2mm, 0mm), sock);
+                let cup = {};
+                let ball = move(j.ball, 0mm, 0mm, c);
+                let hanger = fuse(move(box(j.receiver_width + 4mm, j.receiver_width + 4mm, 3mm), -j.receiver_width / 2.0 - 2mm, -j.receiver_width / 2.0 - 2mm, c + j.mover_top), ball);
+                joint(sock, ball);
+                emit assembly(cup, hanger);
+            }}",
+            if cut {
+                "cut(body, move(box(2mm, 1mm, 0.2mm), j.receiver_width / 2.0 - 1mm, -0.5mm, c - 1mm))"
+            } else {
+                "body"
+            }
+        )
+    };
+    let d = design(&src(true));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.intact.code, "E0736", "{:#?}", row.kernel.intact);
+    assert!(
+        row.kernel.intact.detail.contains("0.2mm³"),
+        "{}",
+        row.kernel.intact.detail
+    );
+    // Uncut, the same Ø60 mm joint is intact (the boolean round-off stays far below).
+    let d = design(&src(false));
+    let r = report(&d);
+    assert_eq!(
+        r.rows[0].kernel.intact.status,
+        Status::Pass,
+        "{:#?}",
+        r.rows[0].kernel.intact
+    );
+    assert_eq!(
+        r.rows[0].kernel.attached.status,
+        Status::Pass,
+        "{:#?}",
+        r.rows[0].kernel.attached
+    );
 }

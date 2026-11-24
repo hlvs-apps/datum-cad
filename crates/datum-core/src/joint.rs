@@ -3057,6 +3057,11 @@ pub struct KernelProof {
     /// Both joint features survive INTACT in their final parts (review 1: a later
     /// `cut` / trim must never leave the analytic proof reading geometry that is gone).
     pub intact: ProofLine,
+    /// Both joint features are ATTACHED to their parts: each jointed part is ONE piece
+    /// of material (`E0740`) and each feature shares a real interface with the rest of
+    /// its part (`E0741`) — a socket floating above its plate passes every other proof
+    /// and still comes off with zero force.
+    pub attached: ProofLine,
     /// Extraction is blocked along the opening axis at the operating poses AND along a
     /// sphere of directions at the neutral pose.
     pub cross_check: ProofLine,
@@ -3241,6 +3246,7 @@ pub fn prove_kernel(
                 out.push(KernelProof {
                     connector: site.connector,
                     intact: ProofLine::indeterminate(why.clone(), String::new()),
+                    attached: ProofLine::indeterminate(why.clone(), String::new()),
                     cross_check: ProofLine::indeterminate(why.clone(), String::new()),
                     free_bodies: ProofLine::indeterminate(why.clone(), String::new()),
                 });
@@ -3415,8 +3421,12 @@ fn memo_key(
     let spec = design.joints.get(site.joint)?;
     let fr = crate::assembly::interface_member_frame(design, conn.a, rs).ok()??;
     let fm = crate::assembly::interface_member_frame(design, conn.b, ms).ok()??;
+    // The parts' resolved settings and materials: the integrity tolerance and the
+    // attachment floor read them (the canonical shape ids do not carry them).
+    let mfg =
+        |m: &crate::ir::PartManufacturing| format!("{:?}|{:?}", m.fdm, m.material.map(|x| x.ident));
     Some(format!(
-        "{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}",
         canon.id(rs)?,
         canon.id(ms)?,
         fr,
@@ -3425,7 +3435,11 @@ fn memo_key(
         spec.style,
         spec.range,
         spec.dims,
-        proof.retained.status
+        proof.retained.status,
+        mfg(&site.receiver_mfg),
+        mfg(&site.mover_mfg),
+        spec.max_insert,
+        spec.hold
     ))
 }
 
@@ -3441,6 +3455,7 @@ fn prove_kernel_one(
     let not = |why: &str| KernelProof {
         connector: site.connector,
         intact: ProofLine::indeterminate(why.to_string(), String::new()),
+        attached: ProofLine::indeterminate(why.to_string(), String::new()),
         cross_check: ProofLine::indeterminate(why.to_string(), String::new()),
         free_bodies: ProofLine::indeterminate(why.to_string(), String::new()),
     };
@@ -3473,29 +3488,92 @@ fn prove_kernel_one(
     let f_s = world_feature(design, graph, solved, backend, rm, conn.a);
     profile("features", t0);
     let t0 = std::time::Instant::now();
+    let fdm_r = site.receiver_mfg.fdm.unwrap_or(spec.sizing);
+    let fdm_m = site.mover_mfg.fdm.unwrap_or(spec.sizing);
+    let (m, r) = spec.kind.feature_names();
     let intact = match (f_m, f_s) {
-        (Some(f_m), Some(f_s)) => {
-            let (m, r) = spec.kind.feature_names();
-            let mut line = feature_intact(backend, f_s, s_h, r);
-            if line.status == Status::Pass {
-                line = feature_intact(backend, f_m, m_h, m);
-            }
+        (Some(f_m), Some(f_s)) => (|| -> ProofLine {
+            let (lost_r, tol_r) = match feature_intact(backend, f_s, s_h, r, &fdm_r) {
+                Ok(x) => x,
+                Err(l) => return l,
+            };
+            let (lost_m, tol_m) = match feature_intact(backend, f_m, m_h, m, &fdm_m) {
+                Ok(x) => x,
+                Err(l) => return l,
+            };
             // REVIEW 9 — the other direction: nothing ADDED into the joint's keep-out
             // space (finger flex room, cavity, insertion path) by either part.
-            if line.status == Status::Pass {
-                line = keep_out_clear(backend, spec, &w, s_h, f_s, JointSide::Receiver);
+            for (part, feature, side) in [
+                (s_h, f_s, JointSide::Receiver),
+                (m_h, f_m, JointSide::Mover),
+            ] {
+                let k = keep_out_clear(backend, spec, &w, part, feature, side);
+                if k.status != Status::Pass {
+                    return k;
+                }
             }
-            if line.status == Status::Pass {
-                line = keep_out_clear(backend, spec, &w, m_h, f_m, JointSide::Mover);
-            }
-            line
-        }
+            ProofLine::pass(
+                Some(tol_r.min(tol_m) - lost_r.max(lost_m)),
+                format!(
+                    "both features are intact (the {r} lost {}mm³, the {m} {}mm³ — within \
+                     {}mm³, a quarter of one extrusion voxel) and no other material occupies \
+                     the joint's keep-out space (flex room, cavity, insertion path) on either \
+                     side",
+                    num(lost_r),
+                    num(lost_m),
+                    num(tol_r.min(tol_m))
+                ),
+            )
+        })(),
         _ => ProofLine::indeterminate(
             "the joint features could not be placed in the kernel".into(),
             String::new(),
         ),
     };
     profile("integrity", t0);
+    // The features must be ATTACHED: each part one piece, each feature sharing a real
+    // interface with the rest of its part (the contact area needs the feature intact).
+    let t0 = std::time::Instant::now();
+    let attached = match (f_m, f_s) {
+        (Some(f_m), Some(f_s)) => {
+            let intact_ok = intact.status == Status::Pass;
+            let lr = feature_attached(
+                backend,
+                spec,
+                &Attachment {
+                    part: s_h,
+                    feature: f_s,
+                    side: JointSide::Receiver,
+                    settings: &fdm_r,
+                    material: site.receiver_mfg.material,
+                    intact: intact_ok,
+                },
+            );
+            let lm = feature_attached(
+                backend,
+                spec,
+                &Attachment {
+                    part: m_h,
+                    feature: f_m,
+                    side: JointSide::Mover,
+                    settings: &fdm_m,
+                    material: site.mover_mfg.material,
+                    intact: intact_ok,
+                },
+            );
+            match (lr, lm) {
+                (Ok((ma, da)), Ok((mb, db))) => {
+                    ProofLine::pass(Some(ma.min(mb)), format!("{da}; {db}"))
+                }
+                (Err(l), _) | (_, Err(l)) => l,
+            }
+        }
+        _ => ProofLine::indeterminate(
+            "the joint features could not be placed in the kernel".into(),
+            String::new(),
+        ),
+    };
+    profile("attachment", t0);
     let t0 = std::time::Instant::now();
     let cross_check = cross_check(backend, spec, &w, s_h, m_h, proof);
     profile("cross-check", t0);
@@ -3511,6 +3589,7 @@ fn prove_kernel_one(
     KernelProof {
         connector: site.connector,
         intact,
+        attached,
         cross_check,
         free_bodies,
     }
@@ -3743,23 +3822,35 @@ fn keep_out_clear(
     }
 }
 
-/// The material a placed joint feature may lose in its part before it counts as
-/// ALTERED (mm³): boolean round-off on the exact shared faces, far below any lip.
-fn integrity_tolerance(feature_volume: f64) -> f64 {
-    (1e-4 * feature_volume).max(0.01)
+/// The fraction of one extrusion VOXEL (`layer_height × line_width²`) a placed joint
+/// feature may lose in its part before it counts as ALTERED: boolean round-off on the
+/// exact shared faces. An ABSOLUTE, process-derived tolerance — whatever the joint's
+/// size, anything that prints (a slice one layer thick across even one line width of a
+/// finger, a hook tip) removes at least a whole voxel, four times this tolerance. (A
+/// tolerance relative to the feature's volume grows with `d³` and, from roughly
+/// `d ≈ 60 mm`, let a layer-thick slice through a finger or a hook hide inside it.)
+pub const INTACT_VOXEL_FRACTION: f64 = 0.25;
+
+/// The material (mm³) a placed joint feature may lose in a part printed with `s`
+/// before it counts as altered: [`INTACT_VOXEL_FRACTION`] of one extrusion voxel.
+pub fn integrity_tolerance(s: &FdmSettings) -> f64 {
+    INTACT_VOXEL_FRACTION * s.layer_height.value * s.line_width.value * s.line_width.value
 }
 
 /// REVIEW 1 — the joint feature `f` (world-placed) must survive INTACT in its final
-/// part `part`: `vol(f) − vol(f ∩ part)` within [`integrity_tolerance`]. A later `cut`
-/// (or a trim) that removes any of it — a socket wall, half the fingers, a lip — would
-/// leave the analytic proof reasoning about geometry that is no longer there: that is
-/// `E0736`, naming the feature, the lost volume and where it was lost.
+/// part `part`: `vol(f) − vol(f ∩ part)` within [`integrity_tolerance`] of the part's
+/// settings. A later `cut` (or a trim) that removes any of it — a socket wall, half the
+/// fingers, a lip, a layer-thick slice — would leave the analytic proof reasoning about
+/// geometry that is no longer there: that is `E0736`, naming the feature, the lost
+/// volume and where it was lost. `Ok((lost, tolerance))` when intact; `Err` carries the
+/// FAIL / INDETERMINATE line.
 fn feature_intact(
     backend: &mut impl crate::geom::GeometryBackend,
     f: crate::geom::Handle,
     part: crate::geom::Handle,
     what: &str,
-) -> ProofLine {
+    settings: &FdmSettings,
+) -> Result<(f64, f64), ProofLine> {
     let measured = (|| -> Result<(f64, f64), String> {
         let v = backend.volume(f).map_err(|e| e.to_string())?;
         let c = backend.common_volume(f, part).map_err(|e| e.to_string())?;
@@ -3768,22 +3859,16 @@ fn feature_intact(
     let (v, c) = match measured {
         Ok(x) => x,
         Err(e) => {
-            return ProofLine::indeterminate(
+            return Err(ProofLine::indeterminate(
                 format!("feature integrity unmeasured: {e}"),
                 String::new(),
-            )
+            ))
         }
     };
     let lost = (v - c).max(0.0);
-    if lost <= integrity_tolerance(v) {
-        return ProofLine::pass(
-            Some(lost),
-            format!(
-                "the {what} is intact in its part (lost {}mm³ of {}mm³)",
-                num(lost),
-                num(v)
-            ),
-        );
+    let tol = integrity_tolerance(settings);
+    if lost <= tol {
+        return Ok((lost, tol));
     }
     let place = backend
         .cut(f, part)
@@ -3801,18 +3886,243 @@ fn feature_intact(
             )
         })
         .unwrap_or_default();
-    ProofLine::fail(
+    Err(ProofLine::fail(
         "E0736",
         Some(-lost),
         format!(
-            "the joint's {what} is NOT INTACT in its part: {}mm³ of it is missing{place} — a \
-             later `cut` or trim altered the joint, so none of its proofs apply",
-            num(lost)
+            "the joint's {what} is NOT INTACT in its part: {}mm³ of it is missing{place} \
+             (more than the {}mm³ round-off allowance) — a later `cut` or trim altered the \
+             joint, so none of its proofs apply",
+            num(lost),
+            num(tol)
         ),
         "cut / trim the part so the placed joint feature stays whole (keep clear of the \
          socket, its fingers and lips), or move the feature"
             .to_string(),
-    )
+    ))
+}
+
+/// The smallest interface a joint feature may share with the rest of its part, in shell
+/// depths per side: a section narrower than two shells (`perimeters × line_width`) each
+/// way is perimeter lines with no solid core — a printed hairline, not an attachment.
+pub const ATTACH_MIN_SHELLS: f64 = 2.0;
+
+/// The safety factor on the attachment's LOAD floor: the interface must carry the
+/// joint's design hand force (the larger of its `max_insert` and `hold`) at no more than
+/// `1 / ATTACH_SAFETY` of the part's ACROSS-LAYER tensile strength (the weakest direction
+/// of a print; the interface is often a layer boundary) [estimated: printed interlayer
+/// strength scatters by tens of percent].
+pub const ATTACH_SAFETY: f64 = 2.0;
+
+/// The builder's designed ATTACHMENT FACE of one side of a joint (mm²): the face that is
+/// meant to be fused to the part's body — a ball's neck top (`z = mover_top`), a
+/// socket's base disc (`z = −receiver_bottom`), a hinge's two cheek tops, a barrel's /
+/// clip's foot.
+pub fn attachment_face_area(spec: &JointSpec, side: JointSide) -> f64 {
+    let dm = &spec.dims;
+    match (spec.kind, side) {
+        (JointKind::Ball, JointSide::Mover) => std::f64::consts::PI * (dm.neck_d / 2.0).powi(2),
+        (JointKind::Ball, JointSide::Receiver) => {
+            std::f64::consts::PI * (dm.receiver_width / 2.0).powi(2)
+        }
+        (JointKind::Hinge, JointSide::Mover) => {
+            let t_ch = (2.0 * shell(&spec.sizing)).max(0.25 * dm.d);
+            2.0 * t_ch * dm.receiver_width
+        }
+        (JointKind::Hinge, JointSide::Receiver) => dm.length * dm.receiver_width,
+    }
+}
+
+/// The contact area (mm²) a joint feature needs with the rest of its part, and the
+/// reason in words: the larger of the PRINT floor (`(ATTACH_MIN_SHELLS × shell)²`) and the
+/// LOAD floor (`ATTACH_SAFETY × max(max_insert, hold) / σ_z`, the part's material — or the
+/// weakest FDM filament when it has none), capped at the builder's own attachment face
+/// ([`attachment_face_area`]): a feature fused over its whole designed face is attached as
+/// well as the joint can be. A floor against hairline / point contact, not a strength
+/// proof of the part (that is a `load_case`, LANGUAGE.md §9.2).
+pub fn attachment_required(
+    spec: &JointSpec,
+    side: JointSide,
+    settings: &FdmSettings,
+    material: Option<&'static Material>,
+) -> (f64, String) {
+    let a_print = (ATTACH_MIN_SHELLS * shell(settings)).powi(2);
+    let (sigma, mat) = match material.filter(|m| m.fdm_filament()) {
+        Some(m) => (m.mechanical.tensile_strength_z.value, m.ident),
+        None => crate::material::MATERIALS
+            .iter()
+            .filter(|m| m.fdm_filament())
+            .map(|m| (m.mechanical.tensile_strength_z.value, m.ident))
+            .fold((f64::INFINITY, "fdm"), |a, b| if b.0 < a.0 { b } else { a }),
+    };
+    let force = spec.max_insert.max(spec.hold);
+    let a_load = ATTACH_SAFETY * force / sigma;
+    let face = attachment_face_area(spec, side);
+    let floor = a_print.max(a_load);
+    if face < floor {
+        (
+            face,
+            format!(
+                "its whole designed attachment face, {}mm² (smaller than the {}mm² floor)",
+                num(face),
+                num(floor)
+            ),
+        )
+    } else if a_load >= a_print {
+        (
+            a_load,
+            format!(
+                "{}mm²: {}N at half the {}MPa across-layer strength of {mat}",
+                num(a_load),
+                num(force),
+                num(sigma)
+            ),
+        )
+    } else {
+        (
+            a_print,
+            format!(
+                "{}mm²: two shells ({}mm) each way",
+                num(a_print),
+                num(ATTACH_MIN_SHELLS * shell(settings))
+            ),
+        )
+    }
+}
+
+/// One side of a joint for [`feature_attached`].
+struct Attachment<'a> {
+    part: crate::geom::Handle,
+    feature: crate::geom::Handle,
+    side: JointSide,
+    settings: &'a FdmSettings,
+    material: Option<&'static Material>,
+    /// Whether both features passed the integrity check (the contact-area formula
+    /// needs the feature to lie inside its part).
+    intact: bool,
+}
+
+/// THE ATTACHMENT PROOF of one side: (a) the jointed part is ONE piece of material
+/// ([`crate::geom::GeometryBackend::connected_pieces`]; more is `E0740` — printed, the
+/// stray piece, often the socket or ball itself, simply falls off) and (b) the feature
+/// shares a real interface with the rest of its part: the contact area
+/// `(A(feature) + A(rest) − A(part)) / 2` (exact face areas; `rest = part \ feature`) is
+/// at least [`attachment_required`] (`E0741` — a hairline, an edge or a point contact
+/// carries no load). `Ok((margin mm², detail))` when attached. The wording names the
+/// side, not the part (a memoized verdict is shared by identical joints of differently
+/// named parts; the diagnostic's head names them).
+fn feature_attached(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    a: &Attachment<'_>,
+) -> Result<(f64, String), ProofLine> {
+    let (mname, rname) = spec.kind.feature_names();
+    let (what, role, face, body) = if a.side == JointSide::Mover {
+        (
+            mname,
+            "the moving part",
+            "top face (`z = j.mover_top` above the joint centre)",
+            "top face at `j.mover_top`",
+        )
+    } else {
+        (
+            rname,
+            "the receiving part",
+            "base (`z = -j.receiver_bottom` below the joint centre)",
+            "base at `-j.receiver_bottom`",
+        )
+    };
+    let mark = backend.arena_mark();
+    let res = (|| -> Result<Result<(f64, String), ProofLine>, String> {
+        let pieces = backend
+            .connected_pieces(a.part)
+            .map_err(|e| e.to_string())?;
+        if pieces == 0 {
+            return Err("the part holds no material".into());
+        }
+        if pieces > 1 {
+            return Ok(Err(ProofLine::fail(
+                "E0740",
+                None,
+                format!(
+                    "NOT ATTACHED: the {what}'s part ({role}) is {pieces} separate pieces of \
+                     material — printed, a piece that touches the rest nowhere (or only along \
+                     an edge or at a point) falls off, and a joint feature floating free of its \
+                     part retains nothing"
+                ),
+                format!(
+                    "fuse the {what} into the body of its part (place it so its {face} meets \
+                     the body), or remove the stray piece"
+                ),
+            )));
+        }
+        let (need, why) = attachment_required(spec, a.side, a.settings, a.material);
+        let Some(rest) = part_rest(backend, a.part, a.feature)? else {
+            // The part IS its feature: nothing to attach to.
+            return Ok(Ok((
+                f64::INFINITY,
+                format!("the {what}'s part is one piece: the {what} alone"),
+            )));
+        };
+        if !a.intact {
+            return Err(format!(
+                "the {what}'s contact with the rest of its part is not measured on an altered \
+                 feature (see `intact`)"
+            ));
+        }
+        let af = backend.surface_area(a.feature).map_err(|e| e.to_string())?;
+        let ar = backend.surface_area(rest).map_err(|e| e.to_string())?;
+        let ap = backend.surface_area(a.part).map_err(|e| e.to_string())?;
+        let contact = (af + ar - ap) / 2.0;
+        // Round-off of three exact face areas; a contact outside [0, min(A_f, A_rest)] is
+        // an inconsistent measurement (slivers), never a number to trust.
+        let slack = 1e-6 * (af + ar + ap).max(1.0);
+        if !(contact.is_finite() && contact >= -slack && contact <= af.min(ar) + slack) {
+            return Err(format!(
+                "the {what}'s contact area with the rest of its part measured inconsistently \
+                 ({}mm²)",
+                num(contact)
+            ));
+        }
+        let contact = contact.max(0.0);
+        if contact + slack < need * (1.0 - 1e-6) {
+            let how = if contact <= slack {
+                "shares NO face with the rest of its part (a gap, or contact only along an edge \
+                 or at a point)"
+                    .to_string()
+            } else {
+                format!("touches the rest of its part over only {}mm²", num(contact))
+            };
+            return Ok(Err(ProofLine::fail(
+                "E0741",
+                Some(contact - need),
+                format!(
+                    "NOT ATTACHED: the {what} ({role}) {how} — it needs at least {why}; a \
+                     hairline joint feature breaks off its part before the joint comes apart"
+                ),
+                format!(
+                    "fuse the {what} onto the body of its part over its {body} (or embed it \
+                     deeper), so the interface carries the joint's load"
+                ),
+            )));
+        }
+        Ok(Ok((
+            contact - need,
+            format!(
+                "the {what}'s part is one piece and the {what} is fused to the rest over {}mm² \
+                 (≥ {why})",
+                num(contact)
+            ),
+        )))
+    })();
+    let _ = backend.arena_truncate(mark);
+    match res {
+        Ok(x) => x,
+        Err(e) => Err(ProofLine::indeterminate(
+            format!("attachment unmeasured: {e}"),
+            String::new(),
+        )),
+    }
 }
 
 /// `DATUM_JOINT_PROFILE=1`: phase timings of the kernel proofs on stderr (a
@@ -4768,12 +5078,21 @@ impl JointRow {
     /// The joined status of every proof of the joint.
     pub fn status(&self) -> Status {
         worst(
-            worst(self.analytic.status(), self.kernel.intact.status),
+            worst(
+                worst(self.analytic.status(), self.kernel.intact.status),
+                self.kernel.attached.status,
+            ),
             worst(
                 self.kernel.cross_check.status,
                 self.kernel.free_bodies.status,
             ),
         )
+    }
+
+    /// Whether a joint feature is NOT ATTACHED to its part (`E0740` / `E0741`): the
+    /// feature pair may be retained, but the part does not hold its feature.
+    pub fn detached(&self) -> bool {
+        self.kernel.attached.status == Status::Fail
     }
 
     /// Whether the joint's features are NOT the builder's in their parts (feature
@@ -4828,6 +5147,7 @@ impl JointReport {
             );
             for l in [
                 &r.kernel.intact,
+                &r.kernel.attached,
                 &r.kernel.cross_check,
                 &r.kernel.free_bodies,
             ] {
@@ -4879,6 +5199,7 @@ impl JointReport {
             lines.push(("retained", &r.analytic.retained));
             lines.push(("free", &r.analytic.free));
             lines.push(("intact", &r.kernel.intact));
+            lines.push(("attached", &r.kernel.attached));
             lines.push(("cross-check", &r.kernel.cross_check));
             lines.push(("free bodies", &r.kernel.free_bodies));
             for (name, l) in lines {
@@ -4923,6 +5244,10 @@ impl JointReport {
                 ));
             }
             let retention = match (&r.analytic.escape, r.status()) {
+                (_, Status::Fail) if r.detached() => {
+                    "NOT PROVEN — a joint feature is not attached to its part (see `attached`)"
+                        .to_string()
+                }
                 (_, Status::Fail) => "NOT PROVEN".to_string(),
                 (Some(e), _) => format!(
                     "CONDITIONAL — comes apart if {} (retention lost {}, {}° past the range) [W0720]",

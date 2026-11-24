@@ -309,6 +309,7 @@ mod ffi {
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn volume(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
+        fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn bounding_extent(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -1075,6 +1076,14 @@ impl GeometryBackend for OcctBackend {
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.pin_mut().volume(h.0).map_err(err)
+    }
+
+    fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
+        self.ctx.pin_mut().surface_area(h.0).map_err(err)
+    }
+
+    fn connected_pieces(&mut self, h: Handle) -> GeometryResult<usize> {
+        self.ctx.pin_mut().connected_pieces(h.0).map_err(err)
     }
 
     fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {

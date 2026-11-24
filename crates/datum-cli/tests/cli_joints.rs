@@ -240,3 +240,27 @@ fn a_blocked_keyed_turn_writes_nothing() {
     );
     assert!(!out.exists());
 }
+
+#[test]
+fn a_socket_floating_off_its_part_writes_nothing() {
+    // Re-review probe `floatsock`: the socket 1 mm above the cup's plate used to pass
+    // every proof and write a TWO-piece cup.stl; now E0740, exit 1, nothing written.
+    let dir = tmp("floatsock");
+    let src = pair(SNAP, false).replace("4mm + j.receiver_bottom", "5mm + j.receiver_bottom");
+    let src = write(&dir, "floatsock.datum", &src);
+    let out = dir.join("floatsock.stl");
+    let (code, stdout, stderr) = run(&["build", &src, "-o", out.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains("E0740"), "{stderr}");
+    assert!(stdout.contains(": FAIL"), "{stdout}");
+    assert!(
+        !out.exists(),
+        "a detached joint feature must not be written"
+    );
+    let parts = dir.join("parts");
+    let (code, _, _) = run(&["export", &src, "-o", parts.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(1));
+    assert!(!parts.join("cup.stl").exists());
+    let (code, _, stderr) = run(&["verify", &src], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+}

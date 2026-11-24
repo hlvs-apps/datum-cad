@@ -985,7 +985,11 @@ A placed joint feature (ball, socket — its fingers and lips —, pin, barrel) 
 its final part: a later `cut` or trim removed part of it, so the analytic proofs (which read
 the builder's geometry) no longer describe the part. The message names the feature, the
 missing volume and where it was lost (a boolean difference, measured — never a comparison
-of volumes). An altered feature VOIDS the joint's analytic verdicts (`assembleable`,
+of volumes). The allowance is ABSOLUTE and comes from the part's process: a quarter of one
+extrusion voxel (`layer_height × line_width²`, 0.01 mm³ with the defaults) — so a slice one
+layer thick through even one line width of a finger or a hook is caught at ANY joint size
+(an allowance relative to the feature's volume grew with `d³` and hid such a slice from
+`d ≈ 60 mm` on). An altered feature VOIDS the joint's analytic verdicts (`assembleable`,
 `retained`, `free` report FAIL with this code, the `hold` line says NOT PROVEN) and its snap
 push gets no certified interference. **Fix:** keep cuts and trims clear of the placed joint
 features.
@@ -1001,6 +1005,41 @@ the part, so — as for `E0736` — the analytic verdicts are voided and the pus
 certified interference. The message names the side and where the material sits. **Fix:**
 keep the part's other material out of the joint's space (do not fuse collars, posts or
 bodies into the socket / barrel or the room its fingers flex into).
+
+#### E0740 — a jointed part is not one piece (kernel)
+`build -o` / `export` / `assembly` / `verify`: a part that carries a joint feature is two or
+more separate pieces of material — typically the socket / ball placed so it does not meet
+the part's body (`move(j.socket, …, 5mm + j.receiver_bottom)` over a 4 mm plate leaves a
+1 mm gap). Every other proof can pass (the feature pair itself is retained), yet printed the
+feature and whatever hangs on it come off the part with zero force. Pieces that overlap or
+share a face count as one; pieces touching only along an edge or at a point do not. The
+message names the part and how many pieces it is.
+```
+let sock = move(j.socket, 10mm, 0mm, 5mm + j.receiver_bottom);   // base 1 mm above the plate
+let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);  // [E0740] 2 pieces
+```
+**Fix:** place the feature so its attachment face meets the body — the socket's base at
+`z = −j.receiver_bottom` below the joint centre on (or into) the body, the ball's neck top at
+`z = j.mover_top` above it — or remove the stray piece.
+
+#### E0741 — a joint feature is barely attached to its part (kernel)
+The part is one piece, but a joint feature shares only a hairline interface with the rest of
+it (a thin stem, a sliver of overlap). The contact area is measured exactly —
+`(A(feature) + A(rest) − A(part)) / 2` from the kernel's face areas — and must reach the
+larger of two floors, capped at the builder's own attachment face (a feature fused over its
+whole designed face is attached as well as the joint can be):
+- **print**: `(2 × shell)²` (`shell = perimeters × line_width`, 3.24 mm² with the defaults) —
+  a section narrower than two shells each way is perimeter lines with no solid core;
+- **load**: `2 × max(max_insert, hold) / σ_z` — the joint's design hand force (50 N by
+  default) at half the part material's ACROSS-LAYER tensile strength (the interface is often
+  a layer boundary; the weakest filament, abs at 25.4 MPa, when the part has no material:
+  3.94 mm²).
+
+The floor rules out hairline / edge / point contact; it is not a strength proof of the part
+(model that with a `load_case`, LANGUAGE.md §9.2). The message names the feature, the
+measured contact and the floor.
+**Fix:** fuse the feature onto the part's body over its attachment face (or embed it
+deeper).
 
 #### E0737 — a jointed assembly cannot be put together (before a write)
 The joints' assembly motion — a snap joint's straight push through its hooks, a keyed joint's
