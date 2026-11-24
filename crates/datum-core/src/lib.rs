@@ -151,6 +151,10 @@ pub mod insertion;
 // part cannot lift out of — or spin in — its pocket, discharging the
 // `PendingRetention` claims the kernel-free DOF check leaves (E0366).
 pub mod retention;
+// RETAINED JOINTS (W5): `ball_joint` / `hinge_joint` builders with process-derived
+// fits, and the assembleable / retained / free proofs (analytic, Lipschitz-sound) plus
+// the kernel cross-check that keep a jointed pair from ever falling apart.
+pub mod joint;
 // `channel` is the build-time INSERTION-CHANNEL verification check: for every
 // `insertion_channel` node it rebuilds the carved body + seated insert via the SAME
 // `geom::build_channel` derivation the lowering uses, then VERIFIES (not hopes) the

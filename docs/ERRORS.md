@@ -813,6 +813,60 @@ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = aluminium_6061
 Message: `` this part has no material: assign one first (`part.material = petg;`) ``.
 **Fix:** assign the material first, or read the material ident directly (`petg.…`).
 
+## 4c. Retained joints — the `E072x`/`E073x` band (W5)
+
+`ball_joint(d, tilt, twist, style [, material [, hold]])` /
+`hinge_joint(d, width, lo, hi, style [, material [, hold]])` build BOTH mating features of a
+joint, sized from the print process; `joint(receiver_feature, mover_feature)` joins the two
+parts they are fused into. See LANGUAGE.md §9.2. The builder and connector codes fire at
+eval (`datum check`).
+
+#### E0720 — a joint builder argument is wrong (eval / typeck)
+An argument of `ball_joint` / `hinge_joint` has the wrong type, arity or range: a
+non-positive diameter or hinge width, a tilt outside `[0°, 90°)`, a twist outside
+`[0°, 360°]`, a hinge range with `lo >= hi` or wider than 360°, a non-positive hold force, a
+sizing material that is not an FDM filament, or a material / hold given to a `keyed` joint
+(keyed joints are sized by geometry alone). Message names the value, e.g.
+`` the ball tilt must be in [0°, 90°), found 95° ``.
+```
+fn main() { process fdm; let j = ball_joint(10mm, 95deg, 30deg, snap); emit j.socket; }   // [E0720]
+```
+**Fix:** pass the documented argument kinds in order; drop `material`/`hold` for `keyed`.
+
+#### E0721 — unknown joint style (typeck / eval)
+The style slot is a bare word: `keyed`, `snap` (assembled once) or `snap_repeated`
+(assembled repeatedly). Message: `` the joint style must be one of keyed, snap,
+snap_repeated (a bare word), found `clip` ``.
+**Fix:** write one of the three style words (not a string, not a variable).
+
+#### E0722 — no printable joint geometry for this request (eval)
+The joint cannot be sized for the process: the retaining opening would be thinner than two
+extrusion lines (the ball / pin is too small for the tolerance + margin), a keyed pin keeps
+too little across its flats, or a ball's tilt leaves no neck of at least
+`max(0.3 × d, 2 × shell depth)`. The message names the limiting value and the largest tilt /
+smallest size that works, e.g. `` a tilt of 70° leaves a Ø10mm ball only a Ø1.2mm neck
+(needs at least Ø3mm): reduce the tilt to at most 41.3° or use a larger ball ``.
+**Fix:** as the message says — a smaller tilt, a larger ball / pin, or a finer process.
+
+#### E0723 — `joint(...)` operands are not one joint's placed features (eval)
+`joint(receiver, mover)` takes the two features of ONE `ball_joint` / `hinge_joint`
+(`j.socket` + `j.ball`, or `j.barrel` + `j.pin`), each placed with `move` / `rotate` only.
+Fires for a wrong arity, a non-solid operand, a solid that is not a joint feature (e.g. the
+part the feature was fused into), features of two different builders, two features of the
+same side, a feature that is already joined, or a placement whose frame cannot be derived.
+```
+let j = ball_joint(10mm, 20deg, 30deg, keyed);
+let cup = fuse(base, move(j.socket, 0mm, 0mm, 8mm));
+joint(cup, move(j.ball, 0mm, 0mm, 8mm));   // [E0723] pass the placed FEATURE, not `cup`
+```
+**Fix:** bind each placed feature (`let sock = move(j.socket, …);`), fuse it into its part,
+and pass the bound features: `joint(sock, ball);`.
+
+#### E0724 — a joint has no such field (typeck / eval)
+A ball joint has `ball` and `socket`; a hinge has `pin` and `barrel`; both have the
+attachment dimensions `mover_top`, `receiver_bottom` and `receiver_width` (`Length`s).
+**Fix:** use one of the listed fields.
+
 ---
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox

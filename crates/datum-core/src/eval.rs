@@ -308,6 +308,8 @@ enum Value {
     },
     /// A tabulated material (`petg`) — W2.
     Material(&'static crate::material::Material),
+    /// A retained-joint spec (W5), by index into [`Design::joints`].
+    Joint(usize),
     /// A norm-referenced, PURCHASED standard part, by index into
     /// [`Design::standard_parts`].
     StandardPart(usize),
@@ -339,6 +341,7 @@ impl Value {
             Value::Target(_) => "process",
             Value::ProcessSettings { .. } => "process settings",
             Value::Material(_) => "material",
+            Value::Joint(_) => "joint",
             Value::StandardPart(_) => "standard part",
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
@@ -1887,6 +1890,10 @@ impl<'a> Evaluator<'a> {
                 };
             }
         }
+        // W5: a joint's features and attachment dimensions.
+        if let Value::Joint(k) = &base_v {
+            return self.eval_joint_field(*k, field, span);
+        }
         // W2: a material property (`petg.youngs_modulus`).
         if let Value::Material(m) = &base_v {
             let m = *m;
@@ -2309,6 +2316,8 @@ impl<'a> Evaluator<'a> {
             "bayonet" => return self.eval_bayonet(args, span, scope),
             "glue" => return self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope),
             "nest" => return self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope),
+            "joint" => return self.eval_joint_connector(args, span, scope),
+            "ball_joint" | "hinge_joint" => return self.eval_joint_builder(&name, args, span, scope),
             "panel_mount" => {
                 return self.eval_frame_connector(
                     "panel_mount",
@@ -4327,6 +4336,355 @@ impl<'a> Evaluator<'a> {
         self.check_located_pair("bayonet", a, b, span, false, false)?;
         self.design
             .add_connector(Connector::new(ConnectorKind::Bayonet { lock_angle }, a, b, span));
+        Ok(Value::Unit)
+    }
+
+    /// `ball_joint(d, tilt, twist, style [, material [, hold]])` /
+    /// `hinge_joint(d, width, lo, hi, style [, material [, hold]])` (W5): validate the
+    /// request (`E0720`/`E0721`), SIZE it from the design-level FDM settings
+    /// (`E0722` when infeasible), build both features as IR shapes in the joint frame
+    /// and record the [`crate::joint::JointSpec`]. Returns a `Value::Joint`.
+    fn eval_joint_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        use crate::joint::{JointKind, JointRange, JointRequest, JointStyle};
+        let exprs = self.positional_exprs(name, args)?;
+        let kind = if name == "ball_joint" {
+            JointKind::Ball
+        } else {
+            JointKind::Hinge
+        };
+        let style_at = if kind == JointKind::Ball { 3 } else { 4 };
+        if exprs.len() < style_at + 1 || exprs.len() > style_at + 3 {
+            self.fatal(
+                format!(
+                    "`{name}` takes {} to {} arguments, found {}",
+                    style_at + 1,
+                    style_at + 3,
+                    exprs.len()
+                ),
+                span,
+                "E0720",
+            );
+            return Err(Abort);
+        }
+        self.spend_n(64, span)?;
+        let mut nums: Vec<f64> = Vec::new();
+        for (i, e) in exprs.iter().enumerate().take(style_at) {
+            let want = if kind == JointKind::Hinge && i == 1 || i == 0 {
+                crate::units::Dimension::Length
+            } else {
+                crate::units::Dimension::Angle
+            };
+            match self.eval_expr(e, scope)? {
+                Value::Number(q) if q.dim == want => nums.push(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` must be a {}, found {}",
+                            i + 1,
+                            want.type_name(),
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let style = match exprs[style_at] {
+            Expr::Ident { name: n, .. } if scope.lookup(n).is_none() => JointStyle::from_ident(n),
+            _ => None,
+        };
+        let Some(style) = style else {
+            self.fatal(
+                format!(
+                    "the joint style must be one of {} (a bare word)",
+                    crate::joint::STYLE_IDENTS.join(", ")
+                ),
+                exprs[style_at].span(),
+                "E0721",
+            );
+            return Err(Abort);
+        };
+        let material = match exprs.get(style_at + 1) {
+            None => None,
+            Some(e) => match self.eval_expr(e, scope)? {
+                Value::Material(m) => Some(m),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` (the material a snap joint is sized for) \
+                             must be a material (`pla`, `petg`, `abs`), found {}",
+                            style_at + 2,
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            },
+        };
+        let hold = match exprs.get(style_at + 2) {
+            None => None,
+            Some(e) => match self.eval_expr(e, scope)? {
+                Value::Number(q) if q.dim == crate::units::Dimension::Force => Some(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` (the required hold force) must be a force \
+                             (`10N`), found {}",
+                            style_at + 3,
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            },
+        };
+        let (d, width, range) = match kind {
+            JointKind::Ball => (
+                nums[0],
+                0.0,
+                JointRange::Ball {
+                    tilt: nums[1],
+                    twist: nums[2].min(std::f64::consts::PI),
+                },
+            ),
+            JointKind::Hinge => (
+                nums[0],
+                nums[1],
+                JointRange::Hinge {
+                    lo: nums[2],
+                    hi: nums[3],
+                },
+            ),
+        };
+        // A ball twist above a half turn is "unlimited" — validate the raw value.
+        let raw_range = match kind {
+            JointKind::Ball => JointRange::Ball {
+                tilt: nums[1],
+                twist: nums[2],
+            },
+            JointKind::Hinge => range,
+        };
+        let request = JointRequest {
+            kind,
+            d,
+            width,
+            range: raw_range,
+            style,
+            material,
+            hold,
+        };
+        // The DESIGN-level FDM settings (`process fdm { … }`, else the defaults): the
+        // proofs re-check each part with its own resolved settings.
+        let sizing = self
+            .design
+            .default_manufacturing()
+            .fdm
+            .unwrap_or_else(crate::process::FdmSettings::defaults);
+        let dims = match crate::joint::size_joint(&request, &sizing) {
+            Ok(d) => d,
+            Err(e) => {
+                self.fatal(e.message, span, e.code);
+                return Err(Abort);
+            }
+        };
+        let request = JointRequest { range, ..request };
+        let (mover, receiver) =
+            crate::joint::build_features(&mut self.design, &request, &sizing, &dims, span);
+        let k = self.design.joints.len();
+        self.design.joints.push(crate::joint::JointSpec {
+            kind,
+            style,
+            range,
+            hold: hold.unwrap_or(crate::joint::DEFAULT_HOLD_N),
+            sized_for: material,
+            sizing,
+            dims,
+            mover,
+            receiver,
+            span,
+        });
+        Ok(Value::Joint(k))
+    }
+
+    /// `j.<field>` on a joint: the two features (`ball`/`socket`, `pin`/`barrel`) and
+    /// the attachment dimensions. A feature of the other kind is `E0724`.
+    fn eval_joint_field(&mut self, k: usize, field: &str, span: Span) -> EvalOut<Value> {
+        let Some(spec) = self.design.joints.get(k) else {
+            self.fatal("internal: a joint value without its spec", span, "E0724");
+            return Err(Abort);
+        };
+        let (m, r) = spec.kind.feature_names();
+        let v = match field {
+            f if f == m => Value::Shape(spec.mover),
+            f if f == r => Value::Shape(spec.receiver),
+            "mover_top" => Value::Number(Quantity::mm(spec.dims.mover_top)),
+            "receiver_bottom" => Value::Number(Quantity::mm(spec.dims.receiver_bottom)),
+            "receiver_width" => Value::Number(Quantity::mm(spec.dims.receiver_width)),
+            _ => {
+                let kind = spec.kind.name();
+                self.fatal(
+                    format!(
+                        "a {kind} joint has no field `{field}`: its features are `{m}` (the \
+                         moving part's) and `{r}` (the receiving part's); its dimensions \
+                         `mover_top`, `receiver_bottom`, `receiver_width`"
+                    ),
+                    span,
+                    "E0724",
+                );
+                return Err(Abort);
+            }
+        };
+        Ok(v)
+    }
+
+    /// `joint(receiver_feature, mover_feature)` (W5): the two operands are the PLACED
+    /// features of one `ball_joint` / `hinge_joint` (the builder's `j.socket` / `j.ball`
+    /// after `move` / `rotate`s), each fused into its part. Provides a LOCATED interface
+    /// on each (mate frame = the placed joint frame) and records the
+    /// [`ConnectorKind::Ball`] / [`ConnectorKind::Hinge`] connector, receiver first.
+    /// Any other operand is `E0723`.
+    fn eval_joint_connector(
+        &mut self,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        use crate::joint::JointSide;
+        let exprs = self.positional_exprs("joint", args)?;
+        if exprs.len() != 2 {
+            self.fatal(
+                format!(
+                    "`joint` takes 2 arguments (the placed receiver feature, then the placed \
+                     mover feature), found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0723",
+            );
+            return Err(Abort);
+        }
+        let mut traced = Vec::new();
+        for e in &exprs {
+            let v = self.eval_expr(e, scope)?;
+            let shape = match v {
+                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => id,
+                other => {
+                    self.fatal(
+                        format!(
+                            "`joint` operands are placed joint features (solids), found {}",
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0723",
+                    );
+                    return Err(Abort);
+                }
+            };
+            match crate::joint::trace_feature(&self.design, shape) {
+                Some((k, side)) => traced.push((shape, k, side, e.span())),
+                None => {
+                    self.fatal(
+                        "`joint` operands must be the features of a `ball_joint` / \
+                         `hinge_joint` (`j.socket`, `j.ball`, `j.barrel`, `j.pin`), placed with \
+                         `move` / `rotate` only — pass the placed feature, not the part it is \
+                         fused into",
+                        e.span(),
+                        "E0723",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let (a, b) = (traced[0], traced[1]);
+        if a.1 != b.1 {
+            self.fatal(
+                "the two `joint` operands come from different joint builders; both must be \
+                 the features of ONE `ball_joint` / `hinge_joint`",
+                span,
+                "E0723",
+            );
+            return Err(Abort);
+        }
+        if a.2 == b.2 {
+            let (m, r) = self.design.joints[a.1].kind.feature_names();
+            self.fatal(
+                format!(
+                    "`joint` needs one receiving feature (`{r}`) and one moving feature (`{m}`); \
+                     both operands are `{}`",
+                    if a.2 == JointSide::Mover { m } else { r }
+                ),
+                span,
+                "E0723",
+            );
+            return Err(Abort);
+        }
+        // Receiver first (the connector's first operand), like `nest(pocket, part)`.
+        let (recv, mov) = if a.2 == JointSide::Receiver { (a, b) } else { (b, a) };
+        let k = recv.1;
+        let spec_kind = self.design.joints[k].kind;
+        let (m_name, r_name) = spec_kind.feature_names();
+        let mut ifaces = [0usize; 2];
+        for (slot, (shape, _, side, sp)) in [recv, mov].into_iter().enumerate() {
+            let base = match side {
+                JointSide::Mover => self.design.joints[k].mover,
+                JointSide::Receiver => self.design.joints[k].receiver,
+            };
+            let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
+                Ok(t) => t.to_frame(),
+                Err(why) => {
+                    self.fatal(
+                        format!("cannot derive this joint feature's frame: {why}"),
+                        sp,
+                        "E0723",
+                    );
+                    return Err(Abort);
+                }
+            };
+            let name = format!(
+                "joint{}_{}",
+                k,
+                if side == JointSide::Mover { m_name } else { r_name }
+            );
+            let face = FaceRef { shape, name };
+            if self.design.interfaces.iter().any(|i| i.face.shape == shape && i.locator == Some(shape)) {
+                self.fatal(
+                    "this placed joint feature is already joined; place the feature once per \
+                     joint (`move(j.ball, …)` again for the next one)",
+                    sp,
+                    "E0723",
+                );
+                return Err(Abort);
+            }
+            self.design.interfaces.push(Interface {
+                face,
+                signature: Signature::Generic {
+                    struct_name: format!("{}Joint", if spec_kind == crate::joint::JointKind::Ball { "Ball" } else { "Hinge" }),
+                    fields: BTreeMap::new(),
+                },
+                span,
+                frame: Some(frame),
+                locator: Some(shape),
+            });
+            ifaces[slot] = self.design.interfaces.len() - 1;
+        }
+        let kind = match spec_kind {
+            crate::joint::JointKind::Ball => ConnectorKind::Ball { joint: k },
+            crate::joint::JointKind::Hinge => ConnectorKind::Hinge { joint: k },
+        };
+        self.design
+            .add_connector(Connector::new(kind, ifaces[0], ifaces[1], span));
         Ok(Value::Unit)
     }
 

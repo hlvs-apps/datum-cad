@@ -1379,6 +1379,22 @@ pub enum ConnectorKind {
     /// part's own axis is held by the nut preload and does not move an
     /// axisymmetric (or keyed) body — so the joint removes all 6 DOF.
     PanelMount,
+    /// A RETAINED BALL JOINT (`joint(socket, ball)` over a `ball_joint(...)`'s two
+    /// features; `joint` indexes [`Design::joints`]). The ball is held in its socket:
+    /// the joint removes the three translations and leaves the three rotations
+    /// INTENTIONALLY free (tilt + twist within the operating range) — legitimate only
+    /// because [`crate::joint`] PROVES the joint assembleable, retained and free.
+    Ball {
+        /// Index into [`Design::joints`].
+        joint: usize,
+    },
+    /// A RETAINED HINGE (`joint(barrel, pin)` over a `hinge_joint(...)`'s features).
+    /// Removes everything but the rotation about the hinge axis — the joint frame's
+    /// `+X` (`Rx`), which is INTENTIONALLY free within the proven range.
+    Hinge {
+        /// Index into [`Design::joints`].
+        joint: usize,
+    },
 }
 
 impl ConnectorKind {
@@ -1393,6 +1409,16 @@ impl ConnectorKind {
             ConnectorKind::Glued => "adhesive bond",
             ConnectorKind::Nested => "form-fit nest",
             ConnectorKind::PanelMount => "panel mount",
+            ConnectorKind::Ball { .. } => "ball joint",
+            ConnectorKind::Hinge { .. } => "hinge",
+        }
+    }
+
+    /// The retained joint this connector realizes (index into [`Design::joints`]).
+    pub fn joint(self) -> Option<usize> {
+        match self {
+            ConnectorKind::Ball { joint } | ConnectorKind::Hinge { joint } => Some(joint),
+            _ => None,
         }
     }
 
@@ -1411,6 +1437,8 @@ impl ConnectorKind {
     /// | glued     | Tx Ty Tz Rx Ry Rz       | — (bonded)                   |
     /// | nested    | Tx Ty Rx Ry Rz          | Tz OUT of the pocket — must be PROVEN retained |
     /// | panel     | Tx Ty Tz Rx Ry Rz       | — (flange + panel nut clamp) |
+    /// | ball      | Tx Ty Tz                | Rx Ry Rz — INTENTIONAL (proven retained) |
+    /// | hinge     | Tx Ty Tz Ry Rz          | Rx — INTENTIONAL (proven retained)   |
     pub fn removed_dof(self) -> DofSet {
         match self {
             ConnectorKind::Coaxial => {
@@ -1434,6 +1462,12 @@ impl ConnectorKind {
             // and the retention proof decides it.
             ConnectorKind::Nested => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
+            }
+            // A retained ball holds the ball centre: the three translations.
+            ConnectorKind::Ball { .. } => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz]),
+            // A retained hinge holds everything but the turn about its axis (+X).
+            ConnectorKind::Hinge { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Ry, Dof::Rz])
             }
         }
     }
@@ -1510,6 +1544,10 @@ impl Connector {
     pub fn default_intended_free(kind: ConnectorKind) -> DofSet {
         match kind {
             ConnectorKind::GearMesh => DofSet::from_slice(&[Dof::Rz]),
+            // A retained joint's rotations are its PURPOSE — free on purpose, and only
+            // because the joint proofs show the parts cannot come apart.
+            ConnectorKind::Ball { .. } => DofSet::from_slice(&[Dof::Rx, Dof::Ry, Dof::Rz]),
+            ConnectorKind::Hinge { .. } => DofSet::from_slice(&[Dof::Rx]),
             // A bayonet's spin is LOCKED by the twist, not an intended freedom — so,
             // like every non-gear kind, it declares nothing intentionally free.
             ConnectorKind::Coaxial
@@ -1906,6 +1944,10 @@ pub struct Design {
     /// assignment, keyed by the part's geometry. Resolve a part with
     /// [`Design::part_manufacturing`].
     pub manufacturing: Manufacturing,
+    /// RETAINED JOINTS (W5): every `ball_joint(...)` / `hinge_joint(...)` spec, in
+    /// evaluation order. A [`ConnectorKind::Ball`] / [`ConnectorKind::Hinge`]
+    /// connector indexes into it. See [`crate::joint`].
+    pub joints: Vec<crate::joint::JointSpec>,
 }
 
 impl std::fmt::Debug for Design {
@@ -1929,6 +1971,7 @@ impl std::fmt::Debug for Design {
             dim_provenance,
             member_names,
             manufacturing,
+            joints,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -1951,6 +1994,10 @@ impl std::fmt::Debug for Design {
         // not use settings blocks or materials stays byte-identical (D9).
         if manufacturing.uses_settings_or_materials() {
             d.field("manufacturing", manufacturing);
+        }
+        // Omitted while empty, so every joint-free design's IR dump is unchanged.
+        if !joints.is_empty() {
+            d.field("joints", joints);
         }
         d.finish()
     }

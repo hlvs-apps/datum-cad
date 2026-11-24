@@ -701,9 +701,11 @@ fn relative_transform(
         // The frame-only connectors are ALWAYS located (eval rejects an un-located
         // operand with E0358), so they are placed by `located_relative` above; this
         // arm is unreachable in a well-formed design and stays a finite identity.
-        ConnectorKind::Glued | ConnectorKind::Nested | ConnectorKind::PanelMount => {
-            Transform::IDENTITY
-        }
+        ConnectorKind::Glued
+        | ConnectorKind::Nested
+        | ConnectorKind::PanelMount
+        | ConnectorKind::Ball { .. }
+        | ConnectorKind::Hinge { .. } => Transform::IDENTITY,
     }
     .also_finite()
 }
@@ -1750,6 +1752,16 @@ fn located_dof(
                 hard.push(row_r(w, axis));
             }
         }
+        // A retained joint's INTENDED rotations are declared, not loose: they count
+        // like removed rows for the "fully accounted for" rank. (Their legitimacy is
+        // the joint proofs' business — `crate::joint` — which run before any write.)
+        if conn.kind.joint().is_some() {
+            for (axis, dof) in [(0, Dof::Rx), (1, Dof::Ry), (2, Dof::Rz)] {
+                if conn.intended_free.contains(dof) && !removed.contains(dof) {
+                    hard.push(row_r(w, axis));
+                }
+            }
+        }
         if conn.kind == ConnectorKind::Nested {
             let z = w.z_axis();
             // The part body lies on the frame's +Z side; the RECEIVER (first operand)
@@ -2122,6 +2134,11 @@ fn mate_step(
                      from behind (panel mount)."
                 ),
             };
+        }
+        ConnectorKind::Ball { joint } | ConnectorKind::Hinge { joint } => {
+            if let Some(spec) = design.joints.get(joint) {
+                return crate::joint::assembly_step_text(spec, &who, &onto_name);
+            }
         }
         _ => {}
     }

@@ -82,6 +82,12 @@ pub enum Type {
     /// assignable to `part.material`; its properties read as dimensioned values
     /// (`petg.youngs_modulus` is a `Stress`). Annotatable as `Material`.
     Material,
+    /// A RETAINED JOINT spec (W5): the result of `ball_joint(...)` / `hinge_joint(...)`.
+    /// Its fields are the two generated features (`j.ball` / `j.socket`, `j.pin` /
+    /// `j.barrel` — `Solid`s in the joint frame) and their attachment dimensions
+    /// (`j.mover_top`, `j.receiver_bottom`, `j.receiver_width` — `Length`s).
+    /// Annotatable as `Joint` (`fn link(j: Joint) -> Solid`).
+    Joint,
     /// A norm-referenced, PURCHASED standard part (the result of a standard-part
     /// builder: `cap_screw`, `hex_nut`, `ball_bearing`). Distinct from `Solid`: a
     /// standard part is bought (it carries mounting interfaces + an envelope, not
@@ -149,6 +155,8 @@ impl Type {
             "StandardPart" => Some(Type::StandardPart),
             // A tabulated material (`fn link(m: Material = petg)`).
             "Material" => Some(Type::Material),
+            // A retained-joint spec (`fn link(j: Joint)`).
+            "Joint" => Some(Type::Joint),
             _ => None,
         }
     }
@@ -218,6 +226,7 @@ impl Type {
             Type::Target => "Target".to_string(),
             Type::ProcessSettings => "ProcessSettings".to_string(),
             Type::Material => "Material".to_string(),
+            Type::Joint => "Joint".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
             Type::List(t) => format!("[{}]", t.display()),
             Type::Tuple(ts) => format!(

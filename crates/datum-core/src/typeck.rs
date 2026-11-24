@@ -1350,6 +1350,23 @@ impl Checker {
                     }
                 }
             }
+            // A retained joint's features and attachment dimensions (W5).
+            Type::Joint => match field_name {
+                "ball" | "socket" | "pin" | "barrel" => Type::Solid,
+                "mover_top" | "receiver_bottom" | "receiver_width" => Type::length(),
+                _ => {
+                    self.error_code(
+                        format!(
+                            "a joint has no field `{field_name}` (a ball joint has `ball` and \
+                             `socket`, a hinge `pin` and `barrel`; both have `mover_top`, \
+                             `receiver_bottom` and `receiver_width`)"
+                        ),
+                        span,
+                        "E0724",
+                    );
+                    Type::Error
+                }
+            },
             // A symbolic named face/axis on a solid/part (`body.inner`,
             // `body.axis`). These are construction-history names resolved
             // pre-kernel; any name is accepted here and typed as an opaque Face.
@@ -1537,6 +1554,11 @@ impl Checker {
         // Standard-part builders take a norm DESIGNATION as bare tokens.
         if is_standard_builder(&name) {
             return self.check_standard_builder(&name, args, span, scope);
+        }
+
+        // Retained-joint builders take a bare STYLE ident (`keyed` / `snap` / …).
+        if is_joint_builder(&name) {
+            return self.check_joint_builder(&name, args, span, scope);
         }
 
         // User function?
@@ -2191,6 +2213,34 @@ impl Checker {
                     }
                 }
             }
+            "joint" => {
+                // `joint(receiver_feature, mover_feature)` — the two PLACED features of
+                // one `ball_joint`/`hinge_joint` (traced and validated at eval, E0723).
+                if arg_types.len() != 2 {
+                    self.error_code(
+                        format!(
+                            "`joint` takes 2 arguments (the placed receiver feature, then the \
+                             placed mover feature), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                        "E0723",
+                    );
+                }
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Solid | Type::Part | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "`joint` operands are the placed joint FEATURES (solids such as \
+                                 `move(j.socket, …)`), found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0723",
+                        );
+                    }
+                }
+            }
             "bayonet" => {
                 self.expect_arity(name, 3, &arg_types, span);
                 // The two operands are provided interfaces (like `connect`/`bolt`).
@@ -2226,6 +2276,80 @@ impl Checker {
             _ => unreachable!("is_reserved_callee gate is exhaustive"),
         }
         Type::Unit
+    }
+
+    /// Type-check a retained-joint builder (W5):
+    /// `ball_joint(d, tilt, twist, style [, material [, hold]])` and
+    /// `hinge_joint(d, width, lo, hi, style [, material [, hold]])`. The `style` slot
+    /// is a BARE ident (`keyed` / `snap` / `snap_repeated`, `E0721`); every other
+    /// argument is an ordinary typed expression. Range checks are the evaluator's
+    /// (`E0720` / `E0722`). Positional only.
+    fn check_joint_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let (dims, style_at): (&[Type], usize) = if name == "ball_joint" {
+            (&[Type::length(), Type::angle(), Type::angle()], 3)
+        } else {
+            (&[Type::length(), Type::length(), Type::angle(), Type::angle()], 4)
+        };
+        let usage = if name == "ball_joint" {
+            "ball_joint(diameter, tilt, twist, style [, material [, hold]])"
+        } else {
+            "hinge_joint(diameter, width, lo, hi, style [, material [, hold]])"
+        };
+        if args.iter().any(|a| a.is_named()) {
+            self.error_code(format!("`{name}` takes positional arguments only: {usage}"), span, "E0720");
+        }
+        if args.len() < style_at + 1 || args.len() > style_at + 3 {
+            self.error_code(
+                format!("`{name}` takes {} to {} arguments: {usage}", style_at + 1, style_at + 3, ),
+                span,
+                "E0720",
+            );
+        }
+        for (i, a) in args.iter().enumerate() {
+            if i == style_at {
+                let ok = matches!(&a.value, Expr::Ident { name: n, .. }
+                    if scope.lookup(n).is_none() && crate::joint::JointStyle::from_ident(n).is_some());
+                if !ok {
+                    self.error_code(
+                        format!(
+                            "the joint style must be one of {} (a bare word), found `{}`",
+                            crate::joint::STYLE_IDENTS.join(", "),
+                            describe_style_arg(&a.value)
+                        ),
+                        a.value.span(),
+                        "E0721",
+                    );
+                }
+                continue;
+            }
+            let t = self.infer_expr(&a.value, scope);
+            let want = if i < style_at {
+                dims[i].clone()
+            } else if i == style_at + 1 {
+                Type::Material
+            } else {
+                Type::Scalar(crate::units::Dimension::Force)
+            };
+            if !t.assignable_to(&want) {
+                self.error_code(
+                    format!(
+                        "argument {} of `{name}` must be a `{}`, found `{}` ({usage})",
+                        i + 1,
+                        want.display(),
+                        t.display()
+                    ),
+                    a.value.span(),
+                    "E0720",
+                );
+            }
+        }
+        Type::Joint
     }
 
     /// Type-check a standard-part builder call (`cap_screw` / `hex_nut` /
@@ -2350,6 +2474,7 @@ fn is_reserved_callee(name: &str) -> bool {
             | "glue"
             | "nest"
             | "panel_mount"
+            | "joint"
     )
 }
 
@@ -2387,6 +2512,13 @@ fn shadows_builtin(name: &str) -> bool {
         || matches!(name, "len" | "shell" | "fillet_profile")
         || is_reserved_callee(name)
         || is_standard_builder(name)
+        || is_joint_builder(name)
+}
+
+/// Whether `name` is a retained-joint builder handled by
+/// [`Checker::check_joint_builder`].
+fn is_joint_builder(name: &str) -> bool {
+    matches!(name, "ball_joint" | "hinge_joint")
 }
 
 /// Whether `name` is a standard-part builder handled by
@@ -2404,6 +2536,14 @@ fn is_designation_arg(expr: &Expr) -> bool {
         Expr::Int { .. } => true,
         Expr::Number { unit, .. } => unit.is_empty(),
         _ => false,
+    }
+}
+
+/// The source rendering of a joint style argument, for `E0721`.
+fn describe_style_arg(expr: &Expr) -> String {
+    match expr {
+        Expr::Ident { name, .. } => name.clone(),
+        other => describe_arg_shape(other).to_string(),
     }
 }
 

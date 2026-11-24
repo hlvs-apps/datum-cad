@@ -316,6 +316,15 @@ pub(crate) fn assembly_root(design: &Design) -> Option<ShapeId> {
             }
         }
     }
+    // A retained joint's two builder features are templates the author places with
+    // `move`/`rotate` (an unused one must never become the root).
+    for j in &design.joints {
+        for id in [j.mover, j.receiver] {
+            if let Some(slot) = consumed.get_mut(id.0) {
+                *slot = true;
+            }
+        }
+    }
     // The last un-consumed shape is the deliverable.
     let mut last_unconsumed = None;
     for (i, s) in design.shapes.iter().enumerate() {
