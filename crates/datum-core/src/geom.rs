@@ -895,8 +895,10 @@ pub trait GeometryBackend {
     /// perpendicular `(dy, -dx)` to `+X` (radial). With [`ProfileAxis::Y`] a profile
     /// drawn as `(x = radius, y = height)` therefore lands in the X-Z half-plane exactly
     /// like the rectangular [`revolve`](Self::revolve) section, and `revolve(w, h, a)`
-    /// equals `revolve_profile(rect (0,0)-(w,h), ProfileAxis::Y, a)`. A partial angle
-    /// starts at that half-plane and turns counter-clockwise about `+Z` (right-hand rule).
+    /// equals `revolve_profile(rect (0,0)-(w,h), ProfileAxis::Y, a)`. A profile drawn on the
+    /// OTHER side of its axis (the `-X` half-plane after re-seating) is first turned half a
+    /// revolution about the axis, so a partial angle ALWAYS starts at the `+X` half-plane
+    /// and turns counter-clockwise about `+Z` (right-hand rule).
     /// The solid is returned VALID with positive volume (Pappus: `2π·r̄·A` for a full turn,
     /// `angle·r̄·A` for a partial one, `r̄` the profile centroid's distance from the axis).
     ///
@@ -1724,13 +1726,19 @@ pub trait GeometryBackend {
         ))
     }
 
-    /// The FACES of solid `h` lying entirely inside-or-on ONE solid of `region` (FEM load /
-    /// fixture face selection), in ascending [`RegionFace::index`] order. A face is selected
-    /// iff every boundary edge passes the `fillet_in` edge containment rule (9 / 33 samples
-    /// IN/ON plus the midpoint of every piece between the edge's exact crossings with the
-    /// region boundary, tolerance 1e-4 mm) AND a 9×9 grid of interior `(u, v)` samples on
-    /// the face is IN/ON. Each selection carries the face's centroid + area so a mesher's
-    /// surfaces can be matched GEOMETRICALLY (see [`RegionFace`]).
+    /// The FACES of solid `h` lying inside-or-on ONE solid of `region` by a SAMPLED test (FEM
+    /// load / fixture face selection), in ascending [`RegionFace::index`] order. A face is
+    /// selected iff every boundary edge passes the `fillet_in` edge containment rule (9 / 33
+    /// samples IN/ON plus the midpoint of every piece between the edge's exact crossings
+    /// with the region boundary, tolerance 1e-4 mm) AND a 9×9 grid of interior `(u, v)`
+    /// samples on the face is IN/ON. The boundary test is exact at region-boundary
+    /// crossings, the INTERIOR test is not: a region hole or notch that the face's interior
+    /// passes over between grid samples (e.g. a 4 mm hole under a 100 mm face) is missed,
+    /// so the face is still selected. Use whole-face regions here; facet-level selection
+    /// (the FEM path) should classify facet centroids with
+    /// [`classify_points`](Self::classify_points). Each selection carries the face's
+    /// centroid + area so a mesher's surfaces can be matched GEOMETRICALLY (see
+    /// [`RegionFace`]).
     ///
     /// An EMPTY selection is `Ok(vec![])`, NOT an error: the caller (the FEM layer) must
     /// reject an empty load / fixture region with its own E-code. Errors (prefixed

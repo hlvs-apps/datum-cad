@@ -856,3 +856,128 @@ fn a_swept_outline_cutter_of_a_curved_insert_writes_step() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------------------------------------------
+// review regressions (W3b review of ff2a00e)
+// ---------------------------------------------------------------------------------------
+
+/// `n` points evenly spaced (by arc length) around a stadium: straights of length `len`
+/// at y = ±r, half-circle turns of radius `r`, counter-clockwise from (−len/2, −r). Also
+/// returns its perimeter.
+fn stadium(len: f64, r: f64, n: usize) -> (Vec<(f64, f64, f64)>, f64) {
+    let arc = PI * r;
+    let per = 2.0 * len + 2.0 * arc;
+    let pts = (0..n)
+        .map(|k| {
+            let s = per * k as f64 / n as f64;
+            if s < len {
+                (-len / 2.0 + s, -r, 0.0)
+            } else if s < len + arc {
+                let a = -PI / 2.0 + (s - len) / r;
+                (len / 2.0 + r * a.cos(), r * a.sin(), 0.0)
+            } else if s < 2.0 * len + arc {
+                (len / 2.0 - (s - len - arc), r, 0.0)
+            } else {
+                let a = PI / 2.0 + (s - 2.0 * len - arc) / r;
+                (-len / 2.0 + r * a.cos(), r * a.sin(), 0.0)
+            }
+        })
+        .collect();
+    (pts, per)
+}
+
+#[test]
+fn a_long_stadium_is_not_a_false_self_intersection_at_any_point_count() {
+    // Straights 12 mm apart, radius-6 turns, a 2 × 8 section standing on the spine: ~10 mm
+    // of real clearance between the runs. A spurious zero BRepExtrema distance between the
+    // runs' (bbox-disjoint) stretches used to reject this depending only on the count.
+    let mut b = OcctBackend::new();
+    let face = b.profile(&rect(-1.0, 0.0, 1.0, 8.0)).unwrap();
+    for (len, n) in [(1000.0, 1009), (1000.0, 1000), (2000.0, 2000)] {
+        let (pts, per) = stadium(len, 6.0, n);
+        let track = b
+            .sweep_point_path(face, &closed(pts))
+            .unwrap_or_else(|e| panic!("L={len} n={n}: {}", e.message));
+        // Section centroid above the spine, every bend horizontal: V = A · L.
+        close(
+            b.volume(track).unwrap(),
+            16.0 * per,
+            2e-4,
+            "stadium track volume",
+        );
+    }
+}
+
+#[test]
+fn a_long_open_coil_is_swept_from_stretches_with_end_caps() {
+    // 15 turns used to fail as one pipe ("the pipe operation failed").
+    let mut b = OcctBackend::new();
+    let (sec, area) = ngon(16, 1.0, 0.0, 0.0);
+    let face = b.profile(&sec).unwrap();
+    for pitch in [10.0, 3.5] {
+        let turns = 15.0;
+        let per_turn = 24;
+        let n = (turns * per_turn as f64) as usize;
+        let coil: Vec<_> = (0..=n)
+            .map(|i| {
+                let t = TAU * i as f64 / per_turn as f64;
+                (15.0 * t.cos(), 15.0 * t.sin(), pitch * t / TAU)
+            })
+            .collect();
+        let h = b
+            .sweep_point_path(face, &open(coil))
+            .unwrap_or_else(|e| panic!("pitch {pitch}: {}", e.message));
+        let len = turns * (TAU * 15.0).hypot(pitch);
+        close(
+            b.volume(h).unwrap(),
+            area * len,
+            2e-3,
+            "coil volume (A · L)",
+        );
+        // A closed solid with its two end caps: z from the start section to the end one.
+        let bb = b.measure_bbox_tight(h).unwrap();
+        assert!(
+            bb.min[2] > -1.01 && bb.max[2] < turns * pitch + 1.01,
+            "{bb:?}"
+        );
+    }
+}
+
+#[test]
+fn a_partial_revolve_of_a_profile_left_of_its_axis_starts_in_the_plus_x_half_plane() {
+    let mut b = OcctBackend::new();
+    let left = b.profile(&rect(-15.0, 0.0, -10.0, 8.0)).unwrap();
+    let quarter = b.revolve_profile(left, ProfileAxis::Y, PI / 2.0).unwrap();
+    close(
+        b.volume(quarter).unwrap(),
+        PI * 125.0 * 8.0 / 4.0,
+        1e-9,
+        "quarter volume",
+    );
+    let bb = b.measure_bbox_tight(quarter).unwrap();
+    assert!(
+        bb.min[0] > -1e-6 && bb.min[1] > -1e-6,
+        "first quadrant: {bb:?}"
+    );
+}
+
+#[test]
+fn faces_in_region_samples_the_face_interior_as_documented() {
+    // The interior test is a 9 × 9 grid: a 4 mm hole in the region under a 100 × 100 face,
+    // off the grid, is not seen — the face is still selected (documented; FEM facets use
+    // classify_points instead, which does see the hole).
+    let mut b = OcctBackend::new();
+    let part = b.box3(100.0, 100.0, 10.0).unwrap();
+    let slab = b.box3(120.0, 120.0, 2.0).unwrap();
+    let slab = b.translate(slab, -10.0, -10.0, 9.0).unwrap();
+    let hole = b.cylinder(4.0, 10.0).unwrap();
+    let hole = b.translate(hole, 7.0, 7.0, 5.0).unwrap();
+    let region = b.cut(slab, hole).unwrap();
+    let got = b.faces_in_region(part, region).unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    close(got[0].area, 10_000.0, 1e-9, "the top face");
+    let at_hole = b
+        .classify_points(region, &[[7.0, 7.0, 10.0]], 1e-3)
+        .unwrap();
+    assert_eq!(at_hole, vec![PointClass::Outside]);
+}
