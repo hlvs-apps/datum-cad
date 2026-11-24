@@ -13,9 +13,9 @@ use std::path::Path;
 
 use datum_core::geom::{
     canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox, EdgeKey,
-    EdgeKind, FaceKey, FemCase, FemOutcome, GeometryBackend, GeometryError, GeometryResult, Handle,
-    MateMeasurement, PathSpec, PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis,
-    RegionFace, SectionCut, Segment2D, TriMesh,
+    EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo, GeometryBackend, GeometryError,
+    GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats, PathSpec, PathSpecKind, PathUp,
+    PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut, Segment2D, SpineSample, TriMesh,
 };
 
 mod fem;
@@ -269,6 +269,13 @@ mod ffi {
             closed: bool,
             up_dirs: &[f64],
         ) -> Result<usize>;
+        // The spine sweep_point_path fits (W6 cross-check): [x, y, z, dx, dy, dz] per param.
+        fn sample_point_path_spine(
+            self: &OcctCtx,
+            path_pts: &[f64],
+            closed: bool,
+            params: &[f64],
+        ) -> Result<Vec<f64>>;
         fn loft(self: Pin<&mut OcctCtx>, sections: &[usize]) -> Result<usize>;
         // FEM region queries: 0 = OUT, 1 = ON, 2 = IN per point; and the faces of `h`
         // inside `region` as flat [index, cx, cy, cz, area] records.
@@ -294,6 +301,9 @@ mod ffi {
         fn arena_len(self: &OcctCtx) -> usize;
         fn arena_epoch(self: &OcctCtx) -> u64;
         fn arena_truncate(self: Pin<&mut OcctCtx>, len: usize, epoch: u64) -> Result<()>;
+        // Geometry memo (P2): kept shapes live OUTSIDE the truncatable arena.
+        fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
+        fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -376,15 +386,33 @@ pub struct OcctBackend {
     ctx: cxx::UniquePtr<ffi::OcctCtx>,
     /// FEM configuration + the once-per-backend gmsh / ccx lookup (W4b).
     fem: fem::FemState,
+    /// The P2 geometry memo (`datum_core::geom::memo`): ON unless `DATUM_GEOM_MEMO=off`
+    /// when the backend is created; the kept shapes themselves live in the shim, outside
+    /// the truncatable arena.
+    memo: GeomMemo,
 }
 
 impl OcctBackend {
-    /// Create a fresh backend with an empty shape arena.
+    /// Create a fresh backend with an empty shape arena. The geometry memo is on unless
+    /// `DATUM_GEOM_MEMO` is `off` / `0` / `false` / `no` ([`GeomMemo::from_env`]).
     pub fn new() -> Self {
         OcctBackend {
             ctx: ffi::new_ctx(),
             fem: fem::FemState::default(),
+            memo: GeomMemo::from_env(),
         }
+    }
+
+    /// Switch the P2 geometry memo on or off for later lowerings (overrides the
+    /// `DATUM_GEOM_MEMO` environment default). Results are identical either way; only
+    /// the kernel work differs.
+    pub fn set_geom_memo(&mut self, enabled: bool) {
+        self.memo.set_enabled(enabled);
+    }
+
+    /// The geometry memo's counters so far (hits, kept shapes, fallbacks).
+    pub fn geom_memo_stats(&self) -> MemoStats {
+        self.memo.stats()
     }
 }
 
@@ -911,6 +939,31 @@ impl GeometryBackend for OcctBackend {
             .map_err(err)
     }
 
+    fn sample_point_path_spine(
+        &mut self,
+        path: &PointPathSpec,
+        params: &[f64],
+    ) -> GeometryResult<Vec<SpineSample>> {
+        validate_point_path(path)
+            .map_err(|d| GeometryError::new(format!("sample_point_path_spine: {d}")))?;
+        let flat: Vec<f64> = path
+            .points
+            .iter()
+            .flat_map(|&(x, y, z)| [x, y, z])
+            .collect();
+        let raw = self
+            .ctx
+            .sample_point_path_spine(&flat, path.closed, params)
+            .map_err(err)?;
+        Ok(raw
+            .chunks_exact(6)
+            .map(|c| SpineSample {
+                point: [c[0], c[1], c[2]],
+                derivative: [c[3], c[4], c[5]],
+            })
+            .collect())
+    }
+
     fn classify_points(
         &mut self,
         region: Handle,
@@ -982,6 +1035,22 @@ impl GeometryBackend for OcctBackend {
 
     fn arena_len(&self) -> Option<usize> {
         Some(self.ctx.arena_len())
+    }
+
+    fn geom_memo(&mut self) -> Option<&mut GeomMemo> {
+        Some(&mut self.memo)
+    }
+
+    fn memo_keep(&mut self, h: Handle) -> GeometryResult<MemoSlot> {
+        self.ctx.pin_mut().memo_keep(h.0).map(MemoSlot).map_err(err)
+    }
+
+    fn memo_instance(&mut self, slot: MemoSlot) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .memo_instance(slot.0)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
@@ -1694,6 +1763,108 @@ mod tests {
         for t in threads {
             t.join().expect("a STEP thread panicked");
         }
+    }
+
+    // ---- kernel signal dispositions: tests that need a FRESH process ------------------
+    //
+    // What the kernel does to the process's signal handling can only be observed in a
+    // process of its own, so each regression below runs an `#[ignore]`d CHILD test in a
+    // fresh copy of this binary (`current_exe() --ignored --exact <child>`) and asserts
+    // how that child ended.
+
+    /// Run the ignored test `child` alone in a fresh process; return how it ended. A
+    /// child still running after two minutes is killed and reported as hung.
+    fn run_child_test(child: &str) -> std::process::Output {
+        use std::process::{Command, Stdio};
+        let exe = std::env::current_exe().expect("the test binary's path");
+        let mut proc = Command::new(exe)
+            .args([
+                "--ignored",
+                "--exact",
+                child,
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn the child test process");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while proc.try_wait().expect("poll the child").is_none() {
+            if std::time::Instant::now() > deadline {
+                let _ = proc.kill();
+                let out = proc.wait_with_output().expect("reap the killed child");
+                panic!(
+                    "{child} HUNG (killed after 120 s):\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        proc.wait_with_output().expect("collect the child's output")
+    }
+
+    #[test]
+    #[ignore = "child process of a_fault_outside_the_kernel_ends_the_process_with_that_signal"]
+    fn fault_outside_the_kernel_child() {
+        let mut b = OcctBackend::new();
+        b.box3(1.0, 2.0, 3.0).expect("box");
+        // A real memory fault in code no OCCT handler frame covers (address 0x10 is never
+        // mapped).
+        let v = unsafe { std::ptr::read_volatile(std::ptr::without_provenance::<u8>(0x10)) };
+        println!("unreachable: read {v}");
+    }
+
+    #[test]
+    fn a_fault_outside_the_kernel_ends_the_process_with_that_signal() {
+        // Regression for the SIGSEGV cascade / hung test binary: OCCT's signal handler
+        // used to catch EVERY fault and, finding no OCCT handler frame on the faulting
+        // thread, print "*** Abort ***" and call exit(1) from inside the handler while
+        // other threads were still in the kernel (exit then destroyed the kernel's
+        // statics under them). A fault outside OCCT's guarded regions must now end the
+        // process at once, with the signal itself.
+        use std::os::unix::process::ExitStatusExt;
+        let out = run_child_test("tests::fault_outside_the_kernel_child");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.signal(),
+            Some(libc::SIGSEGV),
+            "the faulting child must die of SIGSEGV, not {:?}:\n{stderr}",
+            out.status
+        );
+        assert!(
+            !stderr.contains("*** Abort ***"),
+            "OCCT's handler must not turn the fault into exit():\n{stderr}"
+        );
+    }
+
+    #[test]
+    #[ignore = "child process of creating_a_backend_leaves_ctrl_c_working"]
+    fn ctrl_c_after_a_backend_child() {
+        // Start from an interactive process's SIGINT disposition (the default action) — a
+        // test run launched as a background job inherits SIGINT as IGNORED.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+        let mut b = OcctBackend::new();
+        b.box3(1.0, 2.0, 3.0).expect("box");
+        // Interrupt this process the way Ctrl-C does. Reaching the end means the kernel
+        // swallowed it.
+        unsafe { libc::raise(libc::SIGINT) };
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn creating_a_backend_leaves_ctrl_c_working() {
+        // `OSD::SetSignal` installs a SIGINT handler that only arms a flag, so once the
+        // first backend existed, Ctrl-C no longer stopped `datum` (or a test run). The
+        // backend must leave SIGINT's disposition alone.
+        use std::os::unix::process::ExitStatusExt;
+        let out = run_child_test("tests::ctrl_c_after_a_backend_child");
+        assert_eq!(
+            out.status.signal(),
+            Some(libc::SIGINT),
+            "SIGINT must still terminate the process, got {:?}",
+            out.status
+        );
     }
 
     #[test]

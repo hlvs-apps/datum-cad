@@ -1,0 +1,42 @@
+// link_chain.datum — N IDENTICAL linked parts: the P2 geometry-memoization fixture
+// (plan W3 perf bullet P2, Outside Voice OV7).
+//
+// `link()` is called N times with the same arguments, so the IR holds N structurally
+// identical link solids — each its OWN shape, its own assembly member, its own glue
+// connectors and its own connector-derived placement (consecutive links are glued
+// head-to-tail, so link k sits k pitches along +X). The backend memo builds the link
+// geometry ONCE and hands every other instance a private copy; nothing is merged.
+//
+//   datum assembly crates/datum-occt/tests/fixtures/link_chain.datum
+//   datum export   crates/datum-occt/tests/fixtures/link_chain.datum -o /tmp/links
+//   DATUM_GEOM_MEMO=off datum export ...   # the same files, built without the memo
+
+struct Pad { w: Length }
+
+fn link(pitch: Length = 12.0mm) -> Solid {
+    let axis: Axis = datum_z();
+    let blank = box(pitch + 6.0mm, 8.0mm, 3.0mm);
+    let plate = fillet_edges(blank.edge_vertical, 2.5mm);
+    let tail_hole = move(cylinder(3.2mm, 5.0mm, axis), 3.0mm, 4.0mm, -1.0mm);
+    let head_hole = move(cylinder(3.2mm, 5.0mm, axis), pitch + 3.0mm, 4.0mm, -1.0mm);
+    let slot = move(box(pitch - 6.0mm, 2.0mm, 2.0mm), 6.0mm, 3.0mm, 2.0mm);
+    let body = cut(cut(cut(plate, tail_hole), head_hole), slot);
+    // Located glue pads: the next link's tail pad lands on this link's head pad,
+    // one pitch + a 2 mm gap along +X.
+    provide(body.tail, Pad { w: 2.0mm }, box(2.0mm, 2.0mm, 1.0mm));
+    provide(body.head, Pad { w: 2.0mm }, move(box(2.0mm, 2.0mm, 1.0mm), pitch + 8.0mm, 0.0mm, 0.0mm));
+    return body;
+}
+
+pub fn link_chain(n: Count = 128) -> Part {
+    let links: [Solid] = [link() for i in 0..n];
+    for i in 1..n {
+        glue(links[i - 1].head, links[i].tail);
+    }
+    return assembly(..links);
+}
+
+fn main() {
+    process fdm;
+    emit link_chain();
+}

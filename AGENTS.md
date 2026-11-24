@@ -173,10 +173,12 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     module.rs                Go-style module loader (import, pub visibility)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
+    geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference)
     joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check
+    route.rs                 W6 kinematics math: kernel-exact point-path spine, proven arc length, chain closure + tensioner, certified motion sweep
     accessibility.rs         tool-accessibility checker
     discharge.rs             obligation discharge (Pass/Fail/Indeterminate; FEM obligations via fem_run.rs)
     fem_run.rs               FEM load case (IR) → FemCase → GeometryBackend::structural (simulate + --fem)
@@ -220,6 +222,17 @@ written is a warning on the result, never a lost result.
 Retained-joint knob (read by the CLI only): `DATUM_JOINT_KERNEL=off` runs the joint proofs'
 kernel half on the stub backend — those proofs read INDETERMINATE (exit 3 before any write,
 unless `--allow-indeterminate`), never a pass. Used by the D13 enforcement tests.
+
+Geometry memo (P2, `crates/datum-core/src/geom/memo.rs`): the lowering builds each
+STRUCTURALLY identical unplaced subtree (same builder kind, bit-identical parameters,
+same profiles/paths, same inputs' structure; a closed subtree of pure-geometry kinds —
+never `union` / `fuse` / `cut_opt` / imports) ONCE per backend and hands every other
+instance a private deep copy kept OUTSIDE the truncatable shape arena. The IR, shape
+ids, assembly membership, connectors and placements are untouched — 128 identical links
+stay 128 members. On by default for the OCCT backend; `DATUM_GEOM_MEMO=off` (or `0` /
+`false` / `no`) turns it off. Results are identical either way (the
+`datum-occt/tests/geom_memo.rs` + `datum-cli/tests/cli_geom_memo.rs` gates compare
+both modes on every example, byte for byte), only the kernel time differs.
 
 ```sh
 cargo build --workspace
@@ -265,6 +278,19 @@ docker run --rm --network host --init \
 `--network host` is the configuration known to work on the dev box;
 `--entrypoint bash` replaces the base image's `datum` entrypoint; the trailing
 `chown` hands the root-owned build files back to the host user (use your uid).
+Under `--network host` every container shares ONE abstract X socket namespace, while
+`xvfb-run -a` only looks at the container's own `/tmp` and always picks `:99`: when two
+gates run at once, the second Xvfb cannot start (or a client reaches the OTHER
+container's server and dies with it). Give concurrent gates distinct displays —
+`xvfb-run -n <unique number>` instead of `-a`.
+
+**Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with
+its own `OcctBackend`, so every OCCT entry point that touches process-global kernel
+state is serialized in the shim (`exchange_mutex` STEP/XCAF, `hlr_mutex` HLR,
+`blend_mutex` fillets/chamfers, `render_mutex` GL) and the kernel's lazily-created
+globals are built once in `new_ctx()`. A new shim op on such a path takes the SAME
+lock — never a fresh function-local mutex, which only serializes the op against
+itself.
 
 #### Regression contracts (they fail loudly — read the message)
 
