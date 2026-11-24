@@ -35,10 +35,10 @@ use crate::material::{
 use crate::mesh::{mesh_geometry, Geometry, MeshOptions, TetMesh};
 use crate::tools::Toolchain;
 
-/// Default cap on tetrahedra per mesh (A4, [estimated] value from the plan).
+/// Default cap on tetrahedra per mesh (A4; the plan's estimated value).
 pub const DEFAULT_ELEMENT_CAP: u64 = 1_000_000;
 
-/// Default wall-clock limit per subprocess (A4, [estimated] value from the plan).
+/// Default wall-clock limit per subprocess (A4; the plan's estimated value).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Barycentric coordinates of the C3D10 4-point integration rule: point `i`

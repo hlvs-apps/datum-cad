@@ -11,10 +11,10 @@
 //! ```text
 //! Geometry (STEP bytes | gmsh .geo) ─ gmsh (1 thread, Tet10, size h, element-cap pre-check)
 //!   → TetMesh (own msh 4.1 parser) → boundary facets
-//!   → zones (shell = centroid within perimeters × line width of the boundary; infill elsewhere)
+//!   → shell volume fraction per tet (within perimeters × line width of the boundary)
 //!   → LoadCase resolved on facets (fixtures: all DOF; forces: uniform traction, consistent loads)
-//!   → CalculiX .inp (C3D10, *STATIC, element set per zone) → ccx (1 thread) → .dat
-//!   → per-element extrapolated, per-zone nodal-averaged stress
+//!   → CalculiX .inp (C3D10, *STATIC, one material per shell-fraction level) → ccx (1 thread) → .dat
+//!   → per-element extrapolated, stiffness-weighted nodal material stress
 //!   → Solution (max von Mises, max layer-normal stress, safety factor, max deflection)
 //! Engine::analyze = Solution at h and at h × refinement + convergence gate → Analysis
 //! ```
@@ -68,9 +68,18 @@
 //!   identical numbers run-to-run (tested).
 //! * **Units**: millimetres, newtons, megapascals throughout.
 //!
-//! ## Units of the material model
+//! ## Print-aware material model
 //!
-//! See [`material`] for the two-zone print model and its assumptions.
+//! See [`material`] for the two-zone (shell / infill) model, how it is
+//! evaluated per element, the strength criterion and its assumptions, and
+//! [`PrintModel::resolving_mesh_size`] for mesh-size guidance when infill < 1.
+//!
+//! ## Stresses next to fixtures
+//!
+//! An all-DOF fixture is an idealized clamp whose rim is a stress
+//! singularity; nodes within [`Settings::exclusion`] (default: one coarse mesh
+//! size) of a fixture facet are left out of the stress extrema. See
+//! [`solve`].
 
 #![warn(missing_docs)]
 

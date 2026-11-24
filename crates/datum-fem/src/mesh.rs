@@ -36,6 +36,9 @@ pub const TETS_PER_CUBIC_SIZE: f64 = 4.0;
 pub enum Geometry {
     /// A STEP file's bytes (production path: datum's byte-deterministic STEP
     /// export). Units are millimetres (gmsh `Geometry.OCCTargetUnit = "MM"`).
+    /// Every solid is meshed on its own: touching solids are NOT glued, so
+    /// each one needs its own fixture ([`FemError::Unconstrained`] otherwise).
+    /// Pass one part (one solid) per analysis.
     Step(Vec<u8>),
     /// A gmsh `.geo` script that builds the solid(s) with the OpenCASCADE
     /// kernel (`SetFactory("OpenCASCADE"); Box(1) = {...};`). Used by tests.
