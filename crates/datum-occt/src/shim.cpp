@@ -3905,10 +3905,11 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
       st.back() = st.front();
       st.back().u = ulast;
     }
-    const double margin = 0.25 * (u1 - u0) / static_cast<double>(np);
     // The guide range for the spine stretch [ua, ub]: the same stretch of the auxiliary
-    // spine, a little longer (a periodic loop guide may run past the seam; an open one
-    // is clamped).
+    // spine, four station steps longer at each end so the end sections' normal planes
+    // meet it inside its range (a periodic loop guide may run past the seam; an open one
+    // is clamped). Kept SHORT so a normal plane cannot reach a far part of the guide.
+    const double margin = 4.0 * (u1 - u0) / static_cast<double>(ns);
     auto guide_range = [&](double ua, double ub, double& ga, double& gb) {
       ga = ua - margin;
       gb = ub + margin;
