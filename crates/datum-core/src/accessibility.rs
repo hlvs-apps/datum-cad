@@ -75,11 +75,23 @@
 //! scanned in member order; the FIRST blocking part (lowest member index) names the
 //! obstruction. Everything is a `Vec`, never a `HashMap`. Finiteness is validated
 //! before any coordinate reaches the kernel (a NaN/Inf can FAULT OCCT).
+//!
+//! ## Bounding-box prefilter (perf)
+//!
+//! A tool/part boolean per fastener per member is `O(F·N)` kernel booleans. With
+//! [`PairFilter::BoundingBox`] (the default) each member's conservative box is measured
+//! once and each tool volume's box once per fastener; a member whose box is provably
+//! apart from the tool's (the collision prefilter's test and
+//! [`crate::assembly_collision::PREFILTER_MARGIN_MM`]) is clear without a boolean — two
+//! solids in disjoint boxes share no volume. An unmeasurable box never skips anything.
+//! The one difference from [`PairFilter::Exhaustive`] (the reference) is the collision
+//! prefilter's: a provably-apart member whose boolean would FAIL TO MEASURE is clear
+//! rather than indeterminate.
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
-use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
+use crate::assembly_collision::{box_separation, member_box, PairFilter, PRESS_FIT_ALLOWANCE};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
-use crate::geom::{lower_with_placements, placement_of, GeometryBackend, Handle, Placements};
+use crate::geom::{lower_with_placements, placement_of, BBox, GeometryBackend, Handle, Placements};
 use crate::ir::{ConnectorKind, Design, ShapeId, StandardPart};
 
 /// The fixed tool STICK-OUT (mm) added beyond the screw length when sweeping the
@@ -216,11 +228,26 @@ impl AccessibilityReport {
 /// over any [`GeometryBackend`]; with the dependency-free [`crate::geom::StubBackend`]
 /// every overlap measurement is a backend error => every fastener `Indeterminate`
 /// (never a silent pass). Deterministic.
+///
+/// Members whose boxes are provably apart from a tool volume skip the boolean
+/// ([`PairFilter::BoundingBox`]; see the module docs).
 pub fn check_accessibility(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
+) -> AccessibilityReport {
+    check_accessibility_with(design, graph, solved, backend, PairFilter::BoundingBox)
+}
+
+/// [`check_accessibility`] with an explicit [`PairFilter`]: `BoundingBox` (the default
+/// prefilter) or `Exhaustive` (a boolean for every tool/member pair — the reference).
+pub fn check_accessibility_with(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    filter: PairFilter,
 ) -> AccessibilityReport {
     // The bolted fasteners to check, in connector source order: (edge member a,
     // member b, connector index, fastener index). A connector that is not bolted, or
@@ -257,9 +284,27 @@ pub fn check_accessibility(
         }
     };
 
+    // Each member's conservative box, measured ONCE (`None` — unmeasurable, or the
+    // exhaustive reference — never skips a boolean).
+    let boxes: Vec<Option<BBox>> = match filter {
+        PairFilter::Exhaustive => vec![None; graph.parts.len()],
+        PairFilter::BoundingBox => graph
+            .parts
+            .iter()
+            .map(|p| member_handle(&placements, p.shape).and_then(|h| member_box(backend, h)))
+            .collect(),
+    };
     let mut out = Vec::with_capacity(fasteners.len());
     for f in &fasteners {
-        out.push(check_one_fastener(design, graph, solved, &placements, f, backend));
+        out.push(check_one_fastener(
+            design,
+            graph,
+            solved,
+            &placements,
+            &boxes,
+            f,
+            backend,
+        ));
     }
     AccessibilityReport { fasteners: out }
 }
@@ -319,6 +364,7 @@ fn check_one_fastener(
     graph: &AssemblyGraph,
     solved: &SolveResult,
     placements: &Placements,
+    boxes: &[Option<BBox>],
     f: &BoltedFastener,
     backend: &mut impl GeometryBackend,
 ) -> FastenerAccess {
@@ -396,7 +442,7 @@ fn check_one_fastener(
             Ok(h) => h,
             Err(detail) => return indeterminate_fastener(f, joined, &detail),
         };
-        return scan_tool_volume(graph, placements, f, joined, part, tool, backend);
+        return scan_tool_volume(graph, placements, boxes, f, joined, part, tool, backend);
     }
 
     // Where the head FACE sits along +Z: the topmost extent of the two clamped
@@ -431,14 +477,18 @@ fn check_one_fastener(
         Ok(h) => h,
         Err(detail) => return indeterminate_fastener(f, joined, &detail),
     };
-    scan_tool_volume(graph, placements, f, joined, part, tool, backend)
+    scan_tool_volume(graph, placements, boxes, f, joined, part, tool, backend)
 }
 
 /// Scan every member except the two the joint clamps for an overlap with the tool
-/// clearance volume `tool`; the first confident overlap names the blocker.
+/// clearance volume `tool`; the first confident overlap names the blocker. A member
+/// whose box (`boxes`, `None` = unknown) is provably apart from the tool's box is clear
+/// without a boolean.
+#[allow(clippy::too_many_arguments)]
 fn scan_tool_volume(
     graph: &AssemblyGraph,
     placements: &Placements,
+    boxes: &[Option<BBox>],
     f: &BoltedFastener,
     joined: (usize, usize),
     part: &StandardPart,
@@ -450,6 +500,12 @@ fn scan_tool_volume(
     // a plain ascending member loop, never a HashMap.
     let n = graph.parts.len();
     let mut indeterminate_detail: Option<String> = None;
+    // The tool's box, only when some member box is known (else nothing can be skipped).
+    let tool_box = if boxes.iter().any(Option::is_some) {
+        member_box(backend, tool)
+    } else {
+        None
+    };
     for other in 0..n {
         if other == joined.0 || other == joined.1 {
             continue;
@@ -467,6 +523,12 @@ fn scan_tool_volume(
             });
             continue;
         };
+        if let (Some(t), Some(Some(o))) = (tool_box.as_ref(), boxes.get(other)) {
+            if box_separation(t, o).is_some() {
+                // Provably apart: no shared volume, this member is clear.
+                continue;
+            }
+        }
         match backend.common_volume(tool, other_handle) {
             Ok(v) => match decide_overlap(v) {
                 Status::Fail => {
@@ -821,12 +883,26 @@ mod tests {
     struct FakeBackend {
         inner: StubBackend,
         common_volume: f64,
+        /// Scripted `measure_bbox`: `None` = unmeasurable (the stub); `Some(true)` =
+        /// every handle its own unit box `1000 * id` mm along X (all pairwise apart);
+        /// `Some(false)` = every handle the same unit box (all overlapping).
+        apart_boxes: Option<bool>,
+        /// The booleans actually run.
+        booleans: usize,
     }
     impl FakeBackend {
         fn with_common_volume(v: f64) -> Self {
             FakeBackend {
                 inner: StubBackend::new(),
                 common_volume: v,
+                apart_boxes: None,
+                booleans: 0,
+            }
+        }
+        fn with_boxes(v: f64, apart: bool) -> Self {
+            FakeBackend {
+                apart_boxes: Some(apart),
+                ..FakeBackend::with_common_volume(v)
             }
         }
     }
@@ -856,7 +932,19 @@ mod tests {
             self.inner.distance(a, b)
         }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            self.booleans += 1;
             Ok(self.common_volume)
+        }
+        fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
+            let x = match self.apart_boxes {
+                None => return self.inner.measure_bbox(h),
+                Some(true) => 1000.0 * h.0 as f64,
+                Some(false) => 0.0,
+            };
+            Ok(BBox {
+                min: [x, 0.0, 0.0],
+                max: [x + 1.0, 1.0, 1.0],
+            })
         }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
             self.inner.volume(h)
@@ -1075,5 +1163,34 @@ mod tests {
             );
         }
         assert!(!report.has_obstruction());
+    }
+
+    // ---- the bounding-box prefilter ------------------------------------------
+
+    #[test]
+    fn a_member_provably_apart_from_the_tool_skips_the_boolean() {
+        // Every box apart: the cover cannot reach into the tool volume, so it is clear
+        // with NO boolean — even though the scripted kernel would report an overlap
+        // (a fake that contradicts its own boxes; the real kernel cannot).
+        let d = design_of(BOLTED_3);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let mut apart = FakeBackend::with_boxes(500.0, true);
+        let filtered = check_accessibility(&d, &g, &s, &mut apart);
+        assert_eq!(apart.booleans, 0, "every apart member skipped");
+        assert_eq!(filtered.reachable(), 2);
+        // The exhaustive reference measures every pair (and believes the fake).
+        let mut every = FakeBackend::with_boxes(500.0, true);
+        let reference = check_accessibility_with(&d, &g, &s, &mut every, PairFilter::Exhaustive);
+        assert_eq!((every.booleans, reference.obstructed()), (2, 2));
+        // Overlapping boxes always take the exact path: the same verdicts.
+        let mut close = FakeBackend::with_boxes(500.0, false);
+        let near = check_accessibility(&d, &g, &s, &mut close);
+        assert_eq!(close.booleans, 2);
+        assert_eq!(near, reference, "boxes that touch never change a verdict");
+        // Unmeasurable boxes never skip either.
+        let mut blind = FakeBackend::with_common_volume(500.0);
+        assert_eq!(check_accessibility(&d, &g, &s, &mut blind), reference);
+        assert_eq!(blind.booleans, 2);
     }
 }
