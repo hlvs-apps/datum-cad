@@ -2300,12 +2300,13 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::datum_z(&mut self.design, span);
                 Ok(Some(Value::Shape(id)))
             }
-            // `sin`/`cos`/`tan`/`atan2`/`sqrt` — PURE math over already-evaluated
-            // numbers, via the single shared `units::math_builtin` table (the const
-            // folders use the same table, so a derived default folds identically). A
-            // domain error (a pole of `tan`, `sqrt` of a negative, `atan2(0, 0)`) is
+            // `sin`/`cos`/`tan`/`asin`/`acos`/`atan2`/`sqrt`/`hypot`/`min`/`max` — PURE
+            // math over already-evaluated numbers, via the single shared
+            // `units::math_builtin` table (the const folders use the same table, so a
+            // derived default folds identically). A domain error (a pole of `tan`,
+            // `sqrt` of a negative, `atan2(0, 0)`, `asin`/`acos` outside [-1, 1]) is
             // E0485; a wrong dimension/arity (pre-empted by typeck E0100) is E0305.
-            "sin" | "cos" | "tan" | "atan2" | "sqrt" => {
+            _ if crate::units::is_math_builtin(name) => {
                 let mut qs = Vec::with_capacity(argv.len());
                 for i in 0..argv.len() {
                     qs.push(self.arg_number(name, argv, i, span)?);
@@ -2360,6 +2361,49 @@ impl<'a> Evaluator<'a> {
             // sketch grammar). A single IR node like `box`/`cylinder`. Degenerate
             // width/height (E0427) or an out-of-range angle (E0428) is rejected at
             // lowering.
+            // `revolve(profile, angle[, axis_offset])` — the GENERAL revolve (W3): a
+            // `Profile` first argument. The angle range (E0428) is checked HERE so
+            // `datum check` reports it; a profile crossing its axis needs the kernel
+            // (E0493 at lowering).
+            "revolve" if matches!(argv.first(), Some((Value::Profile(_), _))) => {
+                let profile = self.arg_profile(name, argv, 0, span)?;
+                let angle = self.arg_number(name, argv, 1, span)?;
+                let axis_offset = if argv.len() > 2 {
+                    self.arg_number(name, argv, 2, span)?
+                } else {
+                    Quantity::mm(0.0)
+                };
+                if let Err(d) = crate::modeling::check_revolve(angle.value, axis_offset.value, span)
+                {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self.design.add_shape(
+                    ShapeKind::RevolveProfile {
+                        profile,
+                        angle,
+                        axis_offset,
+                    },
+                    span,
+                    Vec::new(),
+                );
+                Ok(Some(Value::Shape(id)))
+            }
+            // `sphere(diameter)` (W3) — a solid sphere centred on the origin. A
+            // non-positive diameter is E0492 at the call.
+            "sphere" => {
+                let diameter = self.arg_number(name, argv, 0, span)?;
+                if let Err(d) = crate::modeling::check_sphere(diameter.value, span) {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self
+                    .design
+                    .add_shape(ShapeKind::Sphere { diameter }, span, Vec::new());
+                Ok(Some(Value::Shape(id)))
+            }
             "revolve" => {
                 let width = self.arg_number(name, argv, 0, span)?;
                 let height = self.arg_number(name, argv, 1, span)?;
@@ -2561,6 +2605,26 @@ impl<'a> Evaluator<'a> {
                 let pitch = self.arg_number(name, argv, 1, span)?;
                 let turns = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::helix_path(&mut self.design, radius, pitch, turns);
+                Ok(Some(Value::Path(id)))
+            }
+            // `point_path(points, up)` / `closed_point_path(points, up)` (W3) — a smooth
+            // spine through FEATURE-LOCAL `(x, y, z)` points, kept upright by `up` (one
+            // direction, or one per point). Validated HERE by the shared
+            // `geom::validate_point_path` (E0494 at the call, so `datum check` reports
+            // it); the linear validation is charged to fuel. Kernel failures (the path
+            // along `up`, a fold, a self-intersection) are E0495/E0496 at lowering.
+            "point_path" | "closed_point_path" => {
+                let closed = name == "closed_point_path";
+                let points = self.arg_point3_list(name, argv, 0, span)?;
+                let up = self.arg_path_up(name, argv, 1, span)?;
+                self.spend_n(1 + points.len() as u64 / 16, span)?;
+                let spec = crate::modeling::point_path_spec(&points, closed, &up);
+                if let Err(d) = crate::modeling::check_point_path(name, &spec, span) {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self.design.add_path(crate::ir::Path::Points { points, closed, up });
                 Ok(Some(Value::Path(id)))
             }
             // `sweep(profile, path)` drags the 2D `profile` along `path`, producing a
@@ -4603,6 +4667,105 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Fetch argument `i` as a list of `(Length, Length, Length)` points — a point
+    /// path's spine. The runtime safety net for the typeck-checked slot (E0329).
+    fn arg_point3_list(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<Vec<(Quantity, Quantity, Quantity)>> {
+        let want = "a list of (Length, Length, Length) points";
+        match argv.get(i) {
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match triple(v) {
+                        Some((x, y, z))
+                            if [x, y, z]
+                                .iter()
+                                .all(|q| q.dim == crate::units::Dimension::Length) =>
+                        {
+                            out.push((x, y, z))
+                        }
+                        _ => {
+                            return self.bad_arg(fname, i, want, "another element", *aspan)
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            Some((other, aspan)) => {
+                let found = other.kind_name();
+                self.bad_arg(fname, i, want, found, *aspan)
+            }
+            None => self.bad_arg(fname, i, want, "nothing", span),
+        }
+    }
+
+    /// Fetch argument `i` as a point path's `up`: ONE unit-less direction `(x, y, z)`
+    /// ([`PointPathUp::Fixed`]) or a list of them, one per point
+    /// ([`PointPathUp::PerPoint`]). The runtime safety net for the typeck-checked slot.
+    fn arg_path_up(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<crate::ir::PointPathUp> {
+        let want = "a unit-less direction (x, y, z) or a list of them";
+        let dir = |v: &Value| {
+            triple(v).filter(|(x, y, z)| [x, y, z].iter().all(|q| q.dim.is_scalar_like()))
+        };
+        match argv.get(i) {
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match dir(v) {
+                        Some(d) => out.push(d),
+                        None => {
+                            return self.bad_arg(fname, i, want, "another element", *aspan)
+                        }
+                    }
+                }
+                Ok(crate::ir::PointPathUp::PerPoint(out))
+            }
+            Some((v, aspan)) => match dir(v) {
+                Some(d) => Ok(crate::ir::PointPathUp::Fixed(d)),
+                None => {
+                    let found = v.kind_name();
+                    self.bad_arg(fname, i, want, found, *aspan)
+                }
+            },
+            None => self.bad_arg(fname, i, want, "nothing", span),
+        }
+    }
+
+    /// The E0329 "argument `i` of `fname` must be `want`" abort (`found` names what
+    /// was there; `at` is the argument's span — the call's when it is missing).
+    fn bad_arg<T>(
+        &mut self,
+        fname: &str,
+        i: usize,
+        want: &str,
+        found: &str,
+        at: Span,
+    ) -> EvalOut<T> {
+        self.fatal(
+            format!(
+                "argument {} of `{}` must be {}, found {}",
+                i + 1,
+                fname,
+                want,
+                found
+            ),
+            at,
+            "E0329",
+        );
+        Err(Abort)
+    }
+
     /// Fetch argument `i` of `fillet_profile` as its radius spec: a single `Length`
     /// (every sharp corner) or a `[Length]` (one per corner). Runtime safety net for
     /// the overloaded typeck slot.
@@ -4967,6 +5130,17 @@ fn prov_join(a: crate::ir::Provenance, b: crate::ir::Provenance) -> crate::ir::P
     }
 }
 
+/// A `(number, number, number)` tuple value's three quantities, else `None`.
+fn triple(v: &Value) -> Option<(Quantity, Quantity, Quantity)> {
+    match v {
+        Value::Tuple(xs) => match xs.as_slice() {
+            [Value::Number(x), Value::Number(y), Value::Number(z)] => Some((*x, *y, *z)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether `name` is a built-in library function (geometry builder or measurement
 /// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
 /// name takes precedence over a same-named user function (matching v1).
@@ -4999,6 +5173,9 @@ fn is_builtin(name: &str) -> bool {
             | "extrude"
             | "arc_path"
             | "helix_path"
+            | "point_path"
+            | "closed_point_path"
+            | "sphere"
             | "sweep"
             | "loft"
             | "shell"

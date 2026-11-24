@@ -116,17 +116,19 @@ pub enum FilletRadii {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PathId(pub usize);
 
-/// A sweep PATH produced by a path-builder builtin (`arc_path`, `helix_path`)
-/// (Pillar 2 Phase 3). Like [`Profile`], it is OPAQUE, produced only by builtins,
-/// and carries NO authored coordinates — only dimensioned builder parameters — so
-/// the absolute-coordinate ban (LANGUAGE §0) is preserved. A `sweep(profile, path)`
-/// drags a 2D [`Profile`] section along the path.
+/// A sweep PATH produced by a path-builder builtin (`arc_path`, `helix_path`,
+/// `point_path`, `closed_point_path`) (Pillar 2 Phase 3, W3). Like [`Profile`], it is
+/// OPAQUE and produced only by builtins. `arc_path`/`helix_path` carry only
+/// dimensioned builder parameters; a point path carries FEATURE-LOCAL spine points (a
+/// curve drawn in the part's own modeling frame, like a `polygon_profile`'s outline or
+/// a `cut` tool's `move`) — never a part's position in an assembly, so the
+/// absolute-coordinate ban on PART PLACEMENT (LANGUAGE §0) holds. A
+/// `sweep(profile, path)` drags a 2D [`Profile`] section along the path.
 ///
-/// The DETERMINISM-CRITICAL discretization (turning a path into a concrete wire of
-/// `(x, y, z)` points for the kernel) lives in [`crate::geom`] (owned by
+/// The DETERMINISM-CRITICAL discretization (turning an arc/helix into a concrete wire
+/// of `(x, y, z)` points for the kernel) lives in [`crate::geom`] (owned by
 /// `datum-core`), NOT the backend, so the same source yields the same path across
-/// OCCT versions. Free polyline/spline paths are deliberately deferred (they would
-/// want an authored coordinate list).
+/// OCCT versions; a point path hands the kernel exactly its authored points.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Path {
     /// `arc_path(radius, angle)` — a circular arc of the given `radius` swept
@@ -142,6 +144,36 @@ pub enum Path {
         pitch: Quantity,
         turns: Quantity,
     },
+    /// `point_path(points, up)` / `closed_point_path(points, up)` (W3) — a smooth
+    /// spine INTERPOLATING the authored `(x, y, z)` points (open, or a `closed` loop
+    /// whose last point joins the first; the first point is not repeated), with an `up`
+    /// control that keeps a swept profile upright (never a Frenet frame). Like a
+    /// `polygon_profile`'s outline, the points are FEATURE-LOCAL coordinates in the
+    /// part's own modeling frame (like a `cut` tool's `move`), never a part's position
+    /// in an assembly. Validated by [`crate::geom::validate_point_path`] at evaluation
+    /// (E0494) and again at lowering; swept by
+    /// [`crate::geom::GeometryBackend::sweep_point_path`] (a kernel frame / fold /
+    /// self-intersection failure is E0495 / E0496).
+    Points {
+        /// The ordered spine points `(x, y, z)` (Lengths).
+        points: Vec<(Quantity, Quantity, Quantity)>,
+        /// Whether the spine closes into a loop.
+        closed: bool,
+        /// The `up` control.
+        up: PointPathUp,
+    },
+}
+
+/// The `up` control of a [`Path::Points`]: which way a swept profile's local `+Y`
+/// points along the spine. Directions are unit-less ratios (like `rotate`'s axis) and
+/// need not be unit length.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PointPathUp {
+    /// One direction for the whole path.
+    Fixed((Quantity, Quantity, Quantity)),
+    /// One direction PER POINT (same count and order as the points), blended smoothly
+    /// between them — for a path that turns vertical (a tower) or banks.
+    PerPoint(Vec<(Quantity, Quantity, Quantity)>),
 }
 
 /// A stable index into [`Design::imported_assets`] — the imported-asset arena
@@ -365,6 +397,30 @@ pub enum ShapeKind {
         width: Quantity,
         height: Quantity,
         angle: Quantity,
+    },
+    /// `sphere(diameter)` — a solid SPHERE of the given `diameter`, centred on the
+    /// shape's ORIGIN (unlike `cylinder`, whose base sits on `Z = 0`, a sphere has no
+    /// base). A primitive with NO inputs. Lowers to
+    /// [`crate::geom::GeometryBackend::sphere`] (`BRepPrimAPI_MakeSphere`; volume
+    /// `π·d³/6`). A non-positive / non-finite diameter is E0492 (the evaluator rejects
+    /// it at the call; lowering re-guards it).
+    Sphere { diameter: Quantity },
+    /// `revolve(profile, angle[, axis_offset])` — the GENERAL revolve (W3): spin the 2D
+    /// [`Profile`] (by `profile`, an index into [`Design::profiles`]) about the line
+    /// parallel to its local `+Y` axis at `x = -axis_offset` (so the profile's origin
+    /// sits `axis_offset` from the axis; `0mm` = the profile's own `+Y` axis) by
+    /// `angle`. A primitive with NO inputs. Lowers to
+    /// [`crate::geom::GeometryBackend::profile`] then
+    /// [`crate::geom::GeometryBackend::revolve_profile`] with the axis
+    /// `ProfileAxis { point: (-axis_offset, 0), dir: (0, 1) }`; the result is re-seated
+    /// with the revolve axis on the global `+Z` (profile `x + axis_offset` → radius,
+    /// profile `y` → `Z`), exactly like the rectangular [`ShapeKind::Revolve`]. An
+    /// `angle` outside `(0, 2π]` is E0428 (evaluator + lowering); a profile reaching
+    /// both sides of its axis is E0493 (lowering, the kernel decides).
+    RevolveProfile {
+        profile: ProfileId,
+        angle: Quantity,
+        axis_offset: Quantity,
     },
     /// `bore_hole(blank, bore_diameter, axis)`.
     BoreHole { bore: Quantity },

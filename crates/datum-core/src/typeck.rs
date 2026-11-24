@@ -107,6 +107,10 @@ struct Builtin {
     /// If `Some(n)`, the last declared parameter type repeats to accept `>= n`
     /// arguments total (variadic, e.g. `union`).
     variadic_min: Option<usize>,
+    /// If `Some(n)`, only the first `n` parameters are required and the rest are
+    /// OPTIONAL trailing ones (`revolve(profile, angle[, axis_offset])`): any count in
+    /// `n..=params.len()` is accepted. `None` = every parameter is required.
+    required: Option<usize>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1491,7 +1495,13 @@ impl Checker {
 
         // Built-in library function?
         if let Some(b) = builtin(&name) {
-            let arg_types = self.check_builtin_args(&name, &b, args, span, scope);
+            // Infer every argument ONCE, then let an OVERLOADED / dimension-polymorphic
+            // builtin pick its signature from the inferred types (`revolve`'s profile
+            // form, `point_path`'s fixed vs per-point `up`, `min`/`max`/`hypot`'s shared
+            // dimension) before the shared arity / per-argument checks run.
+            let inferred = self.infer_builtin_arg_types(args, scope);
+            let b = resolve_overload(&name, &inferred, b);
+            let arg_types = self.check_builtin_args(&name, &b, args, inferred, span, scope);
             // `sqrt` is dimension-polymorphic (`sqrt(Area) -> Length`): its result
             // halves the argument's exponents. Any other arity/argument shape keeps
             // the table's `Dimensionless` (the argument error already fired).
@@ -1756,20 +1766,14 @@ impl Checker {
     /// signature. Builtins take positional args only; a named argument to a
     /// builtin is an error.
     /// Returns the inferred argument types (a spread argument as `Type::Error`).
-    fn check_builtin_args(
-        &mut self,
-        name: &str,
-        b: &Builtin,
-        args: &[Arg],
-        span: Span,
-        scope: &mut Scope,
-    ) -> Vec<Type> {
-        let arg_types: Vec<(Type, Span)> = args
-            .iter()
+    /// Infer a builtin call's argument types (each argument exactly once), for
+    /// [`Self::check_builtin_args`]. A spread argument is NOT typed here — see below.
+    fn infer_builtin_arg_types(&mut self, args: &[Arg], scope: &mut Scope) -> Vec<(Type, Span)> {
+        args.iter()
             .map(|a| match &a.value {
-                // A spread is typed by the dedicated loop below, NOT here. Mapping it
-                // to `Type::Error` keeps the generic per-index loop silent
-                // (`Error.assignable_to` is always true) AND avoids the defensive
+                // A spread is typed by the dedicated loop in `check_builtin_args`, NOT
+                // here. Mapping it to `Type::Error` keeps the generic per-index loop
+                // silent (`Error.assignable_to` is always true) AND avoids the defensive
                 // `Expr::Spread` arm in `infer_expr` firing a second E0119 for a
                 // legitimate in-arg spread. WITHOUT this, the per-index loop would
                 // compute `List(Solid).assignable_to(Solid)` → false → a spurious
@@ -1777,7 +1781,18 @@ impl Checker {
                 Expr::Spread { span, .. } => (Type::Error, *span),
                 _ => (self.infer_expr(&a.value, scope), a.value.span()),
             })
-            .collect();
+            .collect()
+    }
+
+    fn check_builtin_args(
+        &mut self,
+        name: &str,
+        b: &Builtin,
+        args: &[Arg],
+        arg_types: Vec<(Type, Span)>,
+        span: Span,
+        scope: &mut Scope,
+    ) -> Vec<Type> {
 
         for a in args {
             if let Some(n) = &a.name {
@@ -1828,14 +1843,16 @@ impl Checker {
             }
         }
 
-        let arity_ok = match b.variadic_min {
-            Some(min) => args.len() >= min,
-            None => args.len() == b.params.len(),
+        let arity_ok = match (b.variadic_min, b.required) {
+            (Some(min), _) => args.len() >= min,
+            (None, Some(req)) => (req..=b.params.len()).contains(&args.len()),
+            (None, None) => args.len() == b.params.len(),
         };
         if !arity_ok {
-            let want = match b.variadic_min {
-                Some(min) => format!("at least {}", min),
-                None => b.params.len().to_string(),
+            let want = match (b.variadic_min, b.required) {
+                (Some(min), _) => format!("at least {}", min),
+                (None, Some(req)) => format!("{} or {}", req, b.params.len()),
+                (None, None) => b.params.len().to_string(),
             };
             self.error(
                 format!(
@@ -1859,6 +1876,24 @@ impl Checker {
             } else {
                 continue;
             };
+            // `hypot`/`min`/`max` take two numbers of ANY one dimension: a
+            // non-number names that (the shared-dimension rule is the resolved
+            // signature's ordinary per-argument check).
+            if matches!(name, "hypot" | "min" | "max")
+                && !matches!(at, Type::Scalar(_) | Type::Error)
+            {
+                self.error(
+                    format!(
+                        "argument {} of `{}` expects a number (both arguments share one \
+                         dimension), found `{}`",
+                        i + 1,
+                        name,
+                        at.display()
+                    ),
+                    *aspan,
+                );
+                continue;
+            }
             // `sqrt` accepts ANY dimension with a square root (`Area`, `mm⁴`, a
             // scalar), not just the table's `Dimensionless`.
             if name == "sqrt" {
@@ -2346,6 +2381,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         params,
         ret,
         variadic_min: None,
+        required: None,
     };
     Some(match name {
         // Datum / axis construction.
@@ -2540,6 +2576,7 @@ fn builtin(name: &str) -> Option<Builtin> {
             params: vec![Type::Solid],
             ret: Type::Solid,
             variadic_min: Some(1),
+            required: None,
         },
         // `fuse(a, b, ...)` -> a Solid: the boolean UNION of its operands WELDED into
         // ONE solid (a single connected body), distinct from `union` which keeps its
@@ -2551,6 +2588,7 @@ fn builtin(name: &str) -> Option<Builtin> {
             params: vec![Type::Solid],
             ret: Type::Solid,
             variadic_min: Some(2),
+            required: None,
         },
         // `cut(base, tool)` -> the Solid `base` with the Solid `tool` removed
         // (general boolean DIFFERENCE). Unlike `bore_hole` (coaxial round hole),
@@ -2589,6 +2627,7 @@ fn builtin(name: &str) -> Option<Builtin> {
             params: vec![Type::Part],
             ret: Type::Part,
             variadic_min: Some(1),
+            required: None,
         },
         // --- Pillar 5 Phase 3: pocket-to-fit + insertion bevel ------------------
         // `pocket_to_fit(base, mate, fit)` -> a Solid: size a coaxial pocket in `base`
@@ -2677,8 +2716,31 @@ fn builtin(name: &str) -> Option<Builtin> {
         // fallback type. A pole of `tan`, `sqrt` of a negative and `atan2(0, 0)`
         // are the evaluator's E0485.
         "sin" | "cos" | "tan" => b(vec![Type::angle()], Type::dimensionless()),
+        // `asin`/`acos(ratio) -> Angle`; an argument outside [-1, 1] is E0485.
+        "asin" | "acos" => b(vec![Type::dimensionless()], Type::angle()),
         "atan2" => b(vec![Type::length(), Type::length()], Type::angle()),
         "sqrt" => b(vec![Type::dimensionless()], Type::dimensionless()),
+        // `hypot`/`min`/`max(X, X) -> X` are dimension-POLYMORPHIC: both arguments
+        // share one dimension (the `+` rule) and the result keeps it — the real
+        // signature is picked from the first argument by `resolve_overload`; this row
+        // is the arity + the fallback.
+        "hypot" | "min" | "max" => b(
+            vec![Type::dimensionless(), Type::dimensionless()],
+            Type::dimensionless(),
+        ),
+        // --- W3 modeling vocabulary ------------------------------------------------
+        // `sphere(diameter) -> Solid`, centred on the origin. A non-positive diameter
+        // is the evaluator's E0492.
+        "sphere" => b(vec![Type::length()], Type::Solid),
+        // `point_path(points, up)` / `closed_point_path(points, up)` -> a `Path`
+        // through `[(x, y, z)]` Length points, kept upright by `up`: ONE direction
+        // `(x, y, z)` (unit-less, like `rotate`'s axis) — this row — or one PER POINT
+        // `[(x, y, z)]` (picked by `resolve_overload`). Degenerate inputs are the
+        // evaluator's E0494.
+        "point_path" | "closed_point_path" => b(
+            vec![point_list_type(), direction_type()],
+            Type::Path,
+        ),
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
@@ -2686,6 +2748,75 @@ fn builtin(name: &str) -> Option<Builtin> {
         "interference" => b(vec![Type::Solid, Type::Solid], Type::count()),
         _ => return None,
     })
+}
+
+/// `[(Length, Length, Length)]` — a point path's spine points.
+fn point_list_type() -> Type {
+    Type::List(Box::new(Type::Tuple(vec![
+        Type::length(),
+        Type::length(),
+        Type::length(),
+    ])))
+}
+
+/// `(Dimensionless, Dimensionless, Dimensionless)` — a unit-less direction (a point
+/// path's `up`), like `rotate`'s axis. Bare numbers (`(0, 0, 1)`, `Count`s) fit.
+fn direction_type() -> Type {
+    Type::Tuple(vec![
+        Type::dimensionless(),
+        Type::dimensionless(),
+        Type::dimensionless(),
+    ])
+}
+
+/// Pick the signature of an OVERLOADED or dimension-POLYMORPHIC builtin from its
+/// already-inferred argument types; every other builtin keeps its `table` row.
+///
+/// - `revolve(profile, angle[, axis_offset])` — a `Profile` first argument selects the
+///   GENERAL revolve (an optional `Length` axis offset); anything else keeps the
+///   rectangular `revolve(width, height, angle, axis)` row, so its diagnostics are
+///   unchanged.
+/// - `point_path` / `closed_point_path` — a LIST second argument is one `up` direction
+///   per point (`[(x, y, z)]`); anything else is the single fixed direction.
+/// - `hypot` / `min` / `max` — a scalar first argument fixes the dimension both
+///   arguments must share and the result keeps (joined with the second like `+`, so a
+///   `Count` and a ratio give `Count`).
+fn resolve_overload(name: &str, args: &[(Type, Span)], table: Builtin) -> Builtin {
+    let fixed = |params: Vec<Type>, ret: Type, required: Option<usize>| Builtin {
+        params,
+        ret,
+        variadic_min: None,
+        required,
+    };
+    match name {
+        "revolve" if matches!(args.first(), Some((Type::Profile, _))) => fixed(
+            vec![Type::Profile, Type::angle(), Type::length()],
+            Type::Solid,
+            Some(2),
+        ),
+        "point_path" | "closed_point_path" if matches!(args.get(1), Some((Type::List(_), _))) => {
+            fixed(
+                vec![point_list_type(), Type::List(Box::new(direction_type()))],
+                Type::Path,
+                None,
+            )
+        }
+        "hypot" | "min" | "max" => match args.first() {
+            Some((Type::Scalar(d), _)) => {
+                let ret = match args.get(1) {
+                    Some((Type::Scalar(d2), _)) => d.add_sub(*d2).unwrap_or(*d),
+                    _ => *d,
+                };
+                fixed(
+                    vec![Type::Scalar(*d), Type::Scalar(*d)],
+                    Type::Scalar(ret),
+                    None,
+                )
+            }
+            _ => table,
+        },
+        _ => table,
+    }
 }
 
 /// The `E0700` message for a field that is not a setting of `process`.

@@ -508,13 +508,31 @@ fn finite(value: f64, dim: Dimension) -> Result<Quantity, UnitError> {
 }
 
 /// The PURE math builtins: `sin`/`cos`/`tan(Angle) -> Dimensionless`,
-/// `atan2(Length, Length) -> Angle`, `sqrt(X) -> X^½` (see [`Dimension::sqrt`]:
-/// `sqrt(Dimensionless) -> Dimensionless`, `sqrt(Area) -> Length`). ONE table
-/// shared by the evaluator (`eval::is_builtin` + its dispatch), the side-effect-free
-/// const folders (`eval::const_quantity_pure`, `configure::const_eval_default`), so the
-/// phases can never disagree on which names are math builtins. The static signatures
-/// live in `typeck::builtin`.
-pub const MATH_BUILTINS: [&str; 5] = ["sin", "cos", "tan", "atan2", "sqrt"];
+/// `asin`/`acos(Dimensionless) -> Angle`, `atan2(Length, Length) -> Angle`,
+/// `sqrt(X) -> X^½` (see [`Dimension::sqrt`]: `sqrt(Dimensionless) -> Dimensionless`,
+/// `sqrt(Area) -> Length`), and the two-argument, dimension-preserving
+/// `hypot`/`min`/`max(X, X) -> X` (both arguments in one additive group, the `+` rule
+/// of [`Dimension::add_sub`]). ONE table shared by the evaluator (`eval::is_builtin` +
+/// its dispatch), the side-effect-free const folders (`eval::const_quantity_pure`,
+/// `configure::const_eval_default`), so the phases can never disagree on which names
+/// are math builtins. The static signatures live in `typeck::builtin`.
+pub const MATH_BUILTINS: [&str; 10] = [
+    "sin", "cos", "tan", "asin", "acos", "atan2", "sqrt", "hypot", "min", "max",
+];
+
+/// How far past `±1` (float noise from a computed ratio such as `a / a`) an
+/// `asin`/`acos` argument is still read as exactly `±1`. Anything farther is a domain
+/// error (`E0485`), never a silent `NaN`.
+pub const ASIN_ACOS_SLACK: f64 = 1e-12;
+
+/// The number of arguments math builtin `name` takes (the two-argument ones are
+/// `atan2`, `hypot`, `min`, `max`; every other one takes one).
+pub fn math_builtin_arity(name: &str) -> usize {
+    match name {
+        "atan2" | "hypot" | "min" | "max" => 2,
+        _ => 1,
+    }
+}
 
 /// Whether `name` is one of the [`MATH_BUILTINS`].
 pub fn is_math_builtin(name: &str) -> bool {
@@ -546,7 +564,7 @@ pub fn math_builtin(name: &str, args: &[Quantity]) -> Option<Result<Quantity, Ma
     if !is_math_builtin(name) {
         return None;
     }
-    let arity = if name == "atan2" { 2 } else { 1 };
+    let arity = math_builtin_arity(name);
     if args.len() != arity {
         return Some(Err(MathError::Signature(format!(
             "`{name}` takes {arity} argument{}, but {} were given",
@@ -581,6 +599,41 @@ pub fn math_builtin(name: &str, args: &[Quantity]) -> Option<Result<Quantity, Ma
                     theta.tan()
                 }
             }
+        }
+        "asin" | "acos" => {
+            // A RATIO in [-1, 1] -> an Angle. Float noise a hair past ±1 (a computed
+            // `a / a`) reads as exactly ±1; anything farther is a domain error.
+            let v = args[0];
+            if !v.dim.is_scalar_like() {
+                return Some(Err(wrong_dim("a dimensionless ratio", v.dim)));
+            }
+            let x = v.value;
+            if !(x.abs() <= 1.0 + ASIN_ACOS_SLACK) {
+                return Some(Err(MathError::Domain(format!(
+                    "{name}({x}) is undefined: the argument must be a ratio between -1 and 1"
+                ))));
+            }
+            let x = x.clamp(-1.0, 1.0);
+            let a = if name == "asin" { x.asin() } else { x.acos() };
+            return Some(finite_math(name, a, Dimension::Angle));
+        }
+        "hypot" | "min" | "max" => {
+            // Two operands of ONE additive group (the `+` rule: `Length` with
+            // `Length`, `Count` with a ratio); the result keeps that dimension.
+            let (a, b) = (args[0], args[1]);
+            let Some(dim) = a.dim.add_sub(b.dim) else {
+                return Some(Err(MathError::Signature(format!(
+                    "`{name}` needs two values of the same dimension, found `{}` and `{}`",
+                    a.dim.type_name(),
+                    b.dim.type_name()
+                ))));
+            };
+            let v = match name {
+                "hypot" => a.value.hypot(b.value),
+                "min" => a.value.min(b.value),
+                _ => a.value.max(b.value),
+            };
+            return Some(finite_math(name, v, dim));
         }
         "atan2" => {
             let (y, x) = (args[0], args[1]);
@@ -1063,6 +1116,69 @@ mod tests {
                 "{name}{args:?} must be a signature error"
             );
         }
+    }
+
+    #[test]
+    fn inverse_trig_returns_an_angle_and_clamps_only_float_noise() {
+        let a = ok("asin", &[Quantity::ratio(0.5)]);
+        assert_eq!(a.dim, Dimension::Angle);
+        assert!((a.value - std::f64::consts::FRAC_PI_6).abs() < 1e-12);
+        let c = ok("acos", &[Quantity::count(0.5)]);
+        assert_eq!(c.dim, Dimension::Angle);
+        assert!((c.value - std::f64::consts::FRAC_PI_3).abs() < 1e-12);
+        assert_eq!(ok("acos", &[Quantity::ratio(1.0)]).value, 0.0);
+        assert_eq!(ok("asin", &[Quantity::ratio(-1.0)]).value, -std::f64::consts::FRAC_PI_2);
+        // A computed ratio a hair past 1 (float noise) reads as exactly 1 ...
+        assert_eq!(ok("acos", &[Quantity::ratio(1.0 + 1e-15)]).value, 0.0);
+        // ... but a real excursion is a domain error, never NaN.
+        for (name, x) in [("asin", 1.001), ("acos", -2.0), ("asin", 1.0 + 1e-9)] {
+            assert!(
+                matches!(
+                    math_builtin(name, &[Quantity::ratio(x)]),
+                    Some(Err(MathError::Domain(_)))
+                ),
+                "{name}({x}) must be a domain error"
+            );
+        }
+    }
+
+    #[test]
+    fn hypot_min_max_keep_the_shared_dimension() {
+        let h = ok("hypot", &[Quantity::mm(3.0), Quantity::mm(4.0)]);
+        assert_eq!((h.value, h.dim), (5.0, Dimension::Length));
+        let lo = ok("min", &[deg(10.0), deg(-5.0)]);
+        assert_eq!(lo.dim, Dimension::Angle);
+        assert!((lo.value + 5f64.to_radians()).abs() < 1e-15);
+        let hi = ok("max", &[Quantity::mm(2.0), Quantity::mm(7.5)]);
+        assert_eq!((hi.value, hi.dim), (7.5, Dimension::Length));
+        // A Count and a ratio share the unit-less group (the `+` rule -> Count).
+        let m = ok("max", &[Quantity::count(2.0), Quantity::ratio(0.5)]);
+        assert_eq!((m.value, m.dim), (2.0, Dimension::Count));
+        // Derived dimensions work too: an Area with an Area.
+        let area = Quantity::mm(2.0).checked_mul(Quantity::mm(3.0)).unwrap();
+        assert_eq!(ok("min", &[area, area]).dim, Dimension::Area);
+    }
+
+    #[test]
+    fn hypot_min_max_reject_mixed_dimensions_and_bad_arity() {
+        for (name, args) in [
+            ("hypot", vec![Quantity::mm(1.0), deg(1.0)]),
+            ("min", vec![Quantity::mm(1.0), Quantity::count(1.0)]),
+            ("max", vec![deg(1.0)]),
+            ("asin", vec![Quantity::mm(0.5)]),
+            ("acos", vec![deg(0.5)]),
+            ("hypot", vec![Quantity::mm(1.0), Quantity::mm(1.0), Quantity::mm(1.0)]),
+        ] {
+            assert!(
+                matches!(
+                    math_builtin(name, &args),
+                    Some(Err(MathError::Signature(_)))
+                ),
+                "{name}{args:?} must be a signature error"
+            );
+        }
+        assert_eq!(math_builtin_arity("min"), 2);
+        assert_eq!(math_builtin_arity("acos"), 1);
     }
 
     // ---- general dimensional algebra (W1, D6): table-driven -------------------

@@ -753,6 +753,9 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // center-distance read.
             | ShapeKind::Cone { .. }
             | ShapeKind::Revolve { .. }
+            // A sphere / general revolve (W3) is likewise not a meshing primitive.
+            | ShapeKind::Sphere { .. }
+            | ShapeKind::RevolveProfile { .. }
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }
             | ShapeKind::Loft { .. }
