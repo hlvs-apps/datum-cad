@@ -250,6 +250,16 @@ layer. **Fix:** use a valid unit suffix (`mm`, `deg`, `rad`) or a bare number.
 An identifier resolves to no binding/process/fit class. You will almost always see `E0100`.
 **Fix:** declare the binding, import the module, or use a real builtin.
 
+#### E0376 — unresolved `module::name` at eval *(the module loader pre-empts → `E0381`/`E0384`–`E0386`)*
+A qualified reference or call `m::n` reached the evaluator without being resolved. Message:
+`` unresolved module reference `m::n` `` or `` unresolved module call `m::n` (cross-module calls need
+the module loader) ``. Every CLI command loads its entry through the module loader (§5), which
+rewrites `m::n` to the imported item or rejects it first (`E0381` cannot load, `E0384` unknown alias,
+`E0385` private, `E0386` no such item) — so you see `E0376` only when a single source STRING with an
+`import` is compiled without the loader (the library `compile(src)` entry, e.g. an embedding tool).
+**Fix:** compile the file or module directory (`datum check <path>`) so the `import` resolves; then
+fix whatever loader error it reports.
+
 #### E0303 — cannot negate a non-number
 Unary `-` on a non-scalar. Message: `cannot negate a T`. **Fix:** only negate scalars.
 
@@ -1382,12 +1392,26 @@ change the design so the obligation's measured predicate holds.
 
 ## 9. Non-codes and gaps (do NOT document these as emittable)
 
-- **`E0007`** is **not** a real code — it appears only in a doc-comment example in `diag.rs`.
-- **`E0115`** does not exist (gap in the E011x band).
-- **`E0361`**, **`E0333`–`E0339`**, **`E0348`/`E0349`**, **`E0355`–`E0359`**, **`E0379`** are unused
-  gaps. (`E0352`–`E0354` are the `bayonet` connector codes.)
-- `discharge.rs` emits no `E`-codes; it produces a `Status` (Pass/Fail/Indeterminate) that the CLI
-  renders as `D0001`/`D0002`/`D0003`.
+The compiler never emits the codes in this table. `cargo test -p datum-core errors_doc_sync`
+keeps this file in sync with the compiler: it fails if a code listed here is emitted, if an emitted
+code has no entry elsewhere in this file, or if a code documented elsewhere is never emitted and not
+listed here (retire a code by moving it into this table). Only the FIRST column is read; a range
+`Ennnn`–`Emmmm` there means every code in it.
+
+| unused code(s) | why |
+|---|---|
+| `E0007` | not a real code — it appears only in a doc-comment example in `diag.rs` |
+| `E0115` | gap in the `E011x` typeck band |
+| `E0333`–`E0339` | gap in the contract-forms band |
+| `E0348`, `E0349` | gap in the standard-part band |
+| `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
+| `E0361` | gap in the override band |
+| `E0379` | gap |
+| `E0415` | retired — was the old `project_faces()` painter's-fill stub (see §6) |
+| `W0421` | retired — a no-op cut is now the hard error `E0468` (see §7) |
+
+`discharge.rs` emits no `E`-codes; it produces a `Status` (Pass/Fail/Indeterminate) that the CLI
+renders as the discharge results of §7.
 
 ---
 

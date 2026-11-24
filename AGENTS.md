@@ -231,6 +231,14 @@ These hold across the codebase; preserve them in any change:
 - **No silent failures.** Every error is a localized E-code with a source span,
   never a panic / `unwrap` on a production path. Add a new E-code (see
   `diag.rs` / `docs/ERRORS.md`) rather than failing silently.
+- **Every emitted code is documented.** A new `E`/`W`/`D`/`N` code needs an entry in
+  `docs/ERRORS.md` (the condition that fires it and the fix) in the same change.
+  `cargo test -p datum-core errors_doc_sync` enforces it: it scans every string
+  literal of the production sources (`crates/*/src`, comments / doc comments /
+  `#[cfg(test)]` items excluded) and fails when an emitted code is undocumented, is
+  listed in the §9 unused-codes table, or when a documented code is never emitted
+  (retire a code by moving it into that table). A production string that only
+  *mentions* a code goes in the test's `MENTIONED_NOT_EMITTED` allow-list.
 - **Same IR.** Surface-language / front-end features lower to the **same** IR.
   Adding language sugar must not change `ir.rs`, assembly, discharge, optimize,
   geom, or the OCCT backend — a new front-end form should emit existing IR.
