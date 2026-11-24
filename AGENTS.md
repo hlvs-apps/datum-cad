@@ -170,6 +170,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     gear.rs                  involute gear geometry helpers
     module.rs                Go-style module loader (import, pub visibility)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
+    geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
     insertion.rs             insertion-order solver
@@ -186,7 +187,9 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
 crates/datum-cli/     binary `datum`: CLI driver
   tests/cli_build.rs         CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
-  tests/                     discharge, export, optimize, assembly tests
+  src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem
+  tests/                     discharge, export, optimize, assembly, structural (FEM) tests
+crates/datum-fem/     approximate print-aware FEM: gmsh + CalculiX as subprocesses (no datum-core dependency)
 examples/             example programs (single-file + directory modules)
 artifacts/            built STL + STEP outputs committed for reference
 ```
@@ -199,6 +202,13 @@ requires **OpenCASCADE 7.9+** installed. The FEM tests additionally require
 **gmsh** and **CalculiX `ccx`** on `PATH` (`apt install gmsh calculix-ccx`):
 without them they **FAIL with an install hint — they never skip** (decision
 D10), so a green gate proves the FEM code actually ran.
+
+FEM runtime knobs (read by the OCCT backend's `structural`, never by the
+evaluator): `DATUM_GMSH` / `DATUM_CCX` pin the tool executables (looked up once
+per backend; a set override that does not resolve is INDETERMINATE with the
+install hint, never a silent `PATH` fallback); `DATUM_FEM_CACHE` is the result
+cache directory (`off` disables it; default `$XDG_CACHE_HOME/datum/fem` or
+`~/.cache/datum/fem` — never the source tree).
 
 ```sh
 cargo build --workspace

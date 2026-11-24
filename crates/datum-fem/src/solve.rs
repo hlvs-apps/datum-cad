@@ -45,7 +45,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::case::{resolve, FixtureReport, ForceReport, LoadCase};
+use crate::case::{resolve, FacetClassifier, FixtureReport, ForceReport, LoadCase};
 use crate::ccx::{parse_dat, run_ccx, write_inp};
 use crate::error::FemError;
 use crate::geom::{norm, SegmentIndex, TriangleIndex, Vec3};
@@ -435,7 +435,8 @@ impl Peaks {
     }
 }
 
-/// Solve `problem` once at mesh size `h` inside `work_dir`.
+/// Solve `problem` once at mesh size `h` inside `work_dir`; `classifier`
+/// answers the [`crate::FacetSelector::External`] selectors.
 pub(crate) fn solve_level(
     tools: &Toolchain,
     problem: &Problem<'_>,
@@ -443,6 +444,7 @@ pub(crate) fn solve_level(
     exclusion_distance: f64,
     limits: &Limits,
     work_dir: &Path,
+    classifier: &mut dyn FacetClassifier,
 ) -> Result<Solution, FemError> {
     let build_axis = check_material(problem.material, problem.print)?;
     crate::case::precheck(problem.case)?;
@@ -472,7 +474,7 @@ pub(crate) fn solve_level(
     };
     let boundary = TriangleIndex::new(facets.iter().map(tri));
     let levels = shell_levels(&mesh, &boundary, problem.print.shell_depth());
-    let resolved = resolve(problem.case, &mesh, &facets)?;
+    let resolved = resolve(problem.case, &mesh, &facets, classifier)?;
     let deck = write_inp(
         &mesh,
         &levels,

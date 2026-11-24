@@ -36,6 +36,37 @@ pub struct FacetGeometry {
 /// classification of the facet centroid against a region solid).
 pub type FacetPredicate = Arc<dyn Fn(&FacetGeometry) -> bool + Send + Sync>;
 
+/// Selects the facets of [`FacetSelector::External`] regions in one batch
+/// call per selector and mesh level.
+///
+/// This is how an integrator plugs in a selection that cannot live in a
+/// `'static + Send + Sync` closure — e.g. the OCCT backend's point-in-solid
+/// classifier, which needs `&mut` access to the kernel context for the
+/// duration of an analysis. Pass it to [`crate::Engine::analyze_with`] /
+/// [`crate::Engine::solve_with`].
+pub trait FacetClassifier {
+    /// For every boundary facet in `facets` (in order), whether the region
+    /// named by `key` selects it. Must return exactly `facets.len()` flags and
+    /// be deterministic. An `Err` carries a one-line reason and becomes
+    /// [`FemError::SelectorFailed`] (the analysis could not be measured).
+    fn classify(&mut self, key: &str, facets: &[FacetGeometry]) -> Result<Vec<bool>, String>;
+}
+
+/// The classifier used when none is supplied ([`crate::Engine::analyze`]):
+/// every [`FacetSelector::External`] selector fails with
+/// [`FemError::SelectorFailed`] — never an empty (false-PASS) selection.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoClassifier;
+
+impl FacetClassifier for NoClassifier {
+    fn classify(&mut self, key: &str, _facets: &[FacetGeometry]) -> Result<Vec<bool>, String> {
+        Err(format!(
+            "no facet classifier was supplied for the external selector `{key}` \
+             (use Engine::analyze_with)"
+        ))
+    }
+}
+
 /// Picks the boundary facets a fixture or force acts on.
 #[derive(Clone)]
 pub enum FacetSelector {
@@ -57,6 +88,16 @@ pub enum FacetSelector {
         /// The predicate.
         test: FacetPredicate,
     },
+    /// Facets the analysis's [`FacetClassifier`] selects for `key` (one batch
+    /// call per selector and mesh level, all boundary facets at once).
+    External {
+        /// Stable identity of the region AND of the classification rule, for
+        /// the result cache (e.g. a hash of the region solid's STEP bytes plus
+        /// the tolerance): it must change whenever the classifier's answers
+        /// could change, or a cached result goes stale. Also what the
+        /// classifier is asked about, and used in messages.
+        key: String,
+    },
 }
 
 impl FacetSelector {
@@ -76,12 +117,50 @@ impl FacetSelector {
         }
     }
 
-    fn selects(&self, f: &FacetGeometry) -> bool {
+    /// An [`FacetSelector::External`] selector for `key`.
+    pub fn external(key: impl Into<String>) -> FacetSelector {
+        FacetSelector::External { key: key.into() }
+    }
+
+    /// Indices of the facets this selector picks (ascending). `name` / `kind`
+    /// label a classifier failure.
+    fn select(
+        &self,
+        geo: &[FacetGeometry],
+        classifier: &mut dyn FacetClassifier,
+        name: &str,
+        kind: RegionKind,
+    ) -> Result<Vec<usize>, FemError> {
+        let in_box = |f: &FacetGeometry, min: &Vec3, max: &Vec3| {
+            (0..3).all(|k| f.centroid[k] >= min[k] && f.centroid[k] <= max[k])
+        };
         match self {
-            FacetSelector::Box { min, max } => {
-                (0..3).all(|k| f.centroid[k] >= min[k] && f.centroid[k] <= max[k])
+            FacetSelector::Box { min, max } => Ok((0..geo.len())
+                .filter(|&i| in_box(&geo[i], min, max))
+                .collect()),
+            FacetSelector::Predicate { test, .. } => {
+                Ok((0..geo.len()).filter(|&i| test(&geo[i])).collect())
             }
-            FacetSelector::Predicate { test, .. } => test(f),
+            FacetSelector::External { key } => {
+                let failed = |detail: String| FemError::SelectorFailed {
+                    kind,
+                    name: name.to_string(),
+                    detail,
+                };
+                let mask = classifier.classify(key, geo).map_err(failed)?;
+                if mask.len() != geo.len() {
+                    return Err(failed(format!(
+                        "the classifier returned {} flags for {} facets",
+                        mask.len(),
+                        geo.len()
+                    )));
+                }
+                Ok(mask
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &m)| m.then_some(i))
+                    .collect())
+            }
         }
     }
 
@@ -92,6 +171,7 @@ impl FacetSelector {
                 max: max.map(f64::to_bits),
             },
             FacetSelector::Predicate { key, .. } => SelectorKey::Predicate(key.clone()),
+            FacetSelector::External { key } => SelectorKey::External(key.clone()),
         }
     }
 }
@@ -108,6 +188,9 @@ impl fmt::Debug for FacetSelector {
                 .debug_struct("Predicate")
                 .field("key", key)
                 .finish_non_exhaustive(),
+            FacetSelector::External { key } => {
+                f.debug_struct("External").field("key", key).finish()
+            }
         }
     }
 }
@@ -117,6 +200,7 @@ impl fmt::Debug for FacetSelector {
 pub(crate) enum SelectorKey {
     Box { min: [u64; 3], max: [u64; 3] },
     Predicate(String),
+    External(String),
 }
 
 /// All degrees of freedom of the selected facets' nodes are fixed.
@@ -290,11 +374,13 @@ fn box_ok(min: &Vec3, max: &Vec3) -> bool {
     (0..3).all(|k| min[k].is_finite() && max[k].is_finite() && min[k] <= max[k])
 }
 
-/// Resolve `case` on `mesh` (with its boundary facets).
+/// Resolve `case` on `mesh` (with its boundary facets); `classifier`
+/// answers the [`FacetSelector::External`] selectors.
 pub(crate) fn resolve(
     case: &LoadCase,
     mesh: &TetMesh,
     facets: &[BoundaryFacet],
+    classifier: &mut dyn FacetClassifier,
 ) -> Result<ResolvedCase, FemError> {
     precheck(case)?;
     let geo: Vec<FacetGeometry> = facets.iter().map(|f| facet_geometry(mesh, f)).collect();
@@ -303,9 +389,9 @@ pub(crate) fn resolve(
     let mut fixture_facets = Vec::new();
     let mut fixtures = Vec::new();
     for fx in &case.fixtures {
-        let sel: Vec<usize> = (0..facets.len())
-            .filter(|&i| fx.selector.selects(&geo[i]))
-            .collect();
+        let sel = fx
+            .selector
+            .select(&geo, classifier, &fx.name, RegionKind::Fixture)?;
         if sel.is_empty() {
             return Err(FemError::EmptySelection {
                 kind: RegionKind::Fixture,
@@ -354,9 +440,9 @@ pub(crate) fn resolve(
     let mut loads = vec![[0.0f64; 3]; mesh.nodes.len()];
     let mut forces = Vec::new();
     for fl in &case.forces {
-        let sel: Vec<usize> = (0..facets.len())
-            .filter(|&i| fl.selector.selects(&geo[i]))
-            .collect();
+        let sel = fl
+            .selector
+            .select(&geo, classifier, &fl.name, RegionKind::Force)?;
         if sel.is_empty() {
             return Err(FemError::EmptySelection {
                 kind: RegionKind::Force,

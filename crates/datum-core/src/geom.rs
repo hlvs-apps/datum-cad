@@ -55,6 +55,15 @@ use crate::ir::{
 };
 use crate::span::Span;
 
+pub mod fem;
+
+pub use fem::{
+    FemBound, FemCase, FemChanges, FemExtremum, FemFixture, FemFixtureReport, FemForce,
+    FemForceReport, FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemLimits, FemMaterial,
+    FemMeshSpec, FemOutcome, FemPrint, FemQuantity, FemRegionKind, FemReport, FemRun,
+    FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone,
+};
+
 /// An opaque handle to a shape owned by a [`GeometryBackend`]. It is an index
 /// into a backend-private arena; it is only meaningful to the backend that
 /// produced it. Newtyped so it cannot be confused with a [`ShapeId`] (an IR
@@ -1752,6 +1761,41 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// STRUCTURAL ANALYSIS (FEM, wave W4b): solve the static load `case` on
+    /// `case.part` — fixtures and forces on the boundary facets selected by REGION
+    /// SOLIDS, the print-aware two-zone material model, a base and a refined mesh with
+    /// the one-sided convergence gate — and return the gated measurement, or why there
+    /// is none. See [`fem`] for the data, the frames, the region rule (facet centroid
+    /// inside-or-on the region solid) and the outcome lattice.
+    ///
+    /// * `Ok(FemOutcome::Measured)` — real, convergence-gated values (never below the
+    ///   refined value: a mesh-limited value is reported as an upper bound).
+    /// * `Ok(FemOutcome::Indeterminate)` — not measurable: no kernel, gmsh / ccx
+    ///   missing (with the install hint), NOT CONVERGED (with the location), timeout,
+    ///   element cap, tool failure. INDETERMINATE (exit 3), never a number.
+    /// * `Ok(FemOutcome::Invalid)` — the case is defective (empty region, no fixture,
+    ///   no load, load absorbed by a fixture, unconstrained piece, a region that is not
+    ///   a solid, out-of-range numbers): a source error, never a ~0 MPa false PASS.
+    /// * `Err` — a backend failure (stale handle, kernel export): INDETERMINATE, like
+    ///   every other measurement.
+    ///
+    /// External tools run only here, in the backend layer — never from the evaluator.
+    /// Deterministic: the same case on the same geometry gives the same numbers.
+    ///
+    /// The default (a backend without FEM) validates the case data
+    /// ([`FemCase::precheck`] → `Invalid`) and otherwise answers
+    /// [`FemIndeterminate::NoKernel`] — never a panic, never a number.
+    fn structural(&mut self, case: &FemCase) -> GeometryResult<FemOutcome> {
+        if let Err(invalid) = case.precheck() {
+            return Ok(FemOutcome::Invalid(invalid));
+        }
+        Ok(FemOutcome::Indeterminate(Box::new(
+            FemIndeterminate::NoKernel {
+                detail: "this backend does not run FEM; FEM needs the OCCT backend".to_string(),
+            },
+        )))
+    }
+
     /// Mark the current END of the shape arena (P3 — bounded memory in long sampling
     /// loops: kinematic phase sweeps, joint proofs). Hand the mark to
     /// [`arena_truncate`](Self::arena_truncate) to release every shape created after it.
@@ -2645,6 +2689,31 @@ impl GeometryBackend for StubBackend {
         Err(GeometryError::new(
             "stub backend: faces_in_region() is unmeasurable without a real kernel (built without OCCT)",
         ))
+    }
+
+    fn structural(&mut self, case: &FemCase) -> GeometryResult<FemOutcome> {
+        // Validate every handle (a bad reference is a clean error, not a panic), then
+        // the case data (a defective case is reported as such even without a kernel);
+        // otherwise there is no geometry to mesh: INDETERMINATE, never a number. A
+        // query, so no node is pushed.
+        self.require(case.part)?;
+        for region in case
+            .fixtures
+            .iter()
+            .map(|f| f.region)
+            .chain(case.forces.iter().map(|f| f.region))
+        {
+            self.require(region)?;
+        }
+        if let Err(invalid) = case.precheck() {
+            return Ok(FemOutcome::Invalid(invalid));
+        }
+        Ok(FemOutcome::Indeterminate(Box::new(
+            FemIndeterminate::NoKernel {
+                detail: "stub backend: FEM needs the OCCT backend (built without OCCT)"
+                    .to_string(),
+            },
+        )))
     }
 
     fn arena_mark(&self) -> ArenaMark {
@@ -7398,6 +7467,149 @@ mod tests {
         // Bad handles are still errors, not panics.
         assert!(b.distance(c, Handle(99)).is_err());
         assert!(b.common_volume(Handle(99), c).is_err());
+    }
+
+    fn stub_fem_case(b: &mut StubBackend) -> FemCase {
+        let part = b.box3(100.0, 10.0, 10.0).unwrap();
+        let root = b.box3(1.0, 20.0, 20.0).unwrap();
+        let tip = b.box3(1.0, 20.0, 20.0).unwrap();
+        FemCase {
+            name: "cantilever".into(),
+            part,
+            fixtures: vec![FemFixture {
+                name: "root".into(),
+                region: root,
+            }],
+            forces: vec![FemForce {
+                name: "tip".into(),
+                region: tip,
+                force: [0.0, 0.0, -100.0],
+            }],
+            material: FemMaterial {
+                name: "PLA".into(),
+                youngs_modulus: 3500.0,
+                poisson_ratio: 0.35,
+                tensile_strength_xy: 50.0,
+                tensile_strength_z: 30.0,
+            },
+            print: FemPrint::solid(),
+            mesh: FemMeshSpec::default(),
+            limits: FemLimits::default(),
+            vtu: None,
+        }
+    }
+
+    #[test]
+    fn stub_structural_is_indeterminate_never_a_number() {
+        let mut b = StubBackend::new();
+        let case = stub_fem_case(&mut b);
+        let nodes = b.nodes().len();
+        match b
+            .structural(&case)
+            .expect("the stub answers, it does not fail")
+        {
+            FemOutcome::Indeterminate(i) => match *i {
+                FemIndeterminate::NoKernel { ref detail } => {
+                    assert!(detail.contains("OCCT"), "{detail}");
+                    assert!(i.to_string().contains("FEM needs the OCCT backend"));
+                }
+                other => panic!("expected NoKernel, got {other:?}"),
+            },
+            other => panic!("expected Indeterminate, got {other:?}"),
+        }
+        assert_eq!(b.nodes().len(), nodes, "a query pushes no node");
+    }
+
+    #[test]
+    fn stub_structural_still_reports_a_defective_case() {
+        let mut b = StubBackend::new();
+        let mut case = stub_fem_case(&mut b);
+        case.fixtures.clear();
+        assert_eq!(
+            b.structural(&case).unwrap(),
+            FemOutcome::Invalid(FemInvalid::NoFixture)
+        );
+        let mut case = stub_fem_case(&mut b);
+        case.forces[0].force = [0.0; 3];
+        assert_eq!(
+            b.structural(&case).unwrap(),
+            FemOutcome::Invalid(FemInvalid::NoLoad)
+        );
+        // A bad handle is a clean error, never a panic.
+        let mut case = stub_fem_case(&mut b);
+        case.forces[0].region = Handle(999);
+        assert!(b.structural(&case).is_err());
+    }
+
+    /// A backend that does not implement `structural` inherits the default:
+    /// INDETERMINATE (no kernel) for a valid case, never a panic.
+    #[test]
+    fn default_structural_is_indeterminate() {
+        struct NoFem(StubBackend);
+        impl GeometryBackend for NoFem {
+            fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+                self.0.cylinder(d, h)
+            }
+            fn cone(&mut self, d0: f64, d1: f64, h: f64) -> GeometryResult<Handle> {
+                self.0.cone(d0, d1, h)
+            }
+            fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+                self.0.box3(dx, dy, dz)
+            }
+            fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+                self.0.cut(a, b)
+            }
+            fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+                self.0.fuse(a, b)
+            }
+            fn translate(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+                self.0.translate(h, x, y, z)
+            }
+            fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+                self.0.compound(parts)
+            }
+            fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+                self.0.distance(a, b)
+            }
+            fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+                self.0.common_volume(a, b)
+            }
+            fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+                self.0.volume(h)
+            }
+            fn bounding_extent(
+                &mut self,
+                h: Handle,
+                dx: f64,
+                dy: f64,
+                dz: f64,
+            ) -> GeometryResult<f64> {
+                self.0.bounding_extent(h, dx, dy, dz)
+            }
+            fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
+                self.0.write_step(h, path)
+            }
+            fn write_stl(
+                &mut self,
+                h: Handle,
+                path: &std::path::Path,
+                d: f64,
+            ) -> GeometryResult<usize> {
+                self.0.write_stl(h, path, d)
+            }
+        }
+        let mut b = NoFem(StubBackend::new());
+        let case = stub_fem_case(&mut b.0);
+        assert!(matches!(
+            b.structural(&case).unwrap(),
+            FemOutcome::Indeterminate(ref i) if matches!(**i, FemIndeterminate::NoKernel { .. })
+        ));
+        let mut bad = case.clone();
+        bad.fixtures.clear();
+        assert_eq!(
+            b.structural(&bad).unwrap(),
+            FemOutcome::Invalid(FemInvalid::NoFixture)
+        );
     }
 
     #[test]

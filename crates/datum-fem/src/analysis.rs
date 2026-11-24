@@ -57,6 +57,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::cache::ResultCache;
+use crate::case::{FacetClassifier, NoClassifier};
 use crate::error::FemError;
 use crate::geom::Vec3;
 use crate::material::{Material, Zone};
@@ -555,11 +556,32 @@ impl Engine {
         exclusion: FixtureExclusion,
         limits: &Limits,
     ) -> Result<Solution, FemError> {
+        self.solve_with(problem, h, exclusion, limits, &mut NoClassifier)
+    }
+
+    /// [`Engine::solve`] with a [`FacetClassifier`] answering the case's
+    /// [`crate::FacetSelector::External`] selectors.
+    pub fn solve_with(
+        &self,
+        problem: &Problem<'_>,
+        h: f64,
+        exclusion: FixtureExclusion,
+        limits: &Limits,
+        classifier: &mut dyn FacetClassifier,
+    ) -> Result<Solution, FemError> {
         let scratch = self.scratch()?;
         let dir = scratch.path().join("solve");
         std::fs::create_dir_all(&dir)
             .map_err(|e| FemError::io(format!("create {}", dir.display()), e))?;
-        solve_level(&self.tools, problem, h, exclusion.distance(h), limits, &dir)
+        solve_level(
+            &self.tools,
+            problem,
+            h,
+            exclusion.distance(h),
+            limits,
+            &dir,
+            classifier,
+        )
     }
 
     /// Solve at `settings.mesh_size` and at the refined size and apply the
@@ -568,11 +590,26 @@ impl Engine {
     /// numbers).
     ///
     /// Errors: every [`FemError`] variant; a non-converged analysis is NOT an
-    /// error (it is `Ok` with [`Convergence::NonConverged`]).
+    /// error (it is `Ok` with [`Convergence::NonConverged`]). A case with a
+    /// [`crate::FacetSelector::External`] selector needs
+    /// [`Engine::analyze_with`] ([`FemError::SelectorFailed`] here).
     pub fn analyze(
         &self,
         problem: &Problem<'_>,
         settings: &Settings,
+    ) -> Result<Analysis, FemError> {
+        self.analyze_with(problem, settings, &mut NoClassifier)
+    }
+
+    /// [`Engine::analyze`] with a [`FacetClassifier`] answering the case's
+    /// [`crate::FacetSelector::External`] selectors (called once per such
+    /// selector and mesh level; not called on a cache hit — the selector
+    /// keys are part of the cache key).
+    pub fn analyze_with(
+        &self,
+        problem: &Problem<'_>,
+        settings: &Settings,
+        classifier: &mut dyn FacetClassifier,
     ) -> Result<Analysis, FemError> {
         check_policy(&settings.convergence)?;
         crate::mesh::check_options(&crate::mesh::MeshOptions {
@@ -608,6 +645,7 @@ impl Engine {
             settings,
             scratch.path(),
             "h0",
+            classifier,
         )?;
         let h1 = h * settings.convergence.refinement;
         let refined = level(
@@ -618,6 +656,7 @@ impl Engine {
             settings,
             scratch.path(),
             "h1",
+            classifier,
         )?;
         let convergence = convergence(&coarse, &refined, &settings.convergence, problem.material);
         let analysis = Analysis {
@@ -637,6 +676,7 @@ impl Engine {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn level(
     tools: &Toolchain,
     problem: &Problem<'_>,
@@ -645,11 +685,12 @@ fn level(
     settings: &Settings,
     root: &Path,
     name: &str,
+    classifier: &mut dyn FacetClassifier,
 ) -> Result<Solution, FemError> {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir)
         .map_err(|e| FemError::io(format!("create {}", dir.display()), e))?;
-    solve_level(tools, problem, h, excl, &settings.limits, &dir)
+    solve_level(tools, problem, h, excl, &settings.limits, &dir, classifier)
 }
 
 /// A scratch directory that is deleted on drop unless `keep`.

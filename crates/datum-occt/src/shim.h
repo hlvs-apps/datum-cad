@@ -393,6 +393,10 @@ struct OcctCtx {
   double common_volume(std::size_t a, std::size_t b);
   // Volume of a single solid (M5 mass objective). Finite and non-negative.
   double volume(std::size_t h);
+  // Total face area of shape `h` (mm^2; BRepGProp::SurfaceProperties on the exact
+  // geometry — no triangulation, so the shape is not touched). Finite and
+  // non-negative; the FEM automatic mesh size uses volume / area (W4b).
+  double surface_area(std::size_t h);
   // The extent (mm) of solid `h` along the unit direction `(dx, dy, dz)` — the sweep
   // length L for the swept-channel cutter. Builds the axis-aligned bounding box
   // (Bnd_Box + BRepBndLib::Add), projects its 8 corners onto the direction, and
