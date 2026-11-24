@@ -1082,7 +1082,7 @@ impl<'a> Evaluator<'a> {
             let (Some(ident), Some(span)) = (spec.material.as_deref(), spec.material_span) else {
                 continue;
             };
-            for leaf in leaf_part_shapes(&self.design, *shape) {
+            for leaf in crate::assembly::leaf_members(&self.design, *shape) {
                 let pm = self.design.part_manufacturing(leaf);
                 if let (Some(BuiltinProcess::Fdm), Some(m)) = (pm.process, pm.material) {
                     if m.ident == ident && !m.fdm_filament() {
@@ -5025,28 +5025,6 @@ fn is_builtin(name: &str) -> bool {
     ) || crate::units::is_math_builtin(name)
 }
 
-/// The LEAF part shapes under `root`: a `union` compound (what `assembly(...)` /
-/// `union(...)` build) contributes its inputs, recursively; any other shape is a
-/// leaf. The same rule as per-part export and the connector graph. Explicit stack,
-/// each shape visited once.
-fn leaf_part_shapes(design: &Design, root: ShapeId) -> Vec<ShapeId> {
-    let mut out = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    let mut stack = vec![root];
-    while let Some(shape) = stack.pop() {
-        if !seen.insert(shape) {
-            continue;
-        }
-        match design.shapes.get(shape.0) {
-            Some(s) if matches!(s.kind, ShapeKind::Union) => {
-                stack.extend(s.inputs.iter().rev().copied());
-            }
-            _ => out.push(shape),
-        }
-    }
-    out
-}
-
 /// The tunable DIMENSION of a declared parameter type (`Length`/`Angle`/`Count`),
 /// or `None` for a non-dimensional (geometry / list / tuple) type. Used to recover
 /// an override's reference dimension when the default is a DERIVED (non-const)
@@ -7901,7 +7879,7 @@ mod manufacturing_tests {
             }
         "#);
         let d = &r.design;
-        let members = leaf_part_shapes(d, emitted(&r, 0));
+        let members = crate::assembly::leaf_members(d, emitted(&r, 0));
         assert_eq!(members.len(), 2);
         let a = d.part_manufacturing(members[0]);
         let b = d.part_manufacturing(members[1]);

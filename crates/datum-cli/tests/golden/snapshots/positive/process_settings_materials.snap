@@ -1,0 +1,851 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/positive/process_settings_materials.datum
+exit: 0
+stdout: 353 bytes, sha256 7c44d21ede843d90a0d98155c3e1fc242e27c7f990e178f59b8b256cdfbfaa3b
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: compiled 2 deliverables: link [fdm] {assembly: 2 parts joined by 0 connector(s); positions derived — see `datum assembly`}, tray [fdm] {assembly: 2 parts joined by 0 connector(s); positions derived — see `datum assembly`}; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for link (fdm), tray (fdm)
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "link",
+        process: Some(
+            "fdm",
+        ),
+        part: Some(
+            PartId(
+                2,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                2,
+            ),
+        ),
+        span: 518..530,
+    },
+    EmittedDeliverable {
+        name: "tray",
+        process: Some(
+            "fdm",
+        ),
+        part: Some(
+            PartId(
+                5,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                5,
+            ),
+        ),
+        span: 535..547,
+    },
+]
+args of `link`: Ok(
+    ArgModel {
+        fn_name: "link",
+        callee: "link",
+        import: None,
+        ret: Some(
+            "Part",
+        ),
+        rows: [
+            ArgRow {
+                name: "pin",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 6.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+args of `tray`: Ok(
+    ArgModel {
+        fn_name: "tray",
+        callee: "tray",
+        import: None,
+        ret: Some(
+            "Part",
+        ),
+        rows: [],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                3,
+            ),
+            index: 0,
+        },
+        SubPart {
+            shape: ShapeId(
+                4,
+            ),
+            index: 1,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        None,
+    ],
+    disconnected: [
+        1,
+    ],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 10.7,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 726..773,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 4.5,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 10.5,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.35,
+                    dim: Length,
+                },
+            },
+            span: 1267..1302,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Union,
+            span: 1255..1303,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+                ShapeId(
+                    1,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 1426..1446,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 1460..1478,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: Union,
+            span: 1554..1568,
+            inputs: [
+                ShapeId(
+                    3,
+                ),
+                ShapeId(
+                    4,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    0,
+                ),
+            ),
+            process: Some(
+                Fabricated {
+                    target: "fdm",
+                },
+            ),
+            span: 1264..1265,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Solid(
+                ShapeId(
+                    1,
+                ),
+            ),
+            process: None,
+            span: 1267..1302,
+        },
+        Part {
+            id: PartId(
+                2,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                    PartId(
+                        1,
+                    ),
+                ],
+                connectors: [],
+            },
+            process: None,
+            span: 1255..1303,
+        },
+        Part {
+            id: PartId(
+                3,
+            ),
+            kind: Solid(
+                ShapeId(
+                    3,
+                ),
+            ),
+            process: None,
+            span: 1563..1564,
+        },
+        Part {
+            id: PartId(
+                4,
+            ),
+            kind: Solid(
+                ShapeId(
+                    4,
+                ),
+            ),
+            process: Some(
+                Fabricated {
+                    target: "cnc_mill",
+                },
+            ),
+            span: 1566..1567,
+        },
+        Part {
+            id: PartId(
+                5,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        3,
+                    ),
+                    PartId(
+                        4,
+                    ),
+                ],
+                connectors: [],
+            },
+            process: None,
+            span: 1554..1568,
+        },
+    ],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "pla.density < petg.density",
+            span: 1215..1241,
+        },
+    ],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [
+        (
+            ShapeId(
+                0,
+            ),
+            "l",
+        ),
+        (
+            ShapeId(
+                1,
+            ),
+            "box",
+        ),
+        (
+            ShapeId(
+                3,
+            ),
+            "a",
+        ),
+        (
+            ShapeId(
+                4,
+            ),
+            "b",
+        ),
+    ],
+    manufacturing: Manufacturing {
+        default_process: Some(
+            "fdm",
+        ),
+        default_settings: {
+            "infill": Quantity {
+                value: 0.3,
+                dim: Dimensionless,
+            },
+            "perimeters": Quantity {
+                value: 3.0,
+                dim: Count,
+            },
+            "running_clearance": Quantity {
+                value: 0.35,
+                dim: Length,
+            },
+        },
+        parts: {
+            ShapeId(
+                0,
+            ): PartSpec {
+                process: Some(
+                    "fdm",
+                ),
+                settings: {
+                    "infill": Quantity {
+                        value: 1.0,
+                        dim: Dimensionless,
+                    },
+                    "top_layers": Quantity {
+                        value: 6.0,
+                        dim: Count,
+                    },
+                },
+                material: Some(
+                    "petg",
+                ),
+                material_span: Some(
+                    844..848,
+                ),
+            },
+            ShapeId(
+                4,
+            ): PartSpec {
+                process: Some(
+                    "cnc_mill",
+                ),
+                settings: {},
+                material: Some(
+                    "aluminium_6061",
+                ),
+                material_span: Some(
+                    1523..1537,
+                ),
+            },
+            ShapeId(
+                5,
+            ): PartSpec {
+                process: None,
+                settings: {},
+                material: Some(
+                    "pla",
+                ),
+                material_span: Some(
+                    1590..1593,
+                ),
+            },
+        },
+    },
+}
+manufacturing of `link` part ShapeId(0): PartManufacturing {
+    process: Some(
+        Fdm,
+    ),
+    fdm: Some(
+        FdmSettings {
+            running_clearance: Quantity {
+                value: 0.35,
+                dim: Length,
+            },
+            print_in_place_clearance: Quantity {
+                value: 0.4,
+                dim: Length,
+            },
+            xy_tolerance: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            z_tolerance: Quantity {
+                value: 0.1,
+                dim: Length,
+            },
+            line_width: Quantity {
+                value: 0.45,
+                dim: Length,
+            },
+            layer_height: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            perimeters: Quantity {
+                value: 3.0,
+                dim: Count,
+            },
+            top_layers: Quantity {
+                value: 6.0,
+                dim: Count,
+            },
+            bottom_layers: Quantity {
+                value: 4.0,
+                dim: Count,
+            },
+            infill: Quantity {
+                value: 1.0,
+                dim: Dimensionless,
+            },
+            infill_stiffness_exponent: Quantity {
+                value: 2.0,
+                dim: Dimensionless,
+            },
+        },
+    ),
+    material: Some(
+        Material {
+            name: "PETG",
+            ident: "petg",
+            density_g_cm3: 1.27,
+            cost_factor: 1.0,
+            source: "PETG, 1.27 g/cm³ (Prusament PETG TDS, ISO 1183)",
+            mechanical: Mechanical {
+                youngs_modulus: Quantity {
+                    value: 1500.0,
+                    dim: Stress,
+                },
+                poisson_ratio: Quantity {
+                    value: 0.38,
+                    dim: Dimensionless,
+                },
+                tensile_strength_xy: Quantity {
+                    value: 47.0,
+                    dim: Stress,
+                },
+                tensile_strength_z: Quantity {
+                    value: 30.0,
+                    dim: Stress,
+                },
+                interlayer_shear_strength: Quantity {
+                    value: 17.320508075688775,
+                    dim: Stress,
+                },
+                elongation_at_break: Quantity {
+                    value: 0.068,
+                    dim: Dimensionless,
+                },
+                snap_strain_single: Some(
+                    Quantity {
+                        value: 0.035699999999999996,
+                        dim: Dimensionless,
+                    },
+                ),
+                snap_strain_repeated: Some(
+                    Quantity {
+                        value: 0.021419999999999998,
+                        dim: Dimensionless,
+                    },
+                ),
+                z_knockdown: Quantity {
+                    value: 0.4901960784313726,
+                    dim: Dimensionless,
+                },
+                fdm_filament: true,
+                source: "Prusament PETG TDS (2020); Polymaker PolyLite PETG TDS V5.2; Bayer snap-fit guide (2005)",
+            },
+        },
+    ),
+}
+manufacturing of `link` part ShapeId(1): PartManufacturing {
+    process: Some(
+        Fdm,
+    ),
+    fdm: Some(
+        FdmSettings {
+            running_clearance: Quantity {
+                value: 0.35,
+                dim: Length,
+            },
+            print_in_place_clearance: Quantity {
+                value: 0.4,
+                dim: Length,
+            },
+            xy_tolerance: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            z_tolerance: Quantity {
+                value: 0.1,
+                dim: Length,
+            },
+            line_width: Quantity {
+                value: 0.45,
+                dim: Length,
+            },
+            layer_height: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            perimeters: Quantity {
+                value: 3.0,
+                dim: Count,
+            },
+            top_layers: Quantity {
+                value: 5.0,
+                dim: Count,
+            },
+            bottom_layers: Quantity {
+                value: 4.0,
+                dim: Count,
+            },
+            infill: Quantity {
+                value: 0.3,
+                dim: Dimensionless,
+            },
+            infill_stiffness_exponent: Quantity {
+                value: 2.0,
+                dim: Dimensionless,
+            },
+        },
+    ),
+    material: None,
+}
+manufacturing of `tray` part ShapeId(3): PartManufacturing {
+    process: Some(
+        Fdm,
+    ),
+    fdm: Some(
+        FdmSettings {
+            running_clearance: Quantity {
+                value: 0.35,
+                dim: Length,
+            },
+            print_in_place_clearance: Quantity {
+                value: 0.4,
+                dim: Length,
+            },
+            xy_tolerance: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            z_tolerance: Quantity {
+                value: 0.1,
+                dim: Length,
+            },
+            line_width: Quantity {
+                value: 0.45,
+                dim: Length,
+            },
+            layer_height: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            perimeters: Quantity {
+                value: 3.0,
+                dim: Count,
+            },
+            top_layers: Quantity {
+                value: 5.0,
+                dim: Count,
+            },
+            bottom_layers: Quantity {
+                value: 4.0,
+                dim: Count,
+            },
+            infill: Quantity {
+                value: 0.3,
+                dim: Dimensionless,
+            },
+            infill_stiffness_exponent: Quantity {
+                value: 2.0,
+                dim: Dimensionless,
+            },
+        },
+    ),
+    material: Some(
+        Material {
+            name: "PLA",
+            ident: "pla",
+            density_g_cm3: 1.24,
+            cost_factor: 1.0,
+            source: "PLA (polylactic acid), 1.24 g/cm³ (NatureWorks Ingeo 3D850 TDS)",
+            mechanical: Mechanical {
+                youngs_modulus: Quantity {
+                    value: 2200.0,
+                    dim: Stress,
+                },
+                poisson_ratio: Quantity {
+                    value: 0.36,
+                    dim: Dimensionless,
+                },
+                tensile_strength_xy: Quantity {
+                    value: 50.8,
+                    dim: Stress,
+                },
+                tensile_strength_z: Quantity {
+                    value: 37.6,
+                    dim: Stress,
+                },
+                interlayer_shear_strength: Quantity {
+                    value: 21.70837012152993,
+                    dim: Stress,
+                },
+                elongation_at_break: Quantity {
+                    value: 0.052,
+                    dim: Dimensionless,
+                },
+                snap_strain_single: Some(
+                    Quantity {
+                        value: 0.0203,
+                        dim: Dimensionless,
+                    },
+                ),
+                snap_strain_repeated: Some(
+                    Quantity {
+                        value: 0.01218,
+                        dim: Dimensionless,
+                    },
+                ),
+                z_knockdown: Quantity {
+                    value: 0.6551724137931034,
+                    dim: Dimensionless,
+                },
+                fdm_filament: true,
+                source: "Prusament PLA TDS v1.0 (2018); Ultimaker PLA TDS v3.006; Bayer snap-fit guide (2005)",
+            },
+        },
+    ),
+}
+manufacturing of `tray` part ShapeId(4): PartManufacturing {
+    process: Some(
+        CncMill,
+    ),
+    fdm: None,
+    material: Some(
+        Material {
+            name: "Aluminium 6061",
+            ident: "aluminium_6061",
+            density_g_cm3: 2.7,
+            cost_factor: 6.0,
+            source: "Aluminium 6061-T6, 2.70 g/cm³ (ASM / MatWeb)",
+            mechanical: Mechanical {
+                youngs_modulus: Quantity {
+                    value: 68900.0,
+                    dim: Stress,
+                },
+                poisson_ratio: Quantity {
+                    value: 0.33,
+                    dim: Dimensionless,
+                },
+                tensile_strength_xy: Quantity {
+                    value: 276.0,
+                    dim: Stress,
+                },
+                tensile_strength_z: Quantity {
+                    value: 276.0,
+                    dim: Stress,
+                },
+                interlayer_shear_strength: Quantity {
+                    value: 159.34867429633672,
+                    dim: Stress,
+                },
+                elongation_at_break: Quantity {
+                    value: 0.12,
+                    dim: Dimensionless,
+                },
+                snap_strain_single: None,
+                snap_strain_repeated: None,
+                z_knockdown: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                fdm_filament: false,
+                source: "Aluminium 6061-T6 (ASM Aerospace Specification Metals / MatWeb)",
+            },
+        },
+    ),
+}
+----- end -----

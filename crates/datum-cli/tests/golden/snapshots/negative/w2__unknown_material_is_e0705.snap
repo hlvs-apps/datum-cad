@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__unknown_material_is_e0705.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2113 bytes, sha256 e4fbd15430d676360e82ec11bda0761ef97a985a7c5ceabbe2cfd61446db90ba
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0705] Error: unknown material `nylon` (expected one of abs, pla, petg, aluminium_6061, mild_steel)
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__unknown_material_is_e0705.datum:1:67 ]
+   │
+ 1 │ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = nylon; emit p; }
+   │                                                                   ──┬──  
+   │                                                                     ╰──── unknown material `nylon` (expected one of abs, pla, petg, aluminium_6061, mild_steel)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__unknown_material_is_e0705.datum` rejected with 1 error
+----- end -----

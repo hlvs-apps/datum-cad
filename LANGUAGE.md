@@ -46,8 +46,9 @@ Generating any of these is a compile error. They are called out here so you neve
   is rejected by typeck (`E0114`). Never write `()`.
 - **`..` spread is only an argument.** `let x = ..xs;` and `[..xs]` are parse errors (`E0002`).
   A spread is legal only in a call's argument list, into a variadic builtin.
-- **Assignment `=` is a statement, not an expression**, and the **only** assignable place is
-  `part.process` ([§7.4](#74-per-part-process-override)). `xs[i] = v;` parses but is rejected.
+- **Assignment `=` is a statement, not an expression**, and the **only** assignable places are
+  `part.process` and `part.material` ([§7.4](#74-process-emit-and-the-per-part-process)).
+  `xs[i] = v;` parses but is rejected.
 - **`let` requires an initializer.** No uninitialized or top-level `let`.
 - **A non-unit function must contain a `return`.** Bodies are flat (no implicit
   last-expression return). A `fn` declaring a return type but with no `return` is `E0100`.
@@ -94,7 +95,9 @@ Ident := [A-Za-z_][A-Za-z0-9_]*
 ```
 
 Identifiers name variables, parameters, functions, structs, types, fit classes (`H7`, `g6`),
-and process idents (`fdm`, `cnc_mill`).
+process idents (`fdm`, `cnc_mill`), and material idents (`pla`, `petg`, `abs`,
+`aluminium_6061`, `mild_steel`). A local binding of the same name shadows a process or
+material ident.
 
 ### 1.4 Number literals and units
 
@@ -194,6 +197,8 @@ type := Ident                              ; a named type
 | FitClass | `FitClass` | a fit symbol ident (`H7`, `g6`) |
 | Struct(Name) | the struct's name (e.g. `Bore`) | a struct literal |
 | Target | *(not writable as an annotation)* | a process ident (`fdm`, `cnc_mill`, …) |
+| ProcessSettings | *(not writable as an annotation)* | a process settings literal `fdm { infill: 1.0 }` ([§11.2](#112-process-settings-fdm)) — assignable to `part.process`, NOT an obligation target |
+| Material | `Material` | a material ident (`pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`), or `part.material` ([§11.3](#113-materials)) |
 | StandardPart | `StandardPart` | `cap_screw` / `hex_nut` / `ball_bearing` |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
@@ -202,9 +207,9 @@ type := Ident                              ; a named type
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
 `Stress`, `Torque`, `Stiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
-`Profile`, `Path`, `FitClass`, `StandardPart`, any declared struct name, plus `[T]` and
-`(T, U, …)` built from those. (A builtin type name wins over a `struct` of the same name —
-do not declare `struct Force`.) An anonymous derived dimension (`N·mm/rad`) has **no**
+`Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, any declared struct name, plus
+`[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
+`struct Force { … }` is `E0120`.) An anonymous derived dimension (`N·mm/rad`) has **no**
 annotation: leave such a `let` unannotated. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
 `Profile` and `Path` *are* writable (like `Solid`), so a helper may declare
@@ -540,7 +545,7 @@ left-to-right: `xs[i].field`, `f(xs)[0]`, `m[i][j]`, `body.inner`.
 |---|---|---|
 | number | `2.0mm`, `20deg`, `3.14` | unit ∈ {``, `mm`, `deg`, `rad`} |
 | int | `17` | a `Count` literal |
-| ident | `bore`, `H7`, `fdm` | variable / fn / fit class / process ident |
+| ident | `bore`, `H7`, `fdm`, `petg` | variable / fn / fit class / process ident / material ident |
 | path | `drivetrain::gear` | qualified import reference |
 | struct literal | `Bore { d: 8.0mm, fit: H7 }` | see §5.2 |
 | list literal | `[a, b, c]`, `[]` | see §6.1 |
@@ -584,13 +589,20 @@ body.axis         // ditto
 b.face_top        // a FaceSet — the tagged set of a solid's faces (Pillar 2)
 b.edge_vertical   // an EdgeSet — the tagged set of a solid's edges (Pillar 2)
 part.process      // the per-part process field (also assignable)
+part.material     // the part's material (a Material; also assignable)
+fdm.running_clearance   // a resolved process setting (Length) — §11.2
+petg.youngs_modulus     // a material property (Stress) — §11.3
 screw.nominal     // a named nominal dimension (Length) on a StandardPart
 ```
 
 Field access on a `Solid`/`Part`/`Face` yields a `Face` (an opaque construction-history name —
 any name is accepted, resolved pre-kernel). Field access on a `StandardPart` yields a `Length`
 (a named nominal dimension; the name is validated at eval against the norm tables). `.process`
-is the soft-keyword field used for the per-part process.
+is the soft-keyword field used for the per-part process; `.material` on a `Solid`/`Part` is
+the part's material (reading it before any `part.material = …;` is `E0709`). Field access on a
+**process** (`fdm.infill`, `(fdm { infill: 1.0 }).infill`) reads a resolved setting
+([§11.2](#112-process-settings-fdm); unknown → `E0700`), and on a **material**
+(`petg.youngs_modulus`) a typed property ([§11.3](#113-materials); unknown → `E0706`).
 
 **The `.face_<tag>` / `.edge_<tag>` sub-shape selectors (Pillar 2).** A field whose name begins
 with `face_` yields a **`FaceSet`**, and one beginning with `edge_` yields an **`EdgeSet`** — a
@@ -767,27 +779,51 @@ grammar for its bound(s)/iterable, and `emit`/`process` are illegal in the body.
 ### 7.4 `process`, `emit`, and the per-part process
 
 ```ebnf
-process        := 'process' Ident ';'
+process        := 'process' Ident ( '{' ( setting ( ',' setting )* ','? )? '}' )? ';'
+setting        := Ident ':' expr
 emit           := 'emit' expr ';'
 expr_or_assign := expr ( '=' expr )? ';'
 ```
 
 - **`process <ident>;`** sets the build's default process. Only valid in `fn main`; `<ident>`
   must be a builtin process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+- **`process fdm { infill: 0.2, perimeters: 3, running_clearance: 0.3mm };`** also declares
+  the design's process **settings** ([§11.2](#112-process-settings-fdm)): every part made by
+  that process inherits them, every unset field keeps its built-in default. A `process`
+  statement with a settings block must be the **first** statement of `fn main` and the only
+  `process` statement there (`E0704`) — so every part built and every `fdm.<setting>` read
+  sees it; its values may not depend on `main`'s locals.
 - **`emit <expr>;`** declares a deliverable. Only valid in `fn main`; `<expr>` must be
   assignable to `Part` (a `Solid`, `Part`, or `StandardPart`). Emitting a list or tuple is
   rejected. `main` may `emit` several times. **`emit` controls export** — only emitted parts are
   written to output.
-- **Per-part process override** `part.process = <process_ident>;` is the **only** assignable
-  form. The base must be `Solid`/`Part`; the value must be a builtin process. Any other
-  assignment target → `E0100`. Assign it on a `let`-bound part before `emit`-ing it.
+- **Per-part process override** `part.process = <process_ident>;` or, with per-part
+  settings, `part.process = fdm { infill: 1.0 };` (a settings literal: unset fields inherit
+  the declared block, then the built-in defaults). The base must be `Solid`/`Part`; the value
+  must be a builtin process (optionally with settings).
+- **Per-part material** `part.material = <material>;` (`pla`, `petg`, `abs`,
+  `aluminium_6061`, `mild_steel` — [§11.3](#113-materials)). A part whose effective process
+  is `fdm` must use a filament (`pla`/`petg`/`abs`), else `E0708`.
+- `part.process` and `part.material` are the **only** assignable forms; any other assignment
+  target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
+- **A part's process, settings and material belong to its geometry.** Two names bound to the
+  same geometry (`let b = a;`) are one part: an assignment through either applies to both,
+  and two different processes through two names is `E0707` once either is emitted or
+  assembled. An assignment on an **assembly** (the `assembly(...)` result) is inherited by
+  its members that do not set their own (nearest assignment wins; FDM settings layer
+  outermost-first).
 
 ```datum
 fn main() {
-    process fdm;                 // build default
+    process fdm { infill: 0.25 };        // build default + the design's FDM settings
     let plate = bracket();
-    plate.process = cnc_mill;    // per-part override
+    plate.process = cnc_mill;            // per-part override
+    plate.material = aluminium_6061;
+    let clip = clip_part();
+    clip.process = fdm { infill: 1.0 };  // solid clip; other settings inherited
+    clip.material = petg;
     emit plate;
+    emit clip;
 }
 ```
 
@@ -1423,7 +1459,7 @@ requires a k6 shaft seat + H7 housing bore). These are joined with `bolt`/`conne
 
 Five built-in process idents (plain identifiers). Used in `process <id>;`,
 `part.process = <id>;`, and as the 2nd arg of `obligation(pred, <id>)`. Each carries fixed
-parameters (mm / radians):
+parameters (mm / radians) — and `fdm` also has tunable settings (§11.2):
 
 | ident | kind | parameters |
 |---|---|---|
@@ -1452,6 +1488,55 @@ CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` cover
 | code | rule (v1) |
 |---|---|
 | `E0500` | **minimum wall.** A `bore_hole(cylinder(outer_d, …), bore_d, …)` whose remaining wall `(outer_d − bore_d)/2` is below the process `min_wall` (see the table above). A wall exactly at the threshold passes (`>=`). Only a bore drilled into a **plain cylinder** is measured — a gear-blank bore or a compound is conservatively skipped. **Fix:** widen the outer diameter, shrink the bore, or pick a finer process (e.g. `sla`). Localizes to the `bore_hole(...)` call. |
+
+### 11.2 Process settings (FDM)
+
+`fdm` carries tunable print settings (the other processes have none — a settings block on
+them is `E0700`). They are declared once for the design (`process fdm { … };`, first statement
+of `fn main`) and overridden per part (`part.process = fdm { … };`); a part's resolved settings
+are the built-in defaults ← the declared block ← its enclosing assemblies' then its own
+`fdm { … }` fields. Joint auto-fits and the print-aware FEM read them; `fdm.<setting>` reads the
+design-level value in source (e.g. `bore = pin + 2 * fdm.running_clearance`).
+
+| setting | type | default | valid (else `E0702`) | meaning |
+|---|---|---|---|---|
+| `running_clearance` | Length | `0.3mm` [estimated] | `>= 0mm` | per-side gap for separately printed parts that slide/rotate |
+| `print_in_place_clearance` | Length | `0.4mm` [estimated] | `>= 0mm` | per-side gap between parts printed already assembled |
+| `xy_tolerance` | Length | `0.2mm` | `>= 0mm` | ± in-plane dimensional deviation |
+| `z_tolerance` | Length | `0.1mm` [estimated] | `>= 0mm` | ± vertical dimensional deviation |
+| `line_width` | Length | `0.45mm` | `> 0mm` | extrusion width |
+| `layer_height` | Length | `0.2mm` | `> 0mm` | layer height |
+| `perimeters` | Count | `2` | whole `>= 1` | wall lines (shell depth = `perimeters × line_width`) |
+| `top_layers` | Count | `5` | whole `>= 0` | solid top layers |
+| `bottom_layers` | Count | `4` | whole `>= 0` | solid bottom layers |
+| `infill` | ratio | `0.2` | `(0, 1]` | infill density as a FRACTION (`1` = solid; not a percentage) |
+| `infill_stiffness_exponent` | ratio | `2.0` | `> 0` | `k` in the infill stiffness `E · infill^k` |
+
+A wrong type is `E0701` (`running_clearance: 0.3` needs `0.3mm`), an unknown setting `E0700`,
+a repeated one `E0703`. The build direction is the part's own **+Z**. Sources for every default:
+[`docs/MATERIALS.md`](docs/MATERIALS.md).
+
+### 11.3 Materials
+
+`part.material = <ident>;` with `<ident>` one of `pla`, `petg`, `abs` (FDM filaments) and
+`aluminium_6061`, `mild_steel` (metals). An `fdm` part needs a filament (`E0708`). A material is a
+value of type `Material` (`fn link(m: Material = petg)`), and its properties read as typed
+values — `petg.youngs_modulus` is a `Stress` (`1500MPa`):
+
+| property | type | |
+|---|---|---|
+| `density` | Density | t/mm³ (1 g/cm³ = 1e-9) |
+| `youngs_modulus` | Stress | of printed (solid) material |
+| `poisson_ratio` | ratio | |
+| `tensile_strength_xy` | Stress | in the layer plane (metals: yield) |
+| `tensile_strength_z` | Stress | across layers (build +Z) |
+| `interlayer_shear_strength` | Stress | along the layer plane (`tensile_strength_z / √3`) |
+| `elongation_at_break` | ratio | a FRACTURE strain — not a design allowable |
+| `snap_strain_single` | ratio | permissible (recoverable) snap strain, assembled once (filaments only; `E0706` on a metal) |
+| `snap_strain_repeated` | ratio | the same for repeated assembly (60 % of single) |
+| `z_knockdown` | ratio | factor on an XY allowable for fibres crossing layers |
+
+The values and their sources: [`docs/MATERIALS.md`](docs/MATERIALS.md).
 
 ---
 
@@ -1801,7 +1886,7 @@ struct Clamp { d: Length }
 fn main() {
     process fdm;
     let plate = bracket();
-    plate.process = cnc_mill;     // per-part override (the ONLY assignable form)
+    plate.process = cnc_mill;     // per-part override (assignable: .process / .material)
     emit plate;
 }
 

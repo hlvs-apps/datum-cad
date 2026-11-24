@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__reading_an_unset_material_is_e0709.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2724 bytes, sha256 eb911d54f8cd3d83b8bdaba0c278a9788d8383e7ed86b21b50cf6216392bcfab
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0709] Error: this part has no material: assign one first (`part.material = petg;`)
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__reading_an_unset_material_is_e0709.datum:1:63 ]
+   │
+ 1 │ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); emit box(p.material.tensile_strength_z / 1MPa * 1mm, 1mm, 1mm); }
+   │                                                               ─────┬────  
+   │                                                                    ╰────── this part has no material: assign one first (`part.material = petg;`)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__reading_an_unset_material_is_e0709.datum` rejected with 1 error
+----- end -----

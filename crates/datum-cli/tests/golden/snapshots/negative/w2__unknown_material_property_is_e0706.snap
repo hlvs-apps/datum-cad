@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__unknown_material_property_is_e0706.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2079 bytes, sha256 9375ce37d70e7397bb2ec00c30d947eb4986f80444490b979ea201e9ab53f6ab
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0706] Error: a material has no property `E` (expected one of density, youngs_modulus, poisson_ratio, tensile_strength_xy, tensile_strength_z, interlayer_shear_strength, elongation_at_break, snap_strain_single, snap_strain_repeated, z_knockdown)
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__unknown_material_property_is_e0706.datum:1:40 ]
+   │
+ 1 │ fn main() { process fdm; emit box(petg.E / 1MPa * 1mm, 1mm, 1mm); }
+   │                                        ┬  
+   │                                        ╰── a material has no property `E` (expected one of density, youngs_modulus, poisson_ratio, tensile_strength_xy, tensile_strength_z, interlayer_shear_strength, elongation_at_break, snap_strain_single, snap_strain_repeated, z_knockdown)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__unknown_material_property_is_e0706.datum` rejected with 1 error
+----- end -----
