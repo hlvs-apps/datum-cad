@@ -1782,7 +1782,12 @@ pub struct DimProvenance {
 /// The fully-normalized design graph for one compilation. Produced by the
 /// evaluator; consumed by the checker. Everything is insertion-ordered or
 /// key-ordered for determinism.
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// `Debug` is implemented by hand (below) only so that [`Design::manufacturing`] is
+/// omitted while it holds nothing the W2 surface syntax wrote; every other field is
+/// rendered exactly as `#[derive(Debug)]` would. A new field MUST be added there too
+/// (the exhaustive destructure makes forgetting it a compile error).
+#[derive(Clone, Default, PartialEq)]
 pub struct Design {
     /// All symbolic shapes, indexed by `ShapeId.0`.
     pub shapes: Vec<Shape>,
@@ -1840,9 +1845,203 @@ pub struct Design {
     /// order (a `Vec`, never a `HashMap`; a later assembly that re-names a shape
     /// overwrites in place). Read by instructions + the assembled STEP export.
     pub member_names: Vec<(ShapeId, String)>,
+    /// MANUFACTURING (W2): the build's default process + its declared settings block
+    /// (`process fdm { … };`) and every part's `part.process = …` / `part.material = …`
+    /// assignment, keyed by the part's geometry. Resolve a part with
+    /// [`Design::part_manufacturing`].
+    pub manufacturing: Manufacturing,
+}
+
+impl std::fmt::Debug for Design {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new `Design` field fails to compile here until it
+        // is rendered too.
+        let Design {
+            shapes,
+            profiles,
+            paths,
+            imported_assets,
+            interfaces,
+            connections,
+            connectors,
+            parts,
+            requirements,
+            ensures,
+            obligations,
+            standard_parts,
+            targets,
+            dim_provenance,
+            member_names,
+            manufacturing,
+        } = self;
+        let mut d = f.debug_struct("Design");
+        d.field("shapes", shapes)
+            .field("profiles", profiles)
+            .field("paths", paths)
+            .field("imported_assets", imported_assets)
+            .field("interfaces", interfaces)
+            .field("connections", connections)
+            .field("connectors", connectors)
+            .field("parts", parts)
+            .field("requirements", requirements)
+            .field("ensures", ensures)
+            .field("obligations", obligations)
+            .field("standard_parts", standard_parts)
+            .field("targets", targets)
+            .field("dim_provenance", dim_provenance)
+            .field("member_names", member_names);
+        // Omitted while it records nothing beyond the pre-W2 surface (`process fdm;`,
+        // `part.process = cnc_mill;`), so the golden IR dump of every design that does
+        // not use settings blocks or materials stays byte-identical (D9).
+        if manufacturing.uses_settings_or_materials() {
+            d.field("manufacturing", manufacturing);
+        }
+        d.finish()
+    }
+}
+
+/// The MANUFACTURING record of a design (W2, decision D8): what the source said about
+/// how parts are made. Resolution against the built-in defaults happens on read
+/// ([`Design::part_manufacturing`]), so the record holds exactly what was written.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Manufacturing {
+    /// The build's default process ident (`process fdm;` in `fn main`), or `None`.
+    pub default_process: Option<String>,
+    /// The settings block of that statement (`process fdm { infill: 0.2 };`),
+    /// validated, canonical units (`name -> value`); empty when none was written.
+    pub default_settings: BTreeMap<String, Quantity>,
+    /// Every part's assignments, keyed by the part's geometry [`ShapeId`] — the value
+    /// assigned to (`part.process = …` / `part.material = …`): a leaf solid, or the
+    /// placed compound of an `assembly(...)` (whose settings/material its members
+    /// inherit). Two names bound to the same geometry are the same part.
+    pub parts: BTreeMap<ShapeId, PartSpec>,
+}
+
+impl Manufacturing {
+    /// Whether anything here came from the W2 syntax (a settings block or a
+    /// material) — the condition for [`Design`]'s `Debug` to render this record.
+    pub fn uses_settings_or_materials(&self) -> bool {
+        !self.default_settings.is_empty()
+            || self
+                .parts
+                .values()
+                .any(|p| !p.settings.is_empty() || p.material.is_some())
+    }
+}
+
+/// One part's manufacturing assignments, exactly as written (unset = inherit).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartSpec {
+    /// `part.process = <ident>` / `= <ident> { … }`: the part's own process ident.
+    pub process: Option<String>,
+    /// The settings that assignment wrote (validated, canonical units); empty = the
+    /// part inherits the enclosing / declared settings for its process.
+    pub settings: BTreeMap<String, Quantity>,
+    /// `part.material = <ident>`: the material ident (`"petg"`).
+    pub material: Option<String>,
+    /// The span of the `.material` assignment (for diagnostics).
+    pub material_span: Option<Span>,
+}
+
+/// A part's RESOLVED manufacturing — what FEM, joint sizing and reports read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartManufacturing {
+    /// The effective process: the part's own, else the nearest enclosing
+    /// assembly's, else the build default; `None` when nothing names one.
+    pub process: Option<crate::process::BuiltinProcess>,
+    /// The fully resolved FDM settings when [`Self::process`] is FDM (built-in
+    /// defaults ← the declared `process fdm { … }` block ← enclosing then own
+    /// `fdm { … }` overrides); `None` for any other process.
+    pub fdm: Option<crate::process::FdmSettings>,
+    /// The part's material: its own, else the nearest enclosing assembly's; `None`
+    /// when unset.
+    pub material: Option<&'static crate::material::Material>,
 }
 
 impl Design {
+    /// The RESOLVED manufacturing of the part whose geometry is `part` (a leaf
+    /// member / single-part deliverable [`ShapeId`], as per-part export and the
+    /// connector graph enumerate them; an assembly's compound works too).
+    ///
+    /// Inheritance walks OUTWARD through the `union` compounds that contain `part`
+    /// (what `assembly(...)` / `union(...)` build): at each level the FIRST compound
+    /// that lists it as an input (lowest id — the first assembly it joined). The
+    /// process is the innermost assigned one, else the build default. FDM settings
+    /// layer: built-in defaults ← the declared block (if the default process is FDM)
+    /// ← every enclosing-then-own FDM assignment's settings, outermost first. The
+    /// material is the innermost assigned one. Pure and deterministic.
+    pub fn part_manufacturing(&self, part: ShapeId) -> PartManufacturing {
+        self.resolve_manufacturing(&self.containing_chain(part))
+    }
+
+    /// The design-level manufacturing (no part): the build default process and its
+    /// declared settings block — what a builder reads at evaluation time (e.g. the
+    /// running clearance an auto-fit joint is sized with).
+    pub fn default_manufacturing(&self) -> PartManufacturing {
+        self.resolve_manufacturing(&[])
+    }
+
+    /// `part`, then each enclosing compound outward (see [`Self::part_manufacturing`]).
+    fn containing_chain(&self, part: ShapeId) -> Vec<ShapeId> {
+        // The first (lowest-id) union listing each shape as an input. A union's inputs
+        // are always built before it, so every step strictly increases the id and
+        // the walk terminates; the length bound is a belt-and-braces guard.
+        let mut parent: BTreeMap<ShapeId, ShapeId> = BTreeMap::new();
+        for s in &self.shapes {
+            if matches!(s.kind, ShapeKind::Union) {
+                for input in &s.inputs {
+                    parent.entry(*input).or_insert(s.id);
+                }
+            }
+        }
+        let mut chain = vec![part];
+        let mut cur = part;
+        while let Some(&p) = parent.get(&cur) {
+            if p <= cur || chain.len() > self.shapes.len() {
+                break;
+            }
+            chain.push(p);
+            cur = p;
+        }
+        chain
+    }
+
+    /// Resolve along `chain` (innermost first).
+    fn resolve_manufacturing(&self, chain: &[ShapeId]) -> PartManufacturing {
+        use crate::process::{BuiltinProcess, FdmSettings};
+        let m = &self.manufacturing;
+        let specs: Vec<&PartSpec> = chain.iter().filter_map(|s| m.parts.get(s)).collect();
+        let ident = specs
+            .iter()
+            .find_map(|p| p.process.as_deref())
+            .or(m.default_process.as_deref());
+        let process = ident.and_then(BuiltinProcess::from_ident);
+        let fdm = match (process, ident) {
+            (Some(BuiltinProcess::Fdm), Some(ident)) => {
+                let mut s = FdmSettings::defaults();
+                if m.default_process.as_deref() == Some(ident) {
+                    s.apply(&m.default_settings);
+                }
+                for spec in specs.iter().rev() {
+                    if spec.process.as_deref() == Some(ident) {
+                        s.apply(&spec.settings);
+                    }
+                }
+                Some(s)
+            }
+            _ => None,
+        };
+        let material = specs
+            .iter()
+            .find_map(|p| p.material.as_deref())
+            .and_then(crate::material::material_by_ident);
+        PartManufacturing {
+            process,
+            fdm,
+            material,
+        }
+    }
+
     /// Allocate a new shape, returning its id. Deterministic: ids are assigned
     /// sequentially in evaluation order.
     pub fn add_shape(&mut self, kind: ShapeKind, span: Span, inputs: Vec<ShapeId>) -> ShapeId {

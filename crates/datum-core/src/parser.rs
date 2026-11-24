@@ -18,11 +18,11 @@
 //! stmt      := let | return | process | emit | if | for | assign | expr ';'
 //! let       := 'let' ident (':' type)? '=' expr ';'
 //! return    := 'return' expr ';'
-//! process   := 'process' ident ';'
+//! process   := 'process' ident ('{' (ident ':' expr),* '}')? ';'
 //! emit      := 'emit' expr ';'
 //! if        := 'if' expr block ('else' block)?
 //! for       := 'for' ident 'in' (expr '..' expr | expr) block
-//! assign    := postfix '=' expr ';'        (e.g. part.process = cnc_mill;)
+//! assign    := postfix '=' expr ';'        (e.g. part.process = cnc_mill;, part.material = petg;)
 //! expr      := comparison
 //! comparison:= sum (('>='|'>'|'<='|'<'|'==') sum)*
 //! sum       := product (('+'|'-') product)*
@@ -505,14 +505,33 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
                 span: span.into(),
             });
 
-        // process <ident>;  — sets the default build process (in `main`).
-        let process_stmt = just(Token::Process)
-            .ignore_then(ident())
-            .then_ignore(just(Token::Semi))
-            .map_with_span(|process, span: std::ops::Range<usize>| Stmt::Process {
-                process,
+        // process <ident> ( '{' field: expr, ... '}' )? ;  — sets the default build
+        // process (in `main`) and, with a block, the design's process SETTINGS (W2).
+        let setting = ident()
+            .then_ignore(just(Token::Colon))
+            .then(expr_parser())
+            .map_with_span(|(name, value), span: std::ops::Range<usize>| FieldInit {
+                name,
+                value,
                 span: span.into(),
             });
+        let process_stmt = just(Token::Process)
+            .ignore_then(ident())
+            .then(
+                setting
+                    .separated_by(just(Token::Comma))
+                    .allow_trailing()
+                    .delimited_by(just(Token::LBrace), just(Token::RBrace))
+                    .or_not(),
+            )
+            .then_ignore(just(Token::Semi))
+            .map_with_span(
+                |(process, settings), span: std::ops::Range<usize>| Stmt::Process {
+                    process,
+                    settings: settings.unwrap_or_default(),
+                    span: span.into(),
+                },
+            );
 
         // emit <expr>;  — declares a build deliverable (in `main`).
         let emit_stmt = just(Token::Emit)
@@ -1264,6 +1283,41 @@ mod tests {
             },
             other => panic!("expected Fn, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn parses_a_process_settings_block_and_a_settings_literal() {
+        // W2: `process fdm { … };` carries settings; `part.process = fdm { … };`
+        // reuses the struct-literal grammar for the per-part value.
+        let prog = parse_ok(
+            "fn main() { process fdm { infill: 0.2, perimeters: 3, running_clearance: 0.3mm, }; \
+             let p = box(1mm, 1mm, 1mm); p.process = fdm { infill: 1.0 }; p.material = petg; }",
+        );
+        let Item::Fn(f) = &prog[0] else {
+            panic!("expected fn")
+        };
+        match &f.body.stmts[0] {
+            Stmt::Process {
+                process, settings, ..
+            } => {
+                assert_eq!(process.node, "fdm");
+                let names: Vec<&str> = settings.iter().map(|s| s.name.node.as_str()).collect();
+                assert_eq!(names, ["infill", "perimeters", "running_clearance"]);
+            }
+            other => panic!("expected Process, got {other:?}"),
+        }
+        match &f.body.stmts[2] {
+            Stmt::Assign { value, .. } => {
+                assert!(matches!(value, Expr::StructLit { name, .. } if name.node == "fdm"))
+            }
+            other => panic!("expected Assign, got {other:?}"),
+        }
+        // The bare form keeps an empty settings list.
+        let prog = parse_ok("fn main() { process fdm; }");
+        let Item::Fn(f) = &prog[0] else {
+            panic!("expected fn")
+        };
+        assert!(matches!(&f.body.stmts[0], Stmt::Process { settings, .. } if settings.is_empty()));
     }
 
     #[test]

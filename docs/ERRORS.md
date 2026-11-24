@@ -129,6 +129,7 @@ Message varies by site. High-frequency cases you will hit, each verified to fire
 | a 65-factor `mm * mm * …` | `` dimension out of range for `*`: … `` | A dimension exponent is bounded at ±64. Real formulas never get close — restructure the expression. |
 | `emit datum_z()` (an `Axis`) | `` `emit` expects a deliverable (a Solid or Part), found `Axis` `` | `emit` only a `Solid`, `Part`, or `StandardPart`. |
 | `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting) `` | Use one of the five processes (§ language ref). |
+| `p.color = red;` | `` the only assignable fields are a part's `process` and `material` … `` | Only `part.process = …;` and `part.material = …;` are assignable. |
 | `emit nope;` (undeclared) | `` unknown name `nope` `` | Declare/bind the name, or call a real `fn`/builtin. |
 | `require()` | `` `require` takes 1 argument(s), found 0 `` | Give the exact arity (see contract table §lang). |
 | `cap_screw(M8)` | `` `cap_screw` takes 2 argument(s), found 1 `` | `cap_screw(size, length)` needs both. |
@@ -243,8 +244,8 @@ fn main() { let x = cylinder(..[1.0mm], 2.0mm, datum_z()); emit x; }   // [E0119
 ### E0120 — a struct named like a built-in type
 A `struct` declaration takes the name of a built-in type (`Length`, `Angle`, `Count`,
 `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
-`Density`, `Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `FitClass`, `StandardPart`).
-Annotations resolve built-ins first, so such a struct could never be named. Message:
+`Density`, `Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `FitClass`, `StandardPart`,
+`Material`). Annotations resolve built-ins first, so such a struct could never be named. Message:
 `` struct `Time` has the name of a built-in type; rename the struct … ``.
 ```
 struct Area { w: Length, h: Length }   // [E0120]
@@ -615,10 +616,10 @@ its part along its own mate axis, which the planner does not model yet. **Fix:**
 | E0363 | override value is non-finite | give a finite value |
 | E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting` |
 | E0371 | `emit <e>;` where `e` is not a Solid/Part/StandardPart *(typeck → `E0100`)* | emit only a deliverable |
-| E0372 | assignment target is not `part.process` *(typeck → `E0100`)* | the only assignable place is `part.process` |
-| E0373 | `part.process = …` LHS base isn't a bare name | name the part on the left |
-| E0374 | RHS of `part.process = …` isn't a process | assign a built-in process ident |
-| E0375 | `.process` assigned on a non-part | assign `.process` only on a part |
+| E0372 | assignment target is not `part.process` / `part.material` *(typeck → `E0100`)* | the only assignable places are `part.process` and `part.material` |
+| E0373 | `part.process = …` / `part.material = …` LHS base isn't a bare name | name the part on the left |
+| E0374 | RHS of `part.process = …` isn't a process (`fdm`) or process settings (`fdm { … }`) | assign a built-in process ident, optionally with settings |
+| E0375 | `.process` / `.material` assigned on a non-part (e.g. a standard part) | assign them only on a made part |
 | E0377 | reading `.process` of a non-shape/part | only parts have `.process` |
 | E0378 | a named arg passed to a positional callee *(typeck → `E0100`)* | builtins/contracts are positional only |
 
@@ -665,6 +666,106 @@ indexing.
 
 #### E0399 — tuple destructuring/arity at eval *(usually typeck `E0113`/`E0114` first)*
 **Fix:** destructure tuples with the matching arity.
+
+---
+
+## 4b. Process settings and materials — the `E07xx` band (W2)
+
+`process fdm { … };` (the design's settings block, first statement of `fn main`),
+`part.process = fdm { … };` (per-part settings), `part.material = petg;`, and the reads
+`fdm.<setting>` / `petg.<property>` / `part.material`. Typeck reports the static cases;
+evaluation reports value ranges and the part-level checks. Settings, their defaults and
+the material table: [`docs/MATERIALS.md`](MATERIALS.md).
+
+#### E0700 — unknown process setting
+A settings block names a field the process does not have, or gives settings to a process
+that has none (only `fdm` has settings). Also a read of an unknown setting
+(`fdm.infil`). Messages: `` `infil` is not a setting of `fdm` (expected one of
+running_clearance, print_in_place_clearance, xy_tolerance, z_tolerance, line_width,
+layer_height, perimeters, top_layers, bottom_layers, infill, infill_stiffness_exponent) `` /
+`` process `cnc_mill` takes no settings (only `fdm` has settings in this version), found `infill` ``.
+```
+fn main() { process fdm { infil: 0.2 }; emit box(1mm, 1mm, 1mm); }   // [E0700]
+```
+**Fix:** spell the setting as listed; write settings only on `fdm`.
+
+#### E0701 — process setting has the wrong type
+Clearances, tolerances, `line_width` and `layer_height` are `Length`s; `perimeters`,
+`top_layers`, `bottom_layers` are whole `Count`s; `infill` and
+`infill_stiffness_exponent` are unit-less numbers. Message: `` setting `perimeters` of
+`fdm` expects a whole `Count` (e.g. `3`), found `Length` ``.
+```
+fn main() { process fdm { running_clearance: 0.3 }; emit box(1mm, 1mm, 1mm); }   // [E0701] needs 0.3mm
+```
+**Fix:** give the value its unit (`0.3mm`) or drop it (`perimeters: 3`, `infill: 0.2`).
+
+#### E0702 — process setting out of range (eval)
+`infill` must be in `(0, 1]` (a fraction, `1` = solid — not a percentage); `perimeters` a
+whole number `>= 1`; `top_layers` / `bottom_layers` whole `>= 0`; clearances and
+tolerances `>= 0mm`; `line_width` / `layer_height` `> 0mm`; `infill_stiffness_exponent`
+`> 0`. Message: `` setting `infill` of `fdm` must be in (0, 1] (1 = solid), got 2 ``.
+```
+fn main() { process fdm { infill: 20 }; emit box(1mm, 1mm, 1mm); }   // [E0702] 20 % is 0.2
+```
+**Fix:** write the value in range (`infill: 0.2`, `perimeters: 3`, `running_clearance: 0.3mm`).
+
+#### E0703 — process setting given twice
+One block names the same setting twice. Message: `` setting `perimeters` is given more
+than once ``. **Fix:** keep one.
+
+#### E0704 — misplaced `process` settings block
+A `process … { … };` statement with settings must be the FIRST statement of `fn main`,
+and `fn main` may then contain no other `process` statement — every part built and every
+`fdm.<setting>` read during evaluation must see the declared settings. Messages: `` a
+`process` statement with a settings block must be the first statement of `fn main` … `` /
+`` `fn main` declares a `process` settings block, so it may contain no other `process`
+statement … ``.
+```
+fn main() { let p = box(1mm, 1mm, 1mm); process fdm { infill: 0.3 }; emit p; }   // [E0704]
+```
+**Fix:** move the `process` statement to the top of `fn main` (its values may not depend
+on `main`'s locals — write them as literals or compute them in a helper `fn`).
+
+#### E0705 — not a material
+`part.material = …` names something that is not a tabulated material. Messages: ``
+unknown material `nylon` (expected one of abs, pla, petg, aluminium_6061, mild_steel) `` /
+`` `part.material` must be a material (…), found `Target` ``.
+```
+fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = nylon; emit p; }   // [E0705]
+```
+**Fix:** use one of `pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`.
+
+#### E0706 — unknown or untabulated material property
+`petg.<name>` names no material property (typeck), or a property the material does not
+tabulate — no permissible snap strain is published for the metals (eval). Messages: ``
+a material has no property `E` (expected one of density, youngs_modulus, …) `` / ``
+material `mild_steel` tabulates no `snap_strain_single` … ``. **Fix:** use a property
+from [`docs/MATERIALS.md`](MATERIALS.md); snap strains exist for `pla`, `petg`, `abs` only.
+
+#### E0707 — one part, two processes (eval)
+A part's process and settings belong to its GEOMETRY. Two names bound to the same
+geometry were given different processes, and one of them is then emitted or assembled.
+Message: `` this part's process is `fdm` here, but the same part (another name bound to
+the same geometry) was assigned `cnc_mill` … ``.
+```
+fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_mill; emit a; }   // [E0707]
+```
+**Fix:** build a separate part (call the builder again) for each process.
+
+#### E0708 — an FDM part with a non-filament material (eval)
+A part whose effective process is `fdm` (its own, an enclosing assembly's, or the build
+default) has a material that is not an FDM filament (`aluminium_6061`, `mild_steel`).
+Message: `` material `aluminium_6061` cannot be printed by `fdm` … ``.
+```
+fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = aluminium_6061; emit p; }   // [E0708]
+```
+**Fix:** use `pla`/`petg`/`abs`, or give the part a process that makes metal
+(`p.process = cnc_mill;`).
+
+#### E0709 — reading the material of a part that has none (eval)
+`part.material` was read before any `part.material = …;` assignment on that part.
+Message: `` this part has no material: assign one first (`part.material = petg;`) ``.
+**Fix:** assign the material first, or read the material ident directly (`petg.…`).
 
 ---
 
@@ -1508,6 +1609,11 @@ renders as the discharge results of §7.
 | `datum assembly`: "not retained in its nest" | E0366 | close a constrained cover over it, or `glue` it |
 | `datum assembly -o x.stl` | E0501 | the assembled export is `.step` / `.stp` |
 | `datum export f.datum -o f.datum` / `-o part.stl` | E0508 | `export -o` names a DIRECTORY (created if missing) |
+| `process fdm { infill: 20 };` | E0702 | `infill` is a fraction in (0, 1]: `infill: 0.2` |
+| `process fdm { running_clearance: 0.3 };` | E0701 | clearances are lengths: `0.3mm` |
+| `process fdm { … };` after other statements | E0704 | make it the first statement of `fn main` |
+| `p.material = nylon;` | E0705 | `pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel` |
+| `p.material = aluminium_6061;` on an `fdm` part | E0708 | a printed part needs `pla`/`petg`/`abs`, or `p.process = cnc_mill;` |
 | no `fn main` | E0390 | add `fn main() { … emit …; }` |
 | `fn main` with no `emit` | E0391 | add at least one `emit <deliverable>;` |
 | `import "../x"` / absolute path | E0389 | import only inside the project tree |

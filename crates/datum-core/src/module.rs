@@ -1404,8 +1404,16 @@ impl Rewriter<'_> {
                 value: self.rewrite_expr(value),
                 span: self.sp(span),
             },
-            Stmt::Process { process, span } => Stmt::Process {
+            Stmt::Process {
+                process,
+                settings,
+                span,
+            } => Stmt::Process {
                 process: Spanned::new(process.node, self.sp(process.span)),
+                settings: settings
+                    .into_iter()
+                    .map(|f| self.rewrite_field_init(f))
+                    .collect(),
                 span: self.sp(span),
             },
             Stmt::Emit { value, span } => Stmt::Emit {
