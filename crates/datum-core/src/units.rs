@@ -608,7 +608,8 @@ pub fn math_builtin(name: &str, args: &[Quantity]) -> Option<Result<Quantity, Ma
                 return Some(Err(wrong_dim("a dimensionless ratio", v.dim)));
             }
             let x = v.value;
-            if !(x.abs() <= 1.0 + ASIN_ACOS_SLACK) {
+            // `x.abs() > …` alone would let a NaN through; `is_nan` keeps it total.
+            if x.is_nan() || x.abs() > 1.0 + ASIN_ACOS_SLACK {
                 return Some(Err(MathError::Domain(format!(
                     "{name}({x}) is undefined: the argument must be a ratio between -1 and 1"
                 ))));

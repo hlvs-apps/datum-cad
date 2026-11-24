@@ -811,7 +811,7 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
         // first element is parsed ONCE, then either a `for` tail or the remaining
         // `, elem`s — never a backtracking re-parse (nested lists stay linear).
         enum ListTail {
-            Comp(Spanned<String>, ForIter),
+            Comp(Spanned<String>, Box<ForIter>),
             Elems(Vec<Expr>),
         }
         let comp_tail = just(Token::For)
@@ -827,7 +827,7 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
                     Some(end) => ForIter::Range { start: lo, end },
                     None => ForIter::List(lo),
                 };
-                ListTail::Comp(var, iter)
+                ListTail::Comp(var, Box::new(iter))
             });
         let rest_elems = just(Token::Comma)
             .ignore_then(
@@ -860,7 +860,7 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
                 Some((elem, ListTail::Comp(var, iter))) => Expr::ListComp {
                     elem: Box::new(elem),
                     var,
-                    iter: Box::new(iter),
+                    iter,
                     span: span.into(),
                 },
             });

@@ -269,7 +269,10 @@ impl SettingKind {
         };
         match self {
             SettingKind::NonNegativeLength => {
-                range(v >= 0.0 && v <= MAX_SETTING_LENGTH, "must be in [0mm, 5mm]")?;
+                range(
+                    (0.0..=MAX_SETTING_LENGTH).contains(&v),
+                    "must be in [0mm, 5mm]",
+                )?;
                 Ok(Quantity::mm(v))
             }
             SettingKind::PositiveLength => {
