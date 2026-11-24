@@ -1242,6 +1242,27 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
 output `*.step`. The STEP is still written when a CHECK fails (it pictures the solved assembly); the
 exit code reports the checks.
 
+### The per-part export band (`datum export <path> -o <dir>`)
+
+`datum export` writes every fabricated part — each single-part deliverable, each leaf member of an
+assembly deliverable — as its own `<part>.step` + `<part>.stl` in the `-o` directory. Every part is
+built BEFORE anything is written (a part that does not build prints its own `E04xx` diagnostics and
+"geometry build failed for part … — nothing was written", exit **1**), so a refused export never leaves
+a partial directory.
+
+| code | meaning | exit |
+|---|---|---|
+| E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; `-o` names a single `.stl` / `.step` / `.stp` file (that is `datum build -o`); or the directory cannot be created | 2 |
+| E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — nothing is written | 2 |
+| E0510 | writing a part's STEP / STL (into the export's private staging sub-directory) or moving it into place failed (file-system or kernel writer error, a directory in the way of `<part>.stl`); nothing from this export is kept — staged files and those already moved into place are removed, and a directory the export created is removed again if left empty | 1 |
+
+**Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
+is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
+**Fix (E0510):** make the directory writable / remove what blocks `<part>.step`/`<part>.stl`, then
+re-run. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
+anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
+3); like `build -o`, the parts stay written when an obligation fails.
+
 ---
 
 ## 6c. Phase: robot-plan — the assembly-plan `E06xx` band
@@ -1334,7 +1355,7 @@ measured failure — not a false alarm.
 |---|---|---|
 | **0** | `ExitCode::SUCCESS` | Accepted / verified: compiled, and (for verify/build/assembly) every obligation/check was **measured and PASSED**. |
 | **1** | `ExitCode::FAILURE` | Rejected (**any** compile diagnostic of severity Error), OR a measured **hard FAIL**: a failed obligation discharge (D0001), a loose part / collision / obstructed fastener / no insertion order, OR a geometry build failure (including an unsupported `-o` extension). |
-| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: a **missing entry `<PATH>`** (caught uniformly by `missing_file_guard` for `check`/`build`/`verify`/`assembly`/`bom`, and by `read_source` for `lex`, BEFORE the loader); the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
+| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: a **missing entry `<PATH>`** (caught uniformly by `missing_file_guard` for `check`/`build`/`verify`/`assembly`/`export`/`bom`, and by `read_source` for `lex`, BEFORE the loader); the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write — `datum export -o <dir>` writes them all); `export -o` not a directory (`E0508`) or nothing to fabricate (`E0509`); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
 | **3** | `EXIT_INDETERMINATE` | **INDETERMINATE — unmeasured**: no hard fail, but one or more obligations/checks could not be confidently measured (geometry build failed to measure, a kernel-free build, or a near-boundary result). Distinct from 1 so CI never green-lights an unmeasured design. |
 
 ### Per-command behavior (verified)
@@ -1359,6 +1380,14 @@ measured failure — not a false alarm.
   - After a successful export it discharges obligations (unless `--no-check-obligations`): **0** all
     pass, **1** any hard fail (D0001), **3** any indeterminate (D0002). Without the `occt` feature, a
     design **with** obligations cannot be measured → **3**; with none → **0**.
+- **`datum export FILE -o DIR`** — compile + lower every fabricated part + write `<part>.step` +
+  `<part>.stl` per part into `DIR` + discharge (as `build`).
+  - Missing entry → **2**. `-o` an existing non-directory → **2** (`E0508`, checked before
+    compiling). Bad `--deflection` → **2** (clap). Rejected program → **1** (nothing written).
+  - Only purchased deliverables → **2** (`E0509`). A part that does not build → **1**, nothing
+    written. A failed write → **1** (`E0510`; this export's files are removed).
+  - After a successful export: **0** all obligations pass (or none), **1** a hard fail (D0001; files
+    kept), **3** indeterminate (D0002).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
   obligations verifies at **0**.
@@ -1446,6 +1475,7 @@ renders as the discharge results of §7.
 | 2nd bolt of a located lid "do not line up" | E0365 | move the hole (or its locator) so the mates coincide |
 | `datum assembly`: "not retained in its nest" | E0366 | close a constrained cover over it, or `glue` it |
 | `datum assembly -o x.stl` | E0501 | the assembled export is `.step` / `.stp` |
+| `datum export f.datum -o f.datum` / `-o part.stl` | E0508 | `export -o` names a DIRECTORY (created if missing) |
 | no `fn main` | E0390 | add `fn main() { … emit …; }` |
 | `fn main` with no `emit` | E0391 | add at least one `emit <deliverable>;` |
 | `import "../x"` / absolute path | E0389 | import only inside the project tree |

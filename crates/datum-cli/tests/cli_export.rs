@@ -1,0 +1,331 @@
+//! CLI tests for the PER-PART export, `datum export <PATH> -o <DIR>` (plan W3 / T6):
+//! one STEP + one STL per fabricated part, stable collision-free names, byte-determinism,
+//! and every failure path as an E-code / exit code (never a panic, never a half-written
+//! directory). Requires the default `occt` feature.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn example(name: &str) -> String {
+    format!("{}/../../examples/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// A process-unique scratch path in the system temp dir (pid + counter, so parallel test
+/// threads and concurrent `cargo test` runs never share one). Never asserted on.
+fn unique_tmp(stem: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "datum_cli_export_{stem}_{}_{n}",
+        std::process::id()
+    ))
+}
+
+/// Run `datum <args...>`: (exit code, stdout, stderr).
+fn run(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(args)
+        .output()
+        .expect("run datum");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `datum export <src> -o <dir>`.
+fn export(src: &str, dir: &Path) -> (Option<i32>, String, String) {
+    run(&["export", src, "-o", dir.to_str().expect("utf-8 path")])
+}
+
+/// The file names in `dir`, sorted.
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .expect("read export dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// `<stem>.step` + `<stem>.stl` for every stem, sorted like [`files_in`].
+fn pairs_of(stems: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = stems
+        .iter()
+        .flat_map(|s| [format!("{s}.step"), format!("{s}.stl")])
+        .collect();
+    v.sort();
+    v
+}
+
+/// Write `src` as `<dir>/main.datum` (a fresh dir) and return the file path.
+fn source_file(tag: &str, src: &str) -> PathBuf {
+    let dir = unique_tmp(tag);
+    std::fs::create_dir_all(&dir).expect("mk source dir");
+    let file = dir.join("main.datum");
+    std::fs::write(&file, src).expect("write source");
+    file
+}
+
+#[test]
+fn export_writes_one_step_and_one_stl_per_assembly_member() {
+    // glued_assembly: five members bound `base, disc, board, cover, pad`.
+    let out = unique_tmp("glued");
+    let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out);
+    assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(
+        files_in(&out),
+        pairs_of(&["base", "disc", "board", "cover", "pad"])
+    );
+    for stem in ["base", "disc", "board", "cover", "pad"] {
+        let step = std::fs::read_to_string(out.join(format!("{stem}.step"))).expect("step");
+        assert!(
+            step.starts_with("ISO-10303-21"),
+            "{stem}.step is a STEP file"
+        );
+        let stl = std::fs::read(out.join(format!("{stem}.stl"))).expect("stl");
+        assert!(stl.starts_with(b"solid"), "{stem}.stl is an STL file");
+    }
+    assert!(stdout.contains("OK: wrote 5 parts"), "{stdout}");
+    assert!(
+        stdout.contains("part `cover` (deliverable `glued_assembly`)"),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn export_writes_every_deliverable_of_a_multi_emit_design() {
+    // `build -o` refuses two emits (one path, two parts); `export` writes both.
+    let out = unique_tmp("per_part");
+    let (code, stdout, stderr) = export(&example("per_part_process.datum"), &out);
+    assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(
+        files_in(&out),
+        pairs_of(&["machined_housing", "printed_cover"])
+    );
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn export_flattens_a_nested_sub_assembly() {
+    let out = unique_tmp("sub");
+    let (code, stdout, stderr) = export(&example("sub_assembly.datum"), &out);
+    assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    // `br/a`, `br/b` (the bracket's plates) and the lid bound as `cover`.
+    assert_eq!(files_in(&out), pairs_of(&["br_a", "br_b", "cover"]));
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn export_is_byte_deterministic_and_a_part_step_equals_build() {
+    let a = unique_tmp("det_a");
+    let b = unique_tmp("det_b");
+    assert_eq!(export(&example("glued_assembly.datum"), &a).0, Some(0));
+    assert_eq!(export(&example("glued_assembly.datum"), &b).0, Some(0));
+    assert_eq!(files_in(&a), files_in(&b));
+    for name in files_in(&a) {
+        let x = std::fs::read(a.join(&name)).expect("read a");
+        let y = std::fs::read(b.join(&name)).expect("read b");
+        assert!(x == y, "{name} differs between two identical exports");
+    }
+    let _ = std::fs::remove_dir_all(&a);
+    let _ = std::fs::remove_dir_all(&b);
+
+    // A single-part deliverable's STEP is exactly what `build -o <stem>.step` writes
+    // (and its STL what `build -o <stem>.stl` writes).
+    let out = unique_tmp("bushing");
+    assert_eq!(export(&example("bushing.datum"), &out).0, Some(0));
+    assert_eq!(files_in(&out), pairs_of(&["bushing"]));
+    let built = unique_tmp("bushing_build");
+    std::fs::create_dir_all(&built).expect("mk");
+    for ext in ["step", "stl"] {
+        let path = built.join(format!("bushing.{ext}"));
+        let (code, _, stderr) = run(&[
+            "build",
+            &example("bushing.datum"),
+            "-o",
+            path.to_str().expect("utf-8"),
+        ]);
+        assert_eq!(code, Some(0), "{stderr}");
+        let x = std::fs::read(&path).expect("built");
+        let y = std::fs::read(out.join(format!("bushing.{ext}"))).expect("exported");
+        assert!(x == y, "export's bushing.{ext} must equal `build -o`'s");
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    let _ = std::fs::remove_dir_all(&built);
+}
+
+#[test]
+fn export_resolves_name_collisions_deterministically() {
+    // Member names that clash once made file-safe and case-insensitive: two `plate()`
+    // calls (same callee name), `Link` vs `link`, and the nested `br/a` vs a top-level
+    // `br_a`.
+    let src = r#"
+fn plate() -> Solid {
+    let axis: Axis = datum_z();
+    return cylinder(20.0mm, 4.0mm, axis);
+}
+fn bracket() -> Part {
+    let a = plate();
+    let b = plate();
+    return assembly(a, b);
+}
+fn rig() -> Part {
+    let br = bracket();
+    let br_a = plate();
+    let Link = plate();
+    let link = plate();
+    return assembly(br, br_a, Link, link, plate(), plate());
+}
+fn main() { emit rig(); }
+"#;
+    let file = source_file("collide_src", src);
+    let file = file.to_str().expect("utf-8");
+    let out = unique_tmp("collide");
+    let (code, stdout, stderr) = export(file, &out);
+    assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let expected = [
+        "br_a", "br_b", "br_a-2", "Link", "link-2", "plate", "plate-2",
+    ];
+    let files = files_in(&out);
+    assert_eq!(files, pairs_of(&expected));
+    // Collision-free even on a case-insensitive file system.
+    let folded: BTreeSet<String> = files.iter().map(|f| f.to_ascii_lowercase()).collect();
+    assert_eq!(folded.len(), files.len());
+    // And stable: a second export picks the same names for the same parts.
+    let again = unique_tmp("collide_again");
+    let (code2, stdout2, _) = export(file, &again);
+    assert_eq!(code2, Some(0));
+    assert_eq!(files_in(&again), files);
+    let mapping = |s: &str| -> Vec<String> {
+        s.lines()
+            .filter(|l| l.starts_with("part `"))
+            .map(|l| l.split(": ").next().unwrap_or("").to_string())
+            .collect()
+    };
+    assert_eq!(mapping(&stdout), mapping(&stdout2));
+    let _ = std::fs::remove_dir_all(&out);
+    let _ = std::fs::remove_dir_all(&again);
+    let _ = std::fs::remove_dir_all(Path::new(file).parent().expect("dir"));
+}
+
+#[test]
+fn export_refuses_an_output_that_is_an_existing_file() {
+    // E0508, exit 2, checked before compiling — the file is left untouched.
+    let path = unique_tmp("not_a_dir");
+    std::fs::write(&path, b"keep me").expect("write");
+    let (code, _, stderr) = export(&example("glued_assembly.datum"), &path);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("[E0508]"), "{stderr}");
+    assert_eq!(std::fs::read(&path).expect("still there"), b"keep me");
+    let _ = std::fs::remove_file(&path);
+
+    // A single-file path is refused too (it would become a directory named `x.stl`).
+    for name in ["parts.stl", "parts.STEP", "parts.stp"] {
+        let path = unique_tmp("file_like").join(name);
+        let (code, _, stderr) = export(&example("glued_assembly.datum"), &path);
+        assert_eq!(code, Some(2), "{name}: {stderr}");
+        assert!(stderr.contains("[E0508]"), "{stderr}");
+        assert!(!path.exists(), "{name} must not be created");
+    }
+
+    // Exporting INTO the source file itself is the same refusal.
+    let src = source_file(
+        "self_src",
+        "fn main() { let a: Axis = datum_z(); emit cylinder(5.0mm, 5.0mm, a); }",
+    );
+    let before = std::fs::read(&src).expect("src");
+    let (code, _, stderr) = export(src.to_str().expect("utf-8"), &src);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("[E0508]"), "{stderr}");
+    assert_eq!(std::fs::read(&src).expect("src"), before);
+    let _ = std::fs::remove_dir_all(src.parent().expect("dir"));
+}
+
+#[test]
+fn export_of_a_purchased_only_design_is_e0509_and_writes_nothing() {
+    let out = unique_tmp("bearing");
+    let (code, stdout, stderr) = export(&example("ball_bearing.datum"), &out);
+    assert_eq!(code, Some(2), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.contains("[E0509]"), "{stderr}");
+    assert!(
+        stdout.contains("purchased"),
+        "the skip is never silent: {stdout}"
+    );
+    assert!(!out.exists(), "nothing written, not even the directory");
+}
+
+#[test]
+fn export_of_a_rejected_or_missing_program_writes_nothing() {
+    let out = unique_tmp("rejected");
+    let (code, _, _) = export(&example("bad_module.datum"), &out);
+    assert_eq!(code, Some(1), "a rejected program exits 1");
+    assert!(!out.exists(), "no directory on rejection");
+
+    let missing = unique_tmp("missing_src");
+    let (code, _, stderr) = export(missing.to_str().expect("utf-8"), &out);
+    assert_eq!(
+        code,
+        Some(2),
+        "a missing entry path is a usage error: {stderr}"
+    );
+    assert!(!out.exists());
+}
+
+#[test]
+fn export_rejects_a_bad_deflection_as_a_usage_error() {
+    let out = unique_tmp("deflection");
+    for bad in ["0", "-0.1", "inf", "NaN", "x"] {
+        let (code, _, stderr) = run(&[
+            "export",
+            &example("bushing.datum"),
+            "-o",
+            out.to_str().expect("utf-8"),
+            "--deflection",
+            bad,
+        ]);
+        assert_eq!(code, Some(2), "--deflection {bad}: {stderr}");
+        assert!(!out.exists(), "--deflection {bad} wrote something");
+    }
+}
+
+#[test]
+fn a_failed_write_removes_the_files_this_export_wrote() {
+    // `pad.stl` is in the way (a directory), so the last write fails — every file the
+    // export had already written is removed again (E0510, exit 1); the user's own
+    // directory is left alone.
+    let out = unique_tmp("blocked");
+    std::fs::create_dir_all(out.join("pad.stl")).expect("mk blocker");
+    let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out);
+    assert_eq!(code, Some(1), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.contains("[E0510]"), "{stderr}");
+    assert_eq!(
+        files_in(&out),
+        ["pad.stl"],
+        "only the pre-existing blocker remains"
+    );
+    assert!(out.join("pad.stl").is_dir());
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn a_failing_obligation_flips_the_exit_code_but_keeps_the_export_like_build() {
+    // interference_demo's overlapping blanks fail their interference obligation: like
+    // `build -o`, the parts are still written (the instructive case) and the exit is 1.
+    let out = unique_tmp("interference");
+    let (code, stdout, stderr) = export(&example("interference_demo.datum"), &out);
+    assert_eq!(code, Some(1), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("FAIL"), "{stdout}");
+    assert_eq!(
+        files_in(&out).len(),
+        4,
+        "two parts written: {:?}",
+        files_in(&out)
+    );
+    let _ = std::fs::remove_dir_all(&out);
+}

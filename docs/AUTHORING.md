@@ -955,7 +955,8 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   `Solid`, `Part`, or `StandardPart`). Emitting a list or tuple is `E0100`.
 - **`emit` controls export.** Only emitted parts are exported by `datum build -o`. A
   single `emit` is exported to one `-o` file; multiple `emit`s with one `-o` is a
-  usage error (split them).
+  usage error (split them). `datum export <path> -o <dir>` writes EVERY part — each
+  emitted part and each member of an emitted assembly — as `<part>.step` + `<part>.stl`.
 
 ---
 
@@ -1084,7 +1085,9 @@ Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/p
 not carried into its member, `E0365` a redundant located connector that does not line up (a
 mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained, `E0367`
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
-`E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener.
+`E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
+export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
+`E0510` a write failed (the export's files are removed).
 
 Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exit 1),
 `D0002` INDETERMINATE (exit 3), `D0003` PASS (exit 0).
