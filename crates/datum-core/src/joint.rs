@@ -111,16 +111,22 @@ pub const LEAD_ANGLE_DEG: f64 = 45.0;
 
 /// The secant-modulus factor for the pull-out-force LOWER bound: at the permissible
 /// strain a thermoplastic's secant modulus is at least about half its Young's modulus
-/// (Bayer snap-fit guide, secant-modulus curves) [estimated].
-pub const SECANT_FACTOR: f64 = 0.5;
+/// (Bayer snap-fit guide, secant-modulus curves: below ~1 % strain the printed
+/// thermoplastics are nearly linear, so ≥ 0.8 E) [estimated].
+pub const SECANT_FACTOR: f64 = 0.8;
 
 /// The largest insertion force a person assembles by hand (N) [estimated: a firm
 /// thumb press]. A snap joint needing more is not "assembleable".
 pub const MAX_INSERTION_FORCE_N: f64 = 50.0;
 
 /// The default required pull-out force of a snap joint (N) when the builder is not
-/// given one [estimated: a firm tug by hand, far above a small printed part's weight].
-pub const DEFAULT_HOLD_N: f64 = 10.0;
+/// given one [estimated: ~50 g — 10–25× a small printed link's weight, so it cannot
+/// fall or shake out; separating it still takes a deliberate pull].
+pub const DEFAULT_HOLD_N: f64 = 0.5;
+
+/// Float-noise allowance (mm) on a margin that the sizing makes exactly zero at the
+/// design-level tolerances (`d − 2·tol − margin` read back as `margin`).
+pub const EXACT_EPS: f64 = 1e-9;
 
 /// The adaptive Lipschitz certifier's box budget per proof. More boxes than this
 /// without a decision is INDETERMINATE (never a guess).
@@ -402,16 +408,6 @@ pub fn ring_segment(ri: f64, ro: f64, th: f64) -> (f64, f64) {
     (ic, c)
 }
 
-/// Section properties `(I, c_max)` of a snap finger of thickness `t` (radial) for the
-/// joint's validated geometry: a ring segment (ball socket) or a rectangle of breadth
-/// `b` (hinge clip jaw).
-fn finger_section(dims: &JointDims, kind: JointKind, t: f64, half_angle: f64) -> (f64, f64) {
-    match kind {
-        JointKind::Ball => ring_segment(dims.finger_ri, dims.finger_ri + t, half_angle),
-        JointKind::Hinge => (dims.finger_b * t.powi(3) / 12.0, t / 2.0),
-    }
-}
-
 /// The smallest permissible snap strain (across layers) over the FDM filaments for a
 /// style — what a snap joint is sized for when no material is named, so every
 /// filament passes the strain proof in any print orientation.
@@ -450,6 +446,13 @@ pub struct JointRequest {
     pub material: Option<&'static Material>,
     /// The required pull-out force (N, snap only; default [`DEFAULT_HOLD_N`]).
     pub hold: Option<f64>,
+}
+
+impl JointRequest {
+    /// The requested range in words.
+    pub fn range_describe(&self) -> String {
+        self.range.describe()
+    }
 }
 
 /// Why a joint cannot be built — `(code, message with the fix)`.
@@ -616,10 +619,59 @@ pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointB
         JointRange::Ball { tilt, .. } => tilt,
         JointRange::Hinge { .. } => 0.0,
     };
+    // A KEYED joint's slot + flats are solved TOGETHER for its range: the flats turn
+    // across the slot by at most `g` (|n·u|) inside the operating range, and the width
+    // left there must still beat the slot by the margin (worst case).
+    let keyed =
+        if r.style == JointStyle::Keyed {
+            let (escape_inside, g) = match r.range {
+                JointRange::Ball { tilt, twist } => (
+                    twist >= std::f64::consts::FRAC_PI_2,
+                    (tilt + twist).min(std::f64::consts::FRAC_PI_2).sin(),
+                ),
+                JointRange::Hinge { lo, hi } => (
+                    hi - lo >= std::f64::consts::PI,
+                    ((hi - lo) / 2.0).min(std::f64::consts::FRAC_PI_2).sin(),
+                ),
+            };
+            // An escape inside the range is the proof's E0731 — size plainly and let it say so.
+            let g = if escape_inside { 0.0 } else { g };
+            let feasible = |slot: f64| -> bool {
+                let wf = slot - 2.0 * tol - 2.0 * rc;
+                wf > 2.0 * lw && flatted_width_at(d - tol, wf - tol, g) >= slot + tol + m - 1e-9
+            };
+            let mut slot = opening;
+            while slot > 2.0 * lw && !feasible(slot) {
+                slot -= 0.01;
+            }
+            if !feasible(slot) {
+                let what = match r.range {
+                    JointRange::Ball { .. } => "twist + tilt",
+                    JointRange::Hinge { .. } => "range",
+                };
+                return Err(infeasible(format!(
+                "a keyed Ø{}mm {} cannot keep its full width across the slot over its operating \
+                 {what} ({}): its flats would turn too far across the slot; narrow the range, \
+                 use a larger {}, or `snap`",
+                num(d),
+                r.kind.name(),
+                r.range_describe(),
+                if r.kind == JointKind::Ball { "ball" } else { "pin" }
+            )));
+            }
+            Some((slot, slot - 2.0 * tol - 2.0 * rc))
+        } else {
+            None
+        };
+    let (opening, keyed_flats) = match keyed {
+        Some((slot, wf)) => (slot, wf),
+        None => (opening, d),
+    };
+    dims.opening = opening;
     match (r.kind, r.style) {
         (JointKind::Ball, JointStyle::Keyed) => {
             // Slot across X (width = opening), along Y (length passes the full ball).
-            let flats = opening - 2.0 * tol - 2.0 * rc;
+            let flats = keyed_flats;
             let length = d + 2.0 * tol + 2.0 * rc;
             let t_h = (2.0 * sd).max(0.15 * d);
             let rh = rcav + t_h;
@@ -657,35 +709,29 @@ pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointB
             }
             let r_cup = rcav + sd;
             let r_i = r_cup + gpi;
-            let t_f = sd;
-            let r_o = r_i + t_f;
             let hook_z = (rcav * rcav - ro_hook * ro_hook).sqrt();
-            let ch = 0.5 * sd;
             let z_top = hook_z + 1.5 * sd;
             // Fingers: an even count of ~FINGER_ARC_MM-wide ring segments.
             let mut n = ((std::f64::consts::TAU * r_i / FINGER_ARC_MM).floor() as u32).clamp(4, 16);
             n -= n % 2;
             let slit = (2.0 * gpi).max(lw);
-            let half_angle = std::f64::consts::PI / n as f64 - (slit / 2.0) / r_o;
-            if half_angle <= 0.0 {
+            if std::f64::consts::PI / n as f64 - (slit / 2.0) / r_i <= 0.0 {
                 return Err(infeasible(format!(
                     "the snap socket's fingers would be thinner than their slits (Ø{}mm ball); \
                      use a larger ball",
                     num(d)
                 )));
             }
-            let eps = design_strain(r.style, r.material).ok_or_else(|| {
-                infeasible("no permissible snap strain is tabulated for the sizing material".into())
-            })?;
-            // Worst case: deflection with the feature at +tol and the opening at −tol,
-            // the finger at +tol thick and −tol short (the proof's values).
-            let delta = ((d + tol) - (opening - tol)) / 2.0;
             let probe = JointDims {
+                fingers: n,
                 finger_ri: r_i,
+                hook_z,
+                slit,
                 ..dims
             };
-            let (_, c) = finger_section(&probe, JointKind::Ball, t_f + tol, half_angle);
-            let len = (3.0 * delta * c / eps).sqrt() * 1.02 + tol;
+            let (t_f, len, eps) = size_fingers(r, s, &probe, JointKind::Ball)?;
+            let r_o = r_i + t_f;
+            let half_angle = std::f64::consts::PI / n as f64 - (slit / 2.0) / r_o;
             // The cup (rigid seat) needs its floor: the fingers root below it.
             let cup_floor = -(rcav + sd);
             let root = (hook_z - len).min(cup_floor);
@@ -707,7 +753,6 @@ pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointB
                     neck_for_tilt(ro_hook, z_top, t, tol, rc).min(NECK_MAX_FRACTION * d) >= n_min
                 })));
             }
-            let _ = ch;
             dims.neck_d = neck;
             dims.lip_top = z_top;
             dims.hook_z = hook_z;
@@ -729,7 +774,7 @@ pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointB
                 JointRange::Hinge { lo, hi } => (lo, hi),
                 JointRange::Ball { .. } => (0.0, 0.0),
             };
-            let flats = opening - 2.0 * tol - 2.0 * rc;
+            let flats = keyed_flats;
             let t_h = (2.0 * sd).max(0.2 * d);
             let dh = cavity_d + 2.0 * t_h;
             dims.flats = flats;
@@ -763,14 +808,15 @@ pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointB
             }
             let t_s = sd;
             let y_ji = rcav + t_s + gpi;
-            let t_j = sd;
             let hook_z = (rcav * rcav - ro_hook * ro_hook).sqrt();
             let z_top = hook_z + 1.5 * sd;
-            let eps = design_strain(r.style, r.material).ok_or_else(|| {
-                infeasible("no permissible snap strain is tabulated for the sizing material".into())
-            })?;
-            let delta = ((d + tol) - (opening - tol)) / 2.0;
-            let len = (1.5 * (t_j + tol) * delta / eps).sqrt() * 1.02 + tol;
+            let probe = JointDims {
+                fingers: 2,
+                finger_b: r.width,
+                hook_z,
+                ..dims
+            };
+            let (t_j, len, eps) = size_fingers(r, s, &probe, JointKind::Hinge)?;
             let cradle_floor = -(rcav + sd);
             let root = (hook_z - len).min(cradle_floor);
             let z_cradle =
@@ -802,6 +848,108 @@ pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointB
         }
     }
     Ok(dims)
+}
+
+/// SIZE a snap joint's fingers / jaws: the thickness `t` and beam length `L` (root to
+/// hook underside) such that, at the DESIGN-level tolerances, (1) the worst-case bending
+/// strain while the feature passes stays within the design strain (the sizing material's
+/// — else the most demanding filament's — permissible strain ACROSS layers, so any print
+/// orientation passes) and (2) the proven lower bound of the pull-out force reaches the
+/// required hold (with the softest filament's modulus unless a material is named).
+/// Longer beams may be thicker at the same strain and are stiffer (`P ∝ L³` at the strain
+/// limit), so the search walks `L` up and takes the thickest `t` the strain allows.
+/// Returns `(t, L, design strain)`; `E0722` when no beam up to `4 × d + 10mm` works.
+fn size_fingers(
+    r: &JointRequest,
+    s: &FdmSettings,
+    probe: &JointDims,
+    kind: JointKind,
+) -> Result<(f64, f64, f64), JointBuildError> {
+    let tol = size_tolerance(s);
+    let sd = shell(s);
+    let eps = design_strain(r.style, r.material).ok_or_else(|| {
+        infeasible("no permissible snap strain is tabulated for the sizing material".into())
+    })?;
+    let e = match r.material {
+        Some(m) => m.mechanical.youngs_modulus.value,
+        None => crate::material::MATERIALS
+            .iter()
+            .filter(|m| m.fdm_filament())
+            .map(|m| m.mechanical.youngs_modulus.value)
+            .fold(f64::INFINITY, f64::min),
+    };
+    let hold = r.hold.unwrap_or(DEFAULT_HOLD_N);
+    let numbers = |t: f64, len: f64| -> FingerNumbers {
+        let mut dm = *probe;
+        dm.finger_t = t;
+        dm.finger_len = len;
+        snap_numbers_with(&dm, kind, tol, tol, e)
+    };
+    let l_cap = 4.0 * r.d + 10.0;
+    let t_cap = 4.0 * sd;
+    let mut len = 2.0 * sd + tol;
+    let mut best_force = 0.0_f64;
+    while len <= l_cap {
+        // The thickest wall (≥ the shell depth) whose worst-case strain fits…
+        if numbers(sd, len).strain <= eps {
+            let (mut lo, mut hi) = (sd, t_cap);
+            if numbers(hi, len).strain <= eps {
+                lo = hi;
+            } else {
+                for _ in 0..40 {
+                    let mid = (lo + hi) / 2.0;
+                    if numbers(mid, len).strain <= eps {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+            }
+            let t_max = lo;
+            best_force = best_force.max(numbers(t_max, len).pullout);
+            if numbers(t_max, len).pullout >= hold {
+                // …then the THINNEST wall that still holds (least insertion force),
+                // rounded up to 0.01 mm.
+                let (mut a, mut b) = (sd, t_max);
+                if numbers(a, len).pullout < hold {
+                    for _ in 0..40 {
+                        let mid = (a + b) / 2.0;
+                        if numbers(mid, len).pullout >= hold {
+                            b = mid;
+                        } else {
+                            a = mid;
+                        }
+                    }
+                } else {
+                    b = a;
+                }
+                let t = ((b * 100.0).ceil() / 100.0).max(sd);
+                let f = numbers(t, len);
+                if f.strain <= eps && f.pullout >= hold && f.insertion <= MAX_INSERTION_FORCE_N {
+                    return Ok((t, len, eps));
+                }
+            }
+        }
+        len += 0.25;
+    }
+    Err(infeasible(format!(
+        "a Ø{}mm snap {} cannot stay within the {} permissible snap strain, hold {}N and \
+         still press together by hand (≤ {}N; its fingers reach at most {}N of hold within \
+         {}mm): lower the required hold, size it for a stiffer material, use a larger {} or \
+         `keyed`",
+        num(r.d),
+        kind.name(),
+        pct(eps),
+        num(hold),
+        num(MAX_INSERTION_FORCE_N),
+        num(best_force),
+        num(l_cap),
+        if kind == JointKind::Ball {
+            "ball"
+        } else {
+            "pin"
+        }
+    )))
 }
 
 /// The E0722 message when a ball's tilt leaves no printable neck: the largest tilt
@@ -1286,10 +1434,10 @@ pub enum Certified {
 }
 
 /// PROVE `f >= threshold` over the box `[lo, hi]` (up to 3 parameters) by adaptive,
-/// Lipschitz-bounded sampling: `f` changes by at most `lipschitz × ρ` between a box
-/// centre and any point of the box, where `ρ = radius(half_widths, centre)` bounds the
-/// (pose) distance. A box whose centre value minus that slack clears the threshold is
-/// proven; a centre below it is a counterexample (`Fail`); otherwise the box is split in
+/// Lipschitz-bounded sampling: `lower(centre, ρ, f(centre))` is a SOUND lower bound of
+/// `f` over the box, where `ρ = radius(half_widths, centre)` bounds the (pose) distance
+/// from the centre (for an `L`-Lipschitz `f`: `f(centre) − L·ρ`; tighter monotone
+/// bounds are allowed). A box whose bound clears the threshold is proven; a centre below it is a counterexample (`Fail`); otherwise the box is split in
 /// two along the parameter whose halving shrinks `ρ` most. Sound by construction — a
 /// thin dip cannot slip between samples, because a box is only accepted when its slack
 /// says no dip below the threshold can exist inside it. Deterministic (fixed split
@@ -1298,14 +1446,16 @@ pub fn certify_min(
     lo: [f64; 3],
     hi: [f64; 3],
     threshold: f64,
-    lipschitz: f64,
+    mut lower: impl FnMut(&[f64; 3], f64, f64) -> f64,
     radius: impl Fn(&[f64; 3], &[f64; 3]) -> f64,
     mut f: impl FnMut(&[f64; 3]) -> f64,
     budget: usize,
 ) -> Certified {
     let mut stack: Vec<([f64; 3], [f64; 3])> = vec![(lo, hi)];
     let mut evaluated = 0usize;
-    let mut lower = f64::INFINITY;
+    let mut proven = f64::INFINITY;
+    // Float noise must not turn an exact-boundary value into a counterexample.
+    let threshold_lo = threshold - 1e-9 * threshold.abs().max(1.0);
     let mut worst = f64::INFINITY;
     let mut worst_at = lo;
     while let Some((a, b)) = stack.pop() {
@@ -1331,13 +1481,13 @@ pub fn certify_min(
             worst = v;
             worst_at = c;
         }
-        if v < threshold {
+        if v < threshold_lo {
             return Certified::Fail { value: v, at: c };
         }
         let rho = radius(&h, &c);
-        let slack = lipschitz * rho;
-        if v - slack >= threshold {
-            lower = lower.min(v - slack);
+        let bound = lower(&c, rho, v);
+        if bound >= threshold_lo {
+            proven = proven.min(bound);
             continue;
         }
         // Split along the parameter whose halving shrinks the radius most.
@@ -1368,11 +1518,14 @@ pub fn certify_min(
         stack.push((a, b1));
     }
     Certified::Pass {
-        lower_bound: if lower.is_finite() { lower } else { worst },
+        lower_bound: if proven.is_finite() { proven } else { worst },
         worst,
         at: worst_at,
     }
 }
+
+/// A pose-distance bound `(half_widths, centre) -> radians` (see [`certify_min`]).
+pub type PoseRadius = fn(&[f64; 3], &[f64; 3]) -> f64;
 
 /// The ball operating set's pose bound: parameters `(tilt φ, tilt direction ψ, twist
 /// τ)`, pose `swing(φ, ψ) · Rz(τ)`. From the box centre to any point the rotation angle
@@ -1403,6 +1556,16 @@ fn matmul(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
         }
     }
     m
+}
+
+/// [`flatted_width`] as a function of `|n·u|` alone (non-increasing in it).
+pub fn flatted_width_at(d: f64, w: f64, cos_a: f64) -> f64 {
+    let cos_a = cos_a.clamp(0.0, 1.0);
+    let cos_b = (w / d).clamp(0.0, 1.0);
+    if cos_a <= cos_b {
+        return d;
+    }
+    d * (cos_a.acos() - cos_b.acos()).cos()
 }
 
 /// The width across a unit direction `u` of a ball of diameter `d` with two flats
@@ -1731,7 +1894,7 @@ fn prove_free(spec: &JointSpec, t: &Tol) -> ProofLine {
         num(t.tm),
         num(t.tr)
     );
-    if m >= 0.0 {
+    if m >= -EXACT_EPS {
         ProofLine::pass(Some(m), detail)
     } else {
         let fix = if what.starts_with("neck") {
@@ -1787,7 +1950,7 @@ fn prove_keyed(
             hi - lo >= std::f64::consts::PI,
         ),
     };
-    let assembleable = if am >= 0.0 {
+    let assembleable = if am >= -EXACT_EPS {
         ProofLine::pass(
             Some(am),
             format!(
@@ -1820,11 +1983,18 @@ fn prove_keyed(
                 let n = [r[0][1], r[1][1], r[2][1]];
                 flatted_width(d_min, w_min, n, [1.0, 0.0, 0.0])
             };
+            // The width only depends on |n·X| (non-increasing in it), and |n·X| moves by
+            // at most ρ over a box: a sound, tight lower bound.
+            let lower = |c: &[f64; 3], rho: f64, _v: f64| -> f64 {
+                let r = ball_pose(c[0], c[1], c[2]);
+                let g = (r[0][1].abs() + rho).min(1.0);
+                flatted_width_at(d_min, w_min, g)
+            };
             let cert = certify_min(
                 [0.0, 0.0, -tw],
                 [tilt, std::f64::consts::TAU, tw],
                 threshold,
-                d_min,
+                lower,
                 ball_pose_radius,
                 f,
                 CERTIFY_BUDGET,
@@ -1842,11 +2012,15 @@ fn prove_keyed(
                 let a = p[0] - c;
                 flatted_width(d_min, w_min, [0.0, -a.sin(), a.cos()], [0.0, 1.0, 0.0])
             };
+            let lower = |p: &[f64; 3], rho: f64, _v: f64| -> f64 {
+                let g = ((p[0] - c).sin().abs() + rho).min(1.0);
+                flatted_width_at(d_min, w_min, g)
+            };
             let cert = certify_min(
                 [lo, 0.0, 0.0],
                 [hi, 0.0, 0.0],
                 threshold,
-                d_min,
+                lower,
                 |h, _| h[0],
                 f,
                 CERTIFY_BUDGET,
@@ -2008,44 +2182,83 @@ pub fn snap_numbers(
     repeated: bool,
     across: bool,
 ) -> Option<SnapNumbers> {
-    let dm = &spec.dims;
     let permissible = mat.snap_strain(repeated, across)?.value;
     let e = mat.mechanical.youngs_modulus.value;
-    let n = dm.fingers as f64;
-    let delta = ((dm.d + tm) - (dm.opening - tr)) / 2.0;
-    let (half_max, half_min) = match spec.kind {
+    let f = snap_numbers_with(&spec.dims, spec.kind, tm, tr, e);
+    Some(SnapNumbers {
+        deflection: f.deflection,
+        strain: f.strain,
+        permissible,
+        insertion_force: f.insertion,
+        pullout_force: f.pullout,
+    })
+}
+
+/// The worst-case section `(I, c_max)` of a finger: thick / wide (`upper`, for strain
+/// and insertion force) or thin / narrow (lower, for the pull-out lower bound).
+fn section_worst(dm: &JointDims, kind: JointKind, tr: f64, upper: bool) -> (f64, f64) {
+    let sign = if upper { 1.0 } else { -1.0 };
+    let t = (dm.finger_t + sign * tr).max(1e-6);
+    match kind {
         JointKind::Ball => {
             let n_f = dm.fingers.max(1) as f64;
-            let ro = dm.finger_ri + dm.finger_t;
-            (
-                std::f64::consts::PI / n_f - (dm.slit / 2.0) / ro,
-                std::f64::consts::PI / n_f - (dm.slit / 2.0) / dm.finger_ri,
-            )
+            let ro = dm.finger_ri + t;
+            // The slit takes the smallest angle at the outer radius (widest finger).
+            let r_slit = if upper { ro } else { dm.finger_ri };
+            let half = (std::f64::consts::PI / n_f - (dm.slit / 2.0) / r_slit).max(1e-6);
+            ring_segment(dm.finger_ri, ro, half)
         }
-        JointKind::Hinge => (0.0, 0.0),
-    };
-    let mut wide = *dm;
-    let mut narrow = *dm;
-    if spec.kind == JointKind::Hinge {
-        wide.finger_b = dm.finger_b + tr;
-        narrow.finger_b = (dm.finger_b - tr).max(1e-6);
+        JointKind::Hinge => {
+            let b = (dm.finger_b + sign * tr).max(1e-6);
+            (b * t.powi(3) / 12.0, t / 2.0)
+        }
     }
-    let (i_max, c_max) = finger_section(&wide, spec.kind, dm.finger_t + tr, half_max);
-    let (i_min, _) = finger_section(
-        &narrow,
-        spec.kind,
-        (dm.finger_t - tr).max(1e-6),
-        half_min.max(1e-6),
-    );
+}
+
+/// The worst-case finger numbers of a snap joint (see [`snap_numbers_with`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FingerNumbers {
+    /// Worst-case radial deflection while the feature passes (mm).
+    pub deflection: f64,
+    /// Worst-case bending strain.
+    pub strain: f64,
+    /// Upper bound of the insertion force (N).
+    pub insertion: f64,
+    /// Lower bound of the peak pull-out force (N).
+    pub pullout: f64,
+}
+
+/// The worst-case finger numbers of a snap joint for the size tolerances `tm`
+/// (feature) / `tr` (receiver) and Young's modulus `e` (MPa):
+///
+///  - Strain: `3·δ·c / L²` (a constant-section cantilever with a tip deflection `δ`,
+///    exact for the ring-segment and rectangular sections used), with the feature at
+///    +tol, the opening at −tol, the finger thick (+tol) and short (−tol).
+///  - Insertion (upper bound): `N · P · (μ + tan α) / (1 − μ tan α)` with the tip force
+///    `P = 3·E·I·δ / L³` of the stiff finger, the 45° lead-in and `μ ≤` [`MU_MAX`].
+///  - Pull-out (lower bound): the feature (at −tol) bears on the hook's lower edge
+///    (opening at +tol); as it rises the finger deflects by `δ(z) = √(R² − z²) − r_o`
+///    and the axial force is `N · k · δ · z / √(R² − z²)` (frictionless — friction only
+///    adds), with the secant stiffness `k = 3 · SECANT_FACTOR · E · I / L³` of a thin
+///    (−tol), long (+tol) finger. The PEAK over the pull is bounded below by its
+///    largest sample.
+pub fn snap_numbers_with(
+    dm: &JointDims,
+    kind: JointKind,
+    tm: f64,
+    tr: f64,
+    e: f64,
+) -> FingerNumbers {
+    let n = dm.fingers as f64;
+    let delta = ((dm.d + tm) - (dm.opening - tr)) / 2.0;
+    let (i_max, c_max) = section_worst(dm, kind, tr, true);
+    let (i_min, _) = section_worst(dm, kind, tr, false);
     let l_min = (dm.finger_len - tr).max(1e-6);
     let l_max = dm.finger_len + tr;
     let strain = 3.0 * delta * c_max / (l_min * l_min);
     let p_max = 3.0 * e * i_max * delta / l_min.powi(3);
     let lead = LEAD_ANGLE_DEG.to_radians().tan();
-    let insertion_force = n * p_max * (MU_MAX + lead) / (1.0 - MU_MAX * lead);
-    // Pull-out: the feature (−tol) bears on the hook edge (opening at +tol); a
-    // frictionless lower bound of the PEAK over the pull, from samples (each sample
-    // is itself a lower bound of the peak).
+    let insertion = n * p_max * (MU_MAX + lead) / (1.0 - MU_MAX * lead);
     let r = (dm.d - tm) / 2.0;
     let ro = (dm.opening + tr) / 2.0;
     let k_min = 3.0 * e * SECANT_FACTOR * i_min / l_max.powi(3);
@@ -2062,13 +2275,12 @@ pub fn snap_numbers(
             pullout = pullout.max(n * k_min * def * z / rc);
         }
     }
-    Some(SnapNumbers {
+    FingerNumbers {
         deflection: delta,
         strain,
-        permissible,
-        insertion_force,
-        pullout_force: pullout,
-    })
+        insertion,
+        pullout,
+    }
 }
 
 /// SNAP: strain + insertion force (assembleable), overlap + pull-out force (retained).
@@ -2110,7 +2322,7 @@ fn prove_snap(
         JointKind::Ball => "ring-segment fingers",
         JointKind::Hinge => "rectangular jaws",
     };
-    let assembleable = if sn.strain > sn.permissible {
+    let assembleable = if sn.strain > sn.permissible * (1.0 + 1e-9) {
         let fix = if across {
             format!(
                 "print `{rname}` with the joint axis in the layer plane (the fingers then bend \
@@ -2173,7 +2385,7 @@ fn prove_snap(
     };
     let overlap = (dm.d - t.tm) - (dm.opening + t.tr);
     let retained =
-        if overlap < t.m {
+        if overlap < t.m - EXACT_EPS {
             ProofLine::fail(
                 "E0730",
                 Some(overlap - t.m),
@@ -2190,7 +2402,7 @@ fn prove_snap(
              parts' `xy_tolerance` / `z_tolerance`, or size the joint with the same settings"
                     .to_string(),
             )
-        } else if sn.pullout_force < spec.hold {
+        } else if sn.pullout_force < spec.hold * (1.0 - 1e-9) {
             ProofLine::fail(
                 "E0732",
                 Some(sn.pullout_force - spec.hold),
@@ -2232,6 +2444,21 @@ pub fn analytic_diagnostics(
         let Some(spec) = design.joints.get(site.joint) else {
             continue;
         };
+        if site.receiver.is_none() || site.mover.is_none() {
+            out.push(error(
+                "E0723",
+                format!(
+                    "this {} joint does not join two members of the emitted assembly: fuse the \
+                     placed `{}` and `{}` into two different parts and emit them together \
+                     (`emit assembly(a, b);`)",
+                    spec.kind.name(),
+                    spec.kind.feature_names().1,
+                    spec.kind.feature_names().0
+                ),
+                site.span,
+            ));
+            continue;
+        }
         let proof = prove_analytic(spec, &site);
         out.extend(proof_diagnostics(spec, &site, &proof));
     }
@@ -2304,4 +2531,1318 @@ pub fn proof_diagnostics(
         }
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Kernel proofs: the cross-check (A6) and the bodies' free motion
+// ---------------------------------------------------------------------------
+
+/// The box budget of the kernel free-motion certification per body pair (each box is
+/// one rotation + one kernel distance). More is INDETERMINATE, never a guess.
+pub const KERNEL_FREE_BUDGET: usize = 400;
+
+/// The lift step of the kernel cross-check (mm), capped at half the thinnest lip.
+pub const CROSS_CHECK_STEP_MM: f64 = 0.25;
+
+/// The clearance a body must keep over the operating set in the kernel free check (mm):
+/// below it a sample is decided by its overlap volume (a contact is not a pass).
+pub const KERNEL_CONTACT_MM: f64 = 1e-3;
+
+/// The kernel verdicts of one joint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KernelProof {
+    /// Index into [`Design::connectors`].
+    pub connector: usize,
+    /// The straight extraction along the opening axis is blocked at the operating poses.
+    pub cross_check: ProofLine,
+    /// The bodies around the joint never collide over the operating set.
+    pub free_bodies: ProofLine,
+}
+
+/// The joint-frame rotations the kernel cross-check probes: the neutral pose and the
+/// extremes of the operating set (8 tilt directions × twist {−, 0, +}; a hinge's ends).
+fn probe_poses(spec: &JointSpec) -> Vec<([[f64; 3]; 3], String)> {
+    let mut out = Vec::new();
+    match spec.range {
+        JointRange::Ball { tilt, twist } => {
+            out.push((ball_pose(0.0, 0.0, 0.0), "the neutral pose".to_string()));
+            let tw = twist.min(std::f64::consts::FRAC_PI_2);
+            for k in 0..8 {
+                let psi = std::f64::consts::TAU * k as f64 / 8.0;
+                for tau in [-tw, 0.0, tw] {
+                    if tilt == 0.0 && (k > 0) {
+                        continue;
+                    }
+                    if tw == 0.0 && tau != 0.0 {
+                        continue;
+                    }
+                    out.push((
+                        ball_pose(tilt, psi, tau),
+                        format!(
+                            "tilt {}° toward {}°, twist {}°",
+                            deg(tilt),
+                            deg(psi),
+                            deg(tau)
+                        ),
+                    ));
+                }
+            }
+        }
+        JointRange::Hinge { lo, hi } => {
+            let mid = if lo <= 0.0 && 0.0 <= hi {
+                0.0
+            } else {
+                (lo + hi) / 2.0
+            };
+            for a in [lo, mid, hi] {
+                let r = Transform::rotation(1.0, 0.0, 0.0, a)
+                    .unwrap_or(Transform::IDENTITY)
+                    .rot;
+                out.push((r, format!("angle {}°", deg(a))));
+            }
+        }
+    }
+    out
+}
+
+/// `h` (a world-placed solid) turned by the joint-frame rotation `r` about the joint
+/// centre: `W · r · W⁻¹` with `W` the world joint frame.
+fn turn_in_joint(
+    backend: &mut impl crate::geom::GeometryBackend,
+    h: crate::geom::Handle,
+    w: &Transform,
+    r: &[[f64; 3]; 3],
+) -> crate::geom::GeometryResult<crate::geom::Handle> {
+    let wr = matmul(&w.rot, r);
+    let wt = [
+        [w.rot[0][0], w.rot[1][0], w.rot[2][0]],
+        [w.rot[0][1], w.rot[1][1], w.rot[2][1]],
+        [w.rot[0][2], w.rot[1][2], w.rot[2][2]],
+    ];
+    let world = Transform {
+        rot: matmul(&wr, &wt),
+        trans: [0.0; 3],
+    };
+    match world.axis_angle() {
+        Some((_, angle)) if angle.abs() < 1e-12 => Ok(h),
+        Some((axis, angle)) => {
+            crate::insertion::rotate_about_axis(backend, h, axis, w.trans, angle)
+        }
+        None => Err(crate::geom::GeometryError::new(
+            "a joint pose is not a proper rotation",
+        )),
+    }
+}
+
+/// Apply a rigid [`Transform`] to a backend handle (rotation about the origin, then the
+/// translation).
+pub fn apply_transform(
+    backend: &mut impl crate::geom::GeometryBackend,
+    h: crate::geom::Handle,
+    t: &Transform,
+) -> crate::geom::GeometryResult<crate::geom::Handle> {
+    let rotated = match t.axis_angle() {
+        Some((_, a)) if a.abs() < 1e-12 => h,
+        Some((axis, a)) => backend.rotate(h, axis[0], axis[1], axis[2], a)?,
+        None => {
+            return Err(crate::geom::GeometryError::new(
+                "a placement is not a proper rotation",
+            ))
+        }
+    };
+    if t.trans == [0.0; 3] {
+        Ok(rotated)
+    } else {
+        backend.translate(rotated, t.trans[0], t.trans[1], t.trans[2])
+    }
+}
+
+/// The world-placed handle of a joint FEATURE (the placed `j.ball` / `j.socket` …) of
+/// member `member`: `placement ∘ path(member → feature)` applied to the feature lowered
+/// on its own. `iface` is the joint interface provided on that feature.
+pub fn world_feature(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+    backend: &mut impl crate::geom::GeometryBackend,
+    member: usize,
+    iface: usize,
+) -> Option<crate::geom::Handle> {
+    let i = design.interfaces.get(iface)?;
+    let member_shape = graph.parts.get(member)?.shape;
+    let place = solved.placement(member)?;
+    let in_member = crate::assembly::interface_member_frame(design, iface, member_shape)
+        .ok()
+        .flatten()?;
+    let path = in_member.compose(&Transform::from_frame(&i.frame?).inverse());
+    let (h, _) = crate::geom::lower_shape_to(design, backend, i.face.shape).ok()?;
+    apply_transform(backend, h, &place.compose(&path)).ok()
+}
+
+/// The largest distance from `o` to a corner of `b` (a Lipschitz radius).
+pub fn reach_from(o: [f64; 3], b: &crate::geom::BBox) -> f64 {
+    let mut r: f64 = 0.0;
+    for &x in &[b.min[0], b.max[0]] {
+        for &y in &[b.min[1], b.max[1]] {
+            for &z in &[b.min[2], b.max[2]] {
+                r = r.max(((x - o[0]).powi(2) + (y - o[1]).powi(2) + (z - o[2]).powi(2)).sqrt());
+            }
+        }
+    }
+    r
+}
+
+/// RUN the kernel proofs of every joint of the design against `backend` (lowering the
+/// design once). Per joint:
+///
+///  - CROSS-CHECK (A6): at each probe pose of the operating set the mover is pulled
+///    straight out along the opening axis in steps of at most
+///    [`CROSS_CHECK_STEP_MM`] (and half the lip); some step must overlap the receiver.
+///    A pull that clears the receiver while the analytic proof says RETAINED is
+///    `E0735` — one side is wrong, and neither is trusted silently.
+///  - FREE BODIES: the mover minus its joint feature against the whole receiver, and
+///    the mover's feature against the receiver minus its feature (the feature pair is
+///    the analytic proof's) — certified over the WHOLE operating set by
+///    [`certify_min`] on the kernel distance (a point at radius `r` from the joint centre
+///    moves at most `r·ρ`). A sampled overlap is `E0734` naming the pose.
+///
+/// With the dependency-free stub every measurement is an error → INDETERMINATE.
+pub fn prove_kernel(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+    analytic: &[(JointSite, AnalyticProof)],
+    backend: &mut impl crate::geom::GeometryBackend,
+) -> Vec<KernelProof> {
+    let mut out = Vec::new();
+    if analytic.is_empty() {
+        return out;
+    }
+    let placements = match crate::geom::lower_with_placements(design, backend) {
+        Ok((_, p)) => p,
+        Err(diags) => {
+            let why = diags
+                .first()
+                .map(|d| d.message.clone())
+                .unwrap_or_else(|| "geometry could not be built".into());
+            for (site, _) in analytic {
+                out.push(KernelProof {
+                    connector: site.connector,
+                    cross_check: ProofLine::indeterminate(why.clone(), String::new()),
+                    free_bodies: ProofLine::indeterminate(why.clone(), String::new()),
+                });
+            }
+            return out;
+        }
+    };
+    for (site, proof) in analytic {
+        out.push(prove_kernel_one(
+            design,
+            graph,
+            solved,
+            site,
+            proof,
+            &placements,
+            backend,
+        ));
+    }
+    out
+}
+
+fn prove_kernel_one(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+    site: &JointSite,
+    proof: &AnalyticProof,
+    placements: &crate::geom::Placements,
+    backend: &mut impl crate::geom::GeometryBackend,
+) -> KernelProof {
+    let not = |why: &str| KernelProof {
+        connector: site.connector,
+        cross_check: ProofLine::indeterminate(why.to_string(), String::new()),
+        free_bodies: ProofLine::indeterminate(why.to_string(), String::new()),
+    };
+    let (Some(rm), Some(mm)) = (site.receiver, site.mover) else {
+        return not("the joint's parts are not members of the emitted assembly");
+    };
+    let Some(spec) = design.joints.get(site.joint) else {
+        return not("internal: missing joint spec");
+    };
+    let Some(conn) = design.connectors.get(site.connector) else {
+        return not("internal: missing connector");
+    };
+    let (Some(s_h), Some(m_h)) = (
+        graph
+            .parts
+            .get(rm)
+            .and_then(|p| crate::geom::placement_of(placements, p.shape)),
+        graph
+            .parts
+            .get(mm)
+            .and_then(|p| crate::geom::placement_of(placements, p.shape)),
+    ) else {
+        return not("a jointed part did not lower to a measurable solid");
+    };
+    let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, rm) else {
+        return not("the joint's world frame could not be derived");
+    };
+    let label = format!(
+        "{} joint `{}` ⟵ `{}`",
+        spec.label(),
+        site.names.0,
+        site.names.1
+    );
+    let cross_check = cross_check(backend, spec, &w, s_h, m_h, proof, &label);
+    let f_m = world_feature(design, graph, solved, backend, mm, conn.b);
+    let f_s = world_feature(design, graph, solved, backend, rm, conn.a);
+    let free_bodies = match (f_m, f_s) {
+        (Some(f_m), Some(f_s)) => free_bodies(backend, spec, &w, s_h, m_h, f_s, f_m),
+        _ => ProofLine::indeterminate(
+            "the joint features could not be placed in the kernel".into(),
+            String::new(),
+        ),
+    };
+    KernelProof {
+        connector: site.connector,
+        cross_check,
+        free_bodies,
+    }
+}
+
+fn cross_check(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    w: &Transform,
+    s_h: crate::geom::Handle,
+    m_h: crate::geom::Handle,
+    proof: &AnalyticProof,
+    label: &str,
+) -> ProofLine {
+    let axis = w.z_axis();
+    let Ok(sb) = backend.measure_bbox(s_h) else {
+        return ProofLine::indeterminate(
+            "the receiver's extent could not be measured".into(),
+            String::new(),
+        );
+    };
+    let step = CROSS_CHECK_STEP_MM.min(shell(&spec.sizing) / 2.0).max(0.05);
+    let proj = |b: &crate::geom::BBox| -> (f64, f64) {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for &x in &[b.min[0], b.max[0]] {
+            for &y in &[b.min[1], b.max[1]] {
+                for &z in &[b.min[2], b.max[2]] {
+                    let p = x * axis[0] + y * axis[1] + z * axis[2];
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        (lo, hi)
+    };
+    let mark = backend.arena_mark();
+    let mut blocked = 0usize;
+    let mut unblocked: Option<String> = None;
+    let mut unmeasured: Option<String> = None;
+    let poses = probe_poses(spec);
+    for (r, words) in &poses {
+        let res = (|| -> Result<bool, String> {
+            let posed = turn_in_joint(backend, m_h, w, r).map_err(|e| e.to_string())?;
+            let mb = backend.measure_bbox(posed).map_err(|e| e.to_string())?;
+            let travel = proj(&sb).1 - proj(&mb).0 + 1.0;
+            let v0 = backend
+                .common_volume(posed, s_h)
+                .map_err(|e| e.to_string())?;
+            if v0 > crate::insertion::MOTION_CLEARANCE_ALLOWANCE {
+                return Err(format!("the parts already overlap at {words}"));
+            }
+            let mut off = 0.05;
+            while off <= travel {
+                let moved = backend
+                    .translate(posed, axis[0] * off, axis[1] * off, axis[2] * off)
+                    .map_err(|e| e.to_string())?;
+                let v = backend
+                    .common_volume(moved, s_h)
+                    .map_err(|e| e.to_string())?;
+                if v > crate::insertion::MOTION_CLEARANCE_ALLOWANCE {
+                    return Ok(true);
+                }
+                off += step;
+            }
+            Ok(false)
+        })();
+        let _ = backend.arena_truncate(mark);
+        match res {
+            Ok(true) => blocked += 1,
+            Ok(false) => {
+                unblocked.get_or_insert(words.clone());
+            }
+            Err(e) => {
+                unmeasured.get_or_insert(e);
+            }
+        }
+    }
+    let analytic_retained = proof.retained.status == Status::Pass;
+    if let Some(pose) = unblocked {
+        if analytic_retained {
+            return ProofLine::fail(
+                "E0735",
+                None,
+                format!(
+                    "the kernel DISAGREES with the retention proof: at {pose} the real {} pulls \
+                     straight out of `{}`'s {} along the opening axis without touching it — \
+                     something in the built geometry (a later `cut`, a missing lip) opens the \
+                     joint",
+                    spec.kind.feature_names().0,
+                    label,
+                    spec.kind.feature_names().1
+                ),
+                "do not cut or fuse over the joint features after placing them; keep the \
+                 builder's socket / barrel intact around its opening"
+                    .to_string(),
+            );
+        }
+        return ProofLine::indeterminate(
+            format!("straight extraction is NOT blocked at {pose} (the analytic proof failed too)"),
+            String::new(),
+        );
+    }
+    if let Some(e) = unmeasured {
+        return ProofLine::indeterminate(format!("cross-check unmeasured: {e}"), String::new());
+    }
+    ProofLine::pass(
+        None,
+        format!(
+            "straight extraction along the opening axis is blocked at all {blocked} probed \
+             operating poses (agrees with the retention proof)"
+        ),
+    )
+}
+
+/// Stage-1 envelope test for a BALL joint's mover body (sound): every point of the
+/// mover's body lies at joint-`z ≥ h` (its lowest point, measured), so over the tilt
+/// cone (twist about its own axis keeps a half-space) it stays inside the union of the
+/// half-spaces `{x·n ≥ h}` for `n` within the cone — a solid of revolution built here
+/// (the tilted tangent planes + the spherical cap, chords inside the cap so the solid
+/// over-covers). The receiver keeping a positive distance from it proves the pair free.
+fn envelope_mover_clear(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    w: &Transform,
+    m_rest: crate::geom::Handle,
+    s_h: crate::geom::Handle,
+) -> bool {
+    let JointRange::Ball { tilt, .. } = spec.range else {
+        return false;
+    };
+    let mark = backend.arena_mark();
+    let ok = (|| -> Option<bool> {
+        let local = apply_transform(backend, m_rest, &w.inverse()).ok()?;
+        let h = backend.measure_bbox(local).ok()?.min[2];
+        if !(h.is_finite() && h > 0.0) {
+            return Some(false);
+        }
+        let sb = backend.measure_bbox(s_h).ok()?;
+        let big = reach_from(w.trans, &sb) + h + 5.0;
+        let (st, ct) = tilt.sin_cos();
+        let mut pts: Vec<(f64, f64)> = vec![(0.0, h)];
+        let n_arc = 16;
+        for i in 1..=n_arc {
+            let a = tilt * i as f64 / n_arc as f64;
+            pts.push((h * a.sin(), h * a.cos()));
+        }
+        // Along the tilted tangent plane to the box edge.
+        if st > 1e-12 {
+            let z_at_big = (h - big * st) / ct;
+            if z_at_big >= -big {
+                pts.push((big, z_at_big));
+                pts.push((big, big));
+            } else {
+                let r_at = (h + big * ct) / st;
+                pts.push((r_at, -big));
+                pts.push((big, -big));
+                pts.push((big, big));
+            }
+        } else {
+            pts.push((big, h));
+            pts.push((big, big));
+        }
+        pts.push((0.0, big));
+        let face = backend.profile(&pts).ok()?;
+        let solid = backend
+            .revolve_profile(face, crate::geom::ProfileAxis::Y, std::f64::consts::TAU)
+            .ok()?;
+        let world = apply_transform(backend, solid, w).ok()?;
+        let d = backend.distance(world, s_h).ok()?;
+        Some(d > KERNEL_CONTACT_MM)
+    })()
+    .unwrap_or(false);
+    let _ = backend.arena_truncate(mark);
+    ok
+}
+
+/// Stage-1 envelope test for a BALL joint's mover FEATURE against the receiver's body
+/// (sound): the ball stays inside its sphere and the neck (above the ball centre,
+/// thinner than the ball) never dips below `z = −R` over the tilt cone, so a receiver
+/// body entirely below that plane (measured) is clear.
+fn envelope_receiver_clear(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    w: &Transform,
+    s_rest: crate::geom::Handle,
+) -> bool {
+    if !matches!(spec.range, JointRange::Ball { .. }) {
+        return false;
+    }
+    let mark = backend.arena_mark();
+    let ok = apply_transform(backend, s_rest, &w.inverse())
+        .ok()
+        .and_then(|local| backend.measure_bbox(local).ok())
+        .is_some_and(|b| b.max[2] < -(spec.dims.d / 2.0) - KERNEL_CONTACT_MM);
+    let _ = backend.arena_truncate(mark);
+    ok
+}
+
+fn free_bodies(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    w: &Transform,
+    s_h: crate::geom::Handle,
+    m_h: crate::geom::Handle,
+    f_s: crate::geom::Handle,
+    f_m: crate::geom::Handle,
+) -> ProofLine {
+    let o = w.trans;
+    // The two pairs the analytic proof does not cover. A part that IS its feature has
+    // no rest (the cut is empty) — that pair is then vacuous.
+    let rest = |backend: &mut _, whole, feat| -> Result<Option<crate::geom::Handle>, String> {
+        let whole_v = crate::geom::GeometryBackend::volume(backend, whole)
+            .map_err(|e: crate::geom::GeometryError| e.to_string())?;
+        let feat_v = crate::geom::GeometryBackend::volume(backend, feat)
+            .map_err(|e: crate::geom::GeometryError| e.to_string())?;
+        if whole_v - feat_v <= 1e-6 * whole_v.max(1.0) {
+            return Ok(None);
+        }
+        crate::geom::GeometryBackend::cut(backend, whole, feat)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    };
+    let m_rest = match rest(backend, m_h, f_m) {
+        Ok(h) => h,
+        Err(e) => {
+            return ProofLine::indeterminate(format!("free motion unmeasured: {e}"), String::new())
+        }
+    };
+    let s_rest = match rest(backend, s_h, f_s) {
+        Ok(h) => h,
+        Err(e) => {
+            return ProofLine::indeterminate(format!("free motion unmeasured: {e}"), String::new())
+        }
+    };
+    let mut pairs: Vec<(crate::geom::Handle, crate::geom::Handle, &str)> = Vec::new();
+    let mut by_envelope = 0usize;
+    if let Some(mr) = m_rest {
+        // Stage 1 (sound, a few booleans): the mover's body above a plane, swept over
+        // the tilt cone, stays inside the union of the plane's tilted half-spaces.
+        if envelope_mover_clear(backend, spec, w, mr, s_h) {
+            by_envelope += 1;
+        } else {
+            pairs.push((mr, s_h, "the moving part's body"));
+        }
+    }
+    if let Some(sr) = s_rest {
+        if envelope_receiver_clear(backend, spec, w, sr) {
+            by_envelope += 1;
+        } else {
+            pairs.push((f_m, sr, "the moving part's joint feature"));
+        }
+    }
+    let (lo, hi, radius): ([f64; 3], [f64; 3], PoseRadius) = match spec.range {
+        JointRange::Ball { tilt, twist } => {
+            let tw = twist.min(std::f64::consts::PI);
+            (
+                [0.0, 0.0, -tw],
+                [tilt, std::f64::consts::TAU, tw],
+                ball_pose_radius,
+            )
+        }
+        JointRange::Hinge { lo, hi } => ([lo, 0.0, 0.0], [hi, 0.0, 0.0], |h, _| h[0]),
+    };
+    let pose_of = |p: &[f64; 3]| -> [[f64; 3]; 3] {
+        match spec.range {
+            JointRange::Ball { .. } => ball_pose(p[0], p[1], p[2]),
+            JointRange::Hinge { .. } => {
+                Transform::rotation(1.0, 0.0, 0.0, p[0])
+                    .unwrap_or(Transform::IDENTITY)
+                    .rot
+            }
+        }
+    };
+    let words = |p: &[f64; 3]| -> String {
+        match spec.kind {
+            JointKind::Ball => format!(
+                "tilt {}° toward {}°, twist {}°",
+                deg(p[0]),
+                deg(p[1]),
+                deg(p[2])
+            ),
+            JointKind::Hinge => format!("angle {}°", deg(p[0])),
+        }
+    };
+    let mut min_clear = f64::INFINITY;
+    let mut boxes = 0usize;
+    for (moving, fixed, what) in pairs {
+        let Ok(mb) = backend.measure_bbox(moving) else {
+            return ProofLine::indeterminate(
+                "a moving body's extent could not be measured".into(),
+                String::new(),
+            );
+        };
+        let lip = reach_from(o, &mb);
+        let mark = backend.arena_mark();
+        let mut error: Option<String> = None;
+        let mut collision: Option<([f64; 3], f64)> = None;
+        let cert = certify_min(
+            lo,
+            hi,
+            KERNEL_CONTACT_MM,
+            |_, rho, v| v - lip * rho,
+            radius,
+            |p| {
+                let r = pose_of(p);
+                let v = (|| -> Result<f64, String> {
+                    let posed = turn_in_joint(backend, moving, w, &r).map_err(|e| e.to_string())?;
+                    let d = backend.distance(posed, fixed).map_err(|e| e.to_string())?;
+                    if d < KERNEL_CONTACT_MM {
+                        let v = backend
+                            .common_volume(posed, fixed)
+                            .map_err(|e| e.to_string())?;
+                        if v > crate::insertion::MOTION_CLEARANCE_ALLOWANCE {
+                            collision.get_or_insert((*p, v));
+                        }
+                    }
+                    Ok(d)
+                })();
+                let _ = backend.arena_truncate(mark);
+                match v {
+                    Ok(d) => d,
+                    Err(e) => {
+                        error.get_or_insert(e);
+                        f64::NAN
+                    }
+                }
+            },
+            KERNEL_FREE_BUDGET,
+        );
+        match cert {
+            Certified::Pass { worst, .. } => {
+                min_clear = min_clear.min(worst);
+                boxes += 1;
+            }
+            Certified::Fail { at, value } => {
+                if let Some((p, v)) = collision {
+                    return ProofLine::fail(
+                        "E0734",
+                        Some(-v),
+                        format!(
+                            "NOT FREE: at {} {what} collides with the other part ({}mm³ \
+                             overlap) inside the operating range ({})",
+                            words(&p),
+                            num(v),
+                            spec.range.describe()
+                        ),
+                        "give the parts more room around the joint (move the bodies away from \
+                         the joint centre) or reduce the operating range"
+                            .to_string(),
+                    );
+                }
+                return ProofLine::indeterminate(
+                    format!(
+                        "{what} touches the other part at {} ({}mm apart) — contact is not a \
+                         proven clearance",
+                        words(&at),
+                        num(value)
+                    ),
+                    "leave a clearance around the joint".to_string(),
+                );
+            }
+            Certified::Indeterminate { worst, evaluated } => {
+                if let Some(e) = error {
+                    return ProofLine::indeterminate(
+                        format!("free motion unmeasured: {e}"),
+                        String::new(),
+                    );
+                }
+                return ProofLine::indeterminate(
+                    format!(
+                        "the free motion of {what} could not be certified within {evaluated} \
+                         poses (closest approach {}mm)",
+                        num(worst)
+                    ),
+                    "leave more clearance around the joint or narrow the operating range"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    if boxes == 0 {
+        return ProofLine::pass(
+            None,
+            if by_envelope > 0 {
+                format!(
+                    "the parts' bodies stay clear over the whole operating set ({}): each \
+                     lies outside the other's swept envelope (kernel-checked)",
+                    spec.range.describe()
+                )
+            } else {
+                "nothing besides the joint features to collide".into()
+            },
+        );
+    }
+    ProofLine::pass(
+        Some(min_clear),
+        format!(
+            "the parts' bodies keep ≥ 0mm clearance over the whole operating set ({}; closest \
+             sampled {}mm; certified by kernel distances)",
+            spec.range.describe(),
+            num(min_clear)
+        ),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The per-joint report (what `datum assembly` prints and the pre-write gate enforces)
+// ---------------------------------------------------------------------------
+
+/// One joint's full verdict: the analytic proofs and the kernel proofs.
+#[derive(Clone, Debug)]
+pub struct JointRow {
+    /// The site (parts, names, manufacturing).
+    pub site: JointSite,
+    /// A short label (`ball snap Ø10mm`).
+    pub label: String,
+    /// The operating range in words.
+    pub range: String,
+    /// The analytic proofs.
+    pub analytic: AnalyticProof,
+    /// The kernel proofs.
+    pub kernel: KernelProof,
+}
+
+impl JointRow {
+    /// The joined status of every proof of the joint.
+    pub fn status(&self) -> Status {
+        worst(
+            self.analytic.status(),
+            worst(
+                self.kernel.cross_check.status,
+                self.kernel.free_bodies.status,
+            ),
+        )
+    }
+}
+
+/// Every joint's verdict (D13: run before any file is written).
+#[derive(Clone, Debug, Default)]
+pub struct JointReport {
+    /// One row per `joint(...)`, in connector order.
+    pub rows: Vec<JointRow>,
+}
+
+impl JointReport {
+    /// Whether the design has any joint to prove.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The joined status (`Pass` for no joints).
+    pub fn status(&self) -> Status {
+        self.rows
+            .iter()
+            .fold(Status::Pass, |s, r| worst(s, r.status()))
+    }
+
+    /// `(passed, failed, indeterminate)` joint counts.
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let mut c = (0, 0, 0);
+        for r in &self.rows {
+            match r.status() {
+                Status::Pass => c.0 += 1,
+                Status::Fail => c.1 += 1,
+                Status::Indeterminate => c.2 += 1,
+            }
+        }
+        c
+    }
+
+    /// The diagnostics of the KERNEL proofs (the analytic ones are reported by
+    /// `check`): an error per FAIL, a `W0721` warning per INDETERMINATE.
+    pub fn kernel_diagnostics(&self) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for r in &self.rows {
+            let head = format!(
+                "{} joint `{}` ⟵ `{}`",
+                r.label, r.site.names.0, r.site.names.1
+            );
+            for l in [&r.kernel.cross_check, &r.kernel.free_bodies] {
+                match l.status {
+                    Status::Fail => out.push(error(
+                        l.code,
+                        format!("{head}: {}. Fix: {}", l.detail, l.fix),
+                        r.site.span,
+                    )),
+                    Status::Indeterminate => out.push(
+                        Diagnostic::warning(
+                            format!(
+                                "{head}: kernel proof INDETERMINATE — {}{}",
+                                l.detail,
+                                if l.fix.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" ({})", l.fix)
+                                }
+                            ),
+                            r.site.span,
+                        )
+                        .with_code("W0721"),
+                    ),
+                    Status::Pass => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// The per-joint proof table (deterministic text).
+    pub fn render_table(&self) -> String {
+        let mut t = String::new();
+        if self.rows.is_empty() {
+            return t;
+        }
+        t.push_str("Joint proofs (worst-case tolerances):\n");
+        for (i, r) in self.rows.iter().enumerate() {
+            t.push_str(&format!(
+                "  joint #{i} {} `{}` ⟵ `{}` ({})\n",
+                r.label, r.site.names.0, r.site.names.1, r.range
+            ));
+            let mut lines: Vec<(&str, &ProofLine)> = Vec::new();
+            if let Some(s) = &r.analytic.setup {
+                lines.push(("setup", s));
+            }
+            lines.push(("assembleable", &r.analytic.assembleable));
+            lines.push(("retained", &r.analytic.retained));
+            lines.push(("free", &r.analytic.free));
+            lines.push(("cross-check", &r.kernel.cross_check));
+            lines.push(("free bodies", &r.kernel.free_bodies));
+            for (name, l) in lines {
+                t.push_str(&format!(
+                    "    {name:<13} {:<13} {}\n",
+                    l.status.tag(),
+                    l.detail
+                ));
+            }
+            let retention = match (&r.analytic.escape, r.status()) {
+                (_, Status::Fail) => "NOT PROVEN".to_string(),
+                (Some(e), _) => format!(
+                    "CONDITIONAL — comes apart if {} (retention lost {}, {}° past the range) [W0720]",
+                    e.pose,
+                    e.lost,
+                    deg(e.distance.max(0.0))
+                ),
+                (None, Status::Indeterminate) => "NOT PROVEN (indeterminate)".to_string(),
+                (None, Status::Pass) => "UNCONDITIONAL (snap)".to_string(),
+            };
+            t.push_str(&format!("    {:<13} {retention}\n", "retention"));
+        }
+        let (p, f, i) = self.counts();
+        t.push_str(&format!(
+            "joint proofs: {} joint(s) — {p} passed, {f} failed, {i} indeterminate\n",
+            self.rows.len()
+        ));
+        t
+    }
+}
+
+/// RUN every proof of every joint of `design` (analytic + kernel) — the D13 gate's
+/// work. Kernel-free designs (no `joint(...)`) return an empty report at once.
+pub fn report(design: &Design, backend: &mut impl crate::geom::GeometryBackend) -> JointReport {
+    if design.joints.is_empty() || !design.connectors.iter().any(|c| c.kind.joint().is_some()) {
+        return JointReport::default();
+    }
+    let graph = crate::assembly::build_graph(design);
+    let solved = crate::assembly::solve(design, &graph);
+    let analytic: Vec<(JointSite, AnalyticProof)> = joint_sites(design, &graph)
+        .into_iter()
+        .filter_map(|site| {
+            let spec = design.joints.get(site.joint)?;
+            let p = prove_analytic(spec, &site);
+            Some((site, p))
+        })
+        .collect();
+    let kernel = prove_kernel(design, &graph, &solved, &analytic, backend);
+    let mut rows = Vec::new();
+    for ((site, a), k) in analytic.into_iter().zip(kernel) {
+        let Some(spec) = design.joints.get(site.joint) else {
+            continue;
+        };
+        rows.push(JointRow {
+            label: spec.label(),
+            range: spec.range.describe(),
+            site,
+            analytic: a,
+            kernel: k,
+        });
+    }
+    JointReport { rows }
+}
+
+/// The CERTIFIED INTERFERENCE region of a snap joint (OV3), in WORLD coordinates for
+/// the joint frame `w`: the inner rim of the receiver's hooks, `deflection` deep (the
+/// proven worst-case finger deflection), over the hooks' height. Inserting the feature
+/// may pass through receiver material ONLY inside it, only along the joint axis; the
+/// insertion solver carves exactly this region out of the receiver for the joint pair,
+/// so every other overlap (deeper, elsewhere, another part) is still a collision.
+/// `None` for a keyed joint.
+pub fn certified_region(
+    spec: &JointSpec,
+    deflection: f64,
+    w: &Transform,
+    backend: &mut impl crate::geom::GeometryBackend,
+) -> Option<crate::geom::Handle> {
+    if !(spec.style.is_snap() && deflection.is_finite() && deflection > 0.0) {
+        return None;
+    }
+    let dm = &spec.dims;
+    let ro = dm.opening / 2.0;
+    let eps = 0.05;
+    let z0 = dm.hook_z - deflection - eps;
+    let h = dm.lip_top + eps - z0;
+    let local = match spec.kind {
+        JointKind::Ball => {
+            let outer = backend.cylinder(2.0 * (ro + deflection), h).ok()?;
+            let inner = backend.cylinder(2.0 * (ro - eps), h + 2.0).ok()?;
+            let inner = backend.translate(inner, 0.0, 0.0, -1.0).ok()?;
+            let ring = backend.cut(outer, inner).ok()?;
+            backend.translate(ring, 0.0, 0.0, z0).ok()?
+        }
+        JointKind::Hinge => {
+            let len = dm.length + 2.0;
+            let thick = deflection + eps;
+            let a = backend.box3(len, thick, h).ok()?;
+            let a = backend.translate(a, -len / 2.0, ro - eps, z0).ok()?;
+            let b = backend.box3(len, thick, h).ok()?;
+            let b = backend
+                .translate(b, -len / 2.0, -ro - deflection, z0)
+                .ok()?;
+            backend.fuse(a, b).ok()?
+        }
+    };
+    apply_transform(backend, local, w).ok()
+}
+
+/// The worst-case finger deflection of a snap joint for size tolerances `tm` / `tr`.
+pub fn snap_deflection(spec: &JointSpec, tm: f64, tr: f64) -> f64 {
+    ((spec.dims.d + tm) - (spec.dims.opening - tr)) / 2.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::compile;
+
+    fn codes(r: &crate::pipeline::CompileResult) -> Vec<String> {
+        r.diagnostics
+            .iter()
+            .filter_map(|d| d.code.clone())
+            .collect()
+    }
+
+    /// A two-part ball joint source: the receiver `a` (socket on a plate) and the
+    /// mover `b` (ball hanging from a plate above), `extra` statements before `emit`.
+    fn ball_src(process: &str, args: &str, extra: &str) -> String {
+        format!(
+            "fn main() {{
+                {process}
+                let j = ball_joint({args});
+                let sock = move(j.socket, 0mm, 0mm, j.receiver_bottom);
+                let a = fuse(move(box(40mm, 40mm, 4mm), -20mm, -20mm, -4mm), sock);
+                let ball = move(j.ball, 0mm, 0mm, j.receiver_bottom);
+                let b = fuse(move(box(40mm, 40mm, 4mm), -20mm, -20mm, j.receiver_bottom + j.mover_top), ball);
+                joint(sock, ball);
+                {extra}
+                emit assembly(a, b);
+            }}"
+        )
+    }
+
+    fn hinge_src(process: &str, args: &str, extra: &str) -> String {
+        format!(
+            "fn main() {{
+                {process}
+                let j = hinge_joint({args});
+                let barrel = move(j.barrel, 0mm, 0mm, j.receiver_bottom);
+                let a = fuse(move(box(40mm, 40mm, 4mm), -20mm, -20mm, -4mm), barrel);
+                let pin = move(j.pin, 0mm, 0mm, j.receiver_bottom);
+                let b = fuse(move(box(40mm, 40mm, 4mm), -20mm, -20mm, j.receiver_bottom + j.mover_top), pin);
+                joint(barrel, pin);
+                {extra}
+                emit assembly(a, b);
+            }}"
+        )
+    }
+
+    /// The analytic proof of the design's only joint.
+    fn proof_of(src: &str) -> (AnalyticProof, crate::ir::Design) {
+        let r = crate::pipeline::compile_up_to(src, crate::pipeline::Phase::Eval);
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let design = r
+            .design
+            .clone()
+            .or_else(|| compile(src).design)
+            .expect("design");
+        let graph = crate::assembly::build_graph(&design);
+        let sites = joint_sites(&design, &graph);
+        assert_eq!(sites.len(), 1);
+        let p = prove_analytic(&design.joints[0], &sites[0]);
+        (p, design)
+    }
+
+    #[test]
+    fn every_style_sizes_builds_and_proves_at_the_design_settings() {
+        for (src, keyed) in [
+            (
+                ball_src("process fdm;", "10mm, 20deg, 30deg, keyed", ""),
+                true,
+            ),
+            (
+                ball_src(
+                    "process fdm;",
+                    "10mm, 25deg, 360deg, snap",
+                    "a.material = petg;",
+                ),
+                false,
+            ),
+            (
+                hinge_src("process fdm;", "8mm, 12mm, -30deg, 30deg, keyed", ""),
+                true,
+            ),
+            (
+                hinge_src(
+                    "process fdm;",
+                    "5mm, 12mm, -90deg, 90deg, snap",
+                    "a.material = pla;",
+                ),
+                false,
+            ),
+        ] {
+            let r = compile(&src);
+            assert!(r.accepted(), "{src}\n{:?}", r.diagnostics);
+            let c = codes(&r);
+            assert_eq!(c.contains(&"W0720".to_string()), keyed, "{c:?}");
+            let d = r.design.expect("design");
+            assert_eq!(d.joints.len(), 1);
+            let graph = crate::assembly::build_graph(&d);
+            let sites = joint_sites(&d, &graph);
+            let p = prove_analytic(&d.joints[0], &sites[0]);
+            assert_eq!(p.status(), Status::Pass, "{p:#?}");
+            // The two parts are fully accounted for: the joint's freedom is intended.
+            let solved = crate::assembly::solve(&d, &graph);
+            assert!(!crate::assembly::loose_parts(&d, &graph, &solved).has_loose());
+        }
+    }
+
+    #[test]
+    fn fits_grow_with_the_running_clearance() {
+        let (_, a) = proof_of(&ball_src("process fdm;", "10mm, 20deg, 30deg, keyed", ""));
+        let (_, b) = proof_of(&ball_src(
+            "process fdm { running_clearance: 0.4mm };",
+            "10mm, 20deg, 30deg, keyed",
+            "",
+        ));
+        let (da, db) = (a.joints[0].dims, b.joints[0].dims);
+        assert!(
+            (db.cavity_d - da.cavity_d - 0.2).abs() < 1e-9,
+            "{da:?} {db:?}"
+        );
+        assert!((da.flats - db.flats - 0.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_thin_dip_between_samples_is_found_not_stepped_over() {
+        // A steep, narrow notch at x = 0.3712 (width 2e-3): a 9-point grid misses it.
+        let f = |p: &[f64; 3]| 1.0 - 2.0 * (1.0 - (p[0] - 0.3712).abs() / 1e-3).max(0.0);
+        let grid_min = (0..9)
+            .map(|i| f(&[i as f64 / 8.0, 0.0, 0.0]))
+            .fold(f64::INFINITY, f64::min);
+        assert!(grid_min >= 0.5, "the naive grid must miss the dip");
+        let v = certify_min(
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            0.5,
+            |_, rho, v| v - 2000.0 * rho,
+            |h, _| h[0],
+            f,
+            100_000,
+        );
+        assert!(
+            matches!(v, Certified::Fail { at, .. } if (at[0] - 0.3712).abs() < 1e-3),
+            "{v:?}"
+        );
+        // The same smooth function without the notch is PROVEN.
+        let g = |p: &[f64; 3]| 1.0 + 0.1 * p[0];
+        let v = certify_min(
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            0.5,
+            |_, rho, v| v - 0.1 * rho,
+            |h, _| h[0],
+            g,
+            1000,
+        );
+        assert!(matches!(v, Certified::Pass { .. }), "{v:?}");
+    }
+
+    #[test]
+    fn keyed_hinge_retention_flips_exactly_at_the_loss_angle() {
+        let (p, d) = proof_of(&hinge_src(
+            "process fdm;",
+            "8mm, 12mm, -30deg, 30deg, keyed",
+            "",
+        ));
+        assert_eq!(p.retained.status, Status::Pass);
+        let spec = &d.joints[0];
+        let graph = crate::assembly::build_graph(&d);
+        let site = &joint_sites(&d, &graph)[0];
+        // The loss half-angle from the escape report: just inside passes, just outside fails.
+        let e = p.escape.expect("keyed escape");
+        let lost = std::f64::consts::FRAC_PI_6 + e.distance;
+        for (hi, ok) in [(lost - 1e-4, true), (lost + 1e-4, false)] {
+            let mut s = spec.clone();
+            s.range = JointRange::Hinge { lo: -hi, hi };
+            let q = prove_analytic(&s, site);
+            assert_eq!(
+                q.retained.status == Status::Pass,
+                ok,
+                "hi={hi} {:#?}",
+                q.retained
+            );
+            if !ok {
+                assert_eq!(q.retained.code, "E0730");
+            }
+        }
+    }
+
+    #[test]
+    fn worst_case_tolerance_flips_free_and_retained() {
+        // A receiver printed less accurately than the joint was sized for: the ball
+        // binds once the two parts' tolerances exceed twice the running clearance.
+        // Sized at ±0.2mm with a 0.3mm running clearance: the mover (±0.2) and the
+        // receiver together may eat 2 × 0.3mm — the receiver flips at ±0.4mm.
+        for (tol, free) in [("0.39mm", true), ("0.41mm", false)] {
+            let src = ball_src(
+                "process fdm;",
+                "10mm, 20deg, 30deg, keyed",
+                &format!("a.process = fdm {{ xy_tolerance: {tol} }};"),
+            );
+            let (p, _) = proof_of(&src);
+            assert_eq!(p.free.status == Status::Pass, free, "{tol}: {:#?}", p.free);
+            if !free {
+                assert_eq!(p.free.code, "E0733");
+                let r = compile(&src);
+                assert!(codes(&r).contains(&"E0733".to_string()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_keyed_ball_with_a_full_twist_is_e0731() {
+        let r = compile(&ball_src("process fdm;", "10mm, 20deg, 360deg, keyed", ""));
+        assert!(
+            codes(&r).contains(&"E0731".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+        let msg = &r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0731"))
+            .unwrap()
+            .message;
+        assert!(
+            msg.contains("twisted 90° about the neck") && msg.contains("snap"),
+            "{msg}"
+        );
+        let r = compile(&hinge_src(
+            "process fdm;",
+            "5mm, 12mm, 0deg, 360deg, keyed",
+            "",
+        ));
+        assert!(
+            codes(&r).contains(&"E0731".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn the_keyed_warning_names_the_escape_pose_and_its_distance() {
+        let r = compile(&ball_src("process fdm;", "10mm, 20deg, 30deg, keyed", ""));
+        let w = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("W0720"))
+            .expect("W0720");
+        assert!(
+            w.message
+                .contains("comes apart if twisted 90° about the neck"),
+            "{}",
+            w.message
+        );
+        assert!(w.message.contains("past the"), "{}", w.message);
+        // A snap joint is unconditional: no W0720.
+        let r = compile(&ball_src(
+            "process fdm;",
+            "10mm, 20deg, 360deg, snap",
+            "a.material = petg;",
+        ));
+        assert!(!codes(&r).contains(&"W0720".to_string()));
+    }
+
+    #[test]
+    fn snap_over_strain_and_missing_material_are_e_codes() {
+        // The socket printed much less accurately: the fingers must bend further.
+        let src = ball_src(
+            "process fdm;",
+            "10mm, 20deg, 360deg, snap",
+            "a.material = petg; a.process = fdm { xy_tolerance: 0.3mm };",
+        );
+        let r = compile(&src);
+        assert!(
+            codes(&r).contains(&"E0728".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+        let m = &r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0728"))
+            .unwrap()
+            .message;
+        assert!(m.contains("permissible") && m.contains("petg"), "{m}");
+        // No material on the socket part: E0726 with the fix.
+        let r = compile(&ball_src("process fdm;", "10mm, 20deg, 360deg, snap", ""));
+        let d = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0726"))
+            .expect("E0726");
+        assert!(d.message.contains("a.material = petg;"), "{}", d.message);
+        // A metal has no permissible snap strain: indeterminate, never a pass.
+        let r = compile(&ball_src(
+            "",
+            "10mm, 20deg, 360deg, snap",
+            "a.process = fdm; b.process = fdm; a.material = aluminium_6061;",
+        ));
+        let c = codes(&r);
+        assert!(
+            c.contains(&"W0721".to_string()) || c.contains(&"E0708".to_string()),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn no_fdm_process_is_e0725() {
+        let r = compile(&ball_src("", "10mm, 20deg, 30deg, keyed", ""));
+        assert!(
+            codes(&r).contains(&"E0725".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn builder_and_connector_errors_are_localized() {
+        let bad = [
+            (
+                "process fdm; let j = ball_joint(10mm, 95deg, 30deg, keyed); emit j.socket;",
+                "E0720",
+            ),
+            (
+                "process fdm; let j = ball_joint(10mm, 20deg, 30deg, clip); emit j.socket;",
+                "E0721",
+            ),
+            (
+                "process fdm; let j = ball_joint(2mm, 20deg, 30deg, keyed); emit j.socket;",
+                "E0722",
+            ),
+            (
+                "process fdm; let j = ball_joint(10mm, 80deg, 30deg, keyed); emit j.socket;",
+                "E0722",
+            ),
+            (
+                "process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed, petg); emit j.socket;",
+                "E0720",
+            ),
+            (
+                "process fdm; let j = hinge_joint(5mm, 12mm, 10deg, 10deg, snap); emit j.barrel;",
+                "E0720",
+            ),
+            (
+                "process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); emit j.pin;",
+                "E0724",
+            ),
+            (
+                "process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); \
+                 let a = fuse(box(1mm, 1mm, 1mm), j.socket); joint(a, j.ball); emit a;",
+                "E0723",
+            ),
+            (
+                "process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); \
+                 let k = ball_joint(10mm, 20deg, 30deg, keyed); joint(j.socket, k.ball); \
+                 emit j.socket;",
+                "E0723",
+            ),
+            (
+                "process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); \
+                 joint(j.ball, move(j.ball, 1mm, 0mm, 0mm)); emit j.socket;",
+                "E0723",
+            ),
+        ];
+        for (body, code) in bad {
+            let r = compile(&format!("fn main() {{ {body} }}"));
+            assert!(
+                codes(&r).contains(&code.to_string()),
+                "{body}: {:?}",
+                r.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn a_tilt_too_large_names_the_largest_feasible_tilt() {
+        let r = compile("fn main() { process fdm; let j = ball_joint(10mm, 80deg, 30deg, snap); emit j.socket; }");
+        let d = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0722"))
+            .expect("E0722");
+        assert!(
+            d.message.contains("reduce the tilt to at most"),
+            "{}",
+            d.message
+        );
+    }
+
+    #[test]
+    fn the_joint_spec_is_deterministic() {
+        let src = ball_src(
+            "process fdm;",
+            "10mm, 25deg, 360deg, snap",
+            "a.material = petg;",
+        );
+        let a = format!("{:?}", compile(&src).design);
+        let b = format!("{:?}", compile(&src).design);
+        assert_eq!(a, b);
+    }
 }
