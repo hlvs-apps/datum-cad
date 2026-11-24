@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__linear_pattern_wrong_arity_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1840 bytes, sha256 dc47ae9612f50b19457a2cb0ce34dd258c1a91d095ba3c2b3ff3312f8e093bba
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `linear_pattern` takes 4 argument(s), found 3
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__linear_pattern_wrong_arity_is_rejected.datum:5:24 ]
+   │
+ 5 │                 return linear_pattern(peg, 5, 10.0mm);
+   │                        ───────────────┬──────────────  
+   │                                       ╰──────────────── `linear_pattern` takes 4 argument(s), found 3
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__linear_pattern_wrong_arity_is_rejected.datum` rejected with 1 error
+----- end -----

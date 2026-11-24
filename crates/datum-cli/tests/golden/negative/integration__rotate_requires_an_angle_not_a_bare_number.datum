@@ -1,0 +1,7 @@
+
+        fn main() { process fdm; emit f(); }
+        fn f() -> Solid {
+            let block = box(20.0mm, 20.0mm, 20.0mm);
+            return rotate(block, 1, 0, 0, 90);
+        }
+    

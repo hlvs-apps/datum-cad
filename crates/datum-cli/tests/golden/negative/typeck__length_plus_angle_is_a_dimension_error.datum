@@ -1,0 +1,6 @@
+
+            fn f() -> Length {
+                let x: Length = 2.0mm + 20deg;
+                return x;
+            }
+        

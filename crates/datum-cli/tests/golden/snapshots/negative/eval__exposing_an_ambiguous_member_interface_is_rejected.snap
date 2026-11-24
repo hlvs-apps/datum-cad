@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__exposing_an_ambiguous_member_interface_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1907 bytes, sha256 3bf267cb32b7dcd8203edd0bca5093d752acc7e6d264ca51f20653e215a09821
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0317] Error: ambiguous interface `deck`: 2 open interfaces with that name are exposed across the assembly's members; expose a distinctly-named mounting interface on a single member
+    ╭─[ crates/datum-cli/tests/golden/negative/eval__exposing_an_ambiguous_member_interface_is_rejected.datum:13:22 ]
+    │
+ 13 │                 bolt(br.deck, lid.deck, cap_screw(M8, 40));
+    │                      ───┬───  
+    │                         ╰───── ambiguous interface `deck`: 2 open interfaces with that name are exposed across the assembly's members; expose a distinctly-named mounting interface on a single member
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__exposing_an_ambiguous_member_interface_is_rejected.datum` rejected with 1 error
+----- end -----

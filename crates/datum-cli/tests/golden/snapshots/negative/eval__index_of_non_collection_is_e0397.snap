@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__index_of_non_collection_is_e0397.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1033 bytes, sha256 0181410a37ffa2e1104f2c87da8bcb8080bf3bf3adcc09dcd5d4ab77421eba96
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0118] Error: cannot index a value of type `Count`
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__index_of_non_collection_is_e0397.datum:4:24 ]
+   │
+ 4 │                 return n[0];
+   │                        ┬  
+   │                        ╰── cannot index a value of type `Count`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__index_of_non_collection_is_e0397.datum` rejected with 1 error
+----- end -----

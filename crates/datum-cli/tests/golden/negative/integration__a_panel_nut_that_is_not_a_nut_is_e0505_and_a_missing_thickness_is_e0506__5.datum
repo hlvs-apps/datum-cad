@@ -1,0 +1,15 @@
+
+        struct Panel { d: Length, t: Length }
+        struct Hole { d: Length }
+        fn main() { emit a(); }
+        fn a() -> Part {
+            let z: Axis = datum_z();
+            let plate = cut(box(40.0mm, 40.0mm, 2.0mm), move(cylinder(8.4mm, 4.0mm, z), 20.0mm, 20.0mm, -1.0mm));
+            provide(plate.hole, Panel { d: 8.4mm, t: 2.0mm }, move(cylinder(8.4mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm));
+            let socket = fuse(cylinder(14.0mm, 1.5mm, z), move(cylinder(8.0mm, 15.0mm, z), 0.0mm, 0.0mm, -15.0mm));
+            provide(socket.flange, Hole { d: 8.4mm }, cylinder(14.0mm, 1.5mm, z));
+            let nut_solid = cut(extrude(regular_profile(6, 13.0mm), 6.0mm, z), move(cylinder(8.0mm, 8.0mm, z), 0.0mm, 0.0mm, -1.0mm));
+            panel_mount(plate.hole, socket.flange, hex_nut(M8), hex_nut(M8));
+            return assembly(plate, socket);
+        }
+    

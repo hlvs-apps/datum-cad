@@ -1,0 +1,22 @@
+// Golden VALUE fixture: derived parameter defaults (`inset = w * tan(draft)`), tuple
+// destructuring, a Count multiplier, and a cut whose tool position is computed — the
+// snapshot pins the evaluated parameter values and every shape's numbers.
+fn main() {
+    process fdm;
+    emit clip_body();
+}
+
+fn halves(w: Length) -> (Length, Length) {
+    return (w * 0.5, w / 3);
+}
+
+pub fn clip_body(w: Length = 18.0mm, draft: Angle = 7.5deg,
+                 inset: Length = w * tan(draft), wall: Length = inset + 1.2mm,
+                 teeth: Count = 3) -> Solid {
+    let (a, b) = halves(w);
+    require(inset > 2.0mm);
+    require(teeth * a > 26.0mm);
+    let body = box(w, a + b, wall);
+    let hole = cylinder(b, wall + 2.0mm, datum_z());
+    return cut(body, move(hole, w / 2, (a + b) / 2, -1.0mm));
+}

@@ -1,0 +1,8 @@
+
+            fn f() {
+                let axis: Axis = datum_z();
+                let x = cylinder(2.0mm, 1.0mm, axis);
+                let y = cylinder(4.0mm, 1.0mm, axis);
+                let (a, b, c) = (x, y);
+            }
+        

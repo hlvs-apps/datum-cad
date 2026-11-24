@@ -1,0 +1,8 @@
+
+            fn bad() -> Solid {
+                let axis: Axis = datum_z();
+                let xs: [Solid] = [cylinder(2.0mm, 1.0mm, axis)];
+                return xs[1 / 2];
+            }
+            fn main() { process fdm; emit bad(); }
+        

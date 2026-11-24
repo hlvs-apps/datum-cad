@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/units__division_by_zero_is_error_not_nan.datum
+exit: 1
+stdout: 0 bytes
+stderr: 979 bytes, sha256 3656f089b64b3d6952e0ac07b1815cb76d8c1fdfbd151c0a2ed9b4efe009dd9c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0305] Error: division by zero
+   ╭─[ crates/datum-cli/tests/golden/negative/units__division_by_zero_is_error_not_nan.datum:9:13 ]
+   │
+ 9 │     let x = 2.0mm / 0;
+   │             ────┬────  
+   │                 ╰────── division by zero
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/units__division_by_zero_is_error_not_nan.datum` rejected with 1 error
+----- end -----

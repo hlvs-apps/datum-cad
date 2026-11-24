@@ -1934,6 +1934,17 @@ pub fn format_quantity(q: &Quantity) -> String {
         Dimension::Angle => format!("{}deg", trim_float(q.value * 180.0 / std::f64::consts::PI)),
         // A bare count and a pure ratio both render as a unit-less number.
         Dimension::Count | Dimension::Dimensionless => trim_float(q.value),
+        // Any other dimension renders in its canonical unit: glued like a source
+        // literal when that unit IS a literal suffix (`20N`, `30MPa`), else after a
+        // space (`6 mm²`, `2 N·mm/rad`, `0.5 1/mm`) so the number stays unambiguous.
+        other => {
+            let unit = other.canonical_unit();
+            if crate::units::unit_suffix(&unit).is_some() {
+                format!("{}{}", trim_float(q.value), unit)
+            } else {
+                format!("{} {}", trim_float(q.value), unit)
+            }
+        }
     }
 }
 

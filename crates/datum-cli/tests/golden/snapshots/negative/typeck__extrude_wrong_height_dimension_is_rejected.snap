@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__extrude_wrong_height_dimension_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2037 bytes, sha256 f933eef53339103f24bd3716bcef89ef29c43ae77bd8d11a07e7374c02b2c1e0
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `extrude` expects `Length`, found `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__extrude_wrong_height_dimension_is_rejected.datum:3:62 ]
+   │
+ 3 │                 return extrude(rect_profile(40.0mm, 20.0mm), 20deg, datum_z());
+   │                                                              ──┬──  
+   │                                                                ╰──── argument 2 of `extrude` expects `Length`, found `Angle`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__extrude_wrong_height_dimension_is_rejected.datum` rejected with 1 error
+----- end -----

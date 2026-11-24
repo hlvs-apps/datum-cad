@@ -1,0 +1,250 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/revolve_disc.datum
+exit: 0
+stdout: 135 bytes, sha256 80f9be9c345c3769ad50a06223b534ee9268c05a97d6e472de5ab85f149a27ac
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: disc [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for disc (fdm)
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "disc",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                1,
+            ),
+        ),
+        span: 948..1007,
+    },
+]
+args of `disc`: Ok(
+    ArgModel {
+        fn_name: "disc",
+        callee: "disc",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [
+            ArgRow {
+                name: "radius",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 20.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "thickness",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 6.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "sweep",
+                dim: Angle,
+                default: Some(
+                    Quantity {
+                        value: 6.283185307179586,
+                        dim: Angle,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                1,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Axis,
+            span: 1197..1206,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Revolve {
+                width: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                angle: Quantity {
+                    value: 6.283185307179586,
+                    dim: Angle,
+                },
+            },
+            span: 1219..1258,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "thickness < radius",
+            span: 1117..1135,
+        },
+    ],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
+----- end -----

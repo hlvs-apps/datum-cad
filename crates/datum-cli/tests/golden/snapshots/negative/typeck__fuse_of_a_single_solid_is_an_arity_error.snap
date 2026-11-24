@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__fuse_of_a_single_solid_is_an_arity_error.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1876 bytes, sha256 faf80feb64981af3be4e1370ddcbf2d0edecea4254ea430c627a68b40cc4adef
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `fuse` takes at least 2 argument(s), found 1
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__fuse_of_a_single_solid_is_an_arity_error.datum:4:24 ]
+   │
+ 4 │                 return fuse(cylinder(4.0mm, 6.0mm, a));
+   │                        ───────────────┬───────────────  
+   │                                       ╰───────────────── `fuse` takes at least 2 argument(s), found 1
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__fuse_of_a_single_solid_is_an_arity_error.datum` rejected with 1 error
+----- end -----

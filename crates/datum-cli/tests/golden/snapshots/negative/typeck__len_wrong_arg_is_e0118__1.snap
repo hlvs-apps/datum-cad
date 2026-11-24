@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__len_wrong_arg_is_e0118__1.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1150 bytes, sha256 7bf4fcfd89af0be6ffa0bd4a773d1d5fe72157b08dc4b2626ad53c6bd83d5916
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0118] Error: `len` expects a list, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__len_wrong_arg_is_e0118__1.datum:1:18 ]
+   │
+ 1 │ fn f() { let n = len(5.0mm); }
+   │                  ─────┬────  
+   │                       ╰────── `len` expects a list, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__len_wrong_arg_is_e0118__1.datum` rejected with 1 error
+----- end -----

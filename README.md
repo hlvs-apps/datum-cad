@@ -208,14 +208,23 @@ artifacts/            built STL + STEP outputs committed for reference
 
 ## Building and testing
 
-Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate).
+Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate), plus **gmsh**
+and **CalculiX `ccx`** for the FEM tests (`apt install gmsh calculix-ccx`) —
+the FEM tests **fail, not skip,** without them, so a green run proves FEM ran.
 `datum-core` builds with zero OCCT — the geometry kernel stays behind a trait.
 
 ```sh
 cargo build --workspace
-cargo test --workspace    # 727 tests
-cargo clippy --all-targets -D warnings
+# headless box: the shaded-render tests need an X display, so wrap in xvfb-run
+xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace
+cargo clippy --all-targets -- -D warnings
 ```
+
+No OCCT / gmsh / ccx on the host? Build the gate image from
+[`docker/datum-tight-fem.Dockerfile`](docker/datum-tight-fem.Dockerfile)
+(`docker build -t datum-tight-fem -f docker/datum-tight-fem.Dockerfile docker`)
+and run both gates inside it — the full `docker run` line is in
+[AGENTS.md → Build / test / lint](AGENTS.md#build--test--lint).
 
 ---
 

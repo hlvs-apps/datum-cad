@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/integration__rotate_requires_an_angle_not_a_bare_number.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1434 bytes, sha256 045f0123898712feee8fc9437e39c936fc8df3904a4b1dd82714efec0615975d
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 5 of `rotate` expects `Angle`, found `Count`
+   ╭─[ crates/datum-cli/tests/golden/negative/integration__rotate_requires_an_angle_not_a_bare_number.datum:5:43 ]
+   │
+ 5 │             return rotate(block, 1, 0, 0, 90);
+   │                                           ─┬  
+   │                                            ╰── argument 5 of `rotate` expects `Angle`, found `Count`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/integration__rotate_requires_an_angle_not_a_bare_number.datum` rejected with 1 error
+----- end -----

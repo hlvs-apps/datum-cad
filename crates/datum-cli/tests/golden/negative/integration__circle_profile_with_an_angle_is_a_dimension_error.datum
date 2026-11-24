@@ -1,0 +1,3 @@
+
+        fn main() { process fdm; emit extrude(circle_profile(20deg), 10.0mm, datum_z()); }
+    

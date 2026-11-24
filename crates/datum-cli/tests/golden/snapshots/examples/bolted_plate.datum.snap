@@ -1,0 +1,336 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/bolted_plate.datum
+exit: 0
+stdout: 166 bytes, sha256 2b336650d16bd5ca1e155233976c2ad3ac732d72316e9eab514aaf7a03c929b0
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: bolted_plate [cnc_mill] compiled; 0 obligations deferred to post-build; default process cnc_mill
+DFM: manufacturability checks passed for bolted_plate (cnc_mill)
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("cnc_mill")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "bolted_plate",
+        process: Some(
+            "cnc_mill",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                2,
+            ),
+        ),
+        span: 860..916,
+    },
+]
+args of `bolted_plate`: Ok(
+    ArgModel {
+        fn_name: "bolted_plate",
+        callee: "bolted_plate",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [
+            ArgRow {
+                name: "plate_d",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 24.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "plate_height",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 6.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                2,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Axis,
+            span: 1465..1474,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 24.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+            },
+            span: 1492..1529,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: BoreHole {
+                bore: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+            },
+            span: 1547..1577,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "hole_d < plate_d",
+            span: 1385..1401,
+        },
+    ],
+    ensures: [],
+    obligations: [],
+    standard_parts: [
+        StandardPart {
+            designation: "M8x20",
+            kind: CapScrew,
+            process: Purchased {
+                norm: "ISO 4762",
+            },
+            dimensions: {
+                "head_diameter": Quantity {
+                    value: 13.0,
+                    dim: Length,
+                },
+                "head_height": Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                "key_size": Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                "length": Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+                "nominal": Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                "pitch": Quantity {
+                    value: 1.25,
+                    dim: Length,
+                },
+            },
+            mounting: [
+                MountingInterface {
+                    role: Provides,
+                    label: "clamp",
+                    signature: Generic {
+                        struct_name: "Clamp",
+                        fields: {},
+                    },
+                },
+                MountingInterface {
+                    role: Requires,
+                    label: "clearance_hole",
+                    signature: Bore {
+                        d: Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                        fit: FitSymbol(
+                            "H12",
+                        ),
+                    },
+                },
+            ],
+            envelope: StackedCylinders {
+                segments: [
+                    (
+                        Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 20.0,
+                            dim: Length,
+                        },
+                    ),
+                    (
+                        Quantity {
+                            value: 13.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                    ),
+                ],
+            },
+            span: 1157..1174,
+        },
+    ],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
+----- end -----

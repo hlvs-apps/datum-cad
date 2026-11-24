@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__extrude_with_a_solid_in_the_profile_slot_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1647 bytes, sha256 68db6a22cecab37af7a60888228b3fb0c7be6e22102a5cee8e0c8456eb69cce8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 1 of `extrude` expects `Profile`, found `Solid`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__extrude_with_a_solid_in_the_profile_slot_is_rejected.datum:4:32 ]
+   │
+ 4 │                 return extrude(block, 25.0mm, datum_z());
+   │                                ──┬──  
+   │                                  ╰──── argument 1 of `extrude` expects `Profile`, found `Solid`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__extrude_with_a_solid_in_the_profile_slot_is_rejected.datum` rejected with 1 error
+----- end -----

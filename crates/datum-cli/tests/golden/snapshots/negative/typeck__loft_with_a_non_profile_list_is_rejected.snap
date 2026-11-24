@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__loft_with_a_non_profile_list_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1594 bytes, sha256 40d74411ef2936e308943a4cbf4c238389513eded74207aa108c209dc241e0f4
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 1 of `loft` expects `[Profile]`, found `[Solid]`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__loft_with_a_non_profile_list_is_rejected.datum:5:29 ]
+   │
+ 5 │                 return loft([a, b], 30.0mm, datum_z());
+   │                             ───┬──  
+   │                                ╰──── argument 1 of `loft` expects `[Profile]`, found `[Solid]`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__loft_with_a_non_profile_list_is_rejected.datum` rejected with 1 error
+----- end -----

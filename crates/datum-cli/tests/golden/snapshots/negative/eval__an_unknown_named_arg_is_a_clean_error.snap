@@ -1,0 +1,27 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__an_unknown_named_arg_is_a_clean_error.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2924 bytes, sha256 c4f5d9d83e28f1253fb8df3fa97b919c6fa353e50416407ed6b54a273a8f864f
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `part` is missing argument(s): d
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__an_unknown_named_arg_is_a_clean_error.datum:6:30 ]
+   │
+ 6 │             fn main() { emit part(diam: 10.0mm); }
+   │                              ─────────┬────────  
+   │                                       ╰────────── `part` is missing argument(s): d
+───╯
+
+[E0100] Error: `part` has no parameter `diam`
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__an_unknown_named_arg_is_a_clean_error.datum:6:35 ]
+   │
+ 6 │             fn main() { emit part(diam: 10.0mm); }
+   │                                   ──┬─  
+   │                                     ╰─── `part` has no parameter `diam`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__an_unknown_named_arg_is_a_clean_error.datum` rejected with 2 errors
+----- end -----

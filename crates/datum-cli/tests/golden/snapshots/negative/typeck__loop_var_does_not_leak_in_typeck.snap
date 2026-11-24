@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__loop_var_does_not_leak_in_typeck.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1629 bytes, sha256 0588ccdff1d21d8874b3c21b38d4a428ae52f1aeff818e6bff732161207d5a7c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: unknown name `i`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__loop_var_does_not_leak_in_typeck.datum:1:60 ]
+   │
+ 1 │ fn f() { for i in 0..3 { require(i >= 0); } let y: Count = i; }
+   │                                                            ┬  
+   │                                                            ╰── unknown name `i`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__loop_var_does_not_leak_in_typeck.datum` rejected with 1 error
+----- end -----

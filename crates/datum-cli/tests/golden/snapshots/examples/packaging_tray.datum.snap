@@ -1,0 +1,414 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/packaging_tray.datum
+exit: 0
+stdout: 232 bytes, sha256 b88b3ca83462df9a6b879a57be33b288b2ca1b40ef36ba868d2311630407c5e8
+stderr: 1830 bytes, sha256 8e967ca47fbdfffdb336c525ffd94d25355a91fbe737556ecc0bf79efbca40c9
+----- stdout (ANSI styling stripped) -----
+OK: assembly [fdm] {assembly: 1 parts joined by 0 connector(s); positions derived — see `datum assembly`} compiled; 4 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for assembly (fdm)
+----- stderr (ANSI styling stripped) -----
+[N0001] Advice: 4 obligations deferred to post-build
+    ╭─[ examples/packaging_tray.datum:35:18 ]
+    │
+ 35 │     let pocket = pocket_to_fit(tray, plug.mate_outer, g6);
+    │                  ────────────────────┬───────────────────  
+    │                                      ╰───────────────────── 4 obligations deferred to post-build
+────╯
+
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 4
+emits: [
+    EmittedDeliverable {
+        name: "assembly",
+        process: Some(
+            "fdm",
+        ),
+        part: Some(
+            PartId(
+                1,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                4,
+            ),
+        ),
+        span: 2379..2401,
+    },
+]
+args of `assembly`: Err(
+    FnNotFound {
+        name: "assembly",
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                3,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: ImportedSolid {
+                asset: AssetId(
+                    0,
+                ),
+            },
+            span: 1226..1266,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 25.0,
+                    dim: Length,
+                },
+            },
+            span: 1655..1682,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: PocketToFit {
+                mate: Outer,
+                fit: FitSymbol(
+                    "g6",
+                ),
+            },
+            span: 1936..1976,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: InsertionBevel {
+                mouth: SubShapeRef {
+                    shape: ShapeId(
+                        2,
+                    ),
+                    kind: Edge,
+                    tag: "top",
+                },
+                mate: Outer,
+                clearance: Quantity {
+                    value: 0.15,
+                    dim: Length,
+                },
+                lead_in: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+                fit: FitSymbol(
+                    "g6",
+                ),
+            },
+            span: 2082..2191,
+            inputs: [
+                ShapeId(
+                    2,
+                ),
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Union,
+            span: 2384..2400,
+            inputs: [
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [
+        ImportedAsset {
+            path: "<ROOT>/examples/vendor/plug.step",
+            format: Step,
+            content_hash: None,
+            root: Some(
+                "<ROOT>",
+            ),
+            span: 1226..1266,
+        },
+    ],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    3,
+                ),
+            ),
+            process: None,
+            span: 2393..2399,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                ],
+                connectors: [],
+            },
+            process: None,
+            span: 2384..2400,
+        },
+    ],
+    requirements: [],
+    ensures: [],
+    obligations: [
+        Obligation {
+            description: "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)",
+            target: "fdm",
+            predicate: Some(
+                ObligationPredicate {
+                    metric: Interference,
+                    a: ShapeId(
+                        2,
+                    ),
+                    b: ShapeId(
+                        0,
+                    ),
+                    op: Le,
+                    threshold: Quantity {
+                        value: 0.0,
+                        dim: Count,
+                    },
+                    span: 1936..1976,
+                },
+            ),
+            span: 1936..1976,
+        },
+        Obligation {
+            description: "clearance(pocket, imported_part) >= 0.0mm (auto: the part seats with a gap)",
+            target: "fdm",
+            predicate: Some(
+                ObligationPredicate {
+                    metric: Clearance,
+                    a: ShapeId(
+                        2,
+                    ),
+                    b: ShapeId(
+                        0,
+                    ),
+                    op: Ge,
+                    threshold: Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    span: 1936..1976,
+                },
+            ),
+            span: 1936..1976,
+        },
+        Obligation {
+            description: "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)",
+            target: "fdm",
+            predicate: Some(
+                ObligationPredicate {
+                    metric: Interference,
+                    a: ShapeId(
+                        3,
+                    ),
+                    b: ShapeId(
+                        0,
+                    ),
+                    op: Le,
+                    threshold: Quantity {
+                        value: 0.0,
+                        dim: Count,
+                    },
+                    span: 2082..2191,
+                },
+            ),
+            span: 2082..2191,
+        },
+        Obligation {
+            description: "clearance(pocket, imported_part) >= 0.0mm (auto: the part seats with a gap)",
+            target: "fdm",
+            predicate: Some(
+                ObligationPredicate {
+                    metric: Clearance,
+                    a: ShapeId(
+                        3,
+                    ),
+                    b: ShapeId(
+                        0,
+                    ),
+                    op: Ge,
+                    threshold: Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    span: 2082..2191,
+                },
+            ),
+            span: 2082..2191,
+        },
+    ],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [
+        (
+            ShapeId(
+                3,
+            ),
+            "cradle",
+        ),
+    ],
+}
+----- end -----

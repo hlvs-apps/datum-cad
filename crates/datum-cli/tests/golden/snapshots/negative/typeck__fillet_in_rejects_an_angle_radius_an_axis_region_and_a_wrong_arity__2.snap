@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__fillet_in_rejects_an_angle_radius_an_axis_region_and_a_wrong_arity__2.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1797 bytes, sha256 451f1260b0a12f6c6a916f44ea6de17bf766322c8a8561af48d768e99bd9f50e
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 3 of `chamfer_in` expects `Solid`, found `Axis`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__fillet_in_rejects_an_angle_radius_an_axis_region_and_a_wrong_arity__2.datum:4:49 ]
+   │
+ 4 │                     return chamfer_in(b, 1.0mm, datum_z());
+   │                                                 ────┬────  
+   │                                                     ╰────── argument 3 of `chamfer_in` expects `Solid`, found `Axis`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__fillet_in_rejects_an_angle_radius_an_axis_region_and_a_wrong_arity__2.datum` rejected with 1 error
+----- end -----

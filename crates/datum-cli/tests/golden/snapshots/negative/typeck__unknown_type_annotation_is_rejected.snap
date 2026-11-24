@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__unknown_type_annotation_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1100 bytes, sha256 0b4410d0094f79bbe7f4b1fd74a9c9d02c0ea5d96113807bce71b578972b73d7
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: unknown type `Widget`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__unknown_type_annotation_is_rejected.datum:2:23 ]
+   │
+ 2 │             fn f() -> Widget {
+   │                       ───┬──  
+   │                          ╰──── unknown type `Widget`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__unknown_type_annotation_is_rejected.datum` rejected with 1 error
+----- end -----

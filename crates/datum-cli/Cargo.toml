@@ -16,6 +16,8 @@ datum-core = { path = "../datum-core" }
 datum-occt = { path = "../datum-occt", optional = true }
 datum-gui = { path = "../datum-gui", optional = true }
 serde_json.workspace = true
+# A uniquely-named staging directory for `datum export` (never a pid-derived name).
+tempfile = "3"
 
 [features]
 # The `occt` feature pulls in the OpenCascade backend so `datum build -o` can
@@ -24,3 +26,11 @@ serde_json.workspace = true
 # `build` subcommand then exits with a clear "built without OCCT" message).
 default = ["occt"]
 occt = ["dep:datum-occt", "dep:datum-gui"]
+
+# Golden snapshot test (tests/golden_check.rs): insta stores, diffs and blesses one
+# snapshot per `datum check` case; console strips ariadne's ANSI styling for the
+# readable section; sha2 fingerprints the raw bytes so the contract stays byte-exact.
+[dev-dependencies]
+insta = "1"
+console = "0.16"
+sha2 = "0.10"

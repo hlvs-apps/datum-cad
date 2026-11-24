@@ -1,0 +1,4 @@
+
+            import_geometry cube "vendor/cube.step";
+            fn main() { process fdm; let bad: Length = cube; emit cube; }
+        

@@ -1,0 +1,7 @@
+
+                fn part() -> Solid {
+                    let b = box(10.0mm, 10.0mm, 10.0mm);
+                    return chamfer_in(1.0mm, b, b);
+                }
+                fn main() { process fdm; emit part(); }
+            

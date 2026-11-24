@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__shell_wrong_thickness_dimension_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1743 bytes, sha256 58a641811445aedb0384becca98dc084f5ca0e93e0952762edeffa9ccc138a1e
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 3 of `shell` must be a `Length` (the wall thickness), found `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__shell_wrong_thickness_dimension_is_rejected.datum:4:53 ]
+   │
+ 4 │                 return shell(block, block.face_top, 20deg);
+   │                                                     ──┬──  
+   │                                                       ╰──── argument 3 of `shell` must be a `Length` (the wall thickness), found `Angle`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__shell_wrong_thickness_dimension_is_rejected.datum` rejected with 1 error
+----- end -----

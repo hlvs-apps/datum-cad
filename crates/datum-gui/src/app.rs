@@ -563,10 +563,12 @@ fn to_display(q: Quantity, dim: Dimension) -> f64 {
 /// 0.001 mm, Angle 0.01°, Count is integral — fine enough for a real part, always
 /// short. Shared by the scrub-apply and the derived-row refresh.
 fn snap_display(v: f64, dim: Dimension) -> f64 {
+    // Tunable rows are only Length/Angle/Count (`configure::tunable_dim`); any other
+    // dimension falls back to the Count behaviour.
     let q = match dim {
         Dimension::Length => 1000.0,
         Dimension::Angle => 100.0,
-        Dimension::Count | Dimension::Dimensionless => 1.0,
+        _ => 1.0,
     };
     (v * q).round() / q
 }
@@ -576,6 +578,8 @@ fn from_display(v: f64, dim: Dimension) -> Quantity {
         Dimension::Length => Quantity::mm(v),
         Dimension::Angle => Quantity::rad(v * std::f64::consts::PI / 180.0),
         Dimension::Count | Dimension::Dimensionless => Quantity::count(v),
+        // Not a tunable dimension today (`configure::tunable_dim`); keep it as-is.
+        other => Quantity::new(v, other),
     }
 }
 
@@ -583,7 +587,7 @@ fn unit_suffix(dim: Dimension) -> &'static str {
     match dim {
         Dimension::Length => " mm",
         Dimension::Angle => "°",
-        Dimension::Count | Dimension::Dimensionless => "",
+        _ => "",
     }
 }
 
@@ -591,7 +595,7 @@ fn unit_speed(dim: Dimension) -> f64 {
     match dim {
         Dimension::Length => 0.1,
         Dimension::Angle => 0.5,
-        Dimension::Count | Dimension::Dimensionless => 1.0,
+        _ => 1.0,
     }
 }
 

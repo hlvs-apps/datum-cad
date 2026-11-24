@@ -56,7 +56,8 @@ exact). Booleans come only from comparisons. Rewrite the predicate using `== > >
 equal" you must restructure the logic (e.g. assert the equality you want with `ensure(a == b)`).
 
 ### E0004 — numeric literal out of range
-A `Number` magnitude overflows `f64`, or an integer literal overflows `i64`.
+A `Number` magnitude overflows `f64` — or its conversion to the canonical unit does (`kN` and
+`GPa` scale by 1000, so a ~307-digit `kN` literal) — or an integer literal overflows `i64`.
 Message: `` numeric literal `X` is out of range `` / `` integer literal `X` is out of range ``.
 **Fix:** use a representable magnitude. Real-world CAD dimensions never approach this; if you hit
 it, a value was generated with far too many digits.
@@ -94,6 +95,17 @@ fn main() { let (a) = foo(); emit a; }
   > >= < <=` only.
 - `let (a) = …` needs ≥ 2 names; for one binding write `let a = …`.
 
+### E0005 — source nested too deeply
+The source nests deeper than the parser accepts (`parser::MAX_PARSE_NESTING` = 1024, four times
+the type checker's expression-depth limit), measured conservatively on the token stream: the
+token counts of a run between `,` / `;` and of every bracket level enclosing it are summed.
+Thousands of nested terms (`1mm + 1mm + …`, `-(-(-…))`, `((((…))))`, deeply nested `if` blocks)
+are refused here, before any AST is built — a clean rejection (exit 1), never a stack overflow.
+Message: `` source nested too deeply: about N levels of nesting here (the limit is 1024) … ``.
+**Fix:** split the expression or block into `let` bindings / helper functions. (Anything nested
+past 256 levels is already rejected by the type checker — `E0100 expression nested too deeply` —
+so no program that could compile is affected.)
+
 ---
 
 ## 3. Phase: typeck (`typeck.rs`)
@@ -111,6 +123,10 @@ Message varies by site. High-frequency cases you will hit, each verified to fire
 | Generated mistake | Message (verbatim) | Fix |
 |---|---|---|
 | `1mm + 20deg` | `... incompatible dimensions` | `Length` and `Angle` never mix. Keep dimensions consistent. |
+| `20N + 2mm`, `30MPa == 30N` | `` incompatible dimensions for `+`: `Force` and `Length` `` | Only equal dimensions add/compare. A stress check compares `Stress` to `Stress` (`f / (w * t) <= 30MPa`). |
+| `let l: Length = 2mm * 3mm;` | `` type mismatch in let binding: expected `Length`, found `Area` `` | `mm * mm` is an `Area` (general unit algebra). Divide back by a `Length`, take `sqrt(area)`, or annotate `Area`. A derived dimension without a type name shows as its unit (`` found `N·mm/rad` ``, `` found `1/mm` ``). |
+| `sqrt(4mm)`, `sqrt(20N)` | `` argument 1 of `sqrt` expects `Dimensionless` or a dimension with a square root (e.g. `Area`), found `Length` `` | `sqrt` halves exponents, so its argument needs even ones: `sqrt(w * w)` is a `Length`. |
+| a 65-factor `mm * mm * …` | `` dimension out of range for `*`: … `` | A dimension exponent is bounded at ±64. Real formulas never get close — restructure the expression. |
 | `emit datum_z()` (an `Axis`) | `` `emit` expects a deliverable (a Solid or Part), found `Axis` `` | `emit` only a `Solid`, `Part`, or `StandardPart`. |
 | `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting) `` | Use one of the five processes (§ language ref). |
 | `emit nope;` (undeclared) | `` unknown name `nope` `` | Declare/bind the name, or call a real `fn`/builtin. |
@@ -127,8 +143,9 @@ Example (dimension mismatch):
 fn main() { let x = 1mm + 20deg; emit datum_z(); }   // [E0100] incompatible dimensions
 ```
 **General fix strategy:** the message names the offending value, type, and expectation. Make the
-value's type match the expectation per the assignability rules: scalars only combine within one
-dimension group; `Length`↔`Angle` never mix; `Count`↔`Dimensionless` are interchangeable;
+value's type match the expectation per the assignability rules: scalars only add/compare within one
+dimension (`*` and `/` derive a new one: `Force / Area` is a `Stress`); `Length`↔`Angle` never mix;
+`Count`↔`Dimensionless` are interchangeable;
 `Solid`→`Part` and `StandardPart`→`Part` auto-cast but **not** the reverse (so an `assembly(...)`
 `Part` cannot be returned from a `-> Solid` fn).
 
@@ -244,11 +261,22 @@ generated a giant range, reduce it to the count you actually need.
 
 #### E0301 — bad numeric literal at eval
 `quantity_from_literal` failed (e.g. an impossible unit conversion). Message comes from the units
-layer. **Fix:** use a valid unit suffix (`mm`, `deg`, `rad`) or a bare number.
+layer. **Fix:** use a valid unit suffix (`mm`, `deg`, `rad`, `N`, `kN`, `MPa`, `GPa`) or a bare
+number.
 
 #### E0302 — unbound name *(typeck pre-empts → `E0100 unknown name`)*
 An identifier resolves to no binding/process/fit class. You will almost always see `E0100`.
 **Fix:** declare the binding, import the module, or use a real builtin.
+
+#### E0376 — unresolved `module::name` at eval *(the module loader pre-empts → `E0381`/`E0384`–`E0386`)*
+A qualified reference or call `m::n` reached the evaluator without being resolved. Message:
+`` unresolved module reference `m::n` `` or `` unresolved module call `m::n` (cross-module calls need
+the module loader) ``. Every CLI command loads its entry through the module loader (§5), which
+rewrites `m::n` to the imported item or rejects it first (`E0381` cannot load, `E0384` unknown alias,
+`E0385` private, `E0386` no such item) — so you see `E0376` only when a single source STRING with an
+`import` is compiled without the loader (the library `compile(src)` entry, e.g. an embedding tool).
+**Fix:** compile the file or module directory (`datum check <path>`) so the `import` resolves; then
+fix whatever loader error it reports.
 
 #### E0303 — cannot negate a non-number
 Unary `-` on a non-scalar. Message: `cannot negate a T`. **Fix:** only negate scalars.
@@ -257,8 +285,10 @@ Unary `-` on a non-scalar. Message: `cannot negate a T`. **Fix:** only negate sc
 `a OP b` where a side isn't a Number. **Fix:** operate on scalars.
 
 #### E0305 — arithmetic dimension error / division by zero (genuinely fires)
-`checked_add/sub/mul/div` failed: incompatible dimensions, overflow to non-finite, or division by
-zero. Message from the units layer (e.g. `division by zero`, `Length + Angle`).
+`checked_add/sub/mul/div` failed: incompatible dimensions (`+`/`-`), a dimension exponent beyond
+±64 (`*`/`/`), overflow to non-finite, or division by zero. Message from the units layer (e.g.
+`division by zero`, `cannot add Length and Angle: incompatible dimensions`). Typeck reports the
+dimension cases first (`E0100`).
 ```
 fn main() { let x = 1.0mm / 0.0; emit cylinder(x, 3.0mm, datum_z()); }   // [E0305] division by zero
 ```
@@ -1154,7 +1184,8 @@ disambiguation.
   `sqrt(x)` with `x < 0`, and `atan2(0mm, 0mm)`. **Fix:** the angle/argument is usually a derived value
   that crossed a limit — guard it with a `require(...)` on the driver (`require(draft < 89deg);`) or
   restate the geometry (`atan2(rise, run)` instead of `tan` when the run can be zero). A wrong argument
-  *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)`) is typeck `E0100`, not `E0485`.
+  *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)` — `sqrt` needs even exponents, e.g. an `Area`) is typeck
+  `E0100`, not `E0485`.
 - **`E0486` (eval): an invalid `polygon_profile`.** Fired at the call (plain `datum check` reports it) by
   the same pure validator lowering re-runs (`geom::polygon_points`). The message names the 0-based point or
   edge indices (`edges 0–1 and 2–3 … cross or touch`). **Fix:** list each corner ONCE (do not close the loop
@@ -1231,6 +1262,27 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
 **Fix (E0503):** connect every member (see `LOOSE: … no path to ground`). **Fix (E0501):** name the
 output `*.step`. The STEP is still written when a CHECK fails (it pictures the solved assembly); the
 exit code reports the checks.
+
+### The per-part export band (`datum export <path> -o <dir>`)
+
+`datum export` writes every fabricated part — each single-part deliverable, each leaf member of an
+assembly deliverable — as its own `<part>.step` + `<part>.stl` in the `-o` directory. Every part is
+built BEFORE anything is written (a part that does not build prints its own `E04xx` diagnostics and
+"geometry build failed for part … — nothing was written", exit **1**), so a refused export never leaves
+a partial directory.
+
+| code | meaning | exit |
+|---|---|---|
+| E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; `-o` names a single `.stl` / `.step` / `.stp` file (that is `datum build -o`); or the directory cannot be created | 2 |
+| E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — nothing is written | 2 |
+| E0510 | writing a part's STEP / STL into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+
+**Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
+is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
+**Fix (E0510):** make the directory writable / remove what blocks `<part>.step`/`<part>.stl`, then
+re-run. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
+anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
+3); like `build -o`, the parts stay written when an obligation fails.
 
 ---
 
@@ -1324,7 +1376,7 @@ measured failure — not a false alarm.
 |---|---|---|
 | **0** | `ExitCode::SUCCESS` | Accepted / verified: compiled, and (for verify/build/assembly) every obligation/check was **measured and PASSED**. |
 | **1** | `ExitCode::FAILURE` | Rejected (**any** compile diagnostic of severity Error), OR a measured **hard FAIL**: a failed obligation discharge (D0001), a loose part / collision / obstructed fastener / no insertion order, OR a geometry build failure (including an unsupported `-o` extension). |
-| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: a **missing entry `<PATH>`** (caught uniformly by `missing_file_guard` for `check`/`build`/`verify`/`assembly`/`bom`, and by `read_source` for `lex`, BEFORE the loader); the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
+| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: a **missing entry `<PATH>`** (caught uniformly by `missing_file_guard` for `check`/`build`/`verify`/`assembly`/`export`/`bom`, and by `read_source` for `lex`, BEFORE the loader); the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write — `datum export -o <dir>` writes them all); `export -o` not a directory (`E0508`) or nothing to fabricate (`E0509`); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
 | **3** | `EXIT_INDETERMINATE` | **INDETERMINATE — unmeasured**: no hard fail, but one or more obligations/checks could not be confidently measured (geometry build failed to measure, a kernel-free build, or a near-boundary result). Distinct from 1 so CI never green-lights an unmeasured design. |
 
 ### Per-command behavior (verified)
@@ -1349,6 +1401,14 @@ measured failure — not a false alarm.
   - After a successful export it discharges obligations (unless `--no-check-obligations`): **0** all
     pass, **1** any hard fail (D0001), **3** any indeterminate (D0002). Without the `occt` feature, a
     design **with** obligations cannot be measured → **3**; with none → **0**.
+- **`datum export FILE -o DIR`** — compile + lower every fabricated part + write `<part>.step` +
+  `<part>.stl` per part into `DIR` + discharge (as `build`).
+  - Missing entry → **2**. `-o` an existing non-directory → **2** (`E0508`, checked before
+    compiling). Bad `--deflection` → **2** (clap). Rejected program → **1** (nothing written).
+  - Only purchased deliverables → **2** (`E0509`). A part that does not build → **1**, nothing
+    written. A failed write / move → **1** (`E0510`; nothing from the export is kept, previous files are untouched or restored).
+  - After a successful export: **0** all obligations pass (or none), **1** a hard fail (D0001; files
+    kept), **3** indeterminate (D0002).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
   obligations verifies at **0**.
@@ -1382,12 +1442,26 @@ change the design so the obligation's measured predicate holds.
 
 ## 9. Non-codes and gaps (do NOT document these as emittable)
 
-- **`E0007`** is **not** a real code — it appears only in a doc-comment example in `diag.rs`.
-- **`E0115`** does not exist (gap in the E011x band).
-- **`E0361`**, **`E0333`–`E0339`**, **`E0348`/`E0349`**, **`E0355`–`E0359`**, **`E0379`** are unused
-  gaps. (`E0352`–`E0354` are the `bayonet` connector codes.)
-- `discharge.rs` emits no `E`-codes; it produces a `Status` (Pass/Fail/Indeterminate) that the CLI
-  renders as `D0001`/`D0002`/`D0003`.
+The compiler never emits the codes in this table. `cargo test -p datum-core errors_doc_sync`
+keeps this file in sync with the compiler: it fails if a code listed here is emitted, if an emitted
+code has no entry elsewhere in this file, or if a code documented elsewhere is never emitted and not
+listed here (retire a code by moving it into this table). Only the FIRST column is read; a range
+`Ennnn`–`Emmmm` there means every code in it.
+
+| unused code(s) | why |
+|---|---|
+| `E0007` | not a real code — it appears only in a doc-comment example in `diag.rs` |
+| `E0115` | gap in the `E011x` typeck band |
+| `E0333`–`E0339` | gap in the contract-forms band |
+| `E0348`, `E0349` | gap in the standard-part band |
+| `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
+| `E0361` | gap in the override band |
+| `E0379` | gap |
+| `E0415` | retired — was the old `project_faces()` painter's-fill stub (see §6) |
+| `W0421` | retired — a no-op cut is now the hard error `E0468` (see §7) |
+
+`discharge.rs` emits no `E`-codes; it produces a `Status` (Pass/Fail/Indeterminate) that the CLI
+renders as the discharge results of §7.
 
 ---
 
@@ -1422,6 +1496,7 @@ change the design so the obligation's measured predicate holds.
 | 2nd bolt of a located lid "do not line up" | E0365 | move the hole (or its locator) so the mates coincide |
 | `datum assembly`: "not retained in its nest" | E0366 | close a constrained cover over it, or `glue` it |
 | `datum assembly -o x.stl` | E0501 | the assembled export is `.step` / `.stp` |
+| `datum export f.datum -o f.datum` / `-o part.stl` | E0508 | `export -o` names a DIRECTORY (created if missing) |
 | no `fn main` | E0390 | add `fn main() { … emit …; }` |
 | `fn main` with no `emit` | E0391 | add at least one `emit <deliverable>;` |
 | `import "../x"` / absolute path | E0389 | import only inside the project tree |

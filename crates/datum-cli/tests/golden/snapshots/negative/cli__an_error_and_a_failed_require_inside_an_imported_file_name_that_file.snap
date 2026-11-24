@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/cli__an_error_and_a_failed_require_inside_an_imported_file_name_that_file
+exit: 1
+stdout: 0 bytes
+stderr: 1303 bytes, sha256 cb5cc246bc8c7017946136c5144088a54d7a73a887e77e4d4728b3e761ff4398
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: unknown name `thick`
+   ╭─[ crates/datum-cli/tests/golden/negative/cli__an_error_and_a_failed_require_inside_an_imported_file_name_that_file/helpers/lib.datum:3:32 ]
+   │
+ 3 │     return box(10.0mm, 10.0mm, thick);
+   │                                ──┬──  
+   │                                  ╰──── unknown name `thick`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/cli__an_error_and_a_failed_require_inside_an_imported_file_name_that_file` rejected with 1 error
+----- end -----

@@ -1,0 +1,23 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__struct_literal_missing_field_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3058 bytes, sha256 0ee4866a313a429526b6b02a93f3b5f27179d439089550625145578925b8a6be
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: missing field `fit` in `Bore` literal
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__struct_literal_missing_field_is_rejected.datum:6:38 ]
+   │
+ 2 │             struct Bore { d: Length, fit: FitClass }
+   │             ────────────────────┬───────────────────  
+   │                                 ╰───────────────────── `Bore` declared here
+   │ 
+ 6 │                 provide(blank.inner, Bore { d: 2.0mm });
+   │                                      ──┬─  
+   │                                        ╰─── missing field `fit` in `Bore` literal
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__struct_literal_missing_field_is_rejected.datum` rejected with 1 error
+----- end -----

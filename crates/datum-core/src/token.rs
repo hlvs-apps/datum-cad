@@ -11,7 +11,7 @@
 //!   `import "path"`).
 //!
 //! Design notes on literals (these decisions are load-bearing for the parser):
-//! - A *unit-suffixed* numeric literal like `2.0mm`, `6.0mm`, `20deg` is a
+//! - A *unit-suffixed* numeric literal like `2.0mm`, `20deg`, `20N`, `30MPa` is a
 //!   single [`Token::Number`] carrying the numeric text and the unit suffix
 //!   together. The lexer keeps them joined so `2.0mm` is one token, not
 //!   `2.0` followed by an identifier `mm`. The `units` stage interprets the
@@ -94,11 +94,13 @@ pub enum Token {
 
     // ---- numeric literals ----
     // Real number with an OPTIONAL unit suffix, kept as one token.
-    // Matches: 2.0mm, 6.0mm, 20deg, 2.0, 1.2mm, 45deg, 3.14 ...
-    // A leading integer part is required; the fraction and suffix are optional.
-    // The captured String is the full slice (e.g. "2.0mm"); the lexer splits it
-    // into (value, unit) when building Spanned<Token>.
-    #[regex(r"[0-9]+(\.[0-9]+)?(mm|deg|rad)?", priority = 3, callback = |lex| lex.slice().to_owned())]
+    // Matches: 2.0mm, 6.0mm, 20deg, 2.0, 1.2mm, 45deg, 3.14, 20N, 2.5kN, 30MPa,
+    // 2GPa ... A leading integer part is required; the fraction and suffix are
+    // optional. The suffix alternation spells EXACTLY `units::UNIT_SUFFIXES` (a
+    // lexer test keeps the two in sync). The captured String is the full slice
+    // (e.g. "2.0mm"); the lexer splits it into (value, unit) when building
+    // Spanned<Token>.
+    #[regex(r"[0-9]+(\.[0-9]+)?(mm|deg|rad|N|kN|MPa|GPa)?", priority = 3, callback = |lex| lex.slice().to_owned())]
     Number(String),
 
     // A bare integer with NO unit and NO decimal point: a Count literal.

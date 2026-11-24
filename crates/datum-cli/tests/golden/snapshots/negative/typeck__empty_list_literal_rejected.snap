@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__empty_list_literal_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1062 bytes, sha256 bcd2680710cc499d5f8f9c17eeba18e2828ea52da2b9ef8f008470a2c6536a1d
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0114] Error: empty list literal has no element type; bind it with an annotation or give at least one element
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__empty_list_literal_rejected.datum:1:19 ]
+   │
+ 1 │ fn f() { let xs = []; }
+   │                   ─┬  
+   │                    ╰── empty list literal has no element type; bind it with an annotation or give at least one element
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__empty_list_literal_rejected.datum` rejected with 1 error
+----- end -----

@@ -1,0 +1,4 @@
+
+            import_assembly asm "vendor/asm.step";
+            fn main() { process fdm; let s: Solid = asm; emit s; }
+        

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__index_non_collection.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1135 bytes, sha256 489c1c444724a3e369b0a1c71f8671518f31f7ed04e5d9b42e1e3e26bcce6cd1
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0118] Error: cannot index a value of type `Count`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__index_non_collection.datum:1:29 ]
+   │
+ 1 │ fn f() { let n = 5; let y = n[0]; }
+   │                             ┬  
+   │                             ╰── cannot index a value of type `Count`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__index_non_collection.datum` rejected with 1 error
+----- end -----

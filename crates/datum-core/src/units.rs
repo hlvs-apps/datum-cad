@@ -1,65 +1,256 @@
-//! Physical dimensions and unit handling.
+//! Physical dimensions and unit handling: a GENERAL DIMENSIONAL ALGEBRA.
 //!
-//! Per the design doc, M0 has three base dimensions — `Length`, `Angle`,
-//! `Count` — represented as `f64` magnitude + a [`Dimension`] tag (NOT the `uom`
-//! crate). All magnitudes are stored in a canonical base unit:
-//! - `Length`: millimetres (mm)
-//! - `Angle`: radians (rad)
-//! - `Count`: dimensionless (the integer count itself)
+//! Every numeric value is an `f64` magnitude in canonical base units plus a
+//! [`Dimension`] tag (NOT the `uom` crate). Unit *suffixes* in source (`mm`, `deg`,
+//! `rad`, `N`, `kN`, `MPa`, `GPa`) are parsed by the lexer and interpreted here into
+//! a canonical [`Quantity`] (one table, [`UNIT_SUFFIXES`]).
 //!
-//! Unit *suffixes* in source (`mm`, `deg`, `rad`) are parsed by the lexer and
-//! interpreted here into a canonical [`Quantity`].
+//! # Dimensions are exponent vectors
 //!
-//! Dimensional algebra rules (frozen):
-//! - `Length + Length -> Length`, `Angle + Angle -> Angle`, etc. (same-dim).
-//! - `Length + Angle` is a dimension ERROR (the `2.0mm + 20deg` kill case).
-//! - `Length * Count -> Length` (Count preserves the other operand's dim).
-//! - `Length / Count -> Length`, `Count * Count -> Count`.
-//! - `Length / Length -> Dimensionless` (a pure ratio).
-//! - Comparisons require matching dimensions.
+//! A [`Dimension`] is a fixed-size exponent vector over four BASE dimensions —
+//! mass, length, time, angle (`[i8; 4]`, deterministic, no map) — plus a `Count`
+//! flag. `Force` is `mass·length·time⁻²`, `Stress` is `mass·length⁻¹·time⁻²`, `Area`
+//! is `length²`, and so on: products and quotients of dimensions are computed, not
+//! looked up, so `N/mm²` IS `MPa` and `N*mm` IS a torque. Angle is a base dimension
+//! of its own (datum never silently drops radians), so `Length + Angle` stays the
+//! dimension error it always was.
 //!
-//! These signatures are FROZEN so the type checker ([`crate::typeck`]) and
-//! evaluator ([`crate::eval`]) can rely on them.
+//! # Canonical units (the runtime contract)
 //!
-//! `Count` vs `Dimensionless`: `Count` is the dimension of a bare integer (a
-//! tooth count) and of a bare unit-less real used as a multiplier — it behaves
-//! as a dimensionless scalar that *preserves* the other operand's dimension in
-//! multiplication (`Length * Count -> Length`). `Dimensionless` is the dimension
-//! that *results* from cancelling a dimension against itself (`Length / Length`).
-//! Keeping them distinct lets the checker accept `module * teeth` (Count) while
-//! still naming the ratio dimension produced by division.
+//! Every [`Quantity::value`] is stored in the consistent **mm–t–s** system, so
+//! downstream code (geometry, FEM) can rely on the magnitudes without conversion:
+//!
+//! | base / derived | canonical unit | note |
+//! |---|---|---|
+//! | Length | mm | |
+//! | Mass | t (tonne = 1000 kg) | chosen so that 1 t·mm/s² = 1 N exactly |
+//! | Time | s | |
+//! | Angle | rad | `deg` literals convert ×π/180 |
+//! | Force | N | `kN` literals convert ×1000 |
+//! | Stress | MPa (= N/mm²) | `GPa` literals convert ×1000 |
+//! | Torque | N·mm | |
+//! | Area / Volume | mm² / mm³ | |
+//! | Stiffness | N/mm | |
+//! | Density | t/mm³ | 1 g/cm³ = 1e-9 t/mm³ |
+//!
+//! # Algebra rules
+//!
+//! - `+`, `-` and comparisons need equal dimensions (`Count` and `Dimensionless`
+//!   form ONE additive group, collapsing to `Count`). `2.0mm + 20deg` is an error.
+//! - `*`: a scalar-like operand (`Count` / `Dimensionless`) preserves the other
+//!   operand's dimension (`Length * Count -> Length`); two scalar-likes give
+//!   `Count`; two dimensioned operands ADD exponents (`Length * Length -> Area`,
+//!   `Force * Length -> Torque`).
+//! - `/`: `X / scalar -> X`; `scalar / scalar -> Count`; otherwise exponents
+//!   SUBTRACT (`Force / Area -> Stress`, `Count / Length -> 1/mm`).
+//! - A dimensioned result whose exponents all cancel is `Dimensionless` — a pure
+//!   ratio, distinct from `Count` (`Length / Length`, `Stress / Stress`).
+//! - Exponents are bounded by [`MAX_EXPONENT`]; a product beyond it is an error
+//!   (checked arithmetic, never a wrap or panic).
+//!
+//! `Count` vs `Dimensionless`: `Count` is the dimension of a bare integer (a tooth
+//! count) and of a bare unit-less real used as a multiplier. `Dimensionless` is the
+//! dimension that *results* from cancelling a dimension against itself. Keeping
+//! them distinct lets the checker accept `module * teeth` (Count) while still naming
+//! the ratio produced by division; the two remain mutually assignable.
+//!
+//! # Names and spellings
+//!
+//! A dimension in the [named table](Dimension::named) displays as its type name
+//! (`Length`, `Force`, `Stress`, …), which is also writable as a type annotation.
+//! Any other dimension displays as its canonical unit spelling built from `N`, `t`,
+//! `mm`, `s`, `rad` with `·` products, Unicode superscript exponents and one `/`
+//! (`N·mm/rad`, `1/mm`, `mm/s²`, `1/(mm·rad)`) — see [`Dimension::type_name`].
 
-/// A physical dimension. `Count` is a dimensionless integer count; `Angle`
-/// carries radians as its canonical unit; `Length` carries millimetres;
-/// `Dimensionless` is a pure ratio produced by cancelling like dimensions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Dimension {
-    Length,
-    Angle,
-    Count,
-    /// A pure, unit-less ratio — the result of e.g. `Length / Length`. Distinct
-    /// from `Count` (which preserves the other operand's dimension under `*`).
-    Dimensionless,
+use std::borrow::Cow;
+use std::fmt;
+
+/// How many BASE dimensions a [`Dimension`] exponent vector spans.
+pub const BASE_DIMENSIONS: usize = 4;
+/// Index of the MASS exponent (canonical unit: tonne, `t`).
+pub const MASS: usize = 0;
+/// Index of the LENGTH exponent (canonical unit: millimetre, `mm`).
+pub const LENGTH: usize = 1;
+/// Index of the TIME exponent (canonical unit: second, `s`).
+pub const TIME: usize = 2;
+/// Index of the ANGLE exponent (canonical unit: radian, `rad`).
+pub const ANGLE: usize = 3;
+
+/// The largest magnitude a single base exponent may reach. A product or quotient
+/// that would exceed it is rejected (a dimension error), so exponent arithmetic is
+/// total: no wrap, no panic, however long a `mm * mm * …` chain gets.
+pub const MAX_EXPONENT: i8 = 64;
+
+/// A physical dimension: an exponent vector over the four base dimensions (mass,
+/// length, time, angle — see [`MASS`], [`LENGTH`], [`TIME`], [`ANGLE`]) plus a
+/// `Count` flag that is only ever set on the all-zero vector.
+///
+/// The familiar dimensions are associated constants spelled like the source type
+/// names (`Dimension::Length`, `Dimension::Force`, …) so they read — and match in
+/// patterns — exactly like the closed enum this type replaced. A `match` over a
+/// `Dimension` therefore needs a wildcard arm.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Dimension {
+    exps: [i8; BASE_DIMENSIONS],
+    count: bool,
+}
+
+/// One row of the named-dimension table: the dimension, its type name (also its
+/// source annotation) and its canonical unit spelling.
+struct Named {
+    dim: Dimension,
+    name: &'static str,
+    unit: &'static str,
+}
+
+/// The NAMED dimensions, in display order. Every name here is also a writable type
+/// annotation ([`Dimension::from_type_name`]); every other dimension displays as its
+/// computed unit spelling. One table, scanned linearly (deterministic).
+#[rustfmt::skip]
+const NAMED: [Named; 13] = [
+    Named { dim: Dimension::Length, name: "Length", unit: "mm" },
+    Named { dim: Dimension::Angle, name: "Angle", unit: "rad" },
+    Named { dim: Dimension::Count, name: "Count", unit: "(count)" },
+    Named { dim: Dimension::Dimensionless, name: "Dimensionless", unit: "(ratio)" },
+    Named { dim: Dimension::Area, name: "Area", unit: "mm²" },
+    Named { dim: Dimension::Volume, name: "Volume", unit: "mm³" },
+    Named { dim: Dimension::Mass, name: "Mass", unit: "t" },
+    Named { dim: Dimension::Time, name: "Time", unit: "s" },
+    Named { dim: Dimension::Force, name: "Force", unit: "N" },
+    Named { dim: Dimension::Stress, name: "Stress", unit: "MPa" },
+    Named { dim: Dimension::Torque, name: "Torque", unit: "N·mm" },
+    Named { dim: Dimension::Stiffness, name: "Stiffness", unit: "N/mm" },
+    Named { dim: Dimension::Density, name: "Density", unit: "t/mm³" },
+];
+
+// The constants deliberately keep the CamelCase spelling of the enum they replace
+// (and of the source type names), so every `Dimension::Length` in the workspace —
+// expressions and patterns alike — keeps compiling unchanged.
+#[allow(non_upper_case_globals)]
+impl Dimension {
+    /// `mm`.
+    pub const Length: Dimension = Dimension::from_exponents(0, 1, 0, 0);
+    /// `rad` (`deg` literals are converted).
+    pub const Angle: Dimension = Dimension::from_exponents(0, 0, 0, 1);
+    /// A bare integer / unit-less multiplier: preserves the other operand's
+    /// dimension under `*` and `/`.
+    pub const Count: Dimension = Dimension {
+        exps: [0; BASE_DIMENSIONS],
+        count: true,
+    };
+    /// A pure, unit-less ratio — the result of a dimension cancelling against
+    /// itself (`Length / Length`). Distinct from (but assignable to) `Count`.
+    pub const Dimensionless: Dimension = Dimension::from_exponents(0, 0, 0, 0);
+    /// `mm²`.
+    pub const Area: Dimension = Dimension::from_exponents(0, 2, 0, 0);
+    /// `mm³`.
+    pub const Volume: Dimension = Dimension::from_exponents(0, 3, 0, 0);
+    /// `t` (tonne) — the mass unit that makes the mm–t–s system consistent.
+    pub const Mass: Dimension = Dimension::from_exponents(1, 0, 0, 0);
+    /// `s`.
+    pub const Time: Dimension = Dimension::from_exponents(0, 0, 1, 0);
+    /// `N` = t·mm/s².
+    pub const Force: Dimension = Dimension::from_exponents(1, 1, -2, 0);
+    /// `MPa` = N/mm² (stress and pressure).
+    pub const Stress: Dimension = Dimension::from_exponents(1, -1, -2, 0);
+    /// `N·mm` (torque; energy shares the dimension).
+    pub const Torque: Dimension = Dimension::from_exponents(1, 2, -2, 0);
+    /// `N/mm` (a linear spring rate).
+    pub const Stiffness: Dimension = Dimension::from_exponents(1, 0, -2, 0);
+    /// `t/mm³`.
+    pub const Density: Dimension = Dimension::from_exponents(1, -3, 0, 0);
 }
 
 impl Dimension {
-    /// The canonical unit symbol for this dimension (for diagnostics).
-    pub fn canonical_unit(self) -> &'static str {
-        match self {
-            Dimension::Length => "mm",
-            Dimension::Angle => "rad",
-            Dimension::Count => "(count)",
-            Dimension::Dimensionless => "(ratio)",
+    /// The (non-`Count`) dimension `mass^m · length^l · time^t · angle^a`. The
+    /// all-zero vector is [`Dimension::Dimensionless`].
+    pub const fn from_exponents(mass: i8, length: i8, time: i8, angle: i8) -> Dimension {
+        Dimension {
+            exps: [mass, length, time, angle],
+            count: false,
         }
     }
 
-    /// Human-readable name (matches the type name used in source).
-    pub fn type_name(self) -> &'static str {
-        match self {
-            Dimension::Length => "Length",
-            Dimension::Angle => "Angle",
-            Dimension::Count => "Count",
-            Dimension::Dimensionless => "Dimensionless",
+    /// The exponent vector, indexed by [`MASS`], [`LENGTH`], [`TIME`], [`ANGLE`].
+    pub fn exponents(self) -> [i8; BASE_DIMENSIONS] {
+        self.exps
+    }
+
+    /// The row of the named table for this dimension, if any.
+    fn named_row(self) -> Option<&'static Named> {
+        NAMED.iter().find(|n| n.dim == self)
+    }
+
+    /// The type name of a NAMED dimension (`Length`, `Force`, `Stress`, …), or
+    /// `None` for an anonymous derived dimension (`N·mm/rad`).
+    pub fn named(self) -> Option<&'static str> {
+        self.named_row().map(|n| n.name)
+    }
+
+    /// The dimension a type-annotation name denotes (`"Force"` -> `Force`), for
+    /// every named dimension. `None` for any other name.
+    pub fn from_type_name(name: &str) -> Option<Dimension> {
+        NAMED.iter().find(|n| n.name == name).map(|n| n.dim)
+    }
+
+    /// The type names of every named dimension, in table order (for docs/tests).
+    pub fn named_type_names() -> impl Iterator<Item = &'static str> {
+        NAMED.iter().map(|n| n.name)
+    }
+
+    /// The canonical unit of this dimension's runtime magnitude, for diagnostics:
+    /// `mm`, `rad`, `N`, `MPa`, `N·mm`, `mm²`, `(count)`, `(ratio)`, or the
+    /// computed spelling of an anonymous dimension (`N·mm/rad`).
+    pub fn canonical_unit(self) -> Cow<'static, str> {
+        match self.named_row() {
+            Some(n) => Cow::Borrowed(n.unit),
+            None => Cow::Owned(self.spelling()),
+        }
+    }
+
+    /// Human-readable name for diagnostics: the type name of a named dimension
+    /// (matching the source annotation), else the canonical unit spelling of the
+    /// anonymous dimension (`N·mm/rad`, `1/mm`, `mm·rad`).
+    pub fn type_name(self) -> Cow<'static, str> {
+        match self.named_row() {
+            Some(n) => Cow::Borrowed(n.name),
+            None => Cow::Owned(self.spelling()),
+        }
+    }
+
+    /// The canonical unit spelling of an arbitrary dimension: a force factor `N^k`
+    /// is pulled out when the mass and time exponents allow it (`t^k·s^-2k`), the
+    /// remaining base units follow in the order `t`, `mm`, `s`, `rad`; positive
+    /// exponents form the numerator (`1` when empty), negative ones a single
+    /// denominator (parenthesised when it has several factors).
+    fn spelling(self) -> String {
+        let [mut m, mut l, mut t, a] = self.exps.map(i32::from);
+        let mut factors: Vec<(&str, i32)> = Vec::with_capacity(5);
+        if m != 0 && t == -2 * m {
+            factors.push(("N", m));
+            l -= m;
+            t = 0;
+            m = 0;
+        }
+        factors.extend([("t", m), ("mm", l), ("s", t), ("rad", a)]);
+        let join = |sign: i32| -> Vec<String> {
+            factors
+                .iter()
+                .filter(|(_, e)| e.signum() == sign)
+                .map(|(sym, e)| format!("{sym}{}", superscript(e.abs())))
+                .collect()
+        };
+        let num = join(1);
+        let den = join(-1);
+        let num = if num.is_empty() {
+            "1".to_string()
+        } else {
+            num.join("·")
+        };
+        match den.len() {
+            0 => num,
+            1 => format!("{num}/{}", den[0]),
+            _ => format!("{num}/({})", den.join("·")),
         }
     }
 
@@ -67,7 +258,7 @@ impl Dimension {
     /// pure ratio). Such operands multiply/divide *into* a dimensioned operand
     /// without changing its dimension.
     pub fn is_scalar_like(self) -> bool {
-        matches!(self, Dimension::Count | Dimension::Dimensionless)
+        self.exps == [0; BASE_DIMENSIONS]
     }
 
     /// Combine two dimensions under addition or subtraction. Both operands must
@@ -94,9 +285,10 @@ impl Dimension {
     ///
     /// A scalar-like operand (`Count`/`Dimensionless`) preserves the other
     /// operand's dimension: `Length * Count -> Length`, `Count * Angle -> Angle`.
-    /// Two scalar-likes yield `Count`. Multiplying two genuinely dimensioned
-    /// operands (`Length * Length`, `Length * Angle`) has no representable
-    /// product dimension in the M0 system and is a mismatch (`None`).
+    /// Two scalar-likes yield `Count`. Two dimensioned operands add exponents
+    /// (`Length * Length -> Area`, `Force * Length -> Torque`); a result whose
+    /// exponents cancel is `Dimensionless`. `None` only when an exponent would
+    /// exceed [`MAX_EXPONENT`].
     ///
     /// Named `combine_mul` (not `mul`) to avoid shadowing `std::ops::Mul`.
     pub fn combine_mul(self, other: Dimension) -> Option<Dimension> {
@@ -104,37 +296,96 @@ impl Dimension {
             (true, true) => Some(Dimension::Count),
             (false, true) => Some(self),
             (true, false) => Some(other),
-            // Two dimensioned operands: no area/torque dimension exists in M0.
-            (false, false) => None,
+            (false, false) => self.zip_exps(other, |a, b| a + b),
         }
     }
 
     /// Combine two dimensions under division.
     ///
     /// - `X / scalar -> X` (dividing by a count/ratio preserves the dimension).
-    /// - `X / X -> Dimensionless` (like dimensions cancel to a pure ratio).
     /// - `scalar / scalar -> Count`.
-    /// - `X / Y` for distinct dimensioned `X`, `Y` (e.g. `Length / Angle`) has no
-    ///   representable quotient dimension and is a mismatch (`None`).
+    /// - otherwise exponents subtract: `X / X -> Dimensionless` (like dimensions
+    ///   cancel to a pure ratio), `Force / Area -> Stress`, `Count / Length -> 1/mm`.
+    ///
+    /// `None` only when an exponent would exceed [`MAX_EXPONENT`].
     ///
     /// Named `combine_div` (not `div`) to avoid shadowing `std::ops::Div`.
     pub fn combine_div(self, other: Dimension) -> Option<Dimension> {
         match (self.is_scalar_like(), other.is_scalar_like()) {
-            // scalar / scalar -> Count.
             (true, true) => Some(Dimension::Count),
-            // X / scalar -> X (dividing by a count/ratio preserves dimension).
             (false, true) => Some(self),
-            // scalar / dimensioned -> no representable dimension (e.g. 1 / Length).
-            (true, false) => None,
-            // dimensioned / dimensioned: cancel iff identical, else mismatch.
-            (false, false) => {
-                if self == other {
-                    Some(Dimension::Dimensionless)
-                } else {
-                    None
-                }
-            }
+            _ => self.zip_exps(other, |a, b| a - b),
         }
+    }
+
+    /// The square root of this dimension: a scalar-like operand gives
+    /// `Dimensionless`; a dimension whose exponents are all even halves them
+    /// (`Area -> Length`, `mm⁴ -> Area`); anything else (`Length`, `Force`) has no
+    /// square root in datum (`None`).
+    pub fn sqrt(self) -> Option<Dimension> {
+        if self.is_scalar_like() {
+            return Some(Dimension::Dimensionless);
+        }
+        if self.exps.iter().any(|e| e % 2 != 0) {
+            return None;
+        }
+        Some(Dimension {
+            exps: self.exps.map(|e| e / 2),
+            count: false,
+        })
+    }
+
+    /// Combine two exponent vectors element-wise (in `i16`, so the sum/difference
+    /// of two in-range exponents never overflows), rejecting any result beyond
+    /// [`MAX_EXPONENT`]. The result is never `Count` (an all-zero result is the
+    /// cancelled ratio, `Dimensionless`).
+    fn zip_exps(self, other: Dimension, f: impl Fn(i16, i16) -> i16) -> Option<Dimension> {
+        let mut exps = [0i8; BASE_DIMENSIONS];
+        for (i, e) in exps.iter_mut().enumerate() {
+            let v = f(i16::from(self.exps[i]), i16::from(other.exps[i]));
+            if v.abs() > i16::from(MAX_EXPONENT) {
+                return None;
+            }
+            *e = i8::try_from(v).ok()?;
+        }
+        Some(Dimension { exps, count: false })
+    }
+}
+
+/// `n` (≥ 0) as Unicode superscript digits; `1` renders as nothing.
+fn superscript(n: i32) -> String {
+    if n == 1 {
+        return String::new();
+    }
+    n.to_string()
+        .chars()
+        .map(|c| match c {
+            '0' => '⁰',
+            '1' => '¹',
+            '2' => '²',
+            '3' => '³',
+            '4' => '⁴',
+            '5' => '⁵',
+            '6' => '⁶',
+            '7' => '⁷',
+            '8' => '⁸',
+            _ => '⁹',
+        })
+        .collect()
+}
+
+/// `Debug` prints the display name (`Length`, `Force`, `N·mm/rad`) — the same
+/// rendering the closed enum's derived `Debug` produced for the four original
+/// dimensions.
+impl fmt::Debug for Dimension {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.type_name())
+    }
+}
+
+impl fmt::Display for Dimension {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.type_name())
     }
 }
 
@@ -143,8 +394,9 @@ impl Dimension {
 /// evaluator.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quantity {
-    /// Magnitude in canonical base units (mm for Length, rad for Angle, the
-    /// raw count for Count).
+    /// Magnitude in canonical base units of the mm–t–s system (mm for Length,
+    /// rad for Angle, N for Force, MPa for Stress, N·mm for Torque, the raw number
+    /// for Count/Dimensionless — see the module docs).
     pub value: f64,
     pub dim: Dimension,
 }
@@ -174,6 +426,16 @@ impl Quantity {
         Quantity::new(value, Dimension::Dimensionless)
     }
 
+    /// A `Force` in newtons.
+    pub fn newton(value: f64) -> Self {
+        Quantity::new(value, Dimension::Force)
+    }
+
+    /// A `Stress` in MPa (N/mm²).
+    pub fn mpa(value: f64) -> Self {
+        Quantity::new(value, Dimension::Stress)
+    }
+
     /// Checked addition: both operands must share a dimension. Returns `Err`
     /// (with a ready-made message) on a dimension mismatch — never a panic. This
     /// is the value-level counterpart of [`Dimension::add_sub`]; the evaluator
@@ -194,8 +456,8 @@ impl Quantity {
     }
 
     /// Checked multiplication: combines dimensions per [`Dimension::combine_mul`]
-    /// (`Length * Count -> Length`). Two genuinely dimensioned operands have no
-    /// product dimension in M0 and yield `Err`.
+    /// (`Length * Count -> Length`, `Length * Length -> Area`). Only an exponent
+    /// beyond [`MAX_EXPONENT`] is a dimension `Err`.
     ///
     /// An overflowing product (two large finite magnitudes whose product is no
     /// longer representable) is rejected as a non-finite result rather than
@@ -205,19 +467,21 @@ impl Quantity {
     pub fn checked_mul(self, other: Quantity) -> Result<Quantity, UnitError> {
         match self.dim.combine_mul(other.dim) {
             Some(dim) => finite(self.value * other.value, dim),
-            None => Err(UnitError::mismatch("multiply", self.dim, other.dim)),
+            None => Err(UnitError::exponent_range("multiply", self.dim, other.dim)),
         }
     }
 
     /// Checked division: combines dimensions per [`Dimension::combine_div`]
-    /// (`Length / Length -> Dimensionless`, `Length / Count -> Length`).
+    /// (`Length / Length -> Dimensionless`, `Length / Count -> Length`,
+    /// `Force / Area -> Stress`). Only an exponent beyond [`MAX_EXPONENT`] is a
+    /// dimension `Err`.
     /// Division by zero is reported as a `UnitError` rather than producing a
     /// non-finite value, so the evaluator never silently yields `inf`/`NaN`.
     pub fn checked_div(self, other: Quantity) -> Result<Quantity, UnitError> {
         let dim = self
             .dim
             .combine_div(other.dim)
-            .ok_or_else(|| UnitError::mismatch("divide", self.dim, other.dim))?;
+            .ok_or_else(|| UnitError::exponent_range("divide", self.dim, other.dim))?;
         if other.value == 0.0 {
             return Err(UnitError {
                 message: "division by zero".to_string(),
@@ -244,7 +508,8 @@ fn finite(value: f64, dim: Dimension) -> Result<Quantity, UnitError> {
 }
 
 /// The PURE math builtins: `sin`/`cos`/`tan(Angle) -> Dimensionless`,
-/// `atan2(Length, Length) -> Angle`, `sqrt(Dimensionless) -> Dimensionless`. ONE table
+/// `atan2(Length, Length) -> Angle`, `sqrt(X) -> X^½` (see [`Dimension::sqrt`]:
+/// `sqrt(Dimensionless) -> Dimensionless`, `sqrt(Area) -> Length`). ONE table
 /// shared by the evaluator (`eval::is_builtin` + its dispatch), the side-effect-free
 /// const folders (`eval::const_quantity_pure`, `configure::const_eval_default`), so the
 /// phases can never disagree on which names are math builtins. The static signatures
@@ -334,21 +599,22 @@ pub fn math_builtin(name: &str, args: &[Quantity]) -> Option<Result<Quantity, Ma
             return Some(finite_math(name, y.value.atan2(x.value), Dimension::Angle));
         }
         _ => {
-            // "sqrt"
+            // "sqrt": the dimension's exponents halve (`sqrt(Area) -> Length`).
             let v = args[0];
-            if !v.dim.is_scalar_like() {
+            let Some(dim) = v.dim.sqrt() else {
                 return Some(Err(wrong_dim(
-                    "a dimensionless number (sqrt of a Length/Angle has no dimension in datum)",
+                    "a dimensionless number or a dimension with a square root (e.g. an \
+                     `Area`)",
                     v.dim,
                 )));
-            }
+            };
             if v.value < 0.0 {
                 return Some(Err(MathError::Domain(format!(
                     "sqrt({}) is undefined: the argument is negative",
                     v.value
                 ))));
             }
-            v.value.sqrt()
+            return Some(finite_math(name, v.value.sqrt(), dim));
         }
     };
     Some(finite_math(name, result, Dimension::Dimensionless))
@@ -360,7 +626,9 @@ fn finite_math(name: &str, value: f64, dim: Dimension) -> Result<Quantity, MathE
     if value.is_finite() {
         Ok(Quantity::new(value, dim))
     } else {
-        Err(MathError::Domain(format!("`{name}` produced a non-finite result")))
+        Err(MathError::Domain(format!(
+            "`{name}` produced a non-finite result"
+        )))
     }
 }
 
@@ -391,44 +659,109 @@ impl UnitError {
             ),
         }
     }
-}
 
-/// Interpret a numeric literal's `(value, unit_suffix)` into a canonical
-/// [`Quantity`]. An empty suffix on a value with a decimal point is treated as a
-/// bare `Length`-less real — but in M0 a unit-less real is only valid where a
-/// `Count`-like bare number is expected; the type checker resolves that. Here
-/// we map the *suffix* to a dimension and canonicalize the magnitude:
-/// - `"mm"`  -> Length, value as-is (already mm)
-/// - `"rad"` -> Angle, value as-is (already rad)
-/// - `"deg"` -> Angle, value * pi/180 (canonicalize to rad)
-/// - `""`    -> a dimensionless real (Count-compatible); value as-is
-///
-/// Returns `Err` only for an unknown suffix (which the lexer should never
-/// produce, but we stay total).
-pub fn quantity_from_literal(value: f64, unit_suffix: &str) -> Result<Quantity, UnitError> {
-    match unit_suffix {
-        "mm" => Ok(Quantity::mm(value)),
-        "rad" => Ok(Quantity::rad(value)),
-        "deg" => Ok(Quantity::rad(value * std::f64::consts::PI / 180.0)),
-        "" => Ok(Quantity::count(value)),
-        other => Err(UnitError {
-            message: format!("unknown unit suffix `{}`", other),
-        }),
+    /// Build the message for a product/quotient whose dimension exponent would
+    /// exceed [`MAX_EXPONENT`] (the only way `*` / `/` can fail dimensionally).
+    pub fn exponent_range(op: &str, a: Dimension, b: Dimension) -> Self {
+        UnitError {
+            message: format!(
+                "cannot {} {} and {}: {}",
+                op,
+                a.type_name(),
+                b.type_name(),
+                exponent_range_reason()
+            ),
+        }
     }
 }
 
-/// Split a numeric slice like `"2.0mm"`, `"20deg"`, or `"2.0"` into
+/// The shared reason text for an out-of-range dimension exponent (used by the
+/// evaluator's [`UnitError::exponent_range`] and the type checker's diagnostic).
+pub fn exponent_range_reason() -> String {
+    format!("the result's dimension exponent would exceed ±{MAX_EXPONENT}")
+}
+
+/// One source-level unit suffix: the text after the digits, the dimension it
+/// denotes, and its conversion to the canonical unit (`value * mul / div`, written
+/// as two factors so `deg` keeps its exact historical `value * π / 180` rounding).
+#[derive(Clone, Copy, Debug)]
+pub struct UnitSuffix {
+    /// The suffix as written (`"mm"`, `"kN"`).
+    pub suffix: &'static str,
+    /// The dimension a literal with this suffix has.
+    pub dim: Dimension,
+    mul: f64,
+    div: f64,
+}
+
+impl UnitSuffix {
+    /// Convert a literal magnitude in this unit to the canonical unit.
+    pub fn to_canonical(&self, value: f64) -> f64 {
+        value * self.mul / self.div
+    }
+}
+
+/// EVERY unit suffix the language accepts — the single source of truth for the
+/// literal → [`Quantity`] mapping, [`split_unit`] and [`dimension_of_suffix`]. The
+/// lexer's `Number` regex (`token.rs`) spells the same set; a lexer test keeps the
+/// two in sync. ORDER MATTERS for [`split_unit`]: a suffix that ends with another
+/// suffix (`kN` ends with `N`) must come first.
+#[rustfmt::skip]
+pub const UNIT_SUFFIXES: [UnitSuffix; 7] = [
+    UnitSuffix { suffix: "mm", dim: Dimension::Length, mul: 1.0, div: 1.0 },
+    UnitSuffix { suffix: "deg", dim: Dimension::Angle, mul: std::f64::consts::PI, div: 180.0 },
+    UnitSuffix { suffix: "rad", dim: Dimension::Angle, mul: 1.0, div: 1.0 },
+    UnitSuffix { suffix: "kN", dim: Dimension::Force, mul: 1000.0, div: 1.0 },
+    UnitSuffix { suffix: "N", dim: Dimension::Force, mul: 1.0, div: 1.0 },
+    UnitSuffix { suffix: "MPa", dim: Dimension::Stress, mul: 1.0, div: 1.0 },
+    UnitSuffix { suffix: "GPa", dim: Dimension::Stress, mul: 1000.0, div: 1.0 },
+];
+
+/// The [`UnitSuffix`] row for `unit_suffix`, if it is a known (non-empty) suffix.
+pub fn unit_suffix(unit_suffix: &str) -> Option<&'static UnitSuffix> {
+    UNIT_SUFFIXES.iter().find(|u| u.suffix == unit_suffix)
+}
+
+/// Interpret a numeric literal's `(value, unit_suffix)` into a canonical
+/// [`Quantity`] per [`UNIT_SUFFIXES`]:
+/// - `"mm"` -> Length (mm); `"rad"` / `"deg"` -> Angle (rad; `deg` × π/180);
+/// - `"N"` / `"kN"` -> Force (N; `kN` × 1000);
+/// - `"MPa"` / `"GPa"` -> Stress (MPa; `GPa` × 1000);
+/// - `""` -> a dimensionless real (`Count`); value as-is.
+///
+/// Returns `Err` for an unknown suffix (which the lexer never produces, but we
+/// stay total) and for a magnitude whose canonical conversion is not finite (the
+/// lexer reports that as `E0004` first).
+pub fn quantity_from_literal(value: f64, unit_suffix_text: &str) -> Result<Quantity, UnitError> {
+    if unit_suffix_text.is_empty() {
+        return Ok(Quantity::count(value));
+    }
+    let Some(u) = unit_suffix(unit_suffix_text) else {
+        return Err(UnitError {
+            message: format!("unknown unit suffix `{}`", unit_suffix_text),
+        });
+    };
+    let v = u.to_canonical(value);
+    if !v.is_finite() {
+        return Err(UnitError {
+            message: format!("numeric literal `{value}{unit_suffix_text}` is out of range"),
+        });
+    }
+    Ok(Quantity::new(v, u.dim))
+}
+
+/// Split a numeric slice like `"2.0mm"`, `"20deg"`, `"2kN"` or `"2.0"` into
 /// `(magnitude_text, unit_suffix)`. Returns the leading numeric portion and the
 /// trailing unit (or `""` when there is none).
 ///
 /// The single source of truth shared by the lexer (token classification) and
 /// the parser (literal interpretation); the `Number` regex only ever produces a
-/// numeric prefix followed by one of the known suffixes (`mm`/`deg`/`rad`) or
-/// nothing, so this split is exact.
+/// numeric prefix followed by one of [`UNIT_SUFFIXES`] or nothing, so this split
+/// is exact (the table order makes `2kN` split as `kN`, not `N`).
 pub fn split_unit(slice: &str) -> (&str, &str) {
-    for suffix in ["mm", "deg", "rad"] {
-        if let Some(num) = slice.strip_suffix(suffix) {
-            return (num, suffix);
+    for u in &UNIT_SUFFIXES {
+        if let Some(num) = slice.strip_suffix(u.suffix) {
+            return (num, u.suffix);
         }
     }
     (slice, "")
@@ -436,13 +769,11 @@ pub fn split_unit(slice: &str) -> (&str, &str) {
 
 /// Map a unit suffix directly to the dimension it denotes (no magnitude
 /// conversion). Used by the type checker, which works on dimensions not values.
-pub fn dimension_of_suffix(unit_suffix: &str) -> Option<Dimension> {
-    match unit_suffix {
-        "mm" => Some(Dimension::Length),
-        "rad" | "deg" => Some(Dimension::Angle),
-        "" => Some(Dimension::Count),
-        _ => None,
+pub fn dimension_of_suffix(unit_suffix_text: &str) -> Option<Dimension> {
+    if unit_suffix_text.is_empty() {
+        return Some(Dimension::Count);
     }
+    unit_suffix(unit_suffix_text).map(|u| u.dim)
 }
 
 /// Heuristic recognizer for an ISO fit-class symbol (`H7`, `g6`, `p6`, `s6`):
@@ -535,11 +866,15 @@ mod tests {
     }
 
     #[test]
-    fn length_times_length_has_no_dimension() {
-        // M0 has no area dimension, so this must be rejected, not silently typed.
+    fn length_times_length_is_an_area() {
+        // W1 (general unit algebra, D6): this USED to be a dimension error
+        // (`length_times_length_has_no_dimension`); `mm * mm` is now an `Area`.
+        // Listed in docs/design/units-v2-intended-changes.md.
         let a = Quantity::mm(2.0);
         let b = Quantity::mm(3.0);
-        assert!(a.checked_mul(b).is_err());
+        let area = a.checked_mul(b).expect("Length * Length is an Area");
+        assert_eq!(area.dim, Dimension::Area);
+        assert!(approx_eq(area.value, 6.0, DEFAULT_EPSILON));
     }
 
     #[test]
@@ -648,9 +983,288 @@ mod tests {
             ("atan2", vec![Quantity::mm(1.0)]),
         ] {
             assert!(
-                matches!(math_builtin(name, &args), Some(Err(MathError::Signature(_)))),
+                matches!(
+                    math_builtin(name, &args),
+                    Some(Err(MathError::Signature(_)))
+                ),
                 "{name}{args:?} must be a signature error"
             );
         }
+    }
+
+    // ---- general dimensional algebra (W1, D6): table-driven -------------------
+
+    fn lit(v: f64, unit: &str) -> Quantity {
+        quantity_from_literal(v, unit).unwrap_or_else(|e| panic!("{v}{unit}: {e:?}"))
+    }
+
+    /// `a op b` for the four arithmetic operators.
+    fn apply(a: Quantity, op: char, b: Quantity) -> Result<Quantity, UnitError> {
+        match op {
+            '+' => a.checked_add(b),
+            '-' => a.checked_sub(b),
+            '*' => a.checked_mul(b),
+            '/' => a.checked_div(b),
+            _ => unreachable!("test table uses + - * / only"),
+        }
+    }
+
+    #[test]
+    fn derived_dimensions_table() {
+        let mm = |v| lit(v, "mm");
+        let area = Quantity::new(100.0, Dimension::Area);
+        // (lhs, op, rhs, expected display name, expected canonical magnitude)
+        let cases: Vec<(Quantity, char, Quantity, &str, f64)> = vec![
+            (mm(2.0), '*', mm(3.0), "Area", 6.0),
+            (area, '*', mm(4.0), "Volume", 400.0),
+            (lit(50.0, "N"), '/', area, "Stress", 0.5),
+            (lit(20.0, "N"), '*', mm(10.0), "Torque", 200.0),
+            (lit(20.0, "N"), '/', mm(4.0), "Stiffness", 5.0),
+            (lit(30.0, "MPa"), '*', area, "Force", 3000.0),
+            (lit(2.0, "kN"), '/', lit(500.0, "N"), "Dimensionless", 4.0),
+            (
+                lit(1.0, "GPa"),
+                '/',
+                lit(250.0, "MPa"),
+                "Dimensionless",
+                4.0,
+            ),
+            (area, '/', mm(4.0), "Length", 25.0),
+            (mm(10.0), '/', mm(4.0), "Dimensionless", 2.5),
+            (Quantity::count(1.0), '/', mm(4.0), "1/mm", 0.25),
+            (mm(2.0), '/', area, "1/mm", 0.02),
+            (mm(2.0), '*', lit(1.0, "rad"), "mm·rad", 2.0),
+            (mm(3.0), '/', lit(2.0, "rad"), "mm/rad", 1.5),
+            (lit(200.0, "N"), '*', mm(1.0), "Torque", 200.0),
+            (
+                Quantity::new(10.0, Dimension::Torque),
+                '/',
+                lit(2.0, "rad"),
+                "N·mm/rad",
+                5.0,
+            ),
+            (
+                Quantity::count(1.0),
+                '/',
+                Quantity::new(2.0, Dimension::from_exponents(0, 1, 0, 1)),
+                "1/(mm·rad)",
+                0.5,
+            ),
+            (lit(4.0, "N"), '*', lit(2.0, "N"), "N²", 8.0),
+            (area, '*', area, "mm⁴", 10000.0),
+            (
+                mm(6.0),
+                '/',
+                Quantity::new(2.0, Dimension::Time),
+                "mm/s",
+                3.0,
+            ),
+            (
+                Quantity::new(2.0, Dimension::Mass),
+                '*',
+                mm(1.0),
+                "t·mm",
+                2.0,
+            ),
+            (
+                Quantity::new(3.0, Dimension::Density),
+                '*',
+                Quantity::new(2.0, Dimension::Volume),
+                "Mass",
+                6.0,
+            ),
+            // Count / ratio rules are preserved exactly.
+            (Quantity::count(3.0), '*', lit(20.0, "N"), "Force", 60.0),
+            (lit(20.0, "N"), '/', Quantity::count(4.0), "Force", 5.0),
+            (
+                Quantity::ratio(2.0),
+                '*',
+                Quantity::ratio(3.0),
+                "Count",
+                6.0,
+            ),
+            (
+                Quantity::ratio(6.0),
+                '/',
+                Quantity::count(3.0),
+                "Count",
+                2.0,
+            ),
+            (
+                Quantity::count(1.0),
+                '+',
+                Quantity::ratio(0.5),
+                "Count",
+                1.5,
+            ),
+            (lit(1.0, "kN"), '+', lit(250.0, "N"), "Force", 1250.0),
+            (lit(1.0, "GPa"), '-', lit(1.0, "MPa"), "Stress", 999.0),
+        ];
+        for (a, op, b, want, value) in cases {
+            let r = apply(a, op, b)
+                .unwrap_or_else(|e| panic!("{a:?} {op} {b:?} must be accepted: {e:?}"));
+            assert_eq!(r.dim.type_name(), want, "{a:?} {op} {b:?}");
+            assert!(
+                approx_eq(r.value, value, 1e-9),
+                "{a:?} {op} {b:?} = {} (want {value})",
+                r.value
+            );
+        }
+    }
+
+    #[test]
+    fn stress_from_force_over_area_equals_the_mpa_literal() {
+        // The plan's acceptance case: `50N / (10mm * 10mm) == 0.5MPa`.
+        let area = lit(10.0, "mm").checked_mul(lit(10.0, "mm")).unwrap();
+        let s = lit(50.0, "N").checked_div(area).unwrap();
+        assert_eq!(s.dim, Dimension::Stress);
+        assert_eq!(s.dim, lit(0.5, "MPa").dim);
+        assert!(approx_eq(s.value, lit(0.5, "MPa").value, DEFAULT_EPSILON));
+    }
+
+    #[test]
+    fn incompatible_dimensions_table() {
+        let area = Quantity::new(1.0, Dimension::Area);
+        let cases: Vec<(Quantity, char, Quantity)> = vec![
+            (lit(20.0, "N"), '+', lit(2.0, "mm")),
+            (lit(30.0, "MPa"), '-', lit(30.0, "N")),
+            (area, '+', lit(1.0, "mm")),
+            (Quantity::new(1.0, Dimension::Torque), '+', lit(1.0, "MPa")),
+            (lit(1.0, "N"), '+', Quantity::count(1.0)),
+            (lit(1.0, "rad"), '-', Quantity::ratio(1.0)),
+        ];
+        for (a, op, b) in cases {
+            let e = apply(a, op, b).expect_err("must be a dimension mismatch");
+            assert!(
+                e.message.contains("incompatible dimensions"),
+                "{}",
+                e.message
+            );
+            // Comparisons share the additive rule.
+            assert!(a.dim.add_sub(b.dim).is_none());
+        }
+        // The mismatch names derived dimensions by their type name.
+        let e = lit(20.0, "N").checked_add(lit(2.0, "mm")).unwrap_err();
+        assert_eq!(
+            e.message,
+            "cannot add Force and Length: incompatible dimensions"
+        );
+    }
+
+    #[test]
+    fn dimension_exponents_are_bounded_not_wrapped() {
+        let mut q = lit(1.0, "mm");
+        for _ in 1..MAX_EXPONENT {
+            q = q
+                .checked_mul(lit(1.0, "mm"))
+                .expect("within the exponent bound");
+        }
+        assert_eq!(q.dim.exponents()[LENGTH], MAX_EXPONENT);
+        let e = q.checked_mul(lit(1.0, "mm")).expect_err("beyond the bound");
+        assert!(e.message.contains("exponent"), "{}", e.message);
+        // The same bound on the negative side, via division.
+        let inv = Quantity::count(1.0)
+            .checked_div(q)
+            .expect("1/mm^64 is in range");
+        assert!(inv.checked_div(lit(1.0, "mm")).is_err());
+    }
+
+    #[test]
+    fn sqrt_halves_even_exponents() {
+        let area = Quantity::new(9.0, Dimension::Area);
+        let r = ok("sqrt", &[area]);
+        assert_eq!(r.dim, Dimension::Length);
+        assert!((r.value - 3.0).abs() < 1e-12);
+        let mm4 = area
+            .checked_mul(Quantity::new(4.0, Dimension::Area))
+            .unwrap();
+        assert_eq!(ok("sqrt", &[mm4]).dim, Dimension::Area);
+        assert_eq!(
+            ok("sqrt", &[Quantity::count(4.0)]).dim,
+            Dimension::Dimensionless
+        );
+        for odd in [
+            lit(4.0, "mm"),
+            lit(4.0, "N"),
+            lit(4.0, "MPa"),
+            lit(4.0, "rad"),
+        ] {
+            assert!(
+                matches!(
+                    math_builtin("sqrt", &[odd]),
+                    Some(Err(MathError::Signature(_)))
+                ),
+                "sqrt({odd:?}) has no root dimension"
+            );
+        }
+        assert_eq!(Dimension::Stress.sqrt(), None);
+        assert_eq!(Dimension::Volume.sqrt(), None);
+    }
+
+    #[test]
+    fn suffix_table_round_trips_and_converts() {
+        for u in &UNIT_SUFFIXES {
+            let text = format!("2.5{}", u.suffix);
+            assert_eq!(split_unit(&text), ("2.5", u.suffix), "{text}");
+            assert_eq!(dimension_of_suffix(u.suffix), Some(u.dim));
+            assert_eq!(lit(2.5, u.suffix).dim, u.dim);
+        }
+        // `kN` must not split as `k` + `N`.
+        assert_eq!(split_unit("3kN"), ("3", "kN"));
+        assert_eq!(lit(2.5, "kN").value, 2500.0);
+        assert_eq!(lit(2.0, "GPa").value, 2000.0);
+        assert_eq!(lit(20.0, "N").value, 20.0);
+        assert_eq!(lit(30.0, "MPa").value, 30.0);
+        // `deg` keeps its exact historical rounding (value * PI / 180).
+        assert_eq!(lit(30.0, "deg").value, 30.0 * std::f64::consts::PI / 180.0);
+        assert_eq!(split_unit("2.0"), ("2.0", ""));
+        assert_eq!(dimension_of_suffix(""), Some(Dimension::Count));
+        // A finite magnitude whose canonical conversion overflows is an error.
+        assert!(quantity_from_literal(1e307, "kN").is_err());
+        assert!(quantity_from_literal(1e307, "N").is_ok());
+    }
+
+    #[test]
+    fn named_dimensions_resolve_both_ways() {
+        let names: Vec<&str> = Dimension::named_type_names().collect();
+        assert_eq!(
+            names,
+            [
+                "Length",
+                "Angle",
+                "Count",
+                "Dimensionless",
+                "Area",
+                "Volume",
+                "Mass",
+                "Time",
+                "Force",
+                "Stress",
+                "Torque",
+                "Stiffness",
+                "Density"
+            ]
+        );
+        for name in names {
+            let d = Dimension::from_type_name(name).expect("a named dimension");
+            assert_eq!(d.named(), Some(name));
+            assert_eq!(d.type_name(), name);
+            assert_eq!(format!("{d:?}"), name);
+        }
+        assert_eq!(Dimension::from_type_name("Solid"), None);
+        assert_eq!(Dimension::Force.canonical_unit(), "N");
+        assert_eq!(Dimension::Stress.canonical_unit(), "MPa");
+        assert_eq!(Dimension::Torque.canonical_unit(), "N·mm");
+        // An anonymous dimension's unit IS its name.
+        let d = Dimension::from_exponents(1, 2, -2, -1);
+        assert_eq!(d.named(), None);
+        assert_eq!(d.type_name(), "N·mm/rad");
+        assert_eq!(d.canonical_unit(), "N·mm/rad");
+        // Count and the cancelled ratio share the zero vector but stay distinct.
+        assert_ne!(Dimension::Count, Dimension::Dimensionless);
+        assert_eq!(
+            Dimension::Count.exponents(),
+            Dimension::Dimensionless.exponents()
+        );
     }
 }

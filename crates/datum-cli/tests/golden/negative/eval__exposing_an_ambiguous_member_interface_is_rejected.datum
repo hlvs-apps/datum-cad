@@ -1,0 +1,17 @@
+
+            struct Bore { d: Length, fit: FitClass }
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                let body = cylinder(40.0mm, 6.0mm, axis);
+                provide(body.deck, Bore { d: 8.0mm, fit: H12 });
+                return body;
+            }
+            fn bracket() -> Part { let a = plate(); let b = plate(); return assembly(a, b); }
+            fn product() -> Part {
+                let br = bracket();
+                let lid = plate();
+                bolt(br.deck, lid.deck, cap_screw(M8, 40));
+                return assembly(br, lid);
+            }
+            fn main() { process fdm; emit product(); }
+        

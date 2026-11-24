@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__chamfer_wrong_arity_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1356 bytes, sha256 8c2f4fc731c507f2c7049596aa00dd45ae4a05c603921b80bb0c5b10644aa35d
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `chamfer` takes 2 argument(s), found 1
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__chamfer_wrong_arity_is_rejected.datum:4:24 ]
+   │
+ 4 │                 return chamfer(block);
+   │                        ───────┬──────  
+   │                               ╰──────── `chamfer` takes 2 argument(s), found 1
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__chamfer_wrong_arity_is_rejected.datum` rejected with 1 error
+----- end -----

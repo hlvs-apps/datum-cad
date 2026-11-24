@@ -1,0 +1,21 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/units__add_length_and_angle_is_dimension_error__sub.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1428 bytes, sha256 19ddba31aba26418026b41216a674c8a9e8451e32023f485722ae2484b02b0dd
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: incompatible dimensions for `-`: `Length` and `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/units__add_length_and_angle_is_dimension_error__sub.datum:9:13 ]
+   │
+ 9 │     let x = 2.0mm - 20deg;
+   │             ──────┬──────  
+   │                   ╰──────── incompatible dimensions for `-`: `Length` and `Angle`
+   │                   │        
+   │                   ╰──────── `Length` here, `Angle` there
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/units__add_length_and_angle_is_dimension_error__sub.datum` rejected with 1 error
+----- end -----

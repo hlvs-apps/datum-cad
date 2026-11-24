@@ -60,6 +60,24 @@ pub struct ParseResult {
 /// `source_len` is the length of the original source in bytes; chumsky needs an
 /// "end of input" span and we point it just past the last byte.
 pub fn parse(tokens: Vec<Spanned<Token>>, source_len: usize) -> ParseResult {
+    // Refuse pathologically deep input BEFORE building an AST whose depth every later
+    // recursive pass (module rewriting, the type checker, even `Drop`) would have to
+    // descend — see [`MAX_PARSE_NESTING`].
+    let (bound, at) = nesting_bound(&tokens);
+    if bound > MAX_PARSE_NESTING {
+        return ParseResult {
+            program: Program::default(),
+            errors: vec![Diagnostic::error(
+                format!(
+                    "source nested too deeply: about {bound} levels of nesting here (the limit \
+                     is {MAX_PARSE_NESTING}) — split the expression or block into `let`s / \
+                     helper functions"
+                ),
+                at,
+            )
+            .with_code("E0005")],
+        };
+    }
     // chumsky 0.9 consumes an iterator of (Token, Span) where Span is its
     // `chumsky::Span`. We use std `Range<usize>` as the span type and convert
     // our `Span` to/from it.
@@ -78,6 +96,70 @@ pub fn parse(tokens: Vec<Spanned<Token>>, source_len: usize) -> ParseResult {
         program: program.unwrap_or_default(),
         errors,
     }
+}
+
+/// The deepest SYNTACTIC nesting [`parse`] accepts, as measured by [`nesting_bound`]
+/// (`E0005` beyond it). Four times the type checker's expression-depth limit
+/// ([`crate::eval::MAX_EXPR_DEPTH`]), so it never rejects a program that could otherwise
+/// compile; it exists so a hostile or runaway input (thousands of nested terms) is a
+/// clean diagnostic instead of a stack overflow in a recursive pass.
+pub const MAX_PARSE_NESTING: usize = 4 * crate::eval::MAX_EXPR_DEPTH;
+
+/// A conservative, token-level upper bound on the AST nesting depth of `tokens`, and the
+/// span of the first token of the deepest segment. Linear, iterative and independent of
+/// the AST's node kinds.
+///
+/// The tokens split into SEGMENTS: the run between two separators (`,` `;`) at one
+/// bracket level; an opening bracket (`(` `[` `{`) counts as a token of its segment and
+/// starts a child segment, its closer ends it. Every AST node on a root-to-leaf path
+/// owns at least one token (an operator, keyword, name, literal or opening bracket) in
+/// the segment of the path at that level, and sibling elements / statements separated
+/// by `,` / `;` are never on one path — so the depth is at most the sum of the token
+/// counts of a segment and all its enclosing segments.
+pub fn nesting_bound(tokens: &[Spanned<Token>]) -> (usize, Span) {
+    // (parent segment, token count, first token's span)
+    let mut segs: Vec<(Option<usize>, usize, Option<Span>)> = vec![(None, 0, None)];
+    let mut stack: Vec<usize> = vec![0];
+    for t in tokens {
+        let top = *stack.last().unwrap_or(&0);
+        match t.node {
+            Token::LParen | Token::LBracket | Token::LBrace => {
+                let seg = &mut segs[top];
+                seg.1 += 1;
+                seg.2.get_or_insert(t.span);
+                segs.push((Some(top), 0, None));
+                stack.push(segs.len() - 1);
+            }
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                // An unbalanced closer is the parser's to report; never pop the root.
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+            }
+            Token::Comma | Token::Semi => {
+                let parent = segs[top].0;
+                segs.push((parent, 0, None));
+                if let Some(slot) = stack.last_mut() {
+                    *slot = segs.len() - 1;
+                }
+            }
+            _ => {
+                let seg = &mut segs[top];
+                seg.1 += 1;
+                seg.2.get_or_insert(t.span);
+            }
+        }
+    }
+    // Parents precede their children, so one forward pass sums each path.
+    let mut depth = vec![0usize; segs.len()];
+    let mut best = (0usize, Span::new(0, 0));
+    for (i, (parent, count, first)) in segs.iter().enumerate() {
+        depth[i] = count + parent.map(|p| depth[p]).unwrap_or(0);
+        if depth[i] > best.0 {
+            best = (depth[i], first.unwrap_or(Span::new(0, 0)));
+        }
+    }
+    best
 }
 
 /// Convenience: lex + parse in one call, returning the AST and ALL diagnostics

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__a_center_distance_override_must_be_a_positive_length__1.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1706 bytes, sha256 e8b4029486274859986cb3cab2143423a16e2fecc08e7988adba70c59604e1c8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: the 3rd argument of `connect` (center distance) must be a length, found `Angle`
+    ╭─[ crates/datum-cli/tests/golden/negative/eval__a_center_distance_override_must_be_a_positive_length__1.datum:12:49 ]
+    │
+ 12 │                     connect(mesh(g1), mesh(g2), 30deg);
+    │                                                 ──┬──  
+    │                                                   ╰──── the 3rd argument of `connect` (center distance) must be a length, found `Angle`
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__a_center_distance_override_must_be_a_positive_length__1.datum` rejected with 1 error
+----- end -----

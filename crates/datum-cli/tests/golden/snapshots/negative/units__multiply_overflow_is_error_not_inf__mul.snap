@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/units__multiply_overflow_is_error_not_inf__mul.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1067 bytes, sha256 bf7f673a926f921680541125537811e6abcb79518a99597be79dbd1cf6a2e9f8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0305] Error: arithmetic overflow: non-finite result
+    ╭─[ crates/datum-cli/tests/golden/negative/units__multiply_overflow_is_error_not_inf__mul.datum:10:13 ]
+    │
+ 10 │     let x = big * 10.0;
+    │             ─────┬────  
+    │                  ╰────── arithmetic overflow: non-finite result
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/units__multiply_overflow_is_error_not_inf__mul.datum` rejected with 1 error
+----- end -----

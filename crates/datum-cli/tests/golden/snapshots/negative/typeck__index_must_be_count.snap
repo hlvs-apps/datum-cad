@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__index_must_be_count.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1523 bytes, sha256 0816d541578973dafc734200bd43b60c8c84437af1a4deb42031d6c5854f07ad
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0116] Error: index must be a Count, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__index_must_be_count.datum:1:46 ]
+   │
+ 1 │ fn f() { let xs = [2.0mm, 3.0mm]; let y = xs[2.0mm]; }
+   │                                              ──┬──  
+   │                                                ╰──── index must be a Count, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__index_must_be_count.datum` rejected with 1 error
+----- end -----

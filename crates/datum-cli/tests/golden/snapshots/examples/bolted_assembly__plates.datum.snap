@@ -1,0 +1,699 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/bolted_assembly/plates.datum
+exit: 0
+stdout: 261 bytes, sha256 49aea1aab6447df0c0d1d614f88a42ba18db18751759eb4b7fb7ba128048076a
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: bolted_assembly [cnc_mill] {assembly: 2 parts joined by 2 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process cnc_mill
+DFM: manufacturability checks passed for bolted_assembly (cnc_mill)
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("cnc_mill")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "bolted_assembly",
+        process: Some(
+            "cnc_mill",
+        ),
+        part: Some(
+            PartId(
+                2,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                6,
+            ),
+        ),
+        span: 1076..1135,
+    },
+]
+args of `bolted_assembly`: Ok(
+    ArgModel {
+        fn_name: "bolted_assembly",
+        callee: "bolted_assembly",
+        import: None,
+        ret: Some(
+            "Part",
+        ),
+        rows: [
+            ArgRow {
+                name: "plate_d",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 40.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "plate_height",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 6.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                2,
+            ),
+            index: 0,
+        },
+        SubPart {
+            shape: ShapeId(
+                5,
+            ),
+            index: 1,
+        },
+    ],
+    edges: [
+        AssemblyEdge {
+            a: 0,
+            b: 1,
+            connector: 0,
+        },
+        AssemblyEdge {
+            a: 0,
+            b: 1,
+            connector: 1,
+        },
+    ],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    6.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [
+        1,
+    ],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Axis,
+            span: 1832..1841,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+            },
+            span: 1859..1896,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: BoreHole {
+                bore: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+            },
+            span: 1914..1943,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Axis,
+            span: 1832..1841,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+            },
+            span: 1859..1896,
+            inputs: [
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: BoreHole {
+                bore: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+            },
+            span: 1914..1943,
+            inputs: [
+                ShapeId(
+                    4,
+                ),
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Union,
+            span: 3371..3385,
+            inputs: [
+                ShapeId(
+                    2,
+                ),
+                ShapeId(
+                    5,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    2,
+                ),
+                name: "inner",
+            },
+            signature: Bore {
+                d: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                fit: FitSymbol(
+                    "H12",
+                ),
+            },
+            span: 1949..1997,
+            frame: None,
+            locator: None,
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    2,
+                ),
+                name: "left",
+            },
+            signature: Bore {
+                d: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                fit: FitSymbol(
+                    "H12",
+                ),
+            },
+            span: 2003..2051,
+            frame: None,
+            locator: None,
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    5,
+                ),
+                name: "inner",
+            },
+            signature: Bore {
+                d: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                fit: FitSymbol(
+                    "H12",
+                ),
+            },
+            span: 1949..1997,
+            frame: None,
+            locator: None,
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    5,
+                ),
+                name: "left",
+            },
+            signature: Bore {
+                d: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                fit: FitSymbol(
+                    "H12",
+                ),
+            },
+            span: 2003..2051,
+            frame: None,
+            locator: None,
+        },
+    ],
+    connections: [],
+    connectors: [
+        Connector {
+            kind: Bolted {
+                fastener: 0,
+            },
+            a: 0,
+            b: 2,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 3291..3321,
+        },
+        Connector {
+            kind: Bolted {
+                fastener: 1,
+            },
+            a: 1,
+            b: 3,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 3327..3357,
+        },
+    ],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    2,
+                ),
+            ),
+            process: Some(
+                Fabricated {
+                    target: "cnc_mill",
+                },
+            ),
+            span: 3380..3381,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Solid(
+                ShapeId(
+                    5,
+                ),
+            ),
+            process: Some(
+                Fabricated {
+                    target: "fdm",
+                },
+            ),
+            span: 3383..3384,
+        },
+        Part {
+            id: PartId(
+                2,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                    PartId(
+                        1,
+                    ),
+                ],
+                connectors: [
+                    0,
+                    1,
+                ],
+            },
+            process: None,
+            span: 3371..3385,
+        },
+    ],
+    requirements: [],
+    ensures: [],
+    obligations: [],
+    standard_parts: [
+        StandardPart {
+            designation: "M8x40",
+            kind: CapScrew,
+            process: Purchased {
+                norm: "ISO 4762",
+            },
+            dimensions: {
+                "head_diameter": Quantity {
+                    value: 13.0,
+                    dim: Length,
+                },
+                "head_height": Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                "key_size": Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                "length": Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                "nominal": Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                "pitch": Quantity {
+                    value: 1.25,
+                    dim: Length,
+                },
+            },
+            mounting: [
+                MountingInterface {
+                    role: Provides,
+                    label: "clamp",
+                    signature: Generic {
+                        struct_name: "Clamp",
+                        fields: {},
+                    },
+                },
+                MountingInterface {
+                    role: Requires,
+                    label: "clearance_hole",
+                    signature: Bore {
+                        d: Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                        fit: FitSymbol(
+                            "H12",
+                        ),
+                    },
+                },
+            ],
+            envelope: StackedCylinders {
+                segments: [
+                    (
+                        Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 40.0,
+                            dim: Length,
+                        },
+                    ),
+                    (
+                        Quantity {
+                            value: 13.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                    ),
+                ],
+            },
+            span: 2976..2993,
+        },
+        StandardPart {
+            designation: "M8x40",
+            kind: CapScrew,
+            process: Purchased {
+                norm: "ISO 4762",
+            },
+            dimensions: {
+                "head_diameter": Quantity {
+                    value: 13.0,
+                    dim: Length,
+                },
+                "head_height": Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                "key_size": Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                "length": Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                "nominal": Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                "pitch": Quantity {
+                    value: 1.25,
+                    dim: Length,
+                },
+            },
+            mounting: [
+                MountingInterface {
+                    role: Provides,
+                    label: "clamp",
+                    signature: Generic {
+                        struct_name: "Clamp",
+                        fields: {},
+                    },
+                },
+                MountingInterface {
+                    role: Requires,
+                    label: "clearance_hole",
+                    signature: Bore {
+                        d: Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                        fit: FitSymbol(
+                            "H12",
+                        ),
+                    },
+                },
+            ],
+            envelope: StackedCylinders {
+                segments: [
+                    (
+                        Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 40.0,
+                            dim: Length,
+                        },
+                    ),
+                    (
+                        Quantity {
+                            value: 13.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                    ),
+                ],
+            },
+            span: 3012..3029,
+        },
+    ],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [
+        (
+            ShapeId(
+                2,
+            ),
+            "a",
+        ),
+        (
+            ShapeId(
+                5,
+            ),
+            "b",
+        ),
+    ],
+}
+----- end -----

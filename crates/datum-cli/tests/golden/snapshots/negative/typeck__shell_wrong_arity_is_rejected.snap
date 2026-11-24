@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__shell_wrong_arity_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1823 bytes, sha256 8e023f67e14d1ce8a1100af38e6eac9905e44ff01b18e42eeba553d0d08614d3
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `shell` takes 3 arguments (solid, open faces, thickness), but 2 were given
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__shell_wrong_arity_is_rejected.datum:4:24 ]
+   │
+ 4 │                 return shell(block, block.face_top);
+   │                        ──────────────┬─────────────  
+   │                                      ╰─────────────── `shell` takes 3 arguments (solid, open faces, thickness), but 2 were given
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__shell_wrong_arity_is_rejected.datum` rejected with 1 error
+----- end -----

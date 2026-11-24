@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/units__trig_domain_errors_are_domain_not_values__3.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1027 bytes, sha256 75e23425d46af80d7be2acf1998ca56b0944283b7f82ef0e6952e353d9ad8ee8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0485] Error: sqrt(-1) is undefined: the argument is negative
+   ╭─[ crates/datum-cli/tests/golden/negative/units__trig_domain_errors_are_domain_not_values__3.datum:9:13 ]
+   │
+ 9 │     let r = sqrt(-1);
+   │             ────┬───  
+   │                 ╰───── sqrt(-1) is undefined: the argument is negative
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/units__trig_domain_errors_are_domain_not_values__3.datum` rejected with 1 error
+----- end -----

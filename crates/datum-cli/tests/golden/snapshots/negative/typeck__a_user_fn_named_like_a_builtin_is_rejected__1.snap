@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__1.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1726 bytes, sha256 dc70374379d523ca4419bae942d8f229d266af59533271810a66b44dc59515b3
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `fn sin` shadows the builtin `sin` (builtins always win at the call site, so this function could never be called) — rename it
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__1.datum:2:20 ]
+   │
+ 2 │                 fn sin(x: Length) -> Length { return x; }
+   │                    ─┬─  
+   │                     ╰─── `fn sin` shadows the builtin `sin` (builtins always win at the call site, so this function could never be called) — rename it
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__1.datum` rejected with 1 error
+----- end -----

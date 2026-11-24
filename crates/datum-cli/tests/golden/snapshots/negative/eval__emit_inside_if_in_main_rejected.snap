@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__emit_inside_if_in_main_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2032 bytes, sha256 7dbe136d62a9b14c9c6f274ad232e438322832a8098f4a9f3a917cd8ae7a9a7d
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `emit` may only declare a deliverable inside `fn main`
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__emit_inside_if_in_main_rejected.datum:5:21 ]
+   │
+ 5 │                     emit cylinder(2.0mm, 6.0mm, datum_z());
+   │                     ───────────────────┬───────────────────  
+   │                                        ╰───────────────────── `emit` may only declare a deliverable inside `fn main`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__emit_inside_if_in_main_rejected.datum` rejected with 1 error
+----- end -----

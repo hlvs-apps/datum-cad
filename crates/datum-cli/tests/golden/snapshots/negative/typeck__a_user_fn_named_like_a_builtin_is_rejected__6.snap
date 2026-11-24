@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__6.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1921 bytes, sha256 b912ea42e004c0852f3928213c1db6c9ba8b7856c3e0d4b2552fc6a199743f9c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `fn cap_screw` shadows the builtin `cap_screw` (builtins always win at the call site, so this function could never be called) — rename it
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__6.datum:2:20 ]
+   │
+ 2 │                 fn cap_screw(x: Length) -> Length { return x; }
+   │                    ────┬────  
+   │                        ╰────── `fn cap_screw` shadows the builtin `cap_screw` (builtins always win at the call site, so this function could never be called) — rename it
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__a_user_fn_named_like_a_builtin_is_rejected__6.datum` rejected with 1 error
+----- end -----

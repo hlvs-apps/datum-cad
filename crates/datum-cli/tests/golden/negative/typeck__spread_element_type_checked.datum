@@ -1,0 +1,6 @@
+
+            fn f() -> Part {
+                let lengths: [Length] = [2.0mm, 3.0mm];
+                return assembly(..lengths);
+            }
+        

@@ -1,0 +1,12 @@
+
+            fn pair() -> (Solid, Solid) {
+                let axis: Axis = datum_z();
+                let a = cylinder(2.0mm, 1.0mm, axis);
+                let b = cylinder(4.0mm, 1.0mm, axis);
+                return (a, b);
+            }
+            fn main() {
+                process fdm;
+                emit pair();
+            }
+        

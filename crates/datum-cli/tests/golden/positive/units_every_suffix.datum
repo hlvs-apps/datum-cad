@@ -1,0 +1,35 @@
+// Golden VALUE fixture: every unit suffix (`mm`, `deg`, `rad`) plus bare reals and
+// ints, mixed through + - * / and unary minus. The snapshot pins each computed number
+// (box extents, rotation angles, revolve/arc/helix parameters, require/ensure values).
+fn main() {
+    process fdm;
+    emit block();
+    emit ring();
+    emit spring();
+}
+
+pub fn block() -> Solid {
+    let w: Length = 12.5mm + 7.25mm;
+    let d = 30.0mm - 2.5mm * 3;
+    let h = (w + d) / 4 - 0.125mm;
+    let tilt: Angle = 15deg + 0.25rad;
+    let half: Angle = tilt / 2;
+    let spin = 1.5rad - 30deg;
+    require(tilt > 29deg);
+    require(spin < 1.5rad);
+    ensure(w + d == 42.25mm);
+    let turned = rotate(box(w, d, h), 0, 0, 1, tilt);
+    let tipped = rotate(turned, 1, 0, 0, -half);
+    return rotate(tipped, 0, 1, 0, spin);
+}
+
+pub fn ring() -> Solid {
+    let sweep_angle = 270deg - 0.1rad;
+    return revolve(4.0mm, 2.5mm, sweep_angle, datum_z());
+}
+
+pub fn spring() -> Solid {
+    let bend = sweep(circle_profile(1.5mm), arc_path(20.0mm, 0.75rad));
+    let coil = sweep(circle_profile(1.0mm), helix_path(6.0mm, 2.5mm, 3));
+    return cut(move(bend, 0.0mm, 0.0mm, 0.5mm), move(coil, 40.0mm, 0.0mm, 0.0mm));
+}

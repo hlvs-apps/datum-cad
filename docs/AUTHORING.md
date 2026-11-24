@@ -18,10 +18,12 @@ syntax. If a form is not shown here, it does not exist.
 
 - **Deterministic & total.** Same source ⇒ same result, always. There is no I/O, no
   randomness, no unbounded loop. The only loop (`for`) is bounded and fuel-limited.
-- **Dimensioned & type-checked.** Numbers carry units (`mm`, `deg`, `rad`) and a
-  dimension (Length / Angle / Count). The checker rejects `Length + Angle`,
-  `Length * Length`, assigning an `Angle` to a `Length`, etc. You cannot "just add
-  numbers" — the dimensions must work out.
+- **Dimensioned & type-checked.** Numbers carry units (`mm`, `deg`, `rad`, `N`, `kN`,
+  `MPa`, `GPa`) and a dimension (Length / Angle / Count / Force / Stress / …). Products
+  and quotients derive new dimensions (`mm * mm` is an `Area`, `N / mm²` is a
+  `Stress`), but the checker rejects `Length + Angle`, `Force + Length`, assigning an
+  `Area` to a `Length`, etc. You cannot "just add numbers" — the dimensions must work
+  out.
 - **Composition, not coordinates.** You build solids with builders, expose named
   faces as typed **interfaces** (`provide`), and join parts through **connectors**
   (`connect`, `bolt`). Part positions are *derived* from the connector graph; you
@@ -321,7 +323,7 @@ Hard consequences (each is a real type error, `E0100`):
   This is the difference between the two composers.
 - A list is not its element type; a tuple is not a non-tuple.
 
-### Dimensioned arithmetic (canonical units: mm, radians)
+### Dimensioned arithmetic (canonical units: mm, rad, N, MPa — the mm–t–s system)
 
 Operators: `+ - * /`, comparisons `>= > <= < ==`, unary `-`. There is **no** `%`, no
 exponent, no `!=`, no boolean operators.
@@ -329,13 +331,16 @@ exponent, no `!=`, no boolean operators.
 | op | rule | result |
 |---|---|---|
 | `+`, `-` | both operands same dimension (Count/Dimensionless count as one group) | that dimension |
-| `*` | scalar-like (`Count`/`Dimensionless`) preserves the other operand's dimension | `Length*Count→Length`, `Count*Count→Count` |
-| `/` | `X/scalar→X`; `X/X→Dimensionless`; `scalar/scalar→Count` | as shown |
+| `*` | scalar-like (`Count`/`Dimensionless`) preserves the other operand's dimension; two dimensioned operands ADD exponents | `Length*Count→Length`, `Count*Count→Count`, `Length*Length→Area`, `Force*Length→Torque` |
+| `/` | `X/scalar→X`; `X/X→Dimensionless`; `scalar/scalar→Count`; otherwise exponents SUBTRACT | `Force/Area→Stress` (`50N/(10mm*10mm) == 0.5MPa`), `Force/Length→Stiffness`, `Count/Length→1/mm` |
 | `== >= …` | operands same additive group; result is always `Bool` | `Bool` |
 
-Errors (all `E0100`): `Length + Angle` (incompatible dimensions), `Length * Length`
-(no area dimension exists), `Length / Angle`, `Count / Length` (no `1/Length`).
-Comparing across dimensions is also `E0100`. Booleans come **only** from comparisons —
+Errors (all `E0100`): `Length + Angle`, `Force + Length`, `Stress == Force`
+(incompatible dimensions); assigning a derived dimension to the wrong annotation
+(`let l: Length = 2mm * 3mm;` → found `Area`). Type names for annotations: `Length`,
+`Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`, `Stress`, `Torque`,
+`Stiffness` (and `Mass`, `Time`, `Density`). Other derived dimensions show as their
+unit (`N·mm/rad`) and cannot be annotated. See LANGUAGE.md §2.3. Booleans come **only** from comparisons —
 there are no `true`/`false` literals.
 
 `module * (z1 + z2) / 2` parses as `((module * (z1+z2)) / 2)` and is the canonical
@@ -955,7 +960,8 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   `Solid`, `Part`, or `StandardPart`). Emitting a list or tuple is `E0100`.
 - **`emit` controls export.** Only emitted parts are exported by `datum build -o`. A
   single `emit` is exported to one `-o` file; multiple `emit`s with one `-o` is a
-  usage error (split them).
+  usage error (split them). `datum export <path> -o <dir>` writes EVERY part — each
+  emitted part and each member of an emitted assembly — as `<part>.step` + `<part>.stl`.
 
 ---
 
@@ -1084,7 +1090,9 @@ Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/p
 not carried into its member, `E0365` a redundant located connector that does not line up (a
 mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained, `E0367`
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
-`E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener.
+`E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
+export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
+`E0510` a write failed (the export's files are removed).
 
 Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exit 1),
 `D0002` INDETERMINATE (exit 3), `D0003` PASS (exit 0).

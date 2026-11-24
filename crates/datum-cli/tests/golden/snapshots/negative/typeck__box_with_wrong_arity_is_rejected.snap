@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__box_with_wrong_arity_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1854 bytes, sha256 b2c0311851edd590d7d6f7074c977e2417c8dedf5a890baf9b7784f55cd56cf2
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `box` takes 3 argument(s), found 2
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__box_with_wrong_arity_is_rejected.datum:2:42 ]
+   │
+ 2 │             fn plate() -> Solid { return box(60.0mm, 40.0mm); }
+   │                                          ─────────┬─────────  
+   │                                                   ╰─────────── `box` takes 3 argument(s), found 2
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__box_with_wrong_arity_is_rejected.datum` rejected with 1 error
+----- end -----

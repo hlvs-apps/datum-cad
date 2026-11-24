@@ -92,6 +92,7 @@ against `datum --help`.
 | `datum check <PATH>` | Parse, type-check, compose-check. On success prints an `OK:` line. Exit `0` accepted, `1` rejected. |
 | `datum build <PATH> [-o <out>]` | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl` / `.step` / `.stp`); with no `-o` it behaves like `check`. A single `emit` exports the emitted shape; multiple `emit`s with one `-o` is a usage error (exit `2`). |
 | `datum verify <PATH>` | Compile and discharge obligations against built geometry (no export). |
+| `datum export <PATH> -o <dir> [--deflection <mm>] [--no-check-obligations]` | PER-PART export: write every fabricated part as its own `<part>.step` (the B-rep solid) + `<part>.stl` (for printing) into the `-o` DIRECTORY (created if missing). A part is each single-part deliverable (named by its `emit`) and each leaf member of an assembly deliverable (named by its `assembly(a, b, …)` binding; nested `br/a` → `br_a`; an unbound member is `part-<i>` — the same names as the assembled STEP's products), plus each custom nut SOLID of a `panel_mount(hole, part, nut)` (`<part> nut`), lowered in its OWN modeling frame (the assembled pose is `datum assembly -o`). Names keep only `[A-Za-z0-9_-]` and are de-duplicated case-insensitively in part order (`-2`, `-3`, …) — deterministic. Files are byte-deterministic (a part's STEP equals `datum build -o <part>.step`). A purchased deliverable is skipped with a note. Every part is built before anything is written; files are staged in a unique temporary directory and moved into place only when all are written (an existing `<part>.*` is replaced, nothing else in the directory is touched); a failure keeps nothing from the export and never loses the directory's previous files. Then discharges obligations like `build` (`0`/`1`/`3`). `-o` an existing non-directory or a `.stl`/`.step`/`.stp` path is `E0508` (exit `2`); nothing to fabricate is `E0509` (exit `2`); a failed write is `E0510` (exit `1`). |
 | `datum assembly <PATH> [-o <out.step>]` | Solve the connector graph: assembly instructions, no-loose-parts (DOF, incl. the geometric retention proof of every `nest` — `E0366`), collision, fastener tool-accessibility, collision-free insertion order. `-o` also writes ONE assembled STEP (every member at its solved pose + bolted fastener envelopes + `panel_mount` nuts as named, coloured solids; byte-deterministic; a non-`.step` path is `E0501`, exit `2`). |
 | `datum optimize <PATH> ...` | Choose a design parameter (`--var <p> --range <lo>..<hi> --minimize\|--maximize <param\|mass>`) or a material (`--material <grams>`) from declared constraints. |
 | `datum bom <PATH>` | Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`). |
@@ -106,11 +107,11 @@ against `datum --help`.
 | --- | --- |
 | `0` | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
 | `1` | Rejected (any Error-severity diagnostic), a measured hard-FAIL obligation (`D0001`), or a loose / colliding / obstructed assembly / geometry build failure. **This is a source target — fix the design.** |
-| `2` | Usage / I/O error in the invocation itself: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`bom`/`lex`), ambiguous `-o` over multiple emits, optimizer arg errors. **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
+| `2` | Usage / I/O error in the invocation itself: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`export`/`bom`/`lex`), ambiguous `-o` over multiple emits (use `datum export -o <dir>` to write every part), an `export -o` that is not a directory (`E0508`) or a design with nothing to fabricate (`E0509`), optimizer arg errors. **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
 | `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without OCCT). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
 
 (Note: a missing _entry_ file is caught uniformly by `missing_file_guard` → exit
-`2` for `check`/`build`/`verify`/`assembly`/`bom` (and `read_source` for `lex`),
+`2` for `check`/`build`/`verify`/`assembly`/`export`/`bom` (and `read_source` for `lex`),
 BEFORE the loader. The compile diagnostic `E0380` → exit `1` is reserved for a
 broken `import` / vanished member reached _from inside_ a loadable design. See
 `docs/ERRORS.md` §8 for the full per-command table.)
@@ -162,7 +163,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
   src/
     token.rs lexer.rs        logos lexer → tokens
     ast.rs parser.rs         chumsky parser → AST
-    units.rs types.rs        dimensions (f64 + Dimension enum) and the type lattice
+    units.rs types.rs        dimensions (f64 + exponent-vector Dimension, unit suffixes) and the type lattice
     typeck.rs                dimensioned type checker
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
     gear.rs                  involute gear geometry helpers
@@ -193,11 +194,14 @@ artifacts/            built STL + STEP outputs committed for reference
 
 `datum-core` builds with **zero OCCT** — the geometry kernel stays behind a
 trait. The `datum-occt` crate (and therefore the full workspace test suite)
-requires **OpenCASCADE 7.9+** installed.
+requires **OpenCASCADE 7.9+** installed. The FEM tests additionally require
+**gmsh** and **CalculiX `ccx`** on `PATH` (`apt install gmsh calculix-ccx`):
+without them they **FAIL with an install hint — they never skip** (decision
+D10), so a green gate proves the FEM code actually ran.
 
 ```sh
 cargo build --workspace
-cargo test --workspace               # 528 tests (per README; needs OCCT for datum-occt)
+cargo test --workspace               # needs OCCT (datum-occt) + gmsh/ccx (FEM)
 # The shaded-render tests (`draw_color_*`, `cli_robot_plan`, `render_shaded_*`) need an X
 # display; on a headless box run the gate under a virtual one:
 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace
@@ -206,6 +210,67 @@ cargo clippy --all-targets -- -D warnings
 
 Both `cargo test --workspace` and `cargo clippy --all-targets -- -D warnings`
 are gates — they must pass before you land a change.
+
+**Formatting.** The tree predates rustfmt: `cargo fmt --all` rewrites ~1000
+hunks across every crate and conflicts with every other branch — do not run it.
+Format only the files you touch: `rustfmt --edition 2021 <files>` (`--check`
+to verify).
+
+#### The gate image (`datum-tight-fem`)
+
+A host without OCCT / gmsh / ccx (the dev box has none of them) runs the gates in
+the docker image built from
+[`docker/datum-tight-fem.Dockerfile`](docker/datum-tight-fem.Dockerfile):
+Ubuntu 24.04, OCCT 7.9, Rust + clippy + rustfmt, `xvfb-run`, gmsh, CalculiX `ccx`.
+It derives from the local `datum-tight-xvfb` image (`datum-tight` + xvfb/Mesa),
+whose recipe is not in this repository.
+
+```sh
+docker build -t datum-tight-fem -f docker/datum-tight-fem.Dockerfile docker
+docker run --rm --entrypoint bash datum-tight-fem -c 'gmsh --version; ccx -v'   # ccx -v exits non-zero by design
+
+# The gates: checkout at /datum, target dir on a roomy disk (never under / or $HOME).
+docker run --rm --network host --init \
+  -v "$PWD":/datum -w /datum \
+  -v /srv/ci/<your-target-dir>:/target -e CARGO_TARGET_DIR=/target \
+  -v "$HOME/.cargo/registry":/root/.cargo/registry \
+  --entrypoint bash datum-tight-fem -c '
+    xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace &&
+    cargo clippy --all-targets -- -D warnings;
+    rc=$?; chown -R 1000:1000 /datum /target; exit $rc'
+```
+
+`--network host` is the configuration known to work on the dev box;
+`--entrypoint bash` replaces the base image's `datum` entrypoint; the trailing
+`chown` hands the root-owned build files back to the host user (use your uid).
+
+#### Regression contracts (they fail loudly — read the message)
+
+- **`datum check` golden snapshot** —
+  `crates/datum-cli/tests/golden_check.rs` pins `datum check`'s exit code,
+  stdout and stderr for every example under `examples/` (each file, and each
+  sub-directory as a module) and for every negative units/typeck fixture in
+  `crates/datum-cli/tests/golden/negative/`, plus small accepted VALUE
+  fixtures in `crates/datum-cli/tests/golden/positive/` (every unit suffix,
+  Count/ratio arithmetic, derived defaults), one insta snapshot per case in
+  `crates/datum-cli/tests/golden/snapshots/`. Byte-exact (each stream's raw
+  length + SHA-256) with an ANSI-stripped copy for readable per-case diffs.
+  Because a successful `datum check` prints only a headline, every case that
+  EVALUATES also snapshots its computed VALUES: each emit's parameter values,
+  the full IR `Design` and the kernel-free assembly solve, rendered with
+  `{:#?}` (exact round-trip `f64`), so a change that shifts any number fails
+  even when no message changes. A new example fails until its snapshot is
+  blessed. After an INTENDED change:
+
+  ```sh
+  INSTA_UPDATE=always cargo test -p datum-cli --test golden_check   # bless (also deletes stale snapshots)
+  git diff crates/datum-cli/tests/golden/                             # review EVERY changed case
+  ```
+
+  Never bless blindly: this is the regression contract for the units-algebra
+  rewrite — it must stay byte-identical except a reviewed intended-change list.
+- **`docs/ERRORS.md` sync** — `cargo test -p datum-core errors_doc_sync` (see
+  the *Every emitted code is documented* invariant below).
 
 ### Rust API docs (rustdoc)
 
@@ -231,6 +296,14 @@ These hold across the codebase; preserve them in any change:
 - **No silent failures.** Every error is a localized E-code with a source span,
   never a panic / `unwrap` on a production path. Add a new E-code (see
   `diag.rs` / `docs/ERRORS.md`) rather than failing silently.
+- **Every emitted code is documented.** A new `E`/`W`/`D`/`N` code needs an entry in
+  `docs/ERRORS.md` (the condition that fires it and the fix) in the same change.
+  `cargo test -p datum-core errors_doc_sync` enforces it: it scans every string
+  literal of the production sources (`crates/*/src`, comments / doc comments /
+  `#[cfg(test)]` items excluded) and fails when an emitted code is undocumented, is
+  listed in the §9 unused-codes table, or when a documented code is never emitted
+  (retire a code by moving it into that table). A production string that only
+  *mentions* a code goes in the test's `MENTIONED_NOT_EMITTED` allow-list.
 - **Same IR.** Surface-language / front-end features lower to the **same** IR.
   Adding language sugar must not change `ir.rs`, assembly, discharge, optimize,
   geom, or the OCCT backend — a new front-end form should emit existing IR.

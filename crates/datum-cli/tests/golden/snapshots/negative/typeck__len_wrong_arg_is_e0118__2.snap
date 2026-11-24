@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__len_wrong_arg_is_e0118__2.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1532 bytes, sha256 9906ee628753058827cd9b4851e658ce1203c01ebc68726e0c9a628b4e4aff86
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0118] Error: `len` takes exactly one positional list argument
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__len_wrong_arg_is_e0118__2.datum:1:36 ]
+   │
+ 1 │ fn f() { let xs = [2.0mm]; let n = len(xs, xs); }
+   │                                    ─────┬─────  
+   │                                         ╰─────── `len` takes exactly one positional list argument
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__len_wrong_arg_is_e0118__2.datum` rejected with 1 error
+----- end -----

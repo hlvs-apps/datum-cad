@@ -1,0 +1,6 @@
+
+        fn main() { process fdm; emit f(); }
+        fn f() -> Part {
+            return assembly();
+        }
+    

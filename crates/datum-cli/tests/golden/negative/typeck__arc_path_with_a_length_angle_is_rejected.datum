@@ -1,0 +1,6 @@
+
+            fn p() -> Path {
+                return arc_path(30.0mm, 10.0mm);
+            }
+            fn main() { process fdm; emit sweep(circle_profile(5.0mm), p()); }
+        

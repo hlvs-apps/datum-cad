@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__mirror_intersect_and_cut_opt_type_check__1.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1869 bytes, sha256 3a497156e765b0197d624bf0f3c81f907abd5f9696dbb09e1aef4b003c98bc2c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `mirror` expects `Dimensionless`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__mirror_intersect_and_cut_opt_type_check__1.datum:1:51 ]
+   │
+ 1 │ fn f() { let x = mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0mm, 0.0, 0.0); }
+   │                                                   ──┬──  
+   │                                                     ╰──── argument 2 of `mirror` expects `Dimensionless`, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__mirror_intersect_and_cut_opt_type_check__1.datum` rejected with 1 error
+----- end -----

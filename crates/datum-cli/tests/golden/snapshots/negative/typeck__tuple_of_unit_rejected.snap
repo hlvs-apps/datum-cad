@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__tuple_of_unit_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2442 bytes, sha256 357190daf75c767cc556d7bdb85c846d17f814252f976c756c15b072a1ca407f
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0114] Error: a tuple element must be a value, found `()`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__tuple_of_unit_rejected.datum:6:26 ]
+   │
+ 6 │                 let t = (provide(body.inner, Bore { d: 2.0mm, fit: H7 }), body);
+   │                          ───────────────────────┬───────────────────────  
+   │                                                 ╰───────────────────────── a tuple element must be a value, found `()`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__tuple_of_unit_rejected.datum` rejected with 1 error
+----- end -----

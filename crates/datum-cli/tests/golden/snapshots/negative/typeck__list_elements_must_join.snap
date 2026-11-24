@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__list_elements_must_join.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1201 bytes, sha256 f087905332bea87252919b25fc832f6dfd34454bfa86b2528b7f03184598cd24
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0114] Error: list elements disagree: `Length` vs `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__list_elements_must_join.datum:1:27 ]
+   │
+ 1 │ fn f() { let xs = [2.0mm, 20deg]; }
+   │                           ──┬──  
+   │                             ╰──── list elements disagree: `Length` vs `Angle`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__list_elements_must_join.datum` rejected with 1 error
+----- end -----

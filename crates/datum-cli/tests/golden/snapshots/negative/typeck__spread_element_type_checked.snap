@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__spread_element_type_checked.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1439 bytes, sha256 6c27cc2dd2c57bf160305ee466924b64efa0a24cfc0a90bcaca07261478bfa43
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0119] Error: spread element `Length` not assignable to variadic param `Part`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__spread_element_type_checked.datum:4:33 ]
+   │
+ 4 │                 return assembly(..lengths);
+   │                                 ────┬────  
+   │                                     ╰────── spread element `Length` not assignable to variadic param `Part`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__spread_element_type_checked.datum` rejected with 1 error
+----- end -----

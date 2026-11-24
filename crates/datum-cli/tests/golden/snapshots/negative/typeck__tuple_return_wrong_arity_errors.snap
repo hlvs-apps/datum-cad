@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__tuple_return_wrong_arity_errors.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1091 bytes, sha256 41fe0807f37b0c37132654a4b66e2eef3ea9d00202fd81886ad15460b146a1b0
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: type mismatch in return value: expected `(Solid, Solid)`, found `Solid`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__tuple_return_wrong_arity_errors.datum:5:25 ]
+   │
+ 5 │                 return (a);
+   │                         ┬  
+   │                         ╰── type mismatch in return value: expected `(Solid, Solid)`, found `Solid`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__tuple_return_wrong_arity_errors.datum` rejected with 1 error
+----- end -----

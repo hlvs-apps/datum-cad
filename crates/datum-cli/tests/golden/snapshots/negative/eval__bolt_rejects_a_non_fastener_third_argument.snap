@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__bolt_rejects_a_non_fastener_third_argument.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1577 bytes, sha256 111209966b1f087d2e902b8263b409e8cebe04c6bd86443cd207c65e2b0940d1
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: third argument of `bolt` must be a norm fastener (a standard part), found `Face`
+    ╭─[ crates/datum-cli/tests/golden/negative/eval__bolt_rejects_a_non_fastener_third_argument.datum:15:40 ]
+    │
+ 15 │                 bolt(a.inner, b.inner, a.inner);
+    │                                        ───┬───  
+    │                                           ╰───── third argument of `bolt` must be a norm fastener (a standard part), found `Face`
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__bolt_rejects_a_non_fastener_third_argument.datum` rejected with 1 error
+----- end -----

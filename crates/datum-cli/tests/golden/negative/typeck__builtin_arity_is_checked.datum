@@ -1,0 +1,6 @@
+
+            fn f() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(2.0mm, axis);
+            }
+        

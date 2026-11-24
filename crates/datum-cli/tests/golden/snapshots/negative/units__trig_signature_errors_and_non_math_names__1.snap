@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/units__trig_signature_errors_and_non_math_names__1.datum
+exit: 1
+stdout: 0 bytes
+stderr: 986 bytes, sha256 306e9f14d0ae42aa644528ac0bdc0463b283a84954f345e96d38e9036835e897
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 1 of `sin` expects `Angle`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/units__trig_signature_errors_and_non_math_names__1.datum:9:17 ]
+   │
+ 9 │     let r = sin(1mm);
+   │                 ─┬─  
+   │                  ╰─── argument 1 of `sin` expects `Angle`, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/units__trig_signature_errors_and_non_math_names__1.datum` rejected with 1 error
+----- end -----

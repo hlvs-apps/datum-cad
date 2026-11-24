@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__destructure_arity_mismatch_runtime.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1623 bytes, sha256 b733095336ef873680fccf49a907b6854f6adf3acb2cd05684fac121ee1eb8dd
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0113] Error: tuple destructuring arity mismatch: pattern binds 3 name(s) but value is a 2-tuple
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__destructure_arity_mismatch_runtime.datum:6:17 ]
+   │
+ 6 │                 let (a, b, c) = (c1, c2);
+   │                 ────────────┬────────────  
+   │                             ╰────────────── tuple destructuring arity mismatch: pattern binds 3 name(s) but value is a 2-tuple
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__destructure_arity_mismatch_runtime.datum` rejected with 1 error
+----- end -----

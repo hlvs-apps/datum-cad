@@ -1,0 +1,7 @@
+
+            fn s() -> Solid {
+                let block = box(10.0mm, 10.0mm, 10.0mm);
+                return sweep(circle_profile(5.0mm), block);
+            }
+            fn main() { process fdm; emit s(); }
+        
