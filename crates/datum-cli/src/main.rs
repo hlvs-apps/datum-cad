@@ -16,6 +16,10 @@
 //! - `datum verify <FILE>` — compile and discharge obligations only (no export):
 //!   build the geometry, MEASURE it, report per-obligation, exit nonzero on a hard
 //!   FAIL.
+//! - `datum export <FILE> -o <DIR>` — PER-PART export: every fabricated part (each
+//!   single-part deliverable, each leaf member of an assembly deliverable) as its own
+//!   `<part>.step` + `<part>.stl` in `<DIR>` (see [`part_export`]), then the same
+//!   obligation discharge as `build`.
 //! - `datum bom <FILE>` — emit a deterministic BILL OF MATERIALS of the design's
 //!   purchasable standard parts (grouped, counted, sorted). Exit 0 on success (an
 //!   empty BOM is still success); 1 if rejected at compile time; 2 on a missing file.
@@ -39,6 +43,8 @@ use datum_core::diag::{render_all, render_all_mapped, SourceMap};
 use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+mod part_export;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
 /// geometry build failed, or the kernel-free path cannot measure), so the design
@@ -97,6 +103,37 @@ enum Command {
 
         /// Skip post-build obligation discharge (export only). By default `build`
         /// discharges obligations against the built geometry.
+        #[arg(long)]
+        no_check_obligations: bool,
+    },
+
+    /// Export EVERY part as its own STL (for printing) + STEP (the B-rep solid).
+    ///
+    /// Compiles the source (same checks as `check`), then writes one `<part>.step` and
+    /// one `<part>.stl` per fabricated part into the `-o` DIRECTORY (created if missing):
+    /// each single-part deliverable (named by its `emit`), and each leaf member of an
+    /// assembly deliverable (named by its `assembly(a, b, …)` binding; a nested member is
+    /// `br/a` → `br_a`), lowered in its OWN modeling frame — not its assembled pose (that
+    /// is `datum assembly -o`). Names are file-system safe and de-duplicated
+    /// deterministically (`-2`, `-3`, … case-insensitively). A purchased (standard-part)
+    /// deliverable is skipped with a note. Every part is built before anything is
+    /// written, and a failed write removes what this export wrote. Files are
+    /// byte-deterministic (a part's STEP equals `datum build -o <part>.step`). Like
+    /// `build`, it then discharges the obligations (exit 1 on a FAIL, 3 if unmeasured).
+    Export {
+        /// The .datum source file (or module directory) to export.
+        file: PathBuf,
+
+        /// Output DIRECTORY (REQUIRED; created if missing). Receives `<part>.step` +
+        /// `<part>.stl` per part. An existing non-directory is refused (E0508).
+        #[arg(short, long)]
+        output: PathBuf,
+
+        /// STL meshing linear deflection in mm (smaller = finer; positive). Ignored for STEP.
+        #[arg(long, default_value_t = 0.1, value_parser = parse_deflection)]
+        deflection: f64,
+
+        /// Skip post-export obligation discharge (export only), as for `build`.
         #[arg(long)]
         no_check_obligations: bool,
     },
@@ -323,6 +360,12 @@ fn main() -> ExitCode {
             no_check_obligations,
         } => run_build(&file, output.as_deref(), deflection, !no_check_obligations),
         Command::Verify { file, target: _ } => run_verify(&file),
+        Command::Export {
+            file,
+            output,
+            deflection,
+            no_check_obligations,
+        } => run_export(&file, &output, deflection, !no_check_obligations),
         Command::Assembly { file, output } => run_assembly(&file, output.as_deref()),
         Command::Optimize {
             file,
@@ -982,6 +1025,10 @@ fn run_build(
     // defect).
     emit_layout_warnings(design, &source);
 
+    // D13: the shared pre-write gate runs BEFORE the file is written.
+    if let Err(code) = pre_write_gate(design, &source) {
+        return code;
+    }
     match export(design, emitted, output, deflection) {
         Ok((message, warnings)) => {
             render_warnings(&warnings, &source);
@@ -1047,12 +1094,170 @@ fn select_export_target(
                 "error: `-o {}` is ambiguous: the program has {} `emit`s ({}), and one output \
                  path cannot name which deliverable to write. Build one deliverable per file \
                  (e.g. emit a single deliverable, or run `datum build` once per part) so `-o` \
-                 names exactly one artifact.",
+                 names exactly one artifact — or write every part at once with \
+                 `datum export <PATH> -o <DIR>`.",
                 output.display(),
                 many.len(),
                 names
             );
             Err(ExitCode::from(2))
+        }
+    }
+}
+
+/// THE SINGLE PRE-WRITE HOOK (D13 / record R11). Every command that writes a geometry
+/// artifact calls this after the design compiled and BEFORE its first byte reaches the
+/// disk: `build -o` (before [`export`]), `assembly -o` (before [`assembly_step`]) and
+/// `export -o` (inside [`part_export`]'s one writer, before the output directory is even
+/// created). `Err(code)` refuses the write: the caller exits with `code` and NOTHING is
+/// written.
+///
+/// Today it admits every design. W5 (retained joints) inserts the joint proofs HERE, so
+/// they cover every write path at once: when the design's assembly has a hinge/ball
+/// joint, run the assembleable / retained / free proofs; a FAIL renders its E-codes
+/// against `source` and returns exit `1`; an INDETERMINATE returns exit `3` unless
+/// `--allow-indeterminate` (a flag the callers will thread through) admits it. (`verify`
+/// writes nothing, so D13's verify enforcement is a direct call of the same proofs, not
+/// this hook; `draw` / `robot-plan` / `configure` write drawings, plans and source, not
+/// printable geometry, and are deliberately not routed through it.)
+fn pre_write_gate(design: &datum_core::ir::Design, source: &SourceMap) -> Result<(), ExitCode> {
+    let _ = (design, source);
+    Ok(())
+}
+
+/// `--deflection` for `export`: a positive, finite mesh deflection in mm (a usage error
+/// otherwise — the STL mesher would refuse it only after the STEP files were written).
+fn parse_deflection(s: &str) -> Result<f64, String> {
+    match s.trim().parse::<f64>() {
+        Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
+        Ok(_) => Err("the mesh deflection must be a positive, finite number of mm".to_string()),
+        Err(e) => Err(format!("not a number: {e}")),
+    }
+}
+
+/// `datum export <PATH> -o <DIR>`: compile, then write every fabricated part as its own
+/// `<part>.step` + `<part>.stl` into `output` (see [`part_export`]), then discharge the
+/// obligations exactly like `build -o`. Exits:
+///   - `2` on a usage / I/O problem: a missing entry path, an `-o` that exists but is not
+///     a directory or cannot be created (`E0508`), or a design with nothing to fabricate
+///     (`E0509`);
+///   - `1` if the program is rejected, a part does not build (nothing is written), a
+///     write fails (`E0510`; this export's files are removed), or an obligation FAILs;
+///   - `3` if an obligation could not be measured; `0` otherwise.
+fn run_export(file: &Path, output: &Path, deflection: f64, check_obligations: bool) -> ExitCode {
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
+    // The output must be a DIRECTORY: refuse to clobber an existing file (the source
+    // itself, a previous single-file export, …) before any compile work — and refuse a
+    // single-file path (`-o part.stl`), which would otherwise become a DIRECTORY named
+    // like a file (that is `datum build -o`).
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if output.exists() && !output.is_dir() {
+        eprintln!(
+            "[E0508] Error: `datum export -o` writes a DIRECTORY of per-part files; `{}` \
+             exists and is not a directory — refusing to overwrite it",
+            output.display()
+        );
+        return ExitCode::from(2);
+    }
+    if !output.is_dir() && matches!(ext.as_str(), "stl" | "step" | "stp") {
+        eprintln!(
+            "[E0508] Error: `datum export -o` writes a DIRECTORY of per-part files; `{}` \
+             names a single `.{ext}` file — pass a directory (or use `datum build -o` for \
+             one file)",
+            output.display()
+        );
+        return ExitCode::from(2);
+    }
+    let filename = file.display().to_string();
+    let result = compile_input(file);
+    let source = result.source_map(&filename);
+
+    if !result.accepted() {
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
+        return ExitCode::FAILURE;
+    }
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+    }
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to export");
+        return ExitCode::from(2);
+    };
+    println!(
+        "{}{}",
+        describe_deliverables(&result, &filename),
+        describe_default_process(&result)
+    );
+
+    let plan = part_export::plan_parts(design, &result.emits);
+    for name in &plan.purchased {
+        println!(
+            "note: `{name}` is a purchased (standard) part — not fabricated, so not exported \
+             (order it: `datum bom`; `datum build -o` writes its envelope)"
+        );
+    }
+    if plan.parts.is_empty() {
+        eprintln!(
+            "[E0509] Error: nothing to export: the design has no fabricated part (every \
+             emitted deliverable is a purchased standard part)"
+        );
+        return ExitCode::from(2);
+    }
+    emit_layout_warnings(design, &source);
+
+    match part_export::export_parts(design, &source, &plan, output, deflection) {
+        Ok(exported) => {
+            render_warnings(&exported.warnings, &source);
+            for p in &exported.parts {
+                println!(
+                    "part `{}` (deliverable `{}`): {} + {} ({} triangles)",
+                    p.name,
+                    p.deliverable,
+                    p.step.display(),
+                    p.stl.display(),
+                    p.triangles
+                );
+            }
+            let n = exported.parts.len();
+            println!(
+                "OK: wrote {n} part{} to {} ({n} STEP + {n} STL)",
+                if n == 1 { "" } else { "s" },
+                output.display()
+            );
+            if check_obligations {
+                discharge_obligations(design, &source, false)
+            } else {
+                let n = result.deferred_obligations;
+                let plural = if n == 1 { "" } else { "s" };
+                println!(
+                    "note: {} obligation{} not discharged (--no-check-obligations)",
+                    n, plural
+                );
+                ExitCode::SUCCESS
+            }
+        }
+        Err(err) => {
+            if !err.diags.is_empty() {
+                eprint!("{}", render_all_mapped(&err.diags, &source));
+            }
+            eprintln!("{}", err.message);
+            err.code
         }
     }
 }
@@ -1344,6 +1549,10 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // failed (it is a faithful picture of the solve); a refusal (unplaced member,
     // unplaceable fastener, writer failure) is its own hard error.
     if let Some(out) = output {
+        // D13: the shared pre-write gate runs BEFORE the assembled STEP is written.
+        if let Err(code) = pre_write_gate(design, &source) {
+            return code;
+        }
         let top = result
             .part_name()
             .map(str::to_string)
