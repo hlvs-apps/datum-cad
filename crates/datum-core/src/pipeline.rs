@@ -219,6 +219,15 @@ fn run_semantic_phases(
             &graph,
             &solved,
         ));
+        // Retained joints (W5): the ANALYTIC proofs (assembleable / retained / free,
+        // worst-case tolerances, Lipschitz-certified) are geometry-free, so `check`
+        // rejects a joint that can fall apart (E0725–E0733) and warns about a keyed
+        // joint's conditional retention (W0720). The kernel parts run before writes.
+        if !eval.design.joints.is_empty() {
+            result
+                .diagnostics
+                .extend(crate::joint::analytic_diagnostics(&eval.design, &graph));
+        }
     }
 
     // --- Phase: Check / DFM ---

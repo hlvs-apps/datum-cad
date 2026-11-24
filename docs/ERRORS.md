@@ -867,6 +867,84 @@ A ball joint has `ball` and `socket`; a hinge has `pin` and `barrel`; both have 
 attachment dimensions `mover_top`, `receiver_bottom` and `receiver_width` (`Length`s).
 **Fix:** use one of the listed fields.
 
+### The joint proofs (`check` — analytic; `build`/`export`/`assembly`/`verify` — kernel)
+
+Every `joint(...)` is PROVEN with every size at its worst within each part's resolved
+`xy_tolerance` / `z_tolerance` (the larger, ± on a size): ASSEMBLEABLE, RETAINED (the
+retaining width beats the opening by 2 × `line_width` over the whole operating set —
+Lipschitz-certified sampling, so no thin dip hides between samples) and FREE. The analytic
+proofs run in `datum check`; each message names the part, the margin (actual vs required)
+and a fix.
+
+#### E0725 — a jointed part has no FDM process (check)
+A joint's fits come from the FDM settings; one of the two parts resolves no `fdm` process.
+**Fix:** `process fdm;` (optionally with settings) as the first statement of `fn main`, or
+`part.process = fdm;`.
+
+#### E0726 — a snap joint's finger part has no material (check)
+The snap fingers are on the RECEIVING part (socket / clip); their recoverable strain and
+forces depend on its material, and datum never assumes one.
+**Fix:** `part.material = petg;` (or `pla` / `abs`) on that part.
+
+#### E0727 — a keyed joint cannot be assembled (check)
+At the assembly pose (a ball twisted 90° about its neck, a pin turned 90° from its range's
+middle) the flats / ball / neck do not pass the slot at worst-case tolerances — the parts
+are printed less accurately than the joint was sized for.
+**Fix:** lower the parts' tolerances, or size the joint with the same settings.
+
+#### E0728 — snap fingers over-strained (check)
+While the ball / pin passes, the fingers (ring segments) / jaws (rectangles) bend more than
+the material's permissible RECOVERABLE snap strain (single or repeated assembly; scaled by
+the Z knockdown when the finger axis crosses layers — the receiver part's `+Z` is its build
+direction). Message: `` the 12 ring-segment fingers of `cup` bend 0.9% … more than the
+0.652% permissible recoverable strain of petg (across layers, assembled once) ``.
+**Fix:** print that part with the joint axis in the layer plane, size the joint for the
+material (`ball_joint(…, snap, petg)`), a larger joint, `snap` instead of `snap_repeated`,
+or `keyed`.
+
+#### E0729 — snap joint too stiff to press together by hand (check)
+The worst-case insertion force (fingers' tip force × friction / lead-in factor) exceeds
+50 N. **Fix:** a softer material, a larger joint (longer fingers), or `keyed`.
+
+#### E0730 — a joint is not retained (check)
+Somewhere in the operating set the retaining width does not beat the opening by the margin
+(keyed: the flatted ball / pin turns its narrow side across the slot; snap: the printed
+feature is too small for its opening). The message names the pose and the numbers, e.g.
+`` at tilt 0° toward 0°, twist 51.5° the ball's width across the slot is 9.1mm, only
+0.2mm over the 8.9mm opening — needs ≥ 0.9mm ``.
+**Fix:** as the message says — a smaller range, tighter tolerances, or `snap`.
+
+#### E0731 — a keyed joint's escape pose is inside its operating range (check)
+A keyed joint passes its slot at one pose (twist 90°, or a pin turned 90°); an operating
+range that reaches it (a ball twist of ±90° or more, e.g. `360deg`; a hinge range of 180° or
+more) lets the joint fall apart in normal use.
+**Fix:** use `snap` (or a retaining part) for a joint that must turn that far, or limit the
+range.
+
+#### E0732 — snap joint holds too weakly (check)
+The proven lower bound of the pull-out force (secant stiffness, frictionless edge contact)
+is below the required hold force (the builder's last argument; default 10 N).
+**Fix:** a larger joint, a stiffer material, or a lower required hold.
+
+#### E0733 — a joint is not free (check)
+At worst-case tolerances the ball / pin binds in its cavity, the hinge cheeks bind on the
+barrel, the seated feature touches its hooks, or the neck hits the opening within the tilt
+range. **Fix:** raise `running_clearance`, lower the parts' tolerances, or reduce the tilt.
+
+#### W0720 — keyed retention is conditional (warning)
+Every keyed joint that passes its proofs is retained only INSIDE its operating range; the
+warning names the escape pose and how far it lies beyond the range (decision D14):
+`` retention is CONDITIONAL — it comes apart if twisted 90° about the neck (retention is
+lost beyond ±51.5° twist, 21.5° past the … operating range) ``. Only a `snap` joint (or a
+proven retaining part) is unconditional. Not an error.
+
+#### W0721 — a joint proof is indeterminate (warning; exit 3 before a write)
+A proof could not be decided: a material with no tabulated permissible snap strain (a
+metal), the Lipschitz certifier's budget, or (kernel) no OCCT / an unmeasurable geometry.
+`build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
+`--allow-indeterminate`.
+**Fix:** the remedy named in the message (a filament material, a slightly smaller range).
+
 ---
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
