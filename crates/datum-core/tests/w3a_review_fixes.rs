@@ -339,3 +339,43 @@ fn a_union_passes_on_only_what_it_assigns_or_inherits() {
     );
     assert_eq!(codes(&r), vec!["E0707".to_string()], "{:#?}", r.diagnostics);
 }
+
+// ---------------------------------------------------------------------------------------
+// Finding 6 (MEDIUM): a false E0702 from checking a part's literal before it layers.
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn settings_are_checked_where_they_resolve_not_at_a_layered_literal() {
+    // `p` resolves to layer 0.2 mm (the assembly's) under line 0.35 mm (its own): fine,
+    // although its literal over the declared block alone would be 0.4 / 0.35.
+    let r = accepted(
+        "fn main() { process fdm { layer_height: 0.4mm, line_width: 0.6mm }; \
+           let p = box(1mm, 1mm, 1mm); p.process = fdm { line_width: 0.35mm }; \
+           let a = assembly(p); a.process = fdm { layer_height: 0.2mm }; emit a; }",
+    );
+    let d = r.design.as_ref().unwrap();
+    let fdm = d
+        .part_manufacturing(datum_core::ir::ShapeId(0))
+        .fdm
+        .expect("fdm settings");
+    assert!((fdm.layer_height.value - 0.2).abs() < 1e-12, "{fdm:?}");
+    assert!((fdm.line_width.value - 0.35).abs() < 1e-12, "{fdm:?}");
+    // Unprintable where it RESOLVES (no assembly fixes it): E0702 at the part.
+    let src = "fn main() { process fdm { layer_height: 0.4mm }; \
+                 let p = box(1mm, 1mm, 1mm); p.process = fdm { line_width: 0.35mm }; emit p; }";
+    let r = compile(src);
+    assert_eq!(codes(&r), vec!["E0702".to_string()], "{:#?}", r.diagnostics);
+    assert!(r.diagnostics[0].message.contains("resolved FDM settings"));
+    let at = src.find("box(1mm").unwrap();
+    assert_eq!(
+        r.diagnostics[0].span.start, at,
+        "{:?}",
+        r.diagnostics[0].span
+    );
+    // A literal whose OWN two fields clash can never be fixed: E0702 at the literal.
+    let src = "fn main() { let p = box(1mm, 1mm, 1mm); \
+                 p.process = fdm { layer_height: 0.3mm, line_width: 0.25mm }; emit p; }";
+    let r = compile(src);
+    assert_eq!(codes(&r), vec!["E0702".to_string()], "{:#?}", r.diagnostics);
+    assert_eq!(r.diagnostics[0].span.start, src.find("0.3mm").unwrap());
+}

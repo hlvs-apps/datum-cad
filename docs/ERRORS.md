@@ -724,11 +724,14 @@ fn main() { process fdm { running_clearance: 0.3 }; emit box(1mm, 1mm, 1mm); }  
 whole number `>= 1`; `top_layers` / `bottom_layers` whole `>= 0`; clearances and
 tolerances in `[0mm, 5mm]`; `line_width` / `layer_height` in `(0mm, 5mm]`;
 `infill_stiffness_exponent` in `[1, 4]`. Message: `` setting `infill` of `fdm` must be in
-(0, 1] (1 = solid), got 2 ``. The cross-field rule `layer_height <= line_width` is checked on
-the layered settings (defaults ← the declared block ← the literal): `` `layer_height` (0.5mm)
-must not exceed `line_width` (0.45mm) … ``; where it only fails once an assembly's and a
-member's `fdm { … }` fields combine, it is reported after `main` at the member: `` this part's
-resolved FDM settings (its own and its assemblies') are unprintable: … ``.
+(0, 1] (1 = solid), got 2 ``. The cross-field rule `layer_height <= line_width` is checked
+where it is FINAL: on the declared `process fdm { … };` block (over the defaults) and on a
+literal that writes both fields itself — `` `layer_height` (0.5mm) must not exceed `line_width`
+(0.45mm) … `` at the field — and otherwise on each part's RESOLVED settings (defaults ← the
+declared block ← its assemblies' ← its own), reported after `main` at the part: `` this part's
+resolved FDM settings (the declared block, its assemblies' and its own) are unprintable: … ``.
+(A part literal writing one of the two fields is not judged alone: an enclosing assembly may
+supply the other.)
 ```
 fn main() { process fdm { infill: 20 }; emit box(1mm, 1mm, 1mm); }   // [E0702] 20 % is 0.2
 fn main() { process fdm { layer_height: 0.5mm }; emit box(1mm, 1mm, 1mm); }   // [E0702] > line_width

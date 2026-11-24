@@ -1622,9 +1622,11 @@ design-level value in source (e.g. `bore = pin + 2 * fdm.running_clearance`).
 | `infill_stiffness_exponent` | ratio | `2.0` | `[1, 4]` | `k` in the infill stiffness `E · infill^k` |
 
 The `5mm` bounds catch a unit slip (`5` meaning `0.5`), not a printer limit. `layer_height <=
-line_width` is checked on the LAYERED values (defaults ← block ← literal, and again after
-`main` where an assembly's and a member's settings combine): a layer thicker than the line
-is wide does not bond.
+line_width` (a layer thicker than the line is wide does not bond) is checked where it is
+final: on the declared block (over the defaults), on a literal that writes BOTH fields, and
+otherwise on each part's RESOLVED settings after `main` — so `p.process = fdm { line_width:
+0.35mm };` under a `layer_height: 0.4mm` block is fine when an enclosing assembly sets
+`layer_height: 0.2mm`.
 
 A wrong type is `E0701` (`running_clearance: 0.3` needs `0.3mm`), an unknown setting `E0700`,
 a repeated one `E0703`. The build direction is the part's own **+Z**. Sources for every default:

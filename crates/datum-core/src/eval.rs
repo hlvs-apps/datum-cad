@@ -1257,8 +1257,9 @@ impl<'a> Evaluator<'a> {
     /// The cross-field rule of a settings block / literal (`layer_height <=
     /// line_width`, [`FdmSettings::consistency_error`]) on its layered resolution
     /// (built-in defaults ← the declared block ← these fields): `E0702` at the first
-    /// of the two fields written, else at `span`. (A conflict that only arises where an
-    /// assembly's and a member's settings layer is caught after `main`.)
+    /// of the two fields written, else at `span`. Run on the declared block, and on a
+    /// literal only when it writes BOTH fields (nothing can override them); every other
+    /// clash is caught on each part's resolved settings after `main`.
     fn check_settings_consistent(
         &mut self,
         process: &str,
@@ -1400,16 +1401,16 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             let pm = resolver.part(id);
-            // A part whose settings only clash once its assemblies' and its own
-            // `fdm { … }` fields layer (each literal alone was consistent).
+            // A part whose settings only clash once the declared block, its assemblies'
+            // and its own `fdm { … }` fields layer (each literal alone was consistent).
             if let Some(msg) = pm.fdm.as_ref().and_then(|f| f.consistency_error()) {
                 if let Some(shape) = self.design.shapes.get(i) {
                     if reported.insert(shape.span) {
                         out.push(
                             Diagnostic::error(
                                 format!(
-                                    "this part's resolved FDM settings (its own and its \
-                                     assemblies') are unprintable: {msg}"
+                                    "this part's resolved FDM settings (the declared block, \
+                                     its assemblies' and its own) are unprintable: {msg}"
                                 ),
                                 shape.span,
                             )
@@ -2372,7 +2373,14 @@ impl<'a> Evaluator<'a> {
         // W2: `fdm { infill: 1.0 }` — a process SETTINGS literal.
         if is_process(name) {
             let settings = self.eval_settings(name, fields, scope)?;
-            self.check_settings_consistent(name, &settings, fields, span)?;
+            // A LITERAL is layered when a part resolves (over the declared block, under
+            // its enclosing assemblies' settings, under the part's own), so only a clash
+            // between its OWN two fields is final here; any other is checked on every
+            // part's RESOLVED settings after `main` (W3a review: checking the literal
+            // over the declared block flagged a part an assembly's layer made printable).
+            if settings.contains_key("layer_height") && settings.contains_key("line_width") {
+                self.check_settings_consistent(name, &settings, fields, span)?;
+            }
             return Ok(Value::ProcessSettings {
                 process: name.to_string(),
                 settings,
