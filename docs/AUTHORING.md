@@ -502,7 +502,9 @@ Notes:
 - The `==` in `ensure` is a **tolerance band**, never exact float equality: relative
   `1e-6 · max(|a|, |b|)`, with a `1e-6` absolute floor in the canonical unit (so
   `0.1mm + 0.2mm == 0.3mm` holds) except for a bare mass factor (`Mass`, `Density`),
-  whose tiny canonical magnitudes (`t`, `t/mm³`) compare purely relatively.
+  whose tiny canonical magnitudes (`t`, `t/mm³`) compare purely relatively. A `Count`
+  compares in the absolute `1e-6` band only, so distinct whole counts never merge
+  (`1000000 == 1000001` is false; `0.1 + 0.2 == 0.3` holds).
 - An `obligation` predicate must compare a metric (`clearance`/`interference`/
   `center_distance`) to a **constant threshold** to be measurable; metric-vs-metric
   is well-typed but yields INDETERMINATE at verify time (exit 3).

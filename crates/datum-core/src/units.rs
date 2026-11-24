@@ -876,7 +876,15 @@ pub fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
 /// NO floor: an absolute 1e-6 band there would make steel (7.85e-9 t/mm³) equal
 /// aluminium (2.7e-9 t/mm³). Assumes the dimensions are comparable (the caller has
 /// already checked `add_sub`).
+///
+/// A `Count` (either side) is compared in an ABSOLUTE `DEFAULT_EPSILON` band, never a
+/// relative one (W2 review: the relative band made `1000000 == 1000001` true). That is
+/// exact for every whole count — distinct integers are ≥ 1 apart — while a bare real
+/// still tolerates float noise (`0.1 + 0.2 == 0.3`), as before W1.
 pub fn quantity_approx_eq(a: Quantity, b: Quantity) -> bool {
+    if a.dim == Dimension::Count || b.dim == Dimension::Count {
+        return approx_eq(a.value, b.value, DEFAULT_EPSILON);
+    }
     let floor = if a.dim.has_human_scale_unit() {
         1.0
     } else {
@@ -899,6 +907,24 @@ impl Dimension {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_compare_exactly_and_never_merge_neighbours() {
+        // W2 review: the relative band made large neighbouring counts equal.
+        let c = Quantity::count;
+        assert!(!quantity_approx_eq(c(1_000_000.0), c(1_000_001.0)));
+        assert!(!quantity_approx_eq(c(9_007_199_254_740_990.0), c(9_007_199_254_740_992.0)));
+        assert!(quantity_approx_eq(c(1_000_000.0), c(1_000_000.0)));
+        // A bare real keeps its float-noise tolerance.
+        assert!(quantity_approx_eq(c(0.1 + 0.2), c(0.3)));
+        // A count against a ratio (one additive group) uses the count rule too.
+        assert!(!quantity_approx_eq(c(1e6), Quantity::ratio(1e6 + 1.0)));
+        // Ratios keep the relative band.
+        assert!(quantity_approx_eq(
+            Quantity::ratio(1e9),
+            Quantity::ratio(1e9 + 1e-3)
+        ));
+    }
 
     #[test]
     fn equality_band_is_relative_and_never_merges_tiny_magnitudes() {

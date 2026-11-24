@@ -284,7 +284,10 @@ The only `*` / `/` dimension error left is an exponent beyond ±64 (a pathologic
 `mm * mm * …` chain): `E0100` "dimension out of range".
 
 **Comparisons (`>= > <= < ==`)** — operands must share an additive group (the `+` rule); the
-result is always `Bool`. `50N / (10mm * 10mm) == 0.5MPa` holds; `30MPa == 30N` is a dimension
+result is always `Bool`. `==` is a tolerance band: relative `1e-6 · max(|a|, |b|)` with a
+`1e-6` absolute floor for dimensioned values, but an absolute `1e-6` band only for a `Count`
+(so distinct whole counts never compare equal: `1000000 == 1000001` is false).
+`50N / (10mm * 10mm) == 0.5MPa` holds; `30MPa == 30N` is a dimension
 error.
 
 **Unary `-`** negates a scalar of any dimension (preserving it); negating a non-scalar is an
