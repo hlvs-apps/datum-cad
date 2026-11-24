@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/datum-core", "crates/datum-cli", "crates/datum-occt", "crates/datum-gui"]
+members = ["crates/datum-core", "crates/datum-cli", "crates/datum-occt", "crates/datum-gui", "crates/datum-fem"]
 resolver = "2"
 
 [workspace.package]

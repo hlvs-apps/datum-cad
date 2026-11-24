@@ -1,0 +1,156 @@
+//! Small vector helpers and a "is this point within distance d of these
+//! triangles" index (an R-tree over triangle bounding boxes, `rstar`).
+
+use rstar::{RTree, RTreeObject, AABB};
+
+/// A point or vector in 3D, mm.
+pub type Vec3 = [f64; 3];
+
+pub(crate) fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+pub(crate) fn add(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+pub(crate) fn scale(a: Vec3, s: f64) -> Vec3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+pub(crate) fn dot(a: Vec3, b: Vec3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+pub(crate) fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+pub(crate) fn norm(a: Vec3) -> f64 {
+    dot(a, a).sqrt()
+}
+
+/// Squared distance from `p` to triangle `(a, b, c)` (Ericson, *Real-Time
+/// Collision Detection*, §5.1.5 closest point on triangle).
+pub(crate) fn point_triangle_dist2(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f64 {
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    let closest = if d1 <= 0.0 && d2 <= 0.0 {
+        a
+    } else {
+        let bp = sub(p, b);
+        let d3 = dot(ab, bp);
+        let d4 = dot(ac, bp);
+        if d3 >= 0.0 && d4 <= d3 {
+            b
+        } else {
+            let vc = d1 * d4 - d3 * d2;
+            if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+                let v = d1 / (d1 - d3);
+                add(a, scale(ab, v))
+            } else {
+                let cp = sub(p, c);
+                let d5 = dot(ab, cp);
+                let d6 = dot(ac, cp);
+                if d6 >= 0.0 && d5 <= d6 {
+                    c
+                } else {
+                    let vb = d5 * d2 - d1 * d6;
+                    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+                        let w = d2 / (d2 - d6);
+                        add(a, scale(ac, w))
+                    } else {
+                        let va = d3 * d6 - d5 * d4;
+                        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+                            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+                            add(b, scale(sub(c, b), w))
+                        } else {
+                            let denom = 1.0 / (va + vb + vc);
+                            let v = vb * denom;
+                            let w = vc * denom;
+                            add(a, add(scale(ab, v), scale(ac, w)))
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let d = sub(p, closest);
+    dot(d, d)
+}
+
+struct Tri {
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+}
+
+impl RTreeObject for Tri {
+    type Envelope = AABB<[f64; 3]>;
+    fn envelope(&self) -> Self::Envelope {
+        let mut lo = self.a;
+        let mut hi = self.a;
+        for p in [self.b, self.c] {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        AABB::from_corners(lo, hi)
+    }
+}
+
+/// Answers "is `p` within distance `d` of any of these triangles".
+pub(crate) struct TriangleIndex {
+    tree: RTree<Tri>,
+}
+
+impl TriangleIndex {
+    pub(crate) fn new(tris: impl IntoIterator<Item = [Vec3; 3]>) -> TriangleIndex {
+        let tris: Vec<Tri> = tris.into_iter().map(|[a, b, c]| Tri { a, b, c }).collect();
+        TriangleIndex {
+            tree: RTree::bulk_load(tris),
+        }
+    }
+
+    /// `true` when some triangle is within `d` (inclusive) of `p`. The
+    /// answer is a pure function of the triangle set (no order dependence).
+    pub(crate) fn within(&self, p: Vec3, d: f64) -> bool {
+        let env = AABB::from_corners(
+            [p[0] - d, p[1] - d, p[2] - d],
+            [p[0] + d, p[1] + d, p[2] + d],
+        );
+        let d2 = d * d;
+        self.tree
+            .locate_in_envelope_intersecting(env)
+            .any(|t| point_triangle_dist2(p, t.a, t.b, t.c) <= d2)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn point_triangle_regions() {
+        let (a, b, c) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        // Above the face interior.
+        assert!((point_triangle_dist2([0.25, 0.25, 2.0], a, b, c) - 4.0).abs() < 1e-12);
+        // Beyond vertex b.
+        assert!((point_triangle_dist2([2.0, 0.0, 0.0], a, b, c) - 1.0).abs() < 1e-12);
+        // Beyond edge bc.
+        let d2 = point_triangle_dist2([1.0, 1.0, 0.0], a, b, c);
+        assert!((d2 - 0.5).abs() < 1e-12, "{d2}");
+        // Beyond edge ab.
+        assert!((point_triangle_dist2([0.5, -3.0, 0.0], a, b, c) - 9.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn index_within() {
+        let idx = TriangleIndex::new([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]);
+        assert!(idx.within([0.2, 0.2, 0.5], 0.5));
+        assert!(!idx.within([0.2, 0.2, 0.51], 0.5));
+    }
+}

@@ -1,0 +1,412 @@
+//! Load cases: fixtures and forces on boundary facets picked by selectors,
+//! resolved against a mesh into fixed nodes and consistent nodal loads.
+//!
+//! Resolution enforces the no-false-PASS rules (A8): a region that selects
+//! zero facets, a case without a fixture, a case without a nonzero force, a
+//! force swallowed by a fixture, and a mesh piece without a fixture are all
+//! typed errors, never a solved near-zero stress field.
+
+use std::fmt;
+use std::sync::Arc;
+
+use crate::error::{FemError, RegionKind};
+use crate::geom::{norm, Vec3};
+use crate::mesh::{BoundaryFacet, TetMesh};
+
+/// What a facet predicate sees of one boundary facet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FacetGeometry {
+    /// Corner positions, counter-clockwise seen from outside, mm.
+    pub corners: [Vec3; 3],
+    /// Centroid, mm.
+    pub centroid: Vec3,
+    /// Outward unit normal.
+    pub normal: Vec3,
+    /// Area, mm².
+    pub area: f64,
+}
+
+/// A caller predicate over boundary facets (e.g. OCCT point-in-solid
+/// classification of the facet centroid against a region solid).
+pub type FacetPredicate = Arc<dyn Fn(&FacetGeometry) -> bool + Send + Sync>;
+
+/// Picks the boundary facets a fixture or force acts on.
+#[derive(Clone)]
+pub enum FacetSelector {
+    /// Facets whose centroid lies in the axis-aligned box `[min, max]`
+    /// (inclusive on every side), mm.
+    Box {
+        /// Lower corner, mm.
+        min: Vec3,
+        /// Upper corner, mm.
+        max: Vec3,
+    },
+    /// Facets for which `test` returns `true`.
+    Predicate {
+        /// Stable identity of the predicate for the result cache (e.g. a hash
+        /// of the region solid's STEP bytes). It must change whenever the
+        /// predicate's answers could change, or a cached result goes stale.
+        /// Also used in messages.
+        key: String,
+        /// The predicate.
+        test: FacetPredicate,
+    },
+}
+
+impl FacetSelector {
+    /// A [`FacetSelector::Box`].
+    pub fn in_box(min: Vec3, max: Vec3) -> FacetSelector {
+        FacetSelector::Box { min, max }
+    }
+
+    /// A [`FacetSelector::Predicate`].
+    pub fn predicate(
+        key: impl Into<String>,
+        test: impl Fn(&FacetGeometry) -> bool + Send + Sync + 'static,
+    ) -> FacetSelector {
+        FacetSelector::Predicate {
+            key: key.into(),
+            test: Arc::new(test),
+        }
+    }
+
+    fn selects(&self, f: &FacetGeometry) -> bool {
+        match self {
+            FacetSelector::Box { min, max } => {
+                (0..3).all(|k| f.centroid[k] >= min[k] && f.centroid[k] <= max[k])
+            }
+            FacetSelector::Predicate { test, .. } => test(f),
+        }
+    }
+
+    pub(crate) fn key_material(&self) -> SelectorKey {
+        match self {
+            FacetSelector::Box { min, max } => SelectorKey::Box {
+                min: min.map(f64::to_bits),
+                max: max.map(f64::to_bits),
+            },
+            FacetSelector::Predicate { key, .. } => SelectorKey::Predicate(key.clone()),
+        }
+    }
+}
+
+impl fmt::Debug for FacetSelector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FacetSelector::Box { min, max } => f
+                .debug_struct("Box")
+                .field("min", min)
+                .field("max", max)
+                .finish(),
+            FacetSelector::Predicate { key, .. } => f
+                .debug_struct("Predicate")
+                .field("key", key)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+/// Cache-key form of a selector (exact float bits).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum SelectorKey {
+    Box { min: [u64; 3], max: [u64; 3] },
+    Predicate(String),
+}
+
+/// All degrees of freedom of the selected facets' nodes are fixed.
+#[derive(Debug, Clone)]
+pub struct Fixture {
+    /// Name used in errors and reports.
+    pub name: String,
+    /// Which facets.
+    pub selector: FacetSelector,
+}
+
+/// A total force, distributed over the selected facets as a uniform traction
+/// (area-weighted), applied as consistent nodal loads.
+#[derive(Debug, Clone)]
+pub struct ForceLoad {
+    /// Name used in errors and reports.
+    pub name: String,
+    /// Which facets.
+    pub selector: FacetSelector,
+    /// Total force vector, N (part frame).
+    pub force: Vec3,
+}
+
+/// A static load case.
+#[derive(Debug, Clone, Default)]
+pub struct LoadCase {
+    /// Name used in reports.
+    pub name: String,
+    /// At least one fixture is required.
+    pub fixtures: Vec<Fixture>,
+    /// At least one force with a nonzero vector is required.
+    pub forces: Vec<ForceLoad>,
+}
+
+impl LoadCase {
+    /// An empty case named `name`; add regions with [`LoadCase::fix`] and
+    /// [`LoadCase::force`].
+    pub fn new(name: impl Into<String>) -> LoadCase {
+        LoadCase {
+            name: name.into(),
+            fixtures: Vec::new(),
+            forces: Vec::new(),
+        }
+    }
+
+    /// Add a fixture.
+    pub fn fix(mut self, name: impl Into<String>, selector: FacetSelector) -> LoadCase {
+        self.fixtures.push(Fixture {
+            name: name.into(),
+            selector,
+        });
+        self
+    }
+
+    /// Add a force (total vector in N).
+    pub fn force(
+        mut self,
+        name: impl Into<String>,
+        selector: FacetSelector,
+        force: Vec3,
+    ) -> LoadCase {
+        self.forces.push(ForceLoad {
+            name: name.into(),
+            selector,
+            force,
+        });
+        self
+    }
+}
+
+/// How a fixture resolved on the mesh.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FixtureReport {
+    /// The fixture's name.
+    pub name: String,
+    /// Selected boundary facets.
+    pub facets: usize,
+    /// Fixed nodes (corner + mid-edge).
+    pub nodes: usize,
+    /// Selected area, mm².
+    pub area: f64,
+}
+
+/// How a force resolved on the mesh.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ForceReport {
+    /// The force's name.
+    pub name: String,
+    /// Selected boundary facets.
+    pub facets: usize,
+    /// Selected area, mm².
+    pub area: f64,
+    /// The requested total force, N.
+    pub requested: Vec3,
+    /// The part of it that lands on free (unfixed) nodes, N. Equal to
+    /// `requested` unless the region touches a fixture.
+    pub applied: Vec3,
+}
+
+/// A load case resolved against one mesh.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedCase {
+    /// Per node: fixed in all DOF.
+    pub fixed: Vec<bool>,
+    /// Indices (into the boundary-facet list) of fixture facets.
+    pub fixture_facets: Vec<usize>,
+    /// Nonzero nodal loads on free nodes, ascending node index, N.
+    pub nodal_forces: Vec<(u32, Vec3)>,
+    pub fixtures: Vec<FixtureReport>,
+    pub forces: Vec<ForceReport>,
+}
+
+pub(crate) fn facet_geometry(mesh: &TetMesh, f: &BoundaryFacet) -> FacetGeometry {
+    let p = |i: u32| mesh.nodes[i as usize];
+    FacetGeometry {
+        corners: [p(f.nodes[0]), p(f.nodes[1]), p(f.nodes[2])],
+        centroid: f.centroid,
+        normal: f.normal,
+        area: f.area,
+    }
+}
+
+fn check_vec(name: &str, v: Vec3) -> Result<(), FemError> {
+    if v.iter().all(|c| c.is_finite()) {
+        Ok(())
+    } else {
+        Err(FemError::invalid(format!(
+            "force `{name}` has a non-finite component {v:?}"
+        )))
+    }
+}
+
+/// Validate the parts of a case that need no mesh.
+pub(crate) fn precheck(case: &LoadCase) -> Result<(), FemError> {
+    if case.fixtures.is_empty() {
+        return Err(FemError::NoFixture);
+    }
+    for f in &case.forces {
+        check_vec(&f.name, f.force)?;
+    }
+    if !case.forces.iter().any(|f| norm(f.force) > 0.0) {
+        return Err(FemError::NoLoad);
+    }
+    if let Some(f) = case
+        .fixtures
+        .iter()
+        .find(|f| matches!(&f.selector, FacetSelector::Box { min, max } if !box_ok(min, max)))
+    {
+        return Err(FemError::invalid(format!(
+            "fixture `{}` has a malformed box",
+            f.name
+        )));
+    }
+    if let Some(f) = case
+        .forces
+        .iter()
+        .find(|f| matches!(&f.selector, FacetSelector::Box { min, max } if !box_ok(min, max)))
+    {
+        return Err(FemError::invalid(format!(
+            "force `{}` has a malformed box",
+            f.name
+        )));
+    }
+    Ok(())
+}
+
+fn box_ok(min: &Vec3, max: &Vec3) -> bool {
+    (0..3).all(|k| min[k].is_finite() && max[k].is_finite() && min[k] <= max[k])
+}
+
+/// Resolve `case` on `mesh` (with its boundary facets).
+pub(crate) fn resolve(
+    case: &LoadCase,
+    mesh: &TetMesh,
+    facets: &[BoundaryFacet],
+) -> Result<ResolvedCase, FemError> {
+    precheck(case)?;
+    let geo: Vec<FacetGeometry> = facets.iter().map(|f| facet_geometry(mesh, f)).collect();
+
+    let mut fixed = vec![false; mesh.nodes.len()];
+    let mut fixture_facets = Vec::new();
+    let mut fixtures = Vec::new();
+    for fx in &case.fixtures {
+        let sel: Vec<usize> = (0..facets.len())
+            .filter(|&i| fx.selector.selects(&geo[i]))
+            .collect();
+        if sel.is_empty() {
+            return Err(FemError::EmptySelection {
+                kind: RegionKind::Fixture,
+                name: fx.name.clone(),
+            });
+        }
+        let mut nodes: Vec<u32> = sel.iter().flat_map(|&i| facets[i].nodes).collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        for &n in &nodes {
+            fixed[n as usize] = true;
+        }
+        fixtures.push(FixtureReport {
+            name: fx.name.clone(),
+            facets: sel.len(),
+            nodes: nodes.len(),
+            area: sel.iter().map(|&i| facets[i].area).sum(),
+        });
+        fixture_facets.extend(sel);
+    }
+    fixture_facets.sort_unstable();
+    fixture_facets.dedup();
+
+    // Every connected mesh piece needs a fixture (rigid-body modes).
+    let (labels, n_comp) = mesh.node_components();
+    let mut comp_fixed = vec![false; n_comp];
+    for (n, &is_fixed) in fixed.iter().enumerate() {
+        if is_fixed {
+            comp_fixed[labels[n]] = true;
+        }
+    }
+    if let Some(c) = comp_fixed.iter().position(|&f| !f) {
+        let first = labels.iter().position(|&l| l == c).unwrap_or(0);
+        let elements = mesh
+            .elements
+            .iter()
+            .filter(|el| labels[el[0] as usize] == c)
+            .count();
+        return Err(FemError::Unconstrained {
+            component: c,
+            elements,
+            location: mesh.nodes[first],
+        });
+    }
+
+    let mut loads = vec![[0.0f64; 3]; mesh.nodes.len()];
+    let mut forces = Vec::new();
+    for fl in &case.forces {
+        let sel: Vec<usize> = (0..facets.len())
+            .filter(|&i| fl.selector.selects(&geo[i]))
+            .collect();
+        if sel.is_empty() {
+            return Err(FemError::EmptySelection {
+                kind: RegionKind::Force,
+                name: fl.name.clone(),
+            });
+        }
+        let area: f64 = sel.iter().map(|&i| facets[i].area).sum();
+        if area.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return Err(FemError::invalid(format!(
+                "force region `{}` has zero area",
+                fl.name
+            )));
+        }
+        // Uniform traction t = F / A. For a straight-sided quadratic triangle
+        // the consistent nodal loads of a uniform traction are 0 at the
+        // corners and t·a/3 at each mid-edge node (∫N_i dA).
+        let t = [fl.force[0] / area, fl.force[1] / area, fl.force[2] / area];
+        let mut applied = [0.0; 3];
+        for &i in &sel {
+            let f = &facets[i];
+            let share = f.area / 3.0;
+            for &n in &f.nodes[3..6] {
+                if !fixed[n as usize] {
+                    for k in 0..3 {
+                        loads[n as usize][k] += t[k] * share;
+                        applied[k] += t[k] * share;
+                    }
+                }
+            }
+        }
+        let req = norm(fl.force);
+        if req > 0.0 {
+            let frac = norm(applied) / req;
+            if frac < 0.5 {
+                return Err(FemError::LoadAbsorbedByFixture {
+                    name: fl.name.clone(),
+                    applied_fraction: frac,
+                });
+            }
+        }
+        forces.push(ForceReport {
+            name: fl.name.clone(),
+            facets: sel.len(),
+            area,
+            requested: fl.force,
+            applied,
+        });
+    }
+    let nodal_forces = loads
+        .into_iter()
+        .enumerate()
+        .filter(|(_, f)| f.iter().any(|c| *c != 0.0))
+        .map(|(n, f)| (n as u32, f))
+        .collect();
+    Ok(ResolvedCase {
+        fixed,
+        fixture_facets,
+        nodal_forces,
+        fixtures,
+        forces,
+    })
+}

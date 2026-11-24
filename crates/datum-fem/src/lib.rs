@@ -1,0 +1,112 @@
+//! # datum-fem — approximate print-aware FEM for datum (gmsh + CalculiX)
+//!
+//! A standalone engine wrapper (decision D4: gmsh mesh + CalculiX solve, both
+//! run as separate processes; no dependency on `datum-core`). The integration
+//! layer (wave W4b: `GeometryBackend::structural`, E-codes, STEP export,
+//! region classification) drives it through typed Rust APIs and maps every
+//! [`FemError`] to its own diagnostics.
+//!
+//! ## Pipeline
+//!
+//! ```text
+//! Geometry (STEP bytes | gmsh .geo) ─ gmsh (1 thread, Tet10, size h, element-cap pre-check)
+//!   → TetMesh (own msh 4.1 parser) → boundary facets
+//!   → zones (shell = centroid within perimeters × line width of the boundary; infill elsewhere)
+//!   → LoadCase resolved on facets (fixtures: all DOF; forces: uniform traction, consistent loads)
+//!   → CalculiX .inp (C3D10, *STATIC, element set per zone) → ccx (1 thread) → .dat
+//!   → per-element extrapolated, per-zone nodal-averaged stress
+//!   → Solution (max von Mises, max layer-normal stress, safety factor, max deflection)
+//! Engine::analyze = Solution at h and at h × refinement + convergence gate → Analysis
+//! ```
+//!
+//! ## Typical use (what W4b does)
+//!
+//! ```no_run
+//! use datum_fem::*;
+//! # fn main() -> Result<(), FemError> {
+//! let tools = Toolchain::discover()?; // DATUM_GMSH / DATUM_CCX / PATH, version-probed
+//! let engine = Engine::new(tools).with_cache(ResultCache::new("/var/cache/datum/fem"));
+//! let geometry = Geometry::step_file("link.step")?;
+//! let case = LoadCase::new("chain tension")
+//!     .fix("joint b", FacetSelector::predicate("region-b#sha256…", |f| f.centroid[0] < 1.0))
+//!     .force("joint a", FacetSelector::in_box([99.0, -50.0, -50.0], [101.0, 50.0, 50.0]), [200.0, 0.0, 0.0]);
+//! let material = Material {
+//!     name: "PETG".into(),
+//!     youngs_modulus: 2100.0,
+//!     poisson_ratio: 0.38,
+//!     tensile_strength_xy: 50.0,
+//!     tensile_strength_z: 30.0,
+//! };
+//! let print = PrintModel {
+//!     perimeters: 3,
+//!     line_width: 0.45,
+//!     infill: 0.2,
+//!     infill_exponent: DEFAULT_INFILL_STIFFNESS_EXPONENT,
+//!     build_axis: [0.0, 0.0, 1.0],
+//! };
+//! let problem = Problem { geometry: &geometry, case: &case, material: &material, print: &print };
+//! let analysis = engine.analyze(&problem, &Settings::with_mesh_size(2.0))?;
+//! match analysis.result() {
+//!     Ok(sol) => println!("SF {:.2} at {:?}", sol.safety_factor.value, sol.safety_factor.location),
+//!     Err(nc) => println!("INDETERMINATE: {:?} did not converge at {:?}", nc.quantity, nc.location),
+//! }
+//! write_vtu(&analysis.refined, std::path::Path::new("out/link.vtu"))?;
+//! # Ok(()) }
+//! ```
+//!
+//! ## Guarantees
+//!
+//! * **Bounded** (A4): every subprocess has a wall-clock limit
+//!   ([`Limits::timeout`], default 600 s) and every mesh an element cap
+//!   ([`Limits::element_cap`], default 1,000,000 tetrahedra), checked before
+//!   3D meshing from the solid volume and again on the written mesh.
+//! * **No false PASS** (A8): empty regions, missing fixture, no load, a load
+//!   swallowed by a fixture, unconstrained mesh pieces → typed errors; a
+//!   non-converging stress → [`Convergence::NonConverged`] naming the location.
+//! * **Deterministic**: gmsh and ccx pinned to one thread with fixed
+//!   options; all iteration is over `Vec`s / sorted keys. Identical inputs give
+//!   identical numbers run-to-run (tested).
+//! * **Units**: millimetres, newtons, megapascals throughout.
+//!
+//! ## Units of the material model
+//!
+//! See [`material`] for the two-zone print model and its assumptions.
+
+#![warn(missing_docs)]
+
+pub mod analysis;
+pub mod cache;
+pub mod case;
+mod ccx;
+pub mod error;
+mod geom;
+pub mod material;
+pub mod mesh;
+mod process;
+pub mod solve;
+pub mod tools;
+pub mod vtu;
+
+pub use analysis::{
+    convergence, Analysis, Convergence, ConvergencePolicy, Engine, NonConvergence, Quantity,
+    Settings, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_REFINEMENT, DEFAULT_STRESS_TOLERANCE,
+};
+pub use cache::{cache_key, CacheKey, ResultCache, CACHE_FORMAT_VERSION};
+pub use case::{
+    FacetGeometry, FacetPredicate, FacetSelector, Fixture, FixtureReport, ForceLoad, ForceReport,
+    LoadCase,
+};
+pub use error::{FemError, RegionKind, Stage, ToolKind, INSTALL_HINT};
+pub use geom::Vec3;
+pub use material::{
+    Material, PrintModel, Zone, DEFAULT_INFILL_STIFFNESS_EXPONENT, MIN_INFILL_STIFFNESS_RATIO,
+};
+pub use mesh::{
+    mesh_geometry, parse_msh, BoundaryFacet, Geometry, MeshOptions, TetMesh, TETS_PER_CUBIC_SIZE,
+};
+pub use solve::{
+    Extremum, Field, FixtureExclusion, Limits, Problem, SafetyFactor, Solution, StressDirection,
+    Timings, DEFAULT_ELEMENT_CAP, DEFAULT_TIMEOUT,
+};
+pub use tools::{Tool, Toolchain, PROBE_TIMEOUT};
+pub use vtu::{write_vtu, VTU_SAFETY_FACTOR_CAP};
