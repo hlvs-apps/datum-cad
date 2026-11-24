@@ -33,6 +33,10 @@
 //!    deliverables need. To WELD overlapping solids into ONE cuttable body use `fuse`
 //!    -> a folded [`GeometryBackend::fuse`] (a boolean weld); a `cut` against a
 //!    compound (a `union`/pattern) is the no-op hard error `E0468`.
+//!  - A STRUCTURALLY identical unplaced subtree (128 links from the same call) is built
+//!    once per backend and every other instance is a private copy of it — the backend
+//!    geometry memo ([`memo`], P2). The IR and every instance's identity and placement
+//!    are untouched; `DATUM_GEOM_MEMO=off` turns it off with identical results.
 //!  - Each union member's PLACEMENT is the connector-derived solve, not a local
 //!    heuristic: [`crate::assembly::build_graph`] + [`crate::assembly::solve`] are
 //!    the AUTHORITATIVE positioner. Every member's frame is DERIVED from the
@@ -4407,9 +4411,15 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             return Ok(Some(h));
         }
+        let side_effects = (self.warnings.len(), self.placements.len());
         let built = self.build_shape(id)?;
         if let (Some(sid), Some(h)) = (sid, built) {
-            self.memo_keep(sid, h);
+            // Belt and braces: an eligible kind's only product is its handle. A build that
+            // recorded a warning or a placement could not be replayed by a copy, so it is
+            // never kept (and therefore never served).
+            if (self.warnings.len(), self.placements.len()) == side_effects {
+                self.memo_keep(sid, h);
+            }
         }
         Ok(built)
     }
