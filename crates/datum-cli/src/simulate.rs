@@ -33,8 +33,8 @@ use std::process::ExitCode;
 
 use datum_core::diag::{render_all_mapped, SourceMap};
 use datum_core::discharge::{
-    discharge_fem, fem_indeterminate_code, fem_indeterminate_detail, fem_invalid_code,
-    fem_invalid_span, Status,
+    discharge_fem, fem_indeterminate_code, fem_indeterminate_detail, fem_indeterminate_span,
+    fem_invalid_code, fem_invalid_span, Status,
 };
 use datum_core::fem_run::{run_fem_cases, FemCaseRun, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{FemBound, FemOutcome, FemReport, FemZone};
@@ -238,6 +238,30 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         r.run.gmsh_version,
         r.run.ccx_version
     ));
+    // How each region resolved on the refined mesh: the selected facets' area against
+    // the exact overlap of the region with the part's surface.
+    for f in &r.run.fixtures {
+        v.push(format!(
+            "{who}: fixture `{}` selects {} mm² of an exact {} mm² ({} facets, {} clamped nodes)",
+            f.name,
+            sig(f.area),
+            sig(f.exact_area),
+            f.facets,
+            f.nodes
+        ));
+    }
+    for f in &r.run.forces {
+        v.push(format!(
+            "{who}: force `{}` selects {} mm² of an exact {} mm² ({} facets), applies ({}, {}, {}) N",
+            f.name,
+            sig(f.area),
+            sig(f.exact_area),
+            f.facets,
+            newtons(f.applied[0]),
+            newtons(f.applied[1]),
+            newtons(f.applied[2])
+        ));
+    }
     if r.bound.is_upper_bound() {
         v.push(format!(
             "{who}: {} — a value shrank under mesh refinement; the larger (base-mesh) value \
@@ -246,6 +270,29 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         ));
     }
     v
+}
+
+/// A force component, N: rounding noise below a micronewton reads `0`.
+fn newtons(x: f64) -> String {
+    if x.abs() < 1e-6 {
+        "0".to_string()
+    } else {
+        sig(x)
+    }
+}
+
+/// The result-cache warning of a run, if any (best effort: never a failure).
+fn fem_cache_warning(o: &FemRunOutcome) -> Option<&str> {
+    match o {
+        FemRunOutcome::Outcome(FemOutcome::Measured(r)) => r.run.cache_warning.as_deref(),
+        FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
+            datum_core::geom::FemIndeterminate::NonConverged { run, .. } => {
+                run.cache_warning.as_deref()
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The timing lines (non-deterministic).
@@ -297,7 +344,7 @@ fn run_diagnostic(design: &Design, run: &FemCaseRun) -> Option<Diagnostic> {
         .with_code(fem_invalid_code(e)),
         FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => Diagnostic::warning(
             format!("{who} is INDETERMINATE: {}", fem_indeterminate_detail(i)),
-            case_span,
+            fem_indeterminate_span(design, run.id, i).unwrap_or(case_span),
         )
         .with_code(fem_indeterminate_code(i)),
         FemRunOutcome::Failed(msg) => Diagnostic::warning(
@@ -334,6 +381,13 @@ pub fn simulate(
             for line in notes(run, r) {
                 println!("note: {line}");
             }
+        }
+    }
+    // A result that could not be cached still stands: a note on stderr (it depends on
+    // the machine, so it stays out of the deterministic stdout report).
+    for run in &runs {
+        if let Some(w) = fem_cache_warning(&run.outcome) {
+            eprintln!("note: {} / {}: result cache: {w}", run.part, run.case);
         }
     }
 

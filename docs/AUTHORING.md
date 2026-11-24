@@ -1184,7 +1184,8 @@ a material, `E0805` malformed FEM obligation; `simulate`/`--fem` `E0806` empty r
 region, `E0808` force on a fixture, `E0809` unconstrained piece, `E0810` exclusion covers the part,
 `E0811` `simulate -o` output; INDETERMINATE `W0800` not run (no `--fem`), `W0801` tools missing,
 `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline failure, `W0805` FAIL on a
-mesh-limited upper bound.
+mesh-limited upper bound, `W0806` a region the mesh cannot resolve (smaller mesh size / wider
+region).
 
 ---
 

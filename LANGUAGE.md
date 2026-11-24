@@ -1531,10 +1531,14 @@ fn main() {
 ```
 
 - **Regions are solids.** A fixture or force names a REGION SOLID — usually a thin `move(box(…),
-  …)` slab around the face you mean, or a `cylinder` around a bore. A surface triangle of the
-  meshed part is selected when its centroid lies INSIDE or ON the region, so a region whose face is
-  flush with the part face selects that face. A region that selects nothing is `E0806` — never a
-  load on nothing reported as a ~0 MPa pass.
+  …)` slab around the face you mean, or a `cylinder` around a bore. Whether it touches the part is
+  decided on the EXACT geometry before anything runs: the part's surface area inside-or-on the
+  region (a region flush with a face touches it). Zero area is `E0806` — never a load on nothing
+  reported as a ~0 MPa pass. On the mesh, a surface triangle is selected when its centroid or all
+  three corners lie inside-or-on the region (so a sleeve flush with a curved face selects it); a
+  narrow region gets a locally finer mesh, and one the mesh still cannot resolve (nothing
+  selected, or the selected area off the exact area by more than 50 %) is INDETERMINATE `W0806`
+  (a smaller mesh size or a wider region fixes it). `datum simulate` notes both areas.
 - **One frame.** The part, every region and every force vector are in the part's OWN modeling frame
   (the frame its function built it in, before any connector places it). The **build direction is
   the part's `+Z`**: the layers are the XY planes.
@@ -1570,8 +1574,9 @@ fn main() {
   (an all-DOF clamp concentrates stress at its rim; read it as a conservative value).
 - **Tools.** gmsh and CalculiX `ccx` must be installed (`apt install gmsh calculix-ccx`; or pin
   `DATUM_GMSH` / `DATUM_CCX`). A missing tool is INDETERMINATE `W0801` with the install hint, exit
-  3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables), so an unchanged rerun is
-  instant and gives identical numbers.
+  3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables; capped at
+  `DATUM_FEM_CACHE_MAX_MB`, default 256 MiB, least recently used evicted), so an unchanged rerun is
+  instant and gives identical numbers; a result that cannot be cached is only a note.
 
 ---
 
@@ -1860,7 +1865,8 @@ region that selects no surface, `E0807` a region that is not a usable solid, `E0
 fixture, `E0809` an unconstrained piece, `E0810` the fixture exclusion covering the part, `E0811` a
 `simulate -o` output problem; INDETERMINATE (exit 3): `W0800` FEM not run (no `--fem`), `W0801`
 tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline
-failure, `W0805` a FAIL on a mesh-limited upper bound. Full entries: `docs/ERRORS.md` §4c.
+failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot
+resolve. Full entries: `docs/ERRORS.md` §4c.
 
 ---
 

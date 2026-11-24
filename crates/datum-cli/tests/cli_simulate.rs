@@ -166,6 +166,16 @@ fn simulate_prints_the_table_writes_a_vtu_and_a_cached_rerun_is_identical() {
             "{out}"
         );
     }
+    // Each region's selected area against its exact overlap with the part (the
+    // 10 × 10 mm end faces).
+    assert!(
+        out.contains("fixture `root` selects 100 mm² of an exact 100 mm²"),
+        "{out}"
+    );
+    assert!(
+        out.contains("force `tip` selects 100 mm² of an exact 100 mm²"),
+        "{out}"
+    );
     // One VTU per case.
     let written = vtu.join("b-bend.vtu");
     assert!(written.is_file(), "no VTU at {}:\n{out}", written.display());
@@ -251,13 +261,14 @@ fn build_discharges_fem_obligations_only_with_fem() {
 
 #[test]
 fn a_region_off_the_part_is_an_e_code_never_a_zero_stress_pass() {
-    // The force slab sits 20 mm beyond the beam's end: it selects no surface.
+    // The force slab sits 20 mm beyond the beam's end: no exact overlap with the part's
+    // surface — decided on the geometry before any tool runs.
     let (_, file) = source("empty_region", &beam("1.1", "20mm", true, "80mm"));
     let (code, out, err) = run(&["simulate", file.to_str().unwrap()], None, &[]);
     assert_eq!(code, Some(1), "{TOOLS}\nstdout:\n{out}\nstderr:\n{err}");
     assert!(err.contains("[E0806]"), "{err}");
     assert!(
-        err.contains("force region `tip` selects no surface"),
+        err.contains("force region `tip` does not touch the part's surface"),
         "{err}"
     );
     assert!(out.contains("INVALID (E0806)"), "{out}");
