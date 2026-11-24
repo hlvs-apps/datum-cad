@@ -1,0 +1,5 @@
+// W3a: hypot/min/max need one shared dimension.
+fn main() {
+    process fdm;
+    emit box(hypot(3.0mm, 4deg), 1mm, 1mm);
+}

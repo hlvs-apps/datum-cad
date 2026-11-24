@@ -1,0 +1,5 @@
+// W3a: a closed loop must enclose an area.
+fn main() {
+    process fdm;
+    emit sweep(circle_profile(1.0mm), closed_point_path([(0.0mm, 0.0mm, 0.0mm), (1.0mm, 0.0mm, 0.0mm), (2.0mm, 0.0mm, 0.0mm)], (0, 0, 1)));
+}

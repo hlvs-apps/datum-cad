@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__revolve_profile_with_a_length_angle_is_e0100.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1504 bytes, sha256 cce7d84cc5cf3f7dbfaf49ed9d12cb9d39afcf1e9fc4a787b836f868c7eb54a6
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `revolve` expects `Angle`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__revolve_profile_with_a_length_angle_is_e0100.datum:4:41 ]
+   │
+ 4 │     emit revolve(circle_profile(4.0mm), 10.0mm);
+   │                                         ───┬──  
+   │                                            ╰──── argument 2 of `revolve` expects `Angle`, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__revolve_profile_with_a_length_angle_is_e0100.datum` rejected with 1 error
+----- end -----

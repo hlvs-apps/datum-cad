@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__point_path_too_many_points_is_e0494.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3323 bytes, sha256 f61c13c81c8ec6e8838c70ba05d5173f87cef5330a43fefe529fce24ac282315
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0494] Error: invalid point_path: a point path may have at most 10000 points (got 10001) — sample the path more coarsely
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__point_path_too_many_points_is_e0494.datum:4:39 ]
+   │
+ 4 │     emit sweep(circle_profile(1.0mm), point_path([(i * 0.1mm, 0.0mm, 0.0mm) for i in 0..10001], (0, 0, 1)));
+   │                                       ──────────────────────────────────┬─────────────────────────────────  
+   │                                                                         ╰─────────────────────────────────── invalid point_path: a point path may have at most 10000 points (got 10001) — sample the path more coarsely
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__point_path_too_many_points_is_e0494.datum` rejected with 1 error
+----- end -----

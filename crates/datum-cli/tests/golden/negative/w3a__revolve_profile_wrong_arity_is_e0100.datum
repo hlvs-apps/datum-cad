@@ -1,0 +1,5 @@
+// W3a: revolve(profile, angle[, axis_offset]) takes 2 or 3 arguments.
+fn main() {
+    process fdm;
+    emit revolve(circle_profile(4.0mm), 90deg, 1.0mm, 2.0mm);
+}

@@ -2852,20 +2852,31 @@ fn resolve_overload(name: &str, args: &[(Type, Span)], table: Builtin) -> Builti
                 None,
             )
         }
-        "hypot" | "min" | "max" => match args.first() {
-            Some((Type::Scalar(d), _)) => {
-                let ret = match args.get(1) {
-                    Some((Type::Scalar(d2), _)) => d.add_sub(*d2).unwrap_or(*d),
-                    _ => *d,
-                };
-                fixed(
-                    vec![Type::Scalar(*d), Type::Scalar(*d)],
-                    Type::Scalar(ret),
-                    None,
-                )
+        "hypot" | "min" | "max" => {
+            // The dimension comes from the first NUMBER argument (so a non-number in
+            // slot 1 is reported there, without cascading into the caller).
+            let scalar = |i: usize| match args.get(i) {
+                Some((Type::Scalar(d), _)) => Some(*d),
+                _ => None,
+            };
+            match scalar(0).or(scalar(1)) {
+                Some(d) => {
+                    let ret = match (scalar(0), scalar(1)) {
+                        (Some(a), Some(b)) => a.add_sub(b).unwrap_or(d),
+                        _ => d,
+                    };
+                    fixed(
+                        vec![Type::Scalar(d), Type::Scalar(d)],
+                        Type::Scalar(ret),
+                        None,
+                    )
+                }
+                None => Builtin {
+                    ret: Type::Error,
+                    ..table
+                },
             }
-            _ => table,
-        },
+        }
         _ => table,
     }
 }

@@ -349,7 +349,8 @@ gear centre-distance: `Length * Count / Count → Length`. ✓
 
 Division by zero and overflow-to-non-finite are hard runtime errors (`E0305` /
 `E0301`), never silent `inf`/`NaN`. The same holds for the math functions (§4.2): `tan` at
-a pole, `sqrt` of a negative and `atan2(0mm, 0mm)` are `E0485`.
+a pole, `sqrt` of a negative, `atan2(0mm, 0mm)` and `asin`/`acos` outside `[-1, 1]` are
+`E0485`.
 
 ---
 
@@ -366,6 +367,8 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `cylinder(diameter: Length, height: Length, axis: Axis)` | `Solid` | `cylinder(20.0mm, 12.0mm, datum_z())` — note **diameter**, not radius |
 | `cone(base_diameter: Length, top_diameter: Length, height: Length, axis: Axis)` | `Solid` | `cone(8.0mm, 4.0mm, 3.0mm, datum_z())` — an **analytic** right-circular cone/frustum (smooth side, lean export — *not* a faceted loft): **base Ø** at the axis origin (`Z = 0`), **top Ø** at `height`. For a countersink use **base = shank Ø, top = head Ø**. One Ø may be `0` (a point-tipped cone) but not both, and the two Ø must **differ** (equal Ø is a cylinder — use `cylinder`); a degenerate case → `E0469` |
 | `box(x: Length, y: Length, z: Length)` | `Solid` | `box(60.0mm, 40.0mm, 5.0mm)` — axis-aligned block, one corner at the origin (all extents **positive**, else `E0422`) |
+| `sphere(diameter: Length)` | `Solid` | `sphere(12.0mm)` — a solid ball of **diameter** `d`, centred on the **origin** (place it with `move`). diameter **positive** else `E0492` |
+| `revolve(profile: Profile, angle: Angle[, axis_offset: Length])` | `Solid` | `revolve(circle_profile(8.0mm), 360deg, 20.0mm)` (a torus) / `revolve(polygon_profile([(5mm, 0mm), (10mm, 0mm), (10mm, 4mm), (5mm, 4mm)]), 360deg)` (a ring) — the **general** revolve: spin any profile about the line parallel to its local `+Y` at `x = -axis_offset` (default `0mm`); the result's axis is `+Z`, profile `x + axis_offset` = radius, `y` = height. angle in `(0, 2π]` else `E0428`; a profile reaching **both** sides of the axis → `E0493` (centred builders need `axis_offset` ≥ half their width); kernel failure → `E0443` |
 | `revolve(width: Length, height: Length, angle: Angle, axis: Axis)` | `Solid` | `revolve(20.0mm, 6.0mm, 360deg, axis)` — a **shaft/disc/cone**: a `width`x`height` rectangular section (inner edge on the axis) revolved by `angle` about `axis` (`+Z`). A full `360deg` is a solid disc of radius `width`, height `height`. width/height **positive** else `E0427`; angle in `(0, 2π]` else `E0428` |
 | `bore_hole(blank: Solid, bore_diameter: Length, axis: Axis)` | `Solid` | `bore_hole(blank, 8.0mm, axis)` — drill a coaxial through-hole |
 | `cut(base: Solid, tool: Solid)` | `Solid` | `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))` — the **general boolean subtraction** `base − tool` (unlike `bore_hole`, which is a coaxial cylinder only). Off-centre holes, channels, counterbores, pockets: build overlapping `box`/`cylinder` tools and subtract. A cut that removes **nothing** (the tool misses the base, or is a `union`/import **compound** the boolean engine silently no-ops on) or **everything** (the tool swallows the base) → `E0468` |
@@ -386,6 +389,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `extrude(profile: Profile, height: Length, axis: Axis)` | `Solid` | `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — drag a 2D `profile` straight along `axis` (`+Z`) for `height` (a prism). height **positive** else `E0441`; a kernel build failure → `E0443` |
 | `arc_path(radius: Length, angle: Angle)` | `Path` | `arc_path(30.0mm, 90deg)` — a **circular-arc** sweep path of `radius` through `angle` (an elbow/bend). radius **positive**, angle in `(0, 2π]`, else `E0440` |
 | `helix_path(radius: Length, pitch: Length, turns: Count)` | `Path` | `helix_path(20.0mm, 8.0mm, 5)` — a **helical** sweep path of `radius`, axial rise `pitch` per turn, for `turns` revolutions (a spring/thread). radius/pitch/turns **positive** (and not a runaway turn count) else `E0440` |
+| `point_path(points: [(Length, Length, Length)], up)` / `closed_point_path(points, up)` | `Path` | `closed_point_path([(30mm * cos(i * 15deg), 20mm * sin(i * 15deg), 0mm) for i in 0..24], (0, 0, 1))` — a **smooth 3D spine through the points** (open, or a closed loop — do not repeat the first point). `up` keeps a swept profile upright: one unit-less direction `(x, y, z)`, or a `[(x, y, z)]` with **one per point** (for a path that climbs vertically or banks). < 2 (closed: 3) or > 10000 points, a repeated point, a collinear loop, a zero `up`, a wrong `up` count, or `up`s > 90° apart → `E0494` |
 | `sweep(profile: Profile, path: Path)` | `Solid` | `sweep(circle_profile(10.0mm), arc_path(30.0mm, 90deg))` — **drag** a 2D `profile` along a curved `path` (a pipe/elbow/spring). A degenerate profile → `E0439`; a degenerate path → `E0440`; a self-intersecting sweep (the path bends tighter than the section) → `E0443` |
 | `loft(profiles: [Profile], height: Length, axis: Axis)` | `Solid` | `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())` — **blend** between 2+ `profiles` placed evenly along `axis` (`+Z`) over `height` (a square-to-round transition). Fewer than 2 (or more than 256) profiles → `E0442`; height **positive** else `E0441`; incompatible sections → `E0443` |
 | `shell(solid: Solid, open: FaceSet \| [FaceSet], thickness: Length)` | `Solid` | `shell(b, b.face_top, 2.0mm)` — **hollow** `solid` to a uniform wall `thickness`, removing the named open faces (an open-top cup). The open faces are **face sets** from `.face_<tag>` on a `box`: `top` / `bottom` / `xmin` / `xmax` / `ymin` / `ymax` / `all`. A tag naming no face → `E0434`; thickness **positive** and under half the smallest extent else `E0437`; the open set non-empty and not all faces else `E0438` |
@@ -427,6 +431,9 @@ All three accept the `..list` spread in their variadic slot (§7).
 | `sin(a: Angle)` / `cos(a: Angle)` / `tan(a: Angle)` | `Dimensionless` | `inset: Length = depth * tan(draft)` — a factor, so `Length * tan(..)` is a `Length`. `tan` at a pole (`90deg`) → `E0485` |
 | `atan2(y: Length, x: Length)` | `Angle` | `let lean = atan2(rise, run);` — all four quadrants; `atan2(0mm, 0mm)` → `E0485` |
 | `sqrt(x: Dimensionless)` | `Dimensionless` | `let diag = side * sqrt(2);` — negative → `E0485`; no `sqrt` of a `Length` |
+| `asin(x: Dimensionless)` / `acos(x: Dimensionless)` | `Angle` | `let tilt = acos(run / slope);` — `x` outside `[-1, 1]` → `E0485`; a `Length` argument is `E0100` |
+| `hypot(a, b)` | `a`'s dimension | `let diag = hypot(w, h);` — both arguments of ONE dimension (`E0100` otherwise) |
+| `min(a, b)` / `max(a, b)` | `a`'s dimension | `let wall = max(t, 1.2mm);` — both of ONE dimension (`E0100` otherwise) |
 
 Never name your own `fn` like a builtin (`fn sin`, `fn cut`, `fn mirror`) — that is `E0100`.
 
@@ -599,6 +606,11 @@ available for plain vars — prefer the return pattern).
   (e.g. `1.5..2.5`) is a runtime range error `E0394`. `len(list)` returns a `Count`
   usable as a bound: `for i in 1..len(gears)`.
 - `for v in list`: iterates a list's elements in order.
+- **List comprehension** — the expression form: `[i * 2.0mm for i in 0..n]`,
+  `[d + 0.4mm for d in ds]`. Same iterable rules as `for` (`E0111` / `E0112` / `E0394`);
+  the variable is visible in the element only; at most **100000** elements (`E0497`),
+  each charged to fuel. Build point lists with it:
+  `[(r * cos(i * 360deg / n), r * sin(i * 360deg / n), 0mm) for i in 0..n]`.
 - A struct literal in an `if` condition or `for` iterable must be parenthesized (the
   bare `{` opens the loop/branch body): `if (Foo { x: 1 }).flag { … }`. You rarely
   need this.
@@ -995,7 +1007,8 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 ## 9. NOT supported — never generate these
 
 - **No if-expression.** `if` is a statement: `let x = if c {…} else {…};` ⇒ `E0002`.
-- **No `while`, no `loop`, no `break`/`continue`.** Only the bounded `for`.
+- **No `while`, no `loop`, no `break`/`continue`.** Only the bounded `for` (and its
+  expression twin, the list comprehension `[e for i in lo..hi]`).
 - **No `else if` keyword.** Nest `else { if … {…} else {…} }`.
 - **No return buried only in `if`/`for`.** A non-unit fn needs a **top-level**
   `return` (`E0100`). Use early-return-then-fallthrough.
@@ -1110,7 +1123,11 @@ does not hold, `E0485` a math-function domain error (`tan(90deg)`, `sqrt` of a n
 points, a repeated point), `E0488` a `fillet_profile` radius that does not fit / is
 mis-counted. Geometry: `E0487` an `offset_profile` that collapses the outline,
 `E0489` a `mirror` with a zero normal, `E0490` an `intersect` that is empty; the
-warning `W0491` (never fatal) a `cut_opt` whose tool missed the base. Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+warning `W0491` (never fatal) a `cut_opt` whose tool missed the base. W3 modeling:
+`E0492` a non-positive `sphere` diameter, `E0493` a `revolve(profile, …)` whose profile
+crosses its axis, `E0494` a degenerate `point_path`, `E0495` a point-path sweep running
+along `up` (give one `up` per point), `E0496` a point-path sweep that folds or
+self-intersects, `E0497` a list comprehension past 100000 elements. Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
 
 Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/pattern),
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame

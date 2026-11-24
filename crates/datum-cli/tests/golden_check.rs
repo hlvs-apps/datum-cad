@@ -22,7 +22,11 @@
 //!   * `integration__<test>[__n]` — the same, from `crates/datum-core/tests/integration.rs`.
 //!   * `cli__<test>` — the same, from `crates/datum-cli/tests/cli_build.rs`.
 //!   * `w2__<case>` — negative cases written for the W2 process-settings / material
-//!     codes (`E0700`–`E0709`), one per code path.
+//!     codes (`E0700`–`E0709`), one per code path (plus the W2-review regressions).
+//!   * `w3a__<case>` — negative cases for the W3a modeling vocabulary (`sphere`,
+//!     `revolve(profile, …)`, point paths, list comprehensions, `asin`/`acos`/`hypot`/
+//!     `min`/`max`): every eval-time E-code path (`E0428`, `E0485`, `E0492`, `E0494`,
+//!     `E0497`, `E0300`) and the typeck shapes (`E0100`, `E0111`, `E0112`, `E0114`).
 //!   * `units__<test>[__n]` — source-level mirrors of the negative `units.rs` tests
 //!     (those drive the `Quantity` API directly, so they have no source of their own),
 //!     plus `units__comparison_needs_equal_dimensions` (an R7 preserved rule).
@@ -37,7 +41,8 @@
 //! - **`positive`** (`tests/golden/positive/`): small ACCEPTED programs written for the
 //!   value contract — every unit suffix (`mm`, `deg`, `rad`), Count / ratio arithmetic,
 //!   math builtins, derived parameter defaults, `require`/`ensure` outcomes, a solved
-//!   assembly, and (W2) process settings + materials — so a change that shifts a NUMBER
+//!   assembly, (W2) process settings + materials, and (W3a) the modeling vocabulary —
+//!   sphere, general revolve, point paths, comprehensions — so a change that shifts a NUMBER
 //!   (not just a diagnostic) is caught.
 //!
 //! **Snapshot body.** The command, the exit status, then each stream's raw byte length +

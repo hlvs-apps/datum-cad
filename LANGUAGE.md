@@ -29,7 +29,8 @@ Generating any of these is a compile error. They are called out here so you neve
   there is no such pattern either, because `let` requires an initializer and bindings do not
   reassign. Compute the value with a helper function or arithmetic instead.
 - **No `while`, no `loop`, no `match`, no `break`/`continue`.** The only loop is the bounded
-  `for` over a range or a list ([§7.2](#72-for--bounded-loop)). `while true {}` → `E0002`.
+  `for` over a range or a list ([§7.2](#72-for--bounded-loop)); its expression twin is the
+  list comprehension `[e for i in lo..hi]` ([§6.1](#61-lists-t)). `while true {}` → `E0002`.
 - **No boolean operators or extra arithmetic operators.** The complete operator set is
   `+  -  *  /  >=  >  <=  <  ==  =`. There is **no** `!=`, `&&`, `||`, `!`, `%`, exponent,
   bitwise op, or ternary. `1 != 2` fails to lex (`E0001`) because `!` is not a token.
@@ -45,7 +46,8 @@ Generating any of these is a compile error. They are called out here so you neve
 - **Tuple arity is ≥ 2.** `(a)` is grouping (collapses to `a`), not a 1-tuple. `()` parses but
   is rejected by typeck (`E0114`). Never write `()`.
 - **`..` spread is only an argument.** `let x = ..xs;` and `[..xs]` are parse errors (`E0002`).
-  A spread is legal only in a call's argument list, into a variadic builtin.
+  A spread is legal only in a call's argument list, into a variadic builtin. (The `..` of a range
+  `lo..hi` in a `for` or a list comprehension is not a spread.)
 - **Assignment `=` is a statement, not an expression**, and the **only** assignable places are
   `part.process` and `part.material` ([§7.4](#74-process-emit-and-the-per-part-process)).
   `xs[i] = v;` parses but is rejected.
@@ -193,7 +195,7 @@ type := Ident                              ; a named type
 | FaceSet | *(not writable as an annotation)* | a `.face_<tag>` access on a Solid/Part (`b.face_top`) — a deterministic set of faces |
 | EdgeSet | *(not writable as an annotation)* | a `.edge_<tag>` access (`b.edge_vertical`) or `edge_between(...)` — a deterministic set of edges |
 | Profile | `Profile` | a `*_profile(...)` builtin (`rect_profile`, `circle_profile`, …) — an opaque closed 2D section |
-| Path | `Path` | a `*_path(...)` builtin (`arc_path`, `helix_path`) — an opaque sweep path |
+| Path | `Path` | a `*_path(...)` builtin (`arc_path`, `helix_path`, `point_path`, `closed_point_path`) — an opaque sweep path |
 | FitClass | `FitClass` | a fit symbol ident (`H7`, `g6`) |
 | Struct(Name) | the struct's name (e.g. `Bore`) | a struct literal |
 | Target | *(not writable as an annotation)* | a process ident (`fdm`, `cnc_mill`, …) |
@@ -534,7 +536,7 @@ sum        := product ( ( '+' | '-' ) product )*
 product    := unary  ( ( '*' | '/' ) unary )*
 unary      := '-'* postfix
 postfix    := atom ( '.' field | '(' args ')' | '[' expr ']' )*
-atom       := number | int | list_lit | paren_or_tuple | path | struct_lit | ident
+atom       := number | int | list_lit | list_comp | paren_or_tuple | path | struct_lit | ident
 ```
 
 So `module*(z1+z2)/2` parses as `((module*(z1+z2))/2)`. Comparisons fold left but chaining
@@ -552,6 +554,7 @@ left-to-right: `xs[i].field`, `f(xs)[0]`, `m[i][j]`, `body.inner`.
 | path | `drivetrain::gear` | qualified import reference |
 | struct literal | `Bore { d: 8.0mm, fit: H7 }` | see §5.2 |
 | list literal | `[a, b, c]`, `[]` | see §6.1 |
+| list comprehension | `[i * 2.0mm for i in 0..n]`, `[d + 1mm for d in ds]` | see §6.1 |
 | paren / tuple | `(a)` grouping, `(a, b)` tuple | see §5.3 |
 
 ### 5.2 Struct literals
@@ -657,6 +660,33 @@ builtin and wins over any user `fn len`. Wrong arity or a non-list argument → 
 ```datum
 let n: Count = len(lengths);
 let first: Length = lengths[0];
+```
+
+**List comprehensions** build a list from a range or another list — the expression twin of
+`for`:
+
+```ebnf
+list_comp := '[' expr 'for' Ident 'in' expr ( '..' expr )? ']'
+```
+
+- `[elem for i in lo..hi]` evaluates `elem` once per integer `i` of the half-open range
+  (`lo` inclusive, `hi` exclusive), in order; `[elem for x in xs]` once per element of the list
+  `xs`, in order. The result is `[T]` where `T` is `elem`'s type. The variable is visible in
+  `elem` only (it does not leak).
+- The iterable follows the `for` rules: range bounds must be whole `Count`s (`E0111`; at eval a
+  negative / non-whole / > 2^53 bound is `E0394`), a non-list non-range is `E0112`. A `()`
+  element (`[provide(...) for …]`) is `E0114`. Exactly one element expression (`[a, b for …]` is
+  `E0002`).
+- **Bounded:** every element spends evaluation fuel (nested comprehensions that outrun the budget
+  are `E0300`, never a hang), and one comprehension may produce at most **100000** elements —
+  checked before any element is built (`E0497`). An empty range gives an empty list.
+- It is the way to build point lists and per-point directions: `[(r * cos(i * 360deg / n),
+  r * sin(i * 360deg / n), 0mm) for i in 0..n]` (a circle of `n` points for a
+  `closed_point_path`, §8.1). Comprehensions nest: `[[i + j for i in 0..3] for j in 0..2]`.
+
+```datum
+let ds: [Length] = [i * 2.0mm for i in 1..4];        // [2mm, 4mm, 6mm]
+let grown = [d + 0.4mm for d in ds];                 // [2.4mm, 4.4mm, 6.4mm]
 ```
 
 ### 6.2 Tuples and multi-value return
@@ -855,6 +885,8 @@ All take **positional arguments only**.
 | `cone(base_diameter, top_diameter, height, axis)` | `(Length, Length, Length, Axis)` | `Solid` |
 | `box(x, y, z)` | `(Length, Length, Length)` | `Solid` |
 | `revolve(width, height, angle, axis)` | `(Length, Length, Angle, Axis)` | `Solid` |
+| `revolve(profile, angle)` / `revolve(profile, angle, axis_offset)` | `(Profile, Angle[, Length])` | `Solid` |
+| `sphere(diameter)` | `(Length)` | `Solid` |
 | `bore_hole(blank, bore_diameter, axis)` | `(Solid, Length, Axis)` | `Solid` |
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `cut_opt(base, tool)` | `(Solid, Solid)` | `Solid` |
@@ -880,6 +912,8 @@ All take **positional arguments only**.
 | `extrude(profile, height, axis)` | `(Profile, Length, Axis)` | `Solid` |
 | `arc_path(radius, angle)` | `(Length, Angle)` | `Path` |
 | `helix_path(radius, pitch, turns)` | `(Length, Length, Count)` | `Path` |
+| `point_path(points, up)` | `([(Length, Length, Length)], (n, n, n) \| [(n, n, n)])` | `Path` |
+| `closed_point_path(points, up)` | `([(Length, Length, Length)], (n, n, n) \| [(n, n, n)])` | `Path` |
 | `sweep(profile, path)` | `(Profile, Path)` | `Solid` |
 | `loft(profiles, height, axis)` | `([Profile], Length, Axis)` | `Solid` |
 | `linear_pattern(solid, count, spacing, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
@@ -912,6 +946,24 @@ All take **positional arguments only**.
   grammar**. A full `360deg` is a solid disc of radius `width`, height `height` (volume
   `π·width²·height`); a partial angle is a wedge. width/height must be **positive** (`E0427`);
   angle must be in `(0, 2π]` (`E0428`). Example: `revolve(20.0mm, 6.0mm, 360deg, axis)`.
+- `revolve(profile, angle)` / `revolve(profile, angle, axis_offset)` is the **general** revolve:
+  it spins any closed `Profile` (`polygon_profile`, `circle_profile`, `offset_profile`, …) about
+  the line parallel to the profile's local `+Y` axis at `x = -axis_offset` — so the profile's
+  origin sits `axis_offset` from the axis (default `0mm`: the profile's own `+Y` axis). The result
+  is seated like the rectangular `revolve`: the revolve axis is `+Z` through the origin, profile
+  `x + axis_offset` becomes the radius and profile `y` the height, and a partial `angle` starts in
+  the X-Z half-plane turning counter-clockwise about `+Z`. Draw a section as `(x = radius,
+  y = height)` with `polygon_profile`, or revolve a centred builder off-axis: `revolve(circle_profile(
+  8.0mm), 360deg, 20.0mm)` is a torus of major radius 20 mm (Pappus: `V = angle · r̄ · A`).
+  `angle` in `(0, 2π]`, else `E0428` (at the call). The profile must lie on **one side** of its axis
+  (touching it is fine): one that reaches both sides would sweep through itself — `E0493` (found by
+  the kernel at build/verify/export; every centred builder crosses the default axis, so give it an
+  `axis_offset` of at least its half-width). Any other kernel failure is `E0443`. The rectangular
+  4-argument form is unchanged.
+- `sphere(diameter)` is a solid ball of **diameter** `diameter`, centred on the **origin** (unlike
+  `cylinder`, a sphere has no base — place it with `move`). Volume `π·d³/6`. A non-positive
+  diameter is `E0492` (at the call). Example: a ball socket
+  `cut(block, move(sphere(10.0mm), 10.0mm, 10.0mm, 10.0mm))`.
 - `fillet(solid, radius)` rounds **every** edge of `solid` with one uniform `radius`; the result
   has strictly **less** volume (material removed). radius must be **positive** (`E0429`); a radius
   too large for the smallest edge fails the kernel fillet and is reported as `E0430`. Example:
@@ -1085,10 +1137,43 @@ holds); see the tag catalog in §8.3.
 - `arc_path(radius, angle)` / `helix_path(radius, pitch, turns)` build a **`Path`**: a circular
   arc (an elbow/bend) or a helix (a spring/thread, axial rise `pitch` per turn). radius **positive**
   and the arc angle in `(0, 2π]` (else `E0440`); a runaway helix turn count is also `E0440`.
+- `point_path(points, up)` / `closed_point_path(points, up)` build a **free 3D `Path`** — a smooth
+  spine (a C2 cubic B-spline) that passes **exactly through** each authored `(x, y, z)` point, in
+  order: open, or a closed loop whose last point joins the first smoothly (do **not** repeat the
+  first point at the end). The points are FEATURE-LOCAL coordinates in the part's own modeling
+  frame — like a `polygon_profile`'s outline or a `cut` tool's `move` — never a part's position in
+  an assembly. Build them with a list comprehension (§6.1). `up` keeps a swept profile
+  **upright**: one unit-less direction `(x, y, z)` for the whole path (`(0, 0, 1)` for a track in
+  the XY plane), or a list with **one direction per point** (same count and order), blended
+  smoothly between the points — for a path that turns **vertical** (a tower climb) or banks. A
+  direction need not be unit length; bare numbers are fine (`(0, 0, 1)`, `(-sin(a), 0, cos(a))`).
+  Validated at the call (`datum check`), `E0494` for: fewer than 2 points (closed: 3) or more than
+  **10000**; two consecutive points closer than 1e-4 mm (incl. a loop repeating its first point);
+  a closed loop whose points are all collinear; a zero `up`; a per-point `up` list whose length
+  differs from the point count; two consecutive `up`s more than 90° apart.
 - `sweep(profile, path)` **drags** a `Profile` along a curved `Path` — a pipe/elbow/spring. The arc
   is a true circular-arc edge (Pappus-correct swept volume), a helix a B-spline through fixed
   samples. A self-intersecting sweep (the path bends tighter than the section) → `E0443`. Example:
   `sweep(circle_profile(3.0mm), helix_path(20.0mm, 8.0mm, 5))` — a spring.
+  - **Along a point path** the frame is NOT Frenet: the profile's origin rides the spine, its local
+    `+Z` along the tangent (each section is perpendicular to the path) and its local `+Y` along the
+    `up` in force there (minus its along-path part); local `+X` is `Y × Z` (to the LEFT of travel for
+    an upward `up`). It never twists or flips at inflections or on straights. A closed path gives a
+    closed tube (no end caps); for a section centred on the spine the volume is `A·L` (Pappus). The
+    kernel rejects, with the place named: the path running (within 1°) **along `up`** — a fixed
+    `(0, 0, 1)` cannot frame a vertical climb; give one `up` per point turning with it — or a
+    per-point `up` blend that collapses (`E0495`); the sweep **folding** on itself (a bend tighter
+    than the profile reaches), two stretches **touching / overlapping**, or a spine **cusp** (the
+    points double back) (`E0496`); any other kernel failure `E0443`. These fire at
+    build/verify/export, not `check`. Example — the conveyor's closed track:
+
+    ```datum
+    fn track() -> Solid {
+        let n = 48;
+        let pts = [(60.0mm * cos(i * 360deg / n), 30.0mm * sin(i * 360deg / n), 0.0mm) for i in 0..n];
+        return sweep(rounded_rect_profile(8.0mm, 4.0mm, 1.0mm), closed_point_path(pts, (0, 0, 1)));
+    }
+    ```
 - `loft(profiles, height, axis)` **blends** between 2+ `Profile`s placed evenly along `axis` (`+Z`)
   over `height` — a square-to-round transition. Fewer than 2 (or more than the **256**-section cap,
   the runaway guard) → `E0442`; height **positive** (`E0441`); incompatible sections → `E0443`.
@@ -1270,6 +1355,9 @@ parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, l
 | `sin(a)` / `cos(a)` / `tan(a)` | `(Angle)` | `Dimensionless` | `w * sin(7deg)` is a `Length`. `tan` at a pole (`90deg + k·180deg`, `|cos| < 1e-12`) is `E0485` |
 | `atan2(y, x)` | `(Length, Length)` | `Angle` | the direction of the vector `(x, y)`, all four quadrants (`atan2(1.0mm, -1.0mm) == 135deg`). `atan2(0mm, 0mm)` is `E0485` |
 | `sqrt(x)` | any dimension whose exponents are all even, or a scalar | half the exponents | `sqrt(2)` and `sqrt(ratio)` are `Dimensionless`; `sqrt(Area) → Length` (`sqrt(9mm * 4mm) == 6mm`); `sqrt(mm⁴) → Area`. An odd exponent (`sqrt(4mm)`, `sqrt(20N)`) is `E0100`; a negative argument is `E0485` |
+| `asin(x)` / `acos(x)` | `(Dimensionless)` | `Angle` | the inverse of `sin`/`cos`: `acos(3.0mm / 5.0mm)` is an `Angle`. `x` outside `[-1, 1]` is `E0485` (a computed ratio within 1e-12 of ±1 reads as exactly ±1); a dimensioned argument (`asin(1.0mm)`) is `E0100` |
+| `hypot(a, b)` | two values of one dimension | that dimension | `sqrt(a² + b²)` without overflow: `hypot(3.0mm, 4.0mm) == 5.0mm` |
+| `min(a, b)` / `max(a, b)` | two values of one dimension | that dimension | the smaller / larger: `max(wall, 1.2mm)`. Mixed dimensions (`min(1mm, 2deg)`, `max(1mm, 2)`) are `E0100`; a `Count` and a ratio share the unit-less group (result `Count`, as for `+`) |
 
 Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
@@ -1643,6 +1731,12 @@ is not a valid closed solid). (The drawing verb's `--section` plane errors are `
 non-positive, mis-counted or does not fit (§8.1), `E0489` a `mirror` with a zero plane
 normal, `E0490` an `intersect` whose operands do not overlap (empty result). `W0491` (a
 **warning**, never fatal) a `cut_opt` whose tool missed the base, which is used unchanged.
+The W3 modeling vocabulary (§8.1): `E0492` a `sphere` with a non-positive diameter (eval),
+`E0493` a `revolve(profile, …)` whose profile crosses its axis (kernel), `E0494` a degenerate
+`point_path` / `closed_point_path` (eval), `E0495` a point-path sweep whose path runs along `up`
+(kernel), `E0496` a point-path sweep that folds / self-intersects (kernel), `E0497` a list
+comprehension longer than 100000 elements (eval, §6.1). `E0485` also covers `asin`/`acos` outside
+`[-1, 1]`.
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no

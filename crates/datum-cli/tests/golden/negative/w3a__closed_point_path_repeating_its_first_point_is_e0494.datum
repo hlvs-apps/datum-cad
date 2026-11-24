@@ -1,0 +1,5 @@
+// W3a: a loop closes by itself: repeating the first point is a duplicate.
+fn main() {
+    process fdm;
+    emit sweep(circle_profile(1.0mm), closed_point_path([(0.0mm, 0.0mm, 0.0mm), (9.0mm, 0.0mm, 0.0mm), (9.0mm, 9.0mm, 0.0mm), (0.0mm, 0.0mm, 0.0mm)], (0, 0, 1)));
+}
