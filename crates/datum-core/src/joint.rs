@@ -2684,7 +2684,8 @@ pub fn proof_diagnostics(
             _ => {}
         }
     }
-    if proof.status() == Status::Pass {
+    // Review 8: an INDETERMINATE proof does not hide the conditional retention either.
+    if proof.status() != Status::Fail {
         if let Some(e) = &proof.escape {
             out.push(
                 Diagnostic::warning(

@@ -133,14 +133,47 @@ fn an_indeterminate_joint_writes_nothing_unless_allowed() {
         ],
         &off,
     );
-    assert_eq!(code, Some(0), "{stderr}");
+    // Review 8: allowed to WRITE, but still exit 3 — the design was not verified.
+    assert_eq!(code, Some(3), "{stderr}");
     assert!(out.exists());
+    let parts2 = dir.join("parts2");
+    let (code, _, _) = run(
+        &[
+            "export",
+            &src,
+            "-o",
+            parts2.to_str().unwrap(),
+            "--allow-indeterminate",
+        ],
+        &off,
+    );
+    assert_eq!(code, Some(3));
+    assert!(parts2.join("cup.stl").exists());
     let parts = dir.join("parts");
     let (code, _, _) = run(&["export", &src, "-o", parts.to_str().unwrap()], &off);
     assert_eq!(code, Some(3));
     assert!(!parts.join("cup.stl").exists());
     let (code, _, _) = run(&["verify", &src], &off);
     assert_eq!(code, Some(3));
+}
+
+#[test]
+fn keyed_retention_is_conditional_even_when_a_proof_is_indeterminate() {
+    let dir = tmp("keyed_indet");
+    let src = write(&dir, "keyed.datum", &pair(KEYED, false));
+    let out = dir.join("k.stl");
+    let (code, _, stderr) = run(
+        &[
+            "build",
+            &src,
+            "-o",
+            out.to_str().unwrap(),
+            "--allow-indeterminate",
+        ],
+        &[("DATUM_JOINT_KERNEL", "off")],
+    );
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("W0720"), "{stderr}");
 }
 
 #[test]

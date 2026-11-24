@@ -1152,7 +1152,7 @@ fn run_build(
             // export already reported the build warnings, so discharge must not
             // repeat them.
             if check_obligations {
-                discharge_obligations(design, &source, false, fem)
+                joint_exit(discharge_obligations(design, &source, false, fem))
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1160,7 +1160,7 @@ fn run_build(
                     "note: {} obligation{} not discharged (--no-check-obligations)",
                     n, plural
                 );
-                ExitCode::SUCCESS
+                joint_exit(ExitCode::SUCCESS)
             }
         }
         Err(diags) => {
@@ -1246,6 +1246,27 @@ fn pre_write_gate(design: &datum_core::ir::Design, source: &SourceMap) -> Result
 static ALLOW_INDETERMINATE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Set when the gate admitted a write despite an INDETERMINATE joint proof
+/// (`--allow-indeterminate`): the command still exits 3 (review 8) — the file exists,
+/// the design was not verified.
+static JOINT_INDETERMINATE_WRITTEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// A command's final exit code after a joint-gated write: a would-be success becomes
+/// exit 3 when an indeterminate joint proof was waved through.
+fn joint_exit(code: ExitCode) -> ExitCode {
+    if code == ExitCode::SUCCESS
+        && JOINT_INDETERMINATE_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        eprintln!(
+            "error: written with --allow-indeterminate, but a retained joint's proof is \
+             INDETERMINATE — not verified, exit {EXIT_INDETERMINATE}"
+        );
+        return ExitCode::from(EXIT_INDETERMINATE);
+    }
+    code
+}
+
 /// Every retained joint's proofs (analytic + kernel) against the best available
 /// backend: OCCT under the `occt` feature, else the stub (kernel proofs INDETERMINATE —
 /// never a silent pass).
@@ -1309,6 +1330,7 @@ fn joint_gate(
         }
         Status::Indeterminate => {
             if ALLOW_INDETERMINATE.load(std::sync::atomic::Ordering::Relaxed) {
+                JOINT_INDETERMINATE_WRITTEN.store(true, std::sync::atomic::Ordering::Relaxed);
                 eprintln!(
                     "warning: a retained joint's proof is INDETERMINATE; writing anyway \
                      (--allow-indeterminate)"
@@ -1449,7 +1471,7 @@ fn run_export(
                 output.display()
             );
             if check_obligations {
-                discharge_obligations(design, &source, false, fem)
+                joint_exit(discharge_obligations(design, &source, false, fem))
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1457,7 +1479,7 @@ fn run_export(
                     "note: {} obligation{} not discharged (--no-check-obligations)",
                     n, plural
                 );
-                ExitCode::SUCCESS
+                joint_exit(ExitCode::SUCCESS)
             }
         }
         Err(err) => {
