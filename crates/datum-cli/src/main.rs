@@ -17,7 +17,8 @@
 //!   build the geometry, MEASURE it, report per-obligation, exit nonzero on a hard
 //!   FAIL.
 //! - `datum export <FILE> -o <DIR>` — PER-PART export: every fabricated part (each
-//!   single-part deliverable, each leaf member of an assembly deliverable) as its own
+//!   single-part deliverable, each leaf member of an assembly deliverable, each custom
+//!   panel-mount nut solid) as its own
 //!   `<part>.step` + `<part>.stl` in `<DIR>` (see [`part_export`]), then the same
 //!   obligation discharge as `build`.
 //! - `datum bom <FILE>` — emit a deterministic BILL OF MATERIALS of the design's
@@ -112,9 +113,10 @@ enum Command {
     /// Compiles the source (same checks as `check`), then writes one `<part>.step` and
     /// one `<part>.stl` per fabricated part into the `-o` DIRECTORY (created if missing):
     /// each single-part deliverable (named by its `emit`), and each leaf member of an
-    /// assembly deliverable (named by its `assembly(a, b, …)` binding; a nested member is
-    /// `br/a` → `br_a`), lowered in its OWN modeling frame — not its assembled pose (that
-    /// is `datum assembly -o`). Names are file-system safe and de-duplicated
+    /// assembly deliverable (named like the assembled STEP's products: its
+    /// `assembly(a, b, …)` binding, nested `br/a` → `br_a`, else `part-<i>`), plus each
+    /// custom `panel_mount` nut solid (`<part> nut`), lowered in its OWN modeling frame —
+    /// not its assembled pose (that is `datum assembly -o`). Names are file-system safe and de-duplicated
     /// deterministically (`-2`, `-3`, … case-insensitively). A purchased (standard-part)
     /// deliverable is skipped with a note. Every part is built before anything is
     /// written, and a failed write removes what this export wrote. Files are

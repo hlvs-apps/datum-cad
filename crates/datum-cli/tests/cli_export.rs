@@ -122,6 +122,18 @@ fn export_flattens_a_nested_sub_assembly() {
 }
 
 #[test]
+fn export_writes_a_custom_panel_nut_like_the_assembled_step() {
+    // panel_mount_nut: the socket's OWN nut is a custom solid — a fabricated part the
+    // assembled STEP writes as `socket nut`. The per-part export must write it too.
+    let out = unique_tmp("panel_nut");
+    let (code, stdout, stderr) = export(&example("panel_mount_nut.datum"), &out);
+    assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(files_in(&out), pairs_of(&["block", "socket", "socket_nut"]));
+    assert!(stdout.contains("part `socket nut`"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
 fn export_is_byte_deterministic_and_a_part_step_equals_build() {
     let a = unique_tmp("det_a");
     let b = unique_tmp("det_b");

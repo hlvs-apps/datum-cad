@@ -8,8 +8,10 @@
 //!   by the deliverable (`machined_housing`);
 //! - an **assembly deliverable** (`assembly(...)` / `union(...)`) contributes each of its
 //!   LEAF members — a nested sub-assembly is flattened exactly the way the connector
-//!   graph flattens it ([`leaf_members`]) — named by the member's source binding (`base`,
-//!   `br/a`), else `<deliverable>-part-<i>`;
+//!   graph flattens it (`assembly::leaf_members`) — named exactly like the assembled
+//!   STEP's products (`assembly::member_display_names`: the source binding `base` /
+//!   `br/a`, else `part-<i>`), plus every custom nut SOLID of a
+//!   `panel_mount(hole, part, nut)` (named `<part> nut`, like the assembled STEP);
 //! - a **purchased deliverable** (a bare standard part) is not fabricated: it is SKIPPED
 //!   with a note (order it — `datum bom`; `datum build -o` writes its envelope). A design
 //!   with nothing to fabricate is `E0509`.
@@ -36,8 +38,10 @@
 //! only then moves them into place; any failure removes what this export wrote
 //! (`E0510`).
 
+use datum_core::assembly::{build_graph_for, member_display_names};
+use datum_core::assembly_export::{panel_nut_name, panel_nut_sites};
 use datum_core::eval::EmittedDeliverable;
-use datum_core::ir::{Design, ShapeId, ShapeKind};
+use datum_core::ir::{Design, NutRef, ShapeId};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -48,7 +52,7 @@ pub const MAX_STEM: usize = 96;
 /// One part the export will write.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedPart {
-    /// The part's name (the deliverable's, a member binding, or `<deliverable>-part-<i>`).
+    /// The part's name (the deliverable's, a member's display name, or `<part> nut`).
     pub name: String,
     /// The `emit` deliverable the part belongs to.
     pub deliverable: String,
@@ -69,24 +73,45 @@ pub struct PartPlan {
 }
 
 /// Enumerate the parts of `emits` (see the module docs), with their file stems.
+///
+/// Each emitted shape gets its own connector graph ([`build_graph_for`]) — the very
+/// graph the assembled STEP is planned from — so the members, their names
+/// ([`member_display_names`]: the binding, else `part-<i>`) and the panel nuts are
+/// exactly the assembled STEP's. A shape reached twice (two emits, a nut shared by two
+/// mounts) is exported once, under its first name.
 pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     let mut plan = PartPlan::default();
     let mut named: Vec<(String, String, ShapeId)> = Vec::new();
+    let mut seen: BTreeSet<ShapeId> = BTreeSet::new();
     for emit in emits {
         let Some(root) = emit.shape else {
             plan.purchased.push(emit.name.clone());
             continue;
         };
-        let members = leaf_members(design, root);
+        let graph = build_graph_for(design, root);
+        let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
         if members == [root] {
-            named.push((emit.name.clone(), emit.name.clone(), root));
+            // A single-part deliverable is named by its `emit`.
+            if seen.insert(root) {
+                named.push((emit.name.clone(), emit.name.clone(), root));
+            }
             continue;
         }
-        for (i, shape) in members.into_iter().enumerate() {
-            let name = member_name(design, shape)
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("{}-part-{i}", emit.name));
-            named.push((name, emit.name.clone(), shape));
+        let names = member_display_names(design, &graph);
+        for (shape, name) in members.into_iter().zip(names) {
+            if seen.insert(shape) {
+                named.push((name, emit.name.clone(), shape));
+            }
+        }
+        // A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the
+        // assembled STEP's `<part> nut`); a norm nut is purchased.
+        for site in panel_nut_sites(design, &graph) {
+            if let NutRef::Solid(nut) = site.nut.nut {
+                if seen.insert(nut) {
+                    let name = panel_nut_name(design, &graph, &site);
+                    named.push((name, emit.name.clone(), nut));
+                }
+            }
         }
     }
     let names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
@@ -99,39 +124,6 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         });
     }
     plan
-}
-
-/// The LEAF members under `root`, in order: a `union` (what `assembly(...)` builds)
-/// contributes its inputs, recursing into nested unions; any other shape is a leaf. A
-/// shape reached twice counts once. The same rule as the connector graph's member
-/// flattening (`assembly::build_graph`), with an explicit stack (no recursion depth).
-pub fn leaf_members(design: &Design, root: ShapeId) -> Vec<ShapeId> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut stack = vec![root];
-    while let Some(shape) = stack.pop() {
-        if !seen.insert(shape) {
-            continue;
-        }
-        match design.shapes.get(shape.0) {
-            Some(s) if matches!(s.kind, ShapeKind::Union) => {
-                stack.extend(s.inputs.iter().rev().copied());
-            }
-            _ => out.push(shape),
-        }
-    }
-    out
-}
-
-/// The source binding recorded for a member shape (the latest one wins, as in the
-/// assembled STEP's names).
-fn member_name(design: &Design, shape: ShapeId) -> Option<&str> {
-    design
-        .member_names
-        .iter()
-        .rev()
-        .find(|(s, _)| *s == shape)
-        .map(|(_, n)| n.as_str())
 }
 
 /// Collision-free, file-system-safe stems for `names`, in order (see the module docs).
@@ -523,17 +515,60 @@ mod tests {
     }
 
     #[test]
-    fn unnamed_members_fall_back_to_the_deliverable_and_index() {
-        let plan = plan_of(
-            r#"
+    fn unnamed_members_are_named_exactly_like_the_assembled_step() {
+        // An unbound member's fallback is the assembled STEP's `part-<i>` (one shared
+        // naming function), not an export-only variant.
+        let src = r#"
             fn main() {
                 let axis: Axis = datum_z();
                 emit union(cylinder(10.0mm, 5.0mm, axis), cylinder(12.0mm, 5.0mm, axis));
             }
+        "#;
+        let plan = plan_of(src);
+        let names: Vec<&str> = plan.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["part-0", "part-1"]);
+        let r = datum_core::pipeline::compile(src);
+        let d = r.design.expect("ir");
+        let step_names =
+            datum_core::assembly::member_display_names(&d, &datum_core::assembly::build_graph(&d));
+        assert_eq!(names, step_names);
+    }
+
+    #[test]
+    fn a_custom_panel_nut_solid_is_a_part_and_a_shared_one_is_exported_once() {
+        // `panel_mount(hole, part, nut)` with a custom nut SOLID: the nut is fabricated, so
+        // it is a part (`<part> nut`, as in the assembled STEP); two mounts sharing ONE nut
+        // shape export it once. A norm `hex_nut(M8)` is purchased and is not a part.
+        let plan = plan_of(
+            r#"
+            struct Panel { d: Length, t: Length }
+            fn stud() -> Solid {
+                let z: Axis = datum_z();
+                let s = fuse(cylinder(14.0mm, 1.5mm, z), move(cylinder(8.0mm, 15.0mm, z), 0.0mm, 0.0mm, -15.0mm));
+                provide(s.flange, Panel { d: 8.4mm, t: 2.0mm }, cylinder(14.0mm, 1.5mm, z));
+                return s;
+            }
+            fn rig() -> Part {
+                let z: Axis = datum_z();
+                let one = cut(box(80.0mm, 40.0mm, 2.0mm), move(cylinder(8.4mm, 4.0mm, z), 20.0mm, 20.0mm, -1.0mm));
+                let plate = cut(one, move(cylinder(8.4mm, 4.0mm, z), 60.0mm, 20.0mm, -1.0mm));
+                provide(plate.hole, Panel { d: 8.4mm, t: 2.0mm }, move(cylinder(8.4mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm));
+                provide(plate.hole2, Panel { d: 8.4mm, t: 2.0mm }, move(cylinder(8.4mm, 1.0mm, z), 60.0mm, 20.0mm, 2.0mm));
+                let left = stud();
+                let right = stud();
+                let nut = cylinder(14.0mm, 5.0mm, z);
+                panel_mount(plate.hole, left.flange, nut);
+                panel_mount(plate.hole2, right.flange, nut);
+                return assembly(plate, left, right);
+            }
+            fn main() { emit rig(); }
         "#,
         );
+        let names: Vec<&str> = plan.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["plate", "left", "right", "left nut"]);
         let stems: Vec<&str> = plan.parts.iter().map(|p| p.stem.as_str()).collect();
-        assert_eq!(stems.len(), 2);
-        assert!(stems.iter().all(|s| s.contains("-part-")), "{stems:?}");
+        assert_eq!(stems, ["plate", "left", "right", "left_nut"]);
+        let shapes: BTreeSet<ShapeId> = plan.parts.iter().map(|p| p.shape).collect();
+        assert_eq!(shapes.len(), plan.parts.len(), "no shape exported twice");
     }
 }
