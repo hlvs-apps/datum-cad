@@ -204,9 +204,9 @@ pub const BUILD_AXIS: [f64; 3] = [0.0, 0.0, 1.0];
 /// How a process setting is typed and range-checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingKind {
-    /// A `Length` `>= 0` (clearances, tolerances).
+    /// A `Length` in `[0, MAX_SETTING_LENGTH]` (clearances, tolerances).
     NonNegativeLength,
-    /// A `Length` `> 0` (line width, layer height).
+    /// A `Length` in `(0, MAX_SETTING_LENGTH]` (line width, layer height).
     PositiveLength,
     /// A whole `Count` `>= min` (perimeters `>= 1`, top/bottom layers `>= 0`).
     WholeCount {
@@ -215,9 +215,16 @@ pub enum SettingKind {
     },
     /// A unit-less ratio in `(0, 1]` (infill).
     UnitInterval,
-    /// A unit-less number `> 0` (the infill stiffness exponent).
-    PositiveRatio,
+    /// A unit-less exponent in `[1, 4]` (the infill stiffness exponent `k` of
+    /// `E · infill^k`: 1 = stretch-dominated, 2 = bending-dominated (Gibson & Ashby);
+    /// beyond 4 no lattice is that compliant).
+    StiffnessExponent,
 }
+
+/// The largest plausible FDM clearance / tolerance / line width / layer height (mm):
+/// a value past it is a unit or typing slip (`5` meaning 0.5), never a real printer
+/// setting (W2 review: no upper bound let `layer_height: 5mm` through).
+pub const MAX_SETTING_LENGTH: f64 = 5.0;
 
 impl SettingKind {
     /// The type a value of this kind must have, for diagnostics.
@@ -225,7 +232,7 @@ impl SettingKind {
         match self {
             SettingKind::NonNegativeLength | SettingKind::PositiveLength => "Length",
             SettingKind::WholeCount { .. } => "Count",
-            SettingKind::UnitInterval | SettingKind::PositiveRatio => "a unit-less ratio",
+            SettingKind::UnitInterval | SettingKind::StiffnessExponent => "a unit-less ratio",
         }
     }
 
@@ -239,7 +246,7 @@ impl SettingKind {
             }
             SettingKind::WholeCount { .. }
             | SettingKind::UnitInterval
-            | SettingKind::PositiveRatio => dim.is_scalar_like(),
+            | SettingKind::StiffnessExponent => dim.is_scalar_like(),
         }
     }
 
@@ -262,11 +269,11 @@ impl SettingKind {
         };
         match self {
             SettingKind::NonNegativeLength => {
-                range(v >= 0.0, "must be >= 0mm")?;
+                range(v >= 0.0 && v <= MAX_SETTING_LENGTH, "must be in [0mm, 5mm]")?;
                 Ok(Quantity::mm(v))
             }
             SettingKind::PositiveLength => {
-                range(v > 0.0, "must be > 0mm")?;
+                range(v > 0.0 && v <= MAX_SETTING_LENGTH, "must be in (0mm, 5mm]")?;
                 Ok(Quantity::mm(v))
             }
             SettingKind::WholeCount { min } => {
@@ -282,8 +289,8 @@ impl SettingKind {
                 range(v > 0.0 && v <= 1.0, "must be in (0, 1] (1 = solid)")?;
                 Ok(Quantity::ratio(v))
             }
-            SettingKind::PositiveRatio => {
-                range(v > 0.0, "must be > 0")?;
+            SettingKind::StiffnessExponent => {
+                range((1.0..=4.0).contains(&v), "must be in [1, 4]")?;
                 Ok(Quantity::ratio(v))
             }
         }
@@ -327,7 +334,9 @@ impl SettingSpec {
                 Quantity::mm(self.default)
             }
             SettingKind::WholeCount { .. } => Quantity::count(self.default),
-            SettingKind::UnitInterval | SettingKind::PositiveRatio => Quantity::ratio(self.default),
+            SettingKind::UnitInterval | SettingKind::StiffnessExponent => {
+                Quantity::ratio(self.default)
+            }
         }
     }
 }
@@ -387,7 +396,7 @@ pub const FDM_SETTINGS: [SettingSpec; 11] = [
     },
     SettingSpec {
         name: "infill_stiffness_exponent",
-        kind: SettingKind::PositiveRatio,
+        kind: SettingKind::StiffnessExponent,
         default: 2.0,
     },
 ];
@@ -418,7 +427,7 @@ pub struct FdmSettings {
     pub bottom_layers: Quantity,
     /// Infill density, `(0, 1]` (Dimensionless; 1 = solid).
     pub infill: Quantity,
-    /// `k` in the infill stiffness `E · infill^k` (Dimensionless, > 0).
+    /// `k` in the infill stiffness `E · infill^k` (Dimensionless, in `[1, 4]`).
     pub infill_stiffness_exponent: Quantity,
 }
 
@@ -465,6 +474,22 @@ impl FdmSettings {
             s.set(spec.name, spec.default_quantity());
         }
         s
+    }
+
+    /// Why these RESOLVED settings cannot be printed together, if they cannot: a layer
+    /// thicker than the extrusion line is wide (`layer_height > line_width`) does not
+    /// bond (`E0702`). Each field alone is range-checked by [`SettingKind::check`];
+    /// this is the cross-field rule, checked on the layered resolution.
+    pub fn consistency_error(&self) -> Option<String> {
+        if self.layer_height.value > self.line_width.value {
+            return Some(format!(
+                "`layer_height` ({}) must not exceed `line_width` ({}): a layer thicker \
+                 than the extrusion line is wide does not bond",
+                crate::ir::format_quantity(&self.layer_height),
+                crate::ir::format_quantity(&self.line_width)
+            ));
+        }
+        None
     }
 
     /// Apply already-VALIDATED overrides (`name -> canonical value`, as recorded in

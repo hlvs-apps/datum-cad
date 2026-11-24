@@ -947,7 +947,9 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        let settings = self.eval_settings(ident, settings, scope)?;
+        let fields = settings;
+        let settings = self.eval_settings(ident, fields, scope)?;
+        self.check_settings_consistent(ident, &settings, fields, ident_span)?;
         if self.in_main {
             self.default_process = Some(ident.to_string());
             self.design.manufacturing.default_process = Some(ident.to_string());
@@ -1047,6 +1049,36 @@ impl<'a> Evaluator<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// The cross-field rule of a settings block / literal (`layer_height <=
+    /// line_width`, [`FdmSettings::consistency_error`]) on its layered resolution
+    /// (built-in defaults ← the declared block ← these fields): `E0702` at the first
+    /// of the two fields written, else at `span`. (A conflict that only arises where an
+    /// assembly's and a member's settings layer is caught after `main`.)
+    fn check_settings_consistent(
+        &mut self,
+        process: &str,
+        settings: &BTreeMap<String, Quantity>,
+        fields: &[FieldInit],
+        span: Span,
+    ) -> EvalOut<()> {
+        let Some(builtin) = BuiltinProcess::from_ident(process) else {
+            return Ok(());
+        };
+        if builtin.settings().is_empty() {
+            return Ok(());
+        }
+        if let Some(msg) = self.resolved_settings(builtin, settings).consistency_error() {
+            let at = fields
+                .iter()
+                .find(|f| f.name.node == "layer_height" || f.name.node == "line_width")
+                .map(|f| f.value.span())
+                .unwrap_or(span);
+            self.fatal(msg, at, "E0702");
+            return Err(Abort);
+        }
+        Ok(())
     }
 
     /// The RESOLVED FDM-style settings a `fdm.<setting>` read sees at this point of
@@ -1162,6 +1194,24 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             let pm = resolver.part(id);
+            // A part whose settings only clash once its assemblies' and its own
+            // `fdm { … }` fields layer (each literal alone was consistent).
+            if let Some(msg) = pm.fdm.as_ref().and_then(|f| f.consistency_error()) {
+                if let Some(shape) = self.design.shapes.get(i) {
+                    if reported.insert(shape.span) {
+                        out.push(
+                            Diagnostic::error(
+                                format!(
+                                    "this part's resolved FDM settings (its own and its \
+                                     assemblies') are unprintable: {msg}"
+                                ),
+                                shape.span,
+                            )
+                            .with_code("E0702"),
+                        );
+                    }
+                }
+            }
             let (Some(BuiltinProcess::Fdm), Some(mat)) = (pm.process, pm.material) else {
                 continue;
             };
@@ -2034,6 +2084,7 @@ impl<'a> Evaluator<'a> {
         // W2: `fdm { infill: 1.0 }` — a process SETTINGS literal.
         if is_process(name) {
             let settings = self.eval_settings(name, fields, scope)?;
+            self.check_settings_consistent(name, &settings, fields, span)?;
             return Ok(Value::ProcessSettings {
                 process: name.to_string(),
                 settings,
@@ -8215,6 +8266,45 @@ mod manufacturing_tests {
                 material: None
             }
         );
+    }
+
+    #[test]
+    fn implausible_settings_and_a_layer_thicker_than_the_line_are_e0702() {
+        // W2 review 7: no upper bounds, and no cross-field check.
+        for bad in [
+            "running_clearance: 6mm",
+            "print_in_place_clearance: 5.5mm",
+            "xy_tolerance: 10mm",
+            "line_width: 8mm",
+            "infill_stiffness_exponent: 0.5",
+            "infill_stiffness_exponent: 5",
+            // a layer thicker than the line is wide (defaults: line 0.45mm)
+            "layer_height: 0.5mm",
+            "layer_height: 0.3mm, line_width: 0.25mm",
+        ] {
+            let src = format!("fn main() {{ process fdm {{ {bad} }}; emit box(1mm, 1mm, 1mm); }}");
+            let r = eval(&src);
+            assert_eq!(codes(&r), vec!["E0702".to_string()], "{bad}: {:?}", r.diagnostics);
+        }
+        // A per-part literal is checked over the declared block it layers on.
+        let r = eval(
+            "fn main() { process fdm { layer_height: 0.3mm }; let p = box(1mm, 1mm, 1mm); \
+             p.process = fdm { line_width: 0.25mm }; emit p; }",
+        );
+        assert_eq!(codes(&r), vec!["E0702".to_string()], "{:?}", r.diagnostics);
+        // ... and a clash that only appears where an assembly's and a member's fields
+        // layer is caught after `main`, at the member.
+        let r = eval(
+            "fn main() { let p = box(1mm, 1mm, 1mm); p.process = fdm { line_width: 0.25mm }; \
+             let a = assembly(p); a.process = fdm { layer_height: 0.3mm }; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0702".to_string()], "{:?}", r.diagnostics);
+        assert!(r.diagnostics[0].message.contains("resolved FDM settings"));
+        // Boundaries are accepted.
+        ok("fn main() { process fdm { running_clearance: 5mm, layer_height: 0.45mm, \
+            infill_stiffness_exponent: 1 }; emit box(1mm, 1mm, 1mm); }");
+        ok("fn main() { process fdm { infill_stiffness_exponent: 4, line_width: 5mm, \
+            layer_height: 5mm }; emit box(1mm, 1mm, 1mm); }");
     }
 
     #[test]

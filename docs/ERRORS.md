@@ -705,10 +705,16 @@ fn main() { process fdm { running_clearance: 0.3 }; emit box(1mm, 1mm, 1mm); }  
 #### E0702 — process setting out of range (eval)
 `infill` must be in `(0, 1]` (a fraction, `1` = solid — not a percentage); `perimeters` a
 whole number `>= 1`; `top_layers` / `bottom_layers` whole `>= 0`; clearances and
-tolerances `>= 0mm`; `line_width` / `layer_height` `> 0mm`; `infill_stiffness_exponent`
-`> 0`. Message: `` setting `infill` of `fdm` must be in (0, 1] (1 = solid), got 2 ``.
+tolerances in `[0mm, 5mm]`; `line_width` / `layer_height` in `(0mm, 5mm]`;
+`infill_stiffness_exponent` in `[1, 4]`. Message: `` setting `infill` of `fdm` must be in
+(0, 1] (1 = solid), got 2 ``. The cross-field rule `layer_height <= line_width` is checked on
+the layered settings (defaults ← the declared block ← the literal): `` `layer_height` (0.5mm)
+must not exceed `line_width` (0.45mm) … ``; where it only fails once an assembly's and a
+member's `fdm { … }` fields combine, it is reported after `main` at the member: `` this part's
+resolved FDM settings (its own and its assemblies') are unprintable: … ``.
 ```
 fn main() { process fdm { infill: 20 }; emit box(1mm, 1mm, 1mm); }   // [E0702] 20 % is 0.2
+fn main() { process fdm { layer_height: 0.5mm }; emit box(1mm, 1mm, 1mm); }   // [E0702] > line_width
 ```
 **Fix:** write the value in range (`infill: 0.2`, `perimeters: 3`, `running_clearance: 0.3mm`).
 

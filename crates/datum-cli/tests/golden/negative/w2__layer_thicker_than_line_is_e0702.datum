@@ -1,0 +1,5 @@
+// W2 review: a layer thicker than the extrusion line is wide is E0702.
+fn main() {
+    process fdm { layer_height: 0.3mm, line_width: 0.25mm };
+    emit box(1mm, 1mm, 1mm);
+}

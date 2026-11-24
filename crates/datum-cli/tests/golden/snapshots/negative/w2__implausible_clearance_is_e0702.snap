@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__implausible_clearance_is_e0702.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1380 bytes, sha256 1325fba812fea4351c5f0eddc8c87018104f7d492cee01afe779071fff714110
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0702] Error: setting `running_clearance` of `fdm` must be in [0mm, 5mm], got 6mm
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__implausible_clearance_is_e0702.datum:3:38 ]
+   │
+ 3 │     process fdm { running_clearance: 6mm };
+   │                                      ─┬─  
+   │                                       ╰─── setting `running_clearance` of `fdm` must be in [0mm, 5mm], got 6mm
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__implausible_clearance_is_e0702.datum` rejected with 1 error
+----- end -----

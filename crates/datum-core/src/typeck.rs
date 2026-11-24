@@ -1299,7 +1299,7 @@ impl Checker {
                             Type::length()
                         }
                         SettingKind::WholeCount { .. } => Type::count(),
-                        SettingKind::UnitInterval | SettingKind::PositiveRatio => {
+                        SettingKind::UnitInterval | SettingKind::StiffnessExponent => {
                             Type::dimensionless()
                         }
                     },
@@ -2859,7 +2859,7 @@ fn setting_type_phrase(kind: SettingKind) -> &'static str {
     match kind {
         SettingKind::NonNegativeLength | SettingKind::PositiveLength => "a `Length` (e.g. `0.3mm`)",
         SettingKind::WholeCount { .. } => "a whole `Count` (e.g. `3`)",
-        SettingKind::UnitInterval | SettingKind::PositiveRatio => "a unit-less number (e.g. `0.2`)",
+        SettingKind::UnitInterval | SettingKind::StiffnessExponent => "a unit-less number (e.g. `0.2`)",
     }
 }
 

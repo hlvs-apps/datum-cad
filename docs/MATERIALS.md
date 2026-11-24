@@ -101,17 +101,17 @@ resolved settings: built-in default ← the declared block ← enclosing assembl
 
 | setting | type | default | valid | source |
 |---|---|---|---|---|
-| `running_clearance` | Length | 0.3 mm | ≥ 0 | [estimated] per-side gap for separately printed parts that slide/rotate — the reviewed plan's value; ≥ the ~0.2 mm printer accuracy below plus margin. Calibrate with a clearance-ladder coupon. |
-| `print_in_place_clearance` | Length | 0.4 mm | ≥ 0 | [estimated] per-side gap between parts printed already assembled (adjacent extrusions must not fuse), larger than `running_clearance`. |
-| `xy_tolerance` | Length | 0.2 mm | ≥ 0 | ± in-plane deviation: "an Original Prusa will be accurate to at least 0.2 mm" — Prusa Knowledge Base, *Modeling with 3D printing in mind*. |
-| `z_tolerance` | Length | 0.1 mm | ≥ 0 | [estimated] ± vertical deviation: half of the default 0.2 mm layer (a feature edge snaps to the nearest layer boundary). |
-| `line_width` | Length | 0.45 mm | > 0 | PrusaSlicer 2.6.0 `resources/profiles/PrusaResearch.ini`, `[print:*common*]` `extrusion_width = 0.45` (0.4 mm nozzle). |
-| `layer_height` | Length | 0.2 mm | > 0 | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `layer_height = 0.2`. |
+| `running_clearance` | Length | 0.3 mm | [0, 5 mm] | [estimated] per-side gap for separately printed parts that slide/rotate — the reviewed plan's value; ≥ the ~0.2 mm printer accuracy below plus margin. Calibrate with a clearance-ladder coupon. |
+| `print_in_place_clearance` | Length | 0.4 mm | [0, 5 mm] | [estimated] per-side gap between parts printed already assembled (adjacent extrusions must not fuse), larger than `running_clearance`. |
+| `xy_tolerance` | Length | 0.2 mm | [0, 5 mm] | ± in-plane deviation: "an Original Prusa will be accurate to at least 0.2 mm" — Prusa Knowledge Base, *Modeling with 3D printing in mind*. |
+| `z_tolerance` | Length | 0.1 mm | [0, 5 mm] | [estimated] ± vertical deviation: half of the default 0.2 mm layer (a feature edge snaps to the nearest layer boundary). |
+| `line_width` | Length | 0.45 mm | (0, 5 mm] | PrusaSlicer 2.6.0 `resources/profiles/PrusaResearch.ini`, `[print:*common*]` `extrusion_width = 0.45` (0.4 mm nozzle). |
+| `layer_height` | Length | 0.2 mm | (0, 5 mm], ≤ `line_width` | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `layer_height = 0.2`. |
 | `perimeters` | Count | 2 | whole ≥ 1 | PrusaSlicer 2.6.0, `[print:*common*]` `perimeters = 2`. |
 | `top_layers` | Count | 5 | whole ≥ 0 | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `top_solid_layers = 5`. |
 | `bottom_layers` | Count | 4 | whole ≥ 0 | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `bottom_solid_layers = 4`. |
 | `infill` | ratio | 0.2 | 0 < x ≤ 1 | PrusaSlicer 2.6.0, `[print:*common*]` `fill_density = 20%`. A FRACTION, `1` = solid. |
-| `infill_stiffness_exponent` | ratio | 2.0 | > 0 | `k` in the infill stiffness `E · infill^k`: L. J. Gibson & M. F. Ashby, *Cellular Solids*, 2nd ed. (CUP 1997), ch. 5 — bending-dominated `E*/E_s ≈ (ρ*/ρ_s)²`, the conservative (more compliant) choice; the same default as `datum_fem::DEFAULT_INFILL_STIFFNESS_EXPONENT`. |
+| `infill_stiffness_exponent` | ratio | 2.0 | [1, 4] | `k` in the infill stiffness `E · infill^k`: L. J. Gibson & M. F. Ashby, *Cellular Solids*, 2nd ed. (CUP 1997), ch. 5 — bending-dominated `E*/E_s ≈ (ρ*/ρ_s)²`, the conservative (more compliant) choice; the same default as `datum_fem::DEFAULT_INFILL_STIFFNESS_EXPONENT`. |
 
 The build direction is the part's own **+Z** (its modeling frame is its print frame). The
 two-zone FEM model's shell depth is `perimeters × line_width` (0.9 mm by default).
