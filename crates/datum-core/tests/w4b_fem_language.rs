@@ -57,7 +57,10 @@ fn accepted(src: &str) -> Design {
 }
 
 fn codes(r: &CompileResult) -> Vec<String> {
-    r.diagnostics.iter().filter_map(|d| d.code.clone()).collect()
+    r.diagnostics
+        .iter()
+        .filter_map(|d| d.code.clone())
+        .collect()
 }
 
 fn rejected_with(src: &str, code: &str) -> CompileResult {
@@ -148,7 +151,11 @@ fn a_part_without_a_material_is_e0804_with_the_fix() {
         .iter()
         .find(|d| d.code.as_deref() == Some("E0804"))
         .unwrap();
-    assert!(d.message.contains("`part.material = petg;`"), "{}", d.message);
+    assert!(
+        d.message.contains("`part.material = petg;`"),
+        "{}",
+        d.message
+    );
     assert!(d.message.contains("load case `bend`"), "{}", d.message);
 }
 
@@ -219,9 +226,9 @@ fn malformed_fem_obligations_are_e0805() {
     );
     let r = rejected_with(&src, "E0805");
     assert!(
-        r.diagnostics
-            .iter()
-            .any(|d| d.message.contains("load case `bend` is defined on part `body`")),
+        r.diagnostics.iter().any(|d| d
+            .message
+            .contains("load case `bend` is defined on part `body`")),
         "{:#?}",
         r.diagnostics
     );
@@ -236,7 +243,10 @@ fn malformed_fem_obligations_are_e0805() {
 #[test]
 fn fem_metrics_outside_an_obligation_are_e0313() {
     rejected_with(&beam_src("let s = safety_factor(body, bend);", ""), "E0313");
-    rejected_with(&beam_src("let d = max_deflection(body, bend);", ""), "E0313");
+    rejected_with(
+        &beam_src("let d = max_deflection(body, bend);", ""),
+        "E0313",
+    );
 }
 
 #[test]
@@ -432,7 +442,11 @@ fn with_fem_a_measured_case_passes_or_fails_and_runs_once() {
     // SF 3.0 >= 2 passes; deflection 1.0 <= 1.5 passes.
     let mut b = Scripted::new(report(3.0, 1.0, FemBound::Settled, false));
     let r = discharge_with(&d, &mut b, &fem_opts());
-    assert_eq!(b.calls.get(), 1, "two obligations on one case: ONE analysis");
+    assert_eq!(
+        b.calls.get(),
+        1,
+        "two obligations on one case: ONE analysis"
+    );
     assert!(r.is_all_pass(), "{:#?}", r.results);
     assert_eq!(r.results[0].measured, Some(3.0));
     assert!(r.results[0].detail.contains("load case `bend`"));
@@ -620,8 +634,17 @@ fn simulate_runs_every_case_once_and_discharges_from_the_runs() {
     assert_eq!(runs[1].case, "twist");
     assert_eq!(runs[0].part, "body");
     assert_eq!(runs[0].material, "PETG");
-    assert!(runs[0].print.starts_with("fdm: 3 × 0.45 mm walls, 40 % infill"), "{}", runs[0].print);
-    assert!(matches!(runs[0].outcome, FemRunOutcome::Outcome(FemOutcome::Measured(_))));
+    assert!(
+        runs[0]
+            .print
+            .starts_with("fdm: 3 × 0.45 mm walls, 40 % infill"),
+        "{}",
+        runs[0].print
+    );
+    assert!(matches!(
+        runs[0].outcome,
+        FemRunOutcome::Outcome(FemOutcome::Measured(_))
+    ));
     assert_eq!(b.seen[1].mesh.size, Some(2.0));
     let r = discharge_fem(&d, &runs);
     assert_eq!(r.results.len(), 2, "only the FEM obligations");
@@ -654,7 +677,8 @@ fn concat_joins_lists_in_order() {
 
 #[test]
 fn concat_errors_are_localized() {
-    let wrap = |e: &str| format!("fn main() {{\n    let x = {e};\n    emit box(1mm, 1mm, 1mm);\n}}\n");
+    let wrap =
+        |e: &str| format!("fn main() {{\n    let x = {e};\n    emit box(1mm, 1mm, 1mm);\n}}\n");
     rejected_with(&wrap("concat([1mm])"), "E0118");
     rejected_with(&wrap("concat([1mm], 2mm)"), "E0118");
     rejected_with(&wrap("concat([1mm], [2deg])"), "E0114");

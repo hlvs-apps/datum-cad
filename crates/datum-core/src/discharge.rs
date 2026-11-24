@@ -433,7 +433,13 @@ pub fn fem_obligation_result(
     let (measured, upper, at) = match pred.metric {
         Metric::MaxDeflection(_) => (
             report.max_deflection.value,
-            matches!(report.bound, FemBound::MeshLimitedUpperBound { deflection: true, .. }),
+            matches!(
+                report.bound,
+                FemBound::MeshLimitedUpperBound {
+                    deflection: true,
+                    ..
+                }
+            ),
             format!("at {}", fmt_point(&report.max_deflection.location)),
         ),
         _ => {
@@ -482,10 +488,8 @@ pub fn fem_obligation_result(
     if report.bound.is_upper_bound() {
         notes.push_str("; mesh-limited upper bound");
     }
-    if report.fixture_rim_governs && pred.metric.fem_case().is_some() {
-        if let Metric::SafetyFactor(_) = pred.metric {
-            notes.push_str("; governed at fixture edge (idealized clamp)");
-        }
+    if report.fixture_rim_governs && matches!(pred.metric, Metric::SafetyFactor(_)) {
+        notes.push_str("; governed at fixture edge (idealized clamp)");
     }
     notes.push(')');
     detail.push_str(&notes);

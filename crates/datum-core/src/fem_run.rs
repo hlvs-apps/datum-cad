@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use crate::eval::EmittedDeliverable;
 use crate::geom::{
-    lower_shape_to, FemCase, FemFixture, FemForce, FemInvalid, FemLimits, FemMaterial,
-    FemMeshSpec, FemOutcome, FemPrint, GeometryBackend, Handle,
+    lower_shape_to, FemCase, FemFixture, FemForce, FemInvalid, FemLimits, FemMaterial, FemMeshSpec,
+    FemOutcome, FemPrint, GeometryBackend, Handle,
 };
 use crate::ir::{Design, FemCaseId, FemLoadCase, ManufacturingResolver, PartManufacturing};
 
@@ -221,7 +221,10 @@ pub fn precheck_case(
 /// `load_case(...)` call named it ([`FemLoadCase::part_label`]). The file stem
 /// (`<part>-<case>`, the VTU file name) keeps only `[A-Za-z0-9_-]` and is
 /// de-duplicated case-insensitively in case order (`-2`, `-3`, …) — deterministic.
-pub fn fem_run_names(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(String, String, String)> {
+pub fn fem_run_names(
+    design: &Design,
+    emits: &[EmittedDeliverable],
+) -> Vec<(String, String, String)> {
     let mut taken: Vec<String> = Vec::new();
     design
         .fem_cases
@@ -273,12 +276,19 @@ pub fn run_fem_case(
     opts: &FemRunOptions,
 ) -> FemCaseRun {
     let start = Instant::now();
-    let pm = resolver.part(design.fem_cases.get(id.0).map_or(crate::ir::ShapeId(0), |c| c.part));
+    let pm = resolver.part(
+        design
+            .fem_cases
+            .get(id.0)
+            .map_or(crate::ir::ShapeId(0), |c| c.part),
+    );
     let mut run = FemCaseRun {
         id,
         part: names.0.clone(),
         case: names.1.clone(),
-        material: pm.material.map_or("none".to_string(), |m| m.name.to_string()),
+        material: pm
+            .material
+            .map_or("none".to_string(), |m| m.name.to_string()),
         print: describe_print(&pm),
         outcome: FemRunOutcome::Failed(String::new()),
         elapsed: Duration::ZERO,
@@ -300,10 +310,7 @@ fn run_case(
     opts: &FemRunOptions,
 ) -> FemRunOutcome {
     let Some(material) = fem_material(pm) else {
-        return FemRunOutcome::Failed(format!(
-            "part `{}` has no material (E0804)",
-            names.0
-        ));
+        return FemRunOutcome::Failed(format!("part `{}` has no material (E0804)", names.0));
     };
     let mut lower = |id, what: &str| {
         lower_shape_to(design, backend, id)

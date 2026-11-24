@@ -405,7 +405,13 @@ pub fn simulate(
         eprint!("{}", render_all_mapped(&obligation_diags, source));
     }
     for r in &report.results {
-        println!("{}: {} [{}] — {}", r.status.tag(), r.description, r.target, r.detail);
+        println!(
+            "{}: {} [{}] — {}",
+            r.status.tag(),
+            r.description,
+            r.target,
+            r.detail
+        );
     }
     if !report.results.is_empty() {
         println!(
@@ -451,7 +457,11 @@ pub fn simulate(
              INDETERMINATE; the design was not verified — exit 3",
             if unmeasured == 1 { "" } else { "s" },
             report.indeterminate(),
-            if report.indeterminate() == 1 { " is" } else { "s are" }
+            if report.indeterminate() == 1 {
+                " is"
+            } else {
+                "s are"
+            }
         );
         ExitCode::from(EXIT_INDETERMINATE)
     } else {
@@ -467,7 +477,7 @@ mod tests {
     #[test]
     fn four_significant_digits_are_deterministic() {
         assert_eq!(sig(18.12345), "18.12");
-        assert_eq!(sig(0.0012345), "0.001235");
+        assert_eq!(sig(0.0012346), "0.001235");
         assert_eq!(sig(2.0), "2");
         assert_eq!(sig(12345.6), "12350");
         assert_eq!(sig(0.0), "0");

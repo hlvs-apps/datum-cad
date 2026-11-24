@@ -2401,7 +2401,13 @@ impl Checker {
     /// Shape errors are `E0100` like every other builtin; the semantic checks (an
     /// assembly as the part, a missing material, no fixture / load, a mismatched part)
     /// are the evaluator's `E08xx`.
-    fn check_fem_builtin(&mut self, name: &str, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+    fn check_fem_builtin(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
         let arg_types: Vec<(Type, Span)> = args
             .iter()
             .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))

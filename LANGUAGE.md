@@ -2006,7 +2006,8 @@ Exit codes:
   geometry.
 - **`2`** — usage / I/O (file not found, bad output extension).
 - **`3`** — **indeterminate**: an obligation/collision/accessibility result could not be measured
-  (geometry build failed, or the kernel-free path cannot measure it). Distinct from `1` so CI
+  (geometry build failed, or the kernel-free path cannot measure it), or the design has FEM
+  obligations and the command ran without `--fem` (`W0800`, §9.2). Distinct from `1` so CI
   never green-lights an unverified design.
 
 Malformed input never panics — it is always rendered as diagnostics.

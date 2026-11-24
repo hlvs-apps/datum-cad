@@ -14,10 +14,8 @@ fn scratch(tag: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "cli_simulate_{tag}_{}_{n}",
-        std::process::id()
-    ));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cli_simulate_{tag}_{}_{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("mk scratch dir");
     dir
@@ -92,15 +90,13 @@ fn beam() -> Solid {{
     )
 }
 
-const TOOLS: &str = "FEM tests need gmsh and CalculiX `ccx` (apt install gmsh calculix-ccx, or the \
+const TOOLS: &str =
+    "FEM tests need gmsh and CalculiX `ccx` (apt install gmsh calculix-ccx, or the \
                      datum-tight-fem image) — D10: they fail, never skip";
 
 /// The stdout before the (non-deterministic) timings block.
 fn deterministic_part(stdout: &str) -> &str {
-    stdout
-        .split("timings (wall clock")
-        .next()
-        .unwrap_or(stdout)
+    stdout.split("timings (wall clock").next().unwrap_or(stdout)
 }
 
 #[test]
@@ -117,7 +113,10 @@ fn simulate_prints_the_table_writes_a_vtu_and_a_cached_rerun_is_identical() {
     );
     let first = start.elapsed();
     assert_eq!(code, Some(0), "{TOOLS}\nstdout:\n{out}\nstderr:\n{err}");
-    eprintln!("[fem] simulate (computed) wall clock {:.2} s\n{out}", first.as_secs_f64());
+    eprintln!(
+        "[fem] simulate (computed) wall clock {:.2} s\n{out}",
+        first.as_secs_f64()
+    );
 
     // The table: header + one row naming the part (as emitted: `b`), the case
     // (`bend`), the material and the measured columns.
@@ -144,10 +143,22 @@ fn simulate_prints_the_table_writes_a_vtu_and_a_cached_rerun_is_identical() {
         .unwrap_or_else(|| panic!("no row for part `b`:\n{out}"));
     assert!(row.contains("| bend "), "{row}");
     assert!(row.contains("PETG"), "{row}");
-    assert!(row.contains(" MPa") && row.contains(" mm") && row.contains("tets"), "{row}");
-    assert!(out.contains("PASS: safety_factor(body, bend) >= 1.1"), "{out}");
-    assert!(out.contains("PASS: max_deflection(body, bend) <= 20mm"), "{out}");
-    assert!(out.contains("FEM obligations: 2 passed, 0 failed, 0 indeterminate"), "{out}");
+    assert!(
+        row.contains(" MPa") && row.contains(" mm") && row.contains("tets"),
+        "{row}"
+    );
+    assert!(
+        out.contains("PASS: safety_factor(body, bend) >= 1.1"),
+        "{out}"
+    );
+    assert!(
+        out.contains("PASS: max_deflection(body, bend) <= 20mm"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FEM obligations: 2 passed, 0 failed, 0 indeterminate"),
+        "{out}"
+    );
     // The governing stress sits at the clamp's rim here: flagged, never hidden.
     if row.contains("rim") {
         assert!(
@@ -206,7 +217,10 @@ fn build_discharges_fem_obligations_only_with_fem() {
         "{err}"
     );
     assert!(err.contains("[W0800]"), "{err}");
-    assert!(!out.contains("PASS"), "never a pass without measuring:\n{out}");
+    assert!(
+        !out.contains("PASS"),
+        "never a pass without measuring:\n{out}"
+    );
     // `verify` likewise.
     let (code, _, err) = run(&["verify", p], Some(&cache), &[]);
     assert_eq!(code, Some(3), "{err}");
@@ -215,7 +229,10 @@ fn build_discharges_fem_obligations_only_with_fem() {
     // --fem: measured and passed → 0.
     let (code, out, err) = run(&["build", p, "-o", s, "--fem"], Some(&cache), &[]);
     assert_eq!(code, Some(0), "{TOOLS}\nstdout:\n{out}\nstderr:\n{err}");
-    assert!(out.contains("obligations: 2 passed, 0 failed, 0 indeterminate"), "{out}");
+    assert!(
+        out.contains("obligations: 2 passed, 0 failed, 0 indeterminate"),
+        "{out}"
+    );
 
     // --fem with an unreachable threshold: a measured FAIL → 1 (verify, same cache).
     let (_, fail) = source("build_fail", &beam("100.0", "20mm", true, "60mm"));
@@ -225,7 +242,10 @@ fn build_discharges_fem_obligations_only_with_fem() {
         &[],
     );
     assert_eq!(code, Some(1), "{TOOLS}\nstdout:\n{out}\nstderr:\n{err}");
-    assert!(out.contains("FAIL: safety_factor(body, bend) >= 100"), "{out}");
+    assert!(
+        out.contains("FAIL: safety_factor(body, bend) >= 100"),
+        "{out}"
+    );
     assert!(err.contains("[D0001]"), "{err}");
 }
 
@@ -236,7 +256,10 @@ fn a_region_off_the_part_is_an_e_code_never_a_zero_stress_pass() {
     let (code, out, err) = run(&["simulate", file.to_str().unwrap()], None, &[]);
     assert_eq!(code, Some(1), "{TOOLS}\nstdout:\n{out}\nstderr:\n{err}");
     assert!(err.contains("[E0806]"), "{err}");
-    assert!(err.contains("force region `tip` selects no surface"), "{err}");
+    assert!(
+        err.contains("force region `tip` selects no surface"),
+        "{err}"
+    );
     assert!(out.contains("INVALID (E0806)"), "{out}");
     assert!(!out.contains("PASS"), "{out}");
     // --fem reports the same E-code (exit 1).
@@ -275,16 +298,18 @@ fn a_missing_gmsh_is_indeterminate_exit_3_with_the_install_hint() {
 
 #[test]
 fn simulate_without_load_cases_and_a_bad_output_path() {
-    let (dir, file) = source(
-        "no_cases",
-        "fn main() { emit box(1mm, 1mm, 1mm); }\n",
-    );
+    let (dir, file) = source("no_cases", "fn main() { emit box(1mm, 1mm, 1mm); }\n");
     let (code, out, _) = run(&["simulate", file.to_str().unwrap()], None, &[]);
     assert_eq!(code, Some(0));
     assert!(out.contains("no FEM load cases"), "{out}");
     // `-o` an existing file is E0811, exit 2, before anything runs.
     let (code, _, err) = run(
-        &["simulate", file.to_str().unwrap(), "-o", file.to_str().unwrap()],
+        &[
+            "simulate",
+            file.to_str().unwrap(),
+            "-o",
+            file.to_str().unwrap(),
+        ],
         None,
         &[],
     );

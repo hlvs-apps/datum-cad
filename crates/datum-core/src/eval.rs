@@ -5410,7 +5410,11 @@ impl<'a> Evaluator<'a> {
                 format!(
                     "{name}(...) is a FEM measurement; it may only appear inside \
                      obligation(...) (e.g. `obligation({name}(part, case) {} , fdm);`)",
-                    if name == "safety_factor" { ">= 2.0" } else { "<= 0.5mm" }
+                    if name == "safety_factor" {
+                        ">= 2.0"
+                    } else {
+                        "<= 0.5mm"
+                    }
                 ),
                 span,
                 "E0313",
@@ -5434,9 +5438,15 @@ impl<'a> Evaluator<'a> {
         let argv = self.eval_positional_args(name, args, scope)?;
         let region = |me: &mut Self, i: usize| -> EvalOut<ShapeId> {
             match argv.get(i) {
-                Some((Value::Shape(id), _)) | Some((Value::Part { shape: id, part: None, .. }, _)) => {
-                    Ok(*id)
-                }
+                Some((Value::Shape(id), _))
+                | Some((
+                    Value::Part {
+                        shape: id,
+                        part: None,
+                        ..
+                    },
+                    _,
+                )) => Ok(*id),
                 Some((other, at)) => me.fem_bad(
                     format!(
                         "the region of `{name}` must be a solid (e.g. `move(box(…), …)` \
@@ -5445,7 +5455,7 @@ impl<'a> Evaluator<'a> {
                     ),
                     *at,
                 ),
-                None => me.fem_bad( format!("`{name}` is missing its region solid"), span),
+                None => me.fem_bad(format!("`{name}` is missing its region solid"), span),
             }
         };
         match name {
@@ -5495,7 +5505,8 @@ impl<'a> Evaluator<'a> {
                         )
                     }
                     None => {
-                        return self.fem_bad( "`force` is missing its force vector".to_string(), span)
+                        return self
+                            .fem_bad("`force` is missing its force vector".to_string(), span)
                     }
                 };
                 Ok(Value::FemForce {
@@ -5547,7 +5558,7 @@ impl<'a> Evaluator<'a> {
                     )
                 }
             },
-            None => return self.fem_bad( "`load_case` is missing its part".to_string(), span),
+            None => return self.fem_bad("`load_case` is missing its part".to_string(), span),
         };
         let list = |me: &mut Self, i: usize, what: &str| -> EvalOut<Vec<Value>> {
             match argv.get(i) {
@@ -5560,21 +5571,26 @@ impl<'a> Evaluator<'a> {
                     ),
                     *at,
                 ),
-                None => me.fem_bad( format!("`load_case` is missing its {what}"), span),
+                None => me.fem_bad(format!("`load_case` is missing its {what}"), span),
             }
         };
         let mut fixtures = Vec::new();
         for (k, v) in list(self, 1, "fixtures")?.into_iter().enumerate() {
             match v {
-                Value::FemFixture { name, region, span } => fixtures.push(crate::ir::FemRegionRef {
-                    name: name.unwrap_or_else(|| format!("fixture-{}", k + 1)),
-                    region,
-                    span,
-                }),
+                Value::FemFixture { name, region, span } => {
+                    fixtures.push(crate::ir::FemRegionRef {
+                        name: name.unwrap_or_else(|| format!("fixture-{}", k + 1)),
+                        region,
+                        span,
+                    })
+                }
                 other => {
                     let at = argv.get(1).map_or(span, |(_, s)| *s);
                     return self.fem_bad(
-                        format!("the fixtures list holds a {}, not a `fixture(…)`", other.kind_name()),
+                        format!(
+                            "the fixtures list holds a {}, not a `fixture(…)`",
+                            other.kind_name()
+                        ),
                         at,
                     );
                 }
@@ -5597,7 +5613,10 @@ impl<'a> Evaluator<'a> {
                 other => {
                     let at = argv.get(2).map_or(span, |(_, s)| *s);
                     return self.fem_bad(
-                        format!("the forces list holds a {}, not a `force(…)`", other.kind_name()),
+                        format!(
+                            "the forces list holds a {}, not a `force(…)`",
+                            other.kind_name()
+                        ),
                         at,
                     );
                 }
@@ -5709,13 +5728,21 @@ impl<'a> Evaluator<'a> {
                                 "this obligation measures another part than its load case: \
                                  load case `{}` is defined on part `{label}`; write \
                                  `{}({label}, {})` (or define a load case on this part)",
-                                if case_name.is_empty() { "<unnamed>" } else { &case_name },
+                                if case_name.is_empty() {
+                                    "<unnamed>"
+                                } else {
+                                    &case_name
+                                },
                                 if matches!(p.metric, Metric::SafetyFactor(_)) {
                                     "safety_factor"
                                 } else {
                                     "max_deflection"
                                 },
-                                if case_name.is_empty() { "case" } else { &case_name },
+                                if case_name.is_empty() {
+                                    "case"
+                                } else {
+                                    &case_name
+                                },
                             ),
                             p.span,
                         )

@@ -398,7 +398,13 @@ fn main() -> ExitCode {
             target: _,
             no_check_obligations,
             fem,
-        } => run_build(&file, output.as_deref(), deflection, !no_check_obligations, fem),
+        } => run_build(
+            &file,
+            output.as_deref(),
+            deflection,
+            !no_check_obligations,
+            fem,
+        ),
         Command::Verify {
             file,
             target: _,
@@ -1416,7 +1422,10 @@ fn run_simulate(file: &Path, output: Option<&Path>) -> ExitCode {
             .filter(|d| d.severity == datum_core::Severity::Error)
             .count();
         let plural = if errors == 1 { "" } else { "s" };
-        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
         return ExitCode::FAILURE;
     }
     if !result.diagnostics.is_empty() {
@@ -3527,7 +3536,11 @@ fn discharge_obligations(
             "error: {not_run} {}",
             datum_core::discharge::FEM_NOT_RUN.replacen(
                 "FEM obligations",
-                if not_run == 1 { "FEM obligation" } else { "FEM obligations" },
+                if not_run == 1 {
+                    "FEM obligation"
+                } else {
+                    "FEM obligations"
+                },
                 1
             )
         );
