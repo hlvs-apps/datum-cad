@@ -234,6 +234,20 @@ stay 128 members. On by default for the OCCT backend; `DATUM_GEOM_MEMO=off` (or 
 `datum-occt/tests/geom_memo.rs` + `datum-cli/tests/cli_geom_memo.rs` gates compare
 both modes on every example, byte for byte), only the kernel time differs.
 
+Insertion-order search (`crates/datum-core/src/insertion.rs`, module docs "The pruned
+search"): `datum assembly`'s order search memoizes each (moving, other) pair's sweep
+verdict across passes, skips samples whose shifted bounding boxes are provably apart
+(the collision prefilter's test and margin; the candidate samples come from an analytic
+window, so the kernel work no longer grows with the assembly's extent), and stops each
+pass at the first clear preferred part. `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
+/ `yes`) runs the original exhaustive search instead (`OrderSearch::Exhaustive`). The
+only allowed difference: an unmeasurable sample on provably separated geometry is a
+proven clear sample (the collision prefilter's rule). `datum-cli/tests/cli_insertion_search.rs`
+compares both modes' `datum assembly` output and exit code on every example, the W5
+goldens and the link chain/stair fixtures, and bounds a 64-link assembly at 60 s. The
+accessibility fastener scan has the same bounding-box prefilter
+(`check_accessibility_with(.., PairFilter::Exhaustive)` is its reference).
+
 ```sh
 cargo build --workspace
 cargo test --workspace               # needs OCCT (datum-occt) + gmsh/ccx (FEM)
