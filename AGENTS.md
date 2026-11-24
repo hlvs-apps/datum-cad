@@ -207,6 +207,27 @@ cargo clippy --all-targets -- -D warnings
 Both `cargo test --workspace` and `cargo clippy --all-targets -- -D warnings`
 are gates — they must pass before you land a change.
 
+#### Regression contracts (they fail loudly — read the message)
+
+- **`datum check` golden snapshot** —
+  `crates/datum-cli/tests/golden_check.rs` pins `datum check`'s exit code,
+  stdout and stderr for every example under `examples/` (each file, and each
+  sub-directory as a module) and for every negative units/typeck fixture in
+  `crates/datum-cli/tests/golden/negative/`, one insta snapshot per case in
+  `crates/datum-cli/tests/golden/snapshots/`. Byte-exact (each stream's raw
+  length + SHA-256) with an ANSI-stripped copy for readable per-case diffs. A
+  new example fails until its snapshot is blessed. After an INTENDED change:
+
+  ```sh
+  INSTA_UPDATE=always cargo test -p datum-cli --test golden_check   # bless (also deletes stale snapshots)
+  git diff crates/datum-cli/tests/golden/                             # review EVERY changed case
+  ```
+
+  Never bless blindly: this is the regression contract for the units-algebra
+  rewrite — it must stay byte-identical except a reviewed intended-change list.
+- **`docs/ERRORS.md` sync** — `cargo test -p datum-core errors_doc_sync` (see
+  the *Every emitted code is documented* invariant below).
+
 ### Rust API docs (rustdoc)
 
 ```sh
