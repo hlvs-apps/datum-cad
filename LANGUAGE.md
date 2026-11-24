@@ -1539,10 +1539,15 @@ values — `petg.youngs_modulus` is a `Stress` (`1500MPa`):
 | `tensile_strength_xy` | Stress | in the layer plane (metals: yield) |
 | `tensile_strength_z` | Stress | across layers (build +Z) |
 | `interlayer_shear_strength` | Stress | along the layer plane (`tensile_strength_z / √3`) |
-| `elongation_at_break` | ratio | a FRACTURE strain — not a design allowable |
-| `snap_strain_single` | ratio | permissible (recoverable) snap strain, assembled once (filaments only; `E0706` on a metal) |
+| `elongation_at_break` | ratio | a FRACTURE strain (in the layer plane) — not a design allowable |
+| `elongation_at_break_z` | ratio | the fracture strain ACROSS layers (build +Z) |
+| `snap_strain_single` | ratio | permissible (recoverable) snap strain in the layer plane, assembled once (filaments only; `E0706` on a metal) |
 | `snap_strain_repeated` | ratio | the same for repeated assembly (60 % of single) |
 | `z_knockdown` | ratio | factor on an XY allowable for fibres crossing layers |
+
+A snap finger whose bending strain runs ACROSS layers is sized against
+`snap_strain_* × z_knockdown`, capped so the single-snap value is at most half of
+`elongation_at_break_z` (the repeated value keeps its 60 %).
 
 The values and their sources: [`docs/MATERIALS.md`](docs/MATERIALS.md).
 

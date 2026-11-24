@@ -58,7 +58,7 @@
 //! optimizer composes them. We are explicit that this is a coarse RELATIVE model,
 //! not a quote.
 //!
-//! **PETG** (added in W2): 1.27 g/cm³ (Prusament PETG technical data sheet,
+//! **PETG** (added in W2): 1.27 g/cm³ [unverified — the sheet's link is 404] (Prusament PETG technical data sheet,
 //! Prusa Polymers 2020, *Specific Gravity*, ISO 1183); cost factor 1.0 (Prusament PLA
 //! and PETG list at the same price per kg). It sits between PLA and aluminium in the
 //! lightest-first order, so the material optimizer's choice for any mass budget is
@@ -120,6 +120,11 @@ const fn ratio(value: f64) -> Quantity {
     }
 }
 
+/// The across-layer single-snap strain is at most this fraction of the across-layer
+/// elongation at break (the Bayer guide's "about half the elongation at break" for a
+/// material without a distinct yield point — a layer bond has none).
+pub const ACROSS_LAYER_BREAK_FRACTION: f64 = 0.5;
+
 /// `1/√3` — the von Mises shear-to-tension strength ratio.
 const INV_SQRT3: f64 = 0.577_350_269_189_625_8;
 
@@ -138,8 +143,13 @@ pub struct Mechanical {
     pub tensile_strength_z: Quantity,
     /// Interlayer SHEAR strength (along the layer plane).
     pub interlayer_shear_strength: Quantity,
-    /// Elongation at break (a FRACTURE strain — never a snap allowable).
+    /// Elongation at break (a FRACTURE strain — never a snap allowable), in the layer
+    /// plane (XY) for a filament.
     pub elongation_at_break: Quantity,
+    /// Elongation at break ACROSS layers (build +Z): the published Z value where the
+    /// cited sheet has one, else [`Self::elongation_at_break`] × [`Self::z_knockdown`]
+    /// [derived]. Metals: the isotropic value. Caps the across-layer snap strain.
+    pub elongation_at_break_z: Quantity,
     /// Permissible (recoverable) strain of a snap joint assembled ONCE; `None` when
     /// no value is tabulated (metals).
     pub snap_strain_single: Option<Quantity>,
@@ -232,8 +242,12 @@ impl Material {
     }
 
     /// The permissible snap strain for a joint assembled once (`repeated = false`)
-    /// or repeatedly, with the Z knockdown applied when the finger's bending strain
-    /// runs ACROSS layers. `None` when none is tabulated (metals).
+    /// or repeatedly. When the finger's bending strain runs ACROSS layers the XY value
+    /// is scaled by the Z knockdown AND capped so the single-snap value is at most
+    /// [`ACROSS_LAYER_BREAK_FRACTION`] of the across-layer elongation at break (the
+    /// repeated value keeps its ratio to the single one) — W2 review: PETG's
+    /// `0.0357 × 0.490 = 1.75 %` exceeded its 1.3 % Z break strain. `None` when none is
+    /// tabulated (metals).
     pub fn snap_strain(&self, repeated: bool, across_layers: bool) -> Option<Quantity> {
         let m = self.mechanical;
         let base = if repeated {
@@ -241,12 +255,14 @@ impl Material {
         } else {
             m.snap_strain_single
         }?;
-        let k = if across_layers {
-            m.z_knockdown.value
+        let factor = if across_layers {
+            let single = m.snap_strain_single?.value;
+            let cap = ACROSS_LAYER_BREAK_FRACTION * m.elongation_at_break_z.value;
+            m.z_knockdown.value.min(cap / single)
         } else {
             1.0
         };
-        Some(Quantity::ratio(base.value * k))
+        Some(Quantity::ratio(base.value * factor))
     }
 
     /// A language-readable property (`petg.youngs_modulus`), by name.
@@ -260,6 +276,7 @@ impl Material {
             "tensile_strength_z" => Some(m.tensile_strength_z),
             "interlayer_shear_strength" => Some(m.interlayer_shear_strength),
             "elongation_at_break" => Some(m.elongation_at_break),
+            "elongation_at_break_z" => Some(m.elongation_at_break_z),
             "snap_strain_single" => m.snap_strain_single,
             "snap_strain_repeated" => m.snap_strain_repeated,
             "z_knockdown" => Some(m.z_knockdown),
@@ -310,7 +327,7 @@ impl Material {
 
 /// The language-readable material properties and their dimensions, in
 /// documentation order (`petg.<name>`; typeck reads the dimension from here).
-pub const MATERIAL_PROPERTIES: [(&str, Dimension); 10] = [
+pub const MATERIAL_PROPERTIES: [(&str, Dimension); 11] = [
     ("density", Dimension::Density),
     ("youngs_modulus", Dimension::Stress),
     ("poisson_ratio", Dimension::Dimensionless),
@@ -318,6 +335,7 @@ pub const MATERIAL_PROPERTIES: [(&str, Dimension); 10] = [
     ("tensile_strength_z", Dimension::Stress),
     ("interlayer_shear_strength", Dimension::Stress),
     ("elongation_at_break", Dimension::Dimensionless),
+    ("elongation_at_break_z", Dimension::Dimensionless),
     ("snap_strain_single", Dimension::Dimensionless),
     ("snap_strain_repeated", Dimension::Dimensionless),
     ("z_knockdown", Dimension::Dimensionless),
@@ -356,6 +374,8 @@ pub static MATERIALS: &[Material] = &[
             tensile_strength_z: mpa(25.4),
             interlayer_shear_strength: mpa(25.4 * INV_SQRT3),
             elongation_at_break: ratio(0.027),
+            // PolyLite ABS TDS V5.2, Z.
+            elongation_at_break_z: ratio(0.024),
             snap_strain_single: Some(ratio(0.5 * 0.027)),
             snap_strain_repeated: Some(ratio(0.6 * 0.5 * 0.027)),
             // min(25.4 / 33.3 strength, 2.4 / 2.7 break strain)
@@ -381,6 +401,8 @@ pub static MATERIALS: &[Material] = &[
             tensile_strength_z: mpa(37.6),
             interlayer_shear_strength: mpa(37.6 * INV_SQRT3),
             elongation_at_break: ratio(0.052),
+            // No Z break strain in the cited sheets: XY x z_knockdown [derived].
+            elongation_at_break_z: ratio(0.052 * (1.9 / 2.9)),
             snap_strain_single: Some(ratio(0.7 * 0.029)),
             snap_strain_repeated: Some(ratio(0.6 * 0.7 * 0.029)),
             // min(37.6 / 50.8 strength, 1.9 / 2.9 yield strain)
@@ -395,7 +417,7 @@ pub static MATERIALS: &[Material] = &[
         // Polyethylene terephthalate glycol, a standard FDM copolyester.
         density_g_cm3: 1.27,
         cost_factor: 1.0,
-        source: "PETG, 1.27 g/cm³ (Prusament PETG TDS, ISO 1183)",
+        source: "PETG, 1.27 g/cm³ (Prusament PETG TDS, ISO 1183) [unverified: datasheet link 404]",
         // Prusament PETG TDS (ISO 527-1, printed horizontal / vertical Z): E 1.5 GPa,
         // yield 47 / 30 MPa, yield strain 5.1 % / 2.5 %. Elongation at break 6.8 %
         // (Polymaker PolyLite PETG TDS V5.2). Snap = 0.7 x yield strain (Bayer).
@@ -406,12 +428,14 @@ pub static MATERIALS: &[Material] = &[
             tensile_strength_z: mpa(30.0),
             interlayer_shear_strength: mpa(30.0 * INV_SQRT3),
             elongation_at_break: ratio(0.068),
+            // PolyLite PETG TDS V5.2, Z (the across-layer snap strain is capped at half).
+            elongation_at_break_z: ratio(0.013),
             snap_strain_single: Some(ratio(0.7 * 0.051)),
             snap_strain_repeated: Some(ratio(0.6 * 0.7 * 0.051)),
             // min(30 / 47 strength, 2.5 / 5.1 yield strain)
             z_knockdown: ratio(2.5 / 5.1),
             fdm_filament: true,
-            source: "Prusament PETG TDS (2020); Polymaker PolyLite PETG TDS V5.2; Bayer snap-fit guide (2005)",
+            source: "Prusament PETG TDS (2020) [unverified: datasheet link 404]; Polymaker PolyLite PETG TDS V5.2; Bayer snap-fit guide (2005)",
         },
     },
     Material {
@@ -430,6 +454,7 @@ pub static MATERIALS: &[Material] = &[
             tensile_strength_z: mpa(276.0),
             interlayer_shear_strength: mpa(276.0 * INV_SQRT3),
             elongation_at_break: ratio(0.12),
+            elongation_at_break_z: ratio(0.12),
             snap_strain_single: None,
             snap_strain_repeated: None,
             z_knockdown: ratio(1.0),
@@ -453,6 +478,7 @@ pub static MATERIALS: &[Material] = &[
             tensile_strength_z: mpa(370.0),
             interlayer_shear_strength: mpa(370.0 * INV_SQRT3),
             elongation_at_break: ratio(0.15),
+            elongation_at_break_z: ratio(0.15),
             snap_strain_single: None,
             snap_strain_repeated: None,
             z_knockdown: ratio(1.0),
@@ -595,7 +621,12 @@ mod tests {
                 assert_eq!(q.dim, Dimension::Stress, "{}", m.name);
                 assert!(q.value > 0.0);
             }
-            for q in [k.poisson_ratio, k.elongation_at_break, k.z_knockdown] {
+            for q in [
+                k.poisson_ratio,
+                k.elongation_at_break,
+                k.elongation_at_break_z,
+                k.z_knockdown,
+            ] {
                 assert_eq!(q.dim, Dimension::Dimensionless, "{}", m.name);
             }
             assert!((0.0..0.5).contains(&k.poisson_ratio.value));
@@ -622,12 +653,60 @@ mod tests {
         let petg = material_by_ident("petg").unwrap();
         assert!((petg.mechanical.snap_strain_single.unwrap().value - 0.0357).abs() < 1e-12);
         assert!((petg.mechanical.z_knockdown.value - 2.5 / 5.1).abs() < 1e-12);
+        // PETG's knocked-down 1.75 % would exceed its 1.3 % Z break strain: capped at
+        // half of it, the repeated value keeping its 60 %.
+        let single = petg.snap_strain(false, true).unwrap().value;
+        assert!((single - 0.5 * 0.013).abs() < 1e-12, "{single}");
         let across = petg.snap_strain(true, true).unwrap().value;
-        assert!((across - 0.6 * 0.7 * 0.051 * (2.5 / 5.1)).abs() < 1e-12);
+        assert!((across - 0.6 * 0.5 * 0.013).abs() < 1e-12, "{across}");
+        // ABS and PLA stay below the cap: plain knockdown.
+        let abs = material_by_ident("abs").unwrap();
+        assert!(
+            (abs.snap_strain(false, true).unwrap().value - 0.5 * 0.027 * (25.4 / 33.3)).abs()
+                < 1e-12
+        );
         assert!(material_by_ident("mild_steel")
             .unwrap()
             .snap_strain(false, false)
             .is_none());
+    }
+
+    #[test]
+    fn every_permissible_snap_strain_is_below_the_break_strain_in_its_direction() {
+        // W2 review: a permissible (recoverable) strain above the fracture strain in
+        // the same direction is physically meaningless — for every material, single
+        // and repeated, in-plane and across layers.
+        for m in MATERIALS {
+            let k = m.mechanical;
+            for repeated in [false, true] {
+                if let Some(xy) = m.snap_strain(repeated, false) {
+                    assert!(
+                        xy.value < k.elongation_at_break.value,
+                        "{} XY {repeated}: {} vs break {}",
+                        m.name,
+                        xy.value,
+                        k.elongation_at_break.value
+                    );
+                }
+                if let Some(z) = m.snap_strain(repeated, true) {
+                    assert!(
+                        z.value
+                            <= ACROSS_LAYER_BREAK_FRACTION * k.elongation_at_break_z.value + 1e-15
+                            && z.value < k.elongation_at_break_z.value,
+                        "{} Z {repeated}: {} vs Z break {}",
+                        m.name,
+                        z.value,
+                        k.elongation_at_break_z.value
+                    );
+                }
+            }
+            // The across-layer break strain never exceeds the in-plane one.
+            assert!(
+                k.elongation_at_break_z.value <= k.elongation_at_break.value,
+                "{}",
+                m.name
+            );
+        }
     }
 
     #[test]

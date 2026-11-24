@@ -599,7 +599,7 @@ manufacturing of `link` part ShapeId(0): PartManufacturing {
             ident: "petg",
             density_g_cm3: 1.27,
             cost_factor: 1.0,
-            source: "PETG, 1.27 g/cm³ (Prusament PETG TDS, ISO 1183)",
+            source: "PETG, 1.27 g/cm³ (Prusament PETG TDS, ISO 1183) [unverified: datasheet link 404]",
             mechanical: Mechanical {
                 youngs_modulus: Quantity {
                     value: 1500.0,
@@ -625,6 +625,10 @@ manufacturing of `link` part ShapeId(0): PartManufacturing {
                     value: 0.068,
                     dim: Dimensionless,
                 },
+                elongation_at_break_z: Quantity {
+                    value: 0.013,
+                    dim: Dimensionless,
+                },
                 snap_strain_single: Some(
                     Quantity {
                         value: 0.035699999999999996,
@@ -642,7 +646,7 @@ manufacturing of `link` part ShapeId(0): PartManufacturing {
                     dim: Dimensionless,
                 },
                 fdm_filament: true,
-                source: "Prusament PETG TDS (2020); Polymaker PolyLite PETG TDS V5.2; Bayer snap-fit guide (2005)",
+                source: "Prusament PETG TDS (2020) [unverified: datasheet link 404]; Polymaker PolyLite PETG TDS V5.2; Bayer snap-fit guide (2005)",
             },
         },
     ),
@@ -785,6 +789,10 @@ manufacturing of `tray` part ShapeId(3): PartManufacturing {
                     value: 0.052,
                     dim: Dimensionless,
                 },
+                elongation_at_break_z: Quantity {
+                    value: 0.034068965517241374,
+                    dim: Dimensionless,
+                },
                 snap_strain_single: Some(
                     Quantity {
                         value: 0.0203,
@@ -841,6 +849,10 @@ manufacturing of `tray` part ShapeId(4): PartManufacturing {
                     dim: Stress,
                 },
                 elongation_at_break: Quantity {
+                    value: 0.12,
+                    dim: Dimensionless,
+                },
+                elongation_at_break_z: Quantity {
                     value: 0.12,
                     dim: Dimensionless,
                 },
