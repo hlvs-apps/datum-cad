@@ -1971,6 +1971,11 @@ pub struct Manufacturing {
     /// placed compound of an `assembly(...)` (whose settings/material its members
     /// inherit). Two names bound to the same geometry are the same part.
     pub parts: BTreeMap<ShapeId, PartSpec>,
+    /// The placed compounds built by `assembly(...)` — the ONLY containers whose
+    /// assignments their members inherit. A `union(...)` compound groups geometry; it
+    /// is not a part and passes nothing on (W2 review: a preview `union(a, b)` must
+    /// not hide an assembly's material from `a`).
+    pub assemblies: std::collections::BTreeSet<ShapeId>,
 }
 
 impl Manufacturing {
@@ -2014,88 +2019,281 @@ pub struct PartManufacturing {
     pub material: Option<&'static crate::material::Material>,
 }
 
+/// The manufacturing a node of the assembly hierarchy carries down to its members:
+/// its own assignments layered over everything inherited from the assemblies around
+/// it (unresolved — the build default and the built-in settings apply at the end, in
+/// [`resolve_context`]).
+#[derive(Clone, Debug, Default)]
+struct MfgContext {
+    /// The innermost assigned process ident.
+    process: Option<String>,
+    /// Per process ident, the assigned settings layered outermost-first (inner wins).
+    settings: BTreeMap<String, BTreeMap<String, Quantity>>,
+    /// The innermost assigned material ident.
+    material: Option<String>,
+    /// The span of the assignment that gave [`Self::material`] (diagnostics only — not
+    /// part of [`Self::equivalent`]).
+    material_span: Option<Span>,
+}
+
+impl MfgContext {
+    /// Whether two contexts carry the same assignments (spans aside).
+    fn equivalent(&self, other: &MfgContext) -> bool {
+        self.process == other.process
+            && self.settings == other.settings
+            && self.material == other.material
+    }
+
+    /// This context with `spec` (a node's own assignments) layered on top.
+    fn with(&self, spec: Option<&PartSpec>) -> MfgContext {
+        let Some(spec) = spec else {
+            return self.clone();
+        };
+        let mut c = self.clone();
+        if let Some(p) = &spec.process {
+            c.process = Some(p.clone());
+            let layer = c.settings.entry(p.clone()).or_default();
+            for (k, v) in &spec.settings {
+                layer.insert(k.clone(), *v);
+            }
+        }
+        if let Some(m) = &spec.material {
+            c.material = Some(m.clone());
+            c.material_span = spec.material_span;
+        }
+        c
+    }
+
+    /// A short `[process, material]` description for a conflict diagnostic.
+    fn describe(&self, m: &Manufacturing) -> String {
+        let process = self
+            .process
+            .as_deref()
+            .or(m.default_process.as_deref())
+            .unwrap_or("no process");
+        let settings = self
+            .process
+            .as_ref()
+            .and_then(|p| self.settings.get(p))
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let fields: Vec<String> = s
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", format_quantity(v)))
+                    .collect();
+                format!(" {{ {} }}", fields.join(", "))
+            })
+            .unwrap_or_default();
+        let material = self.material.as_deref().unwrap_or("no material");
+        format!("{process}{settings}, {material}")
+    }
+}
+
+/// Resolve a context against the design's defaults (see [`Design::part_manufacturing`]).
+fn resolve_context(m: &Manufacturing, c: &MfgContext) -> PartManufacturing {
+    use crate::process::{BuiltinProcess, FdmSettings};
+    let ident = c.process.as_deref().or(m.default_process.as_deref());
+    let process = ident.and_then(BuiltinProcess::from_ident);
+    let fdm = match (process, ident) {
+        (Some(BuiltinProcess::Fdm), Some(ident)) => {
+            let mut s = FdmSettings::defaults();
+            if m.default_process.as_deref() == Some(ident) {
+                s.apply(&m.default_settings);
+            }
+            if let Some(layer) = c.settings.get(ident) {
+                s.apply(layer);
+            }
+            Some(s)
+        }
+        _ => None,
+    };
+    let material = c
+        .material
+        .as_deref()
+        .and_then(crate::material::material_by_ident);
+    PartManufacturing {
+        process,
+        fdm,
+        material,
+    }
+}
+
+/// A part (or sub-assembly) that two assemblies make DIFFERENTLY — the evaluator's
+/// `E0707`. Found by [`ManufacturingResolver::conflicts`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ManufacturingConflict {
+    /// The member reached through both assemblies (a leaf part, or a sub-assembly's
+    /// compound).
+    pub part: ShapeId,
+    /// The assembly (compound shape) through which the first resolution arrives.
+    pub first: ShapeId,
+    /// The assembly through which the differing resolution arrives.
+    pub second: ShapeId,
+    /// `[process, material]` through `first`.
+    pub first_makes: String,
+    /// `[process, material]` through `second`.
+    pub second_makes: String,
+}
+
+/// More distinct contexts than this reaching one node is reported as a conflict at
+/// once (no realistic design gets near it; it bounds the per-node work).
+const MAX_CONTEXTS_PER_NODE: usize = 8;
+
+/// Every part's RESOLVED manufacturing, computed in ONE linear pass over the design
+/// (W2 review: per-part re-walks were quadratic outside the fuel budget).
+///
+/// Walks the shapes from the highest id down (an assembly's compound is always built
+/// after its members, so every parent is visited before its children), carrying the
+/// distinct [`MfgContext`]s that reach each node through its `assembly(...)` parents.
+/// A node reached with contexts that resolve DIFFERENTLY is a
+/// [`ManufacturingConflict`]; it then continues with the first context, so one
+/// conflict is reported once, where it arises.
+pub struct ManufacturingResolver<'d> {
+    design: &'d Design,
+    /// Per shape id: the context in force there (its own assignments included).
+    ctx: Vec<std::rc::Rc<MfgContext>>,
+    conflicts: Vec<ManufacturingConflict>,
+}
+
+impl<'d> ManufacturingResolver<'d> {
+    fn new(design: &'d Design) -> Self {
+        use std::rc::Rc;
+        let m = &design.manufacturing;
+        let n = design.shapes.len();
+        // The assembly compounds listing each shape as a member (ascending ids).
+        let mut parents: Vec<Vec<ShapeId>> = vec![Vec::new(); n];
+        for &a in &m.assemblies {
+            if let Some(shape) = design.shapes.get(a.0) {
+                for input in &shape.inputs {
+                    if input.0 < a.0 {
+                        if let Some(ps) = parents.get_mut(input.0) {
+                            if !ps.contains(&a) {
+                                ps.push(a);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let root = Rc::new(MfgContext::default());
+        let mut ctx: Vec<Rc<MfgContext>> = vec![root.clone(); n];
+        let mut conflicts = Vec::new();
+        for i in (0..n).rev() {
+            let id = ShapeId(i);
+            let spec = m.parts.get(&id);
+            let ps = &parents[i];
+            if ps.is_empty() {
+                if spec.is_some() {
+                    ctx[i] = Rc::new(root.with(spec));
+                }
+                continue;
+            }
+            // Every parent was resolved already (higher id). Combine, keeping the
+            // distinct outcomes (by resolution for a leaf, by full context for a
+            // sub-assembly, whose members may still pick any process).
+            let is_assembly = m.assemblies.contains(&id);
+            let same = |a: &MfgContext, b: &MfgContext| {
+                if is_assembly {
+                    a.equivalent(b)
+                } else {
+                    resolve_context(m, a) == resolve_context(m, b)
+                }
+            };
+            let mut found: Vec<(Rc<MfgContext>, ShapeId)> = Vec::new();
+            for &p in ps {
+                let parent = &ctx[p.0];
+                let mine = if spec.is_some() {
+                    Rc::new(parent.with(spec))
+                } else {
+                    parent.clone()
+                };
+                if !found.iter().any(|(c, _)| same(c, &mine)) {
+                    found.push((mine, p));
+                }
+                if found.len() > MAX_CONTEXTS_PER_NODE {
+                    break;
+                }
+            }
+            if let [(first, a), (second, b), ..] = found.as_slice() {
+                conflicts.push(ManufacturingConflict {
+                    part: id,
+                    first: *a,
+                    second: *b,
+                    first_makes: first.describe(m),
+                    second_makes: second.describe(m),
+                });
+            }
+            ctx[i] = found
+                .into_iter()
+                .next()
+                .map(|(c, _)| c)
+                .unwrap_or_else(|| root.clone());
+        }
+        conflicts.sort_by_key(|c| c.part);
+        ManufacturingResolver {
+            design,
+            ctx,
+            conflicts,
+        }
+    }
+
+    /// The resolved manufacturing of the part whose geometry is `part` (see
+    /// [`Design::part_manufacturing`]). An unknown id resolves like an unassigned,
+    /// unassembled part.
+    pub fn part(&self, part: ShapeId) -> PartManufacturing {
+        let m = &self.design.manufacturing;
+        match self.ctx.get(part.0) {
+            Some(c) => resolve_context(m, c),
+            None => resolve_context(m, &MfgContext::default()),
+        }
+    }
+
+    /// The `(ident, span)` of the material assignment that gives `part` its material,
+    /// if any: the innermost of its own and its enclosing assemblies' (through the
+    /// first assembly it resolves through).
+    pub fn material_source(&self, part: ShapeId) -> Option<(&str, Option<Span>)> {
+        let c = self.ctx.get(part.0)?;
+        Some((c.material.as_deref()?, c.material_span))
+    }
+
+    /// Every part / sub-assembly two assemblies make differently, by part id.
+    pub fn conflicts(&self) -> &[ManufacturingConflict] {
+        &self.conflicts
+    }
+}
+
 impl Design {
     /// The RESOLVED manufacturing of the part whose geometry is `part` (a leaf
     /// member / single-part deliverable [`ShapeId`], as per-part export and the
     /// connector graph enumerate them; an assembly's compound works too).
     ///
-    /// Inheritance walks OUTWARD through the `union` compounds that contain `part`
-    /// (what `assembly(...)` / `union(...)` build): at each level the FIRST compound
-    /// that lists it as an input (lowest id — the first assembly it joined). The
+    /// Inheritance walks OUTWARD through the `assembly(...)` compounds that contain
+    /// `part` ([`Manufacturing::assemblies`]; a `union(...)` passes nothing on). The
     /// process is the innermost assigned one, else the build default. FDM settings
     /// layer: built-in defaults ← the declared block (if the default process is FDM)
     /// ← every enclosing-then-own FDM assignment's settings, outermost first. The
-    /// material is the innermost assigned one. Pure and deterministic.
+    /// material is the innermost assigned one. A part reached through several
+    /// assemblies that make it DIFFERENTLY is a conflict
+    /// ([`ManufacturingResolver::conflicts`], the evaluator's `E0707`); this returns
+    /// the resolution through its lowest-id assembly. Pure and deterministic.
+    ///
+    /// Builds a [`ManufacturingResolver`] (linear in the design) per call — resolve
+    /// MANY parts through one [`Design::manufacturing_resolver`] instead.
     pub fn part_manufacturing(&self, part: ShapeId) -> PartManufacturing {
-        self.resolve_manufacturing(&self.containing_chain(part))
+        self.manufacturing_resolver().part(part)
     }
 
     /// The design-level manufacturing (no part): the build default process and its
     /// declared settings block — what a builder reads at evaluation time (e.g. the
     /// running clearance an auto-fit joint is sized with).
     pub fn default_manufacturing(&self) -> PartManufacturing {
-        self.resolve_manufacturing(&[])
+        resolve_context(&self.manufacturing, &MfgContext::default())
     }
 
-    /// `part`, then each enclosing compound outward (see [`Self::part_manufacturing`]).
-    fn containing_chain(&self, part: ShapeId) -> Vec<ShapeId> {
-        // The first (lowest-id) union listing each shape as an input. A union's inputs
-        // are always built before it, so every step strictly increases the id and
-        // the walk terminates; the length bound is a belt-and-braces guard.
-        let mut parent: BTreeMap<ShapeId, ShapeId> = BTreeMap::new();
-        for s in &self.shapes {
-            if matches!(s.kind, ShapeKind::Union) {
-                for input in &s.inputs {
-                    parent.entry(*input).or_insert(s.id);
-                }
-            }
-        }
-        let mut chain = vec![part];
-        let mut cur = part;
-        while let Some(&p) = parent.get(&cur) {
-            if p <= cur || chain.len() > self.shapes.len() {
-                break;
-            }
-            chain.push(p);
-            cur = p;
-        }
-        chain
-    }
-
-    /// Resolve along `chain` (innermost first).
-    fn resolve_manufacturing(&self, chain: &[ShapeId]) -> PartManufacturing {
-        use crate::process::{BuiltinProcess, FdmSettings};
-        let m = &self.manufacturing;
-        let specs: Vec<&PartSpec> = chain.iter().filter_map(|s| m.parts.get(s)).collect();
-        let ident = specs
-            .iter()
-            .find_map(|p| p.process.as_deref())
-            .or(m.default_process.as_deref());
-        let process = ident.and_then(BuiltinProcess::from_ident);
-        let fdm = match (process, ident) {
-            (Some(BuiltinProcess::Fdm), Some(ident)) => {
-                let mut s = FdmSettings::defaults();
-                if m.default_process.as_deref() == Some(ident) {
-                    s.apply(&m.default_settings);
-                }
-                for spec in specs.iter().rev() {
-                    if spec.process.as_deref() == Some(ident) {
-                        s.apply(&spec.settings);
-                    }
-                }
-                Some(s)
-            }
-            _ => None,
-        };
-        let material = specs
-            .iter()
-            .find_map(|p| p.material.as_deref())
-            .and_then(crate::material::material_by_ident);
-        PartManufacturing {
-            process,
-            fdm,
-            material,
-        }
+    /// Resolve every part's manufacturing in ONE linear pass over the design (see
+    /// [`ManufacturingResolver`]).
+    pub fn manufacturing_resolver(&self) -> ManufacturingResolver<'_> {
+        ManufacturingResolver::new(self)
     }
 
     /// Allocate a new shape, returning its id. Deterministic: ids are assigned

@@ -1072,36 +1072,86 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
-    /// After `main`: every part that resolves to the `fdm` process must use an FDM
-    /// filament (`E0708`) — FEM and joint sizing would otherwise apply print
-    /// settings to, say, aluminium. Checked per material assignment, over every leaf
-    /// part it applies to (an assembly's material reaches its members).
+    /// After `main`, over ONE linear [`crate::ir::ManufacturingResolver`] pass (W2
+    /// review: a per-leaf re-walk was quadratic outside the fuel budget):
+    ///  - a part (or sub-assembly) that two `assembly(...)`s make DIFFERENTLY — another
+    ///    process, other settings, another material — is `E0707` (a part has one
+    ///    process and material; a reused part does not silently follow whichever
+    ///    assembly came first);
+    ///  - every part that resolves to the `fdm` process must use an FDM filament
+    ///    (`E0708`) — FEM and joint sizing would otherwise apply print settings to,
+    ///    say, aluminium. Reported once per offending material assignment.
     fn check_material_process_compatibility(&mut self) {
-        let mut findings: Vec<(Span, String)> = Vec::new();
-        for (shape, spec) in &self.design.manufacturing.parts {
-            let (Some(ident), Some(span)) = (spec.material.as_deref(), spec.material_span) else {
+        let resolver = self.design.manufacturing_resolver();
+        let mut out: Vec<Diagnostic> = Vec::new();
+        for c in resolver.conflicts() {
+            let span_of = |id: ShapeId| self.design.shapes.get(id.0).map(|s| s.span);
+            let (Some(here), Some(there)) = (span_of(c.second), span_of(c.first)) else {
                 continue;
             };
-            for leaf in crate::assembly::leaf_members(&self.design, *shape) {
-                let pm = self.design.part_manufacturing(leaf);
-                if let (Some(BuiltinProcess::Fdm), Some(m)) = (pm.process, pm.material) {
-                    if m.ident == ident && !m.fdm_filament() {
-                        findings.push((
-                            span,
-                            format!(
-                                "material `{}` cannot be printed by `fdm` (an FDM part needs a \
-                                 filament: pla, petg or abs); give the part an FDM material or \
-                                 a process that can make it (`cnc_mill`, `turning`, `casting`)",
-                                ident
-                            ),
-                        ));
-                        break;
+            out.push(
+                Diagnostic::error(
+                    format!(
+                        "this assembly makes a member part [{}], but another assembly \
+                         containing the same part makes it [{}]; a part has one process and \
+                         material — assign them on the part itself, or build a separate \
+                         part for each assembly",
+                        c.second_makes, c.first_makes
+                    ),
+                    here,
+                )
+                .with_code("E0707")
+                .with_label(crate::diag::Label::new(
+                    there,
+                    format!("this assembly makes it [{}]", c.first_makes),
+                )),
+            );
+        }
+        let m = &self.design.manufacturing;
+        let mut has_parent = vec![false; self.design.shapes.len()];
+        for a in &m.assemblies {
+            if let Some(s) = self.design.shapes.get(a.0) {
+                for input in &s.inputs {
+                    if let Some(f) = has_parent.get_mut(input.0) {
+                        *f = true;
                     }
                 }
             }
         }
-        for (span, msg) in findings {
-            self.fatal(msg, span, "E0708");
+        let mut reported: std::collections::BTreeSet<Span> = std::collections::BTreeSet::new();
+        for (i, member) in has_parent.iter().enumerate() {
+            let id = ShapeId(i);
+            if !(*member || m.parts.contains_key(&id)) || m.assemblies.contains(&id) {
+                continue;
+            }
+            let pm = resolver.part(id);
+            let (Some(BuiltinProcess::Fdm), Some(mat)) = (pm.process, pm.material) else {
+                continue;
+            };
+            if mat.fdm_filament() {
+                continue;
+            }
+            let Some((ident, Some(span))) = resolver.material_source(id) else {
+                continue;
+            };
+            if reported.insert(span) {
+                out.push(
+                    Diagnostic::error(
+                        format!(
+                            "material `{}` cannot be printed by `fdm` (an FDM part needs a \
+                             filament: pla, petg or abs); give the part an FDM material or \
+                             a process that can make it (`cnc_mill`, `turning`, `casting`)",
+                            ident
+                        ),
+                        span,
+                    )
+                    .with_code("E0708"),
+                );
+            }
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
         }
     }
 
@@ -3086,6 +3136,9 @@ impl<'a> Evaluator<'a> {
                 // positioned by the connector solver on export, emitted as a
                 // compound — never a boolean fuse).
                 let shape = geom_stub::union(&mut self.design, &ids, span);
+                // Only an ASSEMBLY's compound passes its process / settings / material
+                // on to its members (a plain `union(...)` does not).
+                self.design.manufacturing.assemblies.insert(shape);
                 // Attribute the connectors joining THIS assembly's members by
                 // MEMBERSHIP, not creation order: a connector belongs here iff BOTH
                 // of its interface endpoints sit on a shape inside some member's
@@ -8180,6 +8233,104 @@ mod manufacturing_tests {
         assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
         // Re-assigning through the same name is fine.
         ok("fn main() { let a = box(1mm, 1mm, 1mm); a.process = fdm; a.process = sla; emit a; }");
+    }
+
+    #[test]
+    fn a_union_does_not_hide_an_assemblys_material_from_its_members() {
+        // W2 review 1: a preview `union(a, b)` listed `a` first, so `a` inherited from
+        // the union (nothing) instead of the assembly's aluminium — the E0708 vanished.
+        for preview in ["", "let preview = union(a, b);"] {
+            let src = format!(
+                "fn main() {{ process fdm; let a = box(1mm, 1mm, 1mm); let b = box(2mm, 2mm, 2mm); \
+                 {preview} let asm = assembly(a, b); asm.material = aluminium_6061; emit asm; }}"
+            );
+            let r = eval(&src);
+            assert_eq!(codes(&r), vec!["E0708".to_string()], "{preview}: {:?}", r.diagnostics);
+        }
+        // A union's own assignments reach nobody: its members stay unassigned.
+        let r = ok(
+            "fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let u = union(a, box(2mm, 2mm, 2mm)); \
+             u.material = mild_steel; emit u; }",
+        );
+        let d = &r.design;
+        let a = ShapeId(0);
+        assert_eq!(d.part_manufacturing(a).material, None);
+        assert_eq!(
+            d.part_manufacturing(emitted(&r, 0)).material.map(|m| m.ident),
+            Some("mild_steel")
+        );
+    }
+
+    #[test]
+    fn a_part_two_assemblies_make_differently_is_e0707() {
+        // W2 review 1: `b` reused in a cnc_mill assembly and an fdm one silently took
+        // the first assembly's process.
+        let r = eval(
+            "fn main() { let a = box(1mm, 1mm, 1mm); let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061; \
+             let s1 = assembly(a, b); s1.process = cnc_mill; let s2 = assembly(b); s2.process = fdm; \
+             emit s1; emit s2; }",
+        );
+        assert_eq!(codes(&r)[0], "E0707", "{:?}", r.diagnostics);
+        let d = &r.diagnostics[0];
+        assert!(d.message.contains("[fdm, aluminium_6061]"), "{}", d.message);
+        assert!(d.message.contains("[cnc_mill, aluminium_6061]"), "{}", d.message);
+        assert_eq!(d.labels.len(), 1, "the other assembly is labelled");
+        // Different materials through two assemblies, too.
+        let r = eval(
+            "fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let s1 = assembly(a); s1.material = mild_steel; \
+             let s2 = assembly(a); s2.material = aluminium_6061; emit s1; emit s2; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        // ... but not when both make it the same, or the part decides for itself.
+        ok("fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let s1 = assembly(a); s1.material = mild_steel; \
+            let s2 = assembly(a); s2.material = mild_steel; emit s1; emit s2; }");
+        ok("fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); a.material = petg; a.process = fdm; \
+            let s1 = assembly(a); s1.material = mild_steel; let s2 = assembly(a); s2.process = sla; \
+            emit s1; emit s2; }");
+        // A sub-assembly reused in two assemblies with different settings.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let sub = assembly(a); \
+             let s1 = assembly(sub); s1.process = fdm { infill: 1.0 }; \
+             let s2 = assembly(sub); s2.process = fdm { infill: 0.1 }; emit s1; emit s2; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn resolving_every_part_is_linear_not_quadratic() {
+        // W2 review 2: the per-leaf parent-map rebuild made 20k parts take seconds. The
+        // resolver walks the design ONCE: 20k leaves in one assembly with a material
+        // must resolve far below a second even in a debug build.
+        let mut d = Design::default();
+        let mut ids = Vec::new();
+        for _ in 0..20_000 {
+            ids.push(d.add_shape(
+                ShapeKind::Box {
+                    dx: Quantity::mm(1.0),
+                    dy: Quantity::mm(1.0),
+                    dz: Quantity::mm(1.0),
+                },
+                Span::new(0, 0),
+                Vec::new(),
+            ));
+        }
+        let asm = d.add_shape(ShapeKind::Union, Span::new(0, 0), ids.clone());
+        d.manufacturing.assemblies.insert(asm);
+        d.manufacturing.default_process = Some("fdm".into());
+        d.manufacturing.parts.insert(
+            asm,
+            crate::ir::PartSpec {
+                material: Some("petg".into()),
+                ..Default::default()
+            },
+        );
+        let t = std::time::Instant::now();
+        let r = d.manufacturing_resolver();
+        for id in &ids {
+            assert_eq!(r.part(*id).material.map(|m| m.ident), Some("petg"));
+        }
+        assert!(r.conflicts().is_empty());
+        assert!(t.elapsed().as_secs_f64() < 2.0, "took {:?}", t.elapsed());
     }
 
     #[test]

@@ -1,0 +1,10 @@
+// W2 review: a preview `union(a, b)` must not hide the assembly's aluminium from `a`.
+fn main() {
+    process fdm;
+    let a = box(1mm, 1mm, 1mm);
+    let b = box(2mm, 2mm, 2mm);
+    let preview = union(a, b);
+    let asm = assembly(a, b);
+    asm.material = aluminium_6061;
+    emit asm;
+}

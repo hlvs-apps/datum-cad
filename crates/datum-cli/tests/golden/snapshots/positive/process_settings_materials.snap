@@ -531,6 +531,14 @@ design: Design {
                 ),
             },
         },
+        assemblies: {
+            ShapeId(
+                2,
+            ),
+            ShapeId(
+                5,
+            ),
+        },
     },
 }
 manufacturing of `link` part ShapeId(0): PartManufacturing {

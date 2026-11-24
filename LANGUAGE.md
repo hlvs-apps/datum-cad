@@ -811,7 +811,10 @@ expr_or_assign := expr ( '=' expr )? ';'
   and two different processes through two names is `E0707` once either is emitted or
   assembled. An assignment on an **assembly** (the `assembly(...)` result) is inherited by
   its members that do not set their own (nearest assignment wins; FDM settings layer
-  outermost-first).
+  outermost-first). Only `assembly(...)` passes assignments on — a `union(...)` compound
+  passes nothing to its members. A part (or sub-assembly) that is a member of two assemblies
+  which make it differently (another process, other settings, another material) is `E0707`:
+  assign it on the part itself, or build a separate part per assembly.
 
 ```datum
 fn main() {

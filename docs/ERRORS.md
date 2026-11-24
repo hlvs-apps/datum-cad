@@ -752,6 +752,21 @@ fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_
 ```
 **Fix:** build a separate part (call the builder again) for each process.
 
+The same code fires when ONE part (or sub-assembly) is a member of two `assembly(...)`s that
+make it differently — another process, other FDM settings, or another material — so it would
+otherwise silently follow whichever assembly came first. Message: `` this assembly makes a
+member part [fdm, aluminium_6061], but another assembly containing the same part makes it
+[cnc_mill, aluminium_6061] … `` (the other assembly is labelled). Only `assembly(...)` passes
+assignments on to its members; a `union(...)` passes nothing.
+```
+fn main() { let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061;
+            let s1 = assembly(b); s1.process = cnc_mill;
+            let s2 = assembly(b); s2.process = fdm;            // [E0707]
+            emit s1; emit s2; }
+```
+**Fix:** assign the process/material on the part itself (it then wins in every assembly), make
+both assemblies agree, or build a separate part for each assembly.
+
 #### E0708 — an FDM part with a non-filament material (eval)
 A part whose effective process is `fdm` (its own, an enclosing assembly's, or the build
 default) has a material that is not an FDM filament (`aluminium_6061`, `mild_steel`).
