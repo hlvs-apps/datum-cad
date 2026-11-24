@@ -1284,7 +1284,7 @@ impl<'a> Evaluator<'a> {
             BinOp::Gt => a.value > b.value,
             BinOp::Le => a.value <= b.value,
             BinOp::Lt => a.value < b.value,
-            BinOp::Eq => crate::units::approx_eq(a.value, b.value, crate::units::DEFAULT_EPSILON),
+            BinOp::Eq => crate::units::quantity_approx_eq(a, b),
             _ => unreachable!("eval_comparison only handles comparisons"),
         };
         Ok(Value::Bool(r))
@@ -4648,15 +4648,14 @@ fn is_builtin(name: &str) -> bool {
 /// or `None` for a non-dimensional (geometry / list / tuple) type. Used to recover
 /// an override's reference dimension when the default is a DERIVED (non-const)
 /// expression (V14).
+///
+/// Every NAMED dimension of the unit algebra resolves (`Length`, `Angle`, `Count`,
+/// `Dimensionless`, `Force`, `Stress`, `Torque`, …) through the ONE table
+/// [`crate::units::Dimension::from_type_name`], so a derived-default parameter of any
+/// dimensioned type keeps its `E0362` override check.
 fn dimension_of_type(ty: &crate::ast::TypeExpr) -> Option<crate::units::Dimension> {
-    use crate::units::Dimension;
     match ty {
-        crate::ast::TypeExpr::Named { name, .. } => match name.as_str() {
-            "Length" => Some(Dimension::Length),
-            "Angle" => Some(Dimension::Angle),
-            "Count" => Some(Dimension::Count),
-            _ => None,
-        },
+        crate::ast::TypeExpr::Named { name, .. } => crate::units::Dimension::from_type_name(name),
         _ => None,
     }
 }
@@ -6346,6 +6345,52 @@ mod tests {
         assert!(
             has_code(&r, "E0362"),
             "expected E0362 dimension mismatch, got: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_wrong_dimension_override_of_a_derived_force_default_fires_e0362() {
+        // W1 review: the declared-type fallback knew only Length/Angle/Count, so a
+        // derived-default `Force` (or `Stress`, `Dimensionless`, …) parameter skipped
+        // the E0362 check and a Length override was silently accepted.
+        let src = r#"
+            fn beam(w: Length = 10.0mm, f: Force = w * 2MPa * 1.0mm) -> Solid {
+                let k: Stiffness = 100N / 1.0mm;
+                return box(f / k, w, w);
+            }
+            fn main() { emit beam(); }
+        "#;
+        let mut overrides = BTreeMap::new();
+        overrides.insert("f".to_string(), Quantity::mm(5.0)); // Length into a Force param
+        let r = eval_overrides(src, &overrides);
+        assert!(
+            has_code(&r, "E0362"),
+            "expected E0362 for a Length override of a Force param, got: {:?}",
+            r.diagnostics
+        );
+        // A same-dimension override of the derived Force default is still accepted.
+        let mut ok = BTreeMap::new();
+        ok.insert("f".to_string(), Quantity::newton(300.0));
+        let r = eval_overrides(src, &ok);
+        assert!(
+            !r.has_errors(),
+            "a Force override must be accepted: {:?}",
+            r.diagnostics
+        );
+        // And a derived `Dimensionless` default is checked too.
+        let ratio_src = r#"
+            fn plate(w: Length = 10.0mm, r: Dimensionless = w / 5.0mm) -> Solid {
+                return box(w * r, w, w);
+            }
+            fn main() { emit plate(); }
+        "#;
+        let mut bad = BTreeMap::new();
+        bad.insert("r".to_string(), Quantity::mm(2.0));
+        let r = eval_overrides(ratio_src, &bad);
+        assert!(
+            has_code(&r, "E0362"),
+            "Length into a Dimensionless param: {:?}",
             r.diagnostics
         );
     }

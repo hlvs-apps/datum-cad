@@ -811,9 +811,82 @@ pub fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
     (a - b).abs() <= eps
 }
 
+/// THE tolerance-band equality of two dimensioned values (the language's `==`, and
+/// the static signature checks): `|a − b| <= DEFAULT_EPSILON · max(|a|, |b|, floor)`.
+///
+/// The band is RELATIVE (it grows with the magnitude, so two large equal lengths are
+/// not split by float noise) with an absolute floor of `DEFAULT_EPSILON` canonical
+/// units — the familiar sub-micron band for lengths — for every dimension whose
+/// canonical unit is human-scale: mass-free dimensions (`mm`, `rad`, ratios, `mm²`, …)
+/// and force-based ones (`N`, `MPa`, `N·mm`, `N/mm`). A dimension with a bare MASS
+/// factor (`Mass` in tonnes, `Density` in t/mm³, where a real value is ~1e-9) gets
+/// NO floor: an absolute 1e-6 band there would make steel (7.85e-9 t/mm³) equal
+/// aluminium (2.7e-9 t/mm³). Assumes the dimensions are comparable (the caller has
+/// already checked `add_sub`).
+pub fn quantity_approx_eq(a: Quantity, b: Quantity) -> bool {
+    let floor = if a.dim.has_human_scale_unit() {
+        1.0
+    } else {
+        0.0
+    };
+    let scale = a.value.abs().max(b.value.abs()).max(floor);
+    approx_eq(a.value, b.value, DEFAULT_EPSILON * scale)
+}
+
+impl Dimension {
+    /// Whether this dimension's canonical unit is human-scale for tolerances: it has
+    /// no mass factor, or its mass factor is all inside newtons (`t^m·s^-2m`). See
+    /// [`quantity_approx_eq`].
+    pub fn has_human_scale_unit(self) -> bool {
+        let [m, _, t, _] = self.exps.map(i32::from);
+        m == 0 || t == -2 * m
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equality_band_is_relative_and_never_merges_tiny_magnitudes() {
+        // W1 review: an absolute 1e-6 band made every density (t/mm³, ~1e-9) equal.
+        let steel = Quantity::new(7.85e-9, Dimension::Density);
+        let alu = Quantity::new(2.70e-9, Dimension::Density);
+        assert!(!quantity_approx_eq(steel, alu));
+        assert!(quantity_approx_eq(steel, steel));
+        assert!(quantity_approx_eq(
+            steel,
+            Quantity::new(7.85e-9 * (1.0 + 1e-12), Dimension::Density)
+        ));
+        let g = Quantity::new(1e-6, Dimension::Mass); // 1 g in tonnes
+        assert!(!quantity_approx_eq(g, Quantity::new(2e-6, Dimension::Mass)));
+        // Lengths keep the sub-micron absolute band near zero …
+        assert!(quantity_approx_eq(Quantity::mm(0.0), Quantity::mm(5e-7)));
+        assert!(!quantity_approx_eq(Quantity::mm(0.0), Quantity::mm(2e-6)));
+        assert!(quantity_approx_eq(
+            Quantity::mm(0.1 + 0.2),
+            Quantity::mm(0.3)
+        ));
+        // … and grow relatively for large magnitudes.
+        assert!(quantity_approx_eq(
+            Quantity::mm(1e9),
+            Quantity::mm(1e9 + 1e-3)
+        ));
+        // Force-based units are human-scale (floor kept).
+        assert!(quantity_approx_eq(
+            Quantity::newton(0.0),
+            Quantity::newton(5e-7)
+        ));
+        assert!(quantity_approx_eq(
+            Quantity::mpa(0.5),
+            Quantity::mpa(0.5 + 1e-9)
+        ));
+        assert!(Dimension::Stress.has_human_scale_unit());
+        assert!(Dimension::Torque.has_human_scale_unit());
+        assert!(Dimension::Length.has_human_scale_unit());
+        assert!(!Dimension::Density.has_human_scale_unit());
+        assert!(!Dimension::Mass.has_human_scale_unit());
+    }
 
     #[test]
     fn add_same_dimension_ok() {

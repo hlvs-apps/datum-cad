@@ -498,7 +498,10 @@ Notes:
   a tag naming no edge is `E0434`, and an `edge_between` that is not exactly one edge is
   `E0444`. These references are specified on **primitive `box` solids** (Phase 2), not
   post-boolean solids.
-- The `==` in `ensure` is a **tolerance band**, never exact float equality.
+- The `==` in `ensure` is a **tolerance band**, never exact float equality: relative
+  `1e-6 · max(|a|, |b|)`, with a `1e-6` absolute floor in the canonical unit (so
+  `0.1mm + 0.2mm == 0.3mm` holds) except for a bare mass factor (`Mass`, `Density`),
+  whose tiny canonical magnitudes (`t`, `t/mm³`) compare purely relatively.
 - An `obligation` predicate must compare a metric (`clearance`/`interference`/
   `center_distance`) to a **constant threshold** to be measurable; metric-vs-metric
   is well-typed but yields INDETERMINATE at verify time (exit 3).

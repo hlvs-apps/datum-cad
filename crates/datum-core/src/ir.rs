@@ -1958,8 +1958,13 @@ pub fn format_value(v: f64) -> String {
 /// Render an f64 without a trailing ".0" when it is integral, deterministically.
 /// The single source of truth shared by [`format_quantity`] and the evaluator's
 /// diagnostic descriptions ([`crate::eval`]).
+///
+/// The integer rendering is used only below 2^53 (where every whole `f64` is an exact
+/// `i64`); a larger magnitude falls through to `f64`'s own `Display`, which is exact
+/// and never saturates (`v as i64` would clamp `1e22` to `i64::MAX`).
 pub(crate) fn trim_float(v: f64) -> String {
-    if v.fract() == 0.0 && v.is_finite() {
+    const EXACT_INT_LIMIT: f64 = 9_007_199_254_740_992.0; // 2^53
+    if v.fract() == 0.0 && v.is_finite() && v.abs() < EXACT_INT_LIMIT {
         format!("{}", v as i64)
     } else {
         format!("{}", v)
@@ -1972,6 +1977,20 @@ mod tests {
 
     fn span() -> Span {
         Span::new(0, 0)
+    }
+
+    #[test]
+    fn trim_float_never_saturates_a_huge_whole_number() {
+        // W1 review: `v as i64` saturated, so `1e11N * 1e11mm` printed i64::MAX.
+        assert_eq!(trim_float(3.0), "3");
+        assert_eq!(trim_float(-42.0), "-42");
+        assert_eq!(trim_float(2.5), "2.5");
+        assert_eq!(trim_float(9_007_199_254_740_991.0), "9007199254740991");
+        assert_eq!(trim_float(1e22), "10000000000000000000000");
+        assert_eq!(trim_float(-1e22), "-10000000000000000000000");
+        let torque = Quantity::new(1e22, Dimension::Torque);
+        assert_eq!(format_quantity(&torque), "10000000000000000000000 N·mm");
+        assert!(!format_quantity(&torque).contains("9223372036854775807"));
     }
 
     /// Build an M8x20 ISO 4762 cap screw [`StandardPart`] via the REAL factory

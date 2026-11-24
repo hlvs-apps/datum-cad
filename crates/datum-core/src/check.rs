@@ -25,7 +25,7 @@ use crate::diag::{Diagnostic, Label};
 use crate::fit::{self, FitClassKind};
 use crate::ir::{Connection, Design, Interface, Signature};
 use crate::span::Span;
-use crate::units::{approx_eq, Dimension, Quantity, DEFAULT_EPSILON};
+use crate::units::{Dimension, Quantity};
 
 /// The result of static checking.
 #[derive(Debug, Default)]
@@ -440,9 +440,9 @@ fn quantity_eq(a: Quantity, b: Quantity) -> bool {
     }
     // A relative-aware band: epsilon grows with the larger magnitude so that, say,
     // two 62mm pitch diameters are not split by float noise, while sub-micron
-    // differences at small sizes still register.
-    let scale = a.value.abs().max(b.value.abs()).max(1.0);
-    approx_eq(a.value, b.value, DEFAULT_EPSILON * scale)
+    // differences at small sizes still register. The SAME band as the language's
+    // `==` ([`crate::units::quantity_approx_eq`]).
+    crate::units::quantity_approx_eq(a, b)
 }
 
 /// Whether two dimensions may be compared for equality (same additive group).

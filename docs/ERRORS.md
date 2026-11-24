@@ -110,8 +110,8 @@ so no program that could compile is affected.)
 
 ## 3. Phase: typeck (`typeck.rs`)
 
-The type checker has one **generic catch-all, `E0100`**, plus a precise band `E0110`–`E0119` for
-control-flow and collections. `E0100` covers: dimension mismatch, annotation mismatch, unknown
+The type checker has one **generic catch-all, `E0100`**, plus a precise band `E0110`–`E0120` for
+control-flow, collections and declarations. `E0100` covers: dimension mismatch, annotation mismatch, unknown
 name/type, unknown function, struct/field errors, argument arity/type/name mismatches for user fns
 and builtins, named-arg-to-positional-callee, illegal assignment target, `emit`/`process` outside
 `fn main`, bad `process` ident, non-deliverable `emit`, field access on a non-shape, and "expression
@@ -239,6 +239,17 @@ fn main() { let x = cylinder(..[1.0mm], 2.0mm, datum_z()); emit x; }   // [E0119
 `union(..solids)` or `assembly(..parts)` only. The spread element type must match the variadic param
 (`[Solid]` for `union`, `[Part]` for `assembly`). Spreading into a fixed-arity builtin (`cylinder`,
 `bore_hole`, etc.) is illegal.
+
+### E0120 — a struct named like a built-in type
+A `struct` declaration takes the name of a built-in type (`Length`, `Angle`, `Count`,
+`Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
+`Density`, `Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `FitClass`, `StandardPart`).
+Annotations resolve built-ins first, so such a struct could never be named. Message:
+`` struct `Time` has the name of a built-in type; rename the struct … ``.
+```
+struct Area { w: Length, h: Length }   // [E0120]
+```
+**Fix:** rename the struct (`struct Footprint { w: Length, h: Length }`).
 
 ---
 

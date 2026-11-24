@@ -203,6 +203,23 @@ impl Checker {
     }
 
     fn collect_struct(&mut self, s: &StructDecl) {
+        // A struct may not take the name of a BUILT-IN type (`Length`, `Time`,
+        // `Area`, `Solid`, …): annotations resolve built-ins first, so the struct
+        // would be silently unreachable (`struct Time { … }` compiled while every
+        // `: Time` meant the dimension; `struct Area { … }` gave a baffling
+        // "expected `Area`, found `Area`"). Reject the declaration, naming the clash.
+        if Type::from_builtin_name(&s.name.node).is_some() {
+            self.error_code(
+                format!(
+                    "struct `{}` has the name of a built-in type; rename the struct \
+                     (every `: {}` annotation means the built-in type)",
+                    s.name.node, s.name.node
+                ),
+                s.name.span,
+                "E0120",
+            );
+            return;
+        }
         if self.structs.contains_key(&s.name.node) {
             self.error(
                 format!("struct `{}` is already declared", s.name.node),
@@ -2505,6 +2522,25 @@ mod tests {
             .filter(|d| d.severity == Severity::Error)
             .filter_map(|d| d.code.clone())
             .collect()
+    }
+
+    #[test]
+    fn a_struct_named_like_a_built_in_type_is_e0120() {
+        // W1 review: a built-in type name silently shadowed a user struct.
+        for name in ["Time", "Area", "Length", "Solid", "Force", "Density"] {
+            let src = format!("struct {name} {{ a: Length }}\nfn f() {{ }}");
+            let r = typeck(&src);
+            assert_eq!(
+                error_codes(&r),
+                vec!["E0120".to_string()],
+                "struct {name}: {:?}",
+                error_messages(&r)
+            );
+            assert!(error_messages(&r)[0].contains(&format!("struct `{name}`")));
+        }
+        // An ordinary struct name is still fine.
+        let r = typeck("struct Bore { d: Length }\nfn f() { }");
+        assert!(error_codes(&r).is_empty(), "{:?}", error_messages(&r));
     }
 
     #[test]
