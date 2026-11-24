@@ -974,17 +974,65 @@ above `j.mover_top`, the receiver's at or below `-j.receiver_bottom`), or reduce
 
 #### E0735 — the kernel cross-check disagrees with the retention proof (kernel)
 The analytic proof says retained, but with the real geometry the moving feature pulls
-straight out along the opening axis at an operating pose — something in the built part (a
+straight out — along the opening axis at an operating pose, or in one of 26 directions
+(faces, edges, corners of a cube) at the neutral pose — something in the built part (a
 later `cut`, a fused body over the socket) opened the joint. Neither side is trusted
 silently. **Fix:** do not cut or fuse over the placed joint features; keep the builder's
 socket / barrel intact around its opening.
 
+#### E0736 — a joint feature is not intact in its part (kernel)
+A placed joint feature (ball, socket — its fingers and lips —, pin, barrel) lost material in
+its final part: a later `cut` or trim removed part of it, so the analytic proofs (which read
+the builder's geometry) no longer describe the part. The message names the feature, the
+missing volume and where it was lost (a boolean difference, measured — never a comparison
+of volumes). An altered feature VOIDS the joint's analytic verdicts (`assembleable`,
+`retained`, `free` report FAIL with this code, the `hold` line says NOT PROVEN) and its snap
+push gets no certified interference. **Fix:** keep cuts and trims clear of the placed joint
+features.
+
+#### E0739 — material added into a joint's keep-out space (kernel)
+The other direction of `E0736`: nothing of the feature was removed, but OTHER material of a
+jointed part lies in the space the joint needs — the snap fingers' flex room (out to their
+worst-case deflection), their slits, the cavity / bore, the slot, or the insertion path
+above the opening on the receiver; the receiver's hull (with the flex room) on the mover.
+A collar fused around the fingers braces them; a post in the cavity blocks the ball. The
+beam model, the retention proofs and the certified insertion interference no longer describe
+the part, so — as for `E0736` — the analytic verdicts are voided and the push gets no
+certified interference. The message names the side and where the material sits. **Fix:**
+keep the part's other material out of the joint's space (do not fuse collars, posts or
+bodies into the socket / barrel or the room its fingers flex into).
+
+#### E0737 — a jointed assembly cannot be put together (before a write)
+The joints' assembly motion — a snap joint's straight push through its hooks, a keyed joint's
+turn to its assembly pose and push — is blocked by other geometry (a bridge over the socket,
+a post in the turn's way), so `build -o` / `export` / `assembly -o` write nothing. The message
+carries the insertion-order detail (the trapped parts). **Fix:** clear the joint's assembly
+path, or reorder / split the parts.
+
 #### W0720 — keyed retention is conditional (warning)
-Every keyed joint that passes its proofs is retained only INSIDE its operating range; the
-warning names the escape pose and how far it lies beyond the range (decision D14):
+Every keyed joint that passes (or cannot decide) its proofs is retained only INSIDE its
+operating range; the warning names the escape pose and how far it lies beyond the range
+(decision D14). A ball's retention is also checked at every REACHABLE tilt up to the physical
+stop (the neck meets the rim); a reachable pose where it comes apart is a second `W0720`
+(`… nothing stops the neck before that pose`):
 `` retention is CONDITIONAL — it comes apart if twisted 90° about the neck (retention is
 lost beyond ±51.5° twist, 21.5° past the … operating range) ``. Only a `snap` joint (or a
 proven retaining part) is unconditional. Not an error.
+
+#### W0722 — a hanging snap joint relies on the default hold (warning)
+A snap joint whose pull-out axis is within 30° of the vertical in the solved assembly (it
+is pulled apart along gravity — a hanging chain) and whose required hold is the bare
+default `0.5N` (not derived from any load). **Fix:** pass `hold` (the builder's 6th
+argument) from the real load — the weight hanging below the joint, with a safety factor.
+
+#### W0723 — a joint feature is built in but never joined (warning)
+A `j.ball` / `j.socket` / `j.pin` / `j.barrel` is fused (or cut) into a part but never passed
+to `joint(...)`, so nothing about it is proven. **Fix:** join it, or drop the feature.
+
+#### E0738 — a joint's mating pair is built in but never joined (check)
+Both the moving and the receiving feature of one builder are built into parts without
+`joint(...)` — a mating pair that is never proven and could fall apart. **Fix:**
+`joint(receiver_feature, mover_feature);` with the placed features.
 
 #### W0721 — a joint proof is indeterminate (warning; exit 3 before a write)
 A proof could not be decided: a material with no tabulated permissible snap strain (a

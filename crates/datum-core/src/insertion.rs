@@ -350,16 +350,39 @@ pub fn solve_order(
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
 ) -> InsertionOrder {
-    solve_order_with_search(design, graph, solved, backend, OrderSearch::from_env())
+    solve_order_with(design, graph, solved, backend, &[])
 }
 
-/// [`solve_order`] with an explicit [`OrderSearch`] (no environment lookup): the
+/// [`solve_order`] with the joint connectors whose snap interference is NOT certified
+/// (`uncertified`: their features were altered in their parts — the joint report's
+/// `intact` FAIL). Such a joint's partner moves straight, with NO carved interference:
+/// its overlap is a collision like any other (review 9). Runs the search
+/// [`OrderSearch::from_env`] selects.
+pub fn solve_order_with(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
+) -> InsertionOrder {
+    solve_order_with_search(
+        design,
+        graph,
+        solved,
+        backend,
+        uncertified,
+        OrderSearch::from_env(),
+    )
+}
+
+/// [`solve_order_with`] with an explicit [`OrderSearch`] (no environment lookup): the
 /// equivalence tests run both searches on the same design.
 pub fn solve_order_with_search(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
     search: OrderSearch,
 ) -> InsertionOrder {
     let n = graph.parts.len();
@@ -380,7 +403,7 @@ pub fn solve_order_with_search(
         .iter()
         .any(|c| crate::assembly::connector_is_located(design, c))
     {
-        return solve_order_located(design, graph, solved, backend, search);
+        return solve_order_located(design, graph, solved, backend, uncertified, search);
     }
 
     // Build the assembly once, capturing each member's placed (SEATED) handle — the
@@ -599,6 +622,7 @@ fn solve_order_located(
     graph: &AssemblyGraph,
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
     search: OrderSearch,
 ) -> InsertionOrder {
     let n = graph.parts.len();
@@ -679,7 +703,7 @@ fn solve_order_located(
     // that joint is assembled — a keyed joint turns to its assembly pose first (the
     // turn itself swept against every present part), a snap joint passes its partner's
     // hooks through the CERTIFIED interference region only (OV3).
-    let motions = joint_motions(design, graph, solved, &parents, &handles, backend);
+    let motions = joint_motions(design, graph, solved, &parents, &handles, backend, uncertified);
     let project = |b: &crate::geom::BBox, d: [f64; 3]| -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
@@ -840,6 +864,7 @@ fn joint_motions(
     parents: &[Option<usize>],
     handles: &[Handle],
     backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
 ) -> Vec<JointMotion> {
     let n = graph.parts.len();
     let mut out = vec![JointMotion::Straight; n];
@@ -857,6 +882,11 @@ fn joint_motions(
         let Some(spec) = conn.kind.joint().and_then(|k| design.joints.get(k)) else {
             continue;
         };
+        // An ALTERED joint (its features are not the builder's) has no certified
+        // assembly motion: its partner moves straight and every overlap collides.
+        if uncertified.contains(&edge.connector) {
+            continue;
+        }
         // The receiver is the member owning the connector's first interface.
         let recv = if crate::assembly::interface_owner(design, conn.a) == Some(edge.b) {
             edge.b
@@ -3897,8 +3927,9 @@ mod tests {
         let d = design_of(src);
         let g = build_graph(&d);
         let s = solve(&d, &g);
-        let pruned = solve_order_with_search(&d, &g, &s, &mut make(), OrderSearch::Pruned);
-        let exhaustive = solve_order_with_search(&d, &g, &s, &mut make(), OrderSearch::Exhaustive);
+        let pruned = solve_order_with_search(&d, &g, &s, &mut make(), &[], OrderSearch::Pruned);
+        let exhaustive =
+            solve_order_with_search(&d, &g, &s, &mut make(), &[], OrderSearch::Exhaustive);
         (pruned, exhaustive)
     }
 

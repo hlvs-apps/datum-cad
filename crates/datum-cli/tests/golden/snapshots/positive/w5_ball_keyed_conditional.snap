@@ -4,17 +4,17 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/positive/w5_ball_keyed_conditional.datum
 exit: 0
 stdout: 232 bytes, sha256 77fed2de21b5518c6ef20bf5098b3492b37f1c50e4fe572c3c29fb9ed07d7bd3
-stderr: 1665 bytes, sha256 d79dfd6e5e189437bf576f18199655f938a311ce06d5bf0f9f9a2f490f82e693
+stderr: 1665 bytes, sha256 1d283465cf65afd1cbd35cdd44908ca1472d0adc3ed2c225b4a5c1ddef9fda91
 ----- stdout (ANSI styling stripped) -----
 OK: assembly [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
 ----- stderr (ANSI styling stripped) -----
-[W0720] Warning: ball keyed Ø10mm joint `cup` ⟵ `hanger`: retention is CONDITIONAL — it comes apart if twisted 90° about the neck (retention is lost beyond ±52.432° twist, 22.432° past the tilt ≤ 20°, twist ±30° operating range). Inside the range it is proven retained; off the track it can come apart by hand. Use `snap` (or a retaining part) where the parts must survive handling
+[W0720] Warning: ball keyed Ø10mm joint `cup` ⟵ `hanger`: retention is CONDITIONAL — it comes apart if twisted 90° about the neck (retention is lost beyond ±53.372° twist, 23.372° past the tilt ≤ 20°, twist ±30° operating range). Inside the range it is proven retained; off the track it can come apart by hand. Use `snap` (or a retaining part) where the parts must survive handling
     ╭─[ crates/datum-cli/tests/golden/positive/w5_ball_keyed_conditional.datum:12:5 ]
     │
  12 │     joint(sock, ball);
     │     ────────┬────────  
-    │             ╰────────── ball keyed Ø10mm joint `cup` ⟵ `hanger`: retention is CONDITIONAL — it comes apart if twisted 90° about the neck (retention is lost beyond ±52.432° twist, 22.432° past the tilt ≤ 20°, twist ±30° operating range). Inside the range it is proven retained; off the track it can come apart by hand. Use `snap` (or a retaining part) where the parts must survive handling
+    │             ╰────────── ball keyed Ø10mm joint `cup` ⟵ `hanger`: retention is CONDITIONAL — it comes apart if twisted 90° about the neck (retention is lost beyond ±53.372° twist, 23.372° past the tilt ≤ 20°, twist ±30° operating range). Inside the range it is proven retained; off the track it can come apart by hand. Use `snap` (or a retaining part) where the parts must survive handling
 ────╯
 
 ----- evaluated values (in-process compile_path, {:#?}) -----
@@ -155,11 +155,11 @@ design: Design {
             ),
             kind: Cylinder {
                 diameter: Quantity {
-                    value: 4.454100394547518,
+                    value: 4.440529345330742,
                     dim: Length,
                 },
                 height: Quantity {
-                    value: 6.725994777810198,
+                    value: 6.732374378230917,
                     dim: Length,
                 },
             },
@@ -195,7 +195,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 2.1550000000000002,
+                    value: 2.1597500000000007,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -216,7 +216,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.8449999999999998,
+                    value: 3.8402499999999993,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -241,7 +241,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 2.1550000000000002,
+                    value: 2.1597500000000007,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -361,7 +361,7 @@ design: Design {
             ),
             kind: Box {
                 dx: Quantity {
-                    value: 8.69,
+                    value: 8.680499999999999,
                     dim: Length,
                 },
                 dy: Quantity {
@@ -369,7 +369,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 4.93495881355909,
+                    value: 4.941747842524098,
                     dim: Length,
                 },
             },
@@ -382,7 +382,7 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: -4.345,
+                    value: -4.340249999999999,
                     dim: Length,
                 },
                 dy: Quantity {
@@ -562,7 +562,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 17.825994777810198,
+                    value: 17.832374378230917,
                     dim: Length,
                 },
             },
@@ -633,7 +633,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: 3.9349588135590903,
+                        value: 3.941747842524098,
                         dim: Length,
                     },
                 ),
@@ -643,7 +643,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: 3.9349588135590903,
+                        value: 3.941747842524098,
                         dim: Length,
                     },
                 ),
@@ -904,6 +904,8 @@ design: Design {
                 twist: 0.5235987755982988,
             },
             hold: 0.5,
+            hold_set: false,
+            max_insert: 50.0,
             sized_for: None,
             sizing: FdmSettings {
                 running_clearance: Quantity {
@@ -954,14 +956,14 @@ design: Design {
             dims: JointDims {
                 d: 10.0,
                 cavity_d: 10.6,
-                opening: 8.69,
+                opening: 8.680499999999999,
                 length: 11.0,
-                flats: 7.6899999999999995,
+                flats: 7.6804999999999986,
                 flat_angle: 0.0,
-                neck_d: 4.454100394547518,
-                lip_top: 3.9349588135590903,
+                neck_d: 4.440529345330742,
+                lip_top: 3.941747842524098,
                 hook_z: 0.0,
-                mover_top: 6.725994777810198,
+                mover_top: 6.732374378230917,
                 receiver_bottom: 7.1,
                 receiver_width: 14.2,
                 cheek_gap: 0.0,

@@ -1152,7 +1152,7 @@ fn run_build(
             // export already reported the build warnings, so discharge must not
             // repeat them.
             if check_obligations {
-                discharge_obligations(design, &source, false, fem)
+                joint_exit(discharge_obligations(design, &source, false, fem))
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1160,7 +1160,7 @@ fn run_build(
                     "note: {} obligation{} not discharged (--no-check-obligations)",
                     n, plural
                 );
-                ExitCode::SUCCESS
+                joint_exit(ExitCode::SUCCESS)
             }
         }
         Err(diags) => {
@@ -1239,12 +1239,107 @@ fn pre_write_gate(design: &datum_core::ir::Design, source: &SourceMap) -> Result
         return Ok(());
     }
     let report = joint_report(design);
-    joint_gate(&report, source, false)
+    // Review 2: a joint that cannot be PUT TOGETHER (the snap path or the keyed turn is
+    // blocked by another feature) must not be written either.
+    let order = joint_insertion(design, &report);
+    joint_gate(&report, order.as_ref(), source, false)
+}
+
+/// The collision-free insertion order of a design WITH retained joints (the assembly
+/// motion their `assembleable` proofs assume: a keyed joint's turn, a snap joint's push
+/// through its certified interference) — `None` when it has no joint connector.
+fn joint_insertion(
+    design: &datum_core::ir::Design,
+    report: &datum_core::joint::JointReport,
+) -> Option<datum_core::insertion::InsertionOrder> {
+    if !design.connectors.iter().any(|c| c.kind.joint().is_some()) {
+        return None;
+    }
+    let graph = datum_core::assembly::build_graph(design);
+    let solved = datum_core::assembly::solve(design, &graph);
+    let uncertified = uncertified_joints(report);
+    if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
+        let mut backend = datum_core::geom::StubBackend::new();
+        return Some(datum_core::insertion::solve_order_with(
+            design,
+            &graph,
+            &solved,
+            &mut backend,
+            &uncertified,
+        ));
+    }
+    Some(insertion_order_with(design, &graph, &solved, &uncertified))
+}
+
+/// The joint connectors whose features were ALTERED in their parts (`intact` FAIL):
+/// review 9 — no certified insertion interference stands on such geometry.
+fn uncertified_joints(report: &datum_core::joint::JointReport) -> Vec<usize> {
+    report
+        .rows
+        .iter()
+        .filter(|r| r.altered())
+        .map(|r| r.site.connector)
+        .collect()
+}
+
+/// The verdict of a jointed design's insertion order on the proof lattice, with its
+/// diagnostic: no order → `E0737` (FAIL), unmeasured → `W0721` (INDETERMINATE).
+fn insertion_verdict(
+    report: &datum_core::joint::JointReport,
+    order: Option<&datum_core::insertion::InsertionOrder>,
+) -> (datum_core::discharge::Status, Option<datum_core::Diagnostic>) {
+    use datum_core::discharge::Status;
+    let (Some(o), Some(first)) = (order, report.rows.first()) else {
+        return (Status::Pass, None);
+    };
+    if o.has_no_order() {
+        let d = datum_core::Diagnostic::error(
+            format!(
+                "the jointed assembly cannot be put together: {} — a joint's assembly motion \
+                 (the snap push / the keyed turn and push) is blocked, so its `assembleable` \
+                 proof does not hold in this design",
+                o.detail
+            ),
+            first.site.span,
+        )
+        .with_code("E0737");
+        (Status::Fail, Some(d))
+    } else if o.is_indeterminate() {
+        let d = datum_core::Diagnostic::warning(
+            format!("the jointed assembly's insertion order is INDETERMINATE: {}", o.detail),
+            first.site.span,
+        )
+        .with_code("W0721");
+        (Status::Indeterminate, Some(d))
+    } else {
+        (Status::Pass, None)
+    }
 }
 
 /// `--allow-indeterminate` on `build` / `export` / `assembly` (set once in `main`).
 static ALLOW_INDETERMINATE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// Set when the gate admitted a write despite an INDETERMINATE joint proof
+/// (`--allow-indeterminate`): the command still exits 3 (review 8) — the file exists,
+/// the design was not verified.
+static JOINT_INDETERMINATE_WRITTEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// A command's final exit code after a joint-gated write: a would-be success becomes
+/// exit 3 when an indeterminate joint proof was waved through.
+fn joint_exit(code: ExitCode) -> ExitCode {
+    if code == ExitCode::SUCCESS
+        && JOINT_INDETERMINATE_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        eprintln!(
+            "error: written with --allow-indeterminate, but a retained joint's proof is \
+             INDETERMINATE — not verified, exit {EXIT_INDETERMINATE}"
+        );
+        return ExitCode::from(EXIT_INDETERMINATE);
+    }
+    code
+}
 
 /// Every retained joint's proofs (analytic + kernel) against the best available
 /// backend: OCCT under the `occt` feature, else the stub (kernel proofs INDETERMINATE —
@@ -1252,16 +1347,22 @@ static ALLOW_INDETERMINATE: std::sync::atomic::AtomicBool =
 ///
 /// `DATUM_JOINT_KERNEL=off` forces the stub for the kernel half (a diagnostic knob: the
 /// kernel proofs then read INDETERMINATE — exit 3 before a write — never a pass).
+///
+/// `DATUM_JOINT_MEMO=off` proves every joint on its own instead of reusing the verdict of
+/// a structurally identical joint (the verdicts are identical; a debugging knob).
 fn joint_report(design: &datum_core::ir::Design) -> datum_core::joint::JointReport {
+    let options = datum_core::joint::KernelOptions {
+        memo: !std::env::var("DATUM_JOINT_MEMO").is_ok_and(|v| v == "off"),
+    };
     if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
         let mut backend = datum_core::geom::StubBackend::new();
-        return datum_core::joint::report(design, &mut backend);
+        return datum_core::joint::report_with(design, &mut backend, options);
     }
     #[cfg(feature = "occt")]
     let mut backend = datum_occt::OcctBackend::new();
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
-    datum_core::joint::report(design, &mut backend)
+    datum_core::joint::report_with(design, &mut backend, options)
 }
 
 /// D13 enforcement of a computed joint report: render the kernel diagnostics (the
@@ -1270,6 +1371,7 @@ fn joint_report(design: &datum_core::ir::Design) -> datum_core::joint::JointRepo
 /// unless `--allow-indeterminate`; else admit the write.
 fn joint_gate(
     report: &datum_core::joint::JointReport,
+    order: Option<&datum_core::insertion::InsertionOrder>,
     source: &SourceMap,
     table_printed: bool,
 ) -> Result<(), ExitCode> {
@@ -1277,7 +1379,9 @@ fn joint_gate(
     if report.is_empty() {
         return Ok(());
     }
-    let diags = report.kernel_diagnostics();
+    let mut diags = report.kernel_diagnostics();
+    let (order_status, order_diag) = insertion_verdict(report, order);
+    diags.extend(order_diag);
     if !diags.is_empty() {
         eprint!("{}", render_all_mapped(&diags, source));
     }
@@ -1292,7 +1396,8 @@ fn joint_gate(
             );
         }
     }
-    match report.status() {
+    let joined = datum_core::joint::worst(report.status(), order_status);
+    match joined {
         Status::Pass => Ok(()),
         Status::Fail => {
             eprintln!(
@@ -1303,6 +1408,7 @@ fn joint_gate(
         }
         Status::Indeterminate => {
             if ALLOW_INDETERMINATE.load(std::sync::atomic::Ordering::Relaxed) {
+                JOINT_INDETERMINATE_WRITTEN.store(true, std::sync::atomic::Ordering::Relaxed);
                 eprintln!(
                     "warning: a retained joint's proof is INDETERMINATE; writing anyway \
                      (--allow-indeterminate)"
@@ -1443,7 +1549,7 @@ fn run_export(
                 output.display()
             );
             if check_obligations {
-                discharge_obligations(design, &source, false, fem)
+                joint_exit(discharge_obligations(design, &source, false, fem))
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1451,7 +1557,7 @@ fn run_export(
                     "note: {} obligation{} not discharged (--no-check-obligations)",
                     n, plural
                 );
-                ExitCode::SUCCESS
+                joint_exit(ExitCode::SUCCESS)
             }
         }
         Err(err) => {
@@ -1510,11 +1616,14 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
         None
     } else {
         print!("{}", joints.render_table());
-        let diags = joints.kernel_diagnostics();
+        let mut diags = joints.kernel_diagnostics();
+        let order = joint_insertion(design, &joints);
+        let (order_status, order_diag) = insertion_verdict(&joints, order.as_ref());
+        diags.extend(order_diag);
         if !diags.is_empty() {
             eprint!("{}", render_all_mapped(&diags, &source));
         }
-        Some(joints.status())
+        Some(datum_core::joint::worst(joints.status(), order_status))
     };
     let discharged = discharge_obligations(design, &source, true, fem);
     match joint_verdict {
@@ -1792,7 +1901,10 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // one by one, each slid into its seat along its insertion axis (+Z) without
     // colliding with the already-placed parts? Report the found order, or the
     // blocked parts.
-    let order = insertion_order(design, &graph, &solved);
+    // (W5) The retained-joint proofs run first: an ALTERED joint (review 9) gets no
+    // certified insertion interference below.
+    let joints = joint_report(design);
+    let order = insertion_order_with(design, &graph, &solved, &uncertified_joints(&joints));
     println!("{}: {}", order.outcome.label(), order.detail);
     if order.is_ordered() {
         println!(
@@ -1809,7 +1921,6 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // here. (The insert is a CARVING REFERENCE, not an assembled part, so it is correctly
     // absent from the loose-parts / insertion-order checks above.)
     // (W5) RETAINED JOINTS: every joint's analytic + kernel proofs, as a table.
-    let joints = joint_report(design);
     if !joints.is_empty() {
         print!("{}", joints.render_table());
     }
@@ -1833,7 +1944,8 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     if let Some(out) = output {
         // D13: the shared pre-write gate runs BEFORE the assembled STEP is written
         // (the joint proofs were just computed for the table — the same verdict).
-        if let Err(code) = joint_gate(&joints, &source, true) {
+        let order_for_gate = if joints.is_empty() { None } else { Some(&order) };
+        if let Err(code) = joint_gate(&joints, order_for_gate, &source, true) {
             return code;
         }
         let top = result
@@ -3456,30 +3568,33 @@ fn accessibility_report(
 /// Search for a collision-free INSERTION ORDER against the best available backend:
 /// the real OCCT kernel under the `occt` feature, else the dependency-free stub
 /// (the order indeterminate once a second part must be cleared — never a silent
-/// "assemblable").
+/// "assemblable"). `uncertified`: the joint connectors whose snap interference is not
+/// certified (see [`uncertified_joints`]).
 #[cfg(feature = "occt")]
-fn insertion_order(
+fn insertion_order_with(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     solved: &datum_core::assembly::SolveResult,
+    uncertified: &[usize],
 ) -> datum_core::insertion::InsertionOrder {
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
-    datum_core::insertion::solve_order(design, graph, solved, &mut backend)
+    datum_core::insertion::solve_order_with(design, graph, solved, &mut backend, uncertified)
 }
 
 /// Without OCCT there is no kernel to clear the insertion samples, so an order
 /// involving a second part is indeterminate (a soft fail), never a silent
 /// "assemblable". A single-part design is trivially ordered.
 #[cfg(not(feature = "occt"))]
-fn insertion_order(
+fn insertion_order_with(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     solved: &datum_core::assembly::SolveResult,
+    uncertified: &[usize],
 ) -> datum_core::insertion::InsertionOrder {
     use datum_core::geom::StubBackend;
     let mut backend = StubBackend::new();
-    datum_core::insertion::solve_order(design, graph, solved, &mut backend)
+    datum_core::insertion::solve_order_with(design, graph, solved, &mut backend, uncertified)
 }
 
 /// VERIFY every `insertion_channel` node against the best available backend: the real

@@ -4,7 +4,7 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/positive/w5_hinge_keyed_and_snap.datum
 exit: 0
 stdout: 232 bytes, sha256 b02515d47adcc9e130893af4dd713f6dde06aa7c5b525c4f4bbc2d184b4f7763
-stderr: 1642 bytes, sha256 595a19a1b48fa100fbf45ee1fdc540fb046209e267162bfa2aa2b08458b5ac0b
+stderr: 3173 bytes, sha256 9301edfc4c8d6c94be1c15989bfd3b3cdcc9cab8ab7195325adcbe6c333ce1ee
 ----- stdout (ANSI styling stripped) -----
 OK: assembly [fdm] {assembly: 3 parts joined by 2 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
@@ -15,6 +15,14 @@ DFM: manufacturability checks passed for assembly (fdm)
  14 │     joint(barrel, pin);
     │     ─────────┬────────  
     │              ╰────────── hinge keyed Ø8mm × 12mm joint `base` ⟵ `arm`: retention is CONDITIONAL — it comes apart if turned to 90° (retention is lost outside -44.84°..44.84°, 14.84° past the -30°..30° operating range). Inside the range it is proven retained; off the track it can come apart by hand. Use `snap` (or a retaining part) where the parts must survive handling
+────╯
+
+[W0722] Warning: hinge snap Ø10mm × 12mm joint `arm` ⟵ `lid`: its pull-out axis is vertical (it is pulled apart along gravity), yet only the DEFAULT hold of 0.5N is required — not derived from any load. Set `hold` (the builder's 6th argument) from the real load, e.g. the weight hanging below the joint with a safety factor
+    ╭─[ crates/datum-cli/tests/golden/positive/w5_hinge_keyed_and_snap.datum:15:5 ]
+    │
+ 15 │     joint(clip, pin2);
+    │     ────────┬────────  
+    │             ╰────────── hinge snap Ø10mm × 12mm joint `arm` ⟵ `lid`: its pull-out axis is vertical (it is pulled apart along gravity), yet only the DEFAULT hold of 0.5N is required — not derived from any load. Set `hold` (the builder's 6th argument) from the real load, e.g. the weight hanging below the joint with a safety factor
 ────╯
 
 ----- evaluated values (in-process compile_path, {:#?}) -----
@@ -36,7 +44,7 @@ emits: [
                 69,
             ),
         ),
-        span: 914..944,
+        span: 920..950,
     },
 ]
 args of `assembly`: Err(
@@ -153,9 +161,9 @@ assembly_solve: SolveResult {
                     ],
                 ],
                 trans: [
-                    -1.1395844838102955e-14,
-                    -1.150686714056547e-14,
-                    -1.4210854715202004e-14,
+                    -1.2943601824675002e-14,
+                    -1.449791405915022e-14,
+                    -2.1316282072803006e-14,
                 ],
             },
         ),
@@ -928,7 +936,7 @@ design: Design {
                 34,
             ),
             kind: Axis,
-            span: 158..201,
+            span: 158..207,
             inputs: [],
         },
         Shape {
@@ -937,15 +945,15 @@ design: Design {
             ),
             kind: Cylinder {
                 diameter: Quantity {
-                    value: 5.0,
+                    value: 10.0,
                     dim: Length,
                 },
                 height: Quantity {
-                    value: 14.2,
+                    value: 17.6,
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     34,
@@ -974,7 +982,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     35,
@@ -987,7 +995,7 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: -7.1,
+                    value: -8.8,
                     dim: Length,
                 },
                 dy: Quantity {
@@ -999,7 +1007,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     36,
@@ -1012,15 +1020,15 @@ design: Design {
             ),
             kind: Cylinder {
                 diameter: Quantity {
-                    value: 12.719999999999999,
+                    value: 19.880000000000003,
                     dim: Length,
                 },
                 height: Quantity {
-                    value: 1.7999999999999998,
+                    value: 2.500000000000001,
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     34,
@@ -1049,7 +1057,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     38,
@@ -1062,7 +1070,7 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 5.3,
+                    value: 6.3,
                     dim: Length,
                 },
                 dy: Quantity {
@@ -1074,7 +1082,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     39,
@@ -1087,19 +1095,19 @@ design: Design {
             ),
             kind: Box {
                 dx: Quantity {
-                    value: 1.7999999999999998,
+                    value: 2.500000000000001,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 12.719999999999999,
+                    value: 19.880000000000003,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 7.836326373263272,
+                    value: 11.46133635990017,
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [],
         },
         Shape {
@@ -1108,11 +1116,11 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 5.3,
+                    value: 6.3,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: -6.359999999999999,
+                    value: -9.940000000000001,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1120,7 +1128,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     41,
@@ -1133,15 +1141,15 @@ design: Design {
             ),
             kind: Cylinder {
                 diameter: Quantity {
-                    value: 12.719999999999999,
+                    value: 19.880000000000003,
                     dim: Length,
                 },
                 height: Quantity {
-                    value: 1.7999999999999998,
+                    value: 2.500000000000001,
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     34,
@@ -1170,7 +1178,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     43,
@@ -1183,7 +1191,7 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: -7.1,
+                    value: -8.8,
                     dim: Length,
                 },
                 dy: Quantity {
@@ -1195,7 +1203,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     44,
@@ -1208,19 +1216,19 @@ design: Design {
             ),
             kind: Box {
                 dx: Quantity {
-                    value: 1.7999999999999998,
+                    value: 2.500000000000001,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 12.719999999999999,
+                    value: 19.880000000000003,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 7.836326373263272,
+                    value: 11.46133635990017,
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [],
         },
         Shape {
@@ -1229,11 +1237,11 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: -7.1,
+                    value: -8.8,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: -6.359999999999999,
+                    value: -9.940000000000001,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1241,7 +1249,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     46,
@@ -1253,7 +1261,7 @@ design: Design {
                 48,
             ),
             kind: Fuse,
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     37,
@@ -1281,11 +1289,11 @@ design: Design {
                     0,
                 ),
                 height: Quantity {
-                    value: 10.0,
+                    value: 12.0,
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     34,
@@ -1314,7 +1322,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     49,
@@ -1327,7 +1335,7 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: -5.0,
+                    value: -6.0,
                     dim: Length,
                 },
                 dy: Quantity {
@@ -1339,7 +1347,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     50,
@@ -1352,15 +1360,15 @@ design: Design {
             ),
             kind: Cylinder {
                 diameter: Quantity {
-                    value: 5.6,
+                    value: 10.6,
                     dim: Length,
                 },
                 height: Quantity {
-                    value: 12.0,
+                    value: 14.0,
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     34,
@@ -1389,7 +1397,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     52,
@@ -1402,7 +1410,7 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: -6.0,
+                    value: -7.0,
                     dim: Length,
                 },
                 dy: Quantity {
@@ -1414,7 +1422,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     53,
@@ -1426,7 +1434,7 @@ design: Design {
                 55,
             ),
             kind: Cut,
-            span: 158..201,
+            span: 158..207,
             inputs: [
                 ShapeId(
                     51,
@@ -1454,7 +1462,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 220..263,
+            span: 226..269,
             inputs: [
                 ShapeId(
                     33,
@@ -1479,7 +1487,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 290..310,
+            span: 296..316,
             inputs: [],
         },
         Shape {
@@ -1500,7 +1508,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 285..330,
+            span: 291..336,
             inputs: [
                 ShapeId(
                     57,
@@ -1512,7 +1520,7 @@ design: Design {
                 59,
             ),
             kind: Fuse,
-            span: 280..339,
+            span: 286..345,
             inputs: [
                 ShapeId(
                     58,
@@ -1540,7 +1548,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 355..395,
+            span: 361..401,
             inputs: [
                 ShapeId(
                     20,
@@ -1561,11 +1569,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.54821504430163,
+                    value: 49.528533569625594,
                     dim: Length,
                 },
             },
-            span: 412..495,
+            span: 418..501,
             inputs: [
                 ShapeId(
                     55,
@@ -1590,7 +1598,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 521..541,
+            span: 527..547,
             inputs: [],
         },
         Shape {
@@ -1611,7 +1619,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 516..588,
+            span: 522..594,
             inputs: [
                 ShapeId(
                     62,
@@ -1623,7 +1631,7 @@ design: Design {
                 64,
             ),
             kind: Fuse,
-            span: 511..600,
+            span: 517..606,
             inputs: [
                 ShapeId(
                     63,
@@ -1650,11 +1658,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.54821504430163,
+                    value: 49.528533569625594,
                     dim: Length,
                 },
             },
-            span: 641..721,
+            span: 647..727,
             inputs: [
                 ShapeId(
                     48,
@@ -1679,7 +1687,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 747..767,
+            span: 753..773,
             inputs: [],
         },
         Shape {
@@ -1696,11 +1704,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 47.384541417564904,
+                    value: 60.98986992952577,
                     dim: Length,
                 },
             },
-            span: 742..854,
+            span: 748..860,
             inputs: [
                 ShapeId(
                     66,
@@ -1712,7 +1720,7 @@ design: Design {
                 68,
             ),
             kind: Fuse,
-            span: 737..861,
+            span: 743..867,
             inputs: [
                 ShapeId(
                     67,
@@ -1727,7 +1735,7 @@ design: Design {
                 69,
             ),
             kind: Union,
-            span: 919..943,
+            span: 925..949,
             inputs: [
                 ShapeId(
                     59,
@@ -1746,181 +1754,181 @@ design: Design {
             points: [
                 (
                     Quantity {
-                        value: -6.359999999999999,
+                        value: -9.940000000000001,
                         dim: Length,
                     },
                     Quantity {
-                        value: -21.94821504430163,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 6.359999999999999,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -21.94821504430163,
+                        value: -31.928533569625596,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 6.359999999999999,
+                        value: 9.940000000000001,
                         dim: Length,
                     },
                     Quantity {
-                        value: 3.45178495569837,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 2.3,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: 3.45178495569837,
+                        value: -31.928533569625596,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 1.8499999999999999,
+                        value: 9.940000000000001,
                         dim: Length,
                     },
                     Quantity {
-                        value: 3.00178495569837,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 1.8499999999999999,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: 2.10178495569837,
+                        value: 4.377787971440537,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 4.1,
+                        value: 4.8,
                         dim: Length,
                     },
                     Quantity {
-                        value: -0.1482150443016299,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 4.1,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -20.14821504430163,
+                        value: 4.377787971440537,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 3.6999999999999997,
+                        value: 4.35,
                         dim: Length,
                     },
                     Quantity {
-                        value: -20.14821504430163,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 3.6999999999999997,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -0.3149004692508677,
+                        value: 3.9277879714405373,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: -3.6999999999999997,
+                        value: 4.35,
                         dim: Length,
                     },
                     Quantity {
-                        value: -0.3149004692508677,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -3.6999999999999997,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -20.14821504430163,
+                        value: 3.0277879714405374,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: -4.1,
+                        value: 6.6000000000000005,
                         dim: Length,
                     },
                     Quantity {
-                        value: -20.14821504430163,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -4.1,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -0.1482150443016299,
+                        value: 0.7777879714405365,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: -1.8499999999999999,
+                        value: 6.6000000000000005,
                         dim: Length,
                     },
                     Quantity {
-                        value: 2.10178495569837,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -1.8499999999999999,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: 3.00178495569837,
+                        value: -30.128533569625596,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: -2.3,
+                        value: 6.2,
                         dim: Length,
                     },
                     Quantity {
-                        value: 3.45178495569837,
+                        value: -30.128533569625596,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: -6.359999999999999,
+                        value: 6.2,
                         dim: Length,
                     },
                     Quantity {
-                        value: 3.45178495569837,
+                        value: 0.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: -6.2,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: -6.2,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -30.128533569625596,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: -6.6000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -30.128533569625596,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: -6.6000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 0.7777879714405365,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: -4.35,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.0277879714405374,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: -4.35,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9277879714405373,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: -4.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.377787971440537,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: -9.940000000000001,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.377787971440537,
                         dim: Length,
                     },
                 ),
@@ -1941,7 +1949,7 @@ design: Design {
                 struct_name: "HingeJoint",
                 fields: {},
             },
-            span: 867..885,
+            span: 873..891,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -1985,7 +1993,7 @@ design: Design {
                 struct_name: "HingeJoint",
                 fields: {},
             },
-            span: 867..885,
+            span: 873..891,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -2029,7 +2037,7 @@ design: Design {
                 struct_name: "HingeJoint",
                 fields: {},
             },
-            span: 891..908,
+            span: 897..914,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -2050,9 +2058,9 @@ design: Design {
                         ],
                     ],
                     origin: [
-                        1.7763568394002505e-15,
-                        1.6653345369377352e-15,
-                        39.54821504430163,
+                        3.552713678800501e-15,
+                        1.998401444325282e-15,
+                        49.528533569625594,
                     ],
                 },
             ),
@@ -2073,7 +2081,7 @@ design: Design {
                 struct_name: "HingeJoint",
                 fields: {},
             },
-            span: 891..908,
+            span: 897..914,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -2096,7 +2104,7 @@ design: Design {
                     origin: [
                         0.0,
                         0.0,
-                        39.54821504430163,
+                        49.528533569625594,
                     ],
                 },
             ),
@@ -2120,7 +2128,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 867..885,
+            span: 873..891,
         },
         Connector {
             kind: Hinge {
@@ -2133,7 +2141,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 891..908,
+            span: 897..914,
         },
     ],
     parts: [
@@ -2147,7 +2155,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 928..932,
+            span: 934..938,
         },
         Part {
             id: PartId(
@@ -2159,7 +2167,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 934..937,
+            span: 940..943,
         },
         Part {
             id: PartId(
@@ -2171,7 +2179,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 939..942,
+            span: 945..948,
         },
         Part {
             id: PartId(
@@ -2195,7 +2203,7 @@ design: Design {
                 ],
             },
             process: None,
-            span: 919..943,
+            span: 925..949,
         },
     ],
     requirements: [],
@@ -2310,7 +2318,7 @@ design: Design {
                     "pla",
                 ),
                 material_span: Some(
-                    621..624,
+                    627..630,
                 ),
             },
         },
@@ -2329,6 +2337,8 @@ design: Design {
                 hi: 0.5235987755982988,
             },
             hold: 0.5,
+            hold_set: false,
+            max_insert: 50.0,
             sized_for: None,
             sizing: FdmSettings {
                 running_clearance: Quantity {
@@ -2418,7 +2428,65 @@ design: Design {
                 hi: 1.5707963267948966,
             },
             hold: 0.5,
-            sized_for: None,
+            hold_set: false,
+            max_insert: 50.0,
+            sized_for: Some(
+                Material {
+                    name: "PLA",
+                    ident: "pla",
+                    density_g_cm3: 1.24,
+                    cost_factor: 1.0,
+                    source: "PLA (polylactic acid), 1.24 g/cm³ (NatureWorks Ingeo 3D850 TDS)",
+                    mechanical: Mechanical {
+                        youngs_modulus: Quantity {
+                            value: 2200.0,
+                            dim: Stress,
+                        },
+                        poisson_ratio: Quantity {
+                            value: 0.36,
+                            dim: Dimensionless,
+                        },
+                        tensile_strength_xy: Quantity {
+                            value: 50.8,
+                            dim: Stress,
+                        },
+                        tensile_strength_z: Quantity {
+                            value: 37.6,
+                            dim: Stress,
+                        },
+                        interlayer_shear_strength: Quantity {
+                            value: 21.70837012152993,
+                            dim: Stress,
+                        },
+                        elongation_at_break: Quantity {
+                            value: 0.052,
+                            dim: Dimensionless,
+                        },
+                        elongation_at_break_z: Quantity {
+                            value: 0.034068965517241374,
+                            dim: Dimensionless,
+                        },
+                        snap_strain_single: Some(
+                            Quantity {
+                                value: 0.0203,
+                                dim: Dimensionless,
+                            },
+                        ),
+                        snap_strain_repeated: Some(
+                            Quantity {
+                                value: 0.01218,
+                                dim: Dimensionless,
+                            },
+                        ),
+                        z_knockdown: Quantity {
+                            value: 0.6551724137931034,
+                            dim: Dimensionless,
+                        },
+                        fdm_filament: true,
+                        source: "Prusament PLA TDS v1.0 (2018); Ultimaker PLA TDS v3.006; Bayer snap-fit guide (2005)",
+                    },
+                },
+            ),
             sizing: FdmSettings {
                 running_clearance: Quantity {
                     value: 0.3,
@@ -2466,28 +2534,28 @@ design: Design {
                 },
             },
             dims: JointDims {
-                d: 5.0,
-                cavity_d: 5.6,
-                opening: 3.6999999999999997,
-                length: 10.0,
-                flats: 5.0,
+                d: 10.0,
+                cavity_d: 10.6,
+                opening: 8.7,
+                length: 12.0,
+                flats: 10.0,
                 flat_angle: 0.0,
                 neck_d: 0.0,
-                lip_top: 3.45178495569837,
-                hook_z: 2.10178495569837,
-                mover_top: 7.836326373263272,
-                receiver_bottom: 21.94821504430163,
-                receiver_width: 12.719999999999999,
-                cheek_gap: 10.6,
+                lip_top: 4.377787971440537,
+                hook_z: 3.0277879714405374,
+                mover_top: 11.46133635990017,
+                receiver_bottom: 31.928533569625596,
+                receiver_width: 19.880000000000003,
+                cheek_gap: 12.6,
                 fingers: 2,
-                finger_t: 2.26,
-                finger_len: 22.25,
-                finger_ri: 0.0,
+                finger_t: 3.34,
+                finger_len: 33.156321541066134,
+                finger_ri: 6.6000000000000005,
                 finger_half_angle: 0.0,
-                finger_b: 10.0,
-                finger_root: -20.14821504430163,
+                finger_b: 12.0,
+                finger_root: -30.128533569625596,
                 slit: 0.4,
-                sized_strain: 0.0065,
+                sized_strain: 0.0133,
             },
             mover: ShapeId(
                 48,
@@ -2495,7 +2563,7 @@ design: Design {
             receiver: ShapeId(
                 55,
             ),
-            span: 158..201,
+            span: 158..207,
         },
     ],
 }

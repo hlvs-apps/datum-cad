@@ -1765,6 +1765,108 @@ mod tests {
         }
     }
 
+    // ---- kernel signal dispositions: tests that need a FRESH process ------------------
+    //
+    // What the kernel does to the process's signal handling can only be observed in a
+    // process of its own, so each regression below runs an `#[ignore]`d CHILD test in a
+    // fresh copy of this binary (`current_exe() --ignored --exact <child>`) and asserts
+    // how that child ended.
+
+    /// Run the ignored test `child` alone in a fresh process; return how it ended. A
+    /// child still running after two minutes is killed and reported as hung.
+    fn run_child_test(child: &str) -> std::process::Output {
+        use std::process::{Command, Stdio};
+        let exe = std::env::current_exe().expect("the test binary's path");
+        let mut proc = Command::new(exe)
+            .args([
+                "--ignored",
+                "--exact",
+                child,
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn the child test process");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while proc.try_wait().expect("poll the child").is_none() {
+            if std::time::Instant::now() > deadline {
+                let _ = proc.kill();
+                let out = proc.wait_with_output().expect("reap the killed child");
+                panic!(
+                    "{child} HUNG (killed after 120 s):\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        proc.wait_with_output().expect("collect the child's output")
+    }
+
+    #[test]
+    #[ignore = "child process of a_fault_outside_the_kernel_ends_the_process_with_that_signal"]
+    fn fault_outside_the_kernel_child() {
+        let mut b = OcctBackend::new();
+        b.box3(1.0, 2.0, 3.0).expect("box");
+        // A real memory fault in code no OCCT handler frame covers (address 0x10 is never
+        // mapped).
+        let v = unsafe { std::ptr::read_volatile(std::ptr::without_provenance::<u8>(0x10)) };
+        println!("unreachable: read {v}");
+    }
+
+    #[test]
+    fn a_fault_outside_the_kernel_ends_the_process_with_that_signal() {
+        // Regression for the SIGSEGV cascade / hung test binary: OCCT's signal handler
+        // used to catch EVERY fault and, finding no OCCT handler frame on the faulting
+        // thread, print "*** Abort ***" and call exit(1) from inside the handler while
+        // other threads were still in the kernel (exit then destroyed the kernel's
+        // statics under them). A fault outside OCCT's guarded regions must now end the
+        // process at once, with the signal itself.
+        use std::os::unix::process::ExitStatusExt;
+        let out = run_child_test("tests::fault_outside_the_kernel_child");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.signal(),
+            Some(libc::SIGSEGV),
+            "the faulting child must die of SIGSEGV, not {:?}:\n{stderr}",
+            out.status
+        );
+        assert!(
+            !stderr.contains("*** Abort ***"),
+            "OCCT's handler must not turn the fault into exit():\n{stderr}"
+        );
+    }
+
+    #[test]
+    #[ignore = "child process of creating_a_backend_leaves_ctrl_c_working"]
+    fn ctrl_c_after_a_backend_child() {
+        // Start from an interactive process's SIGINT disposition (the default action) — a
+        // test run launched as a background job inherits SIGINT as IGNORED.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+        let mut b = OcctBackend::new();
+        b.box3(1.0, 2.0, 3.0).expect("box");
+        // Interrupt this process the way Ctrl-C does. Reaching the end means the kernel
+        // swallowed it.
+        unsafe { libc::raise(libc::SIGINT) };
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn creating_a_backend_leaves_ctrl_c_working() {
+        // `OSD::SetSignal` installs a SIGINT handler that only arms a flag, so once the
+        // first backend existed, Ctrl-C no longer stopped `datum` (or a test run). The
+        // backend must leave SIGINT's disposition alone.
+        use std::os::unix::process::ExitStatusExt;
+        let out = run_child_test("tests::ctrl_c_after_a_backend_child");
+        assert_eq!(
+            out.status.signal(),
+            Some(libc::SIGINT),
+            "SIGINT must still terminate the process, got {:?}",
+            out.status
+        );
+    }
+
     #[test]
     fn a_part_step_export_is_byte_identical_across_two_writes() {
         // `build -o part.step` must not stamp the wall clock: the FILE_NAME header is

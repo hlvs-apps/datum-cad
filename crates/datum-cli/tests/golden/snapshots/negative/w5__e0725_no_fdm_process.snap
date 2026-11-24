@@ -152,11 +152,11 @@ design: Design {
             ),
             kind: Cylinder {
                 diameter: Quantity {
-                    value: 4.454100394547518,
+                    value: 4.440529345330742,
                     dim: Length,
                 },
                 height: Quantity {
-                    value: 6.725994777810198,
+                    value: 6.732374378230917,
                     dim: Length,
                 },
             },
@@ -192,7 +192,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 2.1550000000000002,
+                    value: 2.1597500000000007,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -213,7 +213,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.8449999999999998,
+                    value: 3.8402499999999993,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -238,7 +238,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 2.1550000000000002,
+                    value: 2.1597500000000007,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -358,7 +358,7 @@ design: Design {
             ),
             kind: Box {
                 dx: Quantity {
-                    value: 8.69,
+                    value: 8.680499999999999,
                     dim: Length,
                 },
                 dy: Quantity {
@@ -366,7 +366,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 4.93495881355909,
+                    value: 4.941747842524098,
                     dim: Length,
                 },
             },
@@ -379,7 +379,7 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: -4.345,
+                    value: -4.340249999999999,
                     dim: Length,
                 },
                 dy: Quantity {
@@ -559,7 +559,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 17.825994777810198,
+                    value: 17.832374378230917,
                     dim: Length,
                 },
             },
@@ -630,7 +630,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: 3.9349588135590903,
+                        value: 3.941747842524098,
                         dim: Length,
                     },
                 ),
@@ -640,7 +640,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: 3.9349588135590903,
+                        value: 3.941747842524098,
                         dim: Length,
                     },
                 ),
@@ -901,6 +901,8 @@ design: Design {
                 twist: 0.5235987755982988,
             },
             hold: 0.5,
+            hold_set: false,
+            max_insert: 50.0,
             sized_for: None,
             sizing: FdmSettings {
                 running_clearance: Quantity {
@@ -951,14 +953,14 @@ design: Design {
             dims: JointDims {
                 d: 10.0,
                 cavity_d: 10.6,
-                opening: 8.69,
+                opening: 8.680499999999999,
                 length: 11.0,
-                flats: 7.6899999999999995,
+                flats: 7.6804999999999986,
                 flat_angle: 0.0,
-                neck_d: 4.454100394547518,
-                lip_top: 3.9349588135590903,
+                neck_d: 4.440529345330742,
+                lip_top: 3.941747842524098,
                 hook_z: 0.0,
-                mover_top: 6.725994777810198,
+                mover_top: 6.732374378230917,
                 receiver_bottom: 7.1,
                 receiver_width: 14.2,
                 cheek_gap: 0.0,

@@ -1016,13 +1016,13 @@ show it assembles, cannot come apart in its range and moves freely. Place the fe
 ```datum
 fn main() {
     process fdm;
-    let j = ball_joint(10mm, 20deg, 360deg, snap);        // Ø10 ball, tilt ≤ 20°, any twist
+    let j = ball_joint(10mm, 20deg, 360deg, snap, pla);   // Ø10 ball, tilt ≤ 20°, any twist
     let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
     let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);
-    cup.material = petg;                                  // the snap fingers' material
+    cup.material = pla;                                   // the snap fingers' material
     let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
     let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
-    hanger.material = petg;
+    hanger.material = pla;
     joint(sock, ball);
     emit assembly(cup, hanger);
 }
@@ -1215,10 +1215,14 @@ field; proofs (`check`): `E0725` no FDM process, `E0726` snap fingers without a 
 (`part.material = petg;`), `E0727` keyed not assembleable, `E0728` snap fingers over-strained,
 `E0729` snap too stiff to press in by hand, `E0730` not retained (names the pose and margin),
 `E0731` a keyed escape pose inside the range (use `snap`), `E0732` snap holds too weakly,
-`E0733` not free (binding / neck hits the opening); kernel (before any write): `E0734` the
-parts collide inside the range, `E0735` the real geometry lets the feature out (a later cut
-opened the joint). Warnings: `W0720` keyed retention is conditional (names the escape pose),
-`W0721` a joint proof is indeterminate (exit 3 before a write unless `--allow-indeterminate`).
+`E0733` not free (binding / neck hits the opening), `E0738` a mating pair built in but never
+joined; kernel (before any write): `E0734` the parts collide inside the range, `E0735` the
+real geometry lets the feature out (a later cut opened the joint), `E0736` a feature lost
+material in its part, `E0739` other material in the joint's keep-out space (a collar around
+the fingers, a post in the cavity), `E0737` the jointed parts cannot be put together.
+Warnings: `W0720` keyed retention is conditional (names the escape pose), `W0721` a joint
+proof is indeterminate (exit 3 before a write unless `--allow-indeterminate`), `W0722` a
+hanging snap joint on the default hold, `W0723` a joint feature never joined.
 
 Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exit 1),
 `D0002` INDETERMINATE (exit 3), `D0003` PASS (exit 0).

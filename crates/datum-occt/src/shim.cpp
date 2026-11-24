@@ -15,8 +15,10 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <array>
 #include <map>
@@ -75,6 +77,7 @@
 #include <BRepIntCurveSurface_Inter.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <Geom_Curve.hxx>
+#include <BRepLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
@@ -119,6 +122,8 @@
 #include <Message_Messenger.hxx>
 #include <Message_PrinterOStream.hxx>
 #include <OSD.hxx>
+#include <ShapeBuild.hxx>
+#include <Standard_ErrorHandler.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Prs3d_Drawer.hxx>
 #include <Prs3d_LineAspect.hxx>
@@ -191,6 +196,29 @@ static std::string to_std(rust::Str s) { return std::string(s.data(), s.size());
 // mutex), and every STEP / XCAF entry point below additionally runs under this one
 // process-wide lock. A CLI run is single-threaded, so the lock costs it nothing.
 static std::mutex& exchange_mutex() {
+  static std::mutex m;
+  return m;
+}
+
+// HIDDEN-LINE REMOVAL (HLRBRep_Algo / HLRBRep_HLRToShape) is not safe to run on two
+// threads at once: rebuilding the projected edges goes through `BRepLib_MakeEdge2d`,
+// which builds on the process-global `BRepLib::Plane()`, and HLR keeps other shared
+// state. EVERY HLR op (`swept_outline`, `project_hlr`) takes this ONE lock — each used
+// to declare its own function-local mutex, which serialized an op only against itself,
+// so a swept outline and a projection still ran HLR concurrently (the intermittent
+// SIGSEGV in `HLRBRep::MakeEdge -> BRepLib_MakeEdge2d -> Geom_Surface::Value`).
+static std::mutex& hlr_mutex() {
+  static std::mutex m;
+  return m;
+}
+
+// FILLETS and CHAMFERS (ChFi3d) are not re-entrant: the blend functions keep their
+// per-evaluation scratch in function-local statics (`BlendFunc_ConstRad::ComputeValues`
+// / `BlendFunc_EvolRad`: the guide point and derivative vectors, read back by other
+// members), and `ChFi3d_Builder::StoreData` re-`Load`s one static `GeomAdaptor_Curve`
+// for every stripe. Two rounds on two threads would compute with each other's scratch
+// — wrong geometry or a fault. Every fillet / chamfer op runs under this lock.
+static std::mutex& blend_mutex() {
   static std::mutex m;
   return m;
 }
@@ -920,6 +948,7 @@ std::size_t OcctCtx::rotate(std::size_t h, double ax, double ay, double az,
 }
 
 std::size_t OcctCtx::fillet(std::size_t h, double radius) {
+  std::lock_guard<std::mutex> blend_guard(blend_mutex());  // ChFi3d is not re-entrant
   try {
     // A non-finite radius would make BRepFilletAPI build a degenerate round (or
     // FAULT deep in the kernel); a non-positive radius rounds nothing/inverts.
@@ -967,6 +996,7 @@ std::size_t OcctCtx::fillet(std::size_t h, double radius) {
 }
 
 std::size_t OcctCtx::chamfer(std::size_t h, double distance) {
+  std::lock_guard<std::mutex> blend_guard(blend_mutex());  // ChFi3d is not re-entrant
   try {
     // A non-finite distance would make BRepFilletAPI build a degenerate bevel (or
     // FAULT deep in the kernel); a non-positive distance bevels nothing/inverts.
@@ -1494,14 +1524,10 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
       throw std::runtime_error("swept_outline: base solid is null");
     }
 
-    // HLRBRep_Algo is NOT thread-safe: it touches OCCT process-global state (the
-    // hidden-line projector registry / internal data race), so two `swept_outline`
-    // calls on parallel threads (the test harness, a multi-channel assembly) fault
-    // with an empty Standard_Failure. Serialize the projection under a process-wide
-    // mutex — exactly the pattern `new_ctx()` uses for the global messenger. The op
-    // is ~tens of ms, so this contention is negligible.
-    static std::mutex hlr_mutex;
-    std::lock_guard<std::mutex> hlr_guard(hlr_mutex);
+    // HLRBRep_Algo is NOT thread-safe (see `hlr_mutex()`): every HLR op, this one and
+    // `project_hlr`, runs under the ONE process-wide HLR lock. The op is ~tens of ms, so
+    // the contention is negligible.
+    std::lock_guard<std::mutex> hlr_guard(hlr_mutex());
 
     // (1) HLR-project the shape along `d` onto the plane (through the origin)
     // perpendicular to `d`. EXACT HLR (HLRBRep_Algo) keeps true curves — a cylinder's
@@ -1764,12 +1790,9 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
       throw std::runtime_error("project_hlr: base solid is null");
     }
 
-    // HLRBRep_Algo is NOT thread-safe: it touches OCCT process-global state, so two
-    // HLR calls on parallel threads (the test harness) fault with an empty
-    // Standard_Failure. Serialize the projection under a process-wide mutex — the
-    // SAME pattern `swept_outline` uses. The op is ~tens of ms, so this is negligible.
-    static std::mutex hlr_mutex;
-    std::lock_guard<std::mutex> hlr_guard(hlr_mutex);
+    // HLRBRep_Algo is NOT thread-safe (see `hlr_mutex()`): the SAME process-wide lock
+    // `swept_outline` takes. The op is ~tens of ms, so this is negligible.
+    std::lock_guard<std::mutex> hlr_guard(hlr_mutex());
 
     // EXACT HLR-project the shape along `d` onto the plane (through the origin)
     // perpendicular to `d`. HLR keeps true curves — a cylinder's side silhouette
@@ -1962,6 +1985,26 @@ std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
   }
 }
 
+// The ONE X display connection every render uses, opened by the first render and kept
+// for the life of the process (only ever touched under `render_mutex`). A render used
+// to open its own connection and close it again: Xvfb as `xvfb-run` starts it (no
+// `-noreset`) RESETS the server when its last client disconnects, so the NEXT render's
+// connect could land in that reset window and fail with "Can not connect to the server"
+// (the intermittent second-render failure of the parallel test run). A connection that
+// stays open never lets the server reset under us, and saves a connect per render.
+// If opening fails (no DISPLAY / no server), the handle stays null — that render
+// reports the error and the next one tries again. The handle is deliberately never
+// destroyed: closing the display from a static destructor during exit() would run the
+// GL library's close-display hook in whatever state exit has left it; the OS closes
+// the socket.
+static const Handle(Aspect_DisplayConnection)& render_display() {
+  static Handle(Aspect_DisplayConnection)* const disp = new Handle(Aspect_DisplayConnection)();
+  if (disp->IsNull()) {
+    *disp = new Aspect_DisplayConnection();
+  }
+  return *disp;
+}
+
 rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double dy,
                                                double dz, double ux, double uy,
                                                double uz, std::size_t w,
@@ -1995,8 +2038,9 @@ rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double 
       throw std::runtime_error("render_shaded: base solid is null");
     }
 
-    // Offscreen viewer/view setup: an X display connection (DISPLAY — a real X server or
-    // Xvfb; with none, Aspect_DisplayConnection throws and the caller reports E0471), a
+    // Offscreen viewer/view setup: the process's X display connection (DISPLAY — a real
+    // X server or Xvfb; with none, Aspect_DisplayConnection throws and the caller reports
+    // E0471; see `render_display()`), a
     // GL graphic driver with buffer-swap disabled (we read pixels, never present), a
     // viewer with default lights on, and a V3d_View bound to a HIDDEN (virtual, never
     // mapped) window of (w, hgt). V3d_View::ToPixMap renders into an FBO, so the window
@@ -2007,7 +2051,7 @@ rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double 
     // 0) fails with "BadWindow (X_GetWindowAttributes)" even under Xvfb. The driver is
     // initialized up front so it picks the GLX FB config and publishes the matching
     // visual on the display connection, which the Xw_Window is then created with.
-    Handle(Aspect_DisplayConnection) disp = new Aspect_DisplayConnection();
+    const Handle(Aspect_DisplayConnection)& disp = render_display();
     Handle(OpenGl_GraphicDriver) driver = new OpenGl_GraphicDriver(disp, Standard_True);
     driver->ChangeOptions().buffersNoSwap = Standard_True;
     Handle(V3d_Viewer) viewer = new V3d_Viewer(driver);
@@ -2309,6 +2353,7 @@ static void select_edges_by_keys(const TopoDS_Shape& solid,
 
 std::size_t OcctCtx::fillet_edges(std::size_t h, rust::Slice<const double> edges,
                                   double radius) {
+  std::lock_guard<std::mutex> blend_guard(blend_mutex());  // ChFi3d is not re-entrant
   try {
     if (!std::isfinite(radius) || radius <= 0.0) {
       throw std::runtime_error("fillet_edges: radius must be positive and finite");
@@ -2351,6 +2396,7 @@ std::size_t OcctCtx::fillet_edges(std::size_t h, rust::Slice<const double> edges
 
 std::size_t OcctCtx::chamfer_edges(std::size_t h, rust::Slice<const double> edges,
                                    double distance) {
+  std::lock_guard<std::mutex> blend_guard(blend_mutex());  // ChFi3d is not re-entrant
   try {
     if (!std::isfinite(distance) || distance <= 0.0) {
       throw std::runtime_error("chamfer_edges: distance must be positive and finite");
@@ -3227,6 +3273,7 @@ static TopoDS_Shape build_round(Builder& mk, const TopoDS_Shape& solid,
 
 std::size_t OcctCtx::round_in(std::size_t h, std::size_t region, double size,
                               bool chamfer) {
+  std::lock_guard<std::mutex> blend_guard(blend_mutex());  // ChFi3d is not re-entrant
   const std::string op = chamfer ? "chamfer_in" : "fillet_in";
   // The selected-edge count + list, kept outside the try so every failure names them.
   std::size_t nsel = 0;
@@ -5497,6 +5544,90 @@ void OcctCtx::triangulate(std::size_t h, double deflection,
   }
 }
 
+// ---- kernel signal handling --------------------------------------------------------
+// `OSD::SetSignal` installs PROCESS-WIDE handlers for SIGFPE, SIGHUP, SIGINT, SIGQUIT,
+// SIGILL, SIGBUS, SIGSYS and SIGSEGV. This OCCT is built with OCC_CONVERT_SIGNALS: its
+// handler can only turn a fault into a Standard_Failure by longjmp-ing to an
+// OCC_CATCH_SIGNALS frame of the FAULTING thread (OCCT's own algorithms — booleans,
+// meshing, HLR, fillets — open those around their work). With no such frame, which is
+// every frame of this shim and of its Rust caller, `Standard_ErrorHandler::Abort` prints
+// "*** Abort *** ..." and calls exit(1) FROM INSIDE THE SIGNAL HANDLER while every other
+// thread keeps running kernel code. exit() then runs the kernel's static destructors
+// under those threads; they fault in turn, each calls exit() again, and the process
+// ends in a SIGSEGV cascade or deadlocks inside exit() (a hung test binary — both seen
+// in the parallel `cargo test` run). The same install made Ctrl-C a no-op (OCCT's
+// SIGINT handler only arms a flag) and replaced the Rust runtime's stack-overflow
+// handler.
+//
+// So OCCT's fault-to-exception conversion is kept exactly where it can work:
+// - SIGSEGV / SIGBUS / SIGFPE / SIGILL go to `kernel_fault_handler`. Inside an OCCT
+//   OCC_CATCH_SIGNALS region it hands the fault to OCCT's converter (the kernel op fails
+//   with a Standard_Failure -> a clean Rust Err, as before). Anywhere else it hands it to
+//   the disposition that was installed BEFORE OCCT's (the Rust runtime's handler, or the
+//   default action): the process ends on the spot with that signal — no exit() from a
+//   signal handler, no static destructors under live threads, no hang.
+// - SIGINT / SIGHUP / SIGQUIT / SIGSYS get their previous dispositions back.
+static const int KERNEL_FAULT_SIGNALS[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL};
+static const int KERNEL_FOREIGN_SIGNALS[] = {SIGINT, SIGHUP, SIGQUIT, SIGSYS};
+static struct sigaction g_fault_before[NSIG];  // each fault signal's pre-OCCT disposition
+static struct sigaction g_fault_occt[NSIG];    // OCCT's converter for it
+
+// Deliver `sig` to the disposition `to` (async-signal-safe: sigaction/raise only).
+static void forward_signal(const struct sigaction& to, int sig, siginfo_t* info,
+                           void* uctx) {
+  if ((to.sa_flags & SA_SIGINFO) != 0) {
+    to.sa_sigaction(sig, info, uctx);
+  } else if (to.sa_handler != SIG_DFL && to.sa_handler != SIG_IGN) {
+    to.sa_handler(sig);
+  } else {
+    // The default action (and never "ignore" a fault, which would re-fault forever):
+    // restore it and re-raise — the signal is blocked while this handler runs, so it
+    // terminates the process the moment the handler returns.
+    struct sigaction dfl;
+    std::memset(&dfl, 0, sizeof dfl);
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(sig, &dfl, nullptr);
+    raise(sig);
+  }
+}
+
+static void kernel_fault_handler(int sig, siginfo_t* info, void* uctx) {
+  // IsInTryBlock is the exact test OCCT's own handler makes before it gives up and
+  // calls exit(): "does the faulting thread have an OCC_CATCH_SIGNALS frame?".
+  if (Standard_ErrorHandler::IsInTryBlock()) {
+    forward_signal(g_fault_occt[sig], sig, info, uctx);  // longjmps into that frame
+  } else {
+    forward_signal(g_fault_before[sig], sig, info, uctx);
+  }
+}
+
+// Once per process, under `ctx_init_mutex`.
+static void install_kernel_signal_handlers() {
+  for (int sig : KERNEL_FAULT_SIGNALS) {
+    sigaction(sig, nullptr, &g_fault_before[sig]);
+  }
+  struct sigaction foreign_before[sizeof KERNEL_FOREIGN_SIGNALS / sizeof(int)];
+  for (std::size_t i = 0; i < sizeof KERNEL_FOREIGN_SIGNALS / sizeof(int); ++i) {
+    sigaction(KERNEL_FOREIGN_SIGNALS[i], nullptr, &foreign_before[i]);
+  }
+  // `Standard_False`: do not also unmask the floating-point exceptions.
+  OSD::SetSignal(Standard_False);
+  for (std::size_t i = 0; i < sizeof KERNEL_FOREIGN_SIGNALS / sizeof(int); ++i) {
+    sigaction(KERNEL_FOREIGN_SIGNALS[i], &foreign_before[i], nullptr);
+  }
+  struct sigaction dispatch;
+  std::memset(&dispatch, 0, sizeof dispatch);
+  dispatch.sa_sigaction = kernel_fault_handler;
+  // SA_ONSTACK: a Rust thread's stack overflow must reach the Rust runtime's handler on
+  // the thread's alternate signal stack (it cannot run on the exhausted stack).
+  dispatch.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigemptyset(&dispatch.sa_mask);
+  for (int sig : KERNEL_FAULT_SIGNALS) {
+    sigaction(sig, &dispatch, &g_fault_occt[sig]);
+  }
+}
+
 std::unique_ptr<OcctCtx> new_ctx() {
   // OCCT keeps PROCESS-GLOBAL singletons that are not thread-safe to touch
   // concurrently: chiefly `Message::DefaultMessenger()` (mutated below) but also
@@ -5515,14 +5646,14 @@ std::unique_ptr<OcctCtx> new_ctx() {
     // CLI's stdout stays clean and machine-parseable. Done once per process.
     Message::DefaultMessenger()->RemovePrinters(
         STANDARD_TYPE(Message_PrinterOStream));
-    // Secondary defense: ask OCCT to route recoverable low-level CPU faults
-    // (e.g. SIGFPE on a degenerate arithmetic path inside a boolean/extrema
-    // algorithm) through Standard_Failure so the per-method `catch` turns them
-    // into a Rust Err instead of an uncatchable signal. Platform-dependent and
-    // does NOT cover hangs or hard SIGSEGVs, so input validation (finiteness /
-    // positivity, above) remains the authoritative defense. `Standard_False` =
-    // do not also set the floating-point exception mask.
-    OSD::SetSignal(Standard_False);
+    // Secondary defense: let OCCT route a low-level CPU fault inside one of its own
+    // guarded algorithms (e.g. SIGFPE on a degenerate arithmetic path inside a
+    // boolean/extrema algorithm) through Standard_Failure, so the per-method `catch`
+    // turns it into a Rust Err — and ONLY there (see `install_kernel_signal_handlers`).
+    // Platform-dependent and does NOT cover hangs or faults outside OCCT's guarded
+    // regions, so input validation (finiteness / positivity, above) remains the
+    // authoritative defense.
+    install_kernel_signal_handlers();
     // Build OCCT's lazily-initialized data-exchange registries HERE, once, under
     // `ctx_init_mutex`: `STEPControl_Controller::Init()` (and its XCAF twin) is an
     // unlocked check-then-insert into a process-global controller registry, so the
@@ -5532,6 +5663,13 @@ std::unique_ptr<OcctCtx> new_ctx() {
     STEPControl_Controller::Init();
     STEPCAFControl_Controller::Init();
     (void)XCAFApp_Application::GetApplication();
+    // The modeling kernel's two lazily-created global planes, for the same reason:
+    // `BRepLib::Plane()` (every `BRepLib_MakeEdge2d`, e.g. HLR rebuilding projected
+    // edges) and `ShapeBuild::PlaneXOY()` (shape healing) are an unlocked
+    // `if (IsNull()) plane = new Geom_Plane` on a process-global handle, so two first
+    // uses at once could free the plane the other thread is evaluating.
+    (void)BRepLib::Plane();
+    (void)ShapeBuild::PlaneXOY();
     return true;
   }();
   (void)messenger_silenced;

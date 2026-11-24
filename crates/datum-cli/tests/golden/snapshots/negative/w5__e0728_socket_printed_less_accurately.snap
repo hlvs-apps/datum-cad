@@ -4,23 +4,23 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w5__e0728_socket_printed_less_accurately.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3484 bytes, sha256 65af7e10c563ae031bb42164dcbaed1e948c583bf07400ee7ca797e7f2df1296
+stderr: 3492 bytes, sha256 7769bdd11d5f1e23211703aff6550e852866ece52dc19000ad318f622cd8e57a
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
-[E0728] Error: ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT ASSEMBLEABLE: the 12 ring-segment fingers of `cup` bend 0.72% while the ball passes (0.9mm deflection, worst case) — more than the 0.65% permissible recoverable strain of petg (across layers, assembled once). Fix: print `cup` with the joint axis in the layer plane (the fingers then bend along the layers), size the joint for `petg` (`… snap, petg )`), use a larger joint (longer fingers), or `keyed`
+[E0728] Error: ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT ASSEMBLEABLE: the 12 ring-segment fingers of `cup` bend 1.356% while the ball passes (0.925mm deflection, worst case) — more than the 1.33% permissible recoverable strain of pla (across layers, assembled once). Fix: print `cup` with the joint axis in the layer plane (the fingers then bend along the layers), size the joint for `pla` (`… snap, pla )`), use a larger joint (longer fingers), or `keyed`
     ╭─[ crates/datum-cli/tests/golden/negative/w5__e0728_socket_printed_less_accurately.datum:11:5 ]
     │
  11 │     joint(sock, ball);
     │     ────────┬────────  
-    │             ╰────────── ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT ASSEMBLEABLE: the 12 ring-segment fingers of `cup` bend 0.72% while the ball passes (0.9mm deflection, worst case) — more than the 0.65% permissible recoverable strain of petg (across layers, assembled once). Fix: print `cup` with the joint axis in the layer plane (the fingers then bend along the layers), size the joint for `petg` (`… snap, petg )`), use a larger joint (longer fingers), or `keyed`
+    │             ╰────────── ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT ASSEMBLEABLE: the 12 ring-segment fingers of `cup` bend 1.356% while the ball passes (0.925mm deflection, worst case) — more than the 1.33% permissible recoverable strain of pla (across layers, assembled once). Fix: print `cup` with the joint axis in the layer plane (the fingers then bend along the layers), size the joint for `pla` (`… snap, pla )`), use a larger joint (longer fingers), or `keyed`
 ────╯
 
-[E0730] Error: ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT RETAINED: the ball (Ø9.8mm worst case) overhangs the 9mm opening by only 0.8mm — needs ≥ 0.9mm. Fix: the parts are printed less accurately than the joint was sized for: lower the parts' `xy_tolerance` / `z_tolerance`, or size the joint with the same settings
+[E0730] Error: ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT RETAINED: the ball (Ø9.8mm worst case) overhangs the 9.05mm opening by only 0.75mm — needs ≥ 0.9mm. Fix: the parts are printed less accurately than the joint was sized for: lower the parts' `xy_tolerance` / `z_tolerance`, or size the joint with the same settings
     ╭─[ crates/datum-cli/tests/golden/negative/w5__e0728_socket_printed_less_accurately.datum:11:5 ]
     │
  11 │     joint(sock, ball);
     │     ────────┬────────  
-    │             ╰────────── ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT RETAINED: the ball (Ø9.8mm worst case) overhangs the 9mm opening by only 0.8mm — needs ≥ 0.9mm. Fix: the parts are printed less accurately than the joint was sized for: lower the parts' `xy_tolerance` / `z_tolerance`, or size the joint with the same settings
+    │             ╰────────── ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT RETAINED: the ball (Ø9.8mm worst case) overhangs the 9.05mm opening by only 0.75mm — needs ≥ 0.9mm. Fix: the parts are printed less accurately than the joint was sized for: lower the parts' `xy_tolerance` / `z_tolerance`, or size the joint with the same settings
 ────╯
 
 error: `crates/datum-cli/tests/golden/negative/w5__e0728_socket_printed_less_accurately.datum` rejected with 2 errors
@@ -43,7 +43,7 @@ emits: [
                 88,
             ),
         ),
-        span: 517..544,
+        span: 533..560,
     },
 ]
 args of `assembly`: Err(
@@ -145,7 +145,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -153,7 +153,7 @@ design: Design {
                 1,
             ),
             kind: Axis,
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -166,11 +166,11 @@ design: Design {
                     dim: Length,
                 },
                 height: Quantity {
-                    value: 7.720132111960612,
+                    value: 7.627786673262682,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     1,
@@ -182,7 +182,7 @@ design: Design {
                 3,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     0,
@@ -209,7 +209,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -222,7 +222,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -230,7 +230,7 @@ design: Design {
                 6,
             ),
             kind: Cut,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     4,
@@ -250,15 +250,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -275,11 +275,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     7,
@@ -296,7 +296,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -304,7 +304,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -325,7 +325,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     9,
@@ -337,7 +337,7 @@ design: Design {
                 11,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     8,
@@ -357,15 +357,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -382,11 +382,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     12,
@@ -403,7 +403,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -411,7 +411,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -432,7 +432,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     14,
@@ -444,7 +444,7 @@ design: Design {
                 16,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     13,
@@ -476,7 +476,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     16,
@@ -493,15 +493,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -518,11 +518,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     18,
@@ -539,7 +539,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -547,7 +547,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -568,7 +568,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     20,
@@ -580,7 +580,7 @@ design: Design {
                 22,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     19,
@@ -612,7 +612,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     22,
@@ -629,15 +629,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -654,11 +654,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     24,
@@ -675,7 +675,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -683,7 +683,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -704,7 +704,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     26,
@@ -716,7 +716,7 @@ design: Design {
                 28,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     25,
@@ -748,7 +748,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     28,
@@ -765,15 +765,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -790,11 +790,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     30,
@@ -811,7 +811,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -819,7 +819,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -840,7 +840,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     32,
@@ -852,7 +852,7 @@ design: Design {
                 34,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     31,
@@ -884,7 +884,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     34,
@@ -901,15 +901,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -926,11 +926,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     36,
@@ -947,7 +947,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -955,7 +955,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -976,7 +976,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     38,
@@ -988,7 +988,7 @@ design: Design {
                 40,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     37,
@@ -1020,7 +1020,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     40,
@@ -1037,15 +1037,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1062,11 +1062,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     42,
@@ -1083,7 +1083,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1091,7 +1091,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1112,7 +1112,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     44,
@@ -1124,7 +1124,7 @@ design: Design {
                 46,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     43,
@@ -1156,7 +1156,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     46,
@@ -1173,15 +1173,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1198,11 +1198,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     48,
@@ -1219,7 +1219,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1227,7 +1227,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1248,7 +1248,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     50,
@@ -1260,7 +1260,7 @@ design: Design {
                 52,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     49,
@@ -1292,7 +1292,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     52,
@@ -1309,15 +1309,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1334,11 +1334,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     54,
@@ -1355,7 +1355,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1363,7 +1363,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1384,7 +1384,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     56,
@@ -1396,7 +1396,7 @@ design: Design {
                 58,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     55,
@@ -1428,7 +1428,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     58,
@@ -1445,15 +1445,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1470,11 +1470,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     60,
@@ -1491,7 +1491,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1499,7 +1499,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1520,7 +1520,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     62,
@@ -1532,7 +1532,7 @@ design: Design {
                 64,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     61,
@@ -1564,7 +1564,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     64,
@@ -1581,15 +1581,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1606,11 +1606,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     66,
@@ -1627,7 +1627,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1635,7 +1635,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1656,7 +1656,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     68,
@@ -1668,7 +1668,7 @@ design: Design {
                 70,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     67,
@@ -1700,7 +1700,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     70,
@@ -1717,15 +1717,15 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 3.3900000000000006,
+                    value: 3.119999999999999,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.599999999999998,
+                    value: 23.011923410544107,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1742,11 +1742,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -20.22221202855946,
+                    value: -17.63413543910357,
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     72,
@@ -1763,7 +1763,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 9.790000000000001,
+                    value: 9.52,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1771,7 +1771,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [],
         },
         Shape {
@@ -1792,7 +1792,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     74,
@@ -1804,7 +1804,7 @@ design: Design {
                 76,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     73,
@@ -1836,7 +1836,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     76,
@@ -1848,7 +1848,7 @@ design: Design {
                 78,
             ),
             kind: Fuse,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     11,
@@ -1893,7 +1893,7 @@ design: Design {
                 79,
             ),
             kind: Cut,
-            span: 41..78,
+            span: 41..95,
             inputs: [
                 ShapeId(
                     6,
@@ -1917,11 +1917,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 26.022212028559462,
+                    value: 23.43413543910357,
                     dim: Length,
                 },
             },
-            span: 95..145,
+            span: 112..162,
             inputs: [
                 ShapeId(
                     79,
@@ -1946,7 +1946,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 171..191,
+            span: 188..208,
             inputs: [],
         },
         Shape {
@@ -1967,7 +1967,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 166..208,
+            span: 183..225,
             inputs: [
                 ShapeId(
                     81,
@@ -1979,7 +1979,7 @@ design: Design {
                 83,
             ),
             kind: Fuse,
-            span: 161..215,
+            span: 178..232,
             inputs: [
                 ShapeId(
                     82,
@@ -2003,11 +2003,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 26.022212028559462,
+                    value: 23.43413543910357,
                     dim: Length,
                 },
             },
-            span: 300..348,
+            span: 317..365,
             inputs: [
                 ShapeId(
                     3,
@@ -2032,7 +2032,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 377..397,
+            span: 394..414,
             inputs: [],
         },
         Shape {
@@ -2049,11 +2049,11 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 33.742344140520075,
+                    value: 31.061922112366254,
                     dim: Length,
                 },
             },
-            span: 372..448,
+            span: 389..465,
             inputs: [
                 ShapeId(
                     85,
@@ -2065,7 +2065,7 @@ design: Design {
                 87,
             ),
             kind: Fuse,
-            span: 367..455,
+            span: 384..472,
             inputs: [
                 ShapeId(
                     86,
@@ -2080,7 +2080,7 @@ design: Design {
                 88,
             ),
             kind: Union,
-            span: 522..543,
+            span: 538..559,
             inputs: [
                 ShapeId(
                     83,
@@ -2100,23 +2100,23 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: -22.022212028559462,
+                        value: -19.43413543910357,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 8.790000000000001,
+                        value: 8.52,
                         dim: Length,
                     },
                     Quantity {
-                        value: -22.022212028559462,
+                        value: -19.43413543910357,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 8.790000000000001,
+                        value: 8.52,
                         dim: Length,
                     },
                     Quantity {
@@ -2170,7 +2170,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: -20.22221202855946,
+                        value: -17.63413543910357,
                         dim: Length,
                     },
                 ),
@@ -2180,7 +2180,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: -20.22221202855946,
+                        value: -17.63413543910357,
                         dim: Length,
                     },
                 ),
@@ -2221,7 +2221,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 494..511,
+            span: 510..527,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -2244,7 +2244,7 @@ design: Design {
                     origin: [
                         10.0,
                         0.0,
-                        26.022212028559462,
+                        23.43413543910357,
                     ],
                 },
             ),
@@ -2265,7 +2265,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 494..511,
+            span: 510..527,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -2288,7 +2288,7 @@ design: Design {
                     origin: [
                         10.0,
                         0.0,
-                        26.022212028559462,
+                        23.43413543910357,
                     ],
                 },
             ),
@@ -2312,7 +2312,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 494..511,
+            span: 510..527,
         },
     ],
     parts: [
@@ -2330,7 +2330,7 @@ design: Design {
                     target: "fdm",
                 },
             ),
-            span: 531..534,
+            span: 547..550,
         },
         Part {
             id: PartId(
@@ -2342,7 +2342,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 536..542,
+            span: 552..558,
         },
         Part {
             id: PartId(
@@ -2362,7 +2362,7 @@ design: Design {
                 ],
             },
             process: None,
-            span: 522..543,
+            span: 538..559,
         },
     ],
     requirements: [],
@@ -2470,15 +2470,15 @@ design: Design {
                 ),
                 settings: {
                     "xy_tolerance": Quantity {
-                        value: 0.3,
+                        value: 0.35,
                         dim: Length,
                     },
                 },
                 material: Some(
-                    "petg",
+                    "pla",
                 ),
                 material_span: Some(
-                    236..240,
+                    253..256,
                 ),
             },
             ShapeId(
@@ -2487,10 +2487,10 @@ design: Design {
                 process: None,
                 settings: {},
                 material: Some(
-                    "petg",
+                    "pla",
                 ),
                 material_span: Some(
-                    479..483,
+                    496..499,
                 ),
             },
         },
@@ -2511,7 +2511,65 @@ design: Design {
                 twist: 3.141592653589793,
             },
             hold: 0.5,
-            sized_for: None,
+            hold_set: true,
+            max_insert: 500.0,
+            sized_for: Some(
+                Material {
+                    name: "PLA",
+                    ident: "pla",
+                    density_g_cm3: 1.24,
+                    cost_factor: 1.0,
+                    source: "PLA (polylactic acid), 1.24 g/cm³ (NatureWorks Ingeo 3D850 TDS)",
+                    mechanical: Mechanical {
+                        youngs_modulus: Quantity {
+                            value: 2200.0,
+                            dim: Stress,
+                        },
+                        poisson_ratio: Quantity {
+                            value: 0.36,
+                            dim: Dimensionless,
+                        },
+                        tensile_strength_xy: Quantity {
+                            value: 50.8,
+                            dim: Stress,
+                        },
+                        tensile_strength_z: Quantity {
+                            value: 37.6,
+                            dim: Stress,
+                        },
+                        interlayer_shear_strength: Quantity {
+                            value: 21.70837012152993,
+                            dim: Stress,
+                        },
+                        elongation_at_break: Quantity {
+                            value: 0.052,
+                            dim: Dimensionless,
+                        },
+                        elongation_at_break_z: Quantity {
+                            value: 0.034068965517241374,
+                            dim: Dimensionless,
+                        },
+                        snap_strain_single: Some(
+                            Quantity {
+                                value: 0.0203,
+                                dim: Dimensionless,
+                            },
+                        ),
+                        snap_strain_repeated: Some(
+                            Quantity {
+                                value: 0.01218,
+                                dim: Dimensionless,
+                            },
+                        ),
+                        z_knockdown: Quantity {
+                            value: 0.6551724137931034,
+                            dim: Dimensionless,
+                        },
+                        fdm_filament: true,
+                        source: "Prusament PLA TDS v1.0 (2018); Ultimaker PLA TDS v3.006; Bayer snap-fit guide (2005)",
+                    },
+                },
+            ),
             sizing: FdmSettings {
                 running_clearance: Quantity {
                     value: 0.3,
@@ -2568,19 +2626,19 @@ design: Design {
                 neck_d: 4.16058433666058,
                 lip_top: 4.377787971440537,
                 hook_z: 3.0277879714405374,
-                mover_top: 7.720132111960612,
-                receiver_bottom: 22.022212028559462,
-                receiver_width: 17.580000000000002,
+                mover_top: 7.627786673262682,
+                receiver_bottom: 19.43413543910357,
+                receiver_width: 17.04,
                 cheek_gap: 0.0,
                 fingers: 12,
-                finger_t: 2.19,
-                finger_len: 23.25,
+                finger_t: 1.92,
+                finger_len: 20.66192341054411,
                 finger_ri: 6.6000000000000005,
-                finger_half_angle: 0.21629313068879674,
+                finger_half_angle: 0.21485103099163766,
                 finger_b: 0.0,
-                finger_root: -20.22221202855946,
+                finger_root: -17.63413543910357,
                 slit: 0.8,
-                sized_strain: 0.0065,
+                sized_strain: 0.0133,
             },
             mover: ShapeId(
                 3,
@@ -2588,7 +2646,7 @@ design: Design {
             receiver: ShapeId(
                 79,
             ),
-            span: 41..78,
+            span: 41..95,
         },
     ],
 }
@@ -2607,7 +2665,7 @@ manufacturing of `assembly` part ShapeId(83): PartManufacturing {
                 dim: Length,
             },
             xy_tolerance: Quantity {
-                value: 0.3,
+                value: 0.35,
                 dim: Length,
             },
             z_tolerance: Quantity {
@@ -2646,58 +2704,58 @@ manufacturing of `assembly` part ShapeId(83): PartManufacturing {
     ),
     material: Some(
         Material {
-            name: "PETG",
-            ident: "petg",
-            density_g_cm3: 1.27,
+            name: "PLA",
+            ident: "pla",
+            density_g_cm3: 1.24,
             cost_factor: 1.0,
-            source: "PETG, 1.27 g/cm³ (Prusament PETG TDS, ISO 1183) [unverified: datasheet link 404]",
+            source: "PLA (polylactic acid), 1.24 g/cm³ (NatureWorks Ingeo 3D850 TDS)",
             mechanical: Mechanical {
                 youngs_modulus: Quantity {
-                    value: 1500.0,
+                    value: 2200.0,
                     dim: Stress,
                 },
                 poisson_ratio: Quantity {
-                    value: 0.38,
+                    value: 0.36,
                     dim: Dimensionless,
                 },
                 tensile_strength_xy: Quantity {
-                    value: 47.0,
+                    value: 50.8,
                     dim: Stress,
                 },
                 tensile_strength_z: Quantity {
-                    value: 30.0,
+                    value: 37.6,
                     dim: Stress,
                 },
                 interlayer_shear_strength: Quantity {
-                    value: 17.320508075688775,
+                    value: 21.70837012152993,
                     dim: Stress,
                 },
                 elongation_at_break: Quantity {
-                    value: 0.068,
+                    value: 0.052,
                     dim: Dimensionless,
                 },
                 elongation_at_break_z: Quantity {
-                    value: 0.013,
+                    value: 0.034068965517241374,
                     dim: Dimensionless,
                 },
                 snap_strain_single: Some(
                     Quantity {
-                        value: 0.035699999999999996,
+                        value: 0.0203,
                         dim: Dimensionless,
                     },
                 ),
                 snap_strain_repeated: Some(
                     Quantity {
-                        value: 0.021419999999999998,
+                        value: 0.01218,
                         dim: Dimensionless,
                     },
                 ),
                 z_knockdown: Quantity {
-                    value: 0.4901960784313726,
+                    value: 0.6551724137931034,
                     dim: Dimensionless,
                 },
                 fdm_filament: true,
-                source: "Prusament PETG TDS (2020) [unverified: datasheet link 404]; Polymaker PolyLite PETG TDS V5.2; Bayer snap-fit guide (2005)",
+                source: "Prusament PLA TDS v1.0 (2018); Ultimaker PLA TDS v3.006; Bayer snap-fit guide (2005)",
             },
         },
     ),
@@ -2756,58 +2814,58 @@ manufacturing of `assembly` part ShapeId(87): PartManufacturing {
     ),
     material: Some(
         Material {
-            name: "PETG",
-            ident: "petg",
-            density_g_cm3: 1.27,
+            name: "PLA",
+            ident: "pla",
+            density_g_cm3: 1.24,
             cost_factor: 1.0,
-            source: "PETG, 1.27 g/cm³ (Prusament PETG TDS, ISO 1183) [unverified: datasheet link 404]",
+            source: "PLA (polylactic acid), 1.24 g/cm³ (NatureWorks Ingeo 3D850 TDS)",
             mechanical: Mechanical {
                 youngs_modulus: Quantity {
-                    value: 1500.0,
+                    value: 2200.0,
                     dim: Stress,
                 },
                 poisson_ratio: Quantity {
-                    value: 0.38,
+                    value: 0.36,
                     dim: Dimensionless,
                 },
                 tensile_strength_xy: Quantity {
-                    value: 47.0,
+                    value: 50.8,
                     dim: Stress,
                 },
                 tensile_strength_z: Quantity {
-                    value: 30.0,
+                    value: 37.6,
                     dim: Stress,
                 },
                 interlayer_shear_strength: Quantity {
-                    value: 17.320508075688775,
+                    value: 21.70837012152993,
                     dim: Stress,
                 },
                 elongation_at_break: Quantity {
-                    value: 0.068,
+                    value: 0.052,
                     dim: Dimensionless,
                 },
                 elongation_at_break_z: Quantity {
-                    value: 0.013,
+                    value: 0.034068965517241374,
                     dim: Dimensionless,
                 },
                 snap_strain_single: Some(
                     Quantity {
-                        value: 0.035699999999999996,
+                        value: 0.0203,
                         dim: Dimensionless,
                     },
                 ),
                 snap_strain_repeated: Some(
                     Quantity {
-                        value: 0.021419999999999998,
+                        value: 0.01218,
                         dim: Dimensionless,
                     },
                 ),
                 z_knockdown: Quantity {
-                    value: 0.4901960784313726,
+                    value: 0.6551724137931034,
                     dim: Dimensionless,
                 },
                 fdm_filament: true,
-                source: "Prusament PETG TDS (2020) [unverified: datasheet link 404]; Polymaker PolyLite PETG TDS V5.2; Bayer snap-fit guide (2005)",
+                source: "Prusament PLA TDS v1.0 (2018); Ultimaker PLA TDS v3.006; Bayer snap-fit guide (2005)",
             },
         },
     ),

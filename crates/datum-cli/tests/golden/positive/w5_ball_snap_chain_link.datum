@@ -1,13 +1,13 @@
 // W5: a hanging-ball chain link joined by a retained SNAP ball joint (proven at check).
 fn main() {
     process fdm;
-    let j = ball_joint(10mm, 20deg, 360deg, snap);
+    let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
     let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
     let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);
-    cup.material = petg;
+    cup.material = pla;
     let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
     let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
-    hanger.material = petg;
+    hanger.material = pla;
     
     joint(sock, ball);
     emit assembly(cup, hanger);
