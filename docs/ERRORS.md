@@ -984,8 +984,23 @@ socket / barrel intact around its opening.
 A placed joint feature (ball, socket — its fingers and lips —, pin, barrel) lost material in
 its final part: a later `cut` or trim removed part of it, so the analytic proofs (which read
 the builder's geometry) no longer describe the part. The message names the feature, the
-missing volume and where it was lost. **Fix:** keep cuts and trims clear of the placed joint
+missing volume and where it was lost (a boolean difference, measured — never a comparison
+of volumes). An altered feature VOIDS the joint's analytic verdicts (`assembleable`,
+`retained`, `free` report FAIL with this code, the `hold` line says NOT PROVEN) and its snap
+push gets no certified interference. **Fix:** keep cuts and trims clear of the placed joint
 features.
+
+#### E0739 — material added into a joint's keep-out space (kernel)
+The other direction of `E0736`: nothing of the feature was removed, but OTHER material of a
+jointed part lies in the space the joint needs — the snap fingers' flex room (out to their
+worst-case deflection), their slits, the cavity / bore, the slot, or the insertion path
+above the opening on the receiver; the receiver's hull (with the flex room) on the mover.
+A collar fused around the fingers braces them; a post in the cavity blocks the ball. The
+beam model, the retention proofs and the certified insertion interference no longer describe
+the part, so — as for `E0736` — the analytic verdicts are voided and the push gets no
+certified interference. The message names the side and where the material sits. **Fix:**
+keep the part's other material out of the joint's space (do not fuse collars, posts or
+bodies into the socket / barrel or the room its fingers flex into).
 
 #### E0737 — a jointed assembly cannot be put together (before a write)
 The joints' assembly motion — a snap joint's straight push through its hooks, a keyed joint's

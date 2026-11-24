@@ -1174,6 +1174,23 @@ pub fn located_withdrawal_axis(
     Some(if is_b { z } else { [-z[0], -z[1], -z[2]] })
 }
 
+/// The WORLD frame of a frame `local` given in the modelling coordinates of `shape`,
+/// carried through the member that owns `shape` and that member's solved placement —
+/// `None` when the shape belongs to no member or the path / placement is underivable.
+pub(crate) fn shape_world_frame(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    shape: ShapeId,
+    local: &Transform,
+) -> Option<Transform> {
+    let owner = member_owner_map(design, &top_level_members(design));
+    let m = owner.get(shape.0).copied().flatten()?;
+    let member_shape = graph.parts.get(m)?.shape;
+    let path = path_transform(design, member_shape, shape).ok()?;
+    Some(solved.placement(m)?.compose(&path).compose(local))
+}
+
 /// The member index that owns interface `iface` in this graph (or `None`).
 pub fn interface_owner(design: &Design, iface: usize) -> Option<usize> {
     let owner = member_owner_map(design, &top_level_members(design));

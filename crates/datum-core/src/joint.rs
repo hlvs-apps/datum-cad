@@ -1889,6 +1889,23 @@ impl AnalyticProof {
         }
         s
     }
+
+    /// The proof with every PASSING verdict voided by the feature-integrity failure
+    /// `by`: on altered geometry the analytic (beam / retention / free-motion) model
+    /// proves nothing, so each such line becomes a FAIL carrying `by`'s code.
+    pub fn voided(mut self, by: &ProofLine) -> Self {
+        let detail = format!(
+            "NOT CERTIFIED — the joint's features are not the builder's in these parts \
+             ({}: see `intact`); the analytic model describes the builder's features only",
+            by.code
+        );
+        for l in [&mut self.assembleable, &mut self.retained, &mut self.free] {
+            if l.status == Status::Pass {
+                *l = ProofLine::fail(by.code, None, detail.clone(), by.fix.clone());
+            }
+        }
+        self
+    }
 }
 
 /// The worst-case numbers a proof works with: each part's size tolerance and the
@@ -2800,7 +2817,7 @@ pub fn analytic_diagnostics(
             }
         }
     }
-    out.extend(unjoined_features(design));
+    out.extend(unjoined_features(design, graph));
     out
 }
 
@@ -2820,9 +2837,11 @@ fn world_opening_axis(
 }
 
 /// Review 7: builder features USED in the design (fused / cut into something) but never
-/// passed to `joint(...)` are never proven — `W0723` per joint builder, `E0738` when both
-/// a moving and a receiving feature of one builder are used unjoined (a mating pair).
-fn unjoined_features(design: &Design) -> Vec<Diagnostic> {
+/// passed to `joint(...)` are never proven — `W0723` per feature; `E0738` when an unjoined
+/// moving feature and an unjoined receiving feature of one builder sit on the SAME joint
+/// frame in the solved assembly (a ball placed in its socket and never joined: clearly a
+/// mating pair).
+fn unjoined_features(design: &Design, graph: &crate::assembly::AssemblyGraph) -> Vec<Diagnostic> {
     let joined: Vec<ShapeId> = design
         .connectors
         .iter()
@@ -2845,52 +2864,83 @@ fn unjoined_features(design: &Design) -> Vec<Diagnostic> {
             }
         }
     }
-    // Per joint: (unjoined mover used, unjoined receiver used).
-    let mut per: Vec<(bool, bool)> = vec![(false, false); design.joints.len()];
+    let mut loose: Vec<(usize, JointSide, ShapeId)> = Vec::new();
     for (i, s) in design.shapes.iter().enumerate() {
         if !used[i] || joined.contains(&s.id) {
             continue;
         }
         if let Some((k, side)) = trace_feature(design, s.id) {
-            if let Some(slot) = per.get_mut(k) {
-                match side {
-                    JointSide::Mover => slot.0 = true,
-                    JointSide::Receiver => slot.1 = true,
-                }
+            loose.push((k, side, s.id));
+        }
+    }
+    if loose.is_empty() {
+        return Vec::new();
+    }
+    let solved = crate::assembly::solve(design, graph);
+    let world = |k: usize, side: JointSide, shape: ShapeId| -> Option<Transform> {
+        let spec = design.joints.get(k)?;
+        let base = if side == JointSide::Mover {
+            spec.mover
+        } else {
+            spec.receiver
+        };
+        let local = placed_joint_frame(design, base, shape).ok()?;
+        crate::assembly::shape_world_frame(design, graph, &solved, shape, &local)
+    };
+    let mut paired = vec![false; loose.len()];
+    let mut out = Vec::new();
+    for a in 0..loose.len() {
+        for b in 0..loose.len() {
+            let ((ka, sa, xa), (kb, sb, xb)) = (loose[a], loose[b]);
+            if ka != kb || sa != JointSide::Receiver || sb != JointSide::Mover {
+                continue;
+            }
+            let (Some(fa), Some(fb)) = (world(ka, sa, xa), world(kb, sb, xb)) else {
+                continue;
+            };
+            let gap = (0..3)
+                .map(|i| (fa.trans[i] - fb.trans[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if gap <= 1e-3 {
+                paired[a] = true;
+                paired[b] = true;
+                let spec = &design.joints[ka];
+                let (mn, rn) = spec.kind.feature_names();
+                out.push(error(
+                    "E0738",
+                    format!(
+                        "a `{mn}` sits in a `{rn}` of this {} (the same joint centre in the \
+                         assembly) but they are never joined: the pair is never proven (it could \
+                         fall apart). Join the placed features with `joint({rn}_feature, \
+                         {mn}_feature);`",
+                        spec.label()
+                    ),
+                    spec.span,
+                ));
             }
         }
     }
-    let mut out = Vec::new();
-    for (k, (m, r)) in per.into_iter().enumerate() {
+    for (i, &(k, side, _)) in loose.iter().enumerate() {
+        if paired[i] {
+            continue;
+        }
         let Some(spec) = design.joints.get(k) else {
             continue;
         };
         let (mn, rn) = spec.kind.feature_names();
-        if m && r {
-            out.push(error(
-                "E0738",
+        out.push(
+            Diagnostic::warning(
                 format!(
-                    "this {}'s `{mn}` and `{rn}` are both built into parts but never joined: \
-                     the pair is never proven (it could fall apart). Join the placed features \
-                     with `joint({rn}_feature, {mn}_feature);`",
+                    "a placed `{}` of this {} is built into a part but never joined with \
+                     `joint(...)`, so nothing about it is proven",
+                    if side == JointSide::Mover { mn } else { rn },
                     spec.label()
                 ),
                 spec.span,
-            ));
-        } else if m || r {
-            out.push(
-                Diagnostic::warning(
-                    format!(
-                        "a `{}` of this {} is built into a part but never joined with \
-                         `joint(...)`, so nothing about it is proven",
-                        if m { mn } else { rn },
-                        spec.label()
-                    ),
-                    spec.span,
-                )
-                .with_code("W0723"),
-            );
-        }
+            )
+            .with_code("W0723"),
+        );
     }
     out
 }
@@ -3426,12 +3476,19 @@ fn prove_kernel_one(
     let intact = match (f_m, f_s) {
         (Some(f_m), Some(f_s)) => {
             let (m, r) = spec.kind.feature_names();
-            let a = feature_intact(backend, f_s, s_h, r, &site.names.0);
-            if a.status == Status::Pass {
-                feature_intact(backend, f_m, m_h, m, &site.names.1)
-            } else {
-                a
+            let mut line = feature_intact(backend, f_s, s_h, r);
+            if line.status == Status::Pass {
+                line = feature_intact(backend, f_m, m_h, m);
             }
+            // REVIEW 9 — the other direction: nothing ADDED into the joint's keep-out
+            // space (finger flex room, cavity, insertion path) by either part.
+            if line.status == Status::Pass {
+                line = keep_out_clear(backend, spec, &w, s_h, f_s, JointSide::Receiver);
+            }
+            if line.status == Status::Pass {
+                line = keep_out_clear(backend, spec, &w, m_h, f_m, JointSide::Mover);
+            }
+            line
         }
         _ => ProofLine::indeterminate(
             "the joint features could not be placed in the kernel".into(),
@@ -3459,6 +3516,229 @@ fn prove_kernel_one(
     }
 }
 
+/// REVIEW 10 — what remains of a part once its joint feature is taken away: the
+/// BOOLEAN difference `whole \ feature`, measured (never a comparison of volumes, which
+/// a part that lost some of its feature and gained elsewhere would fool). `Ok(None)` only
+/// when the difference is truly empty (measured, or the feature encloses the whole part).
+fn part_rest(
+    backend: &mut impl crate::geom::GeometryBackend,
+    whole: crate::geom::Handle,
+    feat: crate::geom::Handle,
+) -> Result<Option<crate::geom::Handle>, String> {
+    match backend.cut(whole, feat) {
+        Ok(h) => {
+            let v = backend.volume(h).map_err(|e| e.to_string())?;
+            if v <= 1e-6 {
+                Ok(None)
+            } else {
+                Ok(Some(h))
+            }
+        }
+        Err(e) => {
+            // An empty difference may surface as a kernel error: accept it only when the
+            // feature measurably encloses the whole part.
+            let vw = backend.volume(whole).map_err(|x| x.to_string())?;
+            let c = backend
+                .common_volume(whole, feat)
+                .map_err(|x| x.to_string())?;
+            if vw - c <= 1e-6 * vw.max(1.0) {
+                Ok(None)
+            } else {
+                Err(e.to_string())
+            }
+        }
+    }
+}
+
+/// The overlap (mm³) a part's other material may have with the joint's keep-out space.
+const KEEP_OUT_TOL: f64 = 0.01;
+
+/// The joint's KEEP-OUT space for one side, in the joint frame then placed by `w`: the
+/// space no material of that part other than its own joint feature may occupy, or the
+/// proofs (beam model, retention, certified interference) do not describe the part.
+///  - RECEIVER: snap — the fingers' (jaws') flex room out to the worst deflection plus the
+///    running clearance, root to lip, and the insertion path above the opening; keyed —
+///    the cavity / bore and the slot with its insertion path.
+///  - MOVER: the receiver feature's hull (with the snap flex room) — the moving part's
+///    body must stay out of the socket / barrel / clip.
+fn keep_out_solids(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    side: JointSide,
+) -> Option<Vec<crate::geom::Handle>> {
+    let dm = &spec.dims;
+    let c = spec.sizing.running_clearance.value;
+    let tol = size_tolerance(&spec.sizing);
+    let flex = if spec.style.is_snap() {
+        snap_deflection(spec, tol, tol) + c
+    } else {
+        c
+    };
+    let cyl_z = |backend: &mut _, r: f64, z0: f64, z1: f64| -> Option<crate::geom::Handle> {
+        let h = crate::geom::GeometryBackend::cylinder(backend, 2.0 * r, z1 - z0).ok()?;
+        crate::geom::GeometryBackend::translate(backend, h, 0.0, 0.0, z0).ok()
+    };
+    let boxed = |backend: &mut _,
+                 x: (f64, f64),
+                 y: (f64, f64),
+                 z: (f64, f64)|
+     -> Option<crate::geom::Handle> {
+        let h =
+            crate::geom::GeometryBackend::box3(backend, x.1 - x.0, y.1 - y.0, z.1 - z.0).ok()?;
+        crate::geom::GeometryBackend::translate(backend, h, x.0, y.0, z.0).ok()
+    };
+    let path_top = dm.mover_top;
+    let mut out = Vec::new();
+    match (spec.kind, spec.style, side) {
+        (JointKind::Ball, JointStyle::Snap { .. }, JointSide::Receiver) => {
+            let r_out = dm.finger_ri + dm.finger_t + flex;
+            // Up to just above the hooks: material fused onto the finger tips braces them.
+            out.push(cyl_z(backend, r_out, dm.finger_root, dm.lip_top + c)?);
+            out.push(crate::geom::GeometryBackend::sphere(backend, dm.cavity_d).ok()?);
+            out.push(cyl_z(backend, dm.cavity_d / 2.0, dm.lip_top, path_top)?);
+        }
+        (JointKind::Ball, JointStyle::Keyed, JointSide::Receiver) => {
+            out.push(crate::geom::GeometryBackend::sphere(backend, dm.cavity_d).ok()?);
+            out.push(boxed(
+                backend,
+                (-dm.opening / 2.0, dm.opening / 2.0),
+                (-dm.length / 2.0, dm.length / 2.0),
+                (0.0, path_top),
+            )?);
+        }
+        (JointKind::Ball, style, JointSide::Mover) => {
+            let r_out = match style {
+                JointStyle::Snap { .. } => dm.finger_ri + dm.finger_t + flex,
+                JointStyle::Keyed => dm.receiver_width / 2.0 + c,
+            };
+            out.push(cyl_z(backend, r_out, -dm.receiver_bottom, dm.lip_top)?);
+        }
+        (JointKind::Hinge, style, side) => {
+            let w = dm.length / 2.0;
+            let half_y = match style {
+                JointStyle::Snap { .. } => dm.finger_ri + dm.finger_t + flex,
+                JointStyle::Keyed => dm.receiver_width / 2.0 + c,
+            };
+            // The pin's bore / cradle along the hinge axis (joint X), over the feature's
+            // own length (beyond it the pin and cheeks are the free-bodies proof's).
+            let bore = |backend: &mut _| -> Option<crate::geom::Handle> {
+                let b =
+                    crate::geom::GeometryBackend::cylinder(backend, dm.cavity_d, 2.0 * w).ok()?;
+                let b = crate::geom::GeometryBackend::rotate(
+                    backend,
+                    b,
+                    0.0,
+                    1.0,
+                    0.0,
+                    std::f64::consts::FRAC_PI_2,
+                )
+                .ok()?;
+                crate::geom::GeometryBackend::translate(backend, b, -w, 0.0, 0.0).ok()
+            };
+            match (style, side) {
+                (JointStyle::Snap { .. }, JointSide::Receiver) => {
+                    out.push(boxed(
+                        backend,
+                        (-w, w),
+                        (-half_y, half_y),
+                        (dm.finger_root, dm.lip_top + c),
+                    )?);
+                    out.push(bore(backend)?);
+                    let r = dm.cavity_d / 2.0;
+                    out.push(boxed(backend, (-w, w), (-r, r), (dm.lip_top, path_top))?);
+                }
+                (JointStyle::Keyed, JointSide::Receiver) => {
+                    out.push(bore(backend)?);
+                    let o = dm.opening / 2.0;
+                    out.push(boxed(backend, (-w, w), (-o, o), (0.0, path_top))?);
+                }
+                (_, JointSide::Mover) => {
+                    out.push(boxed(
+                        backend,
+                        (-w, w),
+                        (-half_y, half_y),
+                        (-dm.receiver_bottom, dm.lip_top),
+                    )?);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// REVIEW 9 — nothing of `part` but its own joint feature lies in the joint's keep-out
+/// space ([`keep_out_solids`]): `vol((part \ feature) ∩ keep-out) ≤` [`KEEP_OUT_TOL`].
+/// Added material (a collar bracing the fingers, a post in the cavity, a body inside the
+/// socket) is `E0739` — the beam model, the retention proof and the certified insertion
+/// interference no longer describe the part.
+fn keep_out_clear(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    w: &Transform,
+    part: crate::geom::Handle,
+    feature: crate::geom::Handle,
+    side: JointSide,
+) -> ProofLine {
+    let (m, r) = spec.kind.feature_names();
+    let whose = if side == JointSide::Mover { m } else { r };
+    let res = (|| -> Result<Option<(f64, String)>, String> {
+        let Some(rest) = part_rest(backend, part, feature)? else {
+            return Ok(None);
+        };
+        let solids =
+            keep_out_solids(backend, spec, side).ok_or("the keep-out space could not be built")?;
+        for k in solids {
+            let k = apply_transform(backend, k, w).map_err(|e| e.to_string())?;
+            let v = backend.common_volume(rest, k).map_err(|e| e.to_string())?;
+            if v > KEEP_OUT_TOL {
+                let place = backend
+                    .intersect(rest, k)
+                    .ok()
+                    .and_then(|x| backend.measure_bbox(x).ok())
+                    .map(|b| {
+                        format!(
+                            " around x {}..{}, y {}..{}, z {}..{} mm",
+                            num(b.min[0]),
+                            num(b.max[0]),
+                            num(b.min[1]),
+                            num(b.max[1]),
+                            num(b.min[2]),
+                            num(b.max[2])
+                        )
+                    })
+                    .unwrap_or_default();
+                return Ok(Some((v, place)));
+            }
+        }
+        Ok(None)
+    })();
+    match res {
+        Ok(None) => ProofLine::pass(
+            None,
+            format!("both features are intact and nothing else occupies the joint's keep-out space ({whose} side checked)"),
+        ),
+        Ok(Some((v, place))) => ProofLine::fail(
+            "E0739",
+            Some(-v),
+            format!(
+                "material ADDED into the joint's keep-out space on the {whose} side: {}mm³ of the \
+                 part (not the joint feature){place} occupies the {} — the joint's proofs no \
+                 longer describe the part",
+                num(v),
+                if spec.style.is_snap() {
+                    "fingers' flex room / cavity / insertion path"
+                } else {
+                    "cavity / slot / insertion path"
+                }
+            ),
+            "keep the part's other material out of the joint's space (do not fuse collars, \
+             posts or bodies into the socket / barrel or the room its fingers flex into)"
+                .to_string(),
+        ),
+        Err(e) => ProofLine::indeterminate(format!("keep-out space unmeasured: {e}"), String::new()),
+    }
+}
+
 /// The material a placed joint feature may lose in its part before it counts as
 /// ALTERED (mm³): boolean round-off on the exact shared faces, far below any lip.
 fn integrity_tolerance(feature_volume: f64) -> f64 {
@@ -3475,7 +3755,6 @@ fn feature_intact(
     f: crate::geom::Handle,
     part: crate::geom::Handle,
     what: &str,
-    part_name: &str,
 ) -> ProofLine {
     let measured = (|| -> Result<(f64, f64), String> {
         let v = backend.volume(f).map_err(|e| e.to_string())?;
@@ -3496,7 +3775,7 @@ fn feature_intact(
         return ProofLine::pass(
             Some(lost),
             format!(
-                "the {what} is intact in `{part_name}` (lost {}mm³ of {}mm³)",
+                "the {what} is intact in its part (lost {}mm³ of {}mm³)",
                 num(lost),
                 num(v)
             ),
@@ -3522,7 +3801,7 @@ fn feature_intact(
         "E0736",
         Some(-lost),
         format!(
-            "the joint's {what} is NOT INTACT in `{part_name}`: {}mm³ of it is missing{place} — a \
+            "the joint's {what} is NOT INTACT in its part: {}mm³ of it is missing{place} — a \
              later `cut` or trim altered the joint, so none of its proofs apply",
             num(lost)
         ),
@@ -3640,6 +3919,15 @@ fn probe_lift(
     Ok(false)
 }
 
+/// The KERNEL CROSS-CHECK: the real parts, lifted along the opening axis at the
+/// operating poses of [`probe_poses`] and pulled in the 26 cube directions at the neutral
+/// pose, must be blocked. It is a CONSISTENCY check on sampled poses, not the proof: the
+/// retention proof is the certified analytic one, and it transfers to the real parts
+/// because feature integrity checks both directions exactly (booleans, review 9/10) —
+/// nothing of either feature removed (`E0736`), nothing added in the joint's keep-out
+/// space (`E0739`) — and retention is MONOTONE in material outside that space (more
+/// receiver can only block more). Free motion over the whole operating set is certified
+/// separately ([`free_bodies`]: Lipschitz over twist and tilt).
 fn cross_check(
     backend: &mut impl crate::geom::GeometryBackend,
     spec: &JointSpec,
@@ -4023,6 +4311,38 @@ fn swept_box_clear(
     ok
 }
 
+/// The region the mover FEATURE can sweep over the operating set (sound): within its
+/// reach of the centre, and — a ball — never below `z = −R` (its sphere stays put, its
+/// thinner neck starts above the centre and tilts less than 90°); — a hinge — within its
+/// axial extent (a turn about the pin axis keeps every point's `x`).
+fn feature_swept_region(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    w: &Transform,
+    f_m: crate::geom::Handle,
+    reach: f64,
+) -> Option<crate::geom::Handle> {
+    let ball = backend.sphere(2.0 * (reach + 0.01)).ok()?;
+    let big = reach + 1.0;
+    let cut_box = match spec.kind {
+        JointKind::Ball => {
+            let r = spec.dims.d / 2.0 + 0.01;
+            let b = backend.box3(2.0 * big, 2.0 * big, big + r).ok()?;
+            backend.translate(b, -big, -big, -r).ok()?
+        }
+        JointKind::Hinge => {
+            let local = apply_transform(backend, f_m, &w.inverse()).ok()?;
+            let bb = tight_box(backend, local)?;
+            let b = backend
+                .box3(bb.max[0] - bb.min[0] + 0.02, 2.0 * big, 2.0 * big)
+                .ok()?;
+            backend.translate(b, bb.min[0] - 0.01, -big, -big).ok()?
+        }
+    };
+    let region = backend.intersect(ball, cut_box).ok()?;
+    apply_transform(backend, region, w).ok()
+}
+
 /// One piece of a moving body for the free-motion proof: its handle and the radii
 /// `[r_lo, r_hi]` (from the joint centre) its material is known to lie within.
 #[derive(Clone, Copy, Debug)]
@@ -4172,18 +4492,7 @@ fn free_bodies(
     let o = w.trans;
     // The two pairs the analytic proof does not cover. A part that IS its feature has
     // no rest (the cut is empty) — that pair is then vacuous.
-    let rest = |backend: &mut _, whole, feat| -> Result<Option<crate::geom::Handle>, String> {
-        let whole_v = crate::geom::GeometryBackend::volume(backend, whole)
-            .map_err(|e: crate::geom::GeometryError| e.to_string())?;
-        let feat_v = crate::geom::GeometryBackend::volume(backend, feat)
-            .map_err(|e: crate::geom::GeometryError| e.to_string())?;
-        if whole_v - feat_v <= 1e-6 * whole_v.max(1.0) {
-            return Ok(None);
-        }
-        crate::geom::GeometryBackend::cut(backend, whole, feat)
-            .map(Some)
-            .map_err(|e| e.to_string())
-    };
+    let rest = |backend: &mut _, whole, feat| part_rest(backend, whole, feat);
     let unmeasured =
         |e: String| ProofLine::indeterminate(format!("free motion unmeasured: {e}"), String::new());
     let t_rest = std::time::Instant::now();
@@ -4258,7 +4567,16 @@ fn free_bodies(
                 .ok()
                 .and_then(|l| tight_box(backend, l))
                 .is_some_and(|b| b.max[2] < -(spec.dims.d / 2.0) - KERNEL_CONTACT_MM);
-        if reach_clear || below {
+        // The mover feature's swept region over the WHOLE set (a ball: its reach ball
+        // above `z = −R`; a hinge: its reach ball within the pin's axial slab — a turn
+        // about the axis keeps `x`) against the receiver's rest.
+        let swept_clear = !reach_clear
+            && !below
+            && fm_reach.is_finite()
+            && feature_swept_region(backend, spec, w, f_m, fm_reach)
+                .and_then(|region| backend.distance(region, sr).ok())
+                .is_some_and(|d| d > KERNEL_CONTACT_MM);
+        if reach_clear || below || swept_clear {
             enveloped += 1;
         } else {
             if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
@@ -4445,12 +4763,19 @@ impl JointRow {
     /// The joined status of every proof of the joint.
     pub fn status(&self) -> Status {
         worst(
-            self.analytic.status(),
+            worst(self.analytic.status(), self.kernel.intact.status),
             worst(
                 self.kernel.cross_check.status,
                 self.kernel.free_bodies.status,
             ),
         )
+    }
+
+    /// Whether the joint's features are NOT the builder's in their parts (feature
+    /// integrity FAIL, `E0736` / `E0739`): no beam-model verdict and no certified
+    /// insertion interference may stand on such geometry.
+    pub fn altered(&self) -> bool {
+        self.kernel.intact.status == Status::Fail
     }
 }
 
@@ -4558,7 +4883,13 @@ impl JointReport {
                     l.detail
                 ));
             }
-            if let Some(sn) = &r.analytic.snap {
+            if r.altered() && r.analytic.snap.is_some() {
+                t.push_str(&format!(
+                    "    {:<13} NOT PROVEN — the feature was altered (see `intact`) vs {}N required\n",
+                    "hold",
+                    num(r.hold.0)
+                ));
+            } else if let Some(sn) = &r.analytic.snap {
                 let spec_hold = r.hold;
                 t.push_str(&format!(
                     "    {:<13} pull-out ≥ {}N proven vs {}N required{}\n",
@@ -4641,6 +4972,14 @@ pub fn report_with(
     for ((site, a), k) in analytic.into_iter().zip(kernel) {
         let Some(spec) = design.joints.get(site.joint) else {
             continue;
+        };
+        // REVIEW 9: an altered feature (intact FAIL) voids every analytic verdict — the
+        // beam model, the retention and free-motion proofs describe the BUILDER's
+        // features, not these parts.
+        let a = if k.intact.status == Status::Fail {
+            a.voided(&k.intact)
+        } else {
+            a
         };
         rows.push(JointRow {
             label: spec.label(),
@@ -5222,9 +5561,17 @@ mod tests {
             "{:?}",
             r.diagnostics
         );
-        let both = "fn main() { process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); \
+        // A ball placed in its socket (glued parts put the two centres together) but
+        // never joined: a clear mating pair.
+        let both = "struct Pad { w: Length }
+                    fn main() { process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); \
                     let a = fuse(box(30mm, 30mm, 4mm), move(j.socket, 15mm, 15mm, 4mm + j.receiver_bottom)); \
-                    let b = fuse(move(box(30mm, 30mm, 3mm), 0mm, 0mm, 40mm), move(j.ball, 15mm, 15mm, 40mm - j.mover_top)); \
+                    let b = fuse(move(box(30mm, 30mm, 3mm), 0mm, 0mm, 4mm + j.receiver_bottom + j.mover_top), \
+                                 move(j.ball, 15mm, 15mm, 4mm + j.receiver_bottom)); \
+                    let la = move(box(1mm, 1mm, 1mm), 0mm, 0mm, 4mm); \
+                    provide(a.top, Pad { w: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 0mm)); \
+                    provide(b.bottom, Pad { w: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 0mm)); \
+                    glue(a.top, b.bottom); \
                     emit assembly(a, b); }";
         let r = compile(both);
         assert!(

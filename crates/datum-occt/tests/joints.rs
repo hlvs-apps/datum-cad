@@ -188,15 +188,17 @@ fn an_over_depth_interference_still_collides() {
 
 #[test]
 fn a_socket_cut_open_later_is_caught_by_the_kernel_cross_check() {
-    // The hooks are cut away after the socket was placed: the analytic proof (which
-    // trusts the builder's geometry) says retained, the real geometry lets the ball
-    // out — E0735, never silently trusted.
+    // The hooks are cut away after the socket was placed: the real geometry lets the
+    // ball out — E0735, never silently trusted — and the analytic proof (which describes
+    // the builder's geometry) is voided by the integrity failure (review 9).
     let cup = "cut(fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock), \
                move(cylinder(11.5mm, 20mm, datum_z()), 10mm, 0mm, 4mm + j.receiver_bottom))";
     let d = design(&pair("process fdm;", SNAP, cup, ""));
     let r = report(&d);
     let row = &r.rows[0];
-    assert_eq!(row.analytic.retained.status, Status::Pass);
+    assert_eq!(row.kernel.intact.code, "E0736", "{:#?}", row.kernel.intact);
+    assert_eq!(row.analytic.retained.status, Status::Fail);
+    assert_eq!(row.analytic.retained.code, "E0736");
     assert_eq!(
         row.kernel.cross_check.status,
         Status::Fail,
@@ -277,4 +279,204 @@ fn a_socket_trimmed_to_thin_fingers_is_not_intact() {
     let r = report(&d);
     let row = &r.rows[0];
     assert_eq!(row.kernel.intact.code, "E0736", "{:#?}", row.kernel.intact);
+}
+
+#[test]
+fn a_collar_fused_around_the_fingers_is_added_material_e0739() {
+    // Review 9 (probe): a collar fused into the socket fills the slits and the room the
+    // fingers flex into. Nothing of the feature is REMOVED, but the beam model no longer
+    // describes the part: E0739, every analytic verdict voided, and no certified
+    // insertion interference (the uncarved snap push collides).
+    let collar = "move(cut(cylinder(j.receiver_width + 4mm, j.receiver_bottom + 3mm, datum_z()), \
+                  cylinder(12mm, j.receiver_bottom + 3mm, datum_z())), 10mm, 0mm, 4mm)";
+    let cup = format!("fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, {collar})");
+    let d = design(&pair("process fdm;", SNAP, &cup, ""));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.intact.status, Status::Fail, "{:#?}", row.kernel);
+    assert_eq!(row.kernel.intact.code, "E0739", "{:#?}", row.kernel.intact);
+    assert!(
+        row.kernel.intact.detail.contains("socket"),
+        "{}",
+        row.kernel.intact.detail
+    );
+    assert!(row.altered());
+    for l in [
+        &row.analytic.assembleable,
+        &row.analytic.retained,
+        &row.analytic.free,
+    ] {
+        assert_eq!(l.status, Status::Fail, "{l:#?}");
+        assert_eq!(l.code, "E0739");
+    }
+    assert!(
+        r.render_table().contains("NOT PROVEN"),
+        "{}",
+        r.render_table()
+    );
+    assert_eq!(row.status(), Status::Fail);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let o = datum_core::insertion::solve_order_with(
+        &d,
+        &graph,
+        &solved,
+        &mut OcctBackend::new(),
+        &[row.site.connector],
+    );
+    assert!(o.has_no_order(), "{o:#?}");
+    // The intact original (no collar) passes the keep-out check on both sides.
+    let d = design(&pair("process fdm;", SNAP, "", ""));
+    let r = report(&d);
+    assert_eq!(
+        r.rows[0].kernel.intact.status,
+        Status::Pass,
+        "{:#?}",
+        r.rows[0].kernel
+    );
+}
+
+/// The review-10 probe: a full-twist snap ball whose mover is the ball + neck + a 14×1×1 mm
+/// flag along joint `+X` at `z = j.mover_top`, and a receiver post at joint `x 8..9, y 8..9`
+/// rising through the flag's height from the base plate — the flag jams on the post about
+/// 45° into the twist. (The review's post at `x, y 6..7` lies inside this socket's finger
+/// flex room — `E0739` — so it is moved out to isolate the twist.) `cut_hemisphere` also
+/// cuts away the ball's lower half.
+fn flag_and_post(cut_hemisphere: bool) -> String {
+    // The cut is made AFTER placing (a `joint` operand is the placed feature itself).
+    let body = if cut_hemisphere {
+        "cut(ball, move(box(20mm, 20mm, 10mm), 0mm, -10mm, j.receiver_bottom - 6mm))"
+    } else {
+        "ball"
+    };
+    format!(
+        "fn main() {{
+            process fdm;
+            let j = ball_joint(10mm, 0deg, 360deg, snap, pla);
+            let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+            let post = move(box(1mm, 1mm, j.receiver_bottom + j.mover_top + 2mm), 18mm, 8mm, 4mm);
+            let cup = fuse(move(box(20mm, 20mm, 4mm), 0mm, -10mm, 0mm), sock, post);
+            cup.material = pla;
+            let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
+            let flag = move(box(14mm, 1mm, 1mm), 10mm, -0.5mm, 4mm + j.receiver_bottom + j.mover_top);
+            let hanger = fuse({body}, flag);
+            hanger.material = pla;
+            joint(sock, ball);
+            emit assembly(cup, hanger);
+        }}"
+    )
+}
+
+#[test]
+fn a_flag_that_jams_on_a_post_mid_twist_is_caught() {
+    // Review 10 (probe): the free motion is CERTIFIED over the whole twist range (not a
+    // few fixed angles) — the flag meets the post ~45° in: E0734.
+    let d = design(&flag_and_post(false));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(
+        row.kernel.intact.status,
+        Status::Pass,
+        "{:#?}",
+        row.kernel.intact
+    );
+    assert_eq!(
+        row.kernel.free_bodies.status,
+        Status::Fail,
+        "{:#?}",
+        row.kernel.free_bodies
+    );
+    assert_eq!(row.kernel.free_bodies.code, "E0734");
+    assert_eq!(row.status(), Status::Fail);
+    // With the ball's lower hemisphere cut away too, the BOOLEAN difference (not a volume
+    // comparison) shows the ball is not intact: E0736.
+    let d = design(&flag_and_post(true));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.intact.code, "E0736", "{:#?}", row.kernel.intact);
+    assert!(
+        row.kernel.intact.detail.contains("ball"),
+        "{}",
+        row.kernel.intact.detail
+    );
+    assert_eq!(row.status(), Status::Fail);
+}
+
+/// A short open hanging-ball chain of `pairs` cups + `pairs` hangers (2·pairs − 1 joints).
+fn chain(pairs: usize) -> String {
+    format!(
+        "fn cup(j: Joint) -> (Solid, Solid, Solid) {{
+            let s0 = move(j.socket, 0mm, 0mm, 4mm + j.receiver_bottom);
+            let s1 = move(j.socket, 20mm, 0mm, 4mm + j.receiver_bottom);
+            return (fuse(move(box(20mm, 8mm, 4mm), 0mm, -4mm, 0mm), s0, s1), s0, s1);
+        }}
+        fn hanger(j: Joint) -> (Solid, Solid, Solid) {{
+            let b0 = move(j.ball, 0mm, 0mm, 4mm + j.receiver_bottom);
+            let b1 = move(j.ball, 20mm, 0mm, 4mm + j.receiver_bottom);
+            return (fuse(move(box(20mm, 8mm, 3mm), 0mm, -4mm, 4mm + j.receiver_bottom + j.mover_top), b0, b1), b0, b1);
+        }}
+        fn body_of(t: (Solid, Solid, Solid)) -> Solid {{ let (b, x, y) = t; return b; }}
+        fn main() {{
+            process fdm;
+            let j = ball_joint(10mm, 20deg, 30deg, keyed);
+            let cups = [cup(j) for i in 0..{pairs}];
+            let hangers = [hanger(j) for i in 0..{pairs}];
+            for i in 0..{pairs} {{
+                let (a, a0, a1) = cups[i];
+                let (b, b0, b1) = hangers[i];
+                joint(a1, b0);
+            }}
+            for i in 0..{last} {{
+                let (a, a0, a1) = cups[i + 1];
+                let (b, b0, b1) = hangers[i];
+                joint(a0, b1);
+            }}
+            emit assembly(..concat([body_of(cups[i]) for i in 0..{pairs}], [body_of(hangers[i]) for i in 0..{pairs}]));
+        }}",
+        last = pairs - 1
+    )
+}
+
+#[test]
+fn the_joint_memo_gives_the_same_verdicts_as_proving_every_joint() {
+    // Identical links: the 3 joints of a 4-link chain fall into 2 geometric configurations
+    // (cup→hanger, hanger→cup). Memo on or off, every verdict is identical.
+    let d = design(&chain(2));
+    assert_eq!(
+        d.connectors
+            .iter()
+            .filter(|c| c.kind.joint().is_some())
+            .count(),
+        3
+    );
+    let mut backend = OcctBackend::new();
+    let on = datum_core::joint::report_with(
+        &d,
+        &mut backend,
+        datum_core::joint::KernelOptions { memo: true },
+    );
+    let mut backend = OcctBackend::new();
+    let off = datum_core::joint::report_with(
+        &d,
+        &mut backend,
+        datum_core::joint::KernelOptions { memo: false },
+    );
+    assert_eq!(on.rows.len(), 3);
+    for (a, b) in on.rows.iter().zip(&off.rows) {
+        assert_eq!(a.kernel, b.kernel, "memo changed a verdict");
+        assert_eq!(a.analytic, b.analytic);
+    }
+    assert_eq!(on.render_table(), off.render_table());
+    // Distinct geometry is never shared: the canonical ids of a cup and a hanger differ,
+    // while every cup (resp. hanger) shares one.
+    let canon = datum_core::joint::Canon::new(&d);
+    let graph = datum_core::assembly::build_graph(&d);
+    let ids: Vec<usize> = graph
+        .parts
+        .iter()
+        .map(|p| canon.id(p.shape).unwrap())
+        .collect();
+    assert_eq!(ids[0], ids[1], "two cups");
+    assert_eq!(ids[2], ids[3], "two hangers");
+    assert_ne!(ids[0], ids[2]);
 }

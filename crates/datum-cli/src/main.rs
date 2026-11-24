@@ -1241,7 +1241,7 @@ fn pre_write_gate(design: &datum_core::ir::Design, source: &SourceMap) -> Result
     let report = joint_report(design);
     // Review 2: a joint that cannot be PUT TOGETHER (the snap path or the keyed turn is
     // blocked by another feature) must not be written either.
-    let order = joint_insertion(design);
+    let order = joint_insertion(design, &report);
     joint_gate(&report, order.as_ref(), source, false)
 }
 
@@ -1250,17 +1250,36 @@ fn pre_write_gate(design: &datum_core::ir::Design, source: &SourceMap) -> Result
 /// through its certified interference) — `None` when it has no joint connector.
 fn joint_insertion(
     design: &datum_core::ir::Design,
+    report: &datum_core::joint::JointReport,
 ) -> Option<datum_core::insertion::InsertionOrder> {
     if !design.connectors.iter().any(|c| c.kind.joint().is_some()) {
         return None;
     }
     let graph = datum_core::assembly::build_graph(design);
     let solved = datum_core::assembly::solve(design, &graph);
+    let uncertified = uncertified_joints(report);
     if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
         let mut backend = datum_core::geom::StubBackend::new();
-        return Some(datum_core::insertion::solve_order(design, &graph, &solved, &mut backend));
+        return Some(datum_core::insertion::solve_order_with(
+            design,
+            &graph,
+            &solved,
+            &mut backend,
+            &uncertified,
+        ));
     }
-    Some(insertion_order(design, &graph, &solved))
+    Some(insertion_order_with(design, &graph, &solved, &uncertified))
+}
+
+/// The joint connectors whose features were ALTERED in their parts (`intact` FAIL):
+/// review 9 — no certified insertion interference stands on such geometry.
+fn uncertified_joints(report: &datum_core::joint::JointReport) -> Vec<usize> {
+    report
+        .rows
+        .iter()
+        .filter(|r| r.altered())
+        .map(|r| r.site.connector)
+        .collect()
 }
 
 /// The verdict of a jointed design's insertion order on the proof lattice, with its
@@ -1598,7 +1617,7 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
     } else {
         print!("{}", joints.render_table());
         let mut diags = joints.kernel_diagnostics();
-        let order = joint_insertion(design);
+        let order = joint_insertion(design, &joints);
         let (order_status, order_diag) = insertion_verdict(&joints, order.as_ref());
         diags.extend(order_diag);
         if !diags.is_empty() {
@@ -1882,7 +1901,10 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // one by one, each slid into its seat along its insertion axis (+Z) without
     // colliding with the already-placed parts? Report the found order, or the
     // blocked parts.
-    let order = insertion_order(design, &graph, &solved);
+    // (W5) The retained-joint proofs run first: an ALTERED joint (review 9) gets no
+    // certified insertion interference below.
+    let joints = joint_report(design);
+    let order = insertion_order_with(design, &graph, &solved, &uncertified_joints(&joints));
     println!("{}: {}", order.outcome.label(), order.detail);
     if order.is_ordered() {
         println!(
@@ -1899,7 +1921,6 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // here. (The insert is a CARVING REFERENCE, not an assembled part, so it is correctly
     // absent from the loose-parts / insertion-order checks above.)
     // (W5) RETAINED JOINTS: every joint's analytic + kernel proofs, as a table.
-    let joints = joint_report(design);
     if !joints.is_empty() {
         print!("{}", joints.render_table());
     }
@@ -3547,30 +3568,33 @@ fn accessibility_report(
 /// Search for a collision-free INSERTION ORDER against the best available backend:
 /// the real OCCT kernel under the `occt` feature, else the dependency-free stub
 /// (the order indeterminate once a second part must be cleared — never a silent
-/// "assemblable").
+/// "assemblable"). `uncertified`: the joint connectors whose snap interference is not
+/// certified (see [`uncertified_joints`]).
 #[cfg(feature = "occt")]
-fn insertion_order(
+fn insertion_order_with(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     solved: &datum_core::assembly::SolveResult,
+    uncertified: &[usize],
 ) -> datum_core::insertion::InsertionOrder {
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
-    datum_core::insertion::solve_order(design, graph, solved, &mut backend)
+    datum_core::insertion::solve_order_with(design, graph, solved, &mut backend, uncertified)
 }
 
 /// Without OCCT there is no kernel to clear the insertion samples, so an order
 /// involving a second part is indeterminate (a soft fail), never a silent
 /// "assemblable". A single-part design is trivially ordered.
 #[cfg(not(feature = "occt"))]
-fn insertion_order(
+fn insertion_order_with(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     solved: &datum_core::assembly::SolveResult,
+    uncertified: &[usize],
 ) -> datum_core::insertion::InsertionOrder {
     use datum_core::geom::StubBackend;
     let mut backend = StubBackend::new();
-    datum_core::insertion::solve_order(design, graph, solved, &mut backend)
+    datum_core::insertion::solve_order_with(design, graph, solved, &mut backend, uncertified)
 }
 
 /// VERIFY every `insertion_channel` node against the best available backend: the real

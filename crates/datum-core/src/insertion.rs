@@ -256,6 +256,20 @@ pub fn solve_order(
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
 ) -> InsertionOrder {
+    solve_order_with(design, graph, solved, backend, &[])
+}
+
+/// [`solve_order`] with the joint connectors whose snap interference is NOT certified
+/// (`uncertified`: their features were altered in their parts — the joint report's
+/// `intact` FAIL). Such a joint's partner moves straight, with NO carved interference:
+/// its overlap is a collision like any other (review 9).
+pub fn solve_order_with(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
+) -> InsertionOrder {
     let n = graph.parts.len();
     if n == 0 {
         return InsertionOrder {
@@ -274,7 +288,7 @@ pub fn solve_order(
         .iter()
         .any(|c| crate::assembly::connector_is_located(design, c))
     {
-        return solve_order_located(design, graph, solved, backend);
+        return solve_order_located(design, graph, solved, backend, uncertified);
     }
 
     // Build the assembly once, capturing each member's placed (SEATED) handle — the
@@ -475,6 +489,7 @@ fn solve_order_located(
     graph: &AssemblyGraph,
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
 ) -> InsertionOrder {
     let n = graph.parts.len();
     let indeterminate = |detail: String| InsertionOrder {
@@ -554,7 +569,7 @@ fn solve_order_located(
     // that joint is assembled — a keyed joint turns to its assembly pose first (the
     // turn itself swept against every present part), a snap joint passes its partner's
     // hooks through the CERTIFIED interference region only (OV3).
-    let motions = joint_motions(design, graph, solved, &parents, &handles, backend);
+    let motions = joint_motions(design, graph, solved, &parents, &handles, backend, uncertified);
     let project = |b: &crate::geom::BBox, d: [f64; 3]| -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
@@ -772,6 +787,7 @@ fn joint_motions(
     parents: &[Option<usize>],
     handles: &[Handle],
     backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
 ) -> Vec<JointMotion> {
     let n = graph.parts.len();
     let mut out = vec![JointMotion::Straight; n];
@@ -789,6 +805,11 @@ fn joint_motions(
         let Some(spec) = conn.kind.joint().and_then(|k| design.joints.get(k)) else {
             continue;
         };
+        // An ALTERED joint (its features are not the builder's) has no certified
+        // assembly motion: its partner moves straight and every overlap collides.
+        if uncertified.contains(&edge.connector) {
+            continue;
+        }
         // The receiver is the member owning the connector's first interface.
         let recv = if crate::assembly::interface_owner(design, conn.a) == Some(edge.b) {
             edge.b
