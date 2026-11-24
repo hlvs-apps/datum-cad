@@ -1859,6 +1859,22 @@ pub struct AnalyticProof {
     pub free: ProofLine,
     /// Keyed: the conditional-retention escape (`None` for snap).
     pub escape: Option<Escape>,
+    /// Snap: the worst-case finger numbers (the proven pull-out force is printed next to
+    /// the required hold).
+    pub snap: Option<SnapNumbers>,
+    /// Ball joints: the PHYSICAL tilt stop (the neck meets the socket rim, worst case) and
+    /// — when retention fails at a REACHABLE pose beyond the operating range — that pose
+    /// (review 5: retention must hold wherever the joint can be moved without force).
+    pub reach: Option<Reach>,
+}
+
+/// What lies between a ball joint's operating range and its physical stop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reach {
+    /// The largest tilt (rad) the neck can reach before it touches the rim (worst case).
+    pub stop: f64,
+    /// A reachable pose (words) where retention fails, if any.
+    pub escape: Option<String>,
 }
 
 impl AnalyticProof {
@@ -1895,6 +1911,8 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
         retained: ProofLine::not_run(why),
         free: ProofLine::not_run(why),
         escape: None,
+        snap: None,
+        reach: None,
     };
     // Both parts must resolve FDM settings: the fits come from them.
     let (Some(rs), Some(ms)) = (site.receiver_mfg.fdm, site.mover_mfg.fdm) else {
@@ -1924,7 +1942,9 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
         m: retention_margin(&rs),
     };
     let mut escape = None;
+    let mut snap = None;
     let free = prove_free(spec, &tol);
+    let reach = reach_of(spec, &tol);
     let (assembleable, retained, setup) = match spec.style {
         JointStyle::Keyed => {
             let (a, r, e) = prove_keyed(spec, &tol, rname, mname);
@@ -1951,6 +1971,7 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
                 .receiver_axis
                 .map(|z| z[2].abs() > 1e-6)
                 .unwrap_or(true);
+            snap = snap_numbers(spec, tol.tm, tol.tr, mat, repeated, across);
             prove_snap(spec, &tol, mat, repeated, across, rname)
         }
     };
@@ -1960,7 +1981,116 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
         retained,
         free,
         escape,
+        snap,
+        reach,
     }
+}
+
+/// The value an unreachable pose reads in the reach certification (beyond any width).
+const UNREACHABLE: f64 = 1.0e9;
+
+/// A ball joint's PHYSICAL reach (review 5): the largest tilt at which the neck still
+/// clears the rim (thin neck, wide opening, low lip — the worst case for "how far can
+/// it go"), and for a keyed ball the Lipschitz-certified retention over every tilt up to
+/// that stop in its direction (the slot is narrower across X than along Y) and the
+/// operating twist. A snap ball's sphere is retained alike at every tilt. `None` for a
+/// hinge (it has no tilt).
+fn reach_of(spec: &JointSpec, t: &Tol) -> Option<Reach> {
+    let JointRange::Ball { tilt, twist } = spec.range else {
+        return None;
+    };
+    let dm = &spec.dims;
+    let z = (dm.lip_top - t.tr / 2.0).max(0.0);
+    let n = (dm.neck_d - t.tm).max(0.0) / 2.0;
+    let (hx, hy) = match spec.style {
+        JointStyle::Keyed => ((dm.opening + t.tr) / 2.0, (dm.length + t.tr) / 2.0),
+        JointStyle::Snap { .. } => ((dm.opening + t.tr) / 2.0, (dm.opening + t.tr) / 2.0),
+    };
+    // Does the neck tilted by φ toward ψ still clear the aperture?
+    let clears = |phi: f64, psi: f64| -> bool {
+        let a = [phi.sin() * psi.cos(), phi.sin() * psi.sin(), phi.cos()];
+        if a[2] <= 1e-9 {
+            return false;
+        }
+        let ext = |ai: f64, half: f64| {
+            z * ai.abs() / a[2] + n * (ai * ai + a[2] * a[2]).sqrt() / a[2] <= half
+        };
+        match spec.style {
+            JointStyle::Keyed => ext(a[0], hx) && ext(a[1], hy),
+            // A round opening: the farthest point of the neck section from the axis.
+            JointStyle::Snap { .. } => z * phi.tan() + n / phi.cos() <= hx,
+        }
+    };
+    let stop_toward = |psi: f64| -> f64 {
+        let (mut lo, mut hi) = (tilt.min(1.5), 1.55_f64);
+        if !clears(lo, psi) {
+            return lo;
+        }
+        if clears(hi, psi) {
+            return hi;
+        }
+        for _ in 0..50 {
+            let mid = (lo + hi) / 2.0;
+            if clears(mid, psi) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    };
+    let stop = [0.0, std::f64::consts::FRAC_PI_2]
+        .iter()
+        .map(|&p| stop_toward(p))
+        .fold(0.0, f64::max);
+    let mut escape = None;
+    if spec.style == JointStyle::Keyed && stop > tilt {
+        let tw = twist.min(std::f64::consts::FRAC_PI_2 - 1e-6);
+        let d_min = dm.d - t.tm;
+        let w_min = dm.flats - t.tm;
+        let threshold = dm.opening + t.tr + t.m;
+        let cert = certify_min(
+            [0.0, 0.0, -tw],
+            [stop, std::f64::consts::TAU, tw],
+            threshold,
+            |c: &[f64; 3], rho: f64, _v: f64| {
+                // A box wholly past the largest stop holds no reachable pose.
+                if c[0] - rho > stop {
+                    return UNREACHABLE;
+                }
+                let r = ball_pose(c[0], c[1], c[2]);
+                flatted_width_at(d_min, w_min, (r[0][1].abs() + rho).min(1.0))
+            },
+            ball_pose_radius,
+            |p: &[f64; 3]| {
+                // Only REACHABLE poses count as counterexamples.
+                if !clears(p[0], p[1]) {
+                    return UNREACHABLE;
+                }
+                let r = ball_pose(p[0], p[1], p[2]);
+                flatted_width(d_min, w_min, [r[0][1], r[1][1], r[2][1]], [1.0, 0.0, 0.0])
+            },
+            CERTIFY_BUDGET,
+        );
+        escape = match cert {
+            Certified::Fail { at, .. } => Some(format!(
+                "tilted {}° toward {}° with {}° of twist (reachable: the neck only meets the \
+                 rim at {}°)",
+                deg(at[0]),
+                deg(at[1]),
+                deg(at[2]),
+                deg(stop)
+            )),
+            Certified::Indeterminate { .. } => Some(format!(
+                "possibly beyond the {}° operating tilt (retention up to the {}° stop could not \
+                 be decided)",
+                deg(tilt),
+                deg(stop)
+            )),
+            Certified::Pass { .. } => None,
+        };
+    }
+    Some(Reach { stop, escape })
 }
 
 /// FREE (closed form): no binding at worst case (feature at +tol in a cavity at −tol),
@@ -2374,7 +2504,13 @@ pub struct FingerNumbers {
 ///
 /// A geometry outside the model (`1.5 k e/L ≥ 0.9`) yields a non-finite strain — the
 /// proof reads it INDETERMINATE, never a number.
-pub fn snap_numbers_with(dm: &JointDims, kind: JointKind, tm: f64, tr: f64, e: f64) -> FingerNumbers {
+pub fn snap_numbers_with(
+    dm: &JointDims,
+    kind: JointKind,
+    tm: f64,
+    tr: f64,
+    e: f64,
+) -> FingerNumbers {
     let n = dm.fingers as f64;
     let delta = ((dm.d + tm) - (dm.opening - tr)) / 2.0;
     let (i_max, c_max, a_max) = section_worst(dm, kind, tr, true);
@@ -2392,7 +2528,10 @@ pub fn snap_numbers_with(dm: &JointDims, kind: JointKind, tm: f64, tr: f64, e: f
     let tan_first = if romin > rmax / std::f64::consts::SQRT_2 {
         (rmax * rmax - romin * romin).max(0.0).sqrt() / romin
     } else {
-        LEAD_ANGLE_DEG.to_radians().tan().max((rmax * rmax - romin * romin).max(0.0).sqrt() / romin)
+        LEAD_ANGLE_DEG
+            .to_radians()
+            .tan()
+            .max((rmax * rmax - romin * romin).max(0.0).sqrt() / romin)
     };
     if MU_MAX * tan_first >= 1.0 {
         return FingerNumbers {
@@ -2408,8 +2547,8 @@ pub fn snap_numbers_with(dm: &JointDims, kind: JointKind, tm: f64, tr: f64, e: f
         (f64::NAN, f64::NAN)
     } else {
         let p = 3.0 * e * i_max * delta / (l_min.powi(3) * (1.0 - closing));
-        let bend = 3.0 * delta * c_max / (l_min * l_min) * (1.0 - k_ins * ecc / l_min)
-            / (1.0 - closing);
+        let bend =
+            3.0 * delta * c_max / (l_min * l_min) * (1.0 - k_ins * ecc / l_min) / (1.0 - closing);
         let axial = k_ins * p / (e * a_max);
         (bend + axial, n * k_ins * p)
     };
@@ -2635,6 +2774,123 @@ pub fn analytic_diagnostics(
         }
         let proof = prove_analytic(spec, &site);
         out.extend(proof_diagnostics(spec, &site, &proof));
+        // Review 6: a snap joint pulled along gravity (a hanging chain) with only the
+        // default hold — say so; the hold must come from the real load.
+        if spec.style.is_snap() && !spec.hold_set {
+            if let Some(z) = world_opening_axis(design, graph, &site) {
+                if z[2].abs() >= VERTICAL_COS {
+                    out.push(
+                        Diagnostic::warning(
+                            format!(
+                                "{} joint `{}` ⟵ `{}`: its pull-out axis is vertical (it is \
+                                 pulled apart along gravity), yet only the DEFAULT hold of {}N \
+                                 is required — not derived from any load. Set `hold` (the \
+                                 builder's 6th argument) from the real load, e.g. the weight \
+                                 hanging below the joint with a safety factor",
+                                spec.label(),
+                                site.names.0,
+                                site.names.1,
+                                num(spec.hold)
+                            ),
+                            site.span,
+                        )
+                        .with_code("W0722"),
+                    );
+                }
+            }
+        }
+    }
+    out.extend(unjoined_features(design));
+    out
+}
+
+/// `cos 30°`: an opening axis within 30° of the vertical counts as along gravity.
+const VERTICAL_COS: f64 = 0.866_025_403_784_438_6;
+
+/// The joint's opening axis in the solved assembly (world), if derivable.
+fn world_opening_axis(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    site: &JointSite,
+) -> Option<[f64; 3]> {
+    let solved = crate::assembly::solve(design, graph);
+    let conn = design.connectors.get(site.connector)?;
+    let w = crate::assembly::world_interface_frame(design, graph, &solved, conn.a, site.receiver?)?;
+    Some(w.z_axis())
+}
+
+/// Review 7: builder features USED in the design (fused / cut into something) but never
+/// passed to `joint(...)` are never proven — `W0723` per joint builder, `E0738` when both
+/// a moving and a receiving feature of one builder are used unjoined (a mating pair).
+fn unjoined_features(design: &Design) -> Vec<Diagnostic> {
+    let joined: Vec<ShapeId> = design
+        .connectors
+        .iter()
+        .filter(|c| c.kind.joint().is_some())
+        .flat_map(|c| [c.a, c.b])
+        .filter_map(|i| design.interfaces.get(i).map(|x| x.face.shape))
+        .collect();
+    // Shapes consumed by something other than a pure placement.
+    let mut used = vec![false; design.shapes.len()];
+    for s in &design.shapes {
+        let placement = matches!(
+            s.kind,
+            crate::ir::ShapeKind::Translate { .. } | crate::ir::ShapeKind::Rotate { .. }
+        );
+        if !placement {
+            for i in &s.inputs {
+                if let Some(u) = used.get_mut(i.0) {
+                    *u = true;
+                }
+            }
+        }
+    }
+    // Per joint: (unjoined mover used, unjoined receiver used).
+    let mut per: Vec<(bool, bool)> = vec![(false, false); design.joints.len()];
+    for (i, s) in design.shapes.iter().enumerate() {
+        if !used[i] || joined.contains(&s.id) {
+            continue;
+        }
+        if let Some((k, side)) = trace_feature(design, s.id) {
+            if let Some(slot) = per.get_mut(k) {
+                match side {
+                    JointSide::Mover => slot.0 = true,
+                    JointSide::Receiver => slot.1 = true,
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (k, (m, r)) in per.into_iter().enumerate() {
+        let Some(spec) = design.joints.get(k) else {
+            continue;
+        };
+        let (mn, rn) = spec.kind.feature_names();
+        if m && r {
+            out.push(error(
+                "E0738",
+                format!(
+                    "this {}'s `{mn}` and `{rn}` are both built into parts but never joined: \
+                     the pair is never proven (it could fall apart). Join the placed features \
+                     with `joint({rn}_feature, {mn}_feature);`",
+                    spec.label()
+                ),
+                spec.span,
+            ));
+        } else if m || r {
+            out.push(
+                Diagnostic::warning(
+                    format!(
+                        "a `{}` of this {} is built into a part but never joined with \
+                         `joint(...)`, so nothing about it is proven",
+                        if m { mn } else { rn },
+                        spec.label()
+                    ),
+                    spec.span,
+                )
+                .with_code("W0723"),
+            );
+        }
     }
     out
 }
@@ -2682,6 +2938,24 @@ pub fn proof_diagnostics(
                 );
             }
             _ => {}
+        }
+    }
+    // Review 5: a keyed ball that comes apart at a REACHABLE tilt beyond its range.
+    if proof.status() != Status::Fail {
+        if let Some(e) = proof.reach.as_ref().and_then(|r| r.escape.as_ref()) {
+            out.push(
+                Diagnostic::warning(
+                    format!(
+                        "{head}: retention is CONDITIONAL — it comes apart when {e}; the \
+                         operating range ({}) is proven, but nothing stops the neck before \
+                         that pose. Narrow the slot side's reach (a stop on the part) or use \
+                         `snap`",
+                        spec.range.describe()
+                    ),
+                    site.span,
+                )
+                .with_code("W0720"),
+            );
         }
     }
     // Review 8: an INDETERMINATE proof does not hide the conditional retention either.
@@ -4009,6 +4283,8 @@ pub struct JointRow {
     pub label: String,
     /// The operating range in words.
     pub range: String,
+    /// The required hold (N) and whether it was given (vs the default).
+    pub hold: (f64, bool),
     /// The analytic proofs.
     pub analytic: AnalyticProof,
     /// The kernel proofs.
@@ -4127,6 +4403,34 @@ impl JointReport {
                     l.detail
                 ));
             }
+            if let Some(sn) = &r.analytic.snap {
+                let spec_hold = r.hold;
+                t.push_str(&format!(
+                    "    {:<13} pull-out ≥ {}N proven vs {}N required{}\n",
+                    "hold",
+                    num(sn.pullout_force),
+                    num(spec_hold.0),
+                    if spec_hold.1 {
+                        ""
+                    } else {
+                        " (default, not derived from loads)"
+                    }
+                ));
+            }
+            if let Some(reach) = &r.analytic.reach {
+                t.push_str(&format!(
+                    "    {:<13} the neck meets the rim at {}°: {}\n",
+                    "reach",
+                    deg(reach.stop),
+                    match &reach.escape {
+                        Some(e) =>
+                            format!("NOT retained everywhere it can go — comes apart when {e}"),
+                        None =>
+                            "retained at every reachable tilt (prying past the stop is not covered)"
+                                .to_string(),
+                    }
+                ));
+            }
             let retention = match (&r.analytic.escape, r.status()) {
                 (_, Status::Fail) => "NOT PROVEN".to_string(),
                 (Some(e), _) => format!(
@@ -4136,7 +4440,10 @@ impl JointReport {
                     deg(e.distance.max(0.0))
                 ),
                 (None, Status::Indeterminate) => "NOT PROVEN (indeterminate)".to_string(),
-                (None, Status::Pass) => "UNCONDITIONAL (snap)".to_string(),
+                (None, Status::Pass) => match r.analytic.reach.as_ref().and_then(|x| x.escape.as_ref()) {
+                    Some(e) => format!("CONDITIONAL — comes apart when {e} [W0720]"),
+                    None => "UNCONDITIONAL (snap)".to_string(),
+                },
             };
             t.push_str(&format!("    {:<13} {retention}\n", "retention"));
         }
@@ -4183,6 +4490,7 @@ pub fn report_with(
         rows.push(JointRow {
             label: spec.label(),
             range: spec.range.describe(),
+            hold: (spec.hold, spec.hold_set),
             site,
             analytic: a,
             kernel: k,
@@ -4523,7 +4831,11 @@ mod tests {
             p.assembleable.detail
         );
         // No material on the socket part: E0726 with the fix.
-        let r = compile(&ball_src("process fdm;", "10mm, 20deg, 360deg, snap, pla", ""));
+        let r = compile(&ball_src(
+            "process fdm;",
+            "10mm, 20deg, 360deg, snap, pla",
+            "",
+        ));
         let d = r
             .diagnostics
             .iter()
@@ -4665,7 +4977,10 @@ mod tests {
             kind: JointKind::Ball,
             d: 10.0,
             width: 0.0,
-            range: JointRange::Ball { tilt: 0.3, twist: 3.2 },
+            range: JointRange::Ball {
+                tilt: 0.3,
+                twist: 3.2,
+            },
             style: JointStyle::Snap { repeated: false },
             material: crate::material::material_by_ident("pla"),
             hold: None,
@@ -4686,18 +5001,120 @@ mod tests {
         assert_eq!(p.status(), Status::Pass, "{p:#?}");
         let spec = &d.joints[0];
         let tol = size_tolerance(&spec.sizing);
-        let e = crate::material::material_by_ident("pla").unwrap().mechanical.youngs_modulus.value;
+        let e = crate::material::material_by_ident("pla")
+            .unwrap()
+            .mechanical
+            .youngs_modulus
+            .value;
         let f = snap_numbers_with(&spec.dims, spec.kind, tol, tol, e);
         // The plain cantilever strain 3δc/L² (no hook moment, no friction, no axial term).
         let (_, c, _) = section_worst(&spec.dims, spec.kind, tol, true);
         let l = spec.dims.finger_len - tol;
         let plain = 3.0 * f.deflection * c / (l * l);
-        assert!(f.strain > plain * 1.01, "moment + friction must raise it: {} vs {plain}", f.strain);
+        assert!(
+            f.strain > plain * 1.01,
+            "moment + friction must raise it: {} vs {plain}",
+            f.strain
+        );
         // Sized WITH margins at the design settings.
         let eps = design_strain(spec.style, spec.sized_for).unwrap();
-        assert!(f.strain <= SIZING_STRAIN_MARGIN * eps + 1e-12, "{} > 0.8 × {eps}", f.strain);
-        assert!(f.pullout >= SIZING_HOLD_MARGIN * spec.hold - 1e-12, "{} < 1.25 × {}", f.pullout, spec.hold);
+        assert!(
+            f.strain <= SIZING_STRAIN_MARGIN * eps + 1e-12,
+            "{} > 0.8 × {eps}",
+            f.strain
+        );
+        assert!(
+            f.pullout >= SIZING_HOLD_MARGIN * spec.hold - 1e-12,
+            "{} < 1.25 × {}",
+            f.pullout,
+            spec.hold
+        );
         assert!(f.insertion <= spec.max_insert);
+    }
+
+    #[test]
+    fn a_hanging_snap_joint_on_the_default_hold_warns_and_a_set_hold_does_not() {
+        let r = compile(&ball_src(
+            "process fdm;",
+            "10mm, 20deg, 360deg, snap, pla",
+            "a.material = pla;",
+        ));
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        assert!(
+            codes(&r).contains(&"W0722".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+        let r = compile(&ball_src(
+            "process fdm;",
+            "10mm, 20deg, 360deg, snap, pla, 0.4N",
+            "a.material = pla;",
+        ));
+        assert!(
+            !codes(&r).contains(&"W0722".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn features_built_in_but_never_joined_are_reported() {
+        let one = "fn main() { process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); \
+                   let a = fuse(box(30mm, 30mm, 4mm), move(j.socket, 15mm, 15mm, 4mm + j.receiver_bottom)); emit a; }";
+        let r = compile(one);
+        assert!(
+            codes(&r).contains(&"W0723".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+        let both = "fn main() { process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); \
+                    let a = fuse(box(30mm, 30mm, 4mm), move(j.socket, 15mm, 15mm, 4mm + j.receiver_bottom)); \
+                    let b = fuse(move(box(30mm, 30mm, 3mm), 0mm, 0mm, 40mm), move(j.ball, 15mm, 15mm, 40mm - j.mover_top)); \
+                    emit assembly(a, b); }";
+        let r = compile(both);
+        assert!(
+            codes(&r).contains(&"E0738".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+        // A joined pair is neither.
+        let r = compile(&ball_src("process fdm;", "10mm, 20deg, 30deg, keyed", ""));
+        let c = codes(&r);
+        assert!(
+            !c.contains(&"W0723".to_string()) && !c.contains(&"E0738".to_string()),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn retention_is_checked_up_to_the_physical_stop() {
+        // Snap: a sphere is retained alike at every tilt up to the stop.
+        let (p, _) = proof_of(&ball_src(
+            "process fdm;",
+            "10mm, 20deg, 360deg, snap, pla",
+            "a.material = pla;",
+        ));
+        let reach = p.reach.expect("a ball has a reach");
+        assert!(
+            reach.stop > 20f64.to_radians() && reach.escape.is_none(),
+            "{reach:?}"
+        );
+        // Keyed with NO operating tilt: the neck can still tilt in its slot up to the
+        // stop; retention is certified over those reachable tilts too (here it holds —
+        // tilting turns the flats' normal out of the slot's narrow direction).
+        let src = ball_src("process fdm;", "10mm, 0deg, 45deg, keyed", "");
+        let (p, d) = proof_of(&src);
+        let reach = p.reach.clone().expect("a ball has a reach");
+        assert!(
+            reach.stop > 10f64.to_radians() && reach.escape.is_none(),
+            "{reach:?}"
+        );
+        // (Tilting a flatted ball only turns its flats' normal OUT of the slot's narrow
+        // direction, so the reachable tilt adds no escape; the twist — physically
+        // unlimited — is the keyed escape W0720 always reports.)
+        let r = compile(&src);
+        assert!(codes(&r).contains(&"W0720".to_string()));
+        let _ = d;
     }
 
     #[test]

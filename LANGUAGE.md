@@ -1683,6 +1683,15 @@ less accurately than the joint was sized for is caught):
 | free | no binding in the cavity / between the cheeks; the neck clears the opening over the tilt cone (`E0733`) | the same, plus clearance under the hooks |
 | kernel | the bodies never collide over the operating set (`E0734`); a straight pull along the opening axis is blocked at the operating poses — disagreement with the analytic proof is `E0735` | same |
 
+**Reachable poses.** Retention is required wherever the joint can be moved WITHOUT force: a
+ball's neck can tilt until it meets the socket rim (the physical stop, worst case), so
+retention is certified up to that stop, not only over the operating tilt (a snap ball's sphere
+is retained alike at every tilt; prying the neck past the stop is a force case the proof does
+not claim). The proof table prints the stop (`reach`) and, for snap joints, the PROVEN pull-out
+force next to the required hold — marked "(default, not derived from loads)" when `hold` was
+not given; a snap joint pulled apart along gravity on the default hold is `W0722`. A builder
+feature fused into a part but never joined is `W0723` (`E0738` when both mating features are).
+
 The analytic proofs run in `datum check`; the kernel ones before any file is written. A keyed
 joint that passes is still **CONDITIONAL** (`W0720`): it names the escape pose and how far it
 lies beyond the range ("comes apart if twisted 90° about the neck") — only `snap` (or a proven

@@ -980,11 +980,29 @@ silently. **Fix:** do not cut or fuse over the placed joint features; keep the b
 socket / barrel intact around its opening.
 
 #### W0720 — keyed retention is conditional (warning)
-Every keyed joint that passes its proofs is retained only INSIDE its operating range; the
-warning names the escape pose and how far it lies beyond the range (decision D14):
+Every keyed joint that passes (or cannot decide) its proofs is retained only INSIDE its
+operating range; the warning names the escape pose and how far it lies beyond the range
+(decision D14). A ball's retention is also checked at every REACHABLE tilt up to the physical
+stop (the neck meets the rim); a reachable pose where it comes apart is a second `W0720`
+(`… nothing stops the neck before that pose`):
 `` retention is CONDITIONAL — it comes apart if twisted 90° about the neck (retention is
 lost beyond ±51.5° twist, 21.5° past the … operating range) ``. Only a `snap` joint (or a
 proven retaining part) is unconditional. Not an error.
+
+#### W0722 — a hanging snap joint relies on the default hold (warning)
+A snap joint whose pull-out axis is within 30° of the vertical in the solved assembly (it
+is pulled apart along gravity — a hanging chain) and whose required hold is the bare
+default `0.5N` (not derived from any load). **Fix:** pass `hold` (the builder's 6th
+argument) from the real load — the weight hanging below the joint, with a safety factor.
+
+#### W0723 — a joint feature is built in but never joined (warning)
+A `j.ball` / `j.socket` / `j.pin` / `j.barrel` is fused (or cut) into a part but never passed
+to `joint(...)`, so nothing about it is proven. **Fix:** join it, or drop the feature.
+
+#### E0738 — a joint's mating pair is built in but never joined (check)
+Both the moving and the receiving feature of one builder are built into parts without
+`joint(...)` — a mating pair that is never proven and could fall apart. **Fix:**
+`joint(receiver_feature, mover_feature);` with the placed features.
 
 #### W0721 — a joint proof is indeterminate (warning; exit 3 before a write)
 A proof could not be decided: a material with no tabulated permissible snap strain (a
