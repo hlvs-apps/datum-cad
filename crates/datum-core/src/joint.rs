@@ -1582,6 +1582,51 @@ pub fn flatted_width(d: f64, w: f64, n: [f64; 3], u: [f64; 3]) -> f64 {
     2.0 * r * (a - b).cos()
 }
 
+/// The SWING–TWIST decomposition of a mover rotation `r` (joint frame, row-major) as
+/// [`ball_pose`] composes it: `(tilt φ, direction ψ, twist τ)` with `r = swing(φ, ψ) ·
+/// Rz(τ)`. For W6's kinematic checks (is a link pose inside the joint's range?).
+pub fn swing_twist(r: &[[f64; 3]; 3]) -> (f64, f64, f64) {
+    // The mover's +Z after the rotation.
+    let a = [r[0][2], r[1][2], r[2][2]];
+    let tilt = a[2].clamp(-1.0, 1.0).acos();
+    let psi = if tilt < 1e-12 { 0.0 } else { a[1].atan2(a[0]) };
+    // Undo the swing and read the remaining rotation about Z.
+    let swing = ball_pose(tilt, psi, 0.0);
+    let st = [
+        [swing[0][0], swing[1][0], swing[2][0]],
+        [swing[0][1], swing[1][1], swing[2][1]],
+        [swing[0][2], swing[1][2], swing[2][2]],
+    ];
+    let tw = matmul(&st, r);
+    let tau = tw[1][0].atan2(tw[0][0]);
+    (tilt, psi, tau)
+}
+
+/// How far (rad) a mover pose / hinge angle lies INSIDE the joint's operating range:
+/// `>= 0` inside, `< 0` outside by that much. Ball: `r` is the mover rotation in the
+/// joint frame; hinge: the angle about `+X` (read from `r`).
+pub fn range_margin(spec: &JointSpec, r: &[[f64; 3]; 3]) -> f64 {
+    match spec.range {
+        JointRange::Ball { tilt, twist } => {
+            let (t, _, tau) = swing_twist(r);
+            let tw = if twist >= std::f64::consts::PI {
+                f64::INFINITY
+            } else {
+                twist - tau.abs()
+            };
+            (tilt - t).min(tw)
+        }
+        JointRange::Hinge { lo, hi } => {
+            let a = r[2][1].atan2(r[1][1]);
+            // The hinge angle nearest the range (angles wrap every full turn).
+            let mid = (lo + hi) / 2.0;
+            let k = ((mid - a) / std::f64::consts::TAU).round();
+            let a = a + k * std::f64::consts::TAU;
+            (a - lo).min(hi - a)
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The joint sites of a design + the analytic proofs
 // ---------------------------------------------------------------------------
@@ -2857,18 +2902,23 @@ fn cross_check(
             if v0 > crate::insertion::MOTION_CLEARANCE_ALLOWANCE {
                 return Err(format!("the parts already overlap at {words}"));
             }
-            let mut off = 0.05;
-            while off <= travel {
-                let moved = backend
-                    .translate(posed, axis[0] * off, axis[1] * off, axis[2] * off)
-                    .map_err(|e| e.to_string())?;
-                let v = backend
-                    .common_volume(moved, s_h)
-                    .map_err(|e| e.to_string())?;
-                if v > crate::insertion::MOTION_CLEARANCE_ALLOWANCE {
-                    return Ok(true);
-                }
-                off += step;
+            // The SHARED lift engine of the nest retention proof (A6: no second prover).
+            let (hits, tainted) = crate::retention::lift_sweep(
+                backend,
+                posed,
+                &mb,
+                axis,
+                &[(0, s_h, sb)],
+                0.05,
+                travel,
+                step,
+                true,
+            );
+            if !hits.is_empty() {
+                return Ok(true);
+            }
+            if tainted {
+                return Err(format!("a lift sample at {words} could not be measured"));
             }
             Ok(false)
         })();
@@ -3832,6 +3882,22 @@ mod tests {
             "{}",
             d.message
         );
+    }
+
+    #[test]
+    fn swing_twist_inverts_ball_pose_and_the_range_margin_signs() {
+        for &(p, q, t) in &[(0.3, 1.0, -0.4), (0.0, 0.0, 0.7), (1.2, -2.0, 2.5)] {
+            let (a, b, c) = swing_twist(&ball_pose(p, q, t));
+            assert!((a - p).abs() < 1e-9 && (c - t).abs() < 1e-9, "{a} {b} {c}");
+            if p > 0.0 {
+                assert!((b - q).abs() < 1e-9);
+            }
+        }
+        let (_, d) = proof_of(&ball_src("process fdm;", "10mm, 20deg, 30deg, keyed", ""));
+        let spec = &d.joints[0];
+        assert!(range_margin(spec, &ball_pose(0.3, 0.5, 0.2)) > 0.0);
+        assert!(range_margin(spec, &ball_pose(0.4, 0.5, 0.2)) < 0.0);
+        assert!(range_margin(spec, &ball_pose(0.1, 0.5, 0.6)) < 0.0);
     }
 
     #[test]

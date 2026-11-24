@@ -397,40 +397,78 @@ fn probe_lift(
         }
         candidates.push(c);
     }
-    let mut offset = LIFT_EPSILON_MM;
-    while offset <= travel + 1e-9 && !candidates.is_empty() {
+    let cands: Vec<(usize, Handle, BBox)> = candidates
+        .iter()
+        .filter_map(|&c| Some((c, handles[c]?, bboxes[c]?)))
+        .collect();
+    let (hits, tainted) = lift_sweep(backend, h, &bb, d, &cands, LIFT_EPSILON_MM, travel, step, false);
+    probe.hits = hits;
+    probe.tainted |= tainted;
+    probe.hits.sort_unstable();
+    probe
+}
+
+/// THE LIFT ENGINE shared by the nest retention proof and the retained-joint kernel
+/// cross-check ([`crate::joint`], A6): translate `h` (bounding box `bb`) along the unit
+/// `axis` from `start` to `travel` mm in `step` mm increments and record every candidate
+/// `(index, handle, box)` it confidently overlaps ([`decide_block`]; a box prefilter
+/// skips the boolean). A hit candidate is not re-tested. `first_hit` stops at the first
+/// block. Returns `(hits in hit order, tainted)` — tainted when some sample could not be
+/// measured (never read as clear). Deterministic.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lift_sweep(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    bb: &BBox,
+    axis: [f64; 3],
+    candidates: &[(usize, Handle, BBox)],
+    start: f64,
+    travel: f64,
+    step: f64,
+    first_hit: bool,
+) -> (Vec<usize>, bool) {
+    let d = axis;
+    let mut hits = Vec::new();
+    let mut tainted = false;
+    let mut remaining: Vec<(usize, Handle, BBox)> = candidates.to_vec();
+    if !(step.is_finite() && step > 0.0 && travel.is_finite()) {
+        return (hits, true);
+    }
+    let mut offset = start;
+    while offset <= travel + 1e-9 && !remaining.is_empty() {
         let shift = [d[0] * offset, d[1] * offset, d[2] * offset];
         let moved_bb = BBox {
             min: [bb.min[0] + shift[0], bb.min[1] + shift[1], bb.min[2] + shift[2]],
             max: [bb.max[0] + shift[0], bb.max[1] + shift[1], bb.max[2] + shift[2]],
         };
-        let touching: Vec<usize> = candidates
+        let touching: Vec<(usize, Handle)> = remaining
             .iter()
-            .copied()
-            .filter(|&c| bboxes[c].is_some_and(|cb| boxes_overlap(&moved_bb, &cb)))
+            .filter(|(_, _, cb)| boxes_overlap(&moved_bb, cb))
+            .map(|(c, ch, _)| (*c, *ch))
             .collect();
         if !touching.is_empty() {
             match backend.translate(h, shift[0], shift[1], shift[2]) {
                 Ok(moved) => {
-                    for c in touching {
-                        let Some(ch) = handles[c] else { continue };
+                    for (c, ch) in touching {
                         match backend.common_volume(moved, ch).map(decide_block) {
                             Ok(Status::Fail) => {
-                                probe.hits.push(c);
-                                candidates.retain(|&x| x != c);
+                                hits.push(c);
+                                remaining.retain(|x| x.0 != c);
+                                if first_hit {
+                                    return (hits, tainted);
+                                }
                             }
                             Ok(Status::Pass) => {}
-                            _ => probe.tainted = true,
+                            _ => tainted = true,
                         }
                     }
                 }
-                Err(_) => probe.tainted = true,
+                Err(_) => tainted = true,
             }
         }
         offset += step;
     }
-    probe.hits.sort_unstable();
-    probe
+    (hits, tainted)
 }
 
 /// Turn the member ±10° about a spin claim's axis: axisymmetric, or form-locked.
