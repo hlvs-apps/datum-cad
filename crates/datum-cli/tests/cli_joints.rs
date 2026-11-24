@@ -264,3 +264,36 @@ fn a_socket_floating_off_its_part_writes_nothing() {
     let (code, _, stderr) = run(&["verify", &src], &[]);
     assert_eq!(code, Some(1), "{stderr}");
 }
+
+#[test]
+fn a_joint_that_cannot_be_put_together_never_reads_pass() {
+    // Re-review probe `trapped2`: a roof on posts over the hanger (clear of its whole
+    // operating range, but too low for the ~10 mm the ball needs to leave the socket).
+    // Every joint proof passes and only the insertion order fails (E0737): the joint
+    // line used to read PASS next to the refusal; now it carries the insertion verdict.
+    let dir = tmp("trapped");
+    let src = pair(SNAP, false).replace(
+        "let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);",
+        "let top = 4mm + j.receiver_bottom + j.mover_top + 8.5mm;
+         let cup = fuse(move(box(20mm, 40mm, 4mm), 0mm, -20mm, 0mm), sock,
+             move(box(20mm, 3mm, top + 1mm), 0mm, 17mm, 0mm),
+             move(box(20mm, 3mm, top + 1mm), 0mm, -20mm, 0mm),
+             move(box(20mm, 40mm, 1mm), 0mm, -20mm, top));",
+    );
+    let src = write(&dir, "trapped.datum", &src);
+    let out = dir.join("trapped.stl");
+    let (code, stdout, stderr) = run(&["build", &src, "-o", out.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains("E0737"), "{stderr}");
+    assert!(
+        stdout.contains("joint #0 ball snap Ø10mm `cup` ⟵ `hanger`: FAIL"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains(": PASS"), "{stdout}");
+    assert!(!out.exists());
+    let (code, stdout, _) = run(&["assembly", &src], &[]);
+    assert_eq!(code, Some(1));
+    assert!(stdout.contains("intact        PASS"), "{stdout}");
+    assert!(stdout.contains("assembly      FAIL"), "{stdout}");
+    assert!(!stdout.contains("UNCONDITIONAL"), "{stdout}");
+}

@@ -1045,7 +1045,9 @@ deeper).
 The joints' assembly motion — a snap joint's straight push through its hooks, a keyed joint's
 turn to its assembly pose and push — is blocked by other geometry (a bridge over the socket,
 a post in the turn's way), so `build -o` / `export` / `assembly -o` write nothing. The message
-carries the insertion-order detail (the trapped parts). **Fix:** clear the joint's assembly
+carries the insertion-order detail (the trapped parts). The verdict is part of each affected
+joint's own verdict: its line in the gate (`joint #0 … : FAIL`) and the `assembly` line of the
+proof table never read PASS while the write is refused. **Fix:** clear the joint's assembly
 path, or reorder / split the parts.
 
 #### W0720 — keyed retention is conditional (warning)

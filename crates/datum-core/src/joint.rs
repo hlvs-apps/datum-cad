@@ -5072,12 +5072,18 @@ pub struct JointRow {
     pub analytic: AnalyticProof,
     /// The kernel proofs.
     pub kernel: KernelProof,
+    /// The jointed assembly's insertion verdict for this joint's parts (the assembly
+    /// motion its `assembleable` proof assumes: a snap push, a keyed turn and push) —
+    /// `None` until [`JointReport::apply_insertion`] folds it in. `E0737` when one of
+    /// the joint's parts cannot be put in place.
+    pub assembly: Option<ProofLine>,
 }
 
 impl JointRow {
-    /// The joined status of every proof of the joint.
+    /// The joined status of every proof of the joint (the insertion verdict included,
+    /// once applied).
     pub fn status(&self) -> Status {
-        worst(
+        let s = worst(
             worst(
                 worst(self.analytic.status(), self.kernel.intact.status),
                 self.kernel.attached.status,
@@ -5086,7 +5092,11 @@ impl JointRow {
                 self.kernel.cross_check.status,
                 self.kernel.free_bodies.status,
             ),
-        )
+        );
+        match &self.assembly {
+            Some(l) => worst(s, l.status),
+            None => s,
+        }
     }
 
     /// Whether a joint feature is NOT ATTACHED to its part (`E0740` / `E0741`): the
@@ -5136,8 +5146,53 @@ impl JointReport {
         c
     }
 
+    /// Fold the jointed assembly's INSERTION verdict (the collision-free order the
+    /// joints' `assembleable` proofs assume) into every row: a joint one of whose parts
+    /// could not be put in place (blocked: `E0737`; unmeasured: INDETERMINATE) — or
+    /// every joint, when the order names no part — is no longer a PASS, so its line in
+    /// the gate and the table never reads PASS while the write is refused.
+    pub fn apply_insertion(&mut self, order: &crate::insertion::InsertionOrder) {
+        let verdict = if order.has_no_order() {
+            Status::Fail
+        } else if order.is_indeterminate() {
+            Status::Indeterminate
+        } else {
+            Status::Pass
+        };
+        for r in &mut self.rows {
+            let involved = order.blocked.is_empty()
+                || [r.site.receiver, r.site.mover]
+                    .iter()
+                    .flatten()
+                    .any(|m| order.blocked.contains(m));
+            r.assembly = Some(match verdict {
+                Status::Fail if involved => ProofLine::fail(
+                    "E0737",
+                    None,
+                    format!(
+                        "the jointed parts cannot be put together: {} — the joint's assembly \
+                         motion (the snap push / the keyed turn and push) is blocked",
+                        order.detail
+                    ),
+                    "clear the joint's assembly path, or reorder / split the parts".to_string(),
+                ),
+                Status::Indeterminate if involved => ProofLine::indeterminate(
+                    format!("the insertion order is INDETERMINATE: {}", order.detail),
+                    String::new(),
+                ),
+                _ => ProofLine::pass(
+                    None,
+                    "the joint's parts go together (a collision-free insertion order places \
+                     both)"
+                        .to_string(),
+                ),
+            });
+        }
+    }
+
     /// The diagnostics of the KERNEL proofs (the analytic ones are reported by
-    /// `check`): an error per FAIL, a `W0721` warning per INDETERMINATE.
+    /// `check`): an error per FAIL, a `W0721` warning per INDETERMINATE. (The insertion
+    /// verdict's `E0737` is reported once by the caller that computed the order.)
     pub fn kernel_diagnostics(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         for r in &self.rows {
@@ -5202,6 +5257,9 @@ impl JointReport {
             lines.push(("attached", &r.kernel.attached));
             lines.push(("cross-check", &r.kernel.cross_check));
             lines.push(("free bodies", &r.kernel.free_bodies));
+            if let Some(a) = &r.assembly {
+                lines.push(("assembly", a));
+            }
             for (name, l) in lines {
                 t.push_str(&format!(
                     "    {name:<13} {:<13} {}\n",
@@ -5320,6 +5378,7 @@ pub fn report_with(
             site,
             analytic: a,
             kernel: k,
+            assembly: None,
         });
     }
     JointReport { rows }
