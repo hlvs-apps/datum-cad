@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w5__e0724_unknown_joint_field.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2367 bytes, sha256 103afa2f3893f25814076fd41b45290f258099ae044f2e8ca9ab5cd06486252f
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0724] Error: a ball joint has no field `pin`: its features are `ball` (the moving part's) and `socket` (the receiving part's); its dimensions `mover_top`, `receiver_bottom`, `receiver_width`
+   ╭─[ crates/datum-cli/tests/golden/negative/w5__e0724_unknown_joint_field.datum:1:78 ]
+   │
+ 1 │ fn main() { process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); emit j.pin; }
+   │                                                                              ──┬──  
+   │                                                                                ╰──── a ball joint has no field `pin`: its features are `ball` (the moving part's) and `socket` (the receiving part's); its dimensions `mover_top`, `receiver_bottom`, `receiver_width`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w5__e0724_unknown_joint_field.datum` rejected with 1 error
+----- end -----

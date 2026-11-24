@@ -1,0 +1,17 @@
+// W5: a keyed hinge and a snap hinge between three parts.
+fn main() {
+    process fdm;
+    let k = hinge_joint(8mm, 12mm, -30deg, 30deg, keyed);
+    let s = hinge_joint(5mm, 10mm, -90deg, 90deg, snap);
+    let barrel = move(k.barrel, 0mm, 0mm, k.receiver_bottom);
+    let base = fuse(move(box(14mm, 30mm, 4mm), -7mm, -15mm, -4mm), barrel);
+    let pin = move(k.pin, 0mm, 0mm, k.receiver_bottom);
+    let clip = move(s.barrel, 0mm, 0mm, k.receiver_bottom + k.mover_top + 3mm + s.receiver_bottom);
+    let arm = fuse(move(box(30mm, 14mm, 3mm), -15mm, -7mm, k.receiver_bottom + k.mover_top), pin, clip);
+    arm.material = pla;
+    let pin2 = move(s.pin, 0mm, 0mm, k.receiver_bottom + k.mover_top + 3mm + s.receiver_bottom);
+    let lid = fuse(move(box(30mm, 14mm, 3mm), -15mm, -7mm, k.receiver_bottom + k.mover_top + 3mm + s.receiver_bottom + s.mover_top), pin2);
+    joint(barrel, pin);
+    joint(clip, pin2);
+    emit assembly(base, arm, lid);
+}

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w5__e0721_unknown_style.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2159 bytes, sha256 6abe870b99c813ee324d052e4b7842a6ac2d811ddef96ed1cdaa62b81842872c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0721] Error: the joint style must be one of keyed, snap, snap_repeated (a bare word), found `clip`
+   ╭─[ crates/datum-cli/tests/golden/negative/w5__e0721_unknown_style.datum:1:65 ]
+   │
+ 1 │ fn main() { process fdm; let j = ball_joint(10mm, 20deg, 30deg, clip); emit j.socket; }
+   │                                                                 ──┬─  
+   │                                                                   ╰─── the joint style must be one of keyed, snap, snap_repeated (a bare word), found `clip`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w5__e0721_unknown_style.datum` rejected with 1 error
+----- end -----

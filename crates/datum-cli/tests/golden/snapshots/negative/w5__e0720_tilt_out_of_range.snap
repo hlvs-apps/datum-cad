@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w5__e0720_tilt_out_of_range.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2465 bytes, sha256 7a4e21966ad63ad841b1aa56d635df7693c67f086aa4e0be633565785cd6904c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0720] Error: the ball tilt must be in [0°, 90°), found 95°
+   ╭─[ crates/datum-cli/tests/golden/negative/w5__e0720_tilt_out_of_range.datum:1:34 ]
+   │
+ 1 │ fn main() { process fdm; let j = ball_joint(10mm, 95deg, 30deg, keyed); emit j.socket; }
+   │                                  ──────────────────┬──────────────────  
+   │                                                    ╰──────────────────── the ball tilt must be in [0°, 90°), found 95°
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w5__e0720_tilt_out_of_range.datum` rejected with 1 error
+----- end -----
