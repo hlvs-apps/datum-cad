@@ -216,6 +216,29 @@ pub fn evaluate_for_configure(
 // Runtime values
 // ---------------------------------------------------------------------------
 
+/// The last `.process` and `.material` writes to one part's geometry, each with the
+/// binding name it was written through (see `Evaluator::part_writers`).
+#[derive(Clone, Debug, Default)]
+struct PartWriters {
+    /// `(name, process ident, settings)` of the last `.process` write.
+    process: Option<(String, String, BTreeMap<String, Quantity>)>,
+    /// `(name, material ident)` of the last `.material` write.
+    material: Option<(String, &'static str)>,
+}
+
+/// `fdm` / `fdm { infill: 1.0 }` — a process assignment as written, for E0707.
+fn describe_process(ident: &str, settings: &BTreeMap<String, Quantity>) -> String {
+    if settings.is_empty() {
+        format!("`{ident}`")
+    } else {
+        let fields: Vec<String> = settings
+            .iter()
+            .map(|(k, v)| format!("{k}: {}", crate::ir::format_quantity(v)))
+            .collect();
+        format!("`{ident} {{ {} }}`", fields.join(", "))
+    }
+}
+
 /// A fully-evaluated value. The evaluator is total: every expression reduces to
 /// one of these (or to a diagnostic).
 #[derive(Clone, Debug)]
@@ -355,6 +378,11 @@ struct Evaluator<'a> {
     emits: Vec<EmittedDeliverable>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
+    /// The LAST `part.process` / `part.material` write to each part's geometry and the
+    /// NAME it was written through (W2 review): a later write through ANOTHER name
+    /// bound to the same geometry that disagrees is `E0707`, never a silent
+    /// last-wins. Writes through the same name are plain reassignments.
+    part_writers: BTreeMap<ShapeId, PartWriters>,
     /// Which override names actually matched a `main` argument. After the run,
     /// any unmatched override is reported (a typo'd variable is a clean error).
     overrides_applied: std::collections::BTreeSet<String>,
@@ -435,6 +463,7 @@ impl<'a> Evaluator<'a> {
             diagnostics: Vec::new(),
             emits: Vec::new(),
             default_process: None,
+            part_writers: BTreeMap::new(),
             overrides_applied: std::collections::BTreeSet::new(),
             fuel,
             depth: 0,
@@ -1054,14 +1083,22 @@ impl<'a> Evaluator<'a> {
             .get(&shape)
             .and_then(|p| p.process.clone());
         if let Some(recorded) = recorded {
-            if own != Some(recorded.as_str()) {
+            // A name that assigned nothing makes the part by the BUILD DEFAULT — which
+            // agrees with a recorded assignment of that very process (W2 review: `process
+            // fdm; let b = a; b.process = fdm; emit a;` is one fdm part, not a conflict).
+            let effective = own.or(self.default_process.as_deref());
+            if effective != Some(recorded.as_str()) {
+                let here = match (own, &self.default_process) {
+                    (Some(p), _) => format!("`{p}`"),
+                    (None, Some(d)) => format!("the build default `{d}`"),
+                    (None, None) => "unassigned (no build default)".to_string(),
+                };
                 self.fatal(
                     format!(
-                        "this part's process is `{}` here, but the same part (another name \
+                        "this part's process is {} here, but the same part (another name \
                          bound to the same geometry) was assigned `{}`; a part has one \
                          process — build a separate part for each process",
-                        own.unwrap_or("the build default"),
-                        recorded
+                        here, recorded
                     ),
                     span,
                     "E0707",
@@ -1278,6 +1315,22 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         };
         if let Some(shape) = current.as_shape() {
+            let writers = self.part_writers.entry(shape).or_default();
+            if let Some((other, ident, set)) = &writers.process {
+                if other != name && (ident != &process || set != &settings) {
+                    let msg = format!(
+                        "this part's process is {} here, but the same part (bound to `{}`) \
+                         was assigned {}; a part has one process and one set of settings — \
+                         build a separate part (call the builder again) for each",
+                        describe_process(&process, &settings),
+                        other,
+                        describe_process(ident, set)
+                    );
+                    self.fatal(msg, value.span(), "E0707");
+                    return Err(Abort);
+                }
+            }
+            writers.process = Some((name.to_string(), process.clone(), settings.clone()));
             let spec = self.design.manufacturing.parts.entry(shape).or_default();
             spec.process = Some(process.clone());
             spec.settings = settings;
@@ -1362,6 +1415,20 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        let writers = self.part_writers.entry(shape).or_default();
+        if let Some((other, ident)) = &writers.material {
+            if other != name && *ident != material.ident {
+                let msg = format!(
+                    "this part's material is `{}` here, but the same part (bound to `{}`) was \
+                     assigned `{}`; a part has one material — build a separate part (call the \
+                     builder again) for each",
+                    material.ident, other, ident
+                );
+                self.fatal(msg, value.span(), "E0707");
+                return Err(Abort);
+            }
+        }
+        writers.material = Some((name.to_string(), material.ident));
         let spec = self.design.manufacturing.parts.entry(shape).or_default();
         spec.material = Some(material.ident.to_string());
         spec.material_span = Some(value.span());
@@ -8331,6 +8398,51 @@ mod manufacturing_tests {
         }
         assert!(r.conflicts().is_empty());
         assert!(t.elapsed().as_secs_f64() < 2.0, "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn two_names_writing_different_settings_or_materials_is_e0707() {
+        // W2 review 3: the same process with different settings through two names was
+        // silent (last-wins overwrote the settings) ...
+        let r = eval(
+            "fn main() { let a = box(1mm, 1mm, 1mm); let b = a; \
+             a.process = fdm { infill: 1.0 }; b.process = fdm { infill: 0.1 }; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        assert!(
+            r.diagnostics[0].message.contains("`fdm { infill: 0.1 }`")
+                && r.diagnostics[0].message.contains("bound to `a`"),
+            "{}",
+            r.diagnostics[0].message
+        );
+        // ... and so were two materials.
+        let r = eval(
+            "fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; \
+             b.material = pla; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        // Agreeing writes through two names, and rewrites through ONE name, are fine.
+        ok("fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = petg; \
+            a.process = fdm { infill: 0.5 }; b.process = fdm { infill: 0.5 }; emit a; }");
+        ok("fn main() { let a = box(1mm, 1mm, 1mm); a.material = petg; a.material = pla; \
+            a.process = fdm { infill: 1.0 }; a.process = fdm { infill: 0.1 }; emit a; }");
+    }
+
+    #[test]
+    fn an_unassigned_name_agrees_with_the_build_default_it_is_made_by() {
+        // W2 review 3 false positive: `a` is made by the default fdm, and `b` assigned fdm
+        // — one fdm part, not "two processes".
+        ok("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = fdm; emit a; }");
+        // A different process is still the conflict, and the message names the default.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_mill; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        assert!(
+            r.diagnostics[0].message.contains("the build default `fdm`"),
+            "{}",
+            r.diagnostics[0].message
+        );
     }
 
     #[test]

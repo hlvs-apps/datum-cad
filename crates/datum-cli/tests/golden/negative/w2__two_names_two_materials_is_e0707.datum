@@ -1,0 +1,9 @@
+// W2 review: one part given different materials through two names is E0707.
+fn main() {
+    process fdm;
+    let a = box(1mm, 1mm, 1mm);
+    let b = a;
+    a.material = petg;
+    b.material = pla;
+    emit a;
+}

@@ -807,9 +807,11 @@ expr_or_assign := expr ( '=' expr )? ';'
 - `part.process` and `part.material` are the **only** assignable forms; any other assignment
   target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
 - **A part's process, settings and material belong to its geometry.** Two names bound to the
-  same geometry (`let b = a;`) are one part: an assignment through either applies to both,
-  and two different processes through two names is `E0707` once either is emitted or
-  assembled. An assignment on an **assembly** (the `assembly(...)` result) is inherited by
+  same geometry (`let b = a;`) are one part: an assignment through either applies to both;
+  two names that WRITE different processes, settings or materials are `E0707`, and so is a
+  name emitted or assembled with another process than the one assigned through the other
+  name (a name that assigned nothing is made by the build default, which agrees with an
+  assignment of that same process). An assignment on an **assembly** (the `assembly(...)` result) is inherited by
   its members that do not set their own (nearest assignment wins; FDM settings layer
   outermost-first). Only `assembly(...)` passes assignments on — a `union(...)` compound
   passes nothing to its members. A part (or sub-assembly) that is a member of two assemblies

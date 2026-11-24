@@ -742,13 +742,21 @@ a material has no property `E` (expected one of density, youngs_modulus, …) ``
 material `mild_steel` tabulates no `snap_strain_single` … ``. **Fix:** use a property
 from [`docs/MATERIALS.md`](MATERIALS.md); snap strains exist for `pla`, `petg`, `abs` only.
 
-#### E0707 — one part, two processes (eval)
-A part's process and settings belong to its GEOMETRY. Two names bound to the same
-geometry were given different processes, and one of them is then emitted or assembled.
-Message: `` this part's process is `fdm` here, but the same part (another name bound to
-the same geometry) was assigned `cnc_mill` … ``.
+#### E0707 — one part, two processes / settings / materials (eval)
+A part's process, settings and material belong to its GEOMETRY. Two names bound to the same
+geometry disagree:
+- one name is emitted or assembled while the other was assigned a different process (a name
+  that assigned nothing is made by the build default — which agrees with an assignment of
+  that same process). Message: `` this part's process is the build default `fdm` here, but
+  the same part (another name bound to the same geometry) was assigned `cnc_mill` … ``;
+- two names WRITE different values: another process or other settings
+  (`` this part's process is `fdm { infill: 0.1 }` here, but the same part (bound to `a`) was
+  assigned `fdm { infill: 1.0 }` … ``), or another material
+  (`` this part's material is `pla` here, but the same part (bound to `a`) was assigned
+  `petg` … ``). Re-assigning through the SAME name is a plain update.
 ```
 fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_mill; emit a; }   // [E0707]
+fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = pla; emit a; }   // [E0707]
 ```
 **Fix:** build a separate part (call the builder again) for each process.
 

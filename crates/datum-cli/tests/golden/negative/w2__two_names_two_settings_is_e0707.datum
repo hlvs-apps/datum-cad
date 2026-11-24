@@ -1,0 +1,8 @@
+// W2 review: one part given different FDM settings through two names is E0707.
+fn main() {
+    let a = box(1mm, 1mm, 1mm);
+    let b = a;
+    a.process = fdm { infill: 1.0 };
+    b.process = fdm { infill: 0.1 };
+    emit a;
+}

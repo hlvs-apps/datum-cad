@@ -1,0 +1,9 @@
+// W2 review: `a` is made by the build default fdm and `b` assigns fdm to the same
+// geometry — one fdm part, accepted (it used to be a false E0707).
+fn main() {
+    process fdm;
+    let a = box(1mm, 1mm, 1mm);
+    let b = a;
+    b.process = fdm;
+    emit a;
+}
