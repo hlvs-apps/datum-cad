@@ -69,22 +69,25 @@
 //! relative angles (yaw about the link's `up`, pitch about its lateral axis, twist about the
 //! link) and every link's chord-vs-path deviation are measured.
 //!
-//! Between samples the worst value is CERTIFIED by a Lipschitz split: over an interval each
-//! joint's spatial path length is at most `τ = V·Δu + W·Δt` (proven speed bound `V` of the
-//! tensioned spine over its travel, proven `|W|` bound), each link direction turns by at most
-//! `(τ_0 + τ_1) / p`, its upright frame by at most that plus the `up` projection's
-//! sensitivity, so each angle changes by at most a known `G`, LINEAR in the travel; hence on
-//! `[a, b]` the angle never exceeds `(θ_a + θ_b + G) / 2`. Intervals are bisected until that
-//! bound is within the requested resolution of the worst sample (or decides a limit).
-//!
-//! The certificate holds under one stated REGULARITY assumption: within one interval every
-//! joint parameter and the tensioner travel move monotonically (so the endpoint differences
-//! bound the travel in between). The sampler checks what it can — forward joint motion and
-//! endpoint consistency `|θ_a - θ_b| ≤ G` on every interval — and refines, or fails with
-//! [`RouteError::MotionIrregular`] at the finest level; a tensioner extremum strictly inside
-//! an interval is NOT detected (its excursion is second order in the step, and the `W·Δt`
-//! term it affects is small next to the joints' own travel). Dense brute-force sampling in
-//! the tests never exceeds the certified bounds.
+//! Between samples the worst value is CERTIFIED by a Lipschitz split, with NO monotonicity
+//! assumed anywhere. Per interval `[a, b]`, `Ride::enclose` (private) proves bounds `D_j ≥ |du_j/dφ|`
+//! on every joint parameter and `D_t ≥ |dt/dφ|` on the tensioner: the loop's constraints
+//! are differentiated into a recursion along the chain, every factor of it is enclosed
+//! over a box around the samples from proven per-span bounds, and a bootstrap
+//! (`D·h ≤ R`) shows the motion never leaves the box — so a joint or the tensioner may turn
+//! back inside the interval and is still covered (by its total variation `D·h`, not by its
+//! endpoint difference). Then each joint's spatial path length is at most
+//! `τ = V·D_j·h + W·D_t·h` (proven speed bound `V` of the tensioned spine, proven `|W|`),
+//! each link direction turns by at most `(τ_0 + τ_1) / p`, its upright frame by at most that
+//! plus the `up` projection's sensitivity, so each angle changes by at most a known `G`,
+//! LINEAR in the phase; hence on `[a, b]` the angle never exceeds `(θ_a + θ_b + G) / 2`
+//! (an angle's own turning point inside the interval is exactly what this split covers).
+//! The tensioner envelope is certified the same way, `(t_a + t_b ± D_t·h) / 2`. Intervals
+//! are bisected until each bound is within the requested resolution of the worst sample
+//! (or decides a limit); an interval whose enclosure fails even at the finest level (a
+//! link at 90° to the track, a tensioner the closure is insensitive to) is
+//! [`RouteError::MotionIrregular`]. Rounding: interval arithmetic uses ordinary rounding,
+//! the rates are inflated by a relative 1e-9.
 
 use std::collections::BTreeMap;
 
@@ -120,6 +123,10 @@ pub const DEFAULT_ANGLE_RESOLUTION: f64 = 0.5 * std::f64::consts::PI / 180.0;
 /// deviation is within this of the worst per-sample bound.
 pub const DEFAULT_DEVIATION_RESOLUTION: f64 = 0.05;
 
+/// The default tensioner resolution of [`Ride::simulate`] (mm): the certified tensioner
+/// travel envelope is within this of the sampled one.
+pub const DEFAULT_TENSION_RESOLUTION: f64 = 0.01;
+
 /// The default sample budget of [`Ride::simulate`] (each sample is one closure solve).
 pub const DEFAULT_MAX_SAMPLES: usize = 200_000;
 
@@ -144,6 +151,8 @@ const DEV_SAMPLES: usize = 16;
 /// How far a complete span's end tension may differ from its start (mm).
 const PERIOD_TOL: f64 = 1e-5;
 const UP_BOUND_MAX_DEPTH: u32 = 10;
+/// Bootstrap rounds of the per-interval rate enclosure before the interval is split.
+const ENCLOSE_ROUNDS: usize = 8;
 
 // ---------------------------------------------------------------------------------------
 // Errors
@@ -239,9 +248,10 @@ pub enum RouteError {
         /// Its residual (mm).
         residual: f64,
     },
-    /// An interval of the motion sweep could not be bounded even at the finest
-    /// refinement: a joint moved backward or an angle jumped by more than its proven
-    /// Lipschitz bound (the regularity the certified bound assumes is violated).
+    /// An interval of the motion sweep could not be certified even at the finest
+    /// refinement: the joint / tensioner rates could not be enclosed there (a link at 90°
+    /// to the track — the chain would jam —, a tensioner the closure is insensitive to, a
+    /// degenerate link frame), or a sanity check of the proven bounds failed.
     MotionIrregular {
         /// The interval's start phase (mm).
         phase: f64,
@@ -860,6 +870,44 @@ impl ArcTable {
         self.s[k] + f * (self.s[k + 1] - self.s[k])
     }
 
+    /// The slope `du/dŝ` of leaf `k` (the model is linear on each leaf).
+    fn slope(&self, k: usize) -> f64 {
+        (self.u[k + 1] - self.u[k]) / (self.s[k + 1] - self.s[k])
+    }
+
+    /// The largest slope `du/dŝ` over the leaves meeting `[w, w + len]` (`w` in `[0, U]`,
+    /// wrapping round a loop): the exact Lipschitz constant of `u(ŝ)` there.
+    fn rate_max(&self, w: f64, len: f64, closed: bool) -> f64 {
+        let leaves = self.u.len() - 1;
+        let big_u = self.u[leaves];
+        if closed && len >= big_u {
+            return (0..leaves).map(|k| self.slope(k)).fold(0.0, f64::max);
+        }
+        let end = w + len;
+        let mut k = self
+            .u
+            .partition_point(|&x| x <= w)
+            .saturating_sub(1)
+            .min(leaves - 1);
+        let mut lap = 0.0;
+        let mut best = self.slope(k);
+        for _ in 0..=leaves {
+            if self.u[k + 1] + lap >= end {
+                break;
+            }
+            k += 1;
+            if k == leaves {
+                if !closed {
+                    break;
+                }
+                k = 0;
+                lap += big_u;
+            }
+            best = best.max(self.slope(k));
+        }
+        best
+    }
+
     /// The inverse `u(ŝ)` for `ŝ` in `[0, L]`.
     fn u_of(&self, s: f64) -> f64 {
         let k = self
@@ -1150,6 +1198,14 @@ impl Route {
         } else {
             self.arc.s_of(u.clamp(0.0, big_u))
         }
+    }
+
+    /// The largest `du/ds` of [`Route::param_at_arc`] over the parameter range between
+    /// `ua` and `ub` (unwrapped on a loop): its exact Lipschitz constant there.
+    fn param_rate_max(&self, ua: f64, ub: f64) -> f64 {
+        let (lo, hi) = if ua <= ub { (ua, ub) } else { (ub, ua) };
+        let w = self.curve.wrap(lo);
+        self.arc.rate_max(w, hi - lo, self.curve.closed)
     }
 
     /// The spine parameter at arc length `s` (the inverse of [`Route::arc_at_param`]).
@@ -1668,9 +1724,16 @@ impl Family {
         base.displaced(&self.w, self.dir, t)
     }
 
-    /// The largest `|t|` in the travel.
-    fn reach(&self) -> f64 {
-        self.travel.0.abs().max(self.travel.1.abs())
+    /// `W(u)` (the weight spline) on `curve`'s knots.
+    fn w_at(&self, curve: &Curve, u: f64) -> f64 {
+        let (i, t) = curve.locate(u);
+        let c = self.w[i];
+        c[0] + t * (c[1] + t * (c[2] + t * c[3]))
+    }
+
+    /// Whether the tensioner can move at all (a travel range and a non-zero weight).
+    fn has_travel(&self) -> bool {
+        self.travel.1 > self.travel.0 && self.w.iter().any(|c| c.iter().any(|&x| x != 0.0))
     }
 }
 
@@ -2055,6 +2118,8 @@ pub struct MotionSpec {
     pub angle_resolution: f64,
     /// Refine until the certified deviation bound is within this of the worst sample (mm).
     pub deviation_resolution: f64,
+    /// Refine until the certified tensioner envelope is within this of the sampled one (mm).
+    pub tension_resolution: f64,
     /// The sample budget (each sample is one closure solve). Hitting it leaves sound but
     /// looser bounds ([`MotionReport::refinement_capped`]).
     pub max_samples: usize,
@@ -2069,6 +2134,7 @@ impl MotionSpec {
             limits: Vec::new(),
             angle_resolution: DEFAULT_ANGLE_RESOLUTION,
             deviation_resolution: DEFAULT_DEVIATION_RESOLUTION,
+            tension_resolution: DEFAULT_TENSION_RESOLUTION,
             max_samples: DEFAULT_MAX_SAMPLES,
         }
     }
@@ -2194,9 +2260,14 @@ pub struct TensionEnvelope {
     pub phase_at_min: f64,
     /// Where the largest occurs (phase, mm).
     pub phase_at_max: f64,
-    /// `min - t_min`: travel left below the envelope (mm).
+    /// A certified lower bound of the closing travel over the whole span (mm): a turning
+    /// point of the tensioner between samples is covered.
+    pub bound_min: f64,
+    /// A certified upper bound of the closing travel over the whole span (mm).
+    pub bound_max: f64,
+    /// `bound_min - t_min`: travel certainly left below the envelope (mm).
     pub slack_below: f64,
-    /// `t_max - max`: travel left above the envelope (mm).
+    /// `t_max - bound_max`: travel certainly left above the envelope (mm).
     pub slack_above: f64,
 }
 
@@ -2281,6 +2352,10 @@ struct Sample {
     us: Vec<f64>,
     /// Per link: the angle between its `up` and its chord, folded into `[0, π/2]`.
     psi: Vec<f64>,
+    /// Per joint: `∂P_t/∂u` at its parameter (the tensioned spine's derivative).
+    dp: Vec<V3>,
+    /// Per joint: the weight spline `W` at its parameter.
+    wv: Vec<f64>,
 }
 
 /// A chain riding a closed route, closed by a tensioner: poses at a phase and the motion
@@ -2291,10 +2366,16 @@ pub struct Ride<'a> {
     family: Family,
     chain: ChainSpec,
     pattern: LinkPattern,
-    /// Per span: speed bound of the tensioned spine over the whole travel.
-    v_bound: Vec<f64>,
+    /// Per span: `|∂P_0/∂u|` bound (the base spine's speed).
+    v0: Vec<f64>,
+    /// Per span: `|W'|` bound (so `|∂P_t/∂u| ≤ v0 + |t|·vw`, `|∂P_t/∂t| ≤ w0`).
+    vw: Vec<f64>,
     /// Per span: `|W|` bound.
-    w_bound: Vec<f64>,
+    w0: Vec<f64>,
+    /// Per span: `|∂²P_0/∂u²|` bound.
+    a0: Vec<f64>,
+    /// Per span: `|W''|` bound.
+    aw: Vec<f64>,
     /// Per span: `|d û / du|` bound of the `up` field.
     up_rate: Vec<f64>,
 }
@@ -2316,30 +2397,42 @@ impl<'a> Ride<'a> {
         chain.validate(route.is_closed())?;
         let family = Family::new(route, tensioner)?;
         let curve = &route.curve;
-        let reach = family.reach();
-        let mut v_bound = Vec::with_capacity(curve.spans());
-        let mut w_bound = Vec::with_capacity(curve.spans());
+        let spans = curve.spans();
+        let (mut v0, mut vw, mut w0, mut a0, mut aw) = (
+            Vec::with_capacity(spans),
+            Vec::with_capacity(spans),
+            Vec::with_capacity(spans),
+            Vec::with_capacity(spans),
+            Vec::with_capacity(spans),
+        );
         for (i, wc) in family.w.iter().enumerate() {
             let h = curve.knots[i + 1] - curve.knots[i];
-            let b = curve.span_bezier(i);
             let wb = scalar_bezier(wc, h);
-            let mut v: f64 = 0.0;
-            for k in 0..3 {
-                let dp = norm(sub(b[k + 1], b[k])) * 3.0 / h;
-                let dw = (wb[k + 1] - wb[k]).abs() * 3.0 / h;
-                v = v.max(dp + reach * dw);
-            }
-            v_bound.push(v);
-            w_bound.push(wb.iter().map(|x| x.abs()).fold(0.0, f64::max));
+            v0.push(curve.span_speed_bound(i));
+            vw.push(
+                (0..3)
+                    .map(|k| (wb[k + 1] - wb[k]).abs() * 3.0 / h)
+                    .fold(0.0, f64::max),
+            );
+            w0.push(wb.iter().map(|x| x.abs()).fold(0.0, f64::max));
+            a0.push(curve.span_accel_bound(i));
+            aw.push(
+                (2.0 * wc[2])
+                    .abs()
+                    .max((2.0 * wc[2] + 6.0 * wc[3] * h).abs()),
+            );
         }
-        let up_rate = route.up.rate_bounds(curve.spans());
+        let up_rate = route.up.rate_bounds(spans);
         Ok(Ride {
             route,
             family,
             chain,
             pattern,
-            v_bound,
-            w_bound,
+            v0,
+            vw,
+            w0,
+            a0,
+            aw,
             up_rate,
         })
     }
@@ -2423,13 +2516,187 @@ impl<'a> Ride<'a> {
             },
             us: e.us[..n].to_vec(),
             psi,
+            dp: e.us[..n].iter().map(|&u| curve.d1(u).1).collect(),
+            wv: e.us[..n]
+                .iter()
+                .map(|&u| self.family.w_at(curve, u))
+                .collect(),
         })
+    }
+
+    /// Proven bounds on how far every joint parameter `u_j` and the tensioner `t` travel
+    /// over the phase interval `[a, b]` — their TOTAL VARIATION, not their endpoint
+    /// differences, so no monotone motion is assumed.
+    ///
+    /// Along the motion the loop's constraints are `|P_t(u_k) - P_t(u_(k-1))| = p`
+    /// (`k = 1..N`, `u_N = u_0 + U`). Differentiating (`P_t' = s T`, chord `ĉ`):
+    /// `du_k = α_k du_(k-1) + β_k dt` with `α_k = s_(k-1) (ĉ·T_(k-1)) / (s_k (ĉ·T_k))`,
+    /// `β_k = -(W_k - W_(k-1)) (ĉ·d) / (s_k (ĉ·T_k))`; so `du_k = A_k du_0 + B_k dt` and the
+    /// closure `du_N = du_0` gives `dt = (1 - A_N) / B_N du_0`. Over a BOX (each `u_j`
+    /// within `R_j` of sample `a`, `t` within `R_t`) every factor is enclosed in an
+    /// interval from proven per-span bounds: positions move ≤ `V R + W R_t`, so the chord
+    /// turns ≤ `asin(r / |chord|)`; `P_t'` moves ≤ `A R + |W'| R_t`, so the speed and the
+    /// tangent are enclosed; the chord–tangent angle `θ` lies within those turns, and
+    /// `cos θ` is enclosed from `θ ± γ` — second order on straights (`θ ≈ 0`), so the
+    /// products over a long chain do not blow up. That yields `D_j ≥ |du_j/dφ|` and
+    /// `D_t ≥ |dt/dφ|` on the whole box (`du_0/dφ` is the arc model's exact slope).
+    ///
+    /// The bootstrap: if `D h ≤ R` for every joint and the tensioner, the motion that
+    /// starts at `a` cannot leave the box within `[a, b]` (it would have to travel farther
+    /// than its rate allows), so the rates hold along it; the boxes contain sample `b`
+    /// (`R ≥ 1.25 |Δ|`), and inside a box the enclosed Jacobian is nonsingular (`den > 0`,
+    /// `0 ∉ B_N`), so the root there is unique — the motion from `a` reaches sample `b`.
+    /// Otherwise `R` is enlarged and retried; after [`ENCLOSE_ROUNDS`] the interval is
+    /// reported irregular (the sweep splits it).
+    fn enclose(&self, a: &Sample, b: &Sample) -> Result<Enclosure, Irregular> {
+        let n = self.chain.links;
+        let h = b.pose.phase - a.pose.phase;
+        let u0p = self.route.param_rate_max(a.us[0], b.us[0]);
+        let travel = self.family.has_travel();
+        let mut radius: Vec<f64> = (0..n)
+            .map(|j| {
+                if j == 0 {
+                    u0p * h
+                } else {
+                    1.25 * (b.us[j] - a.us[j]).abs() + 1e-12 * (1.0 + a.us[j].abs())
+                }
+            })
+            .collect();
+        let mut radius_t = if travel {
+            1.25 * (b.pose.tension - a.pose.tension).abs() + 1e-12 * (1.0 + a.pose.tension.abs())
+        } else {
+            0.0
+        };
+        for _ in 0..ENCLOSE_ROUNDS {
+            let (rates, rate_t) = self.rate_bounds(a, &radius, radius_t, u0p)?;
+            let fits = (1..n).all(|j| rates[j] * h <= radius[j]) && rate_t * h <= radius_t;
+            if fits {
+                return Ok(Enclosure {
+                    du: rates.iter().map(|r| r * h).collect(),
+                    dt: rate_t * h,
+                    radius,
+                    radius_t,
+                });
+            }
+            for j in 1..n {
+                radius[j] = radius[j].max(1.25 * rates[j] * h);
+            }
+            radius_t = radius_t.max(1.25 * rate_t * h);
+        }
+        Err(Irregular {
+            joint: 0,
+            reason: "the joint and tensioner rates could not be enclosed over the interval",
+        })
+    }
+
+    /// `(D_j, D_t)`: bounds on `|du_j/dφ|` and `|dt/dφ|` over the box of radii
+    /// `radius` / `radius_t` around sample `a` (see [`Ride::enclose`]).
+    fn rate_bounds(
+        &self,
+        a: &Sample,
+        radius: &[f64],
+        radius_t: f64,
+        u0p: f64,
+    ) -> Result<(Vec<f64>, f64), Irregular> {
+        let n = self.chain.links;
+        let curve = &self.route.curve;
+        let reach = a.pose.tension.abs() + radius_t;
+        let mut pos_r = Vec::with_capacity(n);
+        let mut speed = Vec::with_capacity(n);
+        let mut tangent = Vec::with_capacity(n);
+        let mut turn = Vec::with_capacity(n);
+        let mut weight = Vec::with_capacity(n);
+        for (j, &rj) in radius.iter().enumerate().take(n) {
+            let (lo, hi) = (a.us[j] - rj, a.us[j] + rj);
+            let v = curve.range_max_by(lo, hi, |i| self.v0[i] + reach * self.vw[i]);
+            let w = curve.range_max(&self.w0, lo, hi);
+            let acc = curve.range_max_by(lo, hi, |i| self.a0[i] + reach * self.aw[i]);
+            let wd = curve.range_max(&self.vw, lo, hi);
+            pos_r.push(v * rj + w * radius_t);
+            let s_a = norm(a.dp[j]);
+            let delta = acc * rj + wd * radius_t;
+            if delta.is_nan() || delta >= 0.5 * s_a {
+                return Err(Irregular {
+                    joint: j,
+                    reason: "a joint's speed cannot be bounded away from zero over the interval",
+                });
+            }
+            speed.push(Iv::new(s_a - delta, s_a + delta));
+            tangent.push(scale(a.dp[j], 1.0 / s_a));
+            turn.push((delta / s_a).asin());
+            weight.push(Iv::new(a.wv[j] - wd * rj, a.wv[j] + wd * rj));
+        }
+        let q = |j: usize| a.pose.joints[j % n].point;
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        let mut big_a = Iv::point(1.0);
+        let mut big_b = Iv::point(0.0);
+        let mut per_joint = Vec::with_capacity(n);
+        for k in 1..=n {
+            let (jp, jk) = (k - 1, k % n);
+            let m = sub(q(k), q(k - 1));
+            let ml = norm(m);
+            let r = pos_r[jp] + pos_r[jk];
+            if r.is_nan() || r >= 0.5 * ml {
+                return Err(Irregular {
+                    joint: jp,
+                    reason: "the links move too far over the interval to enclose",
+                });
+            }
+            let c = scale(m, 1.0 / ml);
+            let gc = (r / ml).asin();
+            let cosine = |j: usize| -> Result<Iv, Irregular> {
+                let th = dot(c, tangent[j]).clamp(-1.0, 1.0).acos();
+                let g = gc + turn[j];
+                if th + g >= half_pi - 1e-9 {
+                    return Err(Irregular {
+                        joint: j,
+                        reason: "a link comes near 90° to the track (the chain would jam)",
+                    });
+                }
+                Ok(Iv::new((th + g).cos(), (th - g).max(0.0).cos()))
+            };
+            let num = speed[jp].mul(cosine(jp)?);
+            let den = speed[jk].mul(cosine(jk)?);
+            let alpha = num.div(den).ok_or(Irregular {
+                joint: jk,
+                reason: "a link comes near 90° to the track (the chain would jam)",
+            })?;
+            let cd = dot(c, self.family.dir);
+            let cd = Iv::new(cd - gc, cd + gc);
+            let beta = Iv::point(0.0)
+                .sub(weight[jk].sub(weight[jp]).mul(cd))
+                .div(den)
+                .ok_or(Irregular {
+                    joint: jk,
+                    reason: "a link comes near 90° to the track (the chain would jam)",
+                })?;
+            big_a = alpha.mul(big_a);
+            big_b = alpha.mul(big_b).add(beta);
+            if k < n {
+                per_joint.push((big_a, big_b));
+            }
+        }
+        let t_rate = if self.family.has_travel() {
+            Iv::point(1.0).sub(big_a).div(big_b).ok_or(Irregular {
+                joint: 0,
+                reason: "the tensioner cannot follow the motion (the closure is insensitive to it)",
+            })?
+        } else {
+            Iv::point(0.0)
+        };
+        let inflate = 1.0 + 1e-9;
+        let mut rates = Vec::with_capacity(n);
+        rates.push(u0p * inflate);
+        for &(ak, bk) in &per_joint {
+            rates.push(ak.add(bk.mul(t_rate)).mag() * u0p * inflate);
+        }
+        Ok((rates, t_rate.mag() * u0p * inflate))
     }
 
     /// Check the motion over `spec.span`: per kind pair and DOF the sampled and certified
     /// extremes (with phase and joint) against the limits, the tensioner travel envelope,
     /// and per link kind the chord-vs-path deviation. See the module docs for the
-    /// certified (Lipschitz-split) bound and its assumption.
+    /// certified (Lipschitz-split, rate-enclosed) bound — no monotone motion assumed.
     ///
     /// Errors: [`RouteError::InvalidMotion`] (bad spec; a pattern period that does not
     /// tile the chain), closure / placement errors at any sample, [`RouteError::PeriodMismatch`],
@@ -2445,6 +2712,9 @@ impl<'a> Ride<'a> {
         }
         if !spec.deviation_resolution.is_finite() || spec.deviation_resolution <= 0.0 {
             return bad("the deviation resolution must be positive".into());
+        }
+        if !spec.tension_resolution.is_finite() || spec.tension_resolution <= 0.0 {
+            return bad("the tension resolution must be positive".into());
         }
         if spec.max_samples < 2 {
             return bad("the sample budget must allow at least 2 samples".into());
@@ -2647,6 +2917,8 @@ struct Acc {
     dev: Vec<DevAcc>,
     t_min: (f64, f64),
     t_max: (f64, f64),
+    /// The certified tensioner envelope over the accepted intervals.
+    t_bound: (f64, f64),
     samples: usize,
     capped: bool,
 }
@@ -2673,6 +2945,7 @@ impl Acc {
                 .collect(),
             t_min: (f64::INFINITY, first.pose.phase),
             t_max: (f64::NEG_INFINITY, first.pose.phase),
+            t_bound: (f64::INFINITY, f64::NEG_INFINITY),
             samples: 0,
             capped: false,
         };
@@ -2782,17 +3055,82 @@ impl Acc {
             samples: self.samples,
             refinement_capped: self.capped,
             pairs,
-            tension: TensionEnvelope {
-                min: self.t_min.0,
-                max: self.t_max.0,
-                phase_at_min: self.t_min.1,
-                phase_at_max: self.t_max.1,
-                slack_below: self.t_min.0 - travel.0,
-                slack_above: travel.1 - self.t_max.0,
+            tension: {
+                let bound_min = self.t_bound.0.min(self.t_min.0);
+                let bound_max = self.t_bound.1.max(self.t_max.0);
+                TensionEnvelope {
+                    min: self.t_min.0,
+                    max: self.t_max.0,
+                    phase_at_min: self.t_min.1,
+                    phase_at_max: self.t_max.1,
+                    bound_min,
+                    bound_max,
+                    slack_below: bound_min - travel.0,
+                    slack_above: travel.1 - bound_max,
+                }
             },
             deviation,
         }
     }
+}
+
+/// A closed real interval (interval arithmetic for the rate enclosure; ordinary rounding —
+/// the final rates are inflated by a relative 1e-9 to cover it).
+#[derive(Clone, Copy, Debug)]
+struct Iv {
+    lo: f64,
+    hi: f64,
+}
+
+impl Iv {
+    fn new(lo: f64, hi: f64) -> Iv {
+        Iv { lo, hi }
+    }
+    fn point(x: f64) -> Iv {
+        Iv { lo: x, hi: x }
+    }
+    fn add(self, o: Iv) -> Iv {
+        Iv::new(self.lo + o.lo, self.hi + o.hi)
+    }
+    fn sub(self, o: Iv) -> Iv {
+        Iv::new(self.lo - o.hi, self.hi - o.lo)
+    }
+    fn mul(self, o: Iv) -> Iv {
+        let p = [
+            self.lo * o.lo,
+            self.lo * o.hi,
+            self.hi * o.lo,
+            self.hi * o.hi,
+        ];
+        Iv::new(
+            p.iter().copied().fold(f64::INFINITY, f64::min),
+            p.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        )
+    }
+    /// `self / d` for a `d` that excludes zero.
+    fn div(self, d: Iv) -> Option<Iv> {
+        if d.lo > 0.0 || d.hi < 0.0 {
+            Some(self.mul(Iv::new(1.0 / d.hi, 1.0 / d.lo)))
+        } else {
+            None
+        }
+    }
+    fn mag(self) -> f64 {
+        self.lo.abs().max(self.hi.abs())
+    }
+}
+
+/// Proven travel bounds of every joint parameter and of the tensioner over one phase
+/// interval — WITHOUT assuming monotone motion (see [`Ride::enclose`]).
+struct Enclosure {
+    /// Per joint: `R_j`, the half-width of its parameter box around sample `a`.
+    radius: Vec<f64>,
+    /// `R_t`, the half-width of the tensioner box around sample `a`.
+    radius_t: f64,
+    /// Per joint: `sup |du_j/dφ| · h` — a bound on the parameter's total variation.
+    du: Vec<f64>,
+    /// `sup |dt/dφ| · h` — a bound on the tensioner's total variation.
+    dt: f64,
 }
 
 /// The certified bounds of one interval.
@@ -2801,9 +3139,12 @@ struct IntervalBounds {
     dof: Vec<[(f64, f64); 3]>,
     /// Per link: upper deviation bound.
     dev: Vec<f64>,
+    /// The tensioner travel: (lower, upper).
+    tension: (f64, f64),
 }
 
 /// Why an interval cannot be bounded as it stands.
+#[derive(Debug)]
 struct Irregular {
     joint: usize,
     reason: &'static str,
@@ -2817,31 +3158,39 @@ struct SweepCtx<'r, 'a> {
 }
 
 impl SweepCtx<'_, '_> {
-    /// The Lipschitz-split bounds over `[a, b]` (see the module docs).
+    /// The Lipschitz-split bounds over `[a, b]` (see the module docs). Every travel term
+    /// comes from [`Ride::enclose`] — total-variation bounds, no monotonicity assumed.
     fn bounds(&self, a: &Sample, b: &Sample) -> Result<IntervalBounds, Irregular> {
         let ride = self.ride;
         let curve = &ride.route.curve;
         let n = ride.chain.links;
         let p = ride.chain.pitch;
         let big_u = curve.period();
-        let dt = (b.pose.tension - a.pose.tension).abs();
+        let enc = ride.enclose(a, b)?;
+        let reach = a.pose.tension.abs() + enc.radius_t;
         let param = |s: &Sample, j: usize| if j == n { s.us[0] + big_u } else { s.us[j] };
-        // Joint path-length bounds τ_j.
+        let rad = |j: usize| enc.radius[j % n];
+        let speed =
+            |lo: f64, hi: f64| curve.range_max_by(lo, hi, |i| ride.v0[i] + reach * ride.vw[i]);
+        // Sanity: the travel bounds cover the endpoint differences.
+        if (b.pose.tension - a.pose.tension).abs() > enc.dt * (1.0 + 1e-9) + 1e-12 {
+            return Err(Irregular {
+                joint: 0,
+                reason: "the tensioner moves farther than its proven rate allows",
+            });
+        }
+        // Joint path-length bounds τ_j (over the joint's box, any t in the tensioner box).
         let mut tau = Vec::with_capacity(n);
-        let mut du = Vec::with_capacity(n);
         for j in 0..n {
-            let (ua, ub) = (a.us[j], b.us[j]);
-            let d = ub - ua;
-            if d.is_nan() || d <= 0.0 {
+            let (lo, hi) = (a.us[j] - rad(j), a.us[j] + rad(j));
+            if (b.us[j] - a.us[j]).abs() > enc.du[j] * (1.0 + 1e-9) + 1e-12 {
                 return Err(Irregular {
                     joint: j,
-                    reason: "a joint does not move forward between samples",
+                    reason: "a joint moves farther than its proven rate allows",
                 });
             }
-            let v = curve.range_max(&ride.v_bound, ua, ub);
-            let w = curve.range_max(&ride.w_bound, ua, ub);
-            tau.push(v * d + w * dt);
-            du.push(d);
+            let w = curve.range_max(&ride.w0, lo, hi);
+            tau.push(speed(lo, hi) * enc.du[j] + w * enc.dt);
         }
         // Link frame rotation (path length) bounds ω_k and deviation bounds.
         let mut omega = Vec::with_capacity(n);
@@ -2849,12 +3198,10 @@ impl SweepCtx<'_, '_> {
         for k in 0..n {
             let k1 = (k + 1) % n;
             let alpha = (tau[k] + tau[k1]) / p;
-            let (ma, mb) = (
-                0.5 * (param(a, k) + param(a, k + 1)),
-                0.5 * (param(b, k) + param(b, k + 1)),
-            );
-            let mu = curve.range_max(&ride.up_rate, ma, mb);
-            let beta = mu * (mb - ma).abs();
+            let ma = 0.5 * (param(a, k) + param(a, k + 1));
+            let mr = 0.5 * (rad(k) + rad(k + 1));
+            let mu = curve.range_max(&ride.up_rate, ma - mr, ma + mr);
+            let beta = mu * 0.5 * (enc.du[k] + enc.du[k1]);
             let psi_lb = 0.5 * (a.psi[k] + b.psi[k] - alpha - beta);
             if psi_lb.is_nan() || psi_lb < PSI_MIN || !beta.is_finite() {
                 return Err(Irregular {
@@ -2866,11 +3213,11 @@ impl SweepCtx<'_, '_> {
             // |Ω| ≤ √(1 + c²)·|ẋ| + |û'|/sin ψ pointwise; integrate.
             let c = 1.0 + psi_lb.cos() / psi_lb.sin();
             omega.push((1.0 + c * c).sqrt() * alpha + beta / psi_lb.sin());
-            // Deviation: chord points move ≤ max τ, their path points ≤ V·Δu + W·Δt.
-            let (lo, hi) = (param(a, k), param(b, k + 1));
-            let v = curve.range_max(&ride.v_bound, lo, hi);
-            let w = curve.range_max(&ride.w_bound, lo, hi);
-            let g_dev = tau[k].max(tau[k1]) + v * du[k].max(du[k1]) + w * dt;
+            // Deviation: chord points move ≤ max τ, their path points ≤ V·|Δũ| + W·|Δt|.
+            let (lo, hi) = (param(a, k) - rad(k), param(a, k + 1) + rad(k + 1));
+            let w = curve.range_max(&ride.w0, lo, hi);
+            let g_dev =
+                tau[k].max(tau[k1]) + speed(lo, hi) * enc.du[k].max(enc.du[k1]) + w * enc.dt;
             let (da, db) = (&a.pose.links[k].deviation, &b.pose.links[k].deviation);
             if da.sampled > db.bound + g_dev + 1e-12 || db.sampled > da.bound + g_dev + 1e-12 {
                 return Err(Irregular {
@@ -2880,6 +3227,8 @@ impl SweepCtx<'_, '_> {
             }
             dev.push(0.5 * (da.bound + db.bound + g_dev));
         }
+        let (ta, tb) = (a.pose.tension, b.pose.tension);
+        let tension = (0.5 * (ta + tb - enc.dt), 0.5 * (ta + tb + enc.dt));
         let mut dof = Vec::with_capacity(n);
         for j in 0..n {
             let big_omega = omega[(j + n - 1) % n] + omega[j];
@@ -2904,7 +3253,7 @@ impl SweepCtx<'_, '_> {
             }
             dof.push(out);
         }
-        Ok(IntervalBounds { dof, dev })
+        Ok(IntervalBounds { dof, dev, tension })
     }
 
     /// Bound `[a, b]`, bisecting while the bound is undecided against a limit or more than
@@ -2927,9 +3276,9 @@ impl SweepCtx<'_, '_> {
             acc.capped = true;
         }
         match bounds {
-            // At the finest refinement the regularity the bound needs is genuinely
-            // violated: an error. Out of BUDGET only: nothing is certified over this
-            // interval (every bound opens up, so no verdict can be Pass).
+            // Not certifiable even at the finest refinement: an error. Out of BUDGET only:
+            // nothing is certified over this interval (every bound opens up, so no verdict
+            // can be Pass).
             Err(irr) if depth >= MOTION_MAX_DEPTH => Err(RouteError::MotionIrregular {
                 phase: a.pose.phase,
                 joint: irr.joint,
@@ -2945,6 +3294,7 @@ impl SweepCtx<'_, '_> {
                 for d in &mut acc.dev {
                     d.bound = f64::INFINITY;
                 }
+                acc.t_bound = (f64::NEG_INFINITY, f64::INFINITY);
                 Ok(())
             }
             Ok(ib) => {
@@ -2961,6 +3311,10 @@ impl SweepCtx<'_, '_> {
                         slot.bound = slot.bound.max(ub);
                     }
                 }
+                acc.t_bound = (
+                    acc.t_bound.0.min(ib.tension.0),
+                    acc.t_bound.1.max(ib.tension.1),
+                );
                 Ok(())
             }
         }
@@ -2997,7 +3351,8 @@ impl SweepCtx<'_, '_> {
                 }
             }
         }
-        false
+        let tres = self.spec.tension_resolution;
+        ib.tension.1 > acc.t_max.0 + tres || ib.tension.0 < acc.t_min.0 - tres
     }
 }
 
@@ -3108,5 +3463,117 @@ mod tests {
         assert_eq!(r.curve.range_max(&vals, k + 0.1, big_u + 0.1), 7.0);
         assert_eq!(r.curve.range_max(&vals, 0.1, 0.2), 0.0);
         assert_eq!(r.curve.range_max(&vals, 0.0, 2.0 * big_u), 7.0);
+    }
+
+    /// A 12-link loop on a circle of radius 40 whose right half stretches along +x with the
+    /// tensioner (weight cos⁺ of the angle): the closing travel oscillates with the phase.
+    fn stretchy_ride_parts() -> (Route, Tensioner, ChainSpec) {
+        let spec = circle(64, 40.0);
+        let weights = spec
+            .points
+            .iter()
+            .map(|&(x, _, _)| (x / 40.0).max(0.0))
+            .collect();
+        (
+            Route::from_point_path(&spec).unwrap(),
+            Tensioner {
+                direction: [1.0, 0.0, 0.0],
+                weights,
+                travel: (-10.0, 10.0),
+            },
+            ChainSpec {
+                links: 12,
+                pitch: 20.0,
+                closed: true,
+            },
+        )
+    }
+
+    #[test]
+    fn a_tensioner_turning_point_inside_an_interval_is_bounded() {
+        let (route, tens, chain) = stretchy_ride_parts();
+        let ride = Ride::new(&route, &tens, chain, LinkPattern::uniform("l")).unwrap();
+        let t_at = |ph: f64| ride.sample(ph, None).unwrap().pose.tension;
+        // A local maximum of the closing travel t(φ).
+        let step = 0.05;
+        let ts: Vec<f64> = (0..=500).map(|i| t_at(i as f64 * step)).collect();
+        let i_max = (40..460)
+            .find(|&i| ts[i] > ts[i - 1] && ts[i] >= ts[i + 1])
+            .expect("t(φ) turns somewhere in the first 25 mm");
+        // Refine the peak (t is unimodal over the two grid cells around it).
+        let (mut lo, mut hi) = ((i_max - 1) as f64 * step, (i_max + 1) as f64 * step);
+        for _ in 0..40 {
+            let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if t_at(m1) < t_at(m2) {
+                lo = m1;
+            } else {
+                hi = m2;
+            }
+        }
+        let peak = 0.5 * (lo + hi);
+        // An interval straddling the turning point, both ends below the peak.
+        let (pa, pb) = (peak - 0.08, peak + 0.07);
+        let (a, b) = (
+            ride.sample(pa, None).unwrap(),
+            ride.sample(pb, None).unwrap(),
+        );
+        let (ta, tb) = (a.pose.tension, b.pose.tension);
+        // Dense truth inside the interval.
+        let dense: Vec<Sample> = (0..=150)
+            .map(|i| {
+                ride.sample(pa + (pb - pa) * i as f64 / 150.0, None)
+                    .unwrap()
+            })
+            .collect();
+        let t_max = dense
+            .iter()
+            .map(|s| s.pose.tension)
+            .fold(f64::MIN, f64::max);
+        let excursion = dense
+            .iter()
+            .map(|s| (s.pose.tension - ta).abs())
+            .fold(0.0, f64::max);
+        // The OLD certificate assumed t monotone inside: its tensioner travel term was
+        // |t_b - t_a| and its envelope the samples' — both under-report here.
+        assert!(
+            excursion > (tb - ta).abs() + 2e-6,
+            "excursion {excursion} vs |Δt| {}",
+            (tb - ta).abs()
+        );
+        assert!(t_max > ta.max(tb) + 2e-6, "{t_max} vs {}", ta.max(tb));
+        // The NEW enclosure bounds the total variation of t and of every joint parameter.
+        let enc = ride.enclose(&a, &b).unwrap();
+        assert!(
+            enc.dt >= excursion,
+            "D_t·h {} < excursion {excursion}",
+            enc.dt
+        );
+        for j in 0..chain.links {
+            let du = dense
+                .iter()
+                .map(|s| (s.us[j] - a.us[j]).abs())
+                .fold(0.0, f64::max);
+            assert!(du <= enc.du[j], "joint {j}: {du} > {}", enc.du[j]);
+        }
+        // ... and the interval's certified tensioner envelope and angle bounds hold.
+        let spec = MotionSpec::full_circulation(0.0);
+        let limits = vec![[(f64::NEG_INFINITY, f64::INFINITY); 3]];
+        let joint_pair = vec![0; chain.links];
+        let ctx = SweepCtx {
+            ride: &ride,
+            limits: &limits,
+            joint_pair: &joint_pair,
+            spec: &spec,
+        };
+        let ib = ctx.bounds(&a, &b).unwrap();
+        assert!(ib.tension.1 >= t_max && ib.tension.0 <= ta.min(tb));
+        for s in &dense {
+            for (j, ja) in s.pose.joint_angles.iter().enumerate() {
+                for (d, &v) in ja.angles.iter().enumerate() {
+                    let (lo, hi) = ib.dof[j][d];
+                    assert!(v >= lo - 1e-12 && v <= hi + 1e-12, "joint {j} dof {d}");
+                }
+            }
+        }
     }
 }

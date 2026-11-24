@@ -889,6 +889,15 @@ fn dense_sampling_never_exceeds_the_certified_bounds() {
             assert!(l.deviation.sampled <= kd.bound + tol);
         }
         assert!(pose.tension >= tens.travel.0 && pose.tension <= tens.travel.1);
+        // The certified tensioner envelope covers turning points between the samples.
+        assert!(
+            pose.tension <= rep.tension.bound_max + tol
+                && pose.tension >= rep.tension.bound_min - tol,
+            "phase {phase}: t {} outside [{}, {}]",
+            pose.tension,
+            rep.tension.bound_min,
+            rep.tension.bound_max
+        );
     }
 }
 
