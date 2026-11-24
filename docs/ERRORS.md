@@ -873,10 +873,14 @@ snap_repeated (a bare word), found `clip` ``.
 The joint cannot be sized for the process: the retaining opening would be thinner than two
 extrusion lines (the ball / pin is too small for the tolerance + margin), a keyed pin keeps
 too little across its flats, or a ball's tilt leaves no neck of at least
-`max(0.3 × d, 2 × shell depth)`. The message names the limiting value and the largest tilt /
-smallest size that works, e.g. `` a tilt of 70° leaves a Ø10mm ball only a Ø1.2mm neck
-(needs at least Ø3mm): reduce the tilt to at most 41.3° or use a larger ball ``.
-**Fix:** as the message says — a smaller tilt, a larger ball / pin, or a finer process.
+`max(0.3 × d, 2 × shell depth)`, or no snap finger (up to 6 × d + 10 mm long, 6 shells thick)
+keeps the sizing margins — strain ≤ 0.8 × permissible, pull-out ≥ 1.25 × `hold`, insertion
+≤ 0.8 × `max_insert` (with no named material: holding with the softest filament, pressing in
+with the stiffest). The message names the limiting value and the largest tilt / smallest size
+that works, e.g. `` a tilt of 70° leaves a Ø10mm ball only a Ø1.2mm neck (needs at least Ø3mm):
+reduce the tilt to at most 41.3° or use a larger ball ``.
+**Fix:** as the message says — a smaller tilt, a larger ball / pin, a finer process; for snap
+sizing a lower `hold`, a higher `max_insert`, or name the fingers' material (`…, snap, pla)`).
 
 #### E0723 — `joint(...)` operands are not one joint's placed features (eval)
 `joint(receiver, mover)` takes the two features of ONE `ball_joint` / `hinge_joint`
@@ -935,8 +939,10 @@ material (`ball_joint(…, snap, petg)`), a larger joint, `snap` instead of `sna
 or `keyed`.
 
 #### E0729 — snap joint too stiff to press together by hand (check)
-The worst-case insertion force (fingers' tip force × friction / lead-in factor) exceeds
-50 N. **Fix:** a softer material, a larger joint (longer fingers), or `keyed`.
+The worst-case insertion force (fingers' tip force × friction / lead-in factor) exceeds the
+joint's `max_insert` (default 50 N). The builder sizes to at most 0.8 × `max_insert`, so this
+fires when a part is printed stiffer or less accurately than the joint was sized for.
+**Fix:** a softer material, a larger joint (longer fingers), or `keyed`.
 
 #### E0730 — a joint is not retained (check)
 Somewhere in the operating set the retaining width does not beat the opening by the margin

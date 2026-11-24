@@ -166,7 +166,7 @@ design: Design {
                     dim: Length,
                 },
                 height: Quantity {
-                    value: 8.065572456719538,
+                    value: 8.50677844160965,
                     dim: Length,
                 },
             },
@@ -250,11 +250,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -275,7 +275,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -296,7 +296,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -357,11 +357,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -382,7 +382,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -403,7 +403,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -493,11 +493,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -518,7 +518,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -539,7 +539,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -629,11 +629,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -654,7 +654,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -675,7 +675,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -765,11 +765,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -790,7 +790,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -811,7 +811,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -901,11 +901,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -926,7 +926,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -947,7 +947,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1037,11 +1037,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -1062,7 +1062,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -1083,7 +1083,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1173,11 +1173,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -1198,7 +1198,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -1219,7 +1219,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1309,11 +1309,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -1334,7 +1334,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -1355,7 +1355,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1445,11 +1445,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -1470,7 +1470,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -1491,7 +1491,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1581,11 +1581,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -1606,7 +1606,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -1627,7 +1627,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1717,11 +1717,11 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 4.4,
+                    value: 5.6899999999999995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.66773200166271,
+                    value: 57.15234755399204,
                     dim: Length,
                 },
             },
@@ -1742,7 +1742,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -34.28994403022217,
+                    value: -51.7745595825515,
                     dim: Length,
                 },
             },
@@ -1763,7 +1763,7 @@ design: Design {
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 10.8,
+                    value: 12.09,
                     dim: Length,
                 },
                 dz: Quantity {
@@ -1917,7 +1917,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 40.08994403022217,
+                    value: 57.574559582551494,
                     dim: Length,
                 },
             },
@@ -2003,7 +2003,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 40.08994403022217,
+                    value: 57.574559582551494,
                     dim: Length,
                 },
             },
@@ -2049,7 +2049,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 48.15551648694171,
+                    value: 66.08133802416114,
                     dim: Length,
                 },
             },
@@ -2100,23 +2100,23 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: -36.08994403022217,
+                        value: -53.574559582551494,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 9.8,
+                        value: 11.09,
                         dim: Length,
                     },
                     Quantity {
-                        value: -36.08994403022217,
+                        value: -53.574559582551494,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 9.8,
+                        value: 11.09,
                         dim: Length,
                     },
                     Quantity {
@@ -2170,7 +2170,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: -34.28994403022217,
+                        value: -51.7745595825515,
                         dim: Length,
                     },
                 ),
@@ -2180,7 +2180,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: -34.28994403022217,
+                        value: -51.7745595825515,
                         dim: Length,
                     },
                 ),
@@ -2244,7 +2244,7 @@ design: Design {
                     origin: [
                         10.0,
                         0.0,
-                        40.08994403022217,
+                        57.574559582551494,
                     ],
                 },
             ),
@@ -2288,7 +2288,7 @@ design: Design {
                     origin: [
                         10.0,
                         0.0,
-                        40.08994403022217,
+                        57.574559582551494,
                     ],
                 },
             ),
@@ -2578,17 +2578,17 @@ design: Design {
                 neck_d: 4.16058433666058,
                 lip_top: 4.377787971440537,
                 hook_z: 3.0277879714405374,
-                mover_top: 8.065572456719538,
-                receiver_bottom: 36.08994403022217,
-                receiver_width: 19.6,
+                mover_top: 8.50677844160965,
+                receiver_bottom: 53.574559582551494,
+                receiver_width: 22.18,
                 cheek_gap: 0.0,
                 fingers: 12,
-                finger_t: 3.2,
-                finger_len: 37.31773200166271,
+                finger_t: 4.49,
+                finger_len: 54.802347553992036,
                 finger_ri: 6.6000000000000005,
-                finger_half_angle: 0.22098306126853717,
+                finger_half_angle: 0.22573085759175537,
                 finger_b: 0.0,
-                finger_root: -34.28994403022217,
+                finger_root: -51.7745595825515,
                 slit: 0.8,
                 sized_strain: 0.0133,
             },

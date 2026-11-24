@@ -117,6 +117,23 @@ pub const SIZING_STRAIN_MARGIN: f64 = 0.8;
 /// small model error cannot flip the proof at the design settings.
 pub const SIZING_HOLD_MARGIN: f64 = 1.25;
 
+/// … and the worst-case insertion force at most this fraction of the joint's
+/// `max_insert` (default [`MAX_INSERTION_FORCE_N`]): the same 20 % head-room as the
+/// strain margin — the insertion force is the same beam stiffness × deflection
+/// (`∝ E I δ / L³`) as the strain, times a friction factor bounded at [`MU_MAX`], so a
+/// stiffer-than-tabulated print or a slightly thicker finger cannot flip `E0729` at the
+/// design settings (before the margin a Ø10 mm snap ball sized to 49.4 N of 50 N).
+pub const SIZING_INSERT_MARGIN: f64 = 0.8;
+
+/// The longest snap finger / jaw the sizing tries, in ball / pin diameters (+ 10 mm).
+/// The pull-out lower bound is ~70× below the insertion upper bound at these sizes (both
+/// at their worst-case tolerances), so with the insertion margin a Ø10 mm PLA ball on the
+/// default hold needs ~55 mm fingers; the search gives up beyond this cap (`E0722`).
+pub const FINGER_LENGTH_CAP_D: f64 = 6.0;
+
+/// The thickest snap finger / jaw wall the sizing tries, in shell depths.
+pub const FINGER_THICKNESS_CAP_SHELLS: f64 = 6.0;
+
 /// The friction coefficient bound for the insertion UPPER bounds (force and root
 /// strain): printed PLA/PETG/ABS on themselves are typically 0.3–0.5; Bayer's snap-fit
 /// guide tabulates up to ~0.6 for like-on-like engineering polymers — 0.6 is taken as
@@ -771,6 +788,16 @@ pub fn size_joint(
                     num(d)
                 )));
             }
+            // The neck first: a tilt no neck survives is the clearer message, whatever
+            // the fingers would need.
+            let n_max = neck_for_tilt(ro_hook, z_top, tilt, tol, rc);
+            let neck = n_max.min(NECK_MAX_FRACTION * d);
+            let n_min = (NECK_MIN_FRACTION * d).max(2.0 * sd);
+            if neck < n_min {
+                return Err(infeasible(tilt_message(r, neck, n_min, |t| {
+                    neck_for_tilt(ro_hook, z_top, t, tol, rc).min(NECK_MAX_FRACTION * d) >= n_min
+                })));
+            }
             let probe = JointDims {
                 fingers: n,
                 finger_ri: r_i,
@@ -793,14 +820,6 @@ pub fn size_joint(
                     num(d),
                     num(gpi)
                 )));
-            }
-            let n_max = neck_for_tilt(ro_hook, z_top, tilt, tol, rc);
-            let neck = n_max.min(NECK_MAX_FRACTION * d);
-            let n_min = (NECK_MIN_FRACTION * d).max(2.0 * sd);
-            if neck < n_min {
-                return Err(infeasible(tilt_message(r, neck, n_min, |t| {
-                    neck_for_tilt(ro_hook, z_top, t, tol, rc).min(NECK_MAX_FRACTION * d) >= n_min
-                })));
             }
             dims.neck_d = neck;
             dims.lip_top = z_top;
@@ -909,7 +928,11 @@ pub fn size_joint(
 /// required hold (with the softest filament's modulus unless a material is named).
 /// Longer beams may be thicker at the same strain and are stiffer (`P ∝ L³` at the strain
 /// limit), so the search walks `L` up and takes the thickest `t` the strain allows.
-/// Returns `(t, L, design strain)`; `E0722` when no beam up to `4 × d + 10mm` works.
+/// Every bound is kept with its sizing margin ([`SIZING_STRAIN_MARGIN`],
+/// [`SIZING_HOLD_MARGIN`], [`SIZING_INSERT_MARGIN`]); the insertion bound uses the
+/// stiffest filament when no material is named. Returns `(t, L, design strain)`; `E0722`
+/// when no beam up to [`FINGER_LENGTH_CAP_D`] `× d + 10mm` (and walls up to
+/// [`FINGER_THICKNESS_CAP_SHELLS`] shells) works.
 fn size_fingers(
     r: &JointRequest,
     s: &FdmSettings,
@@ -922,28 +945,42 @@ fn size_fingers(
     let eps = design_strain(r.style, r.material).ok_or_else(|| {
         infeasible("no permissible snap strain is tabulated for the sizing material".into())
     })?;
-    let e = match r.material {
-        Some(m) => m.mechanical.youngs_modulus.value,
-        None => crate::material::MATERIALS
-            .iter()
-            .filter(|m| m.fdm_filament())
-            .map(|m| m.mechanical.youngs_modulus.value)
-            .fold(f64::INFINITY, f64::min),
+    // The modulus of each bound: the pull-out LOWER bound with the softest filament and
+    // the insertion UPPER bound with the stiffest one when no material is named (the
+    // fingers may be printed in any filament; the proof reads the part's own).
+    let moduli = crate::material::MATERIALS
+        .iter()
+        .filter(|m| m.fdm_filament())
+        .map(|m| m.mechanical.youngs_modulus.value);
+    let (e, e_ins) = match r.material {
+        Some(m) => (
+            m.mechanical.youngs_modulus.value,
+            m.mechanical.youngs_modulus.value,
+        ),
+        None => (
+            moduli.clone().fold(f64::INFINITY, f64::min),
+            moduli.fold(0.0, f64::max),
+        ),
     };
     let hold = r.hold.unwrap_or(DEFAULT_HOLD_N);
     let numbers = |t: f64, len: f64| -> FingerNumbers {
         let mut dm = *probe;
         dm.finger_t = t;
         dm.finger_len = len;
-        snap_numbers_with(&dm, kind, tol, tol, e)
+        let mut f = snap_numbers_with(&dm, kind, tol, tol, e);
+        // The insertion force is linear in the modulus (the strain is not).
+        f.insertion *= e_ins / e;
+        f
     };
     let max_insert = r.max_insert.unwrap_or(MAX_INSERTION_FORCE_N);
-    // Size WITH MARGINS (strain ≤ 0.8 × permissible, pull-out ≥ 1.25 × hold).
+    // Size WITH MARGINS (strain ≤ 0.8 × permissible, pull-out ≥ 1.25 × hold, insertion
+    // ≤ 0.8 × max_insert).
     let eps_s = SIZING_STRAIN_MARGIN * eps;
     let hold_s = SIZING_HOLD_MARGIN * hold;
+    let insert_s = SIZING_INSERT_MARGIN * max_insert;
     let fits = |f: &FingerNumbers| f.strain.is_finite() && f.strain <= eps_s;
-    let l_cap = 4.0 * r.d + 10.0;
-    let t_cap = 4.0 * sd;
+    let l_cap = FINGER_LENGTH_CAP_D * r.d + 10.0;
+    let t_cap = FINGER_THICKNESS_CAP_SHELLS * sd;
     let mut len = 2.0 * sd + tol;
     let mut best_force = 0.0_f64;
     // Geometric steps (3 %): a bounded number of candidates whatever the size.
@@ -984,22 +1021,30 @@ fn size_fingers(
                 }
                 let t = ((b * 100.0).ceil() / 100.0).max(sd);
                 let f = numbers(t, len);
-                if fits(&f) && f.pullout >= hold_s && f.insertion <= max_insert {
+                if fits(&f) && f.pullout >= hold_s && f.insertion <= insert_s {
                     return Ok((t, len, eps));
                 }
             }
         }
         len *= 1.03;
     }
+    let material_hint = if r.material.is_none() {
+        "name the fingers' material (`…, snap, pla)` — unnamed, the fingers must hold with the \
+         softest filament and press in with the stiffest)"
+    } else {
+        "size it for a stiffer material"
+    };
     Err(infeasible(format!(
         "a Ø{}mm snap {} cannot stay within the {} permissible snap strain, hold {}N and \
-         still press together by hand (≤ {}N; its fingers reach at most {}N of hold within \
-         {}mm): lower the required hold, size it for a stiffer material, use a larger {} or \
-         `keyed`",
+         still press together by hand (≤ {}N: the sizing keeps {}% of the {}N limit as \
+         margin; its fingers reach at most {}N of hold within {}mm): lower the required \
+         hold, raise `max_insert`, {material_hint}, use a larger {} or `keyed`",
         num(r.d),
         kind.name(),
         pct(eps),
         num(hold),
+        num(insert_s),
+        num(100.0 * (1.0 - SIZING_INSERT_MARGIN)),
         num(max_insert),
         num(best_force),
         num(l_cap),
@@ -5999,7 +6044,32 @@ mod tests {
             f.pullout,
             spec.hold
         );
-        assert!(f.insertion <= spec.max_insert);
+        // Re-review: the insertion force keeps its margin too (it used to size to 49.4 N
+        // of 50 N).
+        assert!(
+            f.insertion <= SIZING_INSERT_MARGIN * spec.max_insert + 1e-9,
+            "{} > 0.8 × {}",
+            f.insertion,
+            spec.max_insert
+        );
+        // Unnamed material: the insertion bound must hold for the STIFFEST filament (the
+        // softest made a PLA print fail E0729 at check). With the defaults no geometry
+        // keeps every margin for every filament: E0722 asks for the material.
+        let r = compile(&ball_src(
+            "process fdm;",
+            "10mm, 20deg, 360deg, snap",
+            "a.material = pla;",
+        ));
+        let e0722 = r
+            .diagnostics
+            .iter()
+            .find(|x| x.code.as_deref() == Some("E0722"))
+            .expect("E0722 for an unnamed-material snap ball");
+        assert!(
+            e0722.message.contains("name the fingers' material") && e0722.message.contains("≤ 40N"),
+            "{}",
+            e0722.message
+        );
     }
 
     #[test]

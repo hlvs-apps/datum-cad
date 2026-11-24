@@ -1628,12 +1628,16 @@ process; `joint(...)` joins the parts they are fused into.
   — the largest force the joint may need to press together by hand (default `50N`). A keyed
   joint takes none of them (`E0720`). `d` ≤ 500 mm, forces ≤ 10 kN (`E0720`); sizing is a
   bounded, fuel-metered search (`E0300` if the budget runs out).
-- **Snap sizing** keeps margins: worst-case finger strain ≤ 0.8 × the permissible strain and
-  proven pull-out ≥ 1.25 × `hold`. The finger model is a constant-section cantilever loaded at
-  the hook edge, which sits inside the finger's centreline — its axial load's moment and
-  friction (μ ≤ 0.6 on insertion; none credited on pull-out) are included. With the defaults a
-  snap ball needs `d ≥ 10mm`, a snap hinge `d ≥ 10mm` and `width ≥ 10mm` (else `E0722` with the
-  limiting numbers); expect long fingers (≈ 3–4 × `d`).
+- **Snap sizing** keeps margins: worst-case finger strain ≤ 0.8 × the permissible strain,
+  proven pull-out ≥ 1.25 × `hold` and worst-case insertion force ≤ 0.8 × `max_insert` (40 N of
+  the default 50 N). The finger model is a constant-section cantilever loaded at the hook edge,
+  which sits inside the finger's centreline — its axial load's moment and friction (μ ≤ 0.6 on
+  insertion; none credited on pull-out) are included. Without a named `material` the fingers
+  must hold with the softest filament AND press in with the stiffest — with the default `hold`
+  and `max_insert` no snap joint sizes that way (`E0722`): name the material. With the defaults
+  and `pla` fingers a snap ball sizes from about `d = 9.5mm`, a snap hinge from about
+  `d = 9mm` (else `E0722` with the limiting numbers); expect long fingers (≈ 5–6 × `d`: the
+  pull-out lower bound is far below the insertion upper bound at worst-case tolerances).
 - **Fits come from the process** (`process fdm { … }`, read when the builder runs): cavity /
   bore = `d + 2 × running_clearance`; gaps inside one part (finger slits, finger-to-seat) ≥
   `print_in_place_clearance`; the opening is `d − 2 × tolerance − margin` (tolerance = the
