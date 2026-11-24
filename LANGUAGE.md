@@ -697,6 +697,11 @@ list_comp := '[' expr 'for' Ident 'in' expr ( '..' expr )? ']'
 - **Bounded:** every element spends evaluation fuel (nested comprehensions that outrun the budget
   are `E0300`, never a hang), and one comprehension may produce at most **100000** elements —
   checked before any element is built (`E0497`). An empty range gives an empty list.
+- **Copies cost fuel:** lists are values, so reading a list binding (`let ys = xs;`, passing `xs`
+  to a function, `[xs for x in xs]`) copies it and spends one step per element copied (at every
+  nesting level). `xs[i]`, `xs[i][j]` and `len(xs)` on a list binding read it IN PLACE — only the
+  selected element is copied — so indexing in a loop stays linear. A program that copies big lists
+  over and over runs out of fuel (`E0300`) instead of memory.
 - It is the way to build point lists and per-point directions: `[(r * cos(i * 360deg / n),
   r * sin(i * 360deg / n), 0mm) for i in 0..n]` (a circle of `n` points for a
   `closed_point_path`, §8.1). Comprehensions nest: `[[i + j for i in 0..3] for j in 0..2]`.
@@ -858,15 +863,23 @@ expr_or_assign := expr ( '=' expr )? ';'
   target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
 - **A part's process, settings and material belong to its geometry.** Two names bound to the
   same geometry (`let b = a;`) are one part: an assignment through either applies to both;
-  two names that WRITE different processes, settings or materials are `E0707`, and so is a
+  two BINDINGS that WRITE different processes, settings or materials are `E0707` — a binding
+  is one `let` / parameter / loop-variable instance, so two calls of one function writing
+  different values are `E0707` whatever their parameters are called; one binding may
+  re-assign its own value only while no other binding has written that field — and so is a
   name emitted or assembled with another process than the one assigned through the other
   name (a name that assigned nothing is made by the build default, which agrees with an
   assignment of that same process). An assignment on an **assembly** (the `assembly(...)` result) is inherited by
   its members that do not set their own (nearest assignment wins; FDM settings layer
-  outermost-first). Only `assembly(...)` passes assignments on — a `union(...)` compound
-  passes nothing to its members. A part (or sub-assembly) that is a member of two assemblies
-  which make it differently (another process, other settings, another material) is `E0707`:
-  assign it on the part itself, or build a separate part per assembly.
+  outermost-first, and only those of the process in force — a nearer assignment of ANOTHER
+  process drops the outer settings). A `union(...)` groups geometry whose members stay the
+  parts (as `datum export` lists them), so it passes on what it assigns itself or inherits
+  from an enclosing assembly/union; a bare preview `union(a, b)` that assigns nothing and is in
+  no assembly passes nothing (it never masks an assembly's assignments to `a`). A part reached through two assemblies (directly or via a
+  shared sub-assembly) which make it differently (another process, other settings, another
+  material) is `E0707` — judged by what the PART resolves to, so a sub-assembly whose parts
+  assign their own is fine in both: assign it on the part itself, or build a separate part per
+  assembly.
 
 ```datum
 fn main() {
@@ -1167,7 +1180,8 @@ holds); see the tag catalog in §8.3.
   Validated at the call (`datum check`), `E0494` for: fewer than 2 points (closed: 3) or more than
   **10000**; two consecutive points closer than 1e-4 mm (incl. a loop repeating its first point);
   a closed loop whose points are all collinear; a zero `up`; a per-point `up` list whose length
-  differs from the point count; two consecutive `up`s more than 90° apart.
+  differs from the point count; two consecutive `up`s more than 90° apart. Each call spends one
+  step of fuel per point (and per-point `up`) it stores, so a loop of big paths ends in `E0300`.
 - `sweep(profile, path)` **drags** a `Profile` along a curved `Path` — a pipe/elbow/spring. The arc
   is a true circular-arc edge (Pappus-correct swept volume), a helix a B-spline through fixed
   samples. A self-intersecting sweep (the path bends tighter than the section) → `E0443`. Example:
@@ -1531,10 +1545,14 @@ fn main() {
 ```
 
 - **Regions are solids.** A fixture or force names a REGION SOLID — usually a thin `move(box(…),
-  …)` slab around the face you mean, or a `cylinder` around a bore. A surface triangle of the
-  meshed part is selected when its centroid lies INSIDE or ON the region, so a region whose face is
-  flush with the part face selects that face. A region that selects nothing is `E0806` — never a
-  load on nothing reported as a ~0 MPa pass.
+  …)` slab around the face you mean, or a `cylinder` around a bore. Whether it touches the part is
+  decided on the EXACT geometry before anything runs: the part's surface area inside-or-on the
+  region (a region flush with a face touches it). Zero area is `E0806` — never a load on nothing
+  reported as a ~0 MPa pass. On the mesh, a surface triangle is selected when its centroid or all
+  three corners lie inside-or-on the region (so a sleeve flush with a curved face selects it); a
+  narrow region gets a locally finer mesh, and one the mesh still cannot resolve (nothing
+  selected, or the selected area off the exact area by more than 50 %) is INDETERMINATE `W0806`
+  (a smaller mesh size or a wider region fixes it). `datum simulate` notes both areas.
 - **One frame.** The part, every region and every force vector are in the part's OWN modeling frame
   (the frame its function built it in, before any connector places it). The **build direction is
   the part's `+Z`**: the layers are the XY planes.
@@ -1570,8 +1588,9 @@ fn main() {
   (an all-DOF clamp concentrates stress at its rim; read it as a conservative value).
 - **Tools.** gmsh and CalculiX `ccx` must be installed (`apt install gmsh calculix-ccx`; or pin
   `DATUM_GMSH` / `DATUM_CCX`). A missing tool is INDETERMINATE `W0801` with the install hint, exit
-  3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables), so an unchanged rerun is
-  instant and gives identical numbers.
+  3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables; capped at
+  `DATUM_FEM_CACHE_MAX_MB`, default 256 MiB, least recently used evicted), so an unchanged rerun is
+  instant and gives identical numbers; a result that cannot be cached is only a note.
 
 ---
 
@@ -1702,9 +1721,11 @@ design-level value in source (e.g. `bore = pin + 2 * fdm.running_clearance`).
 | `infill_stiffness_exponent` | ratio | `2.0` | `[1, 4]` | `k` in the infill stiffness `E · infill^k` |
 
 The `5mm` bounds catch a unit slip (`5` meaning `0.5`), not a printer limit. `layer_height <=
-line_width` is checked on the LAYERED values (defaults ← block ← literal, and again after
-`main` where an assembly's and a member's settings combine): a layer thicker than the line
-is wide does not bond.
+line_width` (a layer thicker than the line is wide does not bond) is checked where it is
+final: on the declared block (over the defaults), on a literal that writes BOTH fields, and
+otherwise on each part's RESOLVED settings after `main` — so `p.process = fdm { line_width:
+0.35mm };` under a `layer_height: 0.4mm` block is fine when an enclosing assembly sets
+`layer_height: 0.2mm`.
 
 A wrong type is `E0701` (`running_clearance: 0.3` needs `0.3mm`), an unknown setting `E0700`,
 a repeated one `E0703`. The build direction is the part's own **+Z**. Sources for every default:
@@ -1860,7 +1881,8 @@ region that selects no surface, `E0807` a region that is not a usable solid, `E0
 fixture, `E0809` an unconstrained piece, `E0810` the fixture exclusion covering the part, `E0811` a
 `simulate -o` output problem; INDETERMINATE (exit 3): `W0800` FEM not run (no `--fem`), `W0801`
 tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline
-failure, `W0805` a FAIL on a mesh-limited upper bound. Full entries: `docs/ERRORS.md` §4c.
+failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot
+resolve. Full entries: `docs/ERRORS.md` §4c.
 
 ---
 

@@ -273,13 +273,16 @@ are the runtime-semantic ones typeck cannot see.
 ### Budget / arithmetic / names
 
 #### E0300 — evaluation budget exceeded (genuinely fires)
-Fuel ran out (per-step + per-`for`-iteration). Even a huge `for` range terminates here rather than
-hanging. Message: `evaluation budget exceeded: the design did not reduce within the step limit`.
+Fuel ran out (per-step + per-`for`-iteration + one step per list element COPIED — reading a list
+binding or passing it to a function copies it; `xs[i]` / `len(xs)` read in place). Even a huge
+`for` range terminates here rather than hanging, and repeatedly copying a big list stops here
+rather than exhausting memory. Message: `evaluation budget exceeded: the design did not reduce within the step limit`.
 ```
 fn main() { for i in 0..1000000000 { } emit cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0300]
 ```
 **Fix:** shrink the loop bound / nesting. A design should not need billions of iterations; if you
-generated a giant range, reduce it to the count you actually need.
+generated a giant range, reduce it to the count you actually need. Index a big list (`xs[i]`)
+instead of copying it per element.
 
 #### E0301 — bad numeric literal at eval
 `quantity_from_literal` failed (e.g. an impossible unit conversion). Message comes from the units
@@ -732,11 +735,14 @@ fn main() { process fdm { running_clearance: 0.3 }; emit box(1mm, 1mm, 1mm); }  
 whole number `>= 1`; `top_layers` / `bottom_layers` whole `>= 0`; clearances and
 tolerances in `[0mm, 5mm]`; `line_width` / `layer_height` in `(0mm, 5mm]`;
 `infill_stiffness_exponent` in `[1, 4]`. Message: `` setting `infill` of `fdm` must be in
-(0, 1] (1 = solid), got 2 ``. The cross-field rule `layer_height <= line_width` is checked on
-the layered settings (defaults ← the declared block ← the literal): `` `layer_height` (0.5mm)
-must not exceed `line_width` (0.45mm) … ``; where it only fails once an assembly's and a
-member's `fdm { … }` fields combine, it is reported after `main` at the member: `` this part's
-resolved FDM settings (its own and its assemblies') are unprintable: … ``.
+(0, 1] (1 = solid), got 2 ``. The cross-field rule `layer_height <= line_width` is checked
+where it is FINAL: on the declared `process fdm { … };` block (over the defaults) and on a
+literal that writes both fields itself — `` `layer_height` (0.5mm) must not exceed `line_width`
+(0.45mm) … `` at the field — and otherwise on each part's RESOLVED settings (defaults ← the
+declared block ← its assemblies' ← its own), reported after `main` at the part: `` this part's
+resolved FDM settings (the declared block, its assemblies' and its own) are unprintable: … ``.
+(A part literal writing one of the two fields is not judged alone: an enclosing assembly may
+supply the other.)
 ```
 fn main() { process fdm { infill: 20 }; emit box(1mm, 1mm, 1mm); }   // [E0702] 20 % is 0.2
 fn main() { process fdm { layer_height: 0.5mm }; emit box(1mm, 1mm, 1mm); }   // [E0702] > line_width
@@ -783,23 +789,36 @@ geometry disagree:
   that assigned nothing is made by the build default — which agrees with an assignment of
   that same process). Message: `` this part's process is the build default `fdm` here, but
   the same part (another name bound to the same geometry) was assigned `cnc_mill` … ``;
-- two names WRITE different values: another process or other settings
+- two BINDINGS WRITE different values: another process or other settings
   (`` this part's process is `fdm { infill: 0.1 }` here, but the same part (bound to `a`) was
   assigned `fdm { infill: 1.0 }` … ``), or another material
   (`` this part's material is `pla` here, but the same part (bound to `a`) was assigned
-  `petg` … ``). Re-assigning through the SAME name is a plain update.
+  `petg` … ``). A binding is one `let`, parameter or loop variable INSTANCE, not a name: two
+  calls of one function (or two loop iterations) are two bindings even when they use the same
+  name (`` … (through another binding also named `p`) … ``). Every binding that writes a field
+  must write the same value — once a second binding wrote it, any differing write is the
+  error, whichever binding makes it. Re-assigning through the SAME binding is a plain update
+  only while no other binding has written that field.
 ```
 fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_mill; emit a; }   // [E0707]
 fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = pla; emit a; }   // [E0707]
+fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = petg;
+            b.material = pla; emit a; }                                    // [E0707] `a` said petg
 ```
 **Fix:** build a separate part (call the builder again) for each process.
 
-The same code fires when ONE part (or sub-assembly) is a member of two `assembly(...)`s that
-make it differently — another process, other FDM settings, or another material — so it would
-otherwise silently follow whichever assembly came first. Message: `` this assembly makes a
-member part [fdm, aluminium_6061], but another assembly containing the same part makes it
-[cnc_mill, aluminium_6061] … `` (the other assembly is labelled). Only `assembly(...)` passes
-assignments on to its members; a `union(...)` passes nothing.
+The same code fires when ONE part is reached through two `assembly(...)`s (directly, or
+through a shared sub-assembly) that make it differently — another process, other FDM settings,
+or another material — so it would otherwise silently follow whichever assembly came first.
+What counts is what the PART resolves to: a sub-assembly placed in two differently-assigned
+assemblies is fine when its parts' own assignments win in both. Message: `` this assembly
+makes a member part [fdm, aluminium_6061], but another assembly containing the same part makes
+it [cnc_mill, aluminium_6061] … `` — at the assembly whose own assignment differs (else the
+outermost assembly that way came down from), with the other one labelled; one clash shared by
+the parts of a sub-assembly is reported once. A `union(...)` passes on what it assigns or
+inherits (its members are the parts, as in `datum export`); a bare preview union that assigns
+nothing and sits in no assembly passes nothing — so a union that gives one of an assembly's
+parts another material is this clash too.
 ```
 fn main() { let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061;
             let s1 = assembly(b); s1.process = cnc_mill;
@@ -965,14 +984,16 @@ metal), the Lipschitz certifier's budget, or (kernel) no OCCT / an unmeasurable 
 `max_deflection(part, case)` (LANGUAGE.md §9.2). Three moments report them:
 
 - **`datum check`** (no tools run): `E0800`, `E0801`–`E0805` — the source is rejected (exit 1).
-- **`datum simulate` / `--fem`** (gmsh + CalculiX run): a defective case found on the mesh is
-  `E0806`–`E0810` (exit 1, at the region or `load_case` to fix — never a ~0 MPa pass); a case
-  that cannot be measured is `W0801`–`W0805` (exit 3, INDETERMINATE).
+- **`datum simulate` / `--fem`**: a defective case is `E0806`–`E0810` (exit 1, at the region
+  or `load_case` to fix — never a ~0 MPa pass); `E0806` / `E0807` are decided on the exact
+  geometry before any tool runs, the others on the mesh. A case that cannot be measured is
+  `W0801`–`W0806` (exit 3, INDETERMINATE).
 - **plain `build` / `verify` / `export`**: every FEM obligation is `W0800` (exit 3) — FEM runs
   only in `datum simulate` and with `--fem` (decision D5).
 
 `W08xx` are INDETERMINATE results, not defects of the design: exit 3 means "not measured".
-Only `W0802` / `W0803` / `W0805` suggest a source change (a fillet, a coarser or finer mesh).
+Only `W0802` / `W0803` / `W0805` / `W0806` suggest a source change (a fillet, a coarser or finer
+mesh, a larger region).
 
 #### E0800 — bad `fixture` / `force` / `load_case` argument (eval)
 The part of a `load_case` is an assembly (FEM analyses ONE solid), a region is not a solid, the
@@ -1028,11 +1049,14 @@ obligation(2.0 * safety_factor(body, bend) >= 4.0, fdm);  // [E0805] not a plain
 ```
 **Fix:** `let bend = load_case(body, …); obligation(safety_factor(body, bend) >= 2.0, fdm);`.
 
-#### E0806 — a region selects no surface of the part (`simulate` / `--fem`)
-A fixture or force region solid contains no boundary facet of the meshed part — a load on
-nothing would read as a false ~0 MPa pass (A8). A facet is selected when its centroid lies in or
-on the region, so a region flush with a face selects it. Message: `` force region `tip` selects no
-surface of the part … move the region solid onto the face it should load ``.
+#### E0806 — a region does not touch the part's surface (`simulate` / `--fem`)
+The exact area of the part's surface inside-or-on a fixture or force region solid is zero — a
+load on nothing would read as a false ~0 MPa pass (A8). Decided on the exact geometry (a
+boolean common; a part face lying ON the region's boundary counts, so a region flush with a face
+touches it) BEFORE any tool runs — never on a mesh. Message: `` force region `tip` does not touch
+the part's surface (a load case on nothing would report a false ~0 MPa); move the region solid
+onto the face it should load ``. A region that DOES touch the part but that the mesh cannot
+resolve is `W0806`, not this.
 **Fix:** move / enlarge the region solid so it overlaps the face (in the part's OWN frame).
 
 #### E0807 — a region is not a usable solid (`simulate` / `--fem`)
@@ -1082,6 +1106,17 @@ wall-clock limit (600 s) and was killed (A4). Exit 3. **Fix:** give `load_case` 
 gmsh could not mesh the part, CalculiX failed, a part / region did not build, or another pipeline
 step failed. Exit 3. **Fix:** check the part is ONE valid closed solid; try another mesh size; if it
 persists, report the case.
+
+#### W0806 — a region the mesh cannot resolve
+The region overlaps the part (positive exact area), but on a mesh level no surface facet was
+selected in it, or the selected area is off the exact overlap by more than 50 % — the mesh is too
+coarse for the region (a region narrower than about three elements already gets a local mesh
+size; this is what remains). Facets are selected when their centroid or all three corners lie
+inside-or-on the region. Exit 3, at the region's `fixture(...)` / `force(...)`. Message: `` force
+region `tip`: the mesh (h = 2.500 mm) selects 20.000 mm² for an exact overlap of 100.000 mm² (off
+by more than 50 %) `` / `` … covers 4.000 mm² of the part but the mesh (h = …) has no surface
+facet in it `` + the fix. **Fix:** give `load_case` a mesh size below about a third of the
+region's width, or enlarge the region.
 
 #### W0805 — a FAIL on a mesh-limited upper bound
 The measured value violates the threshold, but it is a mesh-limited UPPER BOUND (it shrank under
@@ -1842,7 +1877,7 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
 
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its
 specific code instead (§4c): `E0801`–`E0810` for a FAIL caused by a defective load case,
-`W0800`–`W0805` for an INDETERMINATE one.
+`W0800`–`W0806` for an INDETERMINATE one.
 
 **Fix for D0001:** the design genuinely violates the obligation as built. Change the design so the
 measured predicate holds (e.g. increase the gap so `clearance >= 0.2mm`). A `D0001` is a real,
@@ -1898,8 +1933,9 @@ measured failure — not a false alarm.
 - **`datum simulate FILE [-o DIR]`** — compile, run every FEM load case (gmsh + CalculiX), print
   the table, discharge the FEM obligations, write one VTU per case into `DIR`. **1** rejected, a
   defective load case (`E0806`–`E0810`) or a FAILED FEM obligation (or a VTU write failure,
-  `E0811`); **3** a case / obligation not measured (`W0801`–`W0805`); **0** otherwise (also with
-  no load case). `-o` an existing non-directory → **2** (`E0811`).
+  `E0811`); **3** a case / obligation not measured (`W0801`–`W0806`); **0** otherwise (also with
+  no load case). `-o` an existing non-directory → **2** (`E0811`). A result that could not be
+  stored in the result cache is a `note:` on stderr, never a failure.
 - **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
   obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
   is indeterminate; **0** only when fully measured and all-clear.
@@ -2002,5 +2038,6 @@ discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 | a load case on a part with no material | E0804 | `part.material = petg;` |
 | `obligation(safety_factor(other, c) >= 2, fdm)` | E0805 | name the case's own part |
 | `force(region, …)` region off the part | E0806 | move the region solid onto the face it loads (part frame) |
+| a thin region the mesh misses | W0806 | `load_case(…, smaller_mesh_size)` or a wider region |
 | `datum build` exits 3, "FEM obligations not run" | W0800 | `datum simulate` or `--fem` (not a source bug) |
 | `concat(xs, 2mm)` | E0118 | `concat(xs, [2mm])` |

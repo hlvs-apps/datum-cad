@@ -136,6 +136,9 @@ pub struct DischargeReport {
     /// measured on (W0491 — a `cut_opt` whose tool removed nothing), in lowering
     /// order. They never change any obligation's status.
     pub warnings: Vec<crate::diag::Diagnostic>,
+    /// Informational notes of the FEM runs (W4b): a result that could not be stored in
+    /// the result cache (`case: why`). They never change any obligation's status.
+    pub notes: Vec<String>,
 }
 
 impl DischargeReport {
@@ -230,6 +233,7 @@ pub fn discharge_with(
             return DischargeReport {
                 results,
                 warnings: Vec::new(),
+                notes: Vec::new(),
             };
         }
     };
@@ -258,7 +262,29 @@ pub fn discharge_with(
         };
         results.push(result);
     }
-    DischargeReport { results, warnings }
+    let notes = fem_runs
+        .values()
+        .filter_map(|r| {
+            fem_cache_note(r).map(|w| format!("load case `{}`: result cache: {w}", r.case))
+        })
+        .collect();
+    DischargeReport {
+        results,
+        warnings,
+        notes,
+    }
+}
+
+/// The result-cache warning of a FEM run (best effort: never a failure).
+fn fem_cache_note(run: &FemCaseRun) -> Option<&str> {
+    match &run.outcome {
+        FemRunOutcome::Outcome(FemOutcome::Measured(r)) => r.run.cache_warning.as_deref(),
+        FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
+            FemIndeterminate::NonConverged { run, .. } => run.cache_warning.as_deref(),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Discharge ONLY the FEM obligations of `design` against already-run load cases
@@ -285,6 +311,7 @@ pub fn discharge_fem(design: &Design, runs: &[FemCaseRun]) -> DischargeReport {
     DischargeReport {
         results,
         warnings: Vec::new(),
+        notes: Vec::new(),
     }
 }
 
@@ -322,7 +349,7 @@ fn fem_indeterminate(
     }
 }
 
-/// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`).
+/// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`, `W0806`).
 pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
     match i {
         FemIndeterminate::NoKernel { .. }
@@ -333,6 +360,9 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
         FemIndeterminate::MeshFailed { .. }
         | FemIndeterminate::SolverFailed { .. }
         | FemIndeterminate::Failed { .. } => "W0804",
+        // A real region (positive exact overlap) the mesh cannot resolve: the mesh
+        // size, not the case, is at fault.
+        FemIndeterminate::RegionUnderResolved { .. } => "W0806",
     }
 }
 
@@ -361,19 +391,48 @@ pub fn fem_invalid_code(e: &FemInvalid) -> &'static str {
     }
 }
 
+/// The `fixture(...)` / `force(...)` call of the region `name` of load case `id`.
+pub fn fem_region_span(
+    design: &Design,
+    id: FemCaseId,
+    kind: FemRegionKind,
+    name: &str,
+) -> Option<Span> {
+    let lc = design.fem_cases.get(id.0)?;
+    match kind {
+        FemRegionKind::Fixture => lc.fixtures.iter().find(|f| f.name == name).map(|f| f.span),
+        FemRegionKind::Force => lc.forces.iter().find(|f| f.name == name).map(|f| f.span),
+    }
+}
+
 /// Where a defective FEM case is fixed: the named region's `fixture(...)` /
 /// `force(...)` call for a region defect, else the `load_case(...)` call.
 pub fn fem_invalid_span(design: &Design, id: FemCaseId, e: &FemInvalid) -> Option<Span> {
     let lc = design.fem_cases.get(id.0)?;
-    let region = |kind: FemRegionKind, name: &str| match kind {
-        FemRegionKind::Fixture => lc.fixtures.iter().find(|f| f.name == name).map(|f| f.span),
-        FemRegionKind::Force => lc.forces.iter().find(|f| f.name == name).map(|f| f.span),
-    };
     let span = match e {
         FemInvalid::EmptyRegion { kind, name } | FemInvalid::BadRegion { kind, name, .. } => {
-            region(*kind, name)
+            fem_region_span(design, id, *kind, name)
         }
-        FemInvalid::LoadAbsorbedByFixture { name, .. } => region(FemRegionKind::Force, name),
+        FemInvalid::LoadAbsorbedByFixture { name, .. } => {
+            fem_region_span(design, id, FemRegionKind::Force, name)
+        }
+        _ => None,
+    };
+    Some(span.unwrap_or(lc.span))
+}
+
+/// Where an INDETERMINATE FEM case points: the under-resolved region's call
+/// (`W0806`), else the `load_case(...)` call.
+pub fn fem_indeterminate_span(
+    design: &Design,
+    id: FemCaseId,
+    i: &FemIndeterminate,
+) -> Option<Span> {
+    let lc = design.fem_cases.get(id.0)?;
+    let span = match i {
+        FemIndeterminate::RegionUnderResolved { kind, name, .. } => {
+            fem_region_span(design, id, *kind, name)
+        }
         _ => None,
     };
     Some(span.unwrap_or(lc.span))
@@ -405,7 +464,7 @@ pub fn fem_obligation_result(
     };
     let report = match outcome {
         FemOutcome::Indeterminate(i) => {
-            return fem_indeterminate(
+            let mut r = fem_indeterminate(
                 obligation,
                 pred,
                 fem_indeterminate_code(i),
@@ -413,7 +472,14 @@ pub fn fem_obligation_result(
                     "load case `{case}`: {}; left indeterminate, not silently passed",
                     fem_indeterminate_detail(i)
                 ),
-            )
+            );
+            // An under-resolved region points at the region to resize.
+            if let FemIndeterminate::RegionUnderResolved { kind, name, .. } = i.as_ref() {
+                if let Some(span) = fem_region_span(design, run.id, *kind, name) {
+                    r.span = span;
+                }
+            }
+            return r;
         }
         FemOutcome::Invalid(e) => {
             return ObligationResult {

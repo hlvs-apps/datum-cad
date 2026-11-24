@@ -3496,6 +3496,10 @@ fn discharge_obligations(
         fem: fem.then(datum_core::fem_run::FemRunOptions::default),
     };
     let report = datum_core::discharge::discharge_with(design, &mut backend, &opts);
+    // A FEM result that could not be cached still stands (best effort).
+    for note in &report.notes {
+        eprintln!("note: {note}");
+    }
     // `verify` builds the geometry ONLY here, so its build warnings (W0491) surface
     // here; `build -o` already printed them from the export.
     if print_build_warnings {

@@ -2,24 +2,36 @@
 //! half of datum's FEM.
 //!
 //! ```text
-//! FemCase ─ precheck ─ regions usable? ─ tools (discovered once per backend)
+//! FemCase ─ precheck ─ regions usable? ─ exact overlap (part surface ∩ region) > 0?
+//!   → tools (discovered once per backend)
 //!   → part → STEP bytes (the byte-deterministic part writer)
 //!   → each region → STEP bytes → SHA-256 → selector key (cache identity)
-//!   → datum-fem Problem (FacetSelector::External per region)
+//!   → datum-fem Problem (FacetSelector::External per region, local mesh size boxes
+//!     for regions narrower than ~3 base elements)
 //!   → Engine::analyze_with(RegionClassifier) ─ gmsh h, gmsh h·r, ccx, convergence gate
-//!        RegionClassifier: every boundary-facet CENTROID of a mesh level classified
-//!        against the region solid in ONE classify_points batch; IN or ON ⇒ selected
+//!        RegionClassifier: every boundary facet's centroid + 3 corners classified
+//!        against the region solid in ONE classify_points batch
+//!   → selected area vs exact overlap (both levels)
 //!   → FemOutcome (Measured / Indeterminate / Invalid) + optional VTU
 //! ```
 //!
 //! ## Region rule
 //!
-//! A boundary facet (surface triangle of the tetrahedral mesh) belongs to a fixture or
-//! force region iff its centroid classifies INSIDE or ON the region solid
+//! EMPTINESS is geometric: the exact area of the part's surface inside-or-on the region
+//! ([`OcctBackend::region_overlap`], a boolean common; a part face ON the region's
+//! boundary counts). Zero is [`FemInvalid::EmptyRegion`] (A8), before any tool runs.
+//!
+//! SELECTION on a mesh: a boundary facet belongs to the region iff its CENTROID, or ALL
+//! THREE CORNER nodes, classify INSIDE or ON the region solid
 //! ([`GeometryBackend::classify_points`], the `fillet_in` `BRepClass3d` classifier) at
-//! [`FEM_REGION_TOLERANCE`]. ON counts as inside, so a region solid whose face is flush
-//! with the part face it should load selects that face. Selecting nothing is
-//! [`FemInvalid::EmptyRegion`] (A8), never a zero load.
+//! [`FEM_REGION_TOLERANCE`]. The corners lie exactly on the CAD surface: a region flush
+//! with a CURVED face (sleeve on a shaft, pin in a bore) selects it although the chord
+//! centroids sit ~h²/8r inside the part; the centroid keeps partial-overlap regions
+//! unbiased. A region whose overlap box is narrower than [`REGION_ELEMENTS_ACROSS`]
+//! base elements gets a local mesh size (width / that many) over its overlap box.
+//! A selection the mesh cannot make — nothing selected, or a selected area off the exact
+//! area by more than [`REGION_AREA_TOLERANCE`] on either level — is
+//! [`FemIndeterminate::RegionUnderResolved`], never INVALID (the region is real).
 //!
 //! ## Tools, cache, scratch
 //!
@@ -37,16 +49,16 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use datum_core::geom::{
-    FemBound, FemCase, FemChanges, FemExtremum, FemFixtureReport, FemForceReport, FemIndeterminate,
-    FemInvalid, FemLayerPeak, FemLevel, FemOutcome, FemQuantity, FemRegionKind, FemReport, FemRun,
-    FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone,
-    GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
+    BBox, FemBound, FemCase, FemChanges, FemExtremum, FemFixtureReport, FemForceReport,
+    FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemOutcome, FemQuantity, FemRegionKind,
+    FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu,
+    FemZone, GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
 };
 use datum_fem::{
     Analysis, Bound, Convergence, ConvergencePolicy, Engine, Extremum, FacetClassifier,
     FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry, LayerPeak, Limits,
-    LoadCase, Material, PrintModel, Problem, Quantity, RegionKind, ResultCache, SafetyFactor,
-    Settings, Solution, Stage, StressDirection, ToolKind, Toolchain, Zone,
+    LoadCase, LocalSize, Material, PrintModel, Problem, Quantity, RegionKind, ResultCache,
+    SafetyFactor, Settings, Solution, Stage, StressDirection, ToolKind, Toolchain, Zone,
     DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE, INSTALL_HINT,
 };
 use sha2::{Digest, Sha256};
@@ -63,9 +75,28 @@ pub const FEM_REGION_TOLERANCE: f64 = 1e-3;
 /// about 5.1 for boxes; 6 keeps the estimate on the high side).
 pub const AUTO_TETS_PER_CUBIC_SIZE: f64 = 6.0;
 
-/// The identity of the region rule in every region's cache key (bump when the rule
-/// or the classifier changes meaning).
-const REGION_RULE: &str = "occt-classify-facet-centroid-in-or-on-v1";
+/// The identity of the region rule in every region's cache key. The build-time hash
+/// of the region code (shim classifier + overlap, this file) is part of the key too
+/// ([`FEM_SOURCE_HASH`]), so a code change invalidates cached results by itself.
+const REGION_RULE: &str = "occt-facet-centroid-or-all-corners-in-or-on-v2";
+
+/// SHA-256 of the sources that decide FEM region selection (`src/shim.cpp`,
+/// `src/shim.h`, `src/fem.rs`), computed by the build script.
+pub const FEM_SOURCE_HASH: &str = env!("DATUM_OCCT_FEM_SOURCE_HASH");
+
+/// A region overlapping less than this exact area (mm²) of the part's surface is
+/// EMPTY ([`FemInvalid::EmptyRegion`]).
+pub const EMPTY_OVERLAP_AREA: f64 = 1e-6;
+
+/// A region is resolved by about this many elements across its width: when its
+/// overlap box's width (second-largest extent) / this is below the base mesh size,
+/// that is its local mesh size.
+pub const REGION_ELEMENTS_ACROSS: f64 = 3.0;
+
+/// The largest relative difference between a region's selected facet area and its
+/// exact overlap area (on either mesh level) before the case is
+/// [`FemIndeterminate::RegionUnderResolved`].
+pub const REGION_AREA_TOLERANCE: f64 = 0.5;
 
 /// Where the FEM pipeline looks for tools and keeps its cache and scratch files.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -81,24 +112,33 @@ pub struct FemConfig {
     pub work_root: Option<PathBuf>,
     /// Keep the scratch directories (gmsh / ccx inputs and logs) for debugging.
     pub keep_work_dirs: bool,
+    /// The cache directory's size cap in bytes (least recently used entries are
+    /// evicted); `None` = `datum_fem::DEFAULT_CACHE_MAX_BYTES` (256 MiB).
+    pub cache_max_bytes: Option<u64>,
 }
 
 impl FemConfig {
     /// The default configuration from the process environment: the cache in
     /// `DATUM_FEM_CACHE` when set (`off` / empty disables it), else the user cache
     /// directory (`$XDG_CACHE_HOME/datum/fem`, `~/.cache/datum/fem`; none when neither
-    /// variable is set); scratch in the system temporary directory.
+    /// variable is set), capped at `DATUM_FEM_CACHE_MAX_MB` MiB (default 256; an
+    /// unparsable value keeps the default); scratch in the system temporary directory.
     pub fn from_env() -> FemConfig {
         let cache_dir = match std::env::var_os("DATUM_FEM_CACHE") {
             Some(v) if v.is_empty() || v == "off" => None,
             Some(v) => Some(PathBuf::from(v)),
             None => ResultCache::default_dir(),
         };
+        let cache_max_bytes = std::env::var("DATUM_FEM_CACHE_MAX_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|mb| mb.saturating_mul(1024 * 1024));
         FemConfig {
             tool_env: BTreeMap::new(),
             cache_dir,
             work_root: None,
             keep_work_dirs: false,
+            cache_max_bytes,
         }
     }
 
@@ -117,6 +157,12 @@ impl FemConfig {
     /// Builder: the scratch root.
     pub fn with_work_root(mut self, dir: impl Into<PathBuf>) -> FemConfig {
         self.work_root = Some(dir.into());
+        self
+    }
+
+    /// Builder: the cache size cap in bytes.
+    pub fn with_cache_max_bytes(mut self, max_bytes: u64) -> FemConfig {
+        self.cache_max_bytes = Some(max_bytes);
         self
     }
 }
@@ -164,6 +210,33 @@ impl OcctBackend {
         self.fem.config().clone()
     }
 
+    /// The EXACT overlap of shape `h`'s surface with the region solid(s) `region`:
+    /// the area (mm²) of the part's faces inside-or-on the region and the tight box of
+    /// that overlap (`None` when the area is 0). A boolean common of the part's faces
+    /// with each region solid; a face lying ON the region's boundary counts.
+    pub fn region_overlap(
+        &mut self,
+        h: Handle,
+        region: Handle,
+    ) -> GeometryResult<(f64, Option<BBox>)> {
+        let mut out: Vec<f64> = Vec::new();
+        self.ctx
+            .pin_mut()
+            .region_overlap(h.0, region.0, &mut out)
+            .map_err(|e| GeometryError::new(e.what()))?;
+        if out.len() != 7 || !out.iter().all(|v| v.is_finite()) {
+            return Err(GeometryError::new(
+                "region_overlap: malformed result buffer",
+            ));
+        }
+        let area = out[0];
+        let bbox = (area > 0.0).then(|| BBox {
+            min: [out[1], out[2], out[3]],
+            max: [out[4], out[5], out[6]],
+        });
+        Ok((area, bbox))
+    }
+
     /// The total face area (mm²) of shape `h` — exact (`BRepGProp`), no meshing.
     pub fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx
@@ -206,7 +279,8 @@ fn round_sig(x: f64, digits: i32) -> f64 {
 }
 
 /// The region selectors' classifier: one `classify_points` batch per selector and
-/// mesh level over every boundary-facet centroid; IN or ON ⇒ selected.
+/// mesh level over every boundary facet's centroid and three corners; a facet is
+/// selected iff its centroid, or all three corners, are IN or ON.
 struct RegionClassifier<'a> {
     backend: &'a mut OcctBackend,
     /// `(selector key, region handle)`, in case order.
@@ -221,14 +295,26 @@ impl FacetClassifier for RegionClassifier<'_> {
             .find(|(k, _)| k == key)
             .map(|(_, h)| *h)
             .ok_or_else(|| format!("unknown region key `{key}`"))?;
-        let centroids: Vec<[f64; 3]> = facets.iter().map(|f| f.centroid).collect();
+        // Per facet: centroid, then the three corners (exactly on the CAD surface).
+        let points: Vec<[f64; 3]> = facets
+            .iter()
+            .flat_map(|f| [f.centroid, f.corners[0], f.corners[1], f.corners[2]])
+            .collect();
         let classes = self
             .backend
-            .classify_points(region, &centroids, FEM_REGION_TOLERANCE)
+            .classify_points(region, &points, FEM_REGION_TOLERANCE)
             .map_err(|e| e.message)?;
+        if classes.len() != points.len() {
+            return Err(format!(
+                "{} classifications for {} points",
+                classes.len(),
+                points.len()
+            ));
+        }
+        let inside = |c: &PointClass| *c != PointClass::Outside;
         Ok(classes
-            .into_iter()
-            .map(|c| c != PointClass::Outside)
+            .chunks_exact(4)
+            .map(|c| inside(&c[0]) || c[1..].iter().all(inside))
             .collect())
     }
 }
@@ -318,6 +404,39 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
         }
     }
 
+    // Emptiness on the exact geometry (A8), never on a mesh: the area of the part's
+    // surface inside-or-on each region. Zero ⇒ INVALID, before any tool runs.
+    let mut overlaps: Vec<(Handle, f64, Option<BBox>)> = Vec::new();
+    for &(kind, name, region) in &regions {
+        let (area, bbox) = match overlaps.iter().find(|(h, _, _)| *h == region) {
+            Some(&(_, a, b)) => (a, b),
+            None => {
+                let (a, b) = backend.region_overlap(case.part, region).map_err(|e| {
+                    GeometryError::new(format!(
+                        "structural: {} region `{name}`: {}",
+                        kind.label(),
+                        e.message
+                    ))
+                })?;
+                overlaps.push((region, a, b));
+                (a, b)
+            }
+        };
+        if area <= EMPTY_OVERLAP_AREA || bbox.is_none() {
+            return Ok(FemOutcome::Invalid(FemInvalid::EmptyRegion {
+                kind,
+                name: name.to_string(),
+            }));
+        }
+    }
+    let exact_area = |h: Handle| {
+        overlaps
+            .iter()
+            .find(|(r, _, _)| *r == h)
+            .map(|&(_, a, _)| a)
+            .unwrap_or(0.0)
+    };
+
     let tools = match backend.fem.tools() {
         Ok(t) => t,
         Err(e) => return Ok(map_error(e)),
@@ -334,7 +453,7 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
         }
         let bytes = step_bytes(backend, region, dir.path(), "region.step")?;
         let key = format!(
-            "{REGION_RULE};tol={FEM_REGION_TOLERANCE:e};sha256={}",
+            "{REGION_RULE};code={FEM_SOURCE_HASH};tol={FEM_REGION_TOLERANCE:e};sha256={}",
             hex(&Sha256::digest(&bytes))
         );
         keys.push((key, region));
@@ -384,8 +503,25 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
             true,
         ),
     };
+    // Regions narrower than ~REGION_ELEMENTS_ACROSS base elements get a local size
+    // over their overlap box (grown by that size so straddling facets are small too).
+    let local_sizes: Vec<LocalSize> = overlaps
+        .iter()
+        .filter_map(|&(_, _, bbox)| {
+            let b = bbox?;
+            let mut ext = [0usize, 1, 2].map(|k| b.max[k] - b.min[k]);
+            ext.sort_by(|a, b| b.total_cmp(a));
+            let size = round_sig(ext[1] / REGION_ELEMENTS_ACROSS, 3);
+            (size > 0.0 && size < mesh_size).then(|| LocalSize {
+                min: [0usize, 1, 2].map(|k| b.min[k] - size),
+                max: [0usize, 1, 2].map(|k| b.max[k] + size),
+                size,
+            })
+        })
+        .collect();
     let settings = Settings {
         mesh_size,
+        local_sizes,
         limits: Limits {
             element_cap: case.limits.element_cap,
             timeout: case.limits.timeout,
@@ -405,16 +541,21 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
         print: &print,
     };
 
-    let mut engine = Engine::new(tools).keep_work_dirs(config.keep_work_dirs);
+    let mut engine = Engine::new(tools)
+        .keep_work_dirs(config.keep_work_dirs)
+        .cache_fields(case.vtu.is_some());
     if let Some(root) = &config.work_root {
         engine = engine.with_work_root(root.clone());
     }
-    // A cache directory that cannot be created is skipped (the analysis still runs):
-    // a read-only home must not turn every FEM check INDETERMINATE.
+    // Storing is best effort in datum-fem: an unwritable cache (a read-only home, a
+    // full disk) never turns a finished analysis INDETERMINATE; it is reported as
+    // FemRun::cache_warning.
     if let Some(dir) = &config.cache_dir {
-        if std::fs::create_dir_all(dir).is_ok() {
-            engine = engine.with_cache(ResultCache::new(dir.clone()));
+        let mut cache = ResultCache::new(dir.clone());
+        if let Some(max) = config.cache_max_bytes {
+            cache = cache.with_max_bytes(max);
         }
+        engine = engine.with_cache(cache);
     }
     let mut classifier = RegionClassifier {
         backend,
@@ -422,11 +563,77 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
     };
     let analysis = match engine.analyze_with(&problem, &settings, &mut classifier) {
         Ok(a) => a,
+        // A region with a positive exact overlap that no facet resolves is a mesh
+        // limitation (INDETERMINATE), never INVALID.
+        Err(FemError::EmptySelection { kind, name }) => {
+            let region = match kind {
+                RegionKind::Fixture => case
+                    .fixtures
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.region),
+                RegionKind::Force => case
+                    .forces
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.region),
+            };
+            return Ok(FemOutcome::Indeterminate(Box::new(
+                FemIndeterminate::RegionUnderResolved {
+                    kind: region_kind(kind),
+                    name,
+                    exact_area: region.map(exact_area).unwrap_or(0.0),
+                    selected_area: None,
+                    mesh_size,
+                },
+            )));
+        }
         Err(e) => return Ok(map_error(e)),
     };
 
+    // The selected facets must approximate the exact overlap on BOTH levels (the
+    // envelope uses both): a load spread over the wrong area is not a measurement.
+    let named = |kind: FemRegionKind, name: &str| match kind {
+        FemRegionKind::Fixture => case
+            .fixtures
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| exact_area(f.region)),
+        FemRegionKind::Force => case
+            .forces
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| exact_area(f.region)),
+    };
+    for level in [&analysis.coarse, &analysis.refined] {
+        let selected = level
+            .fixtures
+            .iter()
+            .map(|f| (FemRegionKind::Fixture, &f.name, f.area))
+            .chain(
+                level
+                    .forces
+                    .iter()
+                    .map(|f| (FemRegionKind::Force, &f.name, f.area)),
+            );
+        for (kind, name, area) in selected {
+            let exact = named(kind, name).unwrap_or(0.0);
+            if exact > 0.0 && ((area - exact) / exact).abs() > REGION_AREA_TOLERANCE {
+                return Ok(FemOutcome::Indeterminate(Box::new(
+                    FemIndeterminate::RegionUnderResolved {
+                        kind,
+                        name: name.clone(),
+                        exact_area: exact,
+                        selected_area: Some(area),
+                        mesh_size: level.mesh_size,
+                    },
+                )));
+            }
+        }
+    }
+
     let vtu = case.vtu.as_ref().map(|path| write_vtu(&analysis, path));
-    let run = run_of(&analysis, auto, vtu);
+    let run = run_of(&analysis, auto, vtu, &named);
     Ok(match &analysis.convergence {
         Convergence::Converged(r) => FemOutcome::Measured(Box::new(FemReport {
             case: analysis.case.clone(),
@@ -481,6 +688,9 @@ fn write_vtu(analysis: &Analysis, path: &Path) -> FemVtu {
         if let Err(e) = std::fs::create_dir_all(parent) {
             error = Some(format!("cannot create {}: {e}", parent.display()));
         }
+    }
+    if error.is_none() && !analysis.refined.has_field() {
+        error = Some("the result came from the cache without its fields".to_string());
     }
     if error.is_none() {
         if let Err(e) = datum_fem::write_vtu(&analysis.refined, path) {
@@ -557,7 +767,12 @@ fn level(s: &Solution) -> FemLevel {
     }
 }
 
-fn run_of(a: &Analysis, auto_mesh_size: bool, vtu: Option<FemVtu>) -> FemRun {
+fn run_of(
+    a: &Analysis,
+    auto_mesh_size: bool,
+    vtu: Option<FemVtu>,
+    exact: &dyn Fn(FemRegionKind, &str) -> Option<f64>,
+) -> FemRun {
     FemRun {
         coarse: level(&a.coarse),
         refined: level(&a.refined),
@@ -572,6 +787,7 @@ fn run_of(a: &Analysis, auto_mesh_size: bool, vtu: Option<FemVtu>) -> FemRun {
                 facets: f.facets,
                 nodes: f.nodes,
                 area: f.area,
+                exact_area: exact(FemRegionKind::Fixture, &f.name).unwrap_or(0.0),
             })
             .collect(),
         forces: a
@@ -582,6 +798,7 @@ fn run_of(a: &Analysis, auto_mesh_size: bool, vtu: Option<FemVtu>) -> FemRun {
                 name: f.name.clone(),
                 facets: f.facets,
                 area: f.area,
+                exact_area: exact(FemRegionKind::Force, &f.name).unwrap_or(0.0),
                 requested: f.requested,
                 applied: f.applied,
                 fixture_share: f.fixture_share,
@@ -592,6 +809,7 @@ fn run_of(a: &Analysis, auto_mesh_size: bool, vtu: Option<FemVtu>) -> FemRun {
         elapsed: a.elapsed,
         from_cache: a.from_cache,
         vtu,
+        cache_warning: a.cache_warning.clone(),
     }
 }
 
@@ -706,6 +924,12 @@ mod tests {
             FEM_DEFAULT_INFILL_EXPONENT,
             datum_fem::DEFAULT_INFILL_STIFFNESS_EXPONENT
         );
+    }
+
+    #[test]
+    fn the_region_code_hash_is_a_sha256() {
+        assert_eq!(FEM_SOURCE_HASH.len(), 64);
+        assert!(FEM_SOURCE_HASH.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]

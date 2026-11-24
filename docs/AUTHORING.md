@@ -1028,9 +1028,11 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   a material (`petg`, …). Any other assignment target (e.g. `xs[0] = v;`) is rejected.
 - A part's process, settings and material belong to its **geometry**: `let b = a;` makes
   `b` the same part (giving `a` and `b` different processes, settings or materials is
-  `E0707`). Set them on an
+  `E0707` — and so is any part written differently by two bindings, e.g. two calls of a
+  helper `fn`). Set them on an
   `assembly(...)` result and its members inherit them (a member's own setting wins; a
-  `union(...)` passes nothing on; one part in two assemblies that make it differently is
+  `union(...)` passes on only what it assigns or inherits — a bare preview union passes
+  nothing; one part in two assemblies that make it differently is
   `E0707`).
 - `emit <expr>;` declares a deliverable; `<expr>` must be assignable to `Part` (a
   `Solid`, `Part`, or `StandardPart`). Emitting a list or tuple is `E0100`.
@@ -1184,7 +1186,8 @@ a material, `E0805` malformed FEM obligation; `simulate`/`--fem` `E0806` empty r
 region, `E0808` force on a fixture, `E0809` unconstrained piece, `E0810` exclusion covers the part,
 `E0811` `simulate -o` output; INDETERMINATE `W0800` not run (no `--fem`), `W0801` tools missing,
 `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline failure, `W0805` FAIL on a
-mesh-limited upper bound.
+mesh-limited upper bound, `W0806` a region the mesh cannot resolve (smaller mesh size / wider
+region).
 
 ---
 

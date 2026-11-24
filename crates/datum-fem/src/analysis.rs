@@ -61,6 +61,7 @@ use crate::case::{FacetClassifier, NoClassifier};
 use crate::error::FemError;
 use crate::geom::Vec3;
 use crate::material::{Material, Zone};
+use crate::mesh::LocalSize;
 use crate::solve::{
     solve_level, Extremum, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor, Solution,
     StressDirection,
@@ -106,10 +107,14 @@ impl Default for ConvergencePolicy {
 }
 
 /// How the analysis is discretized and bounded.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     /// Base (coarse) mesh size h, mm.
     pub mesh_size: f64,
+    /// Local refinement boxes at the base level (e.g. around a small load
+    /// region); the refined level scales each box's size by
+    /// [`ConvergencePolicy::refinement`] like h. Part of the cache key.
+    pub local_sizes: Vec<LocalSize>,
     /// Element cap and per-subprocess timeout.
     pub limits: Limits,
     /// The convergence gate.
@@ -124,6 +129,7 @@ impl Settings {
     pub fn with_mesh_size(mesh_size: f64) -> Settings {
         Settings {
             mesh_size,
+            local_sizes: Vec::new(),
             limits: Limits::default(),
             convergence: ConvergencePolicy::default(),
             exclusion: FixtureExclusion::MeshSize,
@@ -253,8 +259,15 @@ pub struct Analysis {
     /// Wall-clock time of the whole analysis (both levels) when it was computed.
     pub elapsed: Duration,
     /// `true` when this value was loaded from the result cache (then
-    /// `elapsed` is the original computation's time).
+    /// `elapsed` is the original computation's time). A cached analysis
+    /// carries every reported number but its [`Solution::field`]s are empty
+    /// unless the engine caches fields ([`Engine::cache_fields`]; then the
+    /// refined level's fields are kept).
     pub from_cache: bool,
+    /// Why this freshly computed analysis could NOT be stored in the result
+    /// cache (unwritable directory, over the size cap, …). Storing is best
+    /// effort: a failed write never discards a finished result.
+    pub cache_warning: Option<String>,
 }
 
 impl Analysis {
@@ -493,6 +506,7 @@ pub struct Engine {
     work_root: Option<PathBuf>,
     keep_work_dirs: bool,
     cache: Option<ResultCache>,
+    cache_fields: bool,
 }
 
 impl Engine {
@@ -504,6 +518,7 @@ impl Engine {
             work_root: None,
             keep_work_dirs: false,
             cache: None,
+            cache_fields: false,
         }
     }
 
@@ -523,6 +538,15 @@ impl Engine {
     /// Look results up in / store them to `cache`.
     pub fn with_cache(mut self, cache: ResultCache) -> Engine {
         self.cache = Some(cache);
+        self
+    }
+
+    /// Need the refined level's nodal fields (e.g. for a VTU export) even on a
+    /// cache hit: entries are then stored with them, and a compact entry
+    /// (numbers only — the default) counts as a miss. Off by default: compact
+    /// entries are small.
+    pub fn cache_fields(mut self, keep: bool) -> Engine {
+        self.cache_fields = keep;
         self
     }
 
@@ -577,6 +601,7 @@ impl Engine {
             &self.tools,
             problem,
             h,
+            &[],
             exclusion.distance(h),
             limits,
             &dir,
@@ -614,6 +639,7 @@ impl Engine {
         check_policy(&settings.convergence)?;
         crate::mesh::check_options(&crate::mesh::MeshOptions {
             size: settings.mesh_size,
+            local: settings.local_sizes.clone(),
             element_cap: settings.limits.element_cap,
             timeout: settings.limits.timeout,
         })?;
@@ -630,7 +656,9 @@ impl Engine {
             .map(|_| crate::cache::cache_key(problem, settings, &self.tools));
         if let (Some(cache), Some(key)) = (&self.cache, &key) {
             if let Some(hit) = cache.load(key) {
-                return Ok(hit);
+                if !self.cache_fields || hit.refined.has_field() {
+                    return Ok(hit);
+                }
             }
         }
         let start = Instant::now();
@@ -641,17 +669,28 @@ impl Engine {
             &self.tools,
             problem,
             h,
+            &settings.local_sizes,
             excl,
             settings,
             scratch.path(),
             "h0",
             classifier,
         )?;
-        let h1 = h * settings.convergence.refinement;
+        let r = settings.convergence.refinement;
+        let h1 = h * r;
+        let local1: Vec<LocalSize> = settings
+            .local_sizes
+            .iter()
+            .map(|l| LocalSize {
+                size: l.size * r,
+                ..*l
+            })
+            .collect();
         let refined = level(
             &self.tools,
             problem,
             h1,
+            &local1,
             excl,
             settings,
             scratch.path(),
@@ -659,7 +698,7 @@ impl Engine {
             classifier,
         )?;
         let convergence = convergence(&coarse, &refined, &settings.convergence, problem.material);
-        let analysis = Analysis {
+        let mut analysis = Analysis {
             case: problem.case.name.clone(),
             convergence,
             coarse,
@@ -668,9 +707,13 @@ impl Engine {
             ccx_version: self.tools.ccx.version.clone(),
             elapsed: start.elapsed(),
             from_cache: false,
+            cache_warning: None,
         };
+        // Best effort: a cache that cannot be written never costs the result.
         if let (Some(cache), Some(key)) = (&self.cache, &key) {
-            cache.store(key, &analysis)?;
+            if let Err(e) = cache.store(key, &analysis, self.cache_fields) {
+                analysis.cache_warning = Some(e.to_string());
+            }
         }
         Ok(analysis)
     }
@@ -681,6 +724,7 @@ fn level(
     tools: &Toolchain,
     problem: &Problem<'_>,
     h: f64,
+    local: &[LocalSize],
     excl: f64,
     settings: &Settings,
     root: &Path,
@@ -690,7 +734,16 @@ fn level(
     let dir = root.join(name);
     std::fs::create_dir_all(&dir)
         .map_err(|e| FemError::io(format!("create {}", dir.display()), e))?;
-    solve_level(tools, problem, h, excl, &settings.limits, &dir, classifier)
+    solve_level(
+        tools,
+        problem,
+        h,
+        local,
+        excl,
+        &settings.limits,
+        &dir,
+        classifier,
+    )
 }
 
 /// A scratch directory that is deleted on drop unless `keep`.

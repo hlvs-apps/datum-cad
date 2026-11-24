@@ -127,7 +127,9 @@ pub use analysis::{
     Quantity, Reported, Settings, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_REFINEMENT,
     DEFAULT_STRESS_TOLERANCE,
 };
-pub use cache::{cache_key, CacheKey, ResultCache, CACHE_FORMAT_VERSION, SOURCE_HASH};
+pub use cache::{
+    cache_key, CacheKey, ResultCache, CACHE_FORMAT_VERSION, DEFAULT_CACHE_MAX_BYTES, SOURCE_HASH,
+};
 pub use case::{
     FacetClassifier, FacetGeometry, FacetPredicate, FacetSelector, Fixture, FixtureReport,
     ForceLoad, ForceReport, LoadCase, NoClassifier, MAX_FIXTURE_SHARE,
@@ -138,7 +140,8 @@ pub use material::{
     Material, PrintModel, Zone, DEFAULT_INFILL_STIFFNESS_EXPONENT, MIN_INFILL_STIFFNESS_RATIO,
 };
 pub use mesh::{
-    mesh_geometry, parse_msh, BoundaryFacet, Geometry, MeshOptions, TetMesh, TETS_PER_CUBIC_SIZE,
+    mesh_geometry, parse_msh, BoundaryFacet, Geometry, LocalSize, MeshOptions, TetMesh,
+    TETS_PER_CUBIC_SIZE,
 };
 pub use solve::{
     Extremum, Field, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor, Solution,

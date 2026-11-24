@@ -301,6 +301,13 @@ struct OcctCtx {
   // index. An empty selection is NOT an error (the caller decides). Throws for a null
   // shape, a shape without faces, or an unusable region (as classify_points).
   void faces_in_region(std::size_t h, std::size_t region, rust::Vec<double>& out);
+  // The EXACT overlap of shape `h`'s surface with the region solid(s) `region` (FEM
+  // region emptiness, W4b): the part's faces COMMON each region solid (BRepAlgoAPI_Common
+  // of the face compound with the solid; a face lying ON the region boundary counts),
+  // summed over the region's solids. Appends [area_mm2, xmin, ymin, zmin, xmax, ymax,
+  // zmax] (the tight box of the overlap; zeros when the area is 0). Throws for a null /
+  // face-less shape, an unusable region (as classify_points) or a failed boolean.
+  void region_overlap(std::size_t h, std::size_t region, rust::Vec<double>& out);
 
   // SECTION solid `h` by the axis-aligned plane p[axis] = offset (`datum draw
   // --section`). Keeps the material at p[axis] >= offset when `keep_above`, else

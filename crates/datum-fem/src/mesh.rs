@@ -78,11 +78,27 @@ impl Geometry {
     }
 }
 
-/// Mesh size and resource bounds for one gmsh run.
+/// A local element size inside an axis-aligned box (a gmsh `Box` size field):
+/// elements inside `[min, max]` are at most `size`, with a transition of one
+/// base size outside. Used to resolve small load / fixture regions without
+/// refining the whole part.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LocalSize {
+    /// Lower box corner, mm.
+    pub min: Vec3,
+    /// Upper box corner, mm.
+    pub max: Vec3,
+    /// The element size inside, mm (> 0).
+    pub size: f64,
+}
+
+/// Mesh size and resource bounds for one gmsh run.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshOptions {
     /// Target (maximum) element edge length h, mm. Must be finite and > 0.
     pub size: f64,
+    /// Local refinement boxes (each `size` ≤ h is meaningful; larger is a no-op).
+    pub local: Vec<LocalSize>,
     /// Maximum number of tetrahedra (A4). Checked twice: before 3D meshing
     /// from the solid volume ([`TETS_PER_CUBIC_SIZE`]), and exactly on the
     /// written mesh before it is parsed.
@@ -98,7 +114,7 @@ pub struct MeshOptions {
 /// (1,3), (2,3). Every element is positively oriented (corner `3` lies on the
 /// positive side of the `0,1,2` plane). Nodes are dense, every node is used
 /// by some element, ordered by gmsh node tag.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TetMesh {
     /// Node coordinates, mm.
     pub nodes: Vec<Vec3>,
@@ -222,7 +238,9 @@ impl TetMesh {
 
     /// Connected components (pieces sharing at least one node). Returns, per
     /// node, the component index; components are numbered in order of their
-    /// lowest node index.
+    /// lowest node index. Only element-referenced nodes form components: a node
+    /// no element uses (never produced by [`parse_msh`], which compacts the
+    /// nodes) is labelled [`usize::MAX`] and counts as no piece.
     pub fn node_components(&self) -> (Vec<usize>, usize) {
         let n = self.nodes.len();
         let mut parent: Vec<u32> = (0..n as u32).collect();
@@ -234,12 +252,19 @@ impl TetMesh {
             }
             x
         }
+        let mut used = vec![false; n];
         for el in &self.elements {
-            let r0 = find(&mut parent, el[0]);
+            for &v in el {
+                used[v as usize] = true;
+            }
             for &v in &el[1..] {
-                let r = find(&mut parent, v);
-                if r != r0 {
-                    let (lo, hi) = if r < r0 { (r, r0) } else { (r0, r) };
+                // Both ends re-resolved to their CURRENT roots on every union: a
+                // stale root (one already linked below another) must never be
+                // re-parented, or the subtree it led is cut off as a phantom piece.
+                let a = find(&mut parent, el[0]);
+                let b = find(&mut parent, v);
+                if a != b {
+                    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
                     parent[hi as usize] = lo;
                 }
             }
@@ -247,6 +272,9 @@ impl TetMesh {
         let mut label = vec![usize::MAX; n];
         let mut root_label: BTreeMap<u32, usize> = BTreeMap::new();
         for (v, slot) in label.iter_mut().enumerate() {
+            if !used[v] {
+                continue;
+            }
             let r = find(&mut parent, v as u32);
             let next = root_label.len();
             *slot = *root_label.entry(r).or_insert(next);
@@ -264,6 +292,29 @@ fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
         Geometry::GeoScript(_) => "Include \"model.geo\";".to_string(),
     };
     let h = opts.size;
+    // Local refinement: one Box field per box, combined with Min as the
+    // background size (the global MeshSizeMax still caps everything at h).
+    let mut fields = String::new();
+    if !opts.local.is_empty() {
+        for (i, l) in opts.local.iter().enumerate() {
+            let f = i + 1;
+            fields.push_str(&format!(
+                "Field[{f}] = Box;\nField[{f}].VIn = {:e};\nField[{f}].VOut = {h:e};\n\
+                 Field[{f}].XMin = {:e};\nField[{f}].XMax = {:e};\n\
+                 Field[{f}].YMin = {:e};\nField[{f}].YMax = {:e};\n\
+                 Field[{f}].ZMin = {:e};\nField[{f}].ZMax = {:e};\n\
+                 Field[{f}].Thickness = {h:e};\n",
+                l.size, l.min[0], l.max[0], l.min[1], l.max[1], l.min[2], l.max[2]
+            ));
+        }
+        let n = opts.local.len();
+        let list: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
+        fields.push_str(&format!(
+            "Field[{m}] = Min;\nField[{m}].FieldsList = {{{}}};\nBackground Field = {m};\n",
+            list.join(", "),
+            m = n + 1
+        ));
+    }
     format!(
         r#"// datum-fem gmsh driver (generated; options pinned for determinism)
 General.Terminal = 1;
@@ -293,7 +344,7 @@ If (datum_estimate > {cap})
 EndIf
 Physical Volume(1) = {{datum_vols()}};
 Mesh.MeshSizeMax = {h:e};
-Mesh.MeshSizeMin = 0;
+{fields}Mesh.MeshSizeMin = 0;
 Mesh.MeshSizeFromCurvature = 0;
 Mesh.MeshSizeExtendFromBoundary = 1;
 Mesh.Algorithm = 6;
@@ -330,6 +381,15 @@ pub(crate) fn check_options(opts: &MeshOptions) -> Result<(), FemError> {
     }
     if opts.timeout.is_zero() {
         return Err(FemError::invalid("mesh timeout must be > 0"));
+    }
+    for l in &opts.local {
+        let finite = l.min.iter().chain(&l.max).all(|v| v.is_finite());
+        if !(finite && (0..3).all(|k| l.min[k] <= l.max[k]) && l.size.is_finite() && l.size > 0.0) {
+            return Err(FemError::invalid(format!(
+                "local mesh size box {:?}..{:?} with size {} is malformed",
+                l.min, l.max, l.size
+            )));
+        }
     }
     Ok(())
 }
@@ -644,6 +704,37 @@ mod tests {
             t1 = if swap_orientation { 10 } else { 9 },
             t2 = if swap_orientation { 9 } else { 10 },
         )
+    }
+
+    /// A mesh with the given 10-node connectivity (coordinates irrelevant).
+    fn topo(n: usize, elements: Vec<[u32; 10]>) -> TetMesh {
+        TetMesh {
+            nodes: vec![[0.0; 3]; n],
+            elements,
+        }
+    }
+
+    #[test]
+    fn node_components_never_split_a_connected_piece() {
+        // Regression (review W4b #1): element 2 first links its corner 5 under
+        // node 3's root, then — with a stale root — re-parented 5 under 2, cutting
+        // {3, 4} off as a phantom piece with no element of its own.
+        let e1 = [3, 4, 4, 4, 4, 4, 4, 4, 4, 4];
+        let e2 = [5, 4, 2, 2, 2, 2, 2, 2, 2, 2];
+        let (labels, n) = topo(6, vec![e1, e2]).node_components();
+        assert_eq!(n, 1, "{labels:?}");
+        for v in [2, 3, 4, 5] {
+            assert_eq!(labels[v], 0);
+        }
+        // Nodes no element references (0, 1) form no piece.
+        assert_eq!(labels[0], usize::MAX);
+        assert_eq!(labels[1], usize::MAX);
+        // Two genuinely separate pieces stay two, numbered by lowest node.
+        let a = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+        let b = [3, 2, 2, 2, 2, 2, 2, 2, 2, 2];
+        let (labels, n) = topo(4, vec![b, a]).node_components();
+        assert_eq!(n, 2);
+        assert_eq!((labels[0], labels[1], labels[2], labels[3]), (0, 0, 1, 1));
     }
 
     #[test]

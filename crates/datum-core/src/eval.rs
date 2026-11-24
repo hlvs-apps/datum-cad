@@ -222,14 +222,84 @@ pub fn evaluate_for_configure(
 // Runtime values
 // ---------------------------------------------------------------------------
 
-/// The last `.process` and `.material` writes to one part's geometry, each with the
-/// binding name it was written through (see `Evaluator::part_writers`).
+/// The `.process` and `.material` writes to one part's geometry (see
+/// `Evaluator::part_writers`).
 #[derive(Clone, Debug, Default)]
 struct PartWriters {
-    /// `(name, process ident, settings)` of the last `.process` write.
-    process: Option<(String, String, BTreeMap<String, Quantity>)>,
-    /// `(name, material ident)` of the last `.material` write.
-    material: Option<(String, &'static str)>,
+    /// `(process ident, settings)` as written by `.process`.
+    process: Option<FieldWriters<(String, BTreeMap<String, Quantity>)>>,
+    /// The material ident written by `.material`.
+    material: Option<FieldWriters<&'static str>>,
+}
+
+/// The writes of ONE manufacturing field of one part (W3a review). The rule (`E0707`):
+/// every BINDING that writes the field must write the same value. A binding is one
+/// `let` / parameter / loop variable instance ([`Scope::lookup_serial`]) — not a name:
+/// two calls of one function, two loop iterations, or two names are two bindings,
+/// whatever they are called. Re-writing through the SAME binding is a plain update
+/// while no other binding has written the field.
+///
+/// Every check keeps the invariant that all bindings that wrote agree on [`Self::value`]
+/// (or only one binding wrote), so remembering the value and the two most recent
+/// distinct writers is enough — O(1) per write, never a scan of the history.
+#[derive(Clone, Debug)]
+struct FieldWriters<V> {
+    /// The value every writer agrees on (the last write).
+    value: V,
+    /// The two most recent DISTINCT bindings that wrote it, oldest first:
+    /// `(binding serial, binding name)`.
+    writers: Vec<(u64, String)>,
+}
+
+impl<V: PartialEq> FieldWriters<V> {
+    /// A binding other than `serial` that wrote this field with a value other than
+    /// `value` — the `E0707` conflict, by that binding's name — if there is one.
+    fn conflict(&self, serial: u64, value: &V) -> Option<&str> {
+        if self.value == *value {
+            return None;
+        }
+        self.writers
+            .iter()
+            .rev()
+            .find(|(s, _)| *s != serial)
+            .map(|(_, n)| n.as_str())
+    }
+
+    /// Record an (agreeing) write of `value` through binding `serial` named `name`.
+    fn record(slot: &mut Option<Self>, serial: u64, name: &str, value: V) {
+        match slot.as_mut() {
+            Some(fw) => fw.value = value,
+            None => {
+                *slot = Some(FieldWriters {
+                    value,
+                    writers: Vec::new(),
+                })
+            }
+        }
+        let Some(fw) = slot.as_mut() else {
+            return;
+        };
+        if let Some(pos) = fw.writers.iter().position(|(s, _)| *s == serial) {
+            let w = fw.writers.remove(pos);
+            fw.writers.push(w);
+        } else {
+            fw.writers.push((serial, name.to_string()));
+            if fw.writers.len() > 2 {
+                fw.writers.remove(0);
+            }
+        }
+    }
+}
+
+/// `the same part (bound to `a`)` — the other writer of an `E0707`, named so that a
+/// same-named binding (another call of the function, another loop iteration) reads
+/// as what it is.
+fn other_binding(other: &str, name: &str) -> String {
+    if other == name {
+        format!("through another binding also named `{other}`")
+    } else {
+        format!("bound to `{other}`")
+    }
 }
 
 /// `fdm` / `fdm { infill: 1.0 }` — a process assignment as written, for E0707.
@@ -406,10 +476,10 @@ struct Evaluator<'a> {
     emits: Vec<EmittedDeliverable>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
-    /// The LAST `part.process` / `part.material` write to each part's geometry and the
-    /// NAME it was written through (W2 review): a later write through ANOTHER name
-    /// bound to the same geometry that disagrees is `E0707`, never a silent
-    /// last-wins. Writes through the same name are plain reassignments.
+    /// The `part.process` / `part.material` writes to each part's geometry, per
+    /// BINDING (W2 + W3a review): a write through another binding of the same geometry
+    /// that disagrees is `E0707`, never a silent last-wins — whatever the bindings are
+    /// named ([`FieldWriters`]). Re-writes through one binding are plain updates.
     part_writers: BTreeMap<ShapeId, PartWriters>,
     /// Which override names actually matched a `main` argument. After the run,
     /// any unmatched override is reported (a typo'd variable is a clean error).
@@ -695,6 +765,39 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// Charge the COPY of `v` before it is made: one unit of fuel per list/tuple cell
+    /// it materializes ([`value_cells`]; a scalar or handle copies for free). W3a
+    /// review: an uncharged copy on every read let `[xs for x in xs]` hold n² values
+    /// at < 5 % of the budget. With every cell paid for — built by a literal or a
+    /// comprehension (one step per element) or copied here — the live list memory of
+    /// an evaluation is bounded by its fuel, and a runaway is E0300 at `span`, never
+    /// an OOM. The hot reads that need no copy — `xs[i]` and `len(xs)` on a bound list —
+    /// read in place ([`Self::eval_index`], [`Self::eval_call`]).
+    fn charge_copy(&mut self, v: &Value, span: Span) -> EvalOut<()> {
+        match value_cells(v) {
+            0 => Ok(()),
+            cells => self.spend_n(cells, span),
+        }
+    }
+
+    /// `eval_expr`'s per-node prologue (one step of fuel + the nesting-depth guard)
+    /// for a node evaluated in place by [`Self::eval_index_place`]; the caller
+    /// decrements `expr_depth` when the node is done.
+    fn enter_expr_in_place(&mut self, span: Span) -> EvalOut<()> {
+        self.spend(span)?;
+        self.expr_depth += 1;
+        if self.expr_depth > MAX_EXPR_DEPTH {
+            self.fatal(
+                "expression nested too deeply: the nesting depth limit was exceeded",
+                span,
+                "E0330",
+            );
+            self.expr_depth -= 1;
+            return Err(Abort);
+        }
+        Ok(())
+    }
+
     fn fatal(&mut self, message: impl Into<String>, span: Span, code: &str) {
         self.diagnostics
             .push(Diagnostic::error(message, span).with_code(code));
@@ -919,12 +1022,15 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Evaluate a list comprehension `[elem for var in iter]` (W3). Like a `for`
-    /// loop it spends fuel FIRST for every element (a runaway is E0300, never a hang)
-    /// and never materializes a range; on top, the element count is capped at
-    /// [`MAX_COMPREHENSION_LEN`] and checked BEFORE the first element is built
-    /// (`E0497`). `var` is bound for `elem` only. A call inside counts as nested (not
-    /// override-eligible), exactly like one in a loop body.
+    /// Evaluate a list comprehension `[elem for var in iter]` (W3). Like a `for` loop
+    /// it is a COUNTED loop over a range (the range is never materialized) that spends
+    /// fuel FIRST for every element, before the element is built — a runaway is E0300,
+    /// never a hang or an allocation the budget did not pay for. On top, the element
+    /// count is capped at [`MAX_COMPREHENSION_LEN`] and checked BEFORE the first element
+    /// is built (`E0497`). Iterating a list reads it through [`Self::eval_expr`], whose
+    /// copy of a bound list is itself charged per cell ([`Self::charge_copy`]). `var` is
+    /// bound for `elem` only. A call inside counts as nested (not override-eligible),
+    /// exactly like one in a loop body.
     fn eval_list_comp(
         &mut self,
         elem: &Expr,
@@ -945,7 +1051,8 @@ impl<'a> Evaluator<'a> {
             );
             Err(Abort)
         };
-        let items: Vec<Value> = match iter {
+        let mut out = Vec::new();
+        match iter {
             ForIter::Range { start, end } => {
                 let lo = self.eval_count(start, scope)?;
                 let hi = self.eval_count(end, scope)?;
@@ -953,42 +1060,60 @@ impl<'a> Evaluator<'a> {
                 if n > MAX_COMPREHENSION_LEN {
                     return too_long(self, n);
                 }
-                (lo..hi.max(lo))
-                    .map(|i| Value::Number(Quantity::count(i as f64)))
-                    .collect()
+                // Never reserve more than the remaining fuel can pay for.
+                out.reserve(n.min(self.fuel) as usize);
+                let mut i = lo;
+                while i < hi {
+                    self.spend(span)?; // <-- MANDATORY per-element fuel, FIRST
+                    let item = Value::Number(Quantity::count(i as f64));
+                    out.push(self.eval_comp_elem(elem, var, item, scope)?);
+                    i += 1;
+                }
             }
-            ForIter::List(list_e) => match self.eval_expr(list_e, scope)? {
-                Value::List(items) => {
-                    if items.len() as u64 > MAX_COMPREHENSION_LEN {
-                        return too_long(self, items.len() as u64);
+            ForIter::List(list_e) => {
+                let items = match self.eval_expr(list_e, scope)? {
+                    Value::List(items) => items,
+                    other => {
+                        self.fatal(
+                            format!(
+                                "a list comprehension can only iterate a list or a range, \
+                                 found {}",
+                                other.kind_name()
+                            ),
+                            list_e.span(),
+                            "E0393",
+                        );
+                        return Err(Abort);
                     }
-                    items
+                };
+                if items.len() as u64 > MAX_COMPREHENSION_LEN {
+                    return too_long(self, items.len() as u64);
                 }
-                other => {
-                    self.fatal(
-                        format!(
-                            "a list comprehension can only iterate a list or a range, found {}",
-                            other.kind_name()
-                        ),
-                        list_e.span(),
-                        "E0393",
-                    );
-                    return Err(Abort);
+                out.reserve(items.len());
+                for item in items {
+                    self.spend(span)?; // <-- MANDATORY per-element fuel, FIRST
+                    out.push(self.eval_comp_elem(elem, var, item, scope)?);
                 }
-            },
-        };
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            self.spend(span)?; // <-- MANDATORY per-element fuel
-            let mark = scope.bindings.len();
-            scope.bind(var.node.clone(), item);
-            self.block_nesting += 1; // override gate: nested => ineligible
-            let v = self.eval_expr(elem, scope);
-            self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
-            scope.bindings.truncate(mark);
-            out.push(v?);
+            }
         }
         Ok(Value::List(out))
+    }
+
+    /// One comprehension element: `elem` with `var` bound to `item` (for `elem` only).
+    fn eval_comp_elem(
+        &mut self,
+        elem: &Expr,
+        var: &Spanned<String>,
+        item: Value,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let mark = scope.bindings.len();
+        scope.bind(var.node.clone(), item);
+        self.block_nesting += 1; // override gate: nested => ineligible
+        let v = self.eval_expr(elem, scope);
+        self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
+        scope.bindings.truncate(mark);
+        v
     }
 
     /// Evaluate an expr that must be a non-negative whole Count, returning `i64`.
@@ -1160,8 +1285,9 @@ impl<'a> Evaluator<'a> {
     /// The cross-field rule of a settings block / literal (`layer_height <=
     /// line_width`, [`FdmSettings::consistency_error`]) on its layered resolution
     /// (built-in defaults ← the declared block ← these fields): `E0702` at the first
-    /// of the two fields written, else at `span`. (A conflict that only arises where an
-    /// assembly's and a member's settings layer is caught after `main`.)
+    /// of the two fields written, else at `span`. Run on the declared block, and on a
+    /// literal only when it writes BOTH fields (nothing can override them); every other
+    /// clash is caught on each part's resolved settings after `main`.
     fn check_settings_consistent(
         &mut self,
         process: &str,
@@ -1303,16 +1429,16 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             let pm = resolver.part(id);
-            // A part whose settings only clash once its assemblies' and its own
-            // `fdm { … }` fields layer (each literal alone was consistent).
+            // A part whose settings only clash once the declared block, its assemblies'
+            // and its own `fdm { … }` fields layer (each literal alone was consistent).
             if let Some(msg) = pm.fdm.as_ref().and_then(|f| f.consistency_error()) {
                 if let Some(shape) = self.design.shapes.get(i) {
                     if reported.insert(shape.span) {
                         out.push(
                             Diagnostic::error(
                                 format!(
-                                    "this part's resolved FDM settings (its own and its \
-                                     assemblies') are unprintable: {msg}"
+                                    "this part's resolved FDM settings (the declared block, \
+                                     its assemblies' and its own) are unprintable: {msg}"
                                 ),
                                 shape.span,
                             )
@@ -1474,22 +1600,24 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         };
         if let Some(shape) = current.as_shape() {
+            let serial = scope.lookup_serial(name).unwrap_or(0);
+            let written = (process.clone(), settings.clone());
             let writers = self.part_writers.entry(shape).or_default();
-            if let Some((other, ident, set)) = &writers.process {
-                if other != name && (ident != &process || set != &settings) {
+            if let Some(fw) = &writers.process {
+                if let Some(other) = fw.conflict(serial, &written) {
                     let msg = format!(
-                        "this part's process is {} here, but the same part (bound to `{}`) \
-                         was assigned {}; a part has one process and one set of settings — \
-                         build a separate part (call the builder again) for each",
+                        "this part's process is {} here, but the same part ({}) was assigned \
+                         {}; a part has one process and one set of settings — build a \
+                         separate part (call the builder again) for each",
                         describe_process(&process, &settings),
-                        other,
-                        describe_process(ident, set)
+                        other_binding(other, name),
+                        describe_process(&fw.value.0, &fw.value.1)
                     );
                     self.fatal(msg, value.span(), "E0707");
                     return Err(Abort);
                 }
             }
-            writers.process = Some((name.to_string(), process.clone(), settings.clone()));
+            FieldWriters::record(&mut writers.process, serial, name, written);
             let spec = self.design.manufacturing.parts.entry(shape).or_default();
             spec.process = Some(process.clone());
             spec.settings = settings;
@@ -1574,20 +1702,23 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        let serial = scope.lookup_serial(name).unwrap_or(0);
         let writers = self.part_writers.entry(shape).or_default();
-        if let Some((other, ident)) = &writers.material {
-            if other != name && *ident != material.ident {
+        if let Some(fw) = &writers.material {
+            if let Some(other) = fw.conflict(serial, &material.ident) {
                 let msg = format!(
-                    "this part's material is `{}` here, but the same part (bound to `{}`) was \
-                     assigned `{}`; a part has one material — build a separate part (call the \
-                     builder again) for each",
-                    material.ident, other, ident
+                    "this part's material is `{}` here, but the same part ({}) was assigned \
+                     `{}`; a part has one material — build a separate part (call the builder \
+                     again) for each",
+                    material.ident,
+                    other_binding(other, name),
+                    fw.value
                 );
                 self.fatal(msg, value.span(), "E0707");
                 return Err(Abort);
             }
         }
-        writers.material = Some((name.to_string(), material.ident));
+        FieldWriters::record(&mut writers.material, serial, name, material.ident);
         let spec = self.design.manufacturing.parts.entry(shape).or_default();
         spec.material = Some(material.ident.to_string());
         spec.material_span = Some(value.span());
@@ -1687,7 +1818,11 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Evaluate `base[index]`. Bounds-checked via `Vec::get` (NEVER a panic): an
-    /// out-of-bounds (or empty-list) index is a clean `E0398`.
+    /// out-of-bounds (or empty-list) index is a clean `E0398`. An index chain into a
+    /// BOUND list (`xs[i]`, `grid[i][j]`) is read in place: only the selected element
+    /// is copied (and charged, [`Self::charge_copy`]) — never the whole list, so `xs[i]`
+    /// in a loop stays linear. Fuel, evaluation order and diagnostics are exactly those
+    /// of evaluating the base first.
     fn eval_index(
         &mut self,
         base: &Expr,
@@ -1695,18 +1830,69 @@ impl<'a> Evaluator<'a> {
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
-        let base_v = self.eval_expr(base, scope)?;
-        let items = match &base_v {
-            Value::List(xs) => xs,
-            other => {
-                self.fatal(
-                    format!("cannot index a {}", other.kind_name()),
-                    base.span(),
-                    "E0397",
-                );
-                return Err(Abort);
+        match self.eval_index_place(base, index, span, scope)? {
+            IndexPlace::Owned(v) => Ok(v),
+            IndexPlace::Bound { name, path } => {
+                let Some(v) = bound_element(scope, name, &path) else {
+                    // Unreachable: the place was checked just now and an expression
+                    // cannot rebind a name. Defensive, never a panic.
+                    self.fatal("cannot index this list here", span, "E0397");
+                    return Err(Abort);
+                };
+                self.charge_copy(v, span)?;
+                Ok(v.clone())
             }
+        }
+    }
+
+    /// `base[index]` as a PLACE: the bound list + element path it selects, or (when the
+    /// base is not a bound list) the selected element itself.
+    fn eval_index_place<'e>(
+        &mut self,
+        base: &'e Expr,
+        index: &Expr,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<IndexPlace<'e>> {
+        // 1. The base — in place when it is a bound list or an index chain into one.
+        let place = match base {
+            Expr::Ident { name, span: at }
+                if matches!(scope.lookup(name), Some(Value::List(_))) =>
+            {
+                self.enter_expr_in_place(*at)?;
+                self.expr_depth -= 1;
+                IndexPlace::Bound {
+                    name: name.as_str(),
+                    path: Vec::new(),
+                }
+            }
+            Expr::Index {
+                base: inner,
+                index: inner_index,
+                span: at,
+            } => {
+                self.enter_expr_in_place(*at)?;
+                let place = self.eval_index_place(inner, inner_index, *at, scope);
+                self.expr_depth -= 1;
+                place?
+            }
+            _ => IndexPlace::Owned(self.eval_expr(base, scope)?),
         };
+        // 2. It must be a list (checked BEFORE the index is evaluated).
+        let not_a_list = match &place {
+            IndexPlace::Owned(Value::List(_)) => None,
+            IndexPlace::Owned(other) => Some(other.kind_name()),
+            IndexPlace::Bound { name, path } => match bound_element(scope, name, path) {
+                Some(Value::List(_)) => None,
+                Some(other) => Some(other.kind_name()),
+                None => Some("list element"),
+            },
+        };
+        if let Some(kind) = not_a_list {
+            self.fatal(format!("cannot index a {}", kind), base.span(), "E0397");
+            return Err(Abort);
+        }
+        // 3. The index.
         let idx_v = self.eval_expr(index, scope)?;
         let i = match idx_v {
             Value::Number(q)
@@ -1723,21 +1909,37 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
-        match items.get(i) {
-            Some(v) => Ok(v.clone()),
-            None => {
-                self.fatal(
-                    format!("index {} out of bounds (length {})", i, items.len()),
-                    span,
-                    "E0398",
-                );
-                Err(Abort)
-            }
+        // 4. Bounds, then select.
+        let len = match &place {
+            IndexPlace::Owned(Value::List(xs)) => xs.len(),
+            IndexPlace::Bound { name, path } => match bound_element(scope, name, path) {
+                Some(Value::List(xs)) => xs.len(),
+                _ => 0,
+            },
+            IndexPlace::Owned(_) => 0,
+        };
+        if i >= len {
+            self.fatal(
+                format!("index {} out of bounds (length {})", i, len),
+                span,
+                "E0398",
+            );
+            return Err(Abort);
         }
+        Ok(match place {
+            IndexPlace::Bound { name, mut path } => {
+                path.push(i);
+                IndexPlace::Bound { name, path }
+            }
+            IndexPlace::Owned(Value::List(mut xs)) => IndexPlace::Owned(xs.swap_remove(i)),
+            IndexPlace::Owned(other) => IndexPlace::Owned(other),
+        })
     }
 
     fn eval_ident(&mut self, name: &str, span: Span, scope: &Scope) -> EvalOut<Value> {
         if let Some(v) = scope.lookup(name) {
+            // Reading a binding COPIES its value: a bound list is paid for per cell.
+            self.charge_copy(v, span)?;
             return Ok(v.clone());
         }
         // A module-scoped `import_geometry` binding is an immutable `Solid`
@@ -2203,7 +2405,14 @@ impl<'a> Evaluator<'a> {
         // W2: `fdm { infill: 1.0 }` — a process SETTINGS literal.
         if is_process(name) {
             let settings = self.eval_settings(name, fields, scope)?;
-            self.check_settings_consistent(name, &settings, fields, span)?;
+            // A LITERAL is layered when a part resolves (over the declared block, under
+            // its enclosing assemblies' settings, under the part's own), so only a clash
+            // between its OWN two fields is final here; any other is checked on every
+            // part's RESOLVED settings after `main` (W3a review: checking the literal
+            // over the declared block flagged a part an assembly's layer made printable).
+            if settings.contains_key("layer_height") && settings.contains_key("line_width") {
+                self.check_settings_consistent(name, &settings, fields, span)?;
+            }
             return Ok(Value::ProcessSettings {
                 process: name.to_string(),
                 settings,
@@ -2361,6 +2570,28 @@ impl<'a> Evaluator<'a> {
                 return self.eval_fem_builtin(&name, args, span, scope)
             }
             _ => {}
+        }
+
+        // `len(xs)` of a BOUND list reads its length in place: evaluating `xs` would
+        // copy it (charged per cell), making `len(xs)` in a loop quadratic.
+        if name == "len" {
+            if let [Arg {
+                name: None,
+                value:
+                    Expr::Ident {
+                        name: list,
+                        span: at,
+                    },
+                ..
+            }] = args
+            {
+                if let Some(Value::List(xs)) = scope.lookup(list) {
+                    let n = xs.len();
+                    self.enter_expr_in_place(*at)?;
+                    self.expr_depth -= 1;
+                    return Ok(Value::Number(Quantity::count(n as f64)));
+                }
+            }
         }
 
         // Built-in library builders / accessors win over a same-named user fn (as
@@ -2904,13 +3135,21 @@ impl<'a> Evaluator<'a> {
             // spine through FEATURE-LOCAL `(x, y, z)` points, kept upright by `up` (one
             // direction, or one per point). Validated HERE by the shared
             // `geom::validate_point_path` (E0494 at the call, so `datum check` reports
-            // it); the linear validation is charged to fuel. Kernel failures (the path
-            // along `up`, a fold, a self-intersection) are E0495/E0496 at lowering.
+            // it). Every point (and per-point `up`) the IR will STORE is charged one unit
+            // of fuel up front — which also pays the linear validation — so the IR the
+            // paths keep is bounded by the fuel, however the point list was obtained
+            // (W3a review: 1400 calls on a 10000-point list kept ~670 MB within fuel).
+            // Kernel failures (the path along `up`, a fold, a self-intersection) are
+            // E0495/E0496 at lowering.
             "point_path" | "closed_point_path" => {
                 let closed = name == "closed_point_path";
                 let points = self.arg_point3_list(name, argv, 0, span)?;
                 let up = self.arg_path_up(name, argv, 1, span)?;
-                self.spend_n(1 + points.len() as u64 / 16, span)?;
+                let ups = match &up {
+                    crate::ir::PointPathUp::Fixed(_) => 1,
+                    crate::ir::PointPathUp::PerPoint(v) => v.len() as u64,
+                };
+                self.spend_n(1 + points.len() as u64 + ups, span)?;
                 let spec = crate::modeling::point_path_spec(&points, closed, &up);
                 if let Err(d) = crate::modeling::check_point_path(name, &spec, span) {
                     self.diagnostics.push(d);
@@ -3381,8 +3620,9 @@ impl<'a> Evaluator<'a> {
                 // positioned by the connector solver on export, emitted as a
                 // compound — never a boolean fuse).
                 let shape = geom_stub::union(&mut self.design, &ids, span);
-                // Only an ASSEMBLY's compound passes its process / settings / material
-                // on to its members (a plain `union(...)` does not).
+                // An ASSEMBLY's compound always passes its process / settings /
+                // material on to its members (a plain `union(...)` only what it
+                // assigns or inherits — see `ManufacturingResolver`).
                 self.design.manufacturing.assemblies.insert(shape);
                 // Attribute the connectors joining THIS assembly's members by
                 // MEMBERSHIP, not creation order: a connector belongs here iff BOTH
@@ -3457,18 +3697,20 @@ impl<'a> Evaluator<'a> {
                 Err(Abort)
             }
             "len" => {
-                let (v, vspan) = argv.first().cloned().unwrap_or((Value::Unit, span));
-                match v {
-                    Value::List(xs) => Ok(Some(Value::Number(Quantity::count(xs.len() as f64)))),
-                    other => {
-                        self.fatal(
-                            format!("`len` expects a list, found {}", other.kind_name()),
-                            vspan,
-                            "E0397",
-                        );
-                        Err(Abort)
+                // Read in place: copying the list just to count it is wasted work.
+                let (kind, vspan) = match argv.first() {
+                    Some((Value::List(xs), _)) => {
+                        return Ok(Some(Value::Number(Quantity::count(xs.len() as f64))))
                     }
-                }
+                    Some((other, vspan)) => (other.kind_name(), *vspan),
+                    None => (Value::Unit.kind_name(), span),
+                };
+                self.fatal(
+                    format!("`len` expects a list, found {}", kind),
+                    vspan,
+                    "E0397",
+                );
+                Err(Abort)
             }
             "concat" => self.eval_concat(argv, span).map(Some),
             _ => Ok(None),
@@ -6194,6 +6436,13 @@ fn mentions_fem_metric(e: &Expr) -> bool {
 /// A flat local scope: a `Vec` of bindings searched most-recent-first.
 struct Scope {
     bindings: Vec<(String, Value)>,
+    /// Each binding's SERIAL, index-aligned with the live prefix of [`Self::bindings`]
+    /// (the identity of one `let` / parameter / loop-variable instance — two calls or
+    /// iterations binding the same name are two serials). Callers shrink `bindings`
+    /// with `truncate`; `bind` re-aligns this before it pushes, so entries
+    /// `0..bindings.len()` are always the live bindings'. Used only for equality
+    /// ([`FieldWriters`]); never observable.
+    serials: Vec<u64>,
     /// Parallel argument-provenance tags, keyed by binding name. Populated ONLY in
     /// `datum configure` mode (otherwise stays empty). A name with no tag here is
     /// treated as [`crate::ir::Provenance::None`].
@@ -6204,18 +6453,36 @@ impl Scope {
     fn new() -> Self {
         Scope {
             bindings: Vec::new(),
+            serials: Vec::new(),
             prov: Vec::new(),
         }
     }
 
     fn bind(&mut self, name: String, value: Value) {
+        self.push_serial();
         self.bindings.push((name, value));
     }
 
     /// Bind a value AND its argument-provenance tag (configure mode).
     fn bind_prov(&mut self, name: String, value: Value, prov: crate::ir::Provenance) {
         self.prov.push((name.clone(), prov));
+        self.push_serial();
         self.bindings.push((name, value));
+    }
+
+    /// Re-align [`Self::serials`] with the (possibly truncated) bindings and push a
+    /// fresh serial for the binding about to be pushed.
+    fn push_serial(&mut self) {
+        static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.serials.truncate(self.bindings.len());
+        self.serials
+            .push(NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// The serial of the binding `name` resolves to (the most recent), if bound.
+    fn lookup_serial(&self, name: &str) -> Option<u64> {
+        let i = self.bindings.iter().rposition(|(n, _)| n == name)?;
+        self.serials.get(i).copied()
     }
 
     /// The most-recent provenance tag for `name`, if any was recorded.
@@ -6248,6 +6515,46 @@ impl Scope {
 // ---------------------------------------------------------------------------
 // Free helpers
 // ---------------------------------------------------------------------------
+
+/// Where an index chain's base lives (see [`Evaluator::eval_index_place`]).
+enum IndexPlace<'e> {
+    /// A list BOUND in scope as `name`, and the element path selected below it.
+    Bound { name: &'e str, path: Vec<usize> },
+    /// An evaluated (owned) value.
+    Owned(Value),
+}
+
+/// The element at `path` below the binding `name`, if every step is a list index in
+/// bounds.
+fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s Value> {
+    let mut v = scope.lookup(name)?;
+    for &i in path {
+        match v {
+            Value::List(xs) => v = xs.get(i)?,
+            _ => return None,
+        }
+    }
+    Some(v)
+}
+
+/// The list/tuple CELLS a copy of `v` materializes: one per element, at every
+/// nesting level (a scalar, shape or other handle is 0 — it copies in O(1)).
+/// Iterative, and it visits only nested containers, so it is O(cells) with no
+/// recursion.
+fn value_cells(v: &Value) -> u64 {
+    let mut cells = 0u64;
+    let mut stack: Vec<&Value> = vec![v];
+    while let Some(v) = stack.pop() {
+        if let Value::List(xs) | Value::Tuple(xs) = v {
+            cells = cells.saturating_add(xs.len() as u64);
+            stack.extend(
+                xs.iter()
+                    .filter(|x| matches!(x, Value::List(_) | Value::Tuple(_))),
+            );
+        }
+    }
+    cells
+}
 
 /// The sorted-unique top-level argument names a provenance reads.
 fn prov_reads(p: &crate::ir::Provenance) -> Vec<String> {
@@ -9394,14 +9701,18 @@ mod manufacturing_tests {
                 r.diagnostics
             );
         }
-        // A union's own assignments reach nobody: its members stay unassigned.
+        // A union's OWN assignments reach its members (W3a review 5: the part list
+        // flattens a union to its members, so they resolve through it).
         let r = ok(
             "fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let u = union(a, box(2mm, 2mm, 2mm)); \
              u.material = mild_steel; emit u; }",
         );
         let d = &r.design;
         let a = ShapeId(0);
-        assert_eq!(d.part_manufacturing(a).material, None);
+        assert_eq!(
+            d.part_manufacturing(a).material.map(|m| m.ident),
+            Some("mild_steel")
+        );
         assert_eq!(
             d.part_manufacturing(emitted(&r, 0))
                 .material
