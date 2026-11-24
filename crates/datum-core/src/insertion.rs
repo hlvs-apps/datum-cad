@@ -602,25 +602,7 @@ fn solve_order_located(
         let mut any_indeterminate = false;
         let mut first_clear: Option<usize> = None;
         let mut first_clear_leaf: Option<usize> = None;
-        // Leaves first (a part nothing still present depends on), in member order: the
-        // first CLEAR leaf is the choice, so the scan stops there; only if no leaf is
-        // clear are the others tried (the first clear one in member order). The same
-        // pick as scanning everything, without sweeping parts that cannot be chosen.
-        let is_leaf = |m: usize, present: &[bool]| {
-            !(1..n).any(|c| {
-                present[c]
-                    && c != m
-                    && parents[c]
-                        .and_then(|ei| graph.edges.get(ei))
-                        .is_some_and(|e| e.a == m || e.b == m)
-            })
-        };
-        let leaves: Vec<usize> = remaining.iter().copied().filter(|&m| is_leaf(m, &present)).collect();
-        let others: Vec<usize> = remaining.iter().copied().filter(|&m| !is_leaf(m, &present)).collect();
-        for &m in leaves.iter().chain(others.iter()) {
-            if first_clear_leaf.is_some() || (first_clear.is_some() && !leaves.contains(&m)) {
-                break;
-            }
+        for &m in &remaining {
             let d = axes[m];
             let (lo, _) = project(&boxes[m], d);
             let far = boxes
@@ -995,31 +977,6 @@ fn sweep_overlap_status(
     allowance: f64,
 ) -> Status {
     let mut saw_indeterminate = seed_indeterminate;
-    // BOX PREFILTER (sound): a static whose box misses the box the moving body sweeps
-    // over the WHOLE path cannot overlap it at any sample — skip its booleans. A box
-    // that cannot be measured keeps the static (never a skipped collision).
-    let swept = backend.measure_bbox(moving).ok().map(|b| {
-        let d = [axis[0] * retraction, axis[1] * retraction, axis[2] * retraction];
-        crate::geom::BBox {
-            min: [
-                b.min[0].min(b.min[0] + d[0]),
-                b.min[1].min(b.min[1] + d[1]),
-                b.min[2].min(b.min[2] + d[2]),
-            ],
-            max: [
-                b.max[0].max(b.max[0] + d[0]),
-                b.max[1].max(b.max[1] + d[1]),
-                b.max[2].max(b.max[2] + d[2]),
-            ],
-        }
-    });
-    let reachable: Vec<bool> = statics
-        .iter()
-        .map(|&st| match (&swept, backend.measure_bbox(st).ok()) {
-            (Some(a), Some(b)) => (0..3).all(|k| a.min[k] <= b.max[k] + 1e-3 && b.min[k] <= a.max[k] + 1e-3),
-            _ => true,
-        })
-        .collect();
     for s in 0..samples {
         let offset = sample_offset(retraction, samples, s);
         if !offset.is_finite() {
@@ -1043,9 +1000,6 @@ fn sweep_overlap_status(
         // wide to enter the bore fouls the mate on the way in and is BLOCKED.
         let at_seat = offset == 0.0;
         for (i, &other_handle) in statics.iter().enumerate() {
-            if !reachable[i] {
-                continue;
-            }
             if at_seat && seat_excused.get(i).copied().unwrap_or(false) {
                 // The intended shaft-in-bore overlap at the seat: not a collision.
                 continue;
